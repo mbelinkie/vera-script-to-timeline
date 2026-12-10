@@ -27,7 +27,7 @@ import { boundPrimaryFixture, researchCandidate, researchId, researchNote, resea
 import { parseQaConfig, type QaConfig } from "../src/qa-config.js";
 import { type QaPgPool } from "../src/pg-pool.js";
 import { startQaServer, QaStartupRefusal, type QaRunningServer } from "../src/serve.js";
-import { createAuthoringHandler, type TransitionEvidenceConfig } from "../src/authoring.js";
+import { createAuthoringHandler, type AuthoringResearchCatalog, type TransitionEvidenceConfig } from "../src/authoring.js";
 import { listenQaHttp } from "../src/http.js";
 import { ProjectCollaborationService } from "@vera/project-collaboration";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
@@ -1272,7 +1272,8 @@ function fakeResearchCatalog() {
     transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false,
     // #919: a revised current range and a fuller transcript workspace than the cue-only default.
     selectionOverride: undefined as undefined | Partial<ReturnType<typeof researchCandidate>["selection"]>,
-    transcriptOverride: undefined as unknown, extraClips: [] as unknown[] };
+    transcriptOverride: undefined as unknown, extraClips: [] as unknown[], members: [] as unknown, membersStatus: 0, membersOffline: false, membersMalformedJson: false,
+    clipStatus: 0, clipWithoutCreator: false };
   const request: typeof fetch = (input, init) => {
     const { pathname, searchParams } = new URL(input instanceof Request ? input.url : String(input));
     const bearer = (init?.headers as Record<string, string> | undefined)?.Authorization;
@@ -1287,6 +1288,15 @@ function fakeResearchCatalog() {
       { id: RESEARCH_PROJECT, name: "Field research", hiddenBearer: RESEARCH_SECRET },
     ] : []));
     const project = `/api/projects/${RESEARCH_PROJECT}`;
+    if (pathname === `${project}/members`) {
+      if (state.membersOffline) return Promise.reject(new Error(RESEARCH_SECRET));
+      if (state.membersStatus) return Promise.resolve(new Response(RESEARCH_SECRET, { status: state.membersStatus }));
+      if (state.membersMalformedJson) return Promise.resolve(new Response("not JSON"));
+      return Promise.resolve(Response.json(state.members));
+    }
+    if (state.clipStatus && (pathname === `${project}/clips` || pathname === `${project}/clips/${RESEARCH_CLIP}`)) {
+      return Promise.resolve(new Response(null, { status: state.clipStatus }));
+    }
     const quote = { kind: "quote", id: RESEARCH_QUOTE, projectId: RESEARCH_PROJECT,
       sourceId: RESEARCH_QUOTE_SOURCE, version: state.quoteVersion, content: {
         text: "This is the longer original quotation.", latestDisplayText: state.quoteDisplayText,
@@ -1384,7 +1394,8 @@ function fakeResearchCatalog() {
           ] },
       }));
     }
-    const clip = { ...candidate, hiddenBearer: RESEARCH_SECRET,
+    if (state.clipWithoutCreator) delete candidate.createdBy;
+    const clip = { ...candidate, createdByName: RESEARCH_SECRET, hiddenBearer: RESEARCH_SECRET,
       video: { ...candidate.video, hiddenBearer: RESEARCH_SECRET },
       selection: { ...candidate.selection, hiddenBearer: RESEARCH_SECRET } };
     if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips`) return Promise.resolve(Response.json([clip, ...state.extraClips]));
@@ -1402,15 +1413,18 @@ function fakeResearchCatalog() {
   }, state, calls };
 }
 
-async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "http://127.0.0.1:38429") {
+async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "http://127.0.0.1:38429",
+  omitMembers = false) {
   const fake = fakeResearchCatalog();
   const authorizeTimelineProject = vi.fn((id: string, action: "view_document" | "edit_document" = "view_document") =>
     id === TIMELINE_PROJECT && (action === "view_document" || action === "edit_document")
       ? Promise.resolve() : Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
   const projects = vi.fn<(request: Request) => Promise<Response>>(() =>
     Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 })));
+  const catalog: AuthoringResearchCatalog = { ...fake.catalog };
+  if (omitMembers) delete catalog.members;
   const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, {
-    catalog: fake.catalog, authorizeTimelineProject,
+    catalog, authorizeTimelineProject,
   }, false, authorizeTimelineProject, media);
   const browser = async (path: string, opts: {
     method?: "GET" | "POST" | "DELETE"; session?: string; launch?: string;
@@ -1454,6 +1468,107 @@ describe("same-origin, independently authorized Research catalog", () => {
   const clipList = `${base}/${RESEARCH_PROJECT}/clips`;
   const detail = `${clipList}/${RESEARCH_CLIP}`;
 
+  const memberPath = `/api/projects/${RESEARCH_PROJECT}/members`;
+  const member = (id: string, displayName: string) => ({
+    projectId: RESEARCH_PROJECT, userId: id, role: "owner",
+    user: { id, handle: RESEARCH_SECRET, displayName },
+    displayName: "untrusted flat name", verifiedEmail: RESEARCH_SECRET,
+  });
+
+  it("includes only current project logger names on list and detail, once per request", async () => {
+    const h = await researchBrowserRequests();
+    const candidate = researchCandidate();
+    const creator = candidate.createdBy!;
+    const matched = { ...candidate, id: researchId(710081), createdBy: creator.toUpperCase() };
+    const former = { ...candidate, id: researchId(710082), createdBy: researchId(710083) };
+    const invalid = { ...candidate, id: researchId(710084), createdBy: researchId(710085) };
+    const missing = { ...candidate, id: researchId(710086) };
+    delete missing.createdBy;
+    h.fake.state.extraClips = [matched, former, invalid, missing].map(clip => ({ ...clip, createdByName: RESEARCH_SECRET }));
+    h.fake.state.members = [
+      member(creator, "  Dana Pell  "), member(invalid.createdBy, "bad\u200bname"),
+      member(researchId(710087), RESEARCH_SECRET),
+    ];
+    const list = await h.read(clipList);
+    expect(list.status).toBe(200);
+    expect(list.headers.get("cache-control")).toBe("no-store");
+    expect(await list.json()).toEqual({ clips: [
+      { ...candidate, createdByName: "Dana Pell" }, { ...matched, createdByName: "Dana Pell" },
+      former, invalid, missing,
+    ] });
+    expect(h.fake.calls.map(call => call.pathname)).toEqual([
+      "/api/projects", `/api/projects/${RESEARCH_PROJECT}/clips`, memberPath,
+    ]);
+    // Current membership is fetched afresh rather than cached from the list.
+    h.fake.state.members = [member(creator, "Renamed logger")];
+    const one = await h.read(detail);
+    expect(one.status).toBe(200);
+    expect(await one.json()).toEqual({ clip: { ...candidate, createdByName: "Renamed logger" } });
+    h.fake.state.members = [];
+    const removed = await h.read(detail);
+    expect(removed.status).toBe(200);
+    expect(await removed.json()).toEqual({ clip: candidate });
+    expect(h.fake.calls.filter(call => call.pathname === memberPath)).toHaveLength(3);
+  });
+
+  it("keeps every authorized clip unchanged when optional roster reads fail or are malformed", async () => {
+    const h = await researchBrowserRequests();
+    const candidate = researchCandidate();
+    const extra = { ...candidate, id: researchId(710081) };
+    h.fake.state.extraClips = [extra];
+    const check = async () => {
+      const list = await h.read(clipList);
+      expect(list.status).toBe(200);
+      expect(await list.json()).toEqual({ clips: [candidate, extra] });
+      const one = await h.read(detail);
+      expect(one.status).toBe(200);
+      expect(await one.json()).toEqual({ clip: candidate });
+    };
+    for (const status of [401, 403, 404, 500, 302]) {
+      h.fake.state.membersStatus = status;
+      await check();
+    }
+    h.fake.state.membersStatus = 0;
+    h.fake.state.membersOffline = true;
+    await check();
+    h.fake.state.membersOffline = false;
+    h.fake.state.membersMalformedJson = true;
+    await check();
+    h.fake.state.membersMalformedJson = false;
+    const valid = member(candidate.createdBy!, "Dana Pell");
+    for (const malformed of [
+      { members: [valid] }, [valid, { ...valid, projectId: researchId(710099) }],
+      [valid, valid], [valid, { ...member(researchId(710088), "Other"), user: { ...valid.user } }],
+    ]) {
+      h.fake.state.members = malformed;
+      await check();
+    }
+  });
+
+  it("does not require the optional members adapter or read members for a clip without a creator", async () => {
+    const absent = await researchBrowserRequests(undefined, undefined, true);
+    const candidate = researchCandidate();
+    const list = await absent.read(clipList);
+    expect(list.status).toBe(200);
+    expect(await list.json()).toEqual({ clips: [candidate] });
+    const detailWithoutAdapter = await absent.read(detail);
+    expect(detailWithoutAdapter.status).toBe(200);
+    expect(await detailWithoutAdapter.json()).toEqual({ clip: candidate });
+    expect(absent.fake.calls.some(call => call.pathname === memberPath)).toBe(false);
+
+    const h = await researchBrowserRequests();
+    h.fake.state.clipWithoutCreator = true;
+    const one = await h.read(detail);
+    expect(one.status).toBe(200);
+    delete candidate.createdBy;
+    expect(await one.json()).toEqual({ clip: candidate });
+    expect(h.fake.calls.some(call => call.pathname === memberPath)).toBe(false);
+    h.fake.state.clipStatus = 403;
+    expect((await h.read(clipList)).status).toBe(503);
+    expect((await h.read(detail)).status).toBe(503);
+    expect(h.fake.calls.some(call => call.pathname === memberPath)).toBe(false);
+  });
+
   it("reads visible Research projects, clips and exact detail only after Timeline authorization", async () => {
     const h = await researchBrowserRequests();
     const projectResponse = await h.read(base);
@@ -1471,8 +1586,8 @@ describe("same-origin, independently authorized Research catalog", () => {
     expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(3);
     expect(h.authorizeTimelineProject).toHaveBeenCalledWith(TIMELINE_PROJECT);
     expect(h.fake.calls.map((call) => call.pathname)).toEqual([
-      "/api/projects", "/api/projects", `/api/projects/${RESEARCH_PROJECT}/clips`,
-      "/api/projects", `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`,
+      "/api/projects", "/api/projects", `/api/projects/${RESEARCH_PROJECT}/clips`, memberPath,
+      "/api/projects", `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`, memberPath,
     ]);
     expect(h.fake.calls.every((call) => call.method === "GET" && call.redirect === "manual" &&
       call.bearer === `Bearer ${RESEARCH_SECRET}`)).toBe(true);
@@ -1532,6 +1647,7 @@ describe("same-origin, independently authorized Research catalog", () => {
       .toBe(403);
     expect(h.fake.calls.filter((call) => call.pathname.endsWith("/clips"))).toHaveLength(1);
     expect(h.fake.calls.filter((call) => call.pathname.endsWith(`/${RESEARCH_CLIP}`))).toHaveLength(0);
+    expect(h.fake.calls.filter((call) => call.pathname === memberPath)).toHaveLength(1);
   });
 
   it("keeps browser writing available without Research and redacts Research denied, redirect and offline errors", async () => {
