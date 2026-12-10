@@ -1,6 +1,8 @@
 // DF-22 (#1143): the Producer accepted PR #1367's named differences on
 // 2026-12-09. These tests pin each accepted difference exactly, so widening a
-// mask or an ignored property, or locking another z22 region, fails here first.
+// mask or an ignored property fails here first. The bracket regions stay pending:
+// on CI the design's bracket is 21 px wide and the app's 22 px (a size
+// difference the gate cannot mask, not on PR #1367's list); locally both are 22.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadFidelityInputs } from "../visual-fidelity.mjs";
@@ -14,14 +16,14 @@ const inputs = await loadFidelityInputs();
 const z22 = inputs.exceptions.exceptions.filter((exception) => exception.region.startsWith("s03.dfz-z22-"));
 const byId = Object.fromEntries(z22.map((exception) => [exception.id, exception]));
 
-test("exactly the two bracket regions are locked; the whole-paragraph regions stay pending", () => {
+test("every z22 region stays pending until CI measures the brackets at the same size", () => {
   const regions = inputs.regions.regions.filter((region) => region.id.startsWith("s03.dfz-z22-"));
   assert.deepEqual(Object.fromEntries(regions.map((region) => [region.id, region.status])), {
     "s03.dfz-z22-annotations.default": "pending",
     "s03.dfz-z22-annotations.text-small": "pending",
     "s03.dfz-z22-annotations.thumbs-off": "pending",
-    "s03.dfz-z22-open-cap.default": "locked",
-    "s03.dfz-z22-close-cap.default": "locked",
+    "s03.dfz-z22-open-cap.default": "pending",
+    "s03.dfz-z22-close-cap.default": "pending",
   });
 });
 
