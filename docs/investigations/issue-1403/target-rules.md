@@ -98,7 +98,7 @@ The #128 scenario content spec now matches all five decisions: I03, C17a (choice
     - **Start and end points:** I03's new clip has no boxes; I01, I02 and I08 box theirs.
     - **Unmarked changes:** section-marker changes (O07a–c), C02's new On Camera card and a moved "OC RESUMES" strip have no mark.
     - **Colours:** red means "removed" everywhere except the red ring, which means "Footage may be too short". Changed words get a green wash (O03), but changed values get a green box.
-    - Suggested rule: on the newer side only, box every changed start, end and duration. Wash changed words. Use red only for removed.
+    - Suggested rule: on the newer side only, box every changed start, end and duration. Box changed words too, like other values (`design-fix-brief.md`). Use red only for removed.
 11. **Labels the spec asks for but the design doesn't show:**
     - O02's title and summary;
     - C15's full summary;
@@ -107,7 +107,7 @@ The #128 scenario content spec now matches all five decisions: I03, C17a (choice
 12. **Smaller wording differences from the spec:**
     - C02's evidence note;
     - I01's Blocked reason;
-    - C14's title and consequences, though the Producer approved C14's screen on Dec 9;
+    - C14's title and consequences: no change, because the Producer approved C14's screen on Dec 9 (`design-fix-brief.md`);
     - the "OC RESUMES" strip, where the spec itself gives two versions;
     - C08 and C11 name clips by description where the spec uses file names.
 

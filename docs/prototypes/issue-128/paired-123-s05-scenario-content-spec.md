@@ -98,10 +98,10 @@ tests concurrent edits, it must additionally name the common ancestor, current
 script and current Resolve states. Direction-specific consequence copy follows
 those states; shared physical geometry does not imply shared action copy.
 
-For S05, an overlapping Resolve edit is judged at the production-fact or timed
-range level, not merely because two changes share a row. A bounded edit blocks
-only when it changes, anchors, overlaps or invalidates a fact the outbound plan
-must execute or verify. C17a deliberately exercises that rule.
+For S05, a card is Blocked when Resolve also changed that row since the last
+agreed version (T19 in `docs/investigations/issue-1403/target-rules.md`). Its
+reason is `Resolve changed this row too. Review Resolve changes first.` C17a
+deliberately exercises that rule.
 
 ### #123 decision copy
 
