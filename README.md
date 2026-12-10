@@ -81,6 +81,9 @@ macOS Keychain:
 export VERA_INTAKE_GITHUB_TOKEN="$(security find-generic-password -s vera-intake-github-token -w)"
 ```
 
+Reports are accepted from the project's Authoring members (Viewer and up). A
+person who is only a Research member gets 403 for now; that is cut to #1411.
+
 Start the host in one terminal:
 
 ```sh
