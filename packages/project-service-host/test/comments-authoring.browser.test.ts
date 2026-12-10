@@ -1028,7 +1028,8 @@ it.each([1280, 1024])("#1047 Sorting drops deferred text navigation after eviden
     await page.evaluate(id => {
       const state = window as unknown as { targetScrolls: number };
       state.targetScrolls = 0;
-      const scroll = Element.prototype.scrollIntoView;
+      const scroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView")?.value as
+        (this: Element, options?: boolean | ScrollIntoViewOptions) => void;
       Element.prototype.scrollIntoView = function (this: Element, options) {
         if ((this as HTMLElement).dataset.rowId === id && (this as HTMLElement).style.scrollMarginTop) state.targetScrolls++;
         return scroll.call(this, options);
