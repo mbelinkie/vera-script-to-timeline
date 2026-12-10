@@ -22,6 +22,7 @@ from vera_timeline_agent.presenter_approvals import (
     load_approvals,
     load_takes,
     match_frozen_read,
+    project_decisions,
     row_context,
     source_identity,
     undo_approval,
@@ -1088,6 +1089,7 @@ def test_stale_alternate_source_and_orphans_never_expose_build_ready_range(
             "previousState": "no_spoken_line",
             "reason": "approved script passage is missing from the current analysis",
             "savedScript": "Fifth sentence is silent",
+            "scriptChange": {"kind": "removed"},
         }
     ]
     assert "ORPHANED DECISION" in approved_performance_text(missing)
@@ -1103,6 +1105,244 @@ def test_stale_alternate_source_and_orphans_never_expose_build_ready_range(
         "endFrame": 170,
     }
     assert "active" not in vanished_take
+
+
+def _reanalyzed(takes: Json, rows: list[Json | str]) -> Json:
+    """Simulate #45 regenerating positional IDs and candidate constituents."""
+    data = copy.deepcopy(takes)
+    data["rows"] = []
+    for ordinal, original in enumerate(rows, 1):
+        if isinstance(original, str):
+            row = copy.deepcopy(takes["rows"][-1])
+            row["script"] = original
+            row.update(takes=[], suggested=None, alternateReads=[])
+        else:
+            row = copy.deepcopy(original)
+        old = row["id"]
+        ident = f"row-{ordinal}"
+        row.update(id=ident, number=ordinal, row=ordinal)
+        for take in row["takes"]:
+            take["id"] = ident + take["id"][len(old) :]
+        for read in [*row["takes"], row["suggested"], *row["alternateReads"]]:
+            if read is not None:
+                read["takes"] = [ident + name[len(old) :] for name in read["takes"]]
+        data["rows"].append(row)
+    return validate_takes(data)
+
+
+def test_projection_move_all_states_punctuation_and_current_order_joins(
+    fake_media: tuple[Path, Path],
+) -> None:
+    takes_path, _, takes, approvals = _approved_fixture(fake_media)
+    original = takes_path.with_name("approvals.json").read_bytes()
+    a, b, c, d, e, f = takes["rows"]
+    punctuation = dict(c, script="THIRD sentence, for temporary voice!")
+    edited = _reanalyzed(takes, [b, a, e, d, punctuation, f])
+    # Also exercise punctuation on a stationary approved take.
+    edited["rows"][0]["script"] = "SECOND spoken passage!"
+    takes_path.write_text(json.dumps(edited), encoding="utf-8")
+    current_bytes = takes_path.read_bytes()
+    report = approved_performance(
+        load_takes(takes_path),
+        load_approvals(takes_path.with_name("approvals.json")),
+        SHA,
+    )
+    assert [r["state"] for r in report["rows"]] == [
+        "take",
+        "take",
+        "no_spoken_line",
+        "needs_pickup",
+        "temp_voice",
+        "undecided",
+    ]
+    assert project_decisions(edited, approvals).keys == {
+        "row-1": "row-2",
+        "row-2": "row-1",
+        "row-3": "row-5",
+        "row-4": "row-4",
+        "row-5": "row-3",
+    }
+    assert report["rows"][0]["active"]["startFrame"] == 130
+    assert report["rows"][0]["alternates"][0]["startFrame"] == 180
+    assert report["rows"][1]["active"]["startFrame"] == 70
+    assert report["rows"][0]["scriptChange"] == {
+        "kind": "moved",
+        "previousRowId": "row-2",
+        "previousRowNumber": 2,
+    }
+    assert report["rows"][4]["scriptChange"]["previousRowNumber"] == 3
+    assert report["possibleAbruptJoins"] == [
+        {
+            "fromRowId": "row-1",
+            "toRowId": "row-2",
+            "kind": "possible_abrupt_join",
+            "reason": "less than 10 frames clear of speech at a cut edge",
+        }
+    ]
+    assert report["orphanedDecisions"] == []
+    assert "MOVED from row 2" in approved_performance_text(report)
+    write_performance_reports(takes_path, report)
+    assert takes_path.read_bytes() == current_bytes
+    assert takes_path.with_name("approvals.json").read_bytes() == original
+
+
+def test_projection_reword_one_row_punctuation_another(
+    fake_media: tuple[Path, Path],
+) -> None:
+    _, _, takes, approvals = _approved_fixture(fake_media)
+    takes["rows"][0]["script"] = "Three spoken WORDS!"
+    takes["rows"][1]["script"] = "Completely different wording"
+    report = approved_performance(takes, approvals, SHA)
+    assert [r["state"] for r in report["rows"]] == [
+        "take",
+        "needs_another_look",
+        "temp_voice",
+        "needs_pickup",
+        "no_spoken_line",
+        "undecided",
+    ]
+    assert report["rows"][0]["scriptChange"] == {"kind": "formatting_only"}
+    stale = report["rows"][1]
+    assert stale["scriptChange"] == {"kind": "wording_changed"}
+    assert not {"active", "alternates", "savedApproval"} & stale.keys()
+    assert "WORDING CHANGED" in approved_performance_text(report)
+    assert report["possibleAbruptJoins"] == []
+    assert report["orphanedDecisions"][0]["scriptChange"]["kind"] == "wording_changed"
+
+
+def test_projection_insert_and_middle_delete(
+    fake_media: tuple[Path, Path],
+) -> None:
+    _, _, takes, approvals = _approved_fixture(fake_media)
+    a, b, c, d, e, f = takes["rows"]
+    current = _reanalyzed(takes, ["New opening words", a, b, d, e, f])
+    report = approved_performance(current, approvals, SHA)
+    assert [r["state"] for r in report["rows"]] == [
+        "undecided",
+        "take",
+        "take",
+        "needs_pickup",
+        "no_spoken_line",
+        "undecided",
+    ]
+    assert report["rows"][0]["scriptChange"] == {"kind": "new"}
+    assert "NEEDS RECORDING" in approved_performance_text(report)
+    assert report["orphanedDecisions"] == [
+        {
+            "rowId": c["id"],
+            "state": "needs_another_look",
+            "previousState": "temp_voice",
+            "reason": "approved script passage is missing from the current analysis",
+            "scriptChange": {"kind": "removed"},
+            "savedScript": c["script"],
+        }
+    ]
+    assert c["script"] in approved_performance_text(report)
+
+
+@pytest.mark.parametrize("split", [True, False])
+def test_projection_split_or_merge_never_suggests_old_take(
+    fake_media: tuple[Path, Path],
+    split: bool,
+) -> None:
+    _, _, takes, approvals = _approved_fixture(fake_media)
+    a, b, c, d, e, f = takes["rows"]
+    rows = (
+        [a, "Second spoken", "passage", c, d, e, f]
+        if split
+        else ["Three spoken words Second spoken passage", c, d, e, f]
+    )
+    current = _reanalyzed(takes, rows)
+    report = approved_performance(current, approvals, SHA)
+    affected = report["rows"][1:3] if split else report["rows"][:1]
+    assert all(row["state"] == "undecided" for row in affected)
+    assert all(
+        not {"active", "alternates", "savedApproval"} & row.keys() for row in affected
+    )
+    assert [orphan["rowId"] for orphan in report["orphanedDecisions"]] == (
+        [b["id"]] if split else [a["id"], b["id"]]
+    )
+    assert all(
+        o["scriptChange"]["kind"] == "unproven" for o in report["orphanedDecisions"]
+    )
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_projection_repeat_count_includes_undecided_occurrences(
+    fake_media: tuple[Path, Path],
+    count: int,
+) -> None:
+    takes_path, video_path = fake_media
+    takes = _performance_fixture()
+    takes["rows"][5]["script"] = takes["rows"][2]["script"]
+    takes_path.write_text(json.dumps(takes), encoding="utf-8")
+    approvals = choose_approval(
+        takes_path,
+        video_path,
+        "row-3",
+        "temp_voice",
+        hash_video=lambda _: SHA,
+    )
+    a, b, c, d, e, f = takes["rows"]
+    current = _reanalyzed(takes, [a, b, d, *([c, f, c][:count]), e])
+    report = approved_performance(current, approvals, SHA)
+    repeated = report["rows"][3 : 3 + count]
+    if count == 2:
+        assert [r["state"] for r in repeated] == ["temp_voice", "undecided"]
+        assert report["orphanedDecisions"] == []
+    else:
+        assert all(r["state"] == "needs_another_look" for r in repeated)
+        assert all("occurrence count changed" in r["reason"] for r in repeated)
+        assert report["orphanedDecisions"][0]["scriptChange"]["kind"] == "ambiguous"
+        assert not project_decisions(current, approvals).keys
+
+
+def test_projection_conflicting_saved_contexts_never_selects_newest(
+    fake_media: tuple[Path, Path],
+) -> None:
+    takes_path, video_path = fake_media
+    takes = _performance_fixture()
+    takes_path.write_text(json.dumps(takes), encoding="utf-8")
+    choose_approval(
+        takes_path, video_path, "row-1", "take", take="60:120", hash_video=lambda _: SHA
+    )
+    a, b, c, d, e, f = takes["rows"]
+    current = _reanalyzed(takes, [b, a, c, d, e, f])
+    takes_path.write_text(json.dumps(current), encoding="utf-8")
+    # v1 can contain two individually valid choices from different rosters.
+    approvals = choose_approval(
+        takes_path, video_path, "row-2", "temp_voice", hash_video=lambda _: SHA
+    )
+    report = approved_performance(current, approvals, SHA)
+    assert report["rows"][1]["state"] == "needs_another_look"
+    assert "conflicting saved passage" in report["rows"][1]["reason"]
+    assert not project_decisions(current, approvals).keys
+    assert len(report["orphanedDecisions"]) == 2
+    assert "active" not in report["rows"][1]
+
+
+def test_projection_alternate_from_disagreeing_roster_is_not_build_ready(
+    fake_media: tuple[Path, Path],
+) -> None:
+    _, _, takes, approvals = _approved_fixture(fake_media)
+    decision = approvals["decisions"]["row-2"]
+    alternate = decision["alternates"][0]
+    alternate["script"] = takes["rows"][2]["script"]
+    alternate["rowContext"][1][1] = alternate["script"]
+    alternate["rowContext"][2][1] = takes["rows"][1]["script"]
+    next(event for event in approvals["history"] if event["rowId"] == "row-2")[
+        "after"
+    ] = copy.deepcopy(decision)
+    report = approved_performance(takes, approvals, SHA)
+    assert report["rows"][1]["state"] == "needs_another_look"
+    assert report["rows"][2]["state"] == "needs_another_look"
+    assert "identities disagree" in report["rows"][1]["reason"]
+    assert not {"active", "alternates"} & report["rows"][1].keys()
+    assert not {"row-2", "row-3"} & project_decisions(takes, approvals).keys.keys()
+    assert all(
+        o["scriptChange"]["kind"] == "ambiguous" for o in report["orphanedDecisions"]
+    )
+    assert report["possibleAbruptJoins"] == []
 
 
 def test_join_warning_uses_actual_approved_trim_and_not_jump_cut_preference(
@@ -1184,7 +1424,7 @@ def test_non_take_decision_is_not_retargeted_after_script_edit_and_legacy_is_sta
     report = approved_performance(edited, approvals, SHA)
     assert report["rows"][2]["state"] == "needs_another_look"
     assert report["rows"][2]["previousState"] == "temp_voice"
-    assert report["rows"][2]["reason"] == "script passage order or wording changed"
+    assert report["rows"][2]["reason"] == "script passage wording changed"
     assert "active" not in report["rows"][2]
     assert sidecar.read_bytes() == before
 

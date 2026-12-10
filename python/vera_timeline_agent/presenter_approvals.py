@@ -18,6 +18,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from fractions import Fraction
 from itertools import pairwise
@@ -1118,14 +1119,243 @@ def _saved_reference(frozen: Json) -> Json:
     }
 
 
+@dataclass
+class DecisionProjection:
+    """Current row IDs to proven storage keys; diagnostics have no cut authority."""
+
+    keys: dict[str, str]
+    review: dict[str, Json]
+    changes: dict[str, Json]
+    orphans: list[Json]
+
+
+def _decision_passages(decision: Json) -> list[Json]:
+    if decision["state"] == "take":
+        return [decision["active"], *decision["alternates"]]
+    return [decision["passage"]] if "passage" in decision else []
+
+
+def _unmatched_gaps(
+    context: list[list[str]], anchors: dict[str, str]
+) -> dict[tuple[str | None, str | None], list[str]]:
+    """Group unmatched rows by the nearest proven neighbors, not row numbers."""
+    gaps: dict[tuple[str | None, str | None], list[str]] = {}
+    right = iter(ident for ident, _ in context if ident in anchors)
+    next_anchor = next(right, None)
+    previous = None
+    for ident, _ in context:
+        if ident in anchors:
+            previous = anchors[ident]
+            next_anchor = next(right, None)
+        else:
+            gap = (previous, anchors[next_anchor] if next_anchor else None)
+            gaps.setdefault(gap, []).append(ident)
+    return gaps
+
+
+def project_decisions(takes: Json, approvals: Json) -> DecisionProjection:
+    """Validate both inputs and reconcile only independently proven identities.
+
+    A one-to-one unmatched gap can explain a wording edit, but never authorizes
+    an old decision. Multiple claims, changed repetition counts and disagreeing
+    active/alternate contexts fail closed. Exact fresh choices can resolve a
+    previously ambiguous passage; a diagnostic never overrides a proven claim.
+    """
+    validate_takes(takes)
+    validate_approvals(approvals)
+    current = row_context(takes)
+    current_scripts = dict(current)
+    current_counts = Counter(passage_signature(script) for _, script in current)
+    # Each decision can have its own frozen roster after explicit reapproval.
+    contexts: dict[tuple[tuple[str, ...], ...], dict[str, str]] = {}
+    known_rows: set[str] = set()
+    repeated: set[str] = set()
+    claims: dict[str, list[str]] = {}
+    diagnostics: dict[str, list[tuple[str, str]]] = {}
+    orphan_kinds: dict[str, str] = {}
+    passages: dict[str, Json] = {}
+    decisions = approvals["decisions"]
+
+    def context_matches(old: list[list[str]]) -> dict[str, str]:
+        key = tuple(tuple(entry) for entry in old)
+        if key not in contexts:
+            mapping = matched_context_rows(old, current)
+            contexts[key] = mapping
+            known_rows.update(mapping.values())
+            old_counts = Counter(passage_signature(script) for _, script in old)
+            repeated.update(
+                ident
+                for ident, script in current
+                if (sig := passage_signature(script))
+                and old_counts[sig] > 0
+                and old_counts[sig] != current_counts[sig]
+            )
+        return contexts[key]
+
+    for key, decision in decisions.items():
+        snapshots = _decision_passages(decision)
+        if not snapshots:
+            if key in current_scripts:
+                diagnostics.setdefault(key, []).append(
+                    (key, "legacy decision lacks script passage identity; reapprove")
+                )
+            orphan_kinds[key] = "unproven"
+            continue
+        passage = snapshots[0]
+        passages[key] = passage
+        old = passage["rowContext"]
+        old_id = passage["rowId"]
+        mapping = context_matches(old)
+        target = mapping.get(old_id)
+        targets = [
+            context_matches(snapshot["rowContext"]).get(snapshot["rowId"])
+            for snapshot in snapshots
+        ]
+        if target is not None and all(other == target for other in targets):
+            claims.setdefault(target, []).append(key)
+            continue
+        if any(other is not None for other in targets):
+            for other in set(targets) - {None}:
+                diagnostics.setdefault(other, []).append(
+                    (key, "active and alternate passage identities disagree; reapprove")
+                )
+            orphan_kinds[key] = "ambiguous"
+            continue
+
+        signature = passage_signature(passage["script"])
+        if any(
+            passage_signature(snapshot["script"]) != signature for snapshot in snapshots
+        ):
+            orphan_kinds[key] = "ambiguous"
+            continue
+        if not signature:
+            orphan_kinds[key] = "unproven"
+            continue
+        if current_counts[signature]:
+            orphan_kinds[key] = "ambiguous"
+            continue
+
+        old_gaps = _unmatched_gaps(old, mapping)
+        current_gaps = _unmatched_gaps(
+            current, {ident: ident for ident in mapping.values()}
+        )
+        gap = next(pair for pair, ids in old_gaps.items() if old_id in ids)
+        old_ids = old_gaps[gap]
+        new_ids = current_gaps.get(gap, [])
+        if (
+            old_ids == [old_id]
+            and len(new_ids) == 1
+            and passage_signature(current_scripts[new_ids[0]])
+            and not any(
+                passage_signature(current_scripts[new_ids[0]])
+                == passage_signature(script)
+                for _, script in old
+            )
+            and sum(passage_signature(script) == signature for _, script in old) == 1
+        ):
+            diagnostics.setdefault(new_ids[0], []).append(
+                (key, "script passage wording changed")
+            )
+            orphan_kinds[key] = "wording_changed"
+        elif not new_ids and len(mapping) == len(current):
+            # All current passages independently match this roster. An absent
+            # lexical passage is a true deletion, not a guessed split/merge.
+            orphan_kinds[key] = "removed"
+        elif not new_ids and gap[0] != gap[1]:
+            # A gap with no new rows is a deletion only if its anchors remain
+            # consecutive in current order (including start/end boundaries).
+            order = [None, *current_scripts, None]
+            left = 0 if gap[0] is None else order.index(gap[0])
+            right = len(order) - 1 if gap[1] is None else order.index(gap[1])
+            orphan_kinds[key] = "removed" if right == left + 1 else "unproven"
+        else:
+            orphan_kinds[key] = "unproven"
+
+    keys: dict[str, str] = {}
+    review: dict[str, Json] = {}
+    changes: dict[str, Json] = {}
+    legacy_visible: set[str] = set()
+    for ident, script in current:
+        candidates = claims.get(ident, [])
+        notes = diagnostics.get(ident, [])
+        if len(candidates) == 1 and not any(
+            orphan_kinds[key] == "ambiguous" for key, _ in notes
+        ):
+            key = candidates[0]
+            keys[ident] = key
+            passage = passages[key]
+            if passage["rowId"] != ident:
+                changes[ident] = {
+                    "kind": "moved",
+                    "previousRowId": passage["rowId"],
+                    "previousRowNumber": passage["rowNumber"],
+                }
+            elif passage["script"] != script:
+                changes[ident] = {"kind": "formatting_only"}
+        elif candidates or notes or ident in repeated:
+            if candidates:
+                reason = "conflicting saved passage identities; reapprove"
+                for key in candidates:
+                    orphan_kinds[key] = "ambiguous"
+            elif ident in repeated:
+                reason = "script passage occurrence count changed; reapprove"
+            elif len(notes) == 1:
+                reason = notes[0][1]
+            else:
+                reason = "ambiguous script passage change; reapprove"
+            previous = {decisions[key]["state"] for key in candidates}
+            previous.update(decisions[key]["state"] for key, _ in notes)
+            review[ident] = {
+                "state": "needs_another_look",
+                "previousState": next(iter(previous))
+                if len(previous) == 1
+                else "undecided",
+                "reason": reason,
+            }
+            if reason == "script passage wording changed":
+                changes[ident] = {"kind": "wording_changed"}
+            if len(notes) == 1 and notes[0][1].startswith("legacy decision"):
+                legacy_visible.add(notes[0][0])
+        elif contexts and ident not in known_rows:
+            changes[ident] = {"kind": "new"}
+
+    orphans: list[Json] = []
+    consumed = set(keys.values()) | legacy_visible
+    for key, decision in sorted(
+        decisions.items(), key=lambda entry: int(entry[0].split("-")[1])
+    ):
+        if key in consumed:
+            continue
+        kind = orphan_kinds.get(key, "unproven")
+        passage = passages.get(key)
+        orphan: Json = {
+            "rowId": passage["rowId"] if passage else key,
+            "state": "needs_another_look",
+            "previousState": decision["state"],
+            "reason": "approved script passage is missing from the current analysis",
+            "scriptChange": {"kind": kind},
+        }
+        if kind == "ambiguous":
+            orphan["reason"] = (
+                "saved passage identity is ambiguous in the current analysis"
+            )
+        elif kind == "wording_changed":
+            orphan["reason"] = "saved script passage wording changed"
+        if decision["state"] == "take":
+            orphan["savedApproval"] = _saved_reference(decision["active"])
+        if passage:
+            orphan["savedScript"] = passage["script"]
+        orphans.append(orphan)
+    return DecisionProjection(keys, review, changes, orphans)
+
+
 def approved_performance(takes: Json, approvals: Json, sha: str) -> Json:
     """Render a script-ordered, fail-closed #47 handoff without mutating inputs.
 
     Only rows with state=take and validated active *and* alternate reads expose
     usable source ranges. Orphaned decisions are kept visible but never usable.
     """
-    validate_takes(takes)
-    validate_approvals(approvals)
+    projection = project_decisions(takes, approvals)
     current_source = source_identity(takes["video"], sha)
     pinned = approvals["source"]
     source_mismatch = pinned is not None and any(
@@ -1133,39 +1363,31 @@ def approved_performance(takes: Json, approvals: Json, sha: str) -> Json:
     )
     rate = frame_rate(takes["video"])
     entries: list[Json] = []
-    visible = {row["id"] for row in takes["rows"]}
     # Retain the fresh matched speech edges for the conservative join signal.
     timing: dict[str, tuple[Json, Json]] = {}
     for row in takes["rows"]:
         row_id = row["id"]
-        decision = approvals["decisions"].get(row_id)
+        key = projection.keys.get(row_id)
+        decision = approvals["decisions"].get(key)
         item: Json = {
             "rowId": row_id,
             "rowNumber": row["number"],
             "script": row["script"],
             "state": "undecided" if decision is None else decision["state"],
         }
+        if row_id in projection.changes:
+            item["scriptChange"] = projection.changes[row_id]
+        if row_id in projection.review:
+            item.update(projection.review[row_id])
         if decision is None:
             entries.append(item)
             continue
         if decision["state"] != "take":
-            passage = decision.get("passage")
-            reason: str | None = None
             if source_mismatch:
-                reason = "source recording or video timing changed"
-            elif passage is None:
-                reason = "legacy decision lacks script passage identity; reapprove"
-            elif passage["rowContext"] != row_context(takes) or (
-                passage["rowId"] != row_id
-                or passage["rowNumber"] != row["number"]
-                or passage["script"] != row["script"]
-            ):
-                reason = "script passage order or wording changed"
-            if reason is not None:
                 item.update(
                     state="needs_another_look",
                     previousState=decision["state"],
-                    reason=reason,
+                    reason="source recording or video timing changed",
                 )
             entries.append(item)
             continue
@@ -1223,32 +1445,13 @@ def approved_performance(takes: Json, approvals: Json, sha: str) -> Json:
                 }
             )
 
-    orphaned: list[Json] = []
-    for row_id, decision in sorted(
-        approvals["decisions"].items(),
-        key=lambda entry: int(entry[0].split("-")[1]),
-    ):
-        if row_id in visible:
-            continue
-        orphan: Json = {
-            "rowId": row_id,
-            "state": "needs_another_look",
-            "previousState": decision["state"],
-            "reason": "approved script passage is missing from the current analysis",
-        }
-        if decision["state"] == "take":
-            orphan["savedApproval"] = _saved_reference(decision["active"])
-            orphan["savedScript"] = decision["active"]["script"]
-        elif "passage" in decision:
-            orphan["savedScript"] = decision["passage"]["script"]
-        orphaned.append(orphan)
     return {
         "schemaVersion": PERFORMANCE_SCHEMA,
         "approvalRevision": approvals["revision"],
         "source": current_source,
         "rows": entries,
         "possibleAbruptJoins": joins,
-        "orphanedDecisions": orphaned,
+        "orphanedDecisions": projection.orphans,
     }
 
 
@@ -1266,6 +1469,16 @@ def approved_performance_text(report: Json) -> str:
     ]
     for row in report["rows"]:
         lines.append(f"{row['rowNumber']}. {row['rowId']}: {line(row['script'])}")
+        change = row.get("scriptChange", {})
+        kind = change.get("kind")
+        if kind == "moved":
+            lines.append(f"   MOVED from row {change['previousRowNumber']}")
+        elif kind == "formatting_only":
+            lines.append("   FORMATTING ONLY")
+        elif kind == "wording_changed":
+            lines.append("   WORDING CHANGED")
+        elif kind == "new":
+            lines.append("   NEW ROW — NEEDS RECORDING")
         state = row["state"]
         if state == "take":
             active = row["active"]
@@ -1297,6 +1510,7 @@ def approved_performance_text(report: Json) -> str:
         lines.append(
             f"ORPHANED DECISION {orphan['rowId']} "
             f"({orphan['previousState']}): {orphan['reason']}"
+            + (f" — {line(orphan['savedScript'])}" if "savedScript" in orphan else "")
         )
     if not report["possibleAbruptJoins"] and not report["orphanedDecisions"]:
         lines.append("No possible abrupt joins or orphaned decisions detected.")
