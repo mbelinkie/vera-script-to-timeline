@@ -48,7 +48,7 @@ One mark is off. **I01** draws a green frame around its two rows (r9 and r10), b
 
 Every wording and label fix in the brief is on screen as asked: the CR-O and O09 counts and lines, O03's badge, C12's and C13's titles and choices, CR-I's counts and "Deferred last review", C17a's four choices and its S05 Blocked line, and C14 without "Visual Undefined" (the spec's C14 entry now matches the screen).
 
-Four screens still differ from the spec, all outside the brief: O08's "Unbounded" copy, the extra offline line in C12 (S05), C07's single decision in #123, and three small items judged not worth an r14. They are listed below.
+Two screens still differ from the spec, both outside the brief: O08's "Unbounded" copy and the extra offline line in C12 (S05). Three smaller differences were judged not worth an r14. All are listed below.
 
 ## What still needs fixing
 
@@ -56,12 +56,11 @@ Only small things are left. None of them changes a card or a rule.
 
 ### Follow-up prompt for Claude Design (r14)
 
-> **#137 r14: four small fixes to r13.** Fix only what's below. Everything else in r13 stays as it is, including the mark rule, all r13 wording and the S03 rows.
+> **#137 r14: three small fixes to r13.** Fix only what's below. Everything else in r13 stays as it is, including the mark rule, all r13 wording and the S03 rows.
 >
 > 1. **I01: no green frame around the rows.** r13 draws a green frame around r9 and r10. Green means new, and these rows aren't new. Use the neutral frame C12 uses for `2 ROWS`, or no frame. The new clip keeps its green NEW outline, the "Continues after heading ↓" / "↑ Continued from before heading" labels, and its boxed values.
 > 2. **O08 "Unbounded" panel: use the spec's copy.** Replace "Resolve changed after this review opened, or VERA can't bound the conflict." and "No outbound update proceeds with unreviewed Resolve changes. Review them inbound first." with `VERA can't bound the conflict. Reconcile Resolve changes before updating the timeline.` Keep the action `Review Resolve changes`.
 > 3. **C12, S05, "New bridging Graphic offline": drop the extra line.** Remove "Media offline locally — not evidence of removal." above the Blocked text. Keep the spec's line `SENSOR RESPONSE · ONE EVENT is offline locally — this atomic merge is blocked. …`. The #123 side keeps its line; the spec gives no #123 copy here.
-> 4. **C07, #123 (only if the Producer chooses two decisions, see question 1 in the check):** show two independent decisions, labelled `Row location` and `Footage cut point`, each with Accept Resolve / Keep current script / Defer, as the spec's C07 section says. S05 stays one indivisible update.
 >
 > How to check: compare each screen with its section of `docs/prototypes/issue-128/paired-123-s05-scenario-content-spec.md`.
 
@@ -74,7 +73,7 @@ Only small things are left. None of them changes a card or a rule.
 
 ## Questions for the Producer
 
-1. **C07 in the #123 review: one decision or two?** The spec (from accepted #123 change 10) gives the row move and the cut-point move separate decisions, so you could keep the row where it was but take Resolve's new cut point. r13 and the rules give one decision for both, the same as S05. Two decisions let an editor split the change, which is rare in ordinary use, and cost a second decision row on screen and a partial-accept path in the backend. **Recommendation: one decision.** It is simpler, matches S05 and the rules, and loses only a rare case. If you agree, the spec's C07 section is updated to match and fix 4 drops out of r14.
+1. **C07 in the #123 review: one decision or two?** **Decided (Producer, December 10): one decision**, the same as S05 and the rules. r13 already shows it, and the spec's C07 section now says so. The spec had followed accepted #123 change 10, which gave the row move and the cut-point move separate decisions.
 2. **Should the Blocked status in the left panel stay red?** The new rule says red means gone. r13 keeps the Blocked badge and its reason box red, which is a status, not a change mark. **Recommendation: keep it red.** Red is the expected colour for "can't go ahead", and the rule is about marks on the rows.
 3. **r14 or accept r13 now?** The fixes left are small, but the app has to match the approved design exactly, so a wrong colour or line would carry into the build. **Recommendation: a short r14 with the prompt above, then approve.**
 

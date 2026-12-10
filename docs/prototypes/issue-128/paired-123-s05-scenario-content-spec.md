@@ -624,12 +624,12 @@ and newly revealed base picture remain neutral.
 - Summary: `Row moved · Footage cut point moves`.
 - S05 state: `Row updated · 2 edits`.
 - S05 consequence: `Planned for v4: move the row and move the Footage cut point as one indivisible update. Verification is still required.`
-- #123 axis labels: `Row location`; `Footage cut point`.
-- #123 presents two independent decisions because the row move and Footage
-  cut-point move are independently executable and verifiable. Either may be accepted,
-  kept or deferred without making the other unsafe. This follows accepted
-  #123 change 10; it is deliberately different from S05's indivisible
-  producer-authored row update.
+- #123: one decision for the row move and the Footage cut-point move
+  together (Accept Resolve / Keep current script / Defer), the same as S05's
+  single update. The Producer chose this on December 10, 2026, replacing the
+  two independent decisions (`Row location`; `Footage cut point`) of accepted
+  #123 change 10: splitting them is rare in ordinary use and would need a
+  second decision row and a partial-accept path.
 
 ### C08 · SHARED — Same-anchor replacement
 
