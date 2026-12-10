@@ -21,7 +21,7 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-z68-extras] [data-cmt-stash]"
+        "selector": "[data-df-family=\"z68-extras\"][data-cmt-stash]"
       },
       "note": "The Extras view (Stash, From the script) with nothing from the script in Stash: the seeded project stashes no script rows."
     },
@@ -45,7 +45,7 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-z68-extras] [data-cmt-stash]",
+        "selector": "[data-df-family=\"z68-extras\"][data-cmt-stash]",
         "unreachable": "The shared Harbor Lights seed stashes no script rows, so no saved Stash bundle has an original script gap to show."
       },
       "note": "The Extras view with saved script material grouped by the section it came from."
