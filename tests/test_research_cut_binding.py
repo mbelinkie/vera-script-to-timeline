@@ -67,7 +67,6 @@ def _cut(path: Path) -> Path:
     return path
 
 
-<<<<<<< HEAD
 @pytest.mark.parametrize(
     ("tail", "expected"),
     [
@@ -109,7 +108,8 @@ def test_cut_clock_marker_read_failure_is_not_absence(tmp_path: Path) -> None:
     video.symlink_to(target)
     with pytest.raises(OSError):
         cut_commits_transcript_clock(video)
-=======
+
+
 IDENTITY: Json = {
     "clipId": CLIP_ID,
     "clipVersion": 7,
@@ -310,7 +310,6 @@ def test_exact_cached_cut_clock_rejects_media_changed_during_probe(
     monkeypatch.setattr(binder, "inspect_media", probe)
     with pytest.raises(ValueError, match="changed during inspection"):
         read_cached_cut_clock(root, IDENTITY, MediaTools())
->>>>>>> origin/main
 
 
 def test_copy_verifies_selection_and_existing_bytes(tmp_path: Path) -> None:

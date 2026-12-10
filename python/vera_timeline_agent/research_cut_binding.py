@@ -126,14 +126,14 @@ def _verified_cut(
 
 
 def _read_clock_tail(video: Path, initial: tuple[int, int, int, int, int]) -> bytes:
-    """Read only the producer's fixed-size EOF box from the same regular file."""
+    """Read up to two fixed-size EOF boxes from the same regular file."""
     with os.fdopen(
         os.open(video, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb", buffering=0
     ) as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or _file_identity(info) != initial:
             raise ValueError("Research cut changed during clock inspection")
-        size = min(info.st_size, _CLOCK_BOX_SIZE)
+        size = min(info.st_size, 2 * _CLOCK_BOX_SIZE)
         stream.seek(-size, os.SEEK_END)
         tail = stream.read(size)
         if (
@@ -152,7 +152,9 @@ def cut_commits_transcript_clock(video: Path) -> bool:
     # The producer writes the transcript box last. A known offset box alone
     # is incomplete evidence, not a legacy cut. A damaged size/type header
     # must not turn a recognized clock UUID into a legacy fallback either.
-    return len(tail) == _CLOCK_BOX_SIZE and tail[8:24] in (
+    return len(tail) >= _CLOCK_BOX_SIZE and tail[
+        -_CLOCK_BOX_SIZE + 8 : -_CLOCK_BOX_SIZE + 24
+    ] in (
         _TRANSCRIPT_CLOCK_UUID,
         _AUDIO_OFFSET_UUID,
     )
@@ -267,26 +269,10 @@ def _verified_clock_evidence(
             ).digest()
         )
     try:
-<<<<<<< HEAD
-        if _read_clock_tail(video, initial) != expected:
+        tail = _read_clock_tail(video, initial)
+        if not tail.endswith(expected):
             return None
     except (OSError, ValueError):
-=======
-        with os.fdopen(
-            os.open(video, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
-        ) as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or _file_identity(info) != initial:
-                return None
-            stream.seek(-min(info.st_size, 112), os.SEEK_END)
-            tail = stream.read(112)
-            if (
-                not tail.endswith(expected)
-                or _file_identity(os.fstat(stream.fileno())) != initial
-            ):
-                return None
-    except OSError:
->>>>>>> origin/main
         return None
     return clock, offset if offset_box and tail == offset_box + expected else None
 
