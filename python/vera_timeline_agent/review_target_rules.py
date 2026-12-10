@@ -589,3 +589,118 @@ def outbound_cards(
             card.update(disposition="selected", blockedReason=None)
     extra = {"newerVersion": bool(future.get("newerScriptVersion"))}
     return cards, extra
+
+
+# --------------------------------------------------------------------------
+# T23: change marks (#137 design-fix brief, fix 5)
+#
+# Only the newer side is marked: the inbound review marks the Resolve view, the
+# outbound review marks the Script view, and a conflict (#123 C17) marks each
+# view's own change against the last agreed version. Green means new, red means
+# gone, and red is used for nothing else. "Footage may be too short" is amber.
+# The kinds below are what a review screen may draw; each has one colour.
+
+GREEN, RED, AMBER = "green", "red", "amber"
+MARK_COLOUR = {
+    "card-new": GREEN,  # card keeps its type fill; heavy green outline + NEW tag
+    "graphic-new": GREEN,  # new transparent Graphic: dashed green outline + NEW
+    "card-removed": RED,  # heavy red outline + REMOVED tag, crossed and faded
+    "box": GREEN,  # changed start, end, duration, words, framing or bed cap
+    "strike": RED,  # cut words
+    "strip-new": GREEN,  # a return strip that is new
+    "row-new": GREEN,  # added or merged row
+    "row-removed": RED,
+    "moved-from": RED,  # "Moved from here"
+    "moved-to": GREEN,  # "Moved here"
+    "music-new": GREEN,  # bar stays purple; chip outline + NEW
+    "music-removed": RED,  # faded dashed bar, struck title, REMOVED
+    "section-removed": RED,
+    "section-renamed": GREEN,
+    "too-short": AMBER,  # advisory, not a change
+}
+INBOUND_VIEW, OUTBOUND_VIEW = "RESOLVE", "SCRIPT"
+
+# What the marked view of each example must show, by mark kind. Every changed
+# start, end or duration also gets a box; the lists name the kinds each example
+# must contain at least once, not every element.
+_SHARED_MARKS: dict[str, list[str]] = {
+    "C01": ["box"],
+    "C02": ["strike", "box", "card-new", "strip-new"],
+    "C03a": ["box"],
+    "C03b": ["box"],
+    "C04": ["row-new"],
+    "C05": ["row-removed"],
+    "C06": ["moved-from", "moved-to"],
+    "C07": ["moved-from", "moved-to", "box"],
+    "C08": ["card-removed", "card-new"],
+    "C09": ["card-new", "box", "strip-new"],
+    "C10": ["graphic-new"],
+    "C11": ["card-removed"],
+    "C12": ["row-new", "graphic-new"],
+    "C13": ["card-new", "card-removed", "box"],
+    "C14": ["card-new", "card-removed"],
+    "C15a": ["music-new"],
+    "C15b": ["music-removed"],
+    "C15c": ["music-removed", "music-new"],
+    "C16": ["box"],
+    "C18": ["box"],
+}
+_INBOUND_MARKS: dict[str, list[str]] = {
+    "I01": ["card-new", "box", "too-short"],
+    "I02": ["card-new"],
+    "I03": ["card-new", "box"],
+    "I08": ["box"],
+}
+_OUTBOUND_MARKS: dict[str, list[str]] = {
+    "O02": ["box"],
+    "O03": ["box"],
+    "O05": ["row-new"],
+    "O07a": ["section-removed"],
+    "O07b": ["section-renamed"],
+    "O07c": ["moved-from", "moved-to"],
+}
+# Two-sided changes: each view marks its own change.
+_CONFLICT_MARKS: dict[str, dict[str, list[str]]] = {
+    "C17a": {"RESOLVE": ["box"], "SCRIPT": ["box"]},  # Graphic 1 end; new words
+    "C17b": {"RESOLVE": ["box"], "SCRIPT": ["box"]},  # each side's Graphic 1 end
+}
+_COMBINED = {
+    "CR-I": ("inbound", ["C01", "C03a", "C08", "C17a", "I01", "I08"]),
+    "CR-O": ("outbound", ["C09", "C05", "C01", "C16"]),
+}
+
+
+def _union(lists: Iterable[Sequence[str]]) -> list[str]:
+    out: list[str] = []
+    for kinds in lists:
+        out += [k for k in kinds if k not in out]
+    return out
+
+
+def expected_marks(example: str, review: str) -> dict[str, list[str]]:
+    """T23: the mark kinds each view of an example must show; [] means plain.
+
+    ``review`` is "inbound" (#123) or "outbound" (S05). Examples with no rows
+    (lifecycle, connection, render and result panels) are plain in both views.
+    """
+    if example in _COMBINED:
+        side, members = _COMBINED[example]
+        if side != review:
+            return {INBOUND_VIEW: [], OUTBOUND_VIEW: []}
+        views = [expected_marks(m, review) for m in members]
+        return {
+            view: _union(v[view] for v in views)
+            for view in (INBOUND_VIEW, OUTBOUND_VIEW)
+        }
+    marked = INBOUND_VIEW if review == "inbound" else OUTBOUND_VIEW
+    plain = OUTBOUND_VIEW if marked == INBOUND_VIEW else INBOUND_VIEW
+    if example in _CONFLICT_MARKS:
+        both = _CONFLICT_MARKS[example]
+        if review == "inbound":
+            return {view: list(kinds) for view, kinds in both.items()}
+        # S05 shows the script's own change; Resolve's is reviewed inbound first.
+        return {OUTBOUND_VIEW: list(both[OUTBOUND_VIEW]), INBOUND_VIEW: []}
+    table = _SHARED_MARKS | (
+        _INBOUND_MARKS if review == "inbound" else _OUTBOUND_MARKS
+    )
+    return {marked: list(table.get(example, [])), plain: []}

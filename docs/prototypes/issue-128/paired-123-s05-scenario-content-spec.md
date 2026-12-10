@@ -463,7 +463,7 @@ below supplies the literal words, media and consequence copy.
 | C11 | r7 | r6 / r8; On Camera sibling remains | Default |
 | C12 | r8+r9 merge | r7 / r10; maximum connector density and long label | Default; new bridging Graphic offline |
 | C13 | clips in adjacent r6/r7 trade rows | r5 / r8 | Default |
-| C14 | r21 | r20 / r22; VO with Visual Undefined → OC | Default; presenter visibility ambiguous |
+| C14 | r21 | r20 / r22; VO over two Footage clips → OC | Default; presenter visibility ambiguous |
 | C15a | M1 added across r8–r10 | r7 / r11; crosses into `Following the Evidence` | Default |
 | C15b | M1 removed across r8–r10 | r7 / r11 | Default |
 | C15c | M1 moves from r8–r10 to r13–r15 | source r7/r11; destination r12/r16; unique anchors; no M2 overlap | Default |
@@ -735,8 +735,9 @@ and newly revealed base picture remain neutral.
 
 - Rows: r20, **r21**, r22.
 - Title: `Voice Over → On Camera`.
-- Older: `Voice Over · Visual Undefined`.
-- Newer: `On Camera · Wide`.
+- Older: `Voice Over`, over two Footage clips (`maintenance-report_0921.mov`,
+  `debris-at-opening_0922.mov`).
+- Newer: `On Camera · Wide`; both Footage clips are removed (Producer, Dec 9).
 - Narration: r21, unchanged.
 - Summary: `Presenter becomes visible · narration unchanged`.
 - #123 evidence note: `Presenter visibility verified in program video.`

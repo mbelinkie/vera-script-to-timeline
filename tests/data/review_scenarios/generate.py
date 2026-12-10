@@ -1074,7 +1074,7 @@ def define() -> None:
         "C10": ("Transparent Graphic added", ["r2"], [script_C10], [resolve_C10], {}),
         "C11": ("One visual removed", ["r7"], [script_C11], [resolve_C11], {}),
         "C12": (
-            "Two rows merged beneath a Graphic",
+            "2 rows merged beneath a Graphic",
             ["r8"],
             [script_C12],
             [resolve_C12],
@@ -1086,7 +1086,7 @@ def define() -> None:
                 "only the new spanning Graphic.",
             },
         ),
-        "C13": ("Two clips trade rows", ["r6", "r7"], [script_C13], [resolve_C13], {}),
+        "C13": ("2 Footage clips trade rows", ["r6", "r7"], [script_C13], [resolve_C13], {}),
         "C14": (
             "Voice Over to On Camera; two Footage removed",
             ["r21"],
@@ -1179,9 +1179,8 @@ def define() -> None:
                 "blocked",
                 "Resolve changed this row too. Review Resolve changes first.",
             ),
-            note="The r11/r12 design shows four choices; the spec lists only "
-            "Combine, which is an open Producer question. Outbound route "
-            "'Review Resolve changes'.",
+            note="r13 shows four choices (Producer decision, Dec 10). Outbound "
+            "route 'Review Resolve changes'.",
         ),
     )
     EXAMPLES["C17a"]["design"]["inbound"]["state"] = "both_compatible"
