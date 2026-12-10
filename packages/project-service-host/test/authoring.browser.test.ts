@@ -828,6 +828,109 @@ describe("browser authoring over the local project service", () => {
     await rm(directory, { recursive: true, force: true });
   });
 
+  it("#1394 keeps visible Library catalogs and uses one held count-only read on hidden tabs", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      const projectId = await createProject(page, origin, "Library badge count-only browser fixture");
+      const seeded = documentFixture(projectId);
+      const narration = seeded.document.activeDraft.blocks.find((block) => block.type === "narration");
+      const slot = narration?.type === "narration" ? narration.primaryVisualSequence?.slots[0] : undefined;
+      if (!slot || slot.kind !== "content" || slot.payload.kind !== "visual") {
+        throw new Error("count-only browser fixture has no saved visual slot");
+      }
+      slot.payload.researchClip = snapshotResearchCandidateV2(loggedClip);
+      await saveDocumentFixture(page, projectId, seeded.document);
+
+      const observed: Array<{ path: string; method: string }> = [];
+      page.on("request", (request) => {
+        const url = new URL(request.url());
+        if (url.pathname.startsWith("/authoring/")) observed.push({ path: url.pathname + url.search, method: request.method() });
+      });
+      const countPath = `/authoring/research/${projectId}/library-counts`;
+      const countPattern = `**${countPath}`;
+      const researchPaths = () => observed.filter(({ path }) => path.startsWith(`/authoring/research/${projectId}/`))
+        .map(({ path }) => path);
+      const assertNoWrites = () => expect(observed.filter(({ path }) => path.startsWith("/authoring/"))
+        .every(({ method }) => method === "GET")).toBe(true);
+
+      // Default Library is visible: keep the existing full clip and quote reads.
+      await page.goto(`${origin}/next/?project=${projectId}`);
+      await expect(page.locator("#next-frame")).toHaveAttribute("data-state", "ready");
+      expect(researchPaths()).toContain(`/authoring/research/${projectId}/projects`);
+      expect(researchPaths()).toContain(`/authoring/research/${projectId}/projects/${loggedClip.projectId}/clips`);
+      expect(researchPaths()).toContain(`/authoring/research/${projectId}/projects/${loggedClip.projectId}/quotes?offset=0`);
+      expect(researchPaths()).not.toContain(countPath);
+      await expect(page.locator("[data-foot-btn]")).toHaveAttribute("aria-label",
+        "Library, 3 quotes and 1 clips. Closes the library panel.");
+      await expect(page.locator("[data-fpcount]")).toHaveText("4");
+      assertNoWrites();
+
+      // Stash holds the count GET. The page must not reach ready before it settles.
+      observed.length = 0;
+      let releaseCount: () => void = () => undefined;
+      const countGate = new Promise<void>((resolve) => { releaseCount = resolve; });
+      await page.route(countPattern, async (route) => { await countGate; await route.continue(); });
+      const countRequest = page.waitForRequest((request) => new URL(request.url()).pathname === countPath);
+      await page.goto(`${origin}/next/?project=${projectId}&z11-state=stash`);
+      await countRequest;
+      await expect(page.locator("#next-frame")).toHaveAttribute("data-state", "loading");
+      releaseCount();
+      await expect(page.locator("#next-frame")).toHaveAttribute("data-state", "ready");
+      await page.unroute(countPattern);
+      expect(researchPaths()).toEqual([countPath]);
+      await expect(page.locator("[data-foot-btn]")).toHaveAttribute("aria-label",
+        "Library, 3 quotes and 1 clips. Opens the library panel.");
+      await expect(page.locator("[data-fpcount]")).toHaveText("4");
+      await expect(page.locator("[data-undo]")).toBeVisible();
+      assertNoWrites();
+
+      const beforeResize = observed.length;
+      await page.setViewportSize({ width: 1024, height: 768 });
+      await expect(page.locator("#next-z11-row2 [data-df-variant]")).toHaveAttribute("data-df-variant", "1024x768");
+      expect(observed.length).toBe(beforeResize);
+
+      // Comments is also hidden and uses the same count-only route, not either catalog.
+      observed.length = 0;
+      await page.goto(`${origin}/next/?project=${projectId}&z11-state=comments`);
+      await expect(page.locator("#next-frame")).toHaveAttribute("data-state", "ready");
+      expect(researchPaths()).toEqual([countPath]);
+      await expect(page.locator("[data-foot-btn]")).toHaveAttribute("aria-label",
+        "Library, 3 quotes and 1 clips. Opens the library panel.");
+      assertNoWrites();
+
+      // A denied count remains unknown rather than becoming an empty Library.
+      observed.length = 0;
+      await page.route(countPattern, (route) => route.fulfill({ status: 403, contentType: "application/json",
+        body: JSON.stringify({ error: "research_project_forbidden" }) }));
+      await page.goto(`${origin}/next/?project=${projectId}&z11-state=stash`);
+      await expect(page.locator("#next-frame")).toHaveAttribute("data-state", "ready");
+      expect(researchPaths()).toEqual([countPath]);
+      await expect(page.locator("[data-foot-btn]")).toHaveAttribute("aria-label",
+        "Library, count unavailable. Opens the library panel.");
+      expect(await page.locator("[data-fpcount]").count()).toBe(0);
+      assertNoWrites();
+      await page.unroute(countPattern);
+
+      // Actual Viewer chrome overrides a requested hidden preview state.
+      observed.length = 0;
+      const accessPattern = `**/authoring/projects/${projectId}/access`;
+      await page.route(accessPattern, (route) => route.fulfill({ status: 200, contentType: "application/json",
+        body: JSON.stringify({ actorId: randomUUID(), role: "viewer", membershipVersion: 1 }) }));
+      await page.goto(`${origin}/next/?project=${projectId}&z11-state=stash`);
+      await expect(page.locator("#next-frame")).toHaveAttribute("data-state", "ready");
+      await page.unroute(accessPattern);
+      expect(researchPaths()).toContain(`/authoring/research/${projectId}/projects/${loggedClip.projectId}/clips`);
+      expect(researchPaths()).toContain(`/authoring/research/${projectId}/projects/${loggedClip.projectId}/quotes?offset=0`);
+      expect(researchPaths()).not.toContain(countPath);
+      await expect(page.locator("[data-foot-btn]")).toHaveAttribute("aria-label",
+        "Library, 3 quotes and 1 clips. Closes the library panel.");
+      assertNoWrites();
+    } finally {
+      await page.close();
+    }
+  }, 90_000);
+
   it("#700 names the app Authoring on home and saved-script entry points", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();

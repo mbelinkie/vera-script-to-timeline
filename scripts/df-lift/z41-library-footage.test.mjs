@@ -135,6 +135,43 @@ test("Z41 catalog uses existing authorized GET closure only after valid saved re
   assert.ok(calls.every(([path])=>!path.includes("/research/")));
 });
 
+test("Z41 skips full catalogs for hidden Stash and Comments but a real Viewer keeps the Library read", async () => {
+  for (const state of ["stash", "comments"]) {
+    const savedProject = { project: { projectId: t }, head: { document: doc }, headerContext: { role: "producer" } };
+    const paths = [];
+    await descriptor.read({ savedProject, params: new URLSearchParams(`z11-state=${state}`) }, async path => {
+      paths.push(path);
+      throw new Error("hidden Library must not request the clip catalog");
+    });
+    assert.deepEqual(paths, [], `${state} does not fetch the full clip catalog`);
+    assert.equal(savedProject.libraryFootage, undefined);
+  }
+
+  const savedProject = { project: { projectId: t }, head: { document: doc }, headerContext: { role: "viewer" } };
+  const paths = [];
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const reading = descriptor.read({ savedProject, params: new URLSearchParams("z11-state=stash") }, async path => {
+    paths.push(path);
+    if (path.endsWith("/projects")) return response({ projects: [{ id: a }] });
+    return await held;
+  });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(paths, [
+    "/authoring/research/" + t + "/projects",
+    "/authoring/research/" + t + "/projects/" + a + "/clips",
+  ], "Viewer role overrides the requested Stash preview and preserves the visible catalog read");
+  let settled = false;
+  reading.then(() => { settled = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(settled, false, "the visible clip catalog read remains awaited");
+  assert.equal(savedProject.libraryFootage, undefined);
+  release(response({ clips: [clip] }));
+  await reading;
+  assert.equal(savedProject.libraryFootage.status, "available");
+  assert.equal(savedProject.libraryFootage.cards.length, 1);
+});
+
 class Node {
   constructor(tag){ this.tag=tag; this.attrs={}; this.children=[]; }
   setAttribute(k,v){this.attrs[k]=v;}

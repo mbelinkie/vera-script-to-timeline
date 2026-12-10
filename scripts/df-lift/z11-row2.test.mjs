@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { activeCommentCount, libraryCount, row2Bindings, row2Counts, row2OmittedBadges, row2Selected, row2State, row2States, row2Tab, savedStashCount, tabAddress } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
 import { mountRow2, renderRow2 } from "../../packages/project-service-host/browser/next/z11-row2.js";
+import row2Region from "../../packages/project-service-host/browser/next/20-z11-row2.region.js";
 
 const base = { schemaVersion: "script-document/v2" };
 const saved = {
@@ -66,6 +67,8 @@ test("Z11 counts come from the real catalogs and comment groups, or stay unknown
   const original = structuredClone(project);
   assert.deepEqual(row2Counts(project, available(4)), { library: { quotes: 4, clips: 10 }, stash: 5, comments: 3, contributions: null });
   assert.deepEqual(row2Counts(project), { library: null, stash: 5, comments: 3, contributions: null });
+  assert.deepEqual(row2Counts(project, null, { quotes: 0, clips: 0 }), { library: { quotes: 0, clips: 0 }, stash: 5, comments: 3, contributions: null });
+  assert.deepEqual(row2Counts(project, null, null), { library: null, stash: 5, comments: 3, contributions: null });
   assert.deepEqual(row2Counts(undefined), unknown);
   assert.deepEqual(project, original);
 });
@@ -220,4 +223,78 @@ test("Z11 viewer chrome follows only the real role", () => {
   assert.equal(row2Selected("viewer", "stash"), "role-viewer");
   assert.equal(row2Selected("producer", "stash"), "stash");
   assert.equal(row2Selected("producer", "bogus"), "default");
+});
+
+test("Z11 Stash and Comments pre-read only the count route; the actual Viewer keeps Library visible", async () => {
+  const makeSaved = (role = "producer") => ({
+    project: { projectId: "00000000-0000-4000-8000-000000000005" },
+    head: { document: { ...base, projectId: "00000000-0000-4000-8000-000000000005" } },
+    headerContext: { role },
+  });
+  for (const state of ["stash", "comments"]) {
+    const savedProject = makeSaved();
+    const paths = [];
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    const reading = row2Region.read({ savedProject, params: new URLSearchParams(`z11-state=${state}`) }, async (path) => {
+      paths.push(path);
+      return await held;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(paths, ["/authoring/research/00000000-0000-4000-8000-000000000005/library-counts"]);
+    assert.equal(savedProject.libraryBadgeCounts, null);
+    let settled = false;
+    reading.then(() => { settled = true; });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, false, `${state} pre-read remains held until the count response`);
+    release(Response.json({ quotes: 0, clips: 0 }));
+    await reading;
+    assert.deepEqual(savedProject.libraryBadgeCounts, { quotes: 0, clips: 0 });
+    assert.deepEqual(row2Counts(savedProject, null, savedProject.libraryBadgeCounts).library, { quotes: 0, clips: 0 });
+  }
+
+  for (const [role, state] of [["producer", null], ["viewer", "stash"], ["viewer", "comments"]]) {
+    const savedProject = makeSaved(role);
+    const paths = [];
+    await row2Region.read({ savedProject, params: new URLSearchParams(state ? `z11-state=${state}` : "") }, async path => {
+      paths.push(path);
+      return Response.json({ quotes: 1, clips: 2 });
+    });
+    assert.deepEqual(paths, [], `${role} with ${state ?? "default"} state must keep the visible Library catalog path`);
+    assert.equal(savedProject.libraryBadgeCounts, undefined);
+  }
+});
+
+test("Z11 hidden mount consumes the count projection without fetching quotes and preserves Undo", () => {
+  const fetches = [], cleanup = [], clickListeners = new Set();
+  const view = {
+    location: { href: "http://127.0.0.1:4000/next/?project=00000000-0000-4000-8000-000000000005&z11-state=stash", assign() {} },
+    localStorage: { getItem: () => "" },
+    fetch: async path => { fetches.push(path); throw new Error("hidden Library must not fetch the quote catalog"); },
+  };
+  const document = { ...fakeDocument, defaultView: view };
+  const host = {
+    ownerDocument: document, children: [],
+    replaceChildren(...children) { this.children = children; },
+    contains(node) { return this.children.some(child => walk(child).includes(node)); },
+    addEventListener(type, fn) { assert.equal(type, "click"); clickListeners.add(fn); },
+    removeEventListener(type, fn) { assert.equal(type, "click"); clickListeners.delete(fn); },
+  };
+  const compact = { matches: false, addEventListener() {}, removeEventListener() {} };
+  const savedProject = {
+    project: { projectId: "00000000-0000-4000-8000-000000000005" },
+    head: { document: { ...base, projectId: "00000000-0000-4000-8000-000000000005" } },
+    headerContext: { role: "producer" }, libraryBadgeCounts: { quotes: 0, clips: 0 },
+  };
+  const result = row2Region.mount({ savedProject, document, compact, params: new URLSearchParams("z11-state=stash"),
+    requireSlot: () => host, defer: fn => cleanup.push(fn) });
+  assert.equal(result, undefined, "the hidden count was already awaited by the ordered pre-read");
+  assert.equal(fetches.length, 0);
+  const root = host.children[0];
+  assert.equal(marker(root, "data-foot-btn").attrs["aria-label"], "Library, empty. Opens the library panel.");
+  assert.equal(content(marker(root, "data-fpcount")), "0");
+  assert.ok(marker(root, "data-undo"), "the row's Undo control remains mounted");
+  for (const dispose of cleanup) dispose();
+  assert.equal(host.children.length, 0);
+  assert.equal(clickListeners.size, 0);
 });

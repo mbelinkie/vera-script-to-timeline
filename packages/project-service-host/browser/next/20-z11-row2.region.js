@@ -1,6 +1,8 @@
 import { mountRow2, row2StyleStates } from "./z11-row2.js";
 import { row2Counts, row2Selected, tabAddress } from "./z11-row2-data.js";
+import { readLibraryBadgeCounts } from "./z11-library-counts.js";
 import { authorizedQuoteCatalog } from "./z42-catalog.js";
+import { shouldMountLibrary } from "./z40-library.js";
 import { decorateUndo } from "./z50-typing.js";
 import { mountUndoMenu } from "./z50-undo-menu.js";
 
@@ -14,6 +16,15 @@ export default {
     "z11-row2.css",
   ],
   styleStates: ctx => row2StyleStates(selected(ctx)),
+  async read(ctx, get) {
+    const saved = ctx.savedProject;
+    if (!saved || shouldMountLibrary(ctx)) return;
+    // A hidden Library needs only the badge projection. Unknown remains null;
+    // known zero is retained as a real count pair.
+    saved.libraryBadgeCounts = null;
+    saved.libraryBadgeCounts = await readLibraryBadgeCounts(get, saved.project.projectId,
+      () => ctx.savedProject === saved);
+  },
   prepare(ctx) {
     // Z10 composes both prepared anchors under the lifted product nav.
     ctx.anchor("row2", "div", "next-z11-row2");
@@ -26,7 +37,9 @@ export default {
     // DF-50: a writable session's Undo is wired (title, enabled state, click).
     const edits = ctx.edits?.writable ? ctx.edits : null;
     const menu = edits ? mountUndoMenu(host, edits, ctx.compact) : null;
-    const row = mountRow2(host, selected(ctx), row2Counts(saved), ctx.compact,
+    const libraryVisible = shouldMountLibrary(ctx);
+    const row = mountRow2(host, selected(ctx), row2Counts(saved, null,
+      libraryVisible ? undefined : saved.libraryBadgeCounts), ctx.compact,
       tab => view.location.assign(tabAddress(view.location.href, tab)),
       edits ? root => { decorateUndo(root, edits); menu.decorate(); } : undefined);
     const controller = new AbortController();
@@ -37,8 +50,11 @@ export default {
       host.addEventListener("click", undo);
       ctx.defer(() => host.removeEventListener("click", undo));
     }
+    // Hidden Stash/Comments already awaited the count-only pre-read above.
+    // Keep the existing full quote catalog path only while Library is visible.
+    if (!libraryVisible) return;
     // The Library count needs the quote catalog too: the same authorized read
-    // Z42 makes. Until it settles (or if it fails) the count is left out.
+    // Z42 makes. Until it settles (or if it fails) the visible-path count is left out.
     let proof = "";
     try { proof = view.localStorage.getItem("vera.authoring.sessionProof") ?? ""; } catch { /* Account mode does not need local storage. */ }
     const current = () => !controller.signal.aborted && ctx.savedProject === saved;
