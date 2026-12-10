@@ -219,9 +219,9 @@ it("keeps the core reader free of region-specific options and region modules (#1
   const declaration = await readFile(new URL("../browser/next/read-project.d.ts", import.meta.url), "utf8");
   // The only options the core reader accepts are the core header and picture-header reads.
   const destructured = /export async function readProjectSession\([^)]*?\{([^}]*)\}\s*=\s*\{\}\)/u.exec(source)?.[1];
-  expect(destructured?.split(",").map(option => option.split("=")[0].trim()).filter(Boolean))
+  expect(destructured?.split(",").map(option => option.split("=")[0]?.trim()).filter(Boolean))
     .toEqual(["includeHeaderContext", "includePictureHeaders"]);
-  expect(/type ReadOptions = \{([^}]*)\}/u.exec(declaration)?.[1].split(";").map(option => option.split("?")[0].trim()).filter(Boolean))
+  expect(/type ReadOptions = \{([^}]*)\}/u.exec(declaration)?.[1]?.split(";").map(option => option.split("?")[0]?.trim()).filter(Boolean))
     .toEqual(["includeHeaderContext", "includePictureHeaders"]);
   // Regions own their reads: no region module is imported, statically or lazily, by the core reader.
   expect(source).not.toMatch(/\bimport\b[^;]*["']\.\/z\d/u);
