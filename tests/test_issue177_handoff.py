@@ -186,7 +186,7 @@ def test_stdlib_bootstrap_retains_unique_refusals(tmp_path: Path) -> None:
     )
     first, second, third = launch(release), launch(release), launch(release)
     assert first.stdout != second.stdout != third.stdout
-    assert len(list(evidence.glob("started-*.json"))) == 1
+    assert len(list(evidence.glob("started-*.json"))) == 1, first.stdout
     assert len(list(evidence.glob("bootstrap-refusal-*.json"))) == 2
     for replay in (second, third):
         assert json.loads(replay.stdout)["status"] == "workflow_v2_launcher_failed"
@@ -222,7 +222,7 @@ def test_bootstrap_ignores_finder_metadata_but_still_checks_release(
     )
     output = launch(release).stdout
     assert "installed source inventory differs from release" not in output
-    assert len(list(evidence.glob("started-*.json"))) == 1
+    assert len(list(evidence.glob("started-*.json"))) == 1, output
 
 
 @pytest.mark.parametrize(
