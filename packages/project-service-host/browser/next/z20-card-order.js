@@ -81,12 +81,15 @@ export const compareSavedStarts = (a, b) =>
   a.start - b.start || Number(b.primary) - Number(a.primary) || a.id.localeCompare(b.id);
 
 // r36 ordinals(): the one number a visual carries on its card, its label, its
-// prose bracket and its connector lane. Rows with spoken words (bracketed
-// directions are not words) number their visuals in saved start order, primary
+// prose bracket and its connector lane. Rows with spoken words number their
+// visuals in saved start order, primary
 // before overlay at equal starts; a visual with no resolved start follows, in
 // stored order. On Camera, Visual Undefined and returns are never numbered.
 export function visualOrdinals(row, savedDocument) {
-  const words = String(row?.text ?? "").replace(/\[[^\]]*\]/gu, " ").trim();
+  // Spoken words are the saved tokens' spoken flag, as brackets and lanes read
+  // it (typed square brackets stay spoken); text only when tokens are absent.
+  const words = Array.isArray(row?.tokens) ? row.tokens.some(token => token.spoken !== false)
+    : !!String(row?.text ?? "").replace(/\[[^\]]*\]/gu, " ").trim();
   if (row?.type !== "narration" || row.plainDirection || !words) return new Map();
   const numbered = payload => !["on_camera", "undefined"].includes(payload?.kind);
   const sorted = savedOccurrences(row, savedDocument).map((item, index) => ({ ...item, index }))

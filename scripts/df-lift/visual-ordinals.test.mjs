@@ -83,3 +83,15 @@ test("connectorRow without a document keeps the shared numbering", () => {
   const block = row([slot("u1", undefinedVisual("u"), 0), slot("s1", visual("still", "image"), 3)]);
   assert.deepEqual(connectorRow(block).map(range => [range.occurrenceId, range.ordinal]), [["s1", 1]]);
 });
+
+test("a row typed entirely in square brackets keeps spoken tokens, so its bracketed visual is numbered", () => {
+  const block = row([slot("s1", visual("dawn", "image"), 0)]);
+  block.text = "[" + block.text.slice(1, -1) + "]";
+  block.tokens[0].value = "[" + block.tokens[0].value.slice(1);
+  const last = block.tokens.at(-1);
+  last.value = last.value.slice(0, -1) + "]";
+  const document = doc(block);
+  // Brackets and lanes go by the saved tokens' spoken flag, so the number must too.
+  assert.deepEqual(connectorRow(block, document).map(range => [range.occurrenceId, range.ordinal]), [["s1", 1]]);
+  assert.deepEqual(Object.fromEntries(primaryOrdinals(block, document)), { s1: 1 });
+});
