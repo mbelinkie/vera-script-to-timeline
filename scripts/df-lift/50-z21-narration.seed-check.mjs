@@ -86,7 +86,7 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
     assert.equal(observed.rightProse, false);
     assert.equal(observed.block, row.id);
     assert.equal(observed.strip, row.id);
-    const editable = writable && row.type === "narration";
+    const editable = writable && row.type === "narration" && row.state === "active" && row.plainDirection !== true;
     assert.equal(observed.readOnly, editable ? null : "true");
     const kind = row.type === "direction" || row.plainDirection ? "Stage direction" : "Narration";
     assert.match(observed.label, new RegExp("^" + kind + (editable ? ", editable" : "") + ": .", "u"));

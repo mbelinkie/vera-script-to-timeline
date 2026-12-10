@@ -94,7 +94,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         refusal = "";
         const block = blockOf(rowId);
         const edit = textEdit(before, after);
-        if (failure === "conflict" || block?.type !== "narration" || block.text !== before || !edit) {
+        // edit_narration_text takes only active ordinary narration rows.
+        const typable = block?.type === "narration" && block.state === "active" && block.plainDirection !== true;
+        if (failure === "conflict" || !typable || block.text !== before || !edit) {
           return { ok: false, message: failure === "conflict" ? conflictSave : "This text changed before the edit was saved." };
         }
         const command = { kind: "edit_narration_text", rowId, ...edit, editId: newId() };

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { createScriptWriter, textEdit, undoTitle } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 
 const projectId = "11111111-2222-4333-8444-555555555555";
-const row = (id, text) => ({ id, type: "narration", text });
+const row = (id, text) => ({ id, type: "narration", state: "active", text });
 const doc = (...rows) => ({ projectId, activeDraft: { blocks: rows } });
 
 // A fake Authoring host: /authoring/command splices the row text exactly as
@@ -158,4 +158,11 @@ test("a paragraph break is its own Undo step with r36's label", async () => {
   await w.edit("r1", "The harbor\n light", "The harbor light", { typing: true });
   assert.equal(undoTitle(w.read()), "Undo Remove paragraph break (Cmd/Ctrl+Z)");
   assert.equal(w.read().undo.length, 2);
+});
+
+test("plain-direction and inactive rows are refused before any request", async () => {
+  const { w, fake } = writer({}, doc({ ...row("r1", "[beat]"), plainDirection: true }, { ...row("r2", "is green."), state: "excluded" }));
+  assert.equal((await w.edit("r1", "[beat]", "[beats]")).ok, false);
+  assert.equal((await w.edit("r2", "is green.", "is green!")).ok, false);
+  assert.equal(fake.calls.length, 0);
 });

@@ -44,8 +44,10 @@ function narrationWords(runs) {
 
 export function createNarrationRow(document, row, viewport, template = defaultTemplate, options = {}) {
   const direction = row.type === "direction" || row.plainDirection;
-  // DF-50: a writable session types into narration rows (r36 proseAria "…, editable: ").
-  const editable = !!options.editable && !options.viewer && row.type === "narration";
+  // DF-50: a writable session types into active ordinary narration rows (r36 proseAria
+  // "…, editable: "); edit_narration_text refuses plain-direction and inactive rows.
+  const editable = !!options.editable && !options.viewer && row.type === "narration" &&
+    row.state === "active" && row.plainDirection !== true;
   const kind = (direction ? "Stage direction" : "Narration") + (editable ? ", editable" : "");
   const paragraph = template.instantiate(document, viewport, {
     "0:aria-multiline": "true",
