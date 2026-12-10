@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { createAuthoringHandler } from "../src/authoring.js";
-import type { ProblemReportConfig } from "../src/problem-reports.js";
+import { problemReportsFromEnvironment, type ProblemReportConfig } from "../src/problem-reports.js";
+import { serveQaFromEnvironment } from "../src/serve.js";
 import { accountFixture } from "./account-fixture.js";
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -61,8 +62,10 @@ it("files a member's report with server-owned context and refuses everyone else"
       title: "The timeline froze",
       labels: ["source:in-app-report", "mode:authoring"],
       body: [
+        "```text",
         "The timeline froze",
         "I had just added a row.",
+        "```",
         "",
         "---",
         "```text",
@@ -83,9 +86,9 @@ it("files a member's report with server-owned context and refuses everyone else"
     expect(github.issues[1]!.labels).toEqual(["source:in-app-report", "mode:research"]);
     expect(github.issues[1]!.body).toContain("\npage: /library ```\n");
 
-    // Typed HTML must not be able to hide the server's context block under it.
+    // Typed HTML stays inside the description's fence, above the server's context block.
     expect((await send("editor", { description: "Crash <!--" })).status).toBe(201);
-    expect(github.issues[2]!.body).toMatch(/^Crash &lt;!--\n\n---\n```text\n/u);
+    expect(github.issues[2]!.body).toMatch(/^```text\nCrash <!--\n```\n\n---\n```text\n/u);
     expect(github.issues[2]!.body).toContain("\nrole: editor\n");
 
     expect((await send("outsider")).status).toBe(403);
@@ -169,3 +172,67 @@ it("accepts a report from the local app's own browser session only", async () =>
     { "x-vera-session": sessionProof, "sec-fetch-site": "cross-site" }))?.status).toBe(403);
   expect(forwarded).toEqual([["/v1/problem-reports", "Bearer local"]]);
 });
+
+it("files the description exactly as typed, fenced so it cannot hide the context block", async () => {
+  const { h, github, send } = await reportFixture();
+  try {
+    const typed = "Crash <!-- after `duration < 5`\n```\nstill mine";
+    expect((await send("editor", { description: typed })).status).toBe(201);
+    expect(github.issues[0]!.body).toBe([
+      "````text",
+      typed,
+      "````",
+      "",
+      "---",
+      "```text",
+      "mode: authoring",
+      "page: /next",
+      "app version: abc123",
+      "role: editor",
+      `project ID: ${h.projectId}`,
+      `reporter account ID: ${h.actors.editor!.principalId}`,
+      "```",
+    ].join("\n"));
+  } finally { await h.stop(); }
+}, 90_000);
+
+it("counts the 5,000-character limit in characters, as typed", async () => {
+  const { h, github, send } = await reportFixture();
+  try {
+    expect((await send("owner", { description: `🎬${"x".repeat(4999)}` })).status).toBe(201);
+    expect((await send("owner", { description: `${"x".repeat(5000)}\n` })).status).toBe(400);
+    expect((await send("owner", { description: `${"é".repeat(4999)}x` })).status).toBe(201);
+    expect((await send("owner", { context: { mode: "authoring", page: `/${"🎬".repeat(499)}`, appVersion: "1" } }))
+      .status).toBe(201);
+    expect(github.issues).toHaveLength(3);
+  } finally { await h.stop(); }
+}, 90_000);
+
+it("host startup takes the intake token from the environment and keeps it out of child processes", async () => {
+  const env: NodeJS.ProcessEnv = { VERA_INTAKE_GITHUB_TOKEN: "env-intake-token", VERA_INTAKE_REPOSITORY: "example/intake" };
+  expect(problemReportsFromEnvironment(env)).toEqual({ token: "env-intake-token", repository: "example/intake" });
+  expect(env).toEqual({ VERA_INTAKE_REPOSITORY: "example/intake" });
+  expect(problemReportsFromEnvironment({})).toEqual({});
+
+  // Startup reads it before anything else, so even a refused start leaves no token behind.
+  const refused: NodeJS.ProcessEnv = { VERA_INTAKE_GITHUB_TOKEN: "env-intake-token" };
+  await expect(serveQaFromEnvironment(refused)).rejects.toThrow();
+  expect(refused).toEqual({});
+
+  // The config it produces is what the handler sends to GitHub.
+  const github = fakeGitHub();
+  const h = await accountFixture(false, undefined, undefined, undefined, {
+    ...problemReportsFromEnvironment({ VERA_INTAKE_GITHUB_TOKEN: "env-intake-token" }),
+    fetch: github.config.fetch!,
+  });
+  try {
+    const sent = await h.request("/api/problem-reports", "owner", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ projectId: h.projectId, description: "Broken",
+        context: { mode: "authoring", page: "/next", appVersion: "1" } }),
+    });
+    expect(sent.status).toBe(201);
+    expect(github.requests).toEqual([{ url: "https://api.github.com/repos/mbelinkie/vera-intake/issues",
+      authorization: "Bearer env-intake-token" }]);
+  } finally { await h.stop(); }
+}, 90_000);

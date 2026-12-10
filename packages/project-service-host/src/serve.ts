@@ -17,7 +17,8 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, 
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { createAccountAuthoringHandler, type AccountMode } from "./account-session.js";
-import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, type ProblemReportConfig } from "./problem-reports.js";
+import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
+  type ProblemReportConfig } from "./problem-reports.js";
 import { listenQaHttp } from "./http.js";
 import { loadQaIdentity } from "./qa-identity.js";
 import { parseQaConfig, type QaConfig } from "./qa-config.js";
@@ -240,12 +241,7 @@ export async function serveQaFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
   authoring = false,
 ): Promise<QaRunningServer> {
-  const problemReports: ProblemReportConfig = {
-    ...(env.VERA_INTAKE_GITHUB_TOKEN && { token: env.VERA_INTAKE_GITHUB_TOKEN }),
-    ...(env.VERA_INTAKE_REPOSITORY && { repository: env.VERA_INTAKE_REPOSITORY }),
-  };
-  // Child processes such as the media worker inherit the environment; the token stays in this one.
-  delete env.VERA_INTAKE_GITHUB_TOKEN;
+  const problemReports = problemReportsFromEnvironment(env);
   try {
     const sha = execFileSync("git", ["rev-parse", "HEAD"], {
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],

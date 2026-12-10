@@ -39,22 +39,35 @@ function refuse(status: number, error: string, message: string): Response {
   return Response.json({ error, message }, { status });
 }
 
+/** Characters as the user sees them counted; `.length` would count an emoji as two. */
+function characters(value: string): number {
+  return Array.from(value).length;
+}
+
 /** One line of client-supplied context, so it cannot break out of the issue's context block. */
 function contextLine(value: unknown, max: number): string | null {
-  if (typeof value !== "string" || value.length > max) return null;
+  if (typeof value !== "string" || characters(value) > max) return null;
   return value.replace(/[\p{Cc}\u2028\u2029]+/gu, " ").trim() || null;
 }
 
 /** Reads only the fields a client may set; anything else, such as a role, is ignored. */
 function parseReport(input: unknown): ProblemReport | null {
   const body = input as { projectId?: unknown; description?: unknown; context?: Record<string, unknown> } | null;
-  const description = typeof body?.description === "string" ? body.description.trim() : "";
+  // Measured as sent, so trailing whitespace cannot stretch the limit.
+  const typed = typeof body?.description === "string" ? body.description : "";
+  const description = typed.trim();
   const mode = body?.context?.mode;
   const page = contextLine(body?.context?.page, 500);
   const appVersion = contextLine(body?.context?.appVersion, 100);
-  if (typeof body?.projectId !== "string" || !description || description.length > MAX_DESCRIPTION ||
+  if (typeof body?.projectId !== "string" || !description || characters(typed) > MAX_DESCRIPTION ||
       (mode !== "authoring" && mode !== "research") || !page || !appVersion) return null;
   return { projectId: body.projectId, description, mode, page, appVersion };
+}
+
+/** A code fence longer than any backtick run in `text`, so nothing typed can close it. */
+function fence(text: string): string {
+  const longest = Math.max(0, ...Array.from(text.matchAll(/`+/gu), (run) => run[0].length));
+  return "`".repeat(Math.max(3, longest + 1));
 }
 
 function title(description: string): string {
@@ -95,9 +108,13 @@ export function createProblemReportHandler(
       const slot = { actorId: principal.principalId, at };
       recent.push(slot);
 
+      // Fenced, the description is filed exactly as typed, and typed HTML or Markdown
+      // (such as an unclosed comment or fence) cannot hide the context block below.
+      const descriptionFence = fence(report.description);
       const body = [
-        // Typed HTML, such as an unclosed comment, must not hide the context block below.
-        report.description.replaceAll("<", "&lt;"),
+        `${descriptionFence}text`,
+        report.description,
+        descriptionFence,
         "",
         "---",
         "```text",
@@ -140,4 +157,17 @@ export function createProblemReportHandler(
       return refuse(503, "problem_reports_unavailable", "Your report couldn't be sent. Try again.");
     }
   };
+}
+
+/**
+ * Host startup's reading of the intake settings. The token is removed from `env` so
+ * child processes, such as the media worker, never inherit it.
+ */
+export function problemReportsFromEnvironment(env: NodeJS.ProcessEnv): ProblemReportConfig {
+  const config: ProblemReportConfig = {
+    ...(env.VERA_INTAKE_GITHUB_TOKEN && { token: env.VERA_INTAKE_GITHUB_TOKEN }),
+    ...(env.VERA_INTAKE_REPOSITORY && { repository: env.VERA_INTAKE_REPOSITORY }),
+  };
+  delete env.VERA_INTAKE_GITHUB_TOKEN;
+  return config;
 }
