@@ -23,9 +23,20 @@ const undoState = next => next.locator("#next-z11-row2 [data-undo]").evaluate(bu
   disabled: button.getAttribute("aria-disabled"), unwired: button.hasAttribute("data-z11-unwired"),
 }));
 const footNote = next => next.locator('#next-footer [data-zone="2"] [role="status"] .z50-foot-note').count();
-const saved = async next => {
-  await next.locator(frame + '[data-save="saved"]').waitFor({ timeout: 15_000 });
-  await next.evaluate(() => new Promise(resolve => setTimeout(resolve, 50)));
+// Settled: the writer is idle and its saved row holds the expected text.
+const settledAs = async (next, rowId, text) => {
+  await next.evaluate(async () => { globalThis.z50Edits = (await import("/next/app.js")).currentEdits; });
+  await next.waitForFunction(({ rowId, text }) => {
+    const state = globalThis.z50Edits();
+    return state?.save === "saved" && state.document.activeDraft.blocks.find(block => block.id === rowId)?.text === text;
+  }, { rowId, text }, { timeout: 15_000 }).catch(async error => {
+    const state = await next.evaluate(rowId => {
+      const state = globalThis.z50Edits();
+      return state && { save: state.save, message: state.message, undo: state.undo, revision: state.revision,
+        text: state.document.activeDraft.blocks.find(block => block.id === rowId)?.text.slice(-40) };
+    }, rowId);
+    throw new Error("Z50 not settled as " + JSON.stringify(text.slice(-40)) + ": " + JSON.stringify(state), { cause: error });
+  });
 };
 
 export default {
@@ -71,7 +82,7 @@ export default {
 
     // Typing: one saved edit, and one Undo step for the word.
     await next.keyboard.type(" ahoy");
-    await saved(next);
+    await settledAs(next, row.id, row.text + " ahoy");
     let head = await fixture(page, `/authoring/projects/${copyId}/document`);
     const text = () => head.document.activeDraft.blocks.find(block => block.id === row.id).text;
     assert.equal(text(), row.text + " ahoy");
@@ -84,7 +95,7 @@ export default {
     await next.waitForTimeout(1100);
     await next.keyboard.press("Enter");
     await next.keyboard.type("x");
-    await saved(next);
+    await settledAs(next, row.id, row.text + " ahoy\nx");
     head = await fixture(page, `/authoring/projects/${copyId}/document`);
     assert.equal(text(), row.text + " ahoy\nx");
 
@@ -92,24 +103,26 @@ export default {
     await next.keyboard.press("Escape");
     await next.locator("#next-footer .z50-foot-note").waitFor({ state: "detached" });
     await next.waitForFunction(id => !document.activeElement?.closest?.(`[data-prose="${id}"]`), row.id);
-    await next.locator(`[data-prose="${row.id}"] [data-w]`).last().waitFor();
+    // Redrawn from the saved document: the typed word has its own token.
+    await next.waitForFunction(id => [...document.querySelectorAll(`[data-prose="${id}"] [data-w]`)].at(-1)?.textContent === "x", row.id, { timeout: 15_000 });
     assert.equal(await next.locator(`[data-prose="${row.id}"]`).textContent(), row.text + " ahoy\nx");
     assert.equal(await next.locator(`[data-prose="${row.id}"] [data-w]`).last().textContent(), "x");
 
     // Undo from the button: "x" goes; focus stays on Undo, which now names the break.
     await next.locator("#next-z11-row2 [data-undo]").click();
-    await saved(next);
+    await settledAs(next, row.id, row.text + " ahoy\n");
     head = await fixture(page, `/authoring/projects/${copyId}/document`);
     assert.equal(text(), row.text + " ahoy\n");
-    assert.equal(await next.evaluate(() => document.activeElement?.hasAttribute("data-undo")), true);
+    await next.waitForFunction(() => document.activeElement?.hasAttribute("data-undo"), null, { timeout: 15_000 });
     assert.equal((await undoState(next)).title, "Undo Paragraph break (Cmd/Ctrl+Z)");
 
     // Undo from the keyboard: the break, then the word, back to the exact original.
     await next.keyboard.press("ControlOrMeta+z");
-    await saved(next);
-    assert.equal(await next.locator(`[data-prose="${row.id}"]`).textContent(), row.text + " ahoy");
+    await settledAs(next, row.id, row.text + " ahoy");
+    await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [row.id, row.text + " ahoy"]);
     await next.keyboard.press("ControlOrMeta+z");
-    await saved(next);
+    await settledAs(next, row.id, row.text);
+    await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [row.id, row.text]);
     head = await fixture(page, `/authoring/projects/${copyId}/document`);
     assert.deepEqual(head.document, original.document);
     assert.equal(await next.locator(`[data-prose="${row.id}"]`).textContent(), row.text);

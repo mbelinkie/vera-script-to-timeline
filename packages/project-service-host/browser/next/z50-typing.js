@@ -133,6 +133,23 @@ export function mountTyping(root, edits, footer) {
     typed.set(rowId, after);
     void edits.type(rowId, before, after);
   };
+  // Insert plain text at the selection ourselves: Chromium ignores execCommand inside beforeinput.
+  const insertPlain = (prose, text) => {
+    const selection = document.getSelection();
+    if (!selection.rangeCount || !prose.contains(selection.getRangeAt(0).commonAncestorContainer)) return;
+    const range = selection.getRangeAt(0);
+    range.deleteContents();
+    const node = document.createTextNode(text);
+    range.insertNode(node);
+    // A break at the very end has no line box of its own in pre-wrap text;
+    // a <br> (no text) gives the caret somewhere to stand on the new line.
+    if (prose.textContent.endsWith("\n") && prose.lastChild?.nodeName !== "BR") prose.append(document.createElement("br"));
+    range.setStart(node, node.length);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    flush(prose);
+  };
   const beforeinput = (event) => {
     const prose = editableProse(event.target);
     if (!prose) return;
@@ -143,13 +160,13 @@ export function mountTyping(root, edits, footer) {
       // Return is a paragraph break inside the row: saved text, not a new element.
       event.preventDefault();
       edits.boundary();
-      document.execCommand("insertText", false, "\n");
+      insertPlain(prose, "\n");
     } else if (event.dataTransfer && (type === "insertFromPaste" || type === "insertFromDrop" || type === "insertReplacementText")) {
       // Plain text only; rich formatting is never pasted into the script.
       event.preventDefault();
       edits.boundary();
       const text = event.dataTransfer.getData("text/plain").replace(/\r\n?/gu, "\n");
-      if (text) document.execCommand("insertText", false, text);
+      if (text) insertPlain(prose, text);
     }
   };
   const input = (event) => {
