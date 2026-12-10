@@ -2,20 +2,194 @@
   "schemaVersion": 1,
   "exceptions": [
     {
+      "id": "z30-wide-card-subpixel-1280",
+      "region": "s03.dfz-z30-oc-wide.default",
+      "viewport": "1280x800",
+      "difference": "Text, ⋯ and rounded-corner antialiasing, 93 px, with 0 structure differences: the Wide card lands on a different sub-pixel row.",
+      "reason": "Chromium centres the focused Wide card in the script pane, so its fractional position depends on the rows above it, which belong to other regions. PR #1362, named exception wide-card-subpixel.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1145#issuecomment-7573107496"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 9,
+            "height": 9
+          },
+          {
+            "x": 288,
+            "y": 0,
+            "width": 9,
+            "height": 9
+          },
+          {
+            "x": 241,
+            "y": 17,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 246,
+            "y": 17,
+            "width": 4,
+            "height": 5
+          },
+          {
+            "x": 250,
+            "y": 17,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 0,
+            "y": 96,
+            "width": 8,
+            "height": 9
+          },
+          {
+            "x": 289,
+            "y": 97,
+            "width": 8,
+            "height": 8
+          }
+        ]
+      }
+    },
+    {
+      "id": "z30-wide-card-subpixel-1024",
+      "region": "s03.dfz-z30-oc-wide.default",
+      "viewport": "1024x768",
+      "difference": "Text, ⋯ and rounded-corner antialiasing, 436 px, with 0 structure differences: the Wide card lands on a different sub-pixel row.",
+      "reason": "Chromium centres the focused Wide card in the script pane, so its fractional position depends on the rows above it, which belong to other regions. PR #1362, named exception wide-card-subpixel.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1145#issuecomment-7573107496"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 9,
+            "height": 9
+          },
+          {
+            "x": 217,
+            "y": 0,
+            "width": 9,
+            "height": 9
+          },
+          {
+            "x": 170,
+            "y": 17,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 175,
+            "y": 17,
+            "width": 4,
+            "height": 5
+          },
+          {
+            "x": 179,
+            "y": 17,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 30,
+            "y": 69,
+            "width": 32,
+            "height": 11
+          },
+          {
+            "x": 73,
+            "y": 69,
+            "width": 20,
+            "height": 11
+          },
+          {
+            "x": 93,
+            "y": 69,
+            "width": 17,
+            "height": 8
+          },
+          {
+            "x": 18,
+            "y": 70,
+            "width": 11,
+            "height": 10
+          },
+          {
+            "x": 93,
+            "y": 77,
+            "width": 4,
+            "height": 3
+          },
+          {
+            "x": 98,
+            "y": 77,
+            "width": 4,
+            "height": 3
+          },
+          {
+            "x": 103,
+            "y": 77,
+            "width": 4,
+            "height": 3
+          },
+          {
+            "x": 0,
+            "y": 85,
+            "width": 9,
+            "height": 9
+          },
+          {
+            "x": 218,
+            "y": 86,
+            "width": 8,
+            "height": 8
+          }
+        ]
+      }
+    },
+    {
       "id": "z22-open-cap-inert-mark",
       "region": "s03.dfz-z22-open-cap.default",
       "difference": "The bracket is an inert <span> with the default cursor and its glyph as generated content; r36 draws a <button> (cursor ew-resize) with a child text span. Structure: tag, style.cursor and the element count (design 2, app 1).",
       "reason": "Read-only /next/ keeps the prose text equal to the saved text with no button inside it (DF-21). PR #1367, named difference 1.",
-      "approval": { "by": "Producer", "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879" },
-      "structure": { "ignoreProperties": ["element count", "tag", "style.cursor"] }
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "element count",
+          "tag",
+          "style.cursor"
+        ]
+      }
     },
     {
       "id": "z22-close-cap-inert-mark",
       "region": "s03.dfz-z22-close-cap.default",
       "difference": "The bracket is an inert <span> with the default cursor and its glyph as generated content; r36 draws a <button> (cursor ew-resize) with a child text span. Structure: tag, style.cursor and the element count (design 2, app 1).",
       "reason": "Read-only /next/ keeps the prose text equal to the saved text with no button inside it (DF-21). PR #1367, named difference 1.",
-      "approval": { "by": "Producer", "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879" },
-      "structure": { "ignoreProperties": ["element count", "tag", "style.cursor"] }
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "element count",
+          "tag",
+          "style.cursor"
+        ]
+      }
     },
     {
       "id": "z22-close-cap-first-row-open-visible-1280",
@@ -23,8 +197,20 @@
       "viewport": "1280x800",
       "difference": "The 1⟧ glyph's antialiasing, 52 px: the same glyph at a different sub-pixel position.",
       "reason": "The saved clip starts exactly on its word, so /next/ draws the first row's ⟦1 where r36's sample draws an empty estimated bracket; the row's 1⟧ lands at another sub-pixel. PR #1367, named difference 2.",
-      "approval": { "by": "Producer", "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879" },
-      "pixels": { "rectangles": [{ "x": 12, "y": 0, "width": 6, "height": 13 }] }
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 12,
+            "y": 0,
+            "width": 6,
+            "height": 13
+          }
+        ]
+      }
     },
     {
       "id": "z22-close-cap-first-row-open-visible-1024",
@@ -32,13 +218,38 @@
       "viewport": "1024x768",
       "difference": "The 1⟧ glyph's antialiasing, 82 px: the same glyph at a different sub-pixel position (the visible ⟦1 rewraps the row at 1024).",
       "reason": "The saved clip starts exactly on its word, so /next/ draws the first row's ⟦1 where r36's sample draws an empty estimated bracket; the row's 1⟧ lands at another sub-pixel. PR #1367, named difference 2.",
-      "approval": { "by": "Producer", "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879" },
-      "pixels": { "rectangles": [
-        { "x": 3, "y": 1, "width": 4, "height": 10 },
-        { "x": 8, "y": 1, "width": 1, "height": 9 },
-        { "x": 10, "y": 9, "width": 1, "height": 2 },
-        { "x": 12, "y": 0, "width": 6, "height": 13 }
-      ] }
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 3,
+            "y": 1,
+            "width": 4,
+            "height": 10
+          },
+          {
+            "x": 8,
+            "y": 1,
+            "width": 1,
+            "height": 9
+          },
+          {
+            "x": 10,
+            "y": 9,
+            "width": 1,
+            "height": 2
+          },
+          {
+            "x": 12,
+            "y": 0,
+            "width": 6,
+            "height": 13
+          }
+        ]
+      }
     }
   ]
 }

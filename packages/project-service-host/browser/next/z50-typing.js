@@ -1,0 +1,225 @@
+// DF-50 (#1157): typing and Undo on the rebuilt script, as S03 r29 (carried in r36) does it.
+// The browser edits the focused narration natively; each input becomes one
+// `edit_narration_text` through the writer's queue. The other regions are not
+// touched while a row has focus. When focus leaves the script's text, or on
+// Undo, the page remounts every region from the writer's document.
+import { undoTitle } from "./z50-script-writer.js";
+
+export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text";
+const navigationKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
+
+const editableProse = (target) => {
+  const prose = target?.closest?.("[data-prose]");
+  return prose?.isContentEditable ? prose : null;
+};
+
+/** The caret's offset in the row's saved text. Caps and other non-text marks have no text. */
+export function caretOffset(prose, selection) {
+  if (!selection?.rangeCount || !prose.contains(selection.focusNode)) return null;
+  const range = prose.ownerDocument.createRange();
+  range.selectNodeContents(prose);
+  range.setEnd(selection.focusNode, selection.focusOffset);
+  return range.toString().length;
+}
+
+/** Put a collapsed caret at a saved-text offset. */
+export function placeCaret(prose, offset) {
+  const document = prose.ownerDocument;
+  const walker = document.createTreeWalker(prose, 4 /* NodeFilter.SHOW_TEXT */);
+  let node, rest = offset, last = null;
+  while ((node = walker.nextNode())) {
+    last = node;
+    if (rest <= node.data.length) break;
+    rest -= node.data.length;
+  }
+  const range = document.createRange();
+  if (node) range.setStart(node, rest);
+  else if (last) range.setStart(last, last.data.length);
+  else range.setStart(prose, 0);
+  range.collapse(true);
+  const selection = document.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+/**
+ * The page's one edit controller. `remount(document, restore)` redraws every
+ * region from a document; `restore()` then returns focus where it belongs.
+ */
+export function createEdits({ document, status, remount }) {
+  let writer = null, typedSinceMount = false, remounting = Promise.resolve();
+  const listeners = new Set();
+  const notify = () => {
+    const state = writer?.read();
+    // The failed-save look belongs to DF-61; until then the page's live status says it.
+    if (state) status.textContent = state.message;
+    for (const listener of listeners) listener(state);
+  };
+  const redraw = (focus) => {
+    remounting = remounting.catch(() => undefined).then(() => remount(writer.read().document, () => {
+      if (focus?.rowId !== undefined) {
+        const prose = document.querySelector(`[data-prose="${CSS.escape(focus.rowId)}"]`);
+        if (prose?.isContentEditable) { prose.focus(); placeCaret(prose, focus.offset); return; }
+      }
+      if (focus?.selector) document.querySelector(focus.selector)?.focus();
+    }));
+    typedSinceMount = false;
+    return remounting;
+  };
+  const edits = {
+    attach(next) { writer = next; notify(); },
+    get writable() { return !!writer && writer.read().writable; },
+    state: () => writer?.read(),
+    subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    changed: notify,
+    /** Run one typed change of a row's text through the queue. */
+    async type(rowId, before, after) {
+      typedSinceMount = true;
+      const result = await writer.edit(rowId, before, after, { typing: true });
+      const prose = document.querySelector(`[data-prose="${CSS.escape(rowId)}"]`);
+      // A refused edit, or one the model saved differently from what the row shows
+      // (with nothing typed since), redraws the row from the writer's document.
+      const stale = result.ok && prose?.textContent === after && result.row.text !== after;
+      if (!result.ok || stale) {
+        await writer.settled();
+        const offset = prose ? caretOffset(prose, document.getSelection()) : null;
+        await redraw({ rowId, offset: stale ? result.caret : offset ?? 0 });
+      }
+      return result;
+    },
+    boundary() { writer?.boundary(); },
+    /** Focus left the script's text: once the queue settles, redraw the other regions. */
+    async leave(focus) {
+      if (!writer) return;
+      await writer.settled();
+      const active = editableProse(document.activeElement);
+      if (typedSinceMount && !active) await redraw(focus);
+    },
+    async undo(from) {
+      if (!writer || !writer.read().undo.length) return;
+      const result = await writer.undo();
+      if (result.ok) await redraw(from === "keyboard" ? result.focus : { selector: "#next-z11-row2 [data-undo]" });
+    },
+  };
+  return edits;
+}
+
+/** r36's Undo button: real title, enabled state and click. Re-applied after every row 2 render. */
+export function decorateUndo(root, edits) {
+  const button = root.querySelector("[data-undo]");
+  if (!button || !edits.state()) return;
+  const state = edits.state();
+  const title = undoTitle(state);
+  button.removeAttribute("data-z11-unwired");
+  button.setAttribute("aria-disabled", state.undo.length && state.writable ? "false" : "true");
+  button.setAttribute("title", title);
+  button.setAttribute("aria-label", title);
+}
+
+/** Native typing in the script's narration rows. */
+export function mountTyping(root, edits, footer) {
+  const document = root.ownerDocument;
+  const typed = new Map();
+  let composing = false;
+  const note = document.createElement("span");
+  note.className = "z50-foot-note";
+  // r36 draws each foot note as a styled span around its text's own span.
+  note.append(document.createElement("span"));
+  note.firstChild.textContent = focusHint;
+
+  const flush = (prose) => {
+    const rowId = prose.getAttribute("data-prose");
+    const before = typed.get(rowId) ?? prose.getAttribute("data-z50-basis");
+    const after = prose.textContent;
+    if (before === after) return;
+    typed.set(rowId, after);
+    void edits.type(rowId, before, after);
+  };
+  // Insert plain text at the selection ourselves: Chromium ignores execCommand inside beforeinput.
+  const insertPlain = (prose, text) => {
+    const selection = document.getSelection();
+    if (!selection.rangeCount || !prose.contains(selection.getRangeAt(0).commonAncestorContainer)) return;
+    const range = selection.getRangeAt(0);
+    range.deleteContents();
+    const node = document.createTextNode(text);
+    range.insertNode(node);
+    // A break at the very end has no line box of its own in pre-wrap text;
+    // a <br> (no text) gives the caret somewhere to stand on the new line.
+    if (prose.textContent.endsWith("\n") && prose.lastChild?.nodeName !== "BR") prose.append(document.createElement("br"));
+    range.setStart(node, node.length);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    flush(prose);
+  };
+  const beforeinput = (event) => {
+    const prose = editableProse(event.target);
+    if (!prose) return;
+    const type = event.inputType;
+    if (type === "historyUndo" || type === "historyRedo" || type.startsWith("format")) {
+      event.preventDefault();
+    } else if (type === "insertParagraph" || type === "insertLineBreak") {
+      // Return is a paragraph break inside the row: saved text, not a new element.
+      event.preventDefault();
+      edits.boundary();
+      insertPlain(prose, "\n");
+    } else if (event.dataTransfer && (type === "insertFromPaste" || type === "insertFromDrop" || type === "insertReplacementText")) {
+      // Plain text only; rich formatting is never pasted into the script.
+      event.preventDefault();
+      edits.boundary();
+      const text = event.dataTransfer.getData("text/plain").replace(/\r\n?/gu, "\n");
+      if (text) insertPlain(prose, text);
+    }
+  };
+  const input = (event) => {
+    const prose = editableProse(event.target);
+    if (prose && !composing) flush(prose);
+  };
+  const compositionstart = () => { composing = true; };
+  const compositionend = (event) => {
+    composing = false;
+    const prose = editableProse(event.target);
+    if (prose) flush(prose);
+  };
+  const keydown = (event) => {
+    const prose = editableProse(event.target);
+    if (prose && event.key === "Escape") { event.preventDefault(); prose.blur(); return; }
+    if (prose && navigationKeys.has(event.key)) edits.boundary();
+  };
+  const pointerdown = (event) => { if (editableProse(event.target)) edits.boundary(); };
+  const focusin = (event) => {
+    const prose = editableProse(event.target);
+    if (!prose) return;
+    if (!prose.hasAttribute("data-z50-basis")) prose.setAttribute("data-z50-basis", prose.textContent);
+    footer()?.append(note);
+  };
+  const focusout = (event) => {
+    if (!editableProse(event.target)) return;
+    edits.boundary();
+    if (editableProse(event.relatedTarget)) return;
+    note.remove();
+    void edits.leave(null);
+  };
+  const listeners = { beforeinput, input, compositionstart, compositionend, keydown, pointerdown, focusin, focusout };
+  for (const [name, listener] of Object.entries(listeners)) root.addEventListener(name, listener);
+  return () => {
+    for (const [name, listener] of Object.entries(listeners)) root.removeEventListener(name, listener);
+    note.remove();
+  };
+}
+
+/** Cmd/Ctrl+Z anywhere outside another text field is the script's Undo (r36). */
+export function mountUndoKeys(document, edits) {
+  const keydown = (event) => {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || !/^[zZyY]$/u.test(event.key)) return;
+    const target = event.target;
+    const field = target?.closest?.("input, textarea, select") || (target?.isContentEditable && !editableProse(target));
+    if (field) return;
+    event.preventDefault();
+    // Redo is not built yet; the browser's own redo would desynchronise the row.
+    if (event.shiftKey || /^[yY]$/u.test(event.key)) return;
+    void edits.undo("keyboard");
+  };
+  document.addEventListener("keydown", keydown, true);
+  return () => document.removeEventListener("keydown", keydown, true);
+}

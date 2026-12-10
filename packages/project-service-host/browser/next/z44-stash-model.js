@@ -30,6 +30,22 @@ function researchPresentation(item) {
   return null;
 }
 
+// r36 cmOpening and cmUniqueName: a row by its first five words; a row whose
+// opening it shares with another (five words or more) adds the words after.
+const tokens = value => String(value ?? "").replace(/\[[^\]]*\]/gu, " ").replace(/\s+/gu, " ").trim().split(" ").filter(Boolean);
+const joined = words => words.join(" ").replace(/[.,;:]+$/u, "");
+const opening = (words, fallback) => words.length ? joined(words.slice(0, 5)) + (words.length > 5 ? "…" : "") : fallback;
+function uniqueName(words, others, fallback) {
+  let k = 0;
+  for (const other of others) {
+    let i = 0;
+    while (i < words.length && i < other.length && other[i] === words[i]) i++;
+    k = Math.max(k, i);
+  }
+  if (k < 5 || k >= words.length) return opening(words, fallback);
+  return joined(words.slice(0, 3)) + "… " + joined(words.slice(k, k + 5)) + (words.length > k + 5 ? "…" : "");
+}
+
 export function projectZ44(document) {
   if (!document || document.schemaVersion !== "script-document/v2") return null;
   for (const field of ["stash", "stashSections", "stashOutline", "stashGroups", "stashResearchItems"]) {
@@ -78,6 +94,12 @@ export function projectZ44(document) {
     if (attachment) counts.clip++;
   }
   if (entries.size !== rows.length) return null;
+  // r36 stName for a saved row: cmUniqueName, told apart from the other saved rows.
+  const rowWords = [...entries.values()].filter(entry => entry.kind === "row").map(entry => [entry, tokens(entry.row.text)]);
+  for (const [entry, words] of rowWords) {
+    entry.label = uniqueName(words, rowWords.filter(([other]) => other !== entry).map(([, other]) => other),
+      text(entry.row.title, entry.row.payload?.displayName, entry.row.researchClip?.video?.title) ?? "Saved row");
+  }
   for (const entry of entries.values()) {
     const seen = new Set([entry.rowId]);
     let parentId = entry.parentRowId;
@@ -148,7 +170,8 @@ export function stashBreakdown(projection) {
   return parts.length ? parts.join(" · ") : "Nothing in Stash";
 }
 
-// r36 stName: a note by its words, cut to `max`; a clip as "Clip · title".
+// r36 stName: a note by its words, cut to `max`; a clip as "Clip · title"; a
+// saved row by its r36 unique name (set in projectZ44).
 export function stashName(entry, max = 60) {
   const cut = value => value.length > max ? value.slice(0, max - 1).trimEnd() + "…" : value;
   if (entry.kind === "note") return cut(String(entry.row?.text ?? "").replace(/\s+/gu, " ").trim() || "Blank note");

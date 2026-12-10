@@ -3553,7 +3553,7 @@
     {
       "id": "s03.dfz-z30-oc-wide.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",

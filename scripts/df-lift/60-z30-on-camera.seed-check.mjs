@@ -72,7 +72,7 @@ export default {
     const regions = inputs.regions.regions.filter(region => region.id.startsWith("s03.dfz-z30-"));
     assert.equal(regions.length, 4);
     assert.deepEqual(regions.filter(region => region.status === "locked").map(region => region.id),
-      ["s03.dfz-z30-oc-tight.default"]);
+      ["s03.dfz-z30-oc-wide.default", "s03.dfz-z30-oc-tight.default"]);
     return { expected, regions };
   },
   async afterLoad({ next, viewport, saved }, { expected }) {

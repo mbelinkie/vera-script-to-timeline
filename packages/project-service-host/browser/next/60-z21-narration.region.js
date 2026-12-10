@@ -10,7 +10,7 @@ export default {
   styleStates: ctx => [narrationTemplate(ctx.params)],
   mount(ctx) {
     const mounted = mountNarration(ctx.requireSlot("z20Root"), ctx.savedProject.head.document,
-      ctx.viewport(), narrationTemplate(ctx.params), { viewer: ctx.savedProject.headerContext?.role === "viewer" });
+      ctx.viewport(), narrationTemplate(ctx.params), { viewer: ctx.savedProject.headerContext?.role === "viewer", editable: !!ctx.edits?.writable });
     ctx.defer(mounted.dispose);
     ctx.onResize(() => mounted.resize(ctx.viewport()));
   },
