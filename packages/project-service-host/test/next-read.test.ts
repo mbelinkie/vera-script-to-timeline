@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { createProjectApiHandler } from "@vera/project-documents";
 import { extrasDocumentFor, harness } from "../../project-documents/test/helpers.js";
@@ -211,4 +212,18 @@ it("provides a separate verified GET capability without adding it to the saved r
     await expect(get("/other")).rejects.toThrow("Expected an authoring read path");
     expect(request.mock.calls.map(([url]) => url)).toEqual(["/authoring/account", path, path + "/document", path + "/access"]);
   }
+});
+
+it("keeps the core reader free of region-specific options and region modules (#1337)", async () => {
+  const source = await readFile(new URL("../browser/next/read-project.js", import.meta.url), "utf8");
+  const declaration = await readFile(new URL("../browser/next/read-project.d.ts", import.meta.url), "utf8");
+  // The only options the core reader accepts are the core header and picture-header reads.
+  const destructured = /export async function readProjectSession\([^)]*?\{([^}]*)\}\s*=\s*\{\}\)/u.exec(source)?.[1];
+  expect(destructured?.split(",").map(option => option.split("=")[0].trim()).filter(Boolean))
+    .toEqual(["includeHeaderContext", "includePictureHeaders"]);
+  expect(/type ReadOptions = \{([^}]*)\}/u.exec(declaration)?.[1].split(";").map(option => option.split("?")[0].trim()).filter(Boolean))
+    .toEqual(["includeHeaderContext", "includePictureHeaders"]);
+  // Regions own their reads: no region module is imported, statically or lazily, by the core reader.
+  expect(source).not.toMatch(/\bimport\b[^;]*["']\.\/z\d/u);
+  expect(source + declaration).not.toMatch(/include(?:Comment|Library)|libraryFootage|libraryStatus|commentView|commentPanelView/u);
 });
