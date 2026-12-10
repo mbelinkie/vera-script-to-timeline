@@ -145,9 +145,18 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-df-lift=\"z44-stash-populated\"] [data-z44-section-index=\"2\"]"
+        "selector": "[data-df-lift=\"z44-stash-populated\"] [data-z44-section-index=\"2\"]",
+        "setup": [
+          {
+            "action": "hover",
+            "target": {
+              "selector": "[data-df-lift=\"z44-stash-populated\"] [data-z44-section-index=\"2\"] [data-sechead]"
+            },
+            "viewport": "1024x768"
+          }
+        ]
       },
-      "note": "Complete second saved section, including empty section guidance; replay setup and focus its last control to reveal it."
+      "note": "Complete second saved section, including empty section guidance; replay setup and focus its last control to reveal it. At 1024x768 the design's capture leaves the pointer over this section's heading (r36 hover style), so the app side hovers the same heading."
     },
     {
       "kind": "region",

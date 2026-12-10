@@ -142,8 +142,8 @@ test("ordered Library region reads share one catalog and respect actual sidebar 
         assert.deepEqual(paths, [research, research + "/" + r + "/clips", research + "/" + r + "/quotes"]);
         assert.equal(result.libraryStatus, "empty");
       } else {
-        assert.deepEqual(paths, []);
-        assert.equal(Object.hasOwn(result, "libraryFootage"), false);
+        assert.deepEqual(paths, [research, research + "/" + r + "/clips"]);
+        assert.equal(result.libraryFootage.status, "available");
         assert.equal(Object.hasOwn(result, "libraryStatus"), false);
       }
     }

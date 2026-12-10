@@ -59,6 +59,9 @@ export function connectorRow(row) {
   orders.sort((a, b) => a.order - b.order || (a.kind === b.kind ? 0 : a.kind === "primary" ? -1 : 1) ||
     a.id.localeCompare(b.id));
   const ordinal = new Map(orders.map((item, i) => [item.id, i + 1]));
+  // r36 trBounds: every top-level primary visual after the row's first has an
+  // in-row transition point above its card (cutaways and overlays do not).
+  const topLevel = content.filter(slot => slot.relation?.kind !== "cutaway");
 
   const groups = [];
   for (let i = 0; i < slots.length; i++) {
@@ -101,6 +104,9 @@ export function connectorRow(row) {
       if (!range) {
         range = { rowId: row.id, occurrenceId: slot.id, payloadId: slot.payload.payloadId,
           kind: slot.payload.pictureKind === "clip" ? "footage" : "primary", ordinal: ordinal.get(slot.id),
+          // r36 colours a lane by visual type: a primary graphic takes the graphic (overlay) lane.
+          lane: slot.payload.pictureKind === "clip" ? "footage" : slot.payload.pictureKind === "graphic" ? "overlay" : "primary",
+          transition: topLevel.indexOf(slot) > 0,
           start, end, startTokenId: words[start].id, lastTokenId: words[end - 1].id, appearances: [] };
         ranges.set(slot.id, range);
       }
@@ -116,6 +122,7 @@ export function connectorRow(row) {
     return [{ rowId: row.id, occurrenceId: event.id, payloadId: event.payload.payloadId,
       kind: "overlay", ordinal: ordinal.get(event.id), start: start.index, end: end.index + 1,
       startTokenId: start.tokenId, lastTokenId: end.tokenId, startAffinity: start.affinity, endAffinity: end.affinity,
+      transition: false,
       appearances: [] }];
   });
   return [...ranges.values(), ...overlays].sort((a, b) => a.ordinal - b.ordinal);
