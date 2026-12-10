@@ -1,0 +1,104 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s17.dfz-z71-music-body.range-to-end",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2a",
+      "note": "Saved range and treatment read-only body.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body]"
+      }
+    },
+    {
+      "id": "s17.dfz-z71-music-body.estimated-shortfall",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2b",
+      "note": "Estimated shortfall body.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body]",
+        "unreachable": "Seed writer saves one Harbor Tide Bed range and a Research selection interval, not a prepared timing estimate establishing an audio shortfall; the Scoreboard sting shortfall fixture is not seeded."
+      }
+    },
+    {
+      "id": "s17.dfz-z71-music-body.file-missing",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2c",
+      "note": "File missing body.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body]",
+        "unreachable": "The seed creates a candidate stand-in Research audio selection and a saved cue, not the moved-file or missing-file state; no saved missing-file evidence exists in the seed recipe."
+      }
+    },
+    {
+      "id": "s17.dfz-z71-music-body.measured-shortfall",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "state": "s17.2d",
+      "note": "Measured shortfall body.",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"][role=\"dialog\"] > :nth-child(2)"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel] > [data-z71-music-body]",
+        "unreachable": "The seed writer has no prepared timeline inputs/build and saves row-edge timing rather than a measured shortfall; no locked presenter timing and measured file shortage fixture is seeded."
+      }
+    }
+  ]
+}
