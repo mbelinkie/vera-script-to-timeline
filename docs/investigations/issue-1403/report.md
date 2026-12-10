@@ -59,7 +59,7 @@
 | O09 Partial update, Retry | Mismatch | - | The frozen plan is all refused, as in CR-O. Partial failure and Retry happen during the write and can't be encoded (R18). |
 | O10 Render | Not run | - | Render settings, not a comparison input (R18). |
 | CR-I Combined inbound | Mismatch | C01 is invisible (M10). C17a is a conflict, not compatible (M11). I01 is not Blocked (R4). C03a, C08 and I08 match. | - |
-| CR-O Combined outbound | Mismatch | - | Design: "4 selected · 1 blocked". Rules: all refused. C05's row removal (M1), C09's added clip (M2) and C01's framing (M4) are refused, and the length change then takes C16 down with them (M6). |
+| CR-O Combined outbound | Mismatch | - | Design: "3 selected · 1 blocked" (C05's three rows count as one update). Rules: all refused. C05's row removal (M1), C09's added clip (M2) and C01's framing (M4) are refused, and the length change then takes C16 down with them (M6). |
 | I04, I05, O04, O06 | Retired | - | - |
 | I06 | Retired | Became C18. | - |
 
@@ -105,7 +105,7 @@ Each cause says what it means in ordinary use, which side looks wrong, and what 
 - Side effect: C17a outbound shows "Blocked" today only because of this. Once fixed, the rules would treat C17a as a conflict that the Producer can still pick by naming it, not as Blocked. The design's Blocked state needs its own rule (see M11).
 
 **M6. When anything changes length, the whole update is all or nothing.** (CR-O, O09, C02, C04, C05, O05)
-- In use: in CR-O the design shows "4 selected · 1 blocked". The rules refuse all of it, because one refused row (or C16's offline audio) blocks the single combined length change.
+- In use: in CR-O the design shows "3 selected · 1 blocked". The rules refuse all of it, because one refused row (or C16's offline audio) blocks the single combined length change.
 - A related effect: the frozen plan then records one combined change, not four cards, so a Blocked card simply isn't in it.
 - Which side: both are reasonable. The code is deliberately atomic so the timeline can't be left half-moved. The design shows independent cards.
 - Recommendation (product decision): show linked cards as one group ("these update together"). If one is Blocked, say the group waits, rather than showing the others as Selected.

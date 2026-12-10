@@ -15,8 +15,8 @@ Every example becomes the existing formats, unchanged:
 * ``design.json``: what the hand-decided #137 design shows for the example.
 
 The timeline is a synthetic 22-row harbour story (r1..r22, 300 frames a row,
-three sections) shaped after the S03 row bank in
-``docs/prototypes/issue-128/paired-123-s05-scenario-content-spec.md``. Frames
+three sections) shaped after the S03 row bank in the #128 paired scenario
+content spec. Frames
 and file names are illustrative; the structure (which clip, which row, which
 track, what moves) follows the spec. The Resolve read-back is produced by the
 real #101 helpers (``observe_timeline_cli._item_change`` and
@@ -1165,7 +1165,12 @@ def define() -> None:
             "Script rewrites r15's words; Resolve ends Graphic 1 earlier (compatible)",
             inbound=in_row(
                 ["r15"],
-                choices=["Combine both changes"],
+                choices=[
+                    "Accept Resolve",
+                    "Keep current script",
+                    "Combine both changes",
+                    "Defer",
+                ],
                 compatible=True,
                 state="both_compatible",
             ),
@@ -1174,8 +1179,8 @@ def define() -> None:
                 "blocked",
                 "Resolve changed a Graphic range that overlaps this script rewrite.",
             ),
-            note="Spec: Combine is C17a's only inbound choice; r12 shows four. "
-            "Outbound route "
+            note="The r11/r12 design shows four choices; the spec lists only "
+            "Combine, which is an open Producer question. Outbound route "
             "'Review Resolve changes'.",
         ),
     )
@@ -1390,7 +1395,7 @@ def define() -> None:
                     "r18": "selected",
                     "r19": "blocked",
                 },
-                "summary": "4 selected · 1 blocked",
+                "summary": "3 selected · 1 blocked",
             },
             not_expressible=[
                 "C16's Blocked cause (audio offline) is not in the read-back, "
