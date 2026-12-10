@@ -1363,6 +1363,7 @@ def define() -> None:
                     "r10": "blocked",
                 },
                 "states": {"r15": "both_compatible"},
+                "rowFlags": {"r13": {"carriedOver": True}},
                 "summary": "5 to decide · 1 blocked",
             },
         ),
@@ -1414,6 +1415,22 @@ RETIRED = {
 }
 
 
+# What a future read-back and review history would add (TL#1403 target rules).
+# Kept apart from the #101/#102 formats, which these facts are not part of.
+KEEPER = "res-r18-v1-oc-keeper"
+FUTURE: dict[str, Json] = {
+    "C01": {"framing": {KEEPER: {"before": "wide", "after": "tight"}}},
+    "CR-I": {
+        "framing": {KEEPER: {"before": "wide", "after": "tight"}},
+        "deferred": ["r13"],
+    },
+    "I08": {"deferred": ["r13"]},
+    "CR-O": {"offline": ["src-harbor-lights-theme"]},
+    "O09": {"offline": ["src-harbor-lights-theme"]},
+    "O03": {"newerScriptVersion": True},
+}
+
+
 def main() -> None:
     define()
     index = {"live": list(EXAMPLES), "retired": RETIRED}
@@ -1439,6 +1456,8 @@ def main() -> None:
             write(folder / "outbound.json", fixture)
             write(folder / "outbound.delivery.json", delivery)
         write(folder / "design.json", spec["design"])
+        if eid in FUTURE:
+            write(folder / "future.json", FUTURE[eid])
     write(HERE / "index.json", index)
 
 
