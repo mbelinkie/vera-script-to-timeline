@@ -6,32 +6,55 @@ const ready = (page, frame) => page.locator(frame + '[data-state="ready"]').wait
 const receipt = page => page.evaluate(async () => (await import("/next/app.js")).currentProject().head);
 const openStash = url => url + "&z11-state=stash";
 
+const note = locator => locator.evaluate(node => {
+  const host = node.localName === "input" && node.hasAttribute("data-done") ? node.closest("[data-sitem]") :
+    node.localName === "input" ? node.closest("label") : node;
+  const after = getComputedStyle(host, "::after");
+  return after.display === "none" ? null : after.content;
+});
+
+// Not wired yet (DF-57): r36's look and focus order, no disabled state, nothing
+// happens, and "Not available yet" only on hover or keyboard focus.
 async function assertInert(root, page) {
   const before = await root.innerHTML();
   const url = page.url();
-  const inputs = await root.locator("input").evaluateAll(nodes => nodes.map(input => ({
-    disabled: input.disabled, tabIndex: input.tabIndex, checked: input.checked, value: input.value,
-  })));
+  const state = () => root.locator("input").evaluateAll(nodes => nodes.map(input => ({
+    disabled: input.disabled, checked: input.checked, value: input.value })));
+  const inputs = await state();
   assert.ok(inputs.length >= 2);
-  assert.ok(inputs.every(input => input.disabled && input.tabIndex === -1));
-  const buttons = await root.locator("button").evaluateAll(nodes => nodes.map(button => ({
-    type: button.type, ariaDisabled: button.getAttribute("aria-disabled"), tabIndex: button.tabIndex,
-    controls: button.getAttribute("aria-controls"), popup: button.getAttribute("aria-haspopup"),
-  })));
-  assert.ok(buttons.length);
-  for (const button of buttons) assert.deepEqual(button, {
-    type: "button", ariaDisabled: "true", tabIndex: -1, controls: null, popup: null,
-  });
+  assert.ok(inputs.every(input => !input.disabled));
+  const controls = await root.locator("button, input").evaluateAll(nodes => nodes.map(node => ({
+    unwired: node.hasAttribute("data-z44-unwired"), ariaDisabled: node.getAttribute("aria-disabled"),
+    tabIndex: node.tabIndex, type: node.getAttribute("type") })));
+  assert.ok(controls.length);
+  for (const control of controls) {
+    assert.equal(control.unwired, true);
+    assert.equal(control.ariaDisabled, null);
+    assert.equal(control.tabIndex, 0);
+  }
+  await page.mouse.move(0, 0);
+  for (const control of await root.locator("button, input").all()) assert.equal(await note(control), null, "note hidden at rest");
+  await root.locator("[data-addsec]").hover();
+  assert.equal(await note(root.locator("[data-addsec]")), '"Not available yet"');
+  await root.locator("[data-hidedone]").hover();
+  assert.equal(await note(root.locator("[data-hidedone]")), '"Not available yet"');
+  await page.mouse.move(0, 0);
+  await root.locator("[data-addnote]").focus();
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-addnotemenu")), true);
+  assert.equal(await note(root.locator("[data-addnotemenu]")), '"Not available yet"');
   await root.locator("button, input").evaluateAll(nodes => nodes.forEach(node => node.click()));
-  for (const button of await root.locator("button").all()) {
-    await button.focus();
+  for (const control of await root.locator("button, input").all()) {
+    await control.focus();
     await page.keyboard.press("Enter");
     await page.keyboard.press("Space");
+    await page.keyboard.press("ArrowRight");
   }
+  for (const box of await root.locator("input[type=checkbox]").all()) await box.click({ force: true });
+  await page.mouse.move(0, 0);
+  await page.evaluate(() => document.activeElement?.blur());
   assert.equal(await root.innerHTML(), before);
-  assert.deepEqual(await root.locator("input").evaluateAll(nodes => nodes.map(input => ({
-    disabled: input.disabled, tabIndex: input.tabIndex, checked: input.checked, value: input.value,
-  }))), inputs);
+  assert.deepEqual(await state(), inputs);
   assert.equal(page.url(), url);
 }
 
@@ -50,7 +73,7 @@ async function assertPopulated(next, saved, viewport) {
   assert.equal(expected.length, 7);
   assert.equal(expected.filter(entry => entry.kind === "note").length, 5);
   assert.equal(expected.filter(entry => entry.kind === "clip").length, 2);
-  assert.equal(await root.locator("[data-breakdown]").innerText(), "8 items · 5 notes · 3 clips · 0 saved rows");
+  assert.equal(await root.locator("[data-breakdown]").innerText(), "5 notes · 3 clips");
   const actual = await root.locator("[data-sitem]").evaluateAll(nodes => nodes.map(node => ({
     id: node.getAttribute("data-sitem"), kind: node.getAttribute("data-kind"),
     parent: node.getAttribute("data-z44-parent"), level: Number(node.getAttribute("aria-level")),
@@ -65,13 +88,20 @@ async function assertPopulated(next, saved, viewport) {
     assert.equal(item.kind, entry.kind);
     assert.equal(item.parent, entry.parentRowId ?? "");
     assert.equal(item.level, level);
-    assert.equal(item.label, entry.kind === "clip" ? row.researchClip.video.title : row.text);
+    const footage = row.attachedFootage?.clip?.researchClip.video.title;
+    assert.equal(item.label, entry.kind === "clip" ? "Clip: " + row.researchClip.video.title :
+      "Note: " + row.text + (footage ? ". With footage " + footage : ""));
     assert.equal(item.checked, entry.kind === "note" && row.stashChecklist?.completed === true);
     if (row.attachedFootage?.clip) assert.ok(item.attachment.includes(row.attachedFootage.clip.researchClip.video.title));
     else assert.equal(item.attachment, null);
   }
+  const counts = { [document.stashSections[0].id]: 6, [document.stashSections[1].id]: 0 };
   assert.deepEqual(await root.locator("[data-sechead]").evaluateAll(nodes => nodes.map(node => node.getAttribute("aria-label"))),
-    document.stashSections.map(section => section.title));
+    document.stashSections.map(section => "Collapse section " + section.title + ", " + counts[section.id] + " items"));
+  assert.match(await root.locator('[data-z44-section-index="2"]').innerText(), /No items yet\. Drag items here, or use \+ Note\./);
+  // No adder, date or source availability is in the saved receipt, so none is drawn.
+  assert.equal(await root.locator("[data-by]").count(), 0);
+  assert.equal(await root.locator("[data-strec]").count(), 0);
   assert.equal(await root.locator("[data-unavail]").count(), 0, "saved snapshot does not establish source unavailability");
   assert.equal(await root.locator("[data-foot]").count(), 1);
   assert.equal(await root.locator("[data-hidedone]").isChecked(), false);

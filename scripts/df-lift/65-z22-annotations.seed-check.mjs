@@ -23,6 +23,10 @@ async function verify(next, saved, viewport, expected) {
     const edge = node.dataset.z22Cap;
     // r36: "⟦N word " and "word " then "N⟧"; a close follows its word's trailing space.
     let adjacent = edge === "start" ? node.nextElementSibling : node.previousElementSibling;
+    // r36 draws an overlay's │n and n│ (DF-34) between a bracket and its word.
+    while (adjacent?.hasAttribute("data-overlay-cap")) {
+      adjacent = edge === "start" ? adjacent.nextElementSibling : adjacent.previousElementSibling;
+    }
     const gap = edge === "end" && adjacent && adjacent.dataset.w === undefined ? adjacent.textContent : null;
     if (gap !== null) adjacent = adjacent.previousElementSibling;
     const rect = node.getBoundingClientRect();

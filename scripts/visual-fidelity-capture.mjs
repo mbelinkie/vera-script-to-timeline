@@ -195,6 +195,15 @@ export async function nextStatePlan(region, hooks) {
     `the seeded /next/ cannot reach state ${region.state ?? "(none)"} yet (no df-lift state hook)` };
 }
 
+// State resolution is part of the app capture, not a group-level prerequisite.
+export async function captureRegionApp(region, measure, hooks) {
+  return captureAppSide(async () => {
+    const nextState = region.app?.state === "next-project" ? await nextStatePlan(region, hooks) : null;
+    if (nextState && !nextState.plan) return { measured: false, reason: nextState.reason };
+    return measure(nextState?.plan);
+  });
+}
+
 /** Designs are served unmodified. Their React runtime comes from locked copies; nothing else leaves the machine. */
 async function routeDesignNetwork(context, references, log) {
   const runtime = new Map();
@@ -514,6 +523,12 @@ async function openApp(appContext, app, region, viewportName, plan) {
   return { page, log };
 }
 
+// #1384: /next/ publishes ready only after Z41, Z42 and Z43 run their Research reads one after
+// another, each with a 12 s timeout (read-project.js, z42-catalog.js). Under concurrent captures a
+// healthy page took ~17 s locally and longer on CI, so a 30 s wait failed locked regions. Wait past
+// the app's own chained timeouts; a page that is still not ready still fails the capture.
+export const NEXT_READY_TIMEOUT_MS = 90_000;
+
 async function openAppState(page, app, region, viewport, viewportName, plan) {
   await page.setViewportSize({ width: viewport.width, height: viewport.height });
   await installClock(page);
@@ -524,7 +539,7 @@ async function openAppState(page, app, region, viewport, viewportName, plan) {
     await page.locator("#script-rows").waitFor({ state: "visible", timeout: 30_000 });
   } else if (region.app.state === "next-project") {
     await page.goto(nextProjectUrl(app, plan?.query), { waitUntil: "load" });
-    await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+    await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: NEXT_READY_TIMEOUT_MS });
     // Card pictures arrive after the frame is ready. Wait until their reads finish; captureSide then
     // waits for identical paints. (Not requestAnimationFrame: under the gate's page clock it can stall.)
     await page.waitForLoadState("networkidle", { timeout: 60_000 });
@@ -814,6 +829,20 @@ function renderGroups(viewportName, selectedStates, selectedRegions, book) {
   return groups;
 }
 
+/** Preserve the per-viewport render group order, including empty state groups, for CI shards. */
+export function planRenderWork(selectedStates, selectedRegions, book, { onlyViewports, shard } = {}) {
+  return Object.keys(VIEWPORTS).filter((name) => !onlyViewports || onlyViewports.includes(name))
+    .map((viewportName) => ({
+      viewportName,
+      groups: renderGroups(viewportName, selectedStates, selectedRegions, book)
+        .filter((_, index) => !shard || index % shard.count === shard.index - 1),
+    }));
+}
+
+export function appHostsForWork(work, skipApp = false) {
+  return appHostsFor(skipApp ? [] : work.flatMap(({ groups }) => groups.flatMap(({ regions }) => regions)));
+}
+
 export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewports, skipApp = false, shard,
   workers = Number(process.env.FIDELITY_WORKERS ?? 2) }) {
   const { references, states: book, regions, exceptions } = await loadFidelityInputs();
@@ -828,6 +857,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     !onlyRegions || selectedRegions.some((region) => region.state === state.id));
   invariant(selectedRegions.length + selectedStates.length > 0, "no region or state selected");
 
+  const work = planRenderWork(selectedStates, selectedRegions, book, { onlyViewports, shard });
   const staged = new Map();
   if (verification.pass) {
     await rm(STAGING_ROOT, { recursive: true, force: true });
@@ -849,7 +879,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
   try {
     const font = await fontCheck(browser);
     if (!font.interAvailable) failures.push("the bundled Inter font is not installed for this browser (see design/fidelity/README.md)");
-    const hosts = skipApp ? { classic: false, next: false } : appHostsFor(selectedRegions);
+    const hosts = appHostsForWork(work, skipApp);
     if (verification.pass && hosts.classic) {
       app = await startAppHost();
       appContext = await newAppContext(browser, app);
@@ -858,13 +888,9 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       nextApp = await startSeededApp();
       nextContext = await newAppContext(browser, nextApp);
     }
-    const viewportNames = Object.keys(VIEWPORTS).filter((name) => !onlyViewports || onlyViewports.includes(name));
-    for (const viewportName of viewportNames) {
+    for (const { viewportName, groups } of work) {
       if (!verification.pass) break;
       const viewportPath = path.join(evidencePath, viewportName);
-      // A CI shard takes every n-th render group, so the shards split the work evenly.
-      const groups = renderGroups(viewportName, selectedStates, selectedRegions, book)
-        .filter((_, index) => !shard || index % shard.count === shard.index - 1);
       const grouped = await pool(groups, workers, (group) => runGroup(group, viewportName, viewportPath));
       const viewportResults = grouped.flatMap((outcome) => outcome.regions);
       stateResults.push(...grouped.flatMap((outcome) => outcome.state ? [outcome.state] : []));
@@ -1017,18 +1043,16 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       }
 
       const onNext = region.app?.state === "next-project";
-      let nextState = null;
       const [regionApp, regionContext] = onNext ? [nextApp, nextContext] : [app, appContext];
       let appResult;
       if (region.app === null) appResult = { measured: false, reason: "not reachable in the app yet" };
       else if (!regionContext) appResult = { measured: false, reason: skipApp ? "app skipped (--no-app)" : "app not started" };
       else if (!firstCapture?.base) appResult = { measured: false, reason: "the design side failed, so the app was not measured" };
-      else if (onNext && !(nextState = await nextStatePlan(region)).plan) appResult = { measured: false, reason: nextState.reason };
-      else appResult = await captureAppSide(async () => {
+      else appResult = await captureRegionApp(region, async (plan) => {
         let opened;
         let appCapture;
         try {
-          opened = await openApp(regionContext, regionApp, region, viewportName, nextState?.plan);
+          opened = await openApp(regionContext, regionApp, region, viewportName, plan);
           appCapture = await captureSide(opened.page, region, "app", viewportName);
         } finally {
           await opened?.page.close().catch(() => undefined);
