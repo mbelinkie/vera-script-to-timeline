@@ -477,6 +477,99 @@ it("#1118 Stash Undo reattaches row and card discussions for a reloaded collabor
   }
 }, 120_000);
 
+it("#1279 restores the original word discussion through Stash, not Undo or a new copy", async () => {
+  const h = await accountFixture();
+  const browsers: Browser[] = [];
+  try {
+    browsers.push(await chromium.launch(), await chromium.launch());
+    const editor = await actor(browsers[0]!, h, "editor");
+    const viewer = await actor(browsers[1]!, h, "viewer");
+    const { page } = editor;
+    const read = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const before = await read();
+    const original = before.document.activeDraft.blocks[0]!;
+    if (original.type !== "narration" || original.tokens.length !== 1) throw new Error("Expected single fixture word");
+    const row = rowOf(page, original.id);
+    await selectWords(rowOf(viewer.page, original.id).locator(".narration-text"));
+    await viewer.page.locator("[data-comment-selection]:visible").click();
+    await post(viewer.page, "Return this exact word discussion");
+    const thread = (await view(h)).threads[0]!;
+    expect(thread.attachment).toMatchObject({ status: "attached", quotedText: original.text, anchor: {
+      kind: "text", blockId: original.id, startTokenId: original.tokens[0]!.id, endTokenId: original.tokens[0]!.id,
+    } });
+    const status = async () => (await view(h)).threads[0]?.attachment.status;
+    const extras = (kind: string) => page.waitForRequest(request =>
+      request.method() === "POST" && request.url().endsWith("/document/extras-operations") &&
+      operationKind(JSON.parse(request.postData() ?? "{}")) === kind);
+    await row.hover();
+    await row.locator("[data-row-action-trigger]").click();
+    const parkRequest = extras("stash_rows");
+    await row.getByRole("menuitem", { name: "Stash row" }).click();
+    expect((await parkRequest).postDataJSON()).toMatchObject({ operation: { rowIds: [original.id] } });
+    await expect.poll(() => row.count(), wait).toBe(0);
+    await saved(page);
+    await expect.poll(status, wait).toBe("stale");
+    const parked = await read();
+    expect(parked.revision).toBeGreaterThan(before.revision);
+    expect(parked.document.stash?.flatMap(bundle => bundle.rows).find(item => item.id === original.id))
+      .toMatchObject({ id: original.id, tokens: original.tokens });
+    expect((await view(h)).threads[0]).toMatchObject({ id: thread.id, attachment: {
+      anchor: thread.attachment.anchor, quotedText: thread.attachment.quotedText,
+    } });
+    if (!await page.locator("#stash-panel").isVisible()) await page.locator("#open-stash").click();
+    const entry = page.locator(`#stash-panel [data-stash-row-id="${original.id}"]`);
+    const chooser = page.locator("#stash-saved-destination");
+    await entry.getByRole("button", { name: /^Duplicate as new/u }).click();
+    await chooser.selectOption("0");
+    const copyRequest = extras("duplicate_stash_rows");
+    await page.getByRole("button", { name: "Duplicate as new", exact: true }).click();
+    expect((await copyRequest).postDataJSON()).toMatchObject({ operation: { rowIds: [original.id] } });
+    await saved(page);
+    await expect.poll(async () => (await read()).document.activeDraft.blocks.length, wait).toBe(1);
+    const copied = await read();
+    const copy = copied.document.activeDraft.blocks[0]!;
+    if (copy.type !== "narration") throw new Error("Expected copied narration");
+    expect(copy.id).not.toBe(original.id);
+    expect(copy.text).toBe(original.text);
+    expect(copy.tokens.map(token => token.id)).not.toContain(original.tokens[0]!.id);
+    expect(await status()).toBe("stale");
+    // Even the identical new occurrence is not the commented word. Edit it,
+    // then return the untouched saved original through the actual Restore UI.
+    if (await page.locator("#stash-panel").isVisible()) await page.locator("#open-stash").click();
+    await selectWords(rowOf(page, copy.id).locator("[data-narration-editor]"), "edited copy");
+    await saved(page);
+    await expect.poll(async () => (await read()).document.activeDraft.blocks[0], wait)
+      .toMatchObject({ id: copy.id, text: "edited copy" });
+    expect(await status()).toBe("stale");
+    if (!await page.locator("#stash-panel").isVisible()) await page.locator("#open-stash").click();
+    await entry.getByRole("button", { name: /^Restore/u }).click();
+    await chooser.selectOption("0");
+    const restoreRequest = extras("restore_stash_rows");
+    await page.getByRole("button", { name: "Restore", exact: true }).click();
+    expect((await restoreRequest).postDataJSON()).toMatchObject({ operation: { rowIds: [original.id] } });
+    await row.waitFor(wait);
+    await saved(page);
+    await expect.poll(status, wait).toBe("attached");
+    const returned = await read();
+    expect(returned.revision).toBeGreaterThan(copied.revision);
+    expect(returned.document.activeDraft.blocks.find(item => item.id === original.id))
+      .toMatchObject({ text: original.text, tokens: original.tokens });
+    expect(returned.document.stash?.flatMap(bundle => bundle.rows).some(item => item.id === original.id) ?? false).toBe(false);
+    expect((await view(h)).threads).toEqual([thread]);
+    await viewer.page.reload();
+    await saved(viewer.page);
+    await openList(viewer.page);
+    await expect.poll(() => panel(viewer.page).getByRole("heading", { name: "Active (1)", exact: true }).isVisible(), wait).toBe(true);
+    await panel(viewer.page).locator(`[data-comment-thread="${thread.id}"]`).click();
+    await expect.poll(() => panel(viewer.page).locator(".comments-panel__messages").innerText(), wait)
+      .toContain("Return this exact word discussion");
+    expect([...editor.errors, ...viewer.errors]).toEqual([]);
+  } finally {
+    await Promise.all(browsers.map(browser => browser.close()));
+    await h.stop();
+  }
+}, 120_000);
+
 it("#786 review: a second Comment on the same card reopens the active discussion; navigation clears the sticky app bar", async () => {
   await withReview(async (h, { projectId, ids }, open) => {
     const { page, errors } = await open("editor");
