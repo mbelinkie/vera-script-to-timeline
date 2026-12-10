@@ -67,3 +67,22 @@ it("fails closed when account mode has no provider, without falling back to QA",
     expect(h.host.authoringLaunchCode).toBeUndefined();
   } finally { await h.stop(); }
 }, 90_000);
+
+
+it("checks current account membership on every passive build display read", async () => {
+  const h = await accountFixture();
+  try {
+    const path = `/authoring/projects/${h.projectId}/builds/latest-display`;
+    const response = await h.request(path, "viewer");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ build: null });
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect((await h.request(path, "outsider")).status).toBe(403);
+    expect((await h.request(`/authoring/projects/${randomUUID()}/builds/latest-display`, "owner")).status).toBe(403);
+    expect((await h.request(path, "owner", { headers: { origin: "https://elsewhere.test" } })).status).toBe(403);
+    expect((await h.request(path + "?other=1")).status).toBe(404);
+    expect((await h.request(path, "owner", { method: "POST" })).status).toBe(403);
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.viewer!.principalId, null);
+    expect((await h.request(path, "viewer")).status).toBe(403);
+  } finally { await h.stop(); }
+}, 90_000);

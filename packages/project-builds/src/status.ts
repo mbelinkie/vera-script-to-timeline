@@ -81,6 +81,19 @@ function parseMusicWarningsInput(projectId: string, value: unknown): MusicWarnin
   };
 }
 
+/** Small browser-only projection; never drives the build state machine. */
+export interface LatestBuildDisplay {
+  readonly projectId: string;
+  readonly jobId: string;
+  readonly targetId: string | null;
+  readonly revision: number;
+  readonly documentDigest: string;
+  readonly mode: "free" | "studio";
+  readonly status: BuildStatus;
+  readonly stageKey: string | null;
+  readonly leaseEpoch: number;
+}
+
 export interface StageProgress {
   readonly leaseEpoch: number;
   readonly status: "running" | "needs_action" | "waiting_reconcile" | "failed";
@@ -201,6 +214,45 @@ export class ProjectBuildStatusService {
         documentRevision: safeNumber(row.document_revision),
         musicWarnings: warnings as MusicBuildWarning[],
         updatedAt: new Date(row.updated_at).toISOString() };
+    });
+  }
+
+  /** Observe the newest submission, including terminal ones, without reconciling
+   * leases or reading frozen script/settings content. A single statement binds
+   * dispatch and stage to the same project, job and lease epoch. */
+  async latestDisplay(projectId: string, viewer: UserPrincipal): Promise<LatestBuildDisplay | null> {
+    if (!validId(projectId)) return invalid();
+    return await this.auth.withAuthorizedMutation(projectId, viewer, "view_build_results", async (db) => {
+      const row = (await db.query<{
+        project_id: string; job_id: string; target_id: string;
+        expected_revision: number | string; document_digest: string;
+        mode: LatestBuildDisplay["mode"]; status: BuildStatus;
+        lease_epoch: number | string; lease_expires_at: Date | string | null;
+        stage_key: string | null;
+      }>(
+        "SELECT s.project_id,s.id AS job_id,s.target_id,s.expected_revision,s.document_digest,s.mode," +
+          "d.status,d.lease_epoch,d.lease_expires_at,e.stage_key " +
+          "FROM (SELECT project_id,id,target_id,expected_revision,document_digest,mode " +
+          "FROM stt_build_submissions WHERE project_id=$1 ORDER BY submitted_at DESC,id DESC LIMIT 1) s " +
+          "JOIN stt_build_dispatches d ON d.project_id=s.project_id AND d.job_id=s.id " +
+          "LEFT JOIN LATERAL (SELECT stage_key FROM stt_build_events " +
+          "WHERE project_id=s.project_id AND job_id=s.id AND lease_epoch=d.lease_epoch " +
+          "ORDER BY id DESC LIMIT 1) e ON true",
+        [projectId],
+      )).rows[0];
+      if (!row) return null;
+      const active = row.status === "leased" || row.status === "running";
+      const expired = active && (row.lease_expires_at === null ||
+        new Date(row.lease_expires_at).getTime() <= Date.parse(checkedNow(this.clock)));
+      const status = expired ? "waiting_reconcile" : row.status;
+      const ready = (row.mode === "free" && status === "verified_package") ||
+        (row.mode === "studio" && status === "verified_native");
+      return {
+        projectId: row.project_id, jobId: row.job_id, targetId: ready ? row.target_id : null,
+        revision: safeNumber(row.expected_revision), documentDigest: row.document_digest,
+        mode: row.mode, status, leaseEpoch: safeNumber(row.lease_epoch),
+        stageKey: status === "running" && validStage(row.stage_key) ? row.stage_key : null,
+      };
     });
   }
 
