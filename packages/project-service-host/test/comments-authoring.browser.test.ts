@@ -260,9 +260,11 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
       expect(await panel(editor.page).getByRole("button", { name: "Resolve", exact: true }).count()).toBe(0);
       expect((await view(h)).commentRevision).toBe(acceptedRevision);
     } finally {
-      await releaseReceipt();
-      releaseReads();
-      await editor.page.unrouteAll({ behavior: "wait" });
+      try { await releaseReceipt(); }
+      finally {
+        releaseReads();
+        await editor.page.unrouteAll({ behavior: "wait" });
+      }
     }
     await panel(editor.page).getByRole("button", { name: "Resolve", exact: true }).waitFor({ state: "visible", timeout: wait.timeout });
     const transition = async (label: string, kind: string) => {
@@ -605,9 +607,11 @@ it("#1070 F1: a create accepted while Comments is closed returns to the discussi
       expect((await view(h, projectId)).threads).toHaveLength(1);
       expect(errors).toEqual([]);
     } finally {
-      await page.evaluate(() => { window.dispatchEvent(new Event("test-release-create")); });
-      releaseReads();
-      await page.unrouteAll({ behavior: "wait" });
+      try { await page.evaluate(() => { window.dispatchEvent(new Event("test-release-create")); }); }
+      finally {
+        releaseReads();
+        await page.unrouteAll({ behavior: "wait" });
+      }
     }
   });
 }, 180_000);
@@ -723,7 +727,10 @@ it("#786 review: a discussion opened while Sorting rebases still expands its row
       await expect.poll(() => page.locator("#sorting-status").innerText(), wait).toContain("Merging a collaborator");
       await openList(page);
       await panel(page).locator('[data-comment-thread="' + cardThread.id + '"]').click();
-    } finally { release(); }
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: "wait" });
+    }
     await expect.poll(() => page.locator("#sorting-status").innerText(), wait).toContain("was merged into this trial");
     await expect.poll(() => rowOf(page, ids[9]!).getAttribute("class"), wait).not.toContain("sorting-row--collapsed");
     expect(await rowOf(page, ids[0]!).getAttribute("class")).toContain("sorting-row--collapsed");
@@ -1415,8 +1422,10 @@ it("#1070 F3/F11: saved row and section gaps navigate and remain readable when o
     await page.locator("#close-comments").click();
     await row.hover();
     await row.locator("[data-row-action-trigger]").click();
-    page.once("dialog", dialog => void dialog.accept());
-    await row.getByRole("menuitem", { name: "Delete row" }).click();
+    await Promise.all([
+      page.waitForEvent("dialog", wait).then(dialog => dialog.accept()),
+      row.getByRole("menuitem", { name: "Delete row" }).click(),
+    ]);
     await saved(page);
     await expect.poll(async () => (await view(h, projectId)).threads.map(t => t.attachment.status), wait).toEqual(["stale", "stale"]);
     await expect.poll(() => gap(heading).count(), wait).toBe(0);
@@ -1492,19 +1501,23 @@ it("#1070 F7: deleted deferred Sorting destination preserves the previously expa
     await page.route("**/sorting-trial", async route => { await gate; await route.continue(); });
     await page.route("**/comments*", async route => { await gate; await route.continue(); });
     try {
-      const rebase = page.waitForRequest("**/sorting-trial");
       const gone = rowOf(owner.page, target);
       await gone.hover();
       await gone.locator("[data-row-action-trigger]").click();
-      owner.page.once("dialog", dialog => void dialog.accept());
-      await gone.getByRole("menuitem", { name: "Delete row" }).click();
-      await rebase;
+      await Promise.all([
+        page.waitForRequest("**/sorting-trial", wait),
+        owner.page.waitForEvent("dialog", wait).then(dialog => dialog.accept()),
+        gone.getByRole("menuitem", { name: "Delete row" }).click(),
+      ]);
       await expect.poll(() => page.locator("#sorting-status").innerText(), wait).toContain("Merging a collaborator");
       await panel(page).locator('[data-comment-thread="' + thread.id + '"]').click();
       expect(await panel(page).getByRole("button", { name: "Go to target" }).count()).toBe(1);
       expect(await rowOf(page, previous).getAttribute("class")).not.toContain("sorting-row--collapsed");
       expect(await rowOf(page, target).getAttribute("class")).toContain("sorting-row--collapsed");
-    } finally { release(); }
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: "wait" });
+    }
     await expect.poll(() => page.locator("#sorting-status").innerText(), wait).toContain("was merged into this trial");
     await expect.poll(() => rowOf(page, target).count(), wait).toBe(0);
     expect(await rowOf(page, previous).getAttribute("class")).not.toContain("sorting-row--collapsed");
