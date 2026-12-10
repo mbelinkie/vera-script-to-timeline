@@ -1,6 +1,7 @@
 // DF-13 (#1137): the gate measures the new front end (/next/) on the seeded Harbor Lights project.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { test } from "node:test";
 import { setImmediate as tick } from "node:timers/promises";
 import { NEXT_READY_TIMEOUT_MS, appHostsFor, nextProjectUrl, startSeededApp } from "./visual-fidelity-capture.mjs";
@@ -64,7 +65,7 @@ test("a /next/ state comes from the df-lift state hooks, and an unreachable one 
 test("the /next/ ready wait outlasts the app's three chained 12 s Research reads (#1384)", async () => {
   const appReadTimeoutMs = 12_000;
   for (const file of ["read-project.js", "z42-catalog.js"]) {
-    const source = await readFile(new URL(`../packages/project-service-host/browser/next/${file}`, import.meta.url), "utf8");
+    const source = await readFile(path.join(import.meta.dirname, "../packages/project-service-host/browser/next", file), "utf8");
     assert.match(source, /AbortSignal\.timeout\(12_000\)/u, `${file} still times out a read at 12 s`);
   }
   assert.ok(NEXT_READY_TIMEOUT_MS > 3 * appReadTimeoutMs, "ready wait exceeds the chained read timeouts");
