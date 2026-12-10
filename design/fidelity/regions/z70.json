@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s17.dfz-z70-floating-base.fields",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s17-r10",
+      "reference": {
+        "design": "s17-r10",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-f=\"float\"], [data-f=\"panel\"]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1280 \u00d7 800"
+            },
+            "viewport": "1280x800"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 \u00d7 768"
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1b Fields, lookup, Otis"
+            }
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-f=\"float\"] h3"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z70-dark-panel]"
+      },
+      "note": "Full S17 1b floating dialog, setup replayed to reveal the below-fold panel. The lift recipe union also matches the initial sidebar so the design can settle before setup; after 1b exactly one float remains. App is a saved-music base preview only, not the fields feature; feature-specific body is intentionally not implemented. S17 3a side shell is reusable but not mounted over the existing Library column."
+    }
+  ]
+}

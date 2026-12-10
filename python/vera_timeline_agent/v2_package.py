@@ -34,6 +34,10 @@ from referencing import Registry, Resource
 
 from vera_timeline_agent import cropdetect, native_image_motion
 from vera_timeline_agent.build_jobs import BuildJobError
+from vera_timeline_agent.lower_third_native import (
+    StudioGraphicError,
+    lower_third_controls,
+)
 from vera_timeline_agent.music_input import inspect_music, music_event_id
 from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
 from vera_timeline_agent.package_cache import (
@@ -1016,6 +1020,13 @@ def _validate_manifest_semantics(
         for overlay in block.get("overlayEvents", [])
         if "quoteBox" in overlay
     }
+    authored_lower_thirds = {
+        (block["id"], overlay["id"]): overlay["lowerThird"]
+        for block in document["activeDraft"]["blocks"]
+        if block.get("type") == "narration" and block.get("state") == "active"
+        for overlay in block.get("overlayEvents", [])
+        if "lowerThird" in overlay
+    }
     music_matches: dict[str, tuple[str, str]] = {}
     for block in document["activeDraft"]["blocks"]:
         if block["type"] != "visual_only":
@@ -1059,12 +1070,17 @@ def _validate_manifest_semantics(
                 raise _error(
                     f"primary visual event {event_id} is outside a root or child track"
                 )
-        elif event_kind in {"overlay_visual", "quote_box", "still_credit"}:
+        elif event_kind in {
+            "overlay_visual",
+            "quote_box",
+            "lower_third",
+            "still_credit",
+        }:
             if track_id not in roles.get("overlayTrackIds", []) or role != "overlay":
                 raise _error(
                     f"overlay event {event_id} is outside a configured overlay track"
                 )
-            if event_kind == "quote_box" and (
+            if event_kind in {"quote_box", "lower_third"} and (
                 event_track["index"] != 4
                 or any(
                     event.get(key) is not None
@@ -1077,7 +1093,7 @@ def _validate_manifest_semantics(
                     )
                 )
             ):
-                raise _error(f"quote box {event_id} must be a generated V4 graphic")
+                raise _error(f"{event_kind} {event_id} must be a generated V4 graphic")
             if event_kind == "quote_box":
                 owner = event["provenance"]
                 quote = authored_quotes.pop(
@@ -1087,6 +1103,21 @@ def _validate_manifest_semantics(
                     raise _error(
                         f"quote box {event_id} differs from its authored overlay"
                     )
+            if event_kind == "lower_third":
+                owner = event["provenance"]
+                title = authored_lower_thirds.pop(
+                    (owner["blockId"], owner["overlayEventId"]), None
+                )
+                if title is None or title != event.get("lowerThird"):
+                    raise _error(
+                        f"lower third {event_id} differs from its authored overlay"
+                    )
+                if record_end - record_start < 64:
+                    raise _error(f"lower third {event_id} requires at least 64 frames")
+                try:
+                    lower_third_controls(title)
+                except StudioGraphicError as error:
+                    raise _error(str(error)) from error
         elif event_kind == "placeholder":
             allowed = {
                 root_id,
@@ -1184,7 +1215,7 @@ def _validate_manifest_semantics(
             if event_kind in {"primary_visual", "overlay_visual"}:
                 visual_source_ids.add(source_id)
         elif (
-            event_kind in {"placeholder", "quote_box", "still_credit"}
+            event_kind in {"placeholder", "quote_box", "lower_third", "still_credit"}
             and source_id is not None
         ):
             raise _error(
@@ -1439,6 +1470,8 @@ def _validate_manifest_semantics(
     if expected_credits:
         raise _error("an authored visible still credit is absent from the build")
 
+    if authored_lower_thirds:
+        raise _error("an authored lower third is absent from the build")
     if authored_quotes:
         raise _error("an authored quote box is absent from the build")
     if music_matches:
@@ -1766,54 +1799,56 @@ def _validate_music_event(
     requested = _safe_frame(
         music["requestedEndFrame"], "music requestedEndFrame", positive=True
     )
-    if expected_role == "effects":
-        point = timing.get("timelineIn", {}) if isinstance(timing, dict) else {}
-        anchor = point.get("anchor", {})
-        row = next((row for row in rows if row[0] == span["startRowId"]), None)
-        if (
-            matched_visual is not None
-            or row is None
-            or span["startRowId"] != span["endRowId"]
-            or not isinstance(timing, dict)
-            or set(timing) != {"sourceInFrame", "sourceOutFrame", "timelineIn"}
-            or point.get("kind") != "word"
-            or anchor.get("affinity") != "before"
-            or anchor.get("blockId") != span["startRowId"]
-        ):
-            raise _error(
-                "Effects requires one exact signed spoken-word start "
-                "and fixed source window"
-            )
-        section_end = next(
-            (other[2] for other in rows[rows.index(row) :] if other[1] != row[1]),
-            manifest["timeline"]["durationFrames"],
-        )
-        if record_end > section_end:
-            raise _error("Effects crosses the section boundary")
-    if expected_role == "dialogue":
-        start_point = timing.get("timelineIn", {}) if isinstance(timing, dict) else {}
-        end_point = timing.get("timelineOut", {}) if isinstance(timing, dict) else {}
+    program_start, program_end = 0, rows[-1][3] if rows else 0
+    if expected_role != "music":
         row_ids = [row[0] for row in rows]
         if (
             matched_visual is not None
             or not isinstance(timing, dict)
-            or set(timing)
-            != {"sourceInFrame", "sourceOutFrame", "timelineIn", "timelineOut"}
-            or start_point.get("kind") != "word"
-            or end_point.get("kind") != "word"
-            or start_point.get("anchor", {}).get("affinity") != "before"
-            or end_point.get("anchor", {}).get("affinity") != "after"
-            or start_point.get("anchor", {}).get("blockId") != span["startRowId"]
-            or end_point.get("anchor", {}).get("blockId") != span["endRowId"]
             or span["startRowId"] not in row_ids
             or span["endRowId"] not in row_ids
         ):
-            raise _error("Speech requires exact signed spoken-word and source bounds")
+            raise _error("Row audio requires signed spoken-word timing")
         run = rows[
             row_ids.index(span["startRowId"]) : row_ids.index(span["endRowId"]) + 1
         ]
-        if not run or any(row[1] != run[0][1] for row in run):
-            raise _error("Speech crosses the section boundary or has reversed words")
+        if (
+            not run
+            or any(row[1] != run[0][1] for row in run)
+            or (
+                expected_role == "ambience"
+                and any(a[3] != b[2] for a, b in pairwise(run))
+            )
+        ):
+            raise _error("Row audio spans disconnected program rows or sections")
+        for key, row_key, affinity in (
+            ("timelineIn", "startRowId", "before"),
+            ("timelineOut", "endRowId", "after"),
+        ):
+            if key in timing:
+                point = timing[key]
+                if (
+                    point.get("kind") != "word"
+                    or point["anchor"].get("blockId") != span[row_key]
+                    or point["anchor"].get("affinity") != affinity
+                ):
+                    raise _error(
+                        "Row audio requires exact signed spoken-word boundaries"
+                    )
+        section = run[0][1]
+        program_start = next(row[2] for row in rows if row[1] == section)
+        program_end = next(
+            (row[2] for row in rows[rows.index(run[-1]) + 1 :] if row[1] != section),
+            program_end,
+        )
+        if (
+            expected_role == "effects"
+            and ("timelineIn" not in timing or "timelineOut" not in timing)
+            and span["startRowId"] != span["endRowId"]
+        ):
+            raise _error(
+                "A single Effects word pin must own both signed row references"
+            )
     if matched_visual is not None:
         pictures = [
             other
@@ -1843,103 +1878,79 @@ def _validate_music_event(
             "sourceOutFrame": timing["sourceOutFrame"],
             "timelineIn": {"kind": "frame", "frame": record_start},
         }
-    if expected_role == "dialogue":
-        assert isinstance(timing, dict)
-        signed_start = _music_pin_frame(
-            timing["timelineIn"], document, dependencies, rows, rate
-        )
-        signed_end = _music_pin_frame(
-            timing["timelineOut"], document, dependencies, rows, rate
-        )
-        signed_source_start = _safe_frame(timing["sourceInFrame"], "Speech source trim")
-        signed_source_end = _safe_frame(timing["sourceOutFrame"], "Speech source trim")
-        if (
-            source_start != signed_source_start
-            or source_end != signed_source_end
-            or record_start != signed_start
-            or requested != signed_end
-            or source_end - source_start != record_end - record_start
-            or source_end > available
-            or record_end > signed_end
-        ):
-            raise _error(
-                "Speech event differs from its signed source and measured word range"
-            )
-    elif expected_role == "ambience":
-        settings = span.get("settings", {})
-        if (
-            matched_visual is not None
-            or not isinstance(timing, dict)
-            or set(timing) != {"sourceInFrame", "timelineIn", "timelineOut"}
-            or any(key not in {"gainDb", "exactEnd"} for key in settings)
-            or ("exactEnd" in settings and settings["exactEnd"] is not True)
-        ):
-            raise _error("Ambience requires the signed word span and fixed treatment")
-        for endpoint, row_key, affinity in (
-            ("timelineIn", "startRowId", "before"),
-            ("timelineOut", "endRowId", "after"),
-        ):
-            point = timing[endpoint]
-            if (
-                point.get("kind") != "word"
-                or point["anchor"].get("blockId") != span[row_key]
-                or point["anchor"].get("affinity") != affinity
-            ):
-                raise _error("Ambience requires exact signed spoken-word boundaries")
-        row_ids = [row[0] for row in rows]
-        if span["startRowId"] not in row_ids or span["endRowId"] not in row_ids:
-            raise _error("Ambience references uncompiled row endpoints")
-        run = rows[
-            row_ids.index(span["startRowId"]) : row_ids.index(span["endRowId"]) + 1
-        ]
-        if (
-            not run
-            or any(row[1] != run[0][1] for row in run)
-            or any(a[3] != b[2] for a, b in pairwise(run))
-        ):
-            raise _error("Ambience spans disconnected program rows")
-        start = _music_pin_frame(
-            timing["timelineIn"], document, dependencies, rows, rate
-        )
-        end = _music_pin_frame(
-            timing["timelineOut"], document, dependencies, rows, rate
-        )
-        trim = _safe_frame(timing["sourceInFrame"], "Ambience source trim")
-        actual = min(end - start, available - trim)
-        if (
-            actual <= 0
-            or (settings.get("exactEnd") is True and actual != end - start)
-            or record_start != start
-            or record_end != start + actual
-            or source_start != trim
-            or source_end != trim + actual
-            or requested != end
-        ):
-            raise _error(
-                "Ambience event differs from its signed word span or source trim"
-            )
-    elif timing is not None:
+    settings = span.get("settings", {})
+    legacy_speech = (
+        expected_role == "dialogue" and timing is not None and len(timing) == 4
+    )
+    if timing is not None:
         fixed = {
             key: _music_pin_frame(value, document, dependencies, rows, rate)
             if key in {"timelineIn", "timelineOut"}
             else _safe_frame(value, "music source trim")
             for key, value in timing.items()
         }
-        delivered = {
-            "sourceInFrame": source_start,
-            "sourceOutFrame": source_end,
-            "timelineIn": record_start,
-            "timelineOut": record_end,
-        }
-        # Equal positive durations make the fourth point unique.
+        si, so = fixed.get("sourceInFrame"), fixed.get("sourceOutFrame")
+        ti, to = fixed.get("timelineIn"), fixed.get("timelineOut")
         if (
-            len(fixed) != 3
-            or any(delivered[key] != value for key, value in fixed.items())
-            or source_end - source_start != record_end - record_start
-            or source_end > available
-            or record_end > manifest["timeline"]["durationFrames"]
-            or requested != record_end
+            (si is not None and not 0 <= si < available)
+            or (so is not None and not 0 < so <= available)
+            or (ti is not None and not program_start <= ti < program_end)
+            or (to is not None and not program_start < to <= program_end)
         ):
+            raise _error("A signed audio pin is outside the verified source or program")
+        if legacy_speech:
+            assert (
+                si is not None and so is not None and ti is not None and to is not None
+            )
+            expected = (si, so, ti, ti + so - si, to)
+            if so <= si or ti + so - si > to:
+                raise _error(
+                    "Speech event differs from its signed source "
+                    "and measured word range"
+                )
+        elif len(fixed) == 3 and si is not None and so is not None:
+            duration = so - si
+            if ti is not None:
+                play = min(duration, program_end - ti)
+                expected = (si, si + play, ti, ti + play, ti + play)
+                if play < duration and (
+                    matched_visual is not None
+                    or (expected_role == "effects" and program_end < rows[-1][3])
+                ):
+                    raise _error("Fixed audio window crosses its signed program range")
+            else:
+                assert to is not None
+                play = min(duration, to - program_start)
+                expected = (so - play, so, to - play, to, to)
+        elif len(fixed) == 3 and ti is not None and to is not None:
+            duration = to - ti
+            if si is not None:
+                play = min(duration, available - si)
+                expected = (si, si + play, ti, ti + play, to)
+                if (
+                    expected_role == "ambience"
+                    and settings.get("exactEnd") is True
+                    and play != duration
+                ):
+                    raise _error(
+                        "Ambience differs from its signed word span at the exact end"
+                    )
+            else:
+                assert so is not None
+                play = min(duration, so)
+                expected = (so - play, so, to - play, to, to)
+        else:
+            raise _error("Audio requires exactly three signed timing pins")
+        if (source_start, source_end, record_start, record_end, requested) != expected:
+            if expected_role == "ambience":
+                raise _error(
+                    "Ambience event differs from its signed word span or source trim"
+                )
+            if legacy_speech:
+                raise _error(
+                    "Speech event differs from its signed source "
+                    "and measured word range"
+                )
             raise _error(
                 f"music event {event_id} differs from its three signed timing pins"
             )
@@ -1964,67 +1975,98 @@ def _validate_music_event(
             or record_end != min(requested, record_start + available)
         ):
             raise _error(f"music event {event_id} duration differs from signed span")
-    settings = span.get("settings", {})
     cue_frames = record_end - record_start
-    if expected_role == "effects" and any(key != "gainDb" for key in settings):
-        raise _error("Effects treatment must use only approved gain and fixed fades")
-    if expected_role == "dialogue" and (
-        any(key not in {"gainDb", "narrationOverlapAcknowledged"} for key in settings)
-        or settings.get("narrationOverlapAcknowledged") is not True
-    ):
-        raise _error(
-            "Speech requires affirmative narration overlap acknowledgement "
-            "and fixed safety fades"
+    shared = {"gainDb", "level", "fadeInMs", "fadeOutMs"}
+    if expected_role == "dialogue":
+        acknowledged = settings.get("narrationOverlapAcknowledged") is True
+        policy = (
+            settings.get("overlapPolicy") == "allow_overlap"
+            and "researchClipAudio" in span["source"]
+            and "narrationOverlapAcknowledged" not in settings
+            and not legacy_speech
         )
+        writer_confirmed = acknowledged and "overlapPolicy" not in settings
+        if not (writer_confirmed or policy) or set(settings) - shared - {
+            "narrationOverlapAcknowledged",
+            "overlapPolicy",
+        }:
+            if legacy_speech:
+                raise _error(
+                    "Speech requires affirmative narration overlap acknowledgement"
+                )
+            raise _error(
+                "Speech requires writer acknowledgement or a logged-clip overlap policy"
+            )
+    elif expected_role == "ambience":
+        if set(settings) - shared - {"exactEnd"} or (
+            "exactEnd" in settings and settings["exactEnd"] is not True
+        ):
+            raise _error("Ambience requires signed per-cue treatment")
+    elif expected_role == "effects" and set(settings) - shared:
+        raise _error("Effects requires signed per-cue treatment")
+
     default_fade = min(
         {"effects": 1, "dialogue": 2}.get(expected_role, 6), cue_frames // 2
     )
-    fade_out = default_fade
-    if "fadeOutMs" in settings:
-        if "fadeOutFrames" in settings:
-            raise _error("signed music cue has both an explicit and a legacy fade-out")
-        milliseconds = settings["fadeOutMs"]
-        if type(milliseconds) is not int or not 0 <= milliseconds <= _MAX_SAFE:
+
+    def fade_frames(edge: str) -> int:
+        name = f"fade{edge}Ms"
+        if name not in settings:
+            return default_fade
+        if f"fade{edge}Frames" in settings:
             raise _error(
-                "signed music fade-out milliseconds must be a safe nonnegative integer"
+                "signed music cue has both an explicit "
+                f"and a legacy fade-{edge.lower()}"
             )
+        milliseconds = _safe_frame(
+            settings[name], f"music fade-{edge.lower()} milliseconds"
+        )
         units = 1000 * rate.denominator
         requested_units = milliseconds * rate.numerator
-        if requested_units > cue_frames * units:
-            raise _error("signed music fade-out is longer than the cue")
-        fade_out = (requested_units + units - 1) // units
+        if edge == "Out" and expected_role == "music" and "fadeInMs" not in settings:
+            if requested_units > cue_frames * units:
+                raise _error("signed music fade-out is longer than the cue")
+            return (requested_units + units - 1) // units
+        if milliseconds > 8000 or 2 * requested_units > cue_frames * units:
+            raise _error(
+                "signed audio fade exceeds half the playable cue or eight seconds"
+            )
+        return min((requested_units + units - 1) // units, cue_frames // 2)
+
     supported = all(
-        (
-            key == "gainDb"
-            and type(value) in {int, float}
-            and math.isfinite(value)
-            and -60 <= value <= 0
-        )
+        key in shared
         or (
             expected_role == "dialogue"
-            and key == "narrationOverlapAcknowledged"
-            and value is True
+            and key in {"narrationOverlapAcknowledged", "overlapPolicy"}
         )
+        or (expected_role == "ambience" and key == "exactEnd")
         or (key == "trimStartFrames" and value == 0)
         or (key == "endpointMode" and value == "row_end")
         or (key == "loop" and value is False)
         or (key in {"fadeInFrames", "fadeOutFrames"} and value == 6)
-        or (expected_role == "ambience" and key == "exactEnd" and value is True)
-        or key
-        == "fadeOutMs"  # independently checked against the delivered duration above
         for key, value in settings.items()
     )
+    full = settings.get(
+        "gainDb", {"dialogue": -6, "ambience": -18}.get(expected_role, -12)
+    )
+    if (
+        type(full) not in {int, float}
+        or not math.isfinite(full)
+        or not -60 <= full <= 0
+    ):
+        raise _error("signed audio Full gain must lie between -60 and 0 dB")
+    gain = full
+    if "level" in settings:
+        if settings["level"] != "low":
+            raise _error("signed audio level must be Low or omitted for Full")
+        gain += dependencies.get("rowAudioLowAttenuationDb", -15)
     if (
         not supported
-        or not isinstance(music["gainDb"], (int, float))
-        or isinstance(music["gainDb"], bool)
-        or not math.isfinite(music["gainDb"])
-        or music["gainDb"]
-        != settings.get(
-            "gainDb", {"dialogue": -6, "ambience": -18}.get(expected_role, -12)
-        )
-        or music["fadeInFrames"] != default_fade
-        or _safe_frame(music["fadeOutFrames"], "music fade-out") != fade_out
+        or not -60 <= gain <= 0
+        or type(music["gainDb"]) not in {int, float}
+        or music["gainDb"] != gain
+        or _safe_frame(music["fadeInFrames"], "music fade-in") != fade_frames("In")
+        or _safe_frame(music["fadeOutFrames"], "music fade-out") != fade_frames("Out")
     ):
         raise _error(
             f"music event {event_id} duration, gain or fades differ from signed span"
@@ -2670,12 +2712,12 @@ def _validate_preparations(
     return prepared
 
 
-def _quote_carrier(event_id: str, timeline: JsonObject) -> _InputArtifact:
+def _fusion_title_carrier(event_id: str, timeline: JsonObject) -> _InputArtifact:
     try:
         name = native_image_motion.native_still_stem(event_id)
         raw = transparent_graphic_carrier(timeline["width"], timeline["height"])
     except ValueError as error:
-        raise _error(f"invalid quote carrier: {error}") from error
+        raise _error(f"invalid Fusion title carrier: {error}") from error
     return _InputArtifact(
         f"event:{event_id}",
         Path("."),
@@ -2951,8 +2993,8 @@ def _media_artifacts(
         _safe_relative(relative, f"package path for {key}")
         artifacts[key] = _InputArtifact(key, source_path, relative, actual, kind)
     for event in events.values():
-        if event["kind"] == "quote_box":
-            carrier = _quote_carrier(event["eventId"], manifest["timeline"])
+        if event["kind"] in {"quote_box", "lower_third"}:
+            carrier = _fusion_title_carrier(event["eventId"], manifest["timeline"])
             artifacts[carrier.key] = carrier
         elif event["kind"] == "still_credit":
             credit = _still_credit_artifact(event, manifest["timeline"])
@@ -3216,7 +3258,7 @@ def _delivery_view(
         provenance = cast(JsonObject, event["provenance"])
         if kind == "script_marker":
             continue
-        if kind in {"placeholder", "quote_box", "still_credit"}:
+        if kind in {"placeholder", "quote_box", "lower_third", "still_credit"}:
             source_id = event_id
             key = f"event:{event_id}"
             native_kind = "still"
@@ -3334,7 +3376,13 @@ def _delivery_view(
                     "startFrame": selected_start,
                     "durationFrames": selected_end - selected_start,
                 }
-        elif kind in {"placeholder", "quote_box", "still_credit", "narration"}:
+        elif kind in {
+            "placeholder",
+            "quote_box",
+            "lower_third",
+            "still_credit",
+            "narration",
+        }:
             source_range = {
                 "startFrame": 0,
                 "durationFrames": record_end - record_start,
@@ -3466,7 +3514,8 @@ def _validate_delivery_view(
     sources = _unique_by_id(view.get("sources"), "delivery source")
     expected_source_ids = {
         event["eventId"]
-        if event["kind"] in {"placeholder", "quote_box", "still_credit", "source_audio"}
+        if event["kind"]
+        in {"placeholder", "quote_box", "lower_third", "still_credit", "source_audio"}
         else cast(JsonObject, event["provenance"])["sourceId"]
         for event in cast(list[JsonObject], manifest["events"])
         if event["kind"] != "script_marker"
@@ -3483,7 +3532,7 @@ def _validate_delivery_view(
     quote_ids = {
         event["eventId"]
         for event in manifest["events"]
-        if event["kind"] in {"quote_box", "still_credit"}
+        if event["kind"] in {"quote_box", "lower_third", "still_credit"}
     }
     source_paths: dict[str, str] = {}
     for source_id, source in sources.items():
@@ -3579,15 +3628,15 @@ def _validate_delivery_view(
                 )
             artifact_map[credit.key] = credit
             continue
-        if event["kind"] == "quote_box":
-            carrier = _quote_carrier(event_id, manifest["timeline"])
+        if event["kind"] in {"quote_box", "lower_third"}:
+            carrier = _fusion_title_carrier(event_id, manifest["timeline"])
             source = sources[event_id]
             if (
                 source["contentHash"] != carrier.content_hash
                 or source["kind"] != "still"
             ):
                 raise _error(
-                    f"quote box {event_id} has a different transparent carrier"
+                    f"Fusion title {event_id} has a different transparent carrier"
                 )
             artifact_map[carrier.key] = carrier
             continue
@@ -3776,6 +3825,7 @@ def _otio_transport_tracks(view: JsonObject) -> list[JsonObject]:
             else 7,
         ),
         ("quote_box", "video", "V", 4),
+        ("lower_third", "video", "V", 4),
         (
             "still_credit",
             "video",
@@ -5259,7 +5309,7 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
             )
     for event in cast(list[JsonObject], manifest.get("events", [])):
         event_id = cast(str, event["eventId"])
-        if event["kind"] in {"quote_box", "still_credit", "placeholder"}:
+        if event["kind"] in {"quote_box", "lower_third", "still_credit", "placeholder"}:
             view_source = sources.get(event_id)
             if view_source is None:
                 raise _error(

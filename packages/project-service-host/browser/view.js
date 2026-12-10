@@ -1,9 +1,11 @@
+import { lowerThirdCard } from "./lower-third.js";
 const visualKinds = {
   undefined: { label: "Visual undefined", art: "placeholder" },
   clip: { label: "Footage", art: "clip" },
   image: { label: "Still image", art: "image" },
   capture: { label: "Web capture", art: "capture" },
   graphic: { label: "Graphic", art: "graphic" },
+  wall_of_text: { label: "Wall of Text", art: "wall-of-text" },
   intentional_placeholder: { label: "Onscreen placeholder", art: "placeholder" },
   unresolved_visual: { label: "Need to find", art: "placeholder" },
 };
@@ -34,7 +36,13 @@ function visualKind(payload) {
   return visualKinds[payload.pictureKind] ? payload.pictureKind : "unresolved_visual";
 }
 
+export function isWallOfText(payload) {
+  return payload?.kind === "visual" && payload.pictureKind === "wall_of_text" &&
+    payload.source?.kind === "wall_of_text";
+}
+
 function visualLabel(payload, researchClip) {
+  if (isWallOfText(payload)) return visualKinds.wall_of_text.label;
   if (payload && payload.kind === "on_camera") {
     return "On Camera · " + (payload.framing === "tight" ? "Tight" : "Wide");
   }
@@ -140,7 +148,97 @@ function onCameraControls(document, blockId, slotId, framing, visualCommand) {
   return group;
 }
 
+function fixedHoldControl(document, options, label) {
+  const hold = makeElement(document, "label", "visual-card__hold", "Hold");
+  const input = makeElement(document, "input", "visual-card__hold-input");
+  input.type = "text";
+  input.inputMode = "decimal";
+  input.dataset.visualHold = options.payloadId;
+  input.value = Number.isInteger(options.holdSeconds) ? options.holdSeconds.toFixed(1) : String(options.holdSeconds);
+  input.dataset.savedSeconds = input.value;
+  input.setAttribute("aria-label", `Hold in seconds for ${label}`);
+  const unit = makeElement(document, "span", "visual-card__hold-unit", "s");
+  hold.append(input, unit);
+  return hold;
+}
+
+// Retain only editors from the same editable project/session and exact saved
+// copy. Moving the existing DOM node preserves its unsaved value and pending
+// Save handler across structural redraws, without resurrecting stale copy.
+const wallEditorState = new WeakMap();
+const wallRenderScope = new WeakMap();
+
+function wallCopyEditor(document, payload, { rowId, wallCopyEdit, previousWallEditors }) {
+  const key = `${rowId}:${payload.payloadId}`;
+  const previous = wallCopyEdit && previousWallEditors?.get(key);
+  if (previous && wallEditorState.get(previous)?.text === payload.source.text) return previous;
+  const details = makeElement(document, "details", "visual-card__wall-editor");
+  details.dataset.wallCopy = "";
+  wallEditorState.set(details, { key, text: payload.source.text });
+  details.append(makeElement(document, "summary", "", "Copy"));
+  const label = makeElement(document, "label", "", "Wall of Text copy");
+  const input = makeElement(document, "textarea", "visual-card__wall-input");
+  input.rows = 5;
+  input.dataset.wallCopyInput = "";
+  const previousText = payload.source.text;
+  input.value = previousText;
+  const initialValue = input.value;
+  label.append(input);
+  details.append(label);
+  if (!wallCopyEdit) {
+    input.readOnly = true;
+    return details;
+  }
+  const save = makeElement(document, "button", "", "Save");
+  save.type = "button";
+  save.dataset.wallCopySave = "";
+  save.disabled = true;
+  const status = makeElement(document, "span", "");
+  status.setAttribute("role", "status");
+  let pending = false;
+  const update = () => { save.disabled = pending || input.value === initialValue; };
+  input.addEventListener("input", update);
+  save.addEventListener("click", async () => {
+    if (!details.isConnected || pending || input.value === initialValue) return;
+    status.textContent = "";
+    pending = true;
+    input.readOnly = true;
+    update();
+    const ok = await wallCopyEdit({ rowId, payloadId: payload.payloadId, previousText, text: input.value });
+    if (ok) {
+      // Even if a subsequent Undo restores the old baseline before redraw,
+      // the completed editor must not be reused in its pending state.
+      wallEditorState.delete(details);
+    } else if (details.isConnected) {
+      pending = false;
+      input.readOnly = false;
+      status.textContent = "Copy was not applied. Your unsaved text is still here.";
+      update();
+    }
+  });
+  details.append(save, status);
+  return details;
+}
+
+function renderWallOfTextCard(document, payload, options) {
+  const label = visualLabel(payload);
+  const card = makeElement(document, "figure", "visual-card");
+  card.dataset.kind = visualKinds.wall_of_text.art;
+  card.dataset.payloadId = payload.payloadId;
+  card.dataset.previewable = "false";
+  card.setAttribute("aria-label", label);
+  const meta = makeElement(document, "figcaption", "visual-card__meta");
+  meta.append(makeElement(document, "span", "visual-card__type", label));
+  meta.append(wallCopyEditor(document, payload, options));
+  if (options.holdSeconds !== undefined) {
+    meta.append(fixedHoldControl(document, options, label));
+  }
+  card.append(meta);
+  return card;
+}
+
 function renderVisualCard(document, payload, researchClip, options = {}) {
+  if (isWallOfText(payload)) return renderWallOfTextCard(document, payload, options);
   const { blockId, slotId, framing, visualCommand, reselect } = options;
   const quoteBox = options.quoteBox;
   const isOnCamera = payload?.kind === "on_camera";
@@ -347,17 +445,7 @@ function renderVisualCard(document, payload, researchClip, options = {}) {
     hold.append(input, makeElement(document, "span", "visual-card__hold-unit", "frames"));
     meta.append(hold);
   } else if (options.holdSeconds !== undefined) {
-    const hold = makeElement(document, "label", "visual-card__hold", "Hold");
-    const input = makeElement(document, "input", "visual-card__hold-input");
-    input.type = "text";
-    input.inputMode = "decimal";
-    input.dataset.visualHold = options.payloadId;
-    input.value = Number.isInteger(options.holdSeconds) ? options.holdSeconds.toFixed(1) : String(options.holdSeconds);
-    input.dataset.savedSeconds = input.value;
-    input.setAttribute("aria-label", `Hold in seconds for ${label}`);
-    const unit = makeElement(document, "span", "visual-card__hold-unit", "s");
-    hold.append(input, unit);
-    meta.append(hold);
+    meta.append(fixedHoldControl(document, options, label));
   }
   if (options.audioMatch && options.matchAudio) {
     const { choices, matchedCueId, rowId, payloadId } = options.audioMatch;
@@ -547,7 +635,28 @@ function quoteBoxRangeLabel(row, event) {
   return start >= 0 && end >= start ? `Range · words ${start + 1}–${end + 1}` : "Range · words need review";
 }
 
-function renderVisuals(document, block, projectedRow, flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, quoteBoxStash, audioMatches, matchAudio) {
+function canPromoteWordless(block) {
+  return block?.type === "narration" && block.state === "active" && block.text === "" &&
+      block.tokens.length === 0 && !block.plainDirection && !block.attachedFootage &&
+      !block.notes.length && !block.overlayEvents.length && !block.annotations?.length &&
+      !block.performanceBeats?.length && !block.unattachedVisuals?.length &&
+      block.primaryVisualSequence?.slots.length === 1 &&
+      block.primaryVisualSequence.slots[0]?.kind === "content" &&
+      block.primaryVisualSequence.slots[0].relation.kind === "base" &&
+      block.primaryVisualSequence.slots[0].boundaryBefore.kind === "row_start" &&
+      block.primaryVisualSequence.slots[0].playoutPolicy === "match_structural_interval";
+}
+
+export function canAddWallOfText(block, rowTransitions = []) {
+  if (!canPromoteWordless(block)) return false;
+  const sequence = block.primaryVisualSequence;
+  const payload = sequence.slots[0].payload;
+  return block.version !== Number.MAX_SAFE_INTEGER && sequence.version !== Number.MAX_SAFE_INTEGER &&
+    (payload.kind === "undefined" || payload.kind === "on_camera" && payload.presenterChoiceId === null) &&
+    !rowTransitions.some((pair) => pair.fromRowId === block.id || pair.toRowId === block.id);
+}
+
+function renderVisuals(document, block, projectedRow, flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, quoteBoxStash, audioMatches, matchAudio, lowerThird, wallOptions) {
   const cell = makeElement(document, "section", "visuals-cell");
   cell.setAttribute("aria-label", "Visuals");
   const list = makeElement(document, "div", "visuals-list");
@@ -569,7 +678,8 @@ function renderVisuals(document, block, projectedRow, flashIds, visualCommand, r
     for (const entry of projectedRow?.renderable ? ordered : []) {
       if (entry.overlay) {
         const event = overlays.get(entry.overlay.overlayEventId);
-        if (event) list.append(renderVisualCard(document, event.payload, event.payload.researchClip, {
+        if (event?.lowerThird) list.append(lowerThirdCard(document, { ...lowerThird, row: block, event }));
+        else if (event) list.append(renderVisualCard(document, event.payload, event.payload.researchClip, {
           slotId: entry.overlay.overlayEventId, startTokenIndex: entry.overlay.startTokenIndex,
           footagePlacementId: entry.overlay.overlayEventId, quoteBox: event.quoteBox,
           rowId: block.id, rowVersion: block.version, overlayId: event.id,
@@ -619,7 +729,7 @@ function renderVisuals(document, block, projectedRow, flashIds, visualCommand, r
       for (const slot of block.primaryVisualSequence?.slots ?? []) {
         if (slot.kind === "content") {
           list.append(renderVisualCard(document, slot.payload, slot.payload.researchClip, {
-            footagePlacementId: slot.id, quotePicture,
+            slotId: slot.id, footagePlacementId: slot.id, quotePicture,
           }));
         } else if (slot.kind === "return") {
           const parent = byId.get(slot.parentSlotId);
@@ -629,6 +739,10 @@ function renderVisuals(document, block, projectedRow, flashIds, visualCommand, r
         }
       }
       for (const event of block.overlayEvents ?? []) {
+        if (event.lowerThird) {
+          list.append(lowerThirdCard(document, { ...lowerThird, row: block, event }));
+          continue;
+        }
         list.append(renderVisualCard(document, event.payload, event.payload.researchClip, {
           footagePlacementId: event.id, quoteBox: event.quoteBox,
           rowId: block.id, rowVersion: block.version, overlayId: event.id,
@@ -637,7 +751,7 @@ function renderVisuals(document, block, projectedRow, flashIds, visualCommand, r
         }));
       }
       for (const { slotId, payload } of block.unattachedVisuals ?? []) {
-        list.append(renderVisualCard(document, payload, payload.researchClip, { footagePlacementId: slotId }));
+        list.append(renderVisualCard(document, payload, payload.researchClip, { slotId, footagePlacementId: slotId }));
       }
     }
   }
@@ -645,6 +759,14 @@ function renderVisuals(document, block, projectedRow, flashIds, visualCommand, r
     const implicitHoldMs = block.additionalVisuals?.length ? 4000 : projectVisualHoldMs;
     for (const visual of [block, ...(block.additionalVisuals ?? [])]) {
       const timing = visual.visualOnlyTiming;
+      if (isWallOfText(visual.payload)) {
+        list.append(renderVisualCard(document, visual.payload, null, {
+          rowId: block.id, payloadId: visual.payload.payloadId, wallCopyEdit: wallOptions.wallCopyEdit,
+          previousWallEditors: wallOptions.previousWallEditors,
+          holdSeconds: visualCommand && timing ? (timing.durationOverrideMs ?? implicitHoldMs) / 1000 : undefined,
+        }));
+        continue;
+      }
       const audioMatch = audioMatches?.find((item) => item.rowId === block.id && item.payloadId === visual.payload.payloadId);
       // Keep a saved match read-only even when a projection is temporarily unavailable.
       const savedMatch = timing?.matchAudioDuration?.cueId;
@@ -669,16 +791,8 @@ function renderVisuals(document, block, projectedRow, flashIds, visualCommand, r
   }
   // A blank narration row promotes to a real visual-only row on the first add.
   // Never offer a wordless action on a row with spoken narration.
-  if (addWordless && (block.type === "visual_only" ||
-      block.type === "narration" && block.state === "active" && block.text === "" &&
-      block.tokens.length === 0 && !block.plainDirection && !block.attachedFootage &&
-      !block.notes.length && !block.overlayEvents.length && !block.annotations?.length &&
-      !block.performanceBeats?.length && !block.unattachedVisuals?.length &&
-      block.primaryVisualSequence?.slots.length === 1 &&
-      block.primaryVisualSequence.slots[0]?.kind === "content" &&
-      block.primaryVisualSequence.slots[0].relation.kind === "base" &&
-      block.primaryVisualSequence.slots[0].boundaryBefore.kind === "row_start" &&
-      block.primaryVisualSequence.slots[0].playoutPolicy === "match_structural_interval")) {
+  if (addWordless && (block.type === "visual_only" && !isWallOfText(block.payload) ||
+      canPromoteWordless(block))) {
     const actions = makeElement(document, "div", "visuals-wordless-actions");
     const button = makeElement(document, "button", "visuals-wordless-add", "+ Visual");
     button.type = "button";
@@ -688,7 +802,9 @@ function renderVisuals(document, block, projectedRow, flashIds, visualCommand, r
     choices.hidden = true;
     choices.setAttribute("role", "menu");
     choices.setAttribute("aria-label", "Add wordless visual");
-    for (const [type, label] of [["onscreen_placeholder", "Onscreen Placeholder"], ["need_to_find", "Need to Find"]]) {
+    const types = [["onscreen_placeholder", "Onscreen Placeholder"], ["need_to_find", "Need to Find"]];
+    if (canAddWallOfText(block, wallOptions.rowTransitions)) types.push(["wall_of_text", "Wall of Text"]);
+    for (const [type, label] of types) {
       const choice = makeElement(document, "button", "", label);
       choice.type = "button";
       choice.setAttribute("role", "menuitem");
@@ -740,7 +856,7 @@ function shortContent(text, fallback) {
   return clean.length > 96 ? clean.slice(0, 93) + "…" : clean;
 }
 
-function renderRow(document, block, projectedRow, flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, quoteBoxStash, audioMatches, matchAudio) {
+function renderRow(document, block, projectedRow, flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, quoteBoxStash, audioMatches, matchAudio, lowerThird, wallOptions) {
   const row = makeElement(document, "article", "script-row");
   row.dataset.rowId = block.id || "";
   row.dataset.rowKind = block.type;
@@ -765,11 +881,11 @@ function renderRow(document, block, projectedRow, flashIds, visualCommand, resel
   }
 
   row.append(narration);
-  row.append(renderVisuals(document, block, projectedRow, flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, quoteBoxStash, audioMatches, matchAudio));
+  row.append(renderVisuals(document, block, projectedRow, flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, quoteBoxStash, audioMatches, matchAudio, lowerThird, wallOptions));
   return row;
 }
 
-export function renderRows(root, document, { projection, flashIds = new Set(), visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs = 3000, allowStash = false, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, quoteBoxStash, matchAudio } = {}) {
+export function renderRows(root, document, { projection, flashIds = new Set(), visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs = 3000, allowStash = false, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, quoteBoxStash, matchAudio, lowerThird, wallCopyEdit, wallCopyScope } = {}) {
   if (!root || !root.ownerDocument) return;
   const ownerDocument = root.ownerDocument;
   const blocks = document && document.activeDraft && Array.isArray(document.activeDraft.blocks)
@@ -777,6 +893,17 @@ export function renderRows(root, document, { projection, flashIds = new Set(), v
     : [];
   const projectedRows = new Map((projection?.rows ?? []).map((row) => [row.blockId, row]));
 
+  const previousWallEditors = new Map();
+  const scope = wallRenderScope.get(root);
+  const focusedWall = ownerDocument.activeElement?.closest?.("[data-wall-copy]");
+  const focusedWallInput = focusedWall && ownerDocument.activeElement;
+  if (wallCopyEdit && scope?.projectId === document?.projectId && scope?.session === wallCopyScope) {
+    for (const editor of root.querySelectorAll("[data-wall-copy]")) {
+      const state = wallEditorState.get(editor);
+      if (state) previousWallEditors.set(state.key, editor);
+    }
+  }
+  wallRenderScope.set(root, wallCopyEdit ? { projectId: document?.projectId, session: wallCopyScope } : null);
   releaseQuotePictures(root);
   root.replaceChildren();
   let rowCount = 0;
@@ -791,12 +918,14 @@ export function renderRows(root, document, { projection, flashIds = new Set(), v
       continue;
     }
     if (block.type === "narration" || block.type === "direction" || block.type === "note_draft" || block.type === "visual_only") {
-      root.append(renderRow(ownerDocument, block, projectedRows.get(block.id), flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, quoteBoxStash, projection?.visualAudioMatches, matchAudio));
+      root.append(renderRow(ownerDocument, block, projectedRows.get(block.id), flashIds, visualCommand, reselect, attach, attaching, addWordless, projectVisualHoldMs, allowStash, quoteBoxEdit, quoteBoxRangeEdit, quotePicture, quoteBoxStash, projection?.visualAudioMatches, matchAudio, lowerThird,
+        { wallCopyEdit, previousWallEditors, rowTransitions: document.rowTransitions ?? [] }));
       rowCount += 1;
     }
   }
 
   if (rowCount === 0) root.append(makeElement(ownerDocument, "p", "script-empty", "This script has no rows yet."));
+  if (focusedWallInput && root.contains(focusedWallInput)) focusedWallInput.focus({ preventScroll: true });
 }
 
 /** The card DOM is ephemeral; one delegated menu handler survives rerenders. */

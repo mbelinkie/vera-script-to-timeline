@@ -98,10 +98,10 @@ tests concurrent edits, it must additionally name the common ancestor, current
 script and current Resolve states. Direction-specific consequence copy follows
 those states; shared physical geometry does not imply shared action copy.
 
-For S05, an overlapping Resolve edit is judged at the production-fact or timed
-range level, not merely because two changes share a row. A bounded edit blocks
-only when it changes, anchors, overlaps or invalidates a fact the outbound plan
-must execute or verify. C17a deliberately exercises that rule.
+For S05, a card is Blocked when Resolve also changed that row since the last
+agreed version (T19 in `docs/investigations/issue-1403/target-rules.md`). Its
+reason is `Resolve changed this row too. Review Resolve changes first.` C17a
+deliberately exercises that rule.
 
 ### #123 decision copy
 
@@ -463,7 +463,7 @@ below supplies the literal words, media and consequence copy.
 | C11 | r7 | r6 / r8; On Camera sibling remains | Default |
 | C12 | r8+r9 merge | r7 / r10; maximum connector density and long label | Default; new bridging Graphic offline |
 | C13 | clips in adjacent r6/r7 trade rows | r5 / r8 | Default |
-| C14 | r21 | r20 / r22; VO with Visual Undefined → OC | Default; presenter visibility ambiguous |
+| C14 | r21 | r20 / r22; VO over two Footage clips → OC | Default; presenter visibility ambiguous |
 | C15a | M1 added across r8–r10 | r7 / r11; crosses into `Following the Evidence` | Default |
 | C15b | M1 removed across r8–r10 | r7 / r11 | Default |
 | C15c | M1 moves from r8–r10 to r13–r15 | source r7/r11; destination r12/r16; unique anchors; no M2 overlap | Default |
@@ -484,7 +484,7 @@ below supplies the literal words, media and consequence copy.
 | O03 | r15 changes after review opens | r14 / r16 | Newer script version |
 | O04a | narration rewrite in r15 | r14 / r16 | Default |
 | O04b | rewrite touches r13 Graphic anchor | r12 / r14 | Unique remap; ambiguous remap blocks |
-| O05 | narrated r21 inserted after r18 | r18 / r19; before `Closing the Loop` | Blocked · recording needed; placeholder audio → Selected |
+| O05 | narrated r21 inserted after r18 | r18 / r19; before `Closing the Loop` | Selected; narration generated on Update |
 | O06 | r14 splits into two | r13 / r15 | Default |
 | O07a | marker removed before r3 | r2 / r3 | Default |
 | O07b | marker renamed before r19 | r18 / r19 | Default |
@@ -624,12 +624,12 @@ and newly revealed base picture remain neutral.
 - Summary: `Row moved · Footage cut point moves`.
 - S05 state: `Row updated · 2 edits`.
 - S05 consequence: `Planned for v4: move the row and move the Footage cut point as one indivisible update. Verification is still required.`
-- #123 axis labels: `Row location`; `Footage cut point`.
-- #123 presents two independent decisions because the row move and Footage
-  cut-point move are independently executable and verifiable. Either may be accepted,
-  kept or deferred without making the other unsafe. This follows accepted
-  #123 change 10; it is deliberately different from S05's indivisible
-  producer-authored row update.
+- #123: one decision for the row move and the Footage cut-point move
+  together (Accept Resolve / Keep current script / Defer), the same as S05's
+  single update. The Producer chose this on December 10, 2026, replacing the
+  two independent decisions (`Row location`; `Footage cut point`) of accepted
+  #123 change 10: splitting them is rare in ordinary use and would need a
+  second decision row and a partial-accept path.
 
 ### C08 · SHARED — Same-anchor replacement
 
@@ -735,8 +735,9 @@ and newly revealed base picture remain neutral.
 
 - Rows: r20, **r21**, r22.
 - Title: `Voice Over → On Camera`.
-- Older: `Voice Over · Visual Undefined`.
-- Newer: `On Camera · Wide`.
+- Older: `Voice Over`, over two Footage clips (`maintenance-report_0921.mov`,
+  `debris-at-opening_0922.mov`).
+- Newer: `On Camera · Wide`; both Footage clips are removed (Producer, Dec 9).
 - Narration: r21, unchanged.
 - Summary: `Presenter becomes visible · narration unchanged`.
 - #123 evidence note: `Presenter visibility verified in program video.`
@@ -800,11 +801,16 @@ and newly revealed base picture remain neutral.
 - Resolve surface label: `Current Resolve · edited since v3`.
 - Title: `Script and Resolve changed the same row`.
 - Summary: `Script rewrote words inside Graphic 1's range · Resolve ends Graphic 1 earlier`.
-- #123 compatible choice: `Combine both changes`.
+- #123 choices: `Accept Resolve`; `Keep current script`;
+  `Combine both changes`; `Defer`. (Producer, 2026-12-10: all four, as the
+  #137 design shows; Combine is added whenever the two sides changed
+  different things.)
 - #123 combined consequence:
   `Script keeps its narration rewrite and records Graphic 1's earlier end on Reconcile.`
 - S05 state: `Blocked`.
-- S05 reason: `Resolve changed a Graphic range that overlaps this script rewrite.`
+- S05 reason: `Resolve changed this row too. Review Resolve changes first.`
+  (Producer, 2026-12-10: the general reason for any row Resolve also
+  changed.)
 - S05 route: `Review Resolve changes`.
 - S05 consequence:
   `Resolve stays unchanged — blocked. Reconcile this row before updating the timeline.`
@@ -859,7 +865,7 @@ and newly revealed base picture remain neutral.
 - Keep consequence:
   `Script stays unchanged · queued for Resolve: remove wake-overview_0918.mov.`
 
-### I03 · #123 ONLY — Request fulfilled, request retained
+### I03 · #123 ONLY — Request fulfilled
 
 - Rows: r16, **r17**, r18.
 - Title: `Need to Find fulfilled?`.
@@ -871,10 +877,11 @@ and newly revealed base picture remain neutral.
   `Footage · housing-waterline_0911.mov · Quiet sound` (**NEW**).
 - Range: row start through `reading changed.`
 - Summary: `Resolve Footage fills the Need to Find range · research candidate`.
-- Choices: `Accept Resolve`; `Keep current script`;
-  `Use clip, keep request open`; `Defer`.
-- Hybrid consequence:
-  `Script uses housing-waterline_0911.mov; the Need to Find request stays open as a non-rendered follow-up.`
+- Choices: `Accept Resolve`; `Keep current script`; `Defer`. (Producer,
+  2026-12-10: no "use clip, keep request open" outcome; it is an edge case.)
+- Accept consequence:
+  `Script uses housing-waterline_0911.mov in the Need to Find range.`
+- Keep consequence: `Script keeps the Need to Find request.`
 
 ### I04 · #123 ONLY — Preserved as-is addition
 
@@ -1052,15 +1059,13 @@ and newly revealed base picture remain neutral.
 - At r21's canonical row-bank position after r20, both states omit r21: r20
   is followed directly by r22. The fixture must never render r21 twice.
 - Visual state: `Visual Undefined`.
-- Starting state: `Blocked · Narration recording needed`.
-- Fallback action: `Use placeholder audio`.
-- State after fallback: `Selected`.
-- Summary: `New narrated row · recording or placeholder audio required`.
+- Starting state: `Selected`. (Producer, 2026-12-10: narration audio is
+  generated on Update, so the row needs no recording or placeholder audio
+  first.)
+- Summary: `New narrated row · narration audio is generated on update`.
 - Consequence:
-  `Planned for v4: add the narrated row at the end of Following the Evidence. Verification is still required.`
-- This fixture follows one path only: it starts Blocked, the producer chooses
-  `Use placeholder audio`, and the item becomes Selected. M2 and the ending
-  Placeholder remain untouched.
+  `Planned for v4: add the narrated row at the end of Following the Evidence. New narration audio is generated during the update. Verification is still required.`
+- M2 and the ending Placeholder remain untouched.
 
 ### O06 · S05 ONLY — One row split into two
 

@@ -22,6 +22,7 @@ import {
 
 import { validateProvenance } from "./contracts.js";
 import { canonicalJson, sha256, type JsonValue } from "./crypto.js";
+import { captureFailureRecovery } from "./errors.js";
 import { captureConfigurationVersionId } from "./identities.js";
 import type { StagedObject } from "./object-store.js";
 import {
@@ -596,7 +597,8 @@ function buildTerminalProvenance(
     startedMonotonic,
   } = input;
   const inspected = inspectPublicUrl(assignment.exactRequestedUrl);
-  const outcome = denial.phase === "response" ? "failed" : "denied";
+  const outcome = denial.phase === "response" || captureFailureRecovery(denial.code) === "retry"
+    ? "failed" : "denied";
   const terminalPhase =
     denial.phase === "url_parse"
       ? "policy"
@@ -690,7 +692,7 @@ function buildTerminalProvenance(
       code: denial.code,
       sanitizedMessage: denial.safeMessage,
       phase: terminalPhase,
-      retryable: denial.code === "browser_failure",
+      retryable: captureFailureRecovery(denial.code) === "retry",
       navigationStarted: denial.navigationStarted,
       leaseDisposition: "consumed",
     },
@@ -791,6 +793,15 @@ export class LocalPublicPageCaptureWorker {
       if (runtime.evidenceClass === "live") {
         realConnectionCount += topLevel.trace.actualConnectionCount;
       }
+      // A verified top-level authentication/access refusal is not a rendered
+      // page or a transport timeout. Do not launch Chromium or publish a raster.
+      if (topLevel.status === 401 || topLevel.status === 403) {
+        throw new CaptureDenied(
+          "origin_capture_refused",
+          "The public page refused capture. A supplied picture may be used instead.",
+          "response",
+        );
+      }
       this.assertWithinDeadline(startedMonotonic, assignment.profile);
       if (heartbeatFailure) {
         throw heartbeatFailure instanceof Error
@@ -798,58 +809,25 @@ export class LocalPublicPageCaptureWorker {
           : new Error("Lease heartbeat failed.");
       }
 
-      browser = await this.browserType.launch({
-        chromiumSandbox: true,
-        env: { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", TZ: "UTC" },
-        args: [
-          "--disable-background-networking",
-          "--disable-component-update",
-          "--disable-default-apps",
-          "--disable-extensions",
-          "--disable-features=MediaRouter",
-          "--disable-sync",
-          "--force-color-profile=srgb",
-          "--no-default-browser-check",
-          "--no-first-run",
-          "--renderer-process-limit=6",
-        ],
-      });
+      browser = await launchCaptureBrowser(this.browserType);
       browserLaunched = true;
-      context = await browser.newContext({
-        acceptDownloads: false,
-        bypassCSP: false,
-        colorScheme: "light",
-        deviceScaleFactor: assignment.profile.render.deviceScaleFactor,
-        javaScriptEnabled:
-          assignment.profile.render.javaScript === "sandboxed_bounded",
-        locale: "en-US",
-        permissions: [],
-        reducedMotion: "reduce",
-        serviceWorkers: "block",
-        timezoneId: "UTC",
-        userAgent: assignment.profile.render.userAgent,
-        viewport: {
-          width: assignment.profile.render.viewportWidth,
-          height: assignment.profile.render.viewportHeight,
-        },
+      context = await newCaptureContext(browser, assignment.profile);
+      const captured = await new PublicPageBrowserCapture(
+        assignment.profile,
+        this.delay,
+      ).capture(context, guard, topLevel, assignment.regionIntent, async () => {
+        await protocol.recordNavigationStart({
+          schemaVersion: "public-page-capture-worker/v1",
+          messageType: "record_navigation_start",
+          clientRequestId: this.id(),
+          lease: proof,
+          navigationStartedAt: this.now().toISOString(),
+          initialUrlDigest: sha256(
+            inspectPublicUrl(assignment.exactRequestedUrl).canonicalUrl,
+          ),
+        });
+        navigationStarted = true;
       });
-      if ((await context.cookies()).length !== 0) {
-        throw new CaptureDenied(
-          "ambient_state_detected",
-          "The disposable browser did not start empty.",
-          "response",
-        );
-      }
-      const captured = await this.captureInBrowser(
-        context,
-        guard,
-        assignment,
-        proof,
-        topLevel,
-        () => {
-          navigationStarted = true;
-        },
-      );
       if (runtime.evidenceClass === "live") {
         realConnectionCount += captured.network.responses
           .slice(1)
@@ -958,304 +936,6 @@ export class LocalPublicPageCaptureWorker {
     }
   }
 
-  private async captureInBrowser(
-    context: BrowserContext,
-    guard: PublicEgressGuard,
-    assignment: LeaseAssignment,
-    proof: LeaseProof,
-    topLevel: GuardedResponse,
-    markNavigationStarted: () => void,
-  ): Promise<{
-    readonly network: NetworkObservation;
-    readonly observation: BrowserObservation;
-  }> {
-    const { profile } = assignment;
-    const page = await context.newPage();
-    page.setDefaultNavigationTimeout(profile.limits.navigationMilliseconds);
-    page.setDefaultTimeout(profile.limits.scriptCpuMilliseconds);
-    await page.addInitScript(() => {
-      const blocked = (): never => {
-        throw new DOMException("Blocked by capture policy", "SecurityError");
-      };
-      Object.defineProperty(window, "open", { value: () => null });
-      Object.defineProperty(window, "print", { value: blocked });
-      Object.defineProperty(window, "WebSocket", { value: blocked });
-      Object.defineProperty(window, "RTCPeerConnection", { value: blocked });
-      Object.defineProperty(window, "webkitRTCPeerConnection", {
-        value: blocked,
-      });
-      document.addEventListener("submit", (event) => event.preventDefault(), true);
-    });
-
-    const state: BrowserRouteState = {
-      consumedTopLevel: false,
-      counters: {
-        frameRequests: 0,
-        subresourceRequests: 0,
-        topLevelRequests: 1,
-        totalBytes: topLevel.body.byteLength,
-        totalRequests: 1,
-      },
-      diagnostics: [],
-      fatal: null,
-      frames: [],
-      responses: [topLevel],
-      subresources: [],
-      tail: Promise.resolve(),
-      warnings: new Set<string>(),
-    };
-
-    await context.routeWebSocket("**/*", async (socket) => {
-      state.warnings.add("blocked_web_socket");
-      await socket.close({ code: 1008, reason: "Blocked by capture policy" });
-    });
-    context.on("page", (popup) => {
-      if (popup !== page) {
-        state.warnings.add("blocked_popup");
-        void popup.close();
-      }
-    });
-    context.on("requestfailed", (request) => {
-      if (state.diagnostics.length >= profile.limits.diagnostics) return;
-      state.diagnostics.push({
-        failure:
-          request
-            .failure()
-            ?.errorText.slice(0, profile.limits.diagnosticFieldBytes) ??
-          "request_failed",
-        resourceType: request.resourceType(),
-      });
-    });
-
-    await this.installRoutes(
-      context,
-      guard,
-      assignment,
-      topLevel,
-      state,
-    );
-
-    return await this.finishBrowserCapture(
-      context,
-      page,
-      assignment,
-      proof,
-      state,
-      markNavigationStarted,
-    );
-  }
-
-  private async installRoutes(
-    context: BrowserContext,
-    guard: PublicEgressGuard,
-    assignment: LeaseAssignment,
-    topLevel: GuardedResponse,
-    state: BrowserRouteState,
-  ): Promise<void> {
-    await context.route("**/*", async (route) => {
-      state.tail = state.tail.then(
-        async () => await this.handleRoute(route, guard, assignment, topLevel, state),
-      );
-      await state.tail;
-    });
-  }
-
-  private async handleRoute(
-    route: Route,
-    guard: PublicEgressGuard,
-    assignment: LeaseAssignment,
-    topLevel: GuardedResponse,
-    state: BrowserRouteState,
-  ): Promise<void> {
-    const request = route.request();
-    const kind = routeKind(route);
-    const resourceType = request.resourceType();
-    try {
-      if (state.fatal) {
-        await route.abort("blockedbyclient");
-        return;
-      }
-      if (request.method() !== "GET" && request.method() !== "HEAD") {
-        state.warnings.add("blocked_mutation_method");
-        await route.abort("blockedbyclient");
-        return;
-      }
-      if (resourceType === "font" || resourceType === "media") {
-        state.warnings.add(
-          resourceType === "font" ? "blocked_web_font" : "blocked_media",
-        );
-        await route.abort("blockedbyclient");
-        return;
-      }
-      if (
-        kind === "frame" &&
-        routeFrameDepth(route) > assignment.profile.limits.frameDepth
-      ) {
-        throw new CaptureDenied(
-          "resource_limit",
-          "The page exceeded the permitted frame depth.",
-          "frame",
-          true,
-        );
-      }
-      const initialTopLevel =
-        kind === "top_level" &&
-        !state.consumedTopLevel &&
-        inspectPublicUrl(request.url()).canonicalUrl ===
-          inspectPublicUrl(topLevel.finalUrl).canonicalUrl;
-      if (initialTopLevel) {
-        state.consumedTopLevel = true;
-        await route.fulfill({
-          status: topLevel.status,
-          headers: safeResponseHeaders(topLevel.headers),
-          body: topLevel.body,
-        });
-        return;
-      }
-      state.counters.totalRequests += 1;
-      if (kind === "top_level") state.counters.topLevelRequests += 1;
-      else if (kind === "frame") state.counters.frameRequests += 1;
-      else state.counters.subresourceRequests += 1;
-      this.assertRouteCounters(state.counters, assignment.profile);
-      const response = await guard.fetch(
-        request.url(),
-        request.method() as "GET" | "HEAD",
-      );
-      state.counters.totalBytes += response.body.byteLength;
-      this.assertRouteCounters(state.counters, assignment.profile);
-      state.responses.push(response);
-      const record = {
-        digest: sha256(request.url()),
-        kind,
-        resourceType,
-        status: response.status,
-      } as unknown as JsonValue;
-      if (kind === "frame") state.frames.push(record);
-      else if (kind === "subresource") state.subresources.push(record);
-      await route.fulfill({
-        status: response.status,
-        headers: safeResponseHeaders(response.headers),
-        body: response.body,
-      });
-    } catch (error) {
-      const denial =
-        error instanceof CaptureDenied
-          ? error
-          : new CaptureDenied(
-              "guard_failure",
-              "The browser request could not be verified safely.",
-              kind === "frame" ? "frame" : "subresource",
-              true,
-            );
-      if (
-        kind === "top_level" ||
-        assignment.profile.warningPolicy.hardFailureCodes.includes(denial.code)
-      ) {
-        state.fatal = denial;
-      } else {
-        state.warnings.add(
-          kind === "frame" ? "blocked_frame" : "blocked_subresource",
-        );
-      }
-      await route.abort("blockedbyclient");
-    }
-  }
-
-  private async finishBrowserCapture(
-    context: BrowserContext,
-    page: Page,
-    assignment: LeaseAssignment,
-    proof: LeaseProof,
-    state: BrowserRouteState,
-    markNavigationStarted: () => void,
-  ): Promise<{
-    readonly network: NetworkObservation;
-    readonly observation: BrowserObservation;
-  }> {
-    const { profile } = assignment;
-    const regionIntent = assignment.regionIntent ?? { kind: "full_viewport" };
-    const topLevel = state.responses[0];
-    if (!topLevel) {
-      throw new Error("The admitted top-level response is unavailable.");
-    }
-    await this.dependencies.protocol.recordNavigationStart({
-      schemaVersion: "public-page-capture-worker/v1",
-      messageType: "record_navigation_start",
-      clientRequestId: this.id(),
-      lease: proof,
-      navigationStartedAt: this.now().toISOString(),
-      initialUrlDigest: sha256(
-        inspectPublicUrl(assignment.exactRequestedUrl).canonicalUrl,
-      ),
-    });
-    markNavigationStarted();
-    try {
-      await page.goto(topLevel.finalUrl, {
-        waitUntil: "domcontentloaded",
-        timeout: profile.limits.navigationMilliseconds,
-      });
-    } catch (error) {
-      if (state.fatal !== null) throw state.fatal;
-      throw error;
-    }
-    await state.tail;
-    if (state.fatal !== null) throw state.fatal;
-    await page.addStyleTag({
-      content:
-        "*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}",
-    });
-    await this.delay(profile.stability.settleMilliseconds);
-    const highlightRects =
-      regionIntent.kind === "passage"
-        ? await locatePassage(page, regionIntent)
-        : [];
-    if (regionIntent.kind === "full_viewport") {
-      await page.evaluate(() => window.scrollTo(0, 0));
-      await page.evaluate(
-        () =>
-          new Promise<void>((resolve) =>
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-          ),
-      );
-    }
-    const title = safeTitle(await page.title());
-    const screenshot = await page.screenshot({
-      animations: "disabled",
-      caret: "hide",
-      fullPage: false,
-      omitBackground: false,
-      scale: "device",
-      type: "png",
-    });
-    await context.clearCookies();
-    await page.evaluate(() => {
-      localStorage.clear();
-      sessionStorage.clear();
-    });
-    if ((await context.cookies()).length !== 0) {
-      throw new CaptureDenied(
-        "ambient_state_detected",
-        "The disposable browser state could not be discarded.",
-        "response",
-        true,
-      );
-    }
-    return {
-      network: {
-        frames: state.frames,
-        responses: state.responses,
-        subresources: state.subresources,
-        topLevel,
-      },
-      observation: {
-        highlightRects,
-        raster: Buffer.from(screenshot),
-        title,
-        warnings: [...state.warnings].sort(),
-      },
-    };
-  }
-
   private revisionProvenance(
     assignment: LeaseAssignment,
     attemptId: string,
@@ -1315,30 +995,9 @@ export class LocalPublicPageCaptureWorker {
       lease: proof,
       terminalCode: denial.code,
       navigationStarted: denial.navigationStarted,
-      retryable: denial.code === "browser_failure",
+      retryable: captureFailureRecovery(denial.code) === "retry",
       terminalEvidenceObject: stagedDescriptor(staged),
     });
-  }
-
-  private assertRouteCounters(
-    counters: RouteCounters,
-    profile: CaptureProfileV1,
-  ): void {
-    const { limits } = profile;
-    if (
-      counters.topLevelRequests > limits.topLevelRequests ||
-      counters.frameRequests > limits.frameRequests ||
-      counters.subresourceRequests > limits.subresourceRequests ||
-      counters.totalRequests > limits.totalRequests ||
-      counters.totalBytes > limits.totalBytes
-    ) {
-      throw new CaptureDenied(
-        "resource_limit",
-        "The page exceeded the frozen capture resource profile.",
-        "response",
-        true,
-      );
-    }
   }
 
   private assertWithinDeadline(
@@ -1372,5 +1031,375 @@ export class LocalPublicPageCaptureWorker {
       persistedStateDiscarded: true,
       realConnectionCount,
     };
+  }
+}
+
+export async function launchCaptureBrowser(
+  browserType = chromium,
+  timeout?: number,
+): Promise<Browser> {
+  return await browserType.launch({
+    chromiumSandbox: true,
+    ...(timeout === undefined ? {} : { timeout }),
+    env: { LANG: "en_US.UTF-8", LC_ALL: "en_US.UTF-8", TZ: "UTC" },
+    args: [
+      "--disable-background-networking",
+      "--disable-component-update",
+      "--disable-default-apps",
+      "--disable-extensions",
+      "--disable-features=MediaRouter",
+      "--disable-sync",
+      "--force-color-profile=srgb",
+      "--no-default-browser-check",
+      "--no-first-run",
+      "--renderer-process-limit=6",
+    ],
+  });
+}
+
+export async function newCaptureContext(
+  browser: Browser,
+  profile: CaptureProfileV1,
+): Promise<BrowserContext> {
+  const context = await browser.newContext({
+    acceptDownloads: false,
+    bypassCSP: false,
+    colorScheme: "light",
+    deviceScaleFactor: profile.render.deviceScaleFactor,
+    javaScriptEnabled:
+      profile.render.javaScript === "sandboxed_bounded",
+    locale: "en-US",
+    permissions: [],
+    reducedMotion: "reduce",
+    serviceWorkers: "block",
+    timezoneId: "UTC",
+    userAgent: profile.render.userAgent,
+    viewport: {
+      width: profile.render.viewportWidth,
+      height: profile.render.viewportHeight,
+    },
+  });
+  if ((await context.cookies()).length !== 0) {
+    throw new CaptureDenied(
+      "ambient_state_detected",
+      "The disposable browser did not start empty.",
+      "response",
+    );
+  }
+  return context;
+}
+
+/** Shared renderer. Only the leased worker can publish to the capture service. */
+export class PublicPageBrowserCapture {
+  constructor(
+    private readonly profile: CaptureProfileV1,
+    private readonly delay: (milliseconds: number) => Promise<void>,
+    private readonly signal?: AbortSignal,
+  ) {}
+
+  async capture(
+    context: BrowserContext,
+    guard: PublicEgressGuard,
+    topLevel: GuardedResponse,
+    regionIntent: LeaseAssignment["regionIntent"],
+    beforeNavigation: () => Promise<void>,
+  ): Promise<{
+    readonly network: NetworkObservation;
+    readonly observation: BrowserObservation;
+  }> {
+    const { profile } = this;
+    const page = await context.newPage();
+    page.setDefaultNavigationTimeout(profile.limits.navigationMilliseconds);
+    page.setDefaultTimeout(profile.limits.scriptCpuMilliseconds);
+    await page.addInitScript(() => {
+      const blocked = (): never => {
+        throw new DOMException("Blocked by capture policy", "SecurityError");
+      };
+      Object.defineProperty(window, "open", { value: () => null });
+      Object.defineProperty(window, "print", { value: blocked });
+      Object.defineProperty(window, "WebSocket", { value: blocked });
+      Object.defineProperty(window, "RTCPeerConnection", { value: blocked });
+      Object.defineProperty(window, "webkitRTCPeerConnection", {
+        value: blocked,
+      });
+      document.addEventListener("submit", (event) => event.preventDefault(), true);
+    });
+
+    const state: BrowserRouteState = {
+      consumedTopLevel: false,
+      counters: {
+        frameRequests: 0,
+        subresourceRequests: 0,
+        topLevelRequests: 1,
+        totalBytes: topLevel.body.byteLength,
+        totalRequests: 1,
+      },
+      diagnostics: [],
+      fatal: null,
+      frames: [],
+      responses: [topLevel],
+      subresources: [],
+      tail: Promise.resolve(),
+      warnings: new Set<string>(),
+    };
+
+    await context.routeWebSocket("**/*", async (socket) => {
+      state.warnings.add("blocked_web_socket");
+      await socket.close({ code: 1008, reason: "Blocked by capture policy" });
+    });
+    context.on("page", (popup) => {
+      if (popup !== page) {
+        state.warnings.add("blocked_popup");
+        void popup.close();
+      }
+    });
+    context.on("requestfailed", (request) => {
+      if (state.diagnostics.length >= profile.limits.diagnostics) return;
+      state.diagnostics.push({
+        failure:
+          request
+            .failure()
+            ?.errorText.slice(0, profile.limits.diagnosticFieldBytes) ??
+          "request_failed",
+        resourceType: request.resourceType(),
+      });
+    });
+
+    await this.installRoutes(context, guard, topLevel, state);
+
+    return await this.finishBrowserCapture(
+      context,
+      page,
+      regionIntent,
+      state,
+      beforeNavigation,
+    );
+  }
+
+  private async installRoutes(
+    context: BrowserContext,
+    guard: PublicEgressGuard,
+    topLevel: GuardedResponse,
+    state: BrowserRouteState,
+  ): Promise<void> {
+    await context.route("**/*", async (route) => {
+      state.tail = state.tail.then(
+        async () => await this.handleRoute(route, guard, topLevel, state),
+      );
+      await state.tail;
+    });
+  }
+
+  private async handleRoute(
+    route: Route,
+    guard: PublicEgressGuard,
+    topLevel: GuardedResponse,
+    state: BrowserRouteState,
+  ): Promise<void> {
+    const request = route.request();
+    const kind = routeKind(route);
+    const resourceType = request.resourceType();
+    try {
+      if (state.fatal) {
+        await route.abort("blockedbyclient");
+        return;
+      }
+      if (request.method() !== "GET" && request.method() !== "HEAD") {
+        state.warnings.add("blocked_mutation_method");
+        await route.abort("blockedbyclient");
+        return;
+      }
+      if (resourceType === "font" || resourceType === "media") {
+        state.warnings.add(
+          resourceType === "font" ? "blocked_web_font" : "blocked_media",
+        );
+        await route.abort("blockedbyclient");
+        return;
+      }
+      if (
+        kind === "frame" &&
+        routeFrameDepth(route) > this.profile.limits.frameDepth
+      ) {
+        throw new CaptureDenied(
+          "resource_limit",
+          "The page exceeded the permitted frame depth.",
+          "frame",
+          true,
+        );
+      }
+      const initialTopLevel =
+        kind === "top_level" &&
+        !state.consumedTopLevel &&
+        inspectPublicUrl(request.url()).canonicalUrl ===
+          inspectPublicUrl(topLevel.finalUrl).canonicalUrl;
+      if (initialTopLevel) {
+        state.consumedTopLevel = true;
+        await route.fulfill({
+          status: topLevel.status,
+          headers: safeResponseHeaders(topLevel.headers),
+          body: topLevel.body,
+        });
+        return;
+      }
+      state.counters.totalRequests += 1;
+      if (kind === "top_level") state.counters.topLevelRequests += 1;
+      else if (kind === "frame") state.counters.frameRequests += 1;
+      else state.counters.subresourceRequests += 1;
+      this.assertRouteCounters(state.counters, this.profile);
+      const response = await guard.fetch(
+        request.url(),
+        request.method() as "GET" | "HEAD",
+        this.signal ? { signal: this.signal } : {},
+      );
+      state.counters.totalBytes += response.body.byteLength;
+      this.assertRouteCounters(state.counters, this.profile);
+      state.responses.push(response);
+      const record = {
+        digest: sha256(request.url()),
+        kind,
+        resourceType,
+        status: response.status,
+      } as unknown as JsonValue;
+      if (kind === "frame") state.frames.push(record);
+      else if (kind === "subresource") state.subresources.push(record);
+      await route.fulfill({
+        status: response.status,
+        headers: safeResponseHeaders(response.headers),
+        body: response.body,
+      });
+    } catch (error) {
+      const denial =
+        error instanceof CaptureDenied
+          ? error
+          : new CaptureDenied(
+              "guard_failure",
+              "The browser request could not be verified safely.",
+              kind === "frame" ? "frame" : "subresource",
+              true,
+            );
+      if (
+        kind === "top_level" ||
+        this.profile.warningPolicy.hardFailureCodes.includes(denial.code)
+      ) {
+        state.fatal = denial;
+      } else {
+        state.warnings.add(
+          kind === "frame" ? "blocked_frame" : "blocked_subresource",
+        );
+      }
+      await route.abort("blockedbyclient");
+    }
+  }
+
+  private async finishBrowserCapture(
+    context: BrowserContext,
+    page: Page,
+    regionIntent: LeaseAssignment["regionIntent"],
+    state: BrowserRouteState,
+    beforeNavigation: () => Promise<void>,
+  ): Promise<{
+    readonly network: NetworkObservation;
+    readonly observation: BrowserObservation;
+  }> {
+    const { profile } = this;
+    const topLevel = state.responses[0];
+    if (!topLevel) {
+      throw new Error("The admitted top-level response is unavailable.");
+    }
+    await beforeNavigation();
+    try {
+      await page.goto(topLevel.finalUrl, {
+        waitUntil: "domcontentloaded",
+        timeout: profile.limits.navigationMilliseconds,
+      });
+    } catch (error) {
+      if (state.fatal !== null) throw state.fatal;
+      throw error;
+    }
+    await this.drainRoutes(state);
+    await page.addStyleTag({
+      content:
+        "*,*::before,*::after{animation:none!important;transition:none!important;caret-color:transparent!important}",
+    });
+    await this.delay(profile.stability.settleMilliseconds);
+    const region = regionIntent ?? { kind: "full_viewport" };
+    const highlightRects =
+      region.kind === "passage" ? await locatePassage(page, region) : [];
+    if (region.kind === "full_viewport") {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+      );
+    }
+    const title = safeTitle(await page.title());
+    const screenshot = await page.screenshot({
+      animations: "disabled",
+      caret: "hide",
+      fullPage: false,
+      omitBackground: false,
+      scale: "device",
+      type: "png",
+    });
+    if (this.signal) {
+      // A request started during rasterization can still invalidate the proof.
+      await this.drainRoutes(state);
+      this.signal.throwIfAborted();
+    }
+    await context.clearCookies();
+    await page.evaluate(() => {
+      localStorage.clear();
+      sessionStorage.clear();
+    });
+    if ((await context.cookies()).length !== 0) {
+      throw new CaptureDenied(
+        "ambient_state_detected",
+        "The disposable browser state could not be discarded.",
+        "response",
+        true,
+      );
+    }
+    return {
+      network: {
+        frames: state.frames,
+        responses: state.responses,
+        subresources: state.subresources,
+        topLevel,
+      },
+      observation: {
+        highlightRects,
+        raster: Buffer.from(screenshot),
+        title,
+        warnings: [...state.warnings].sort(),
+      },
+    };
+  }
+
+  private async drainRoutes(state: BrowserRouteState): Promise<void> {
+    await state.tail;
+    if (state.fatal !== null) throw state.fatal;
+  }
+
+  private assertRouteCounters(
+    counters: RouteCounters,
+    profile: CaptureProfileV1,
+  ): void {
+    const { limits } = profile;
+    if (
+      counters.topLevelRequests > limits.topLevelRequests ||
+      counters.frameRequests > limits.frameRequests ||
+      counters.subresourceRequests > limits.subresourceRequests ||
+      counters.totalRequests > limits.totalRequests ||
+      counters.totalBytes > limits.totalBytes
+    ) {
+      throw new CaptureDenied(
+        "resource_limit",
+        "The page exceeded the frozen capture resource profile.",
+        "response",
+        true,
+      );
+    }
   }
 }

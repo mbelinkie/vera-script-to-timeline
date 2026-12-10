@@ -1,0 +1,8 @@
+.history-compare, .history-compare label, .history-compare [aria-live] {
+  display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere;
+}
+.history-compare select { width: 100%; min-width: 0; max-width: 100%; }
+.history-compare h3, .history-compare h4, .history-compare h5, .history-compare p { margin: 0; }
+.history-compare ul { display: grid; gap: 8px; padding-left: 1.25rem; margin: 0; }
+.history-compare li { min-width: 0; }
+.history-compare li p { white-space: pre-wrap; overflow-wrap: anywhere; }

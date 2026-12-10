@@ -1,0 +1,136 @@
+/* global getComputedStyle */
+import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
+import path from "node:path";
+import { VIEWPORTS } from "../visual-fidelity.mjs";
+
+const note = (element) => element.evaluate((button) => {
+  const after = getComputedStyle(button, "::after");
+  return { display: after.display, content: after.content };
+});
+const opacity = (element) => element.evaluate((button) => getComputedStyle(button).opacity);
+
+// r36's labels, named from the saved words (never a row number), and the
+// unwired controls: hidden at rest, shown on hover or focus with "Not available
+// yet", and doing nothing when used.
+async function assertFrameControls(page, saved) {
+  const script = page.locator("#z20-script");
+  const blocks = saved.document.activeDraft.blocks;
+  const section = blocks.find((block) => block.type === "section");
+  const heading = script.locator('[data-z20-block="' + section.id + '"]');
+  const more = heading.locator("[data-secmore]");
+  assert.equal(await more.getAttribute("aria-label"), "Section actions for " + section.title + ": Rename, Delete break");
+  const row = blocks[blocks.indexOf(section) + 1];
+  const words = row.text.replace(/\[[^\]]*\]/gu, " ").trim().split(/\s+/u);
+  const name = "“" + words.slice(0, 5).join(" ").replace(/[.,;:]+$/u, "") + (words.length > 5 ? "…" : "") + "”";
+  const band = script.locator('[data-z20-block="' + row.id + '"]');
+  assert.equal(await band.getAttribute("aria-label"), null);
+  const menu = band.locator("[data-rowmenu]");
+  const comment = band.locator("[data-cmt-addrow]");
+  assert.equal(await menu.getAttribute("id"), "rm-" + row.id.replace(/[^A-Za-z0-9_-]/gu, "_"));
+  assert.equal(await menu.getAttribute("aria-label"), "Row actions for " + name + ": Stash, Delete row");
+  assert.equal(await comment.getAttribute("aria-label"), "Start a discussion on the whole row " + name);
+  assert.equal(await comment.innerText(), "+ Comment on row");
+  const unwired = script.locator("[data-z20-unwired]");
+  assert.equal(await unwired.count(), blocks.filter((block) => block.type === "section").length +
+    2 * blocks.filter((block) => block.type !== "section").length);
+  const before = await script.innerHTML();
+  const url = page.url();
+  for (const [control, host] of [[more, heading], [menu, band], [comment, band]]) {
+    await page.mouse.move(1, 1);
+    assert.equal(await opacity(control), "0");
+    assert.equal((await note(control)).display, "none");
+    await host.hover({ position: { x: 4, y: 4 } });
+    assert.equal(await opacity(control), "1", "r36 shows the control while its heading or row is hovered");
+    assert.equal((await note(control)).display, "none");
+    await control.hover();
+    assert.deepEqual(await note(control), { display: "block", content: '"Not available yet"' });
+    await control.click();
+    await control.focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    await control.evaluate((element) => element.blur());
+  }
+  await page.mouse.move(1, 1);
+  // Keyboard focus shows the control and its note too (focus-visible needs a real Tab press).
+  await comment.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  assert.equal(await opacity(comment), "1");
+  assert.deepEqual(await note(comment), { display: "block", content: '"Not available yet"' });
+  await comment.evaluate((element) => element.blur());
+  assert.equal(await script.innerHTML(), before, "unwired controls change nothing");
+  assert.equal(page.url(), url);
+}
+
+async function assertSavedBlocks(page, saved, viewport) {
+  const expected = saved.document.activeDraft.blocks.map((block) => block.type === "section"
+    ? { id: block.id, kind: "heading", title: block.title || "Untitled section" }
+    : { id: block.id, kind: "row", type: block.type, left: block.id, right: block.id, strip: block.id });
+  const actual = await page.locator("#z20-script > [data-z20-block]").evaluateAll((elements) => elements.map((element) => {
+    const id = element.getAttribute("data-z20-block");
+    const kind = element.getAttribute("data-z20-kind");
+    if (kind === "heading") return { id, kind, title: element.querySelector("h2").textContent };
+    return { id, kind, type: element.getAttribute("data-z20-row-kind"),
+      left: element.querySelector(':scope > [data-z20-mount="left"]').getAttribute("data-leftcell"),
+      right: element.querySelector(':scope > [data-z20-mount="right"]').getAttribute("data-rowid"),
+      strip: element.querySelector("[data-rowstrip]").getAttribute("data-rowstrip") };
+  }));
+  assert.deepEqual(actual, expected, "all saved blocks and mounts in exact document order");
+  assert.equal(new Set(actual.map((block) => block.id)).size, actual.length);
+  assert.ok(actual.some((block) => block.kind === "heading") && actual.some((block) => block.kind === "row"));
+  const variants = await page.locator("#z20-script [data-df-lift^='z20-']").evaluateAll(
+    (elements) => elements.map((element) => element.getAttribute("data-df-variant")));
+  assert.ok(variants.length > 0 && variants.every((variant) => variant === viewport));
+}
+
+export default {
+  id: "z20-rows",
+  async setup({ inputs, region }) {
+    const z20Regions = inputs.regions.regions.filter((item) => item.id.startsWith("s03.dfz-z20-"));
+    assert.deepEqual(z20Regions.map((item) => item.id).sort(),
+      ["s03.dfz-z20-row-frame.default", "s03.dfz-z20-section.default"]);
+    for (const item of z20Regions) {
+      // DF-20 (#1141) locked the section heading at 0 px; the row frame waits on its content regions.
+      assert.equal(item.status, item.id === "s03.dfz-z20-section.default" ? "locked" : "pending");
+      assert.equal(item.state, region.state);
+      assert.deepEqual(item.reference, region.reference);
+      assert.deepEqual(item.viewports, Object.keys(VIEWPORTS));
+    }
+    return { z20Regions };
+  },
+  async afterLoad({ next, saved, viewport, report }) {
+    await assertSavedBlocks(next, saved, viewport);
+    assert.equal(await next.locator('#z20-script > [data-z20-kind="heading"]:first-of-type').count(), 1);
+    assert.equal(await next.locator('#z20-script > [data-z20-kind="heading"]:first-of-type + [data-z20-kind="row"]').getAttribute("data-z20-block"), report.allRows.nrq30);
+    // The lifted menus must not mutate or open editing UI.
+    await next.locator("#z20-script [data-rowmenu]").first().dispatchEvent("click");
+    await next.locator("#z20-script [data-secmore]").first().dispatchEvent("click");
+    assert.equal(await next.locator('#z20-script [aria-expanded="true"]').count(), 0);
+    await assertFrameControls(next, saved);
+  },
+
+  async beforeResize({ next }) {
+    return next.locator('#z20-script [data-z20-mount="left"]').first().elementHandle();
+  },
+  async resized({ next, saved, viewport }, _state, mount) {
+    await next.locator('#z20-script > [data-z20-block]').first().and(next.locator('[data-df-variant="' + viewport + '"]')).waitFor();
+    await assertSavedBlocks(next, saved, viewport);
+    assert.ok(await mount.evaluate((element) => element.isConnected));
+  },
+  async afterResize(_context, _state, mount) {
+    await mount.dispose();
+  },
+  async measureDefault({ capture, viewport, evidence }, { z20Regions }) {
+    for (const item of z20Regions) {
+      const measurement = await capture(item);
+      await writeFile(path.join(evidence, item.id + "-" + viewport + ".json"), JSON.stringify(measurement, null, 2) + "\n");
+      console.log("Seeded Z20 region measurement:", JSON.stringify({ ...measurement,
+        structure: { ...measurement.structure, differences: measurement.structure.differences.slice(0, 10) } }));
+    }
+  },
+
+  async denied({ denied }) {
+    assert.equal(await denied.locator("#z20-script").count(), 0);
+  },
+};

@@ -1,0 +1,21 @@
+{
+  "commands": [
+    {
+      "family": "z35-return",
+      "args": ["--design", "s03-r36", "--selector", "[data-occ][data-logical=\"nrq30\"] [data-anchor]:has(> [data-dc-tpl=\"997\"])"],
+      "states": [
+        {"name": "default", "args": ["--state", "s03.default"]},
+        {"name": "viewer", "args": ["--state", "s03.role-viewer"]}
+      ]
+    },
+    {
+      "family": "z35-addzone",
+      "args": ["--design", "s03-r36", "--selector", "[data-occ][data-logical=\"nrq30\"] [data-addzone=\"nrq30\"]"],
+      "states": [
+        {"name": "default", "args": ["--state", "s03.default"]},
+        {"name": "viewer", "args": ["--state", "s03.role-viewer"]},
+        {"name": "add-visual", "args": ["--state", "s03.add-visual"]}
+      ]
+    }
+  ]
+}

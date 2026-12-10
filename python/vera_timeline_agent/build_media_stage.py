@@ -40,7 +40,7 @@ from .media_preparation import (
     prepare_media,
 )
 from .prep_media_inputs import prepare_still_media
-from .quote_box_inputs import freeze_quote_box_inputs
+from .quote_box_inputs import freeze_lower_third_inputs, freeze_quote_box_inputs
 from .still_credit import freeze_still_credit_inputs
 
 
@@ -134,12 +134,10 @@ class MediaStagePort:
         ):
             raise BuildJobError("frozen compiler dependencies have unknown schema")
         result = copy.deepcopy(original)
-        freeze_quote_box_inputs(
-            json.loads(snapshot.file("document").read_bytes()), result
-        )
-        freeze_still_credit_inputs(
-            json.loads(snapshot.file("document").read_bytes()), result
-        )
+        document = json.loads(snapshot.file("document").read_bytes())
+        freeze_quote_box_inputs(document, result)
+        freeze_lower_third_inputs(document, result)
+        freeze_still_credit_inputs(document, result)
         result["narrationTimingMaps"] = self._narration_maps(context, snapshot)
         if result.get("compiler", {}).get("version") == "compiler/v2-speech-cuts":
             path = (

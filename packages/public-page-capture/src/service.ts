@@ -63,7 +63,7 @@ import {
 } from "./crypto.js";
 import type { CaptureDatabase, SqlClient } from "./database.js";
 import { RestrictedRequestCipher } from "./envelope.js";
-import { CaptureServiceError, sanitizedDenial } from "./errors.js";
+import { captureFailureRecovery, CaptureServiceError, sanitizedDenial } from "./errors.js";
 import {
   captureConfigurationVersionId,
   captureRasterArtifactId,
@@ -3073,7 +3073,9 @@ export class CaptureService {
       (outcome === "abandoned"
         ? terminal.outcome !== "abandoned"
         : !["denied", "failed"].includes(terminal.outcome)) ||
-      terminal.code !== request.terminalCode
+      terminal.code !== request.terminalCode ||
+      ("retryable" in request && terminal.retryable !== request.retryable) ||
+      (captureFailureRecovery(terminal.code) === "supplied_picture" && terminal.retryable)
     ) {
       throw new CaptureServiceError(
         "object_verification_unavailable",
@@ -3174,6 +3176,7 @@ export class CaptureService {
             navigationStarted: terminal.navigationStarted,
             outcome: terminal.outcome,
             terminalCode: request.terminalCode,
+            retryable: terminal.retryable,
           }),
           now,
         ],
@@ -5355,6 +5358,26 @@ export class CaptureService {
         conditionalSelectionResult =
           selected.rows.length > 0 ? "applied" : "conflict";
       }
+      // Only terminal evidence from the latest failed attempt is eligible.
+      // A stale attempt must never determine recovery for a newer job outcome.
+      let failureRecovery: CaptureJobView["failureRecovery"];
+      if (row.state === "failed") {
+        const latest = await client.query<{ terminal_code: string | null; retryable: boolean | null }>(
+          `SELECT a.terminal_code, (p.sanitized_summary->>'retryable')::boolean AS retryable
+             FROM capture_attempts a
+             LEFT JOIN capture_provenance_manifests p
+               ON p.project_id = a.project_id AND p.attempt_id = a.attempt_id
+              AND p.evidence_type = 'terminal_attempt_evidence'
+            WHERE a.project_id = $1 AND a.job_id = $2
+            ORDER BY a.attempt_number DESC LIMIT 1`,
+          [projectId, jobId],
+        );
+        const attempt = latest.rows[0];
+        const recovery = captureFailureRecovery(attempt?.terminal_code ?? "");
+        failureRecovery = (recovery === "retry" && attempt?.retryable !== true) ||
+          (recovery === "supplied_picture" && attempt?.retryable !== false)
+          ? "none" : recovery;
+      }
       const authorization: AuthorizationDecisionRef = {
         decisionId: row.authorization_decision_id,
         action:
@@ -5389,6 +5412,7 @@ export class CaptureService {
         state: row.state,
         outputRevisionId: row.output_revision_id,
         conditionalSelectionResult,
+        ...(failureRecovery === undefined ? {} : { failureRecovery }),
         requestedAt: timestamp(row.requested_at),
         enqueuedAt: nullableTimestamp(row.enqueued_at),
         availableAt: nullableTimestamp(row.available_at),

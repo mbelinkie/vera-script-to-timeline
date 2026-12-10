@@ -172,6 +172,9 @@ def resolve_music_bindings(
             raise BuildJobError("invalid frozen music source")
         span_id = span.get("id")
         source = span["source"]
+        settings = span.get("settings")
+        if isinstance(settings, dict) and settings.get("level") == "low":
+            effective.setdefault("rowAudioLowAttenuationDb", -15)
         if not isinstance(span_id, str) or span_id in used:
             raise BuildJobError("duplicate or invalid music span ID")
         used.add(span_id)

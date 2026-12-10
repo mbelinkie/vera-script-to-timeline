@@ -154,6 +154,82 @@ it("requires a fresh selection after an anchor conflict even when the saved revi
   expect(f.requests[1]!.operation).toMatchObject({ body: "keep this draft", anchor: newAnchor, anchorCapture: f.capture() });
 });
 
+it.each([0, 1, 2])("recaptures a row after an older document read at comment revision %i", async readRevision => {
+  let sequence = 400;
+  const initial: View = { projectId: project, documentRevision: 1, commentRevision: 0, threads: [] };
+  const newer: View = { ...initial, documentRevision: 2, commentRevision: 1 };
+  let capture = { projectId: project, documentRevision: 1, liveSequence: 5,
+    anchor: { kind: "block", blockId: id(5) } };
+  let releaseRead!: (view: View) => void;
+  let startRead!: () => void;
+  const reading = new Promise<void>(resolve => { startRead = resolve; });
+  const heldRead = new Promise<View>(resolve => { releaseRead = resolve; });
+  let current = newer, reads = 0;
+  const requests: Input[] = [];
+  const c = createCommentComposer({
+    client: {
+      read: () => {
+        if (++reads === 1) { startRead(); return heldRead; }
+        return Promise.resolve(current);
+      },
+      submit: (projectId, input) => {
+        requests.push(input);
+        if (requests.length === 1) return Promise.reject(Object.assign(new Error("Selection changed"), {
+          status: 409, body: { commentAnchor: "selection_changed" },
+        }));
+        current = { ...current, commentRevision: input.expectedCommentRevision + 1 };
+        return Promise.resolve({ projectId, clientMutationId: input.clientMutationId, commentRevision: current.commentRevision });
+      },
+    },
+    selection: () => capture, directory: () => [], makeId: () => id(sequence++),
+  });
+  const context = (view: View) => ({ projectId: project, canComment: true, canEdit: false, view, liveSequence: capture.liveSequence });
+  c.setContext(context(initial));
+  expect(c.begin({ kind: "create", body: "Keep this row draft" })).toBe(true);
+  const submitting = c.submit();
+  await reading;
+  expect(c.snapshot().status).toBe("refreshing");
+  capture = { ...capture, documentRevision: 2, liveSequence: 6 };
+  c.setContext(context(newer));
+  releaseRead({ ...initial, commentRevision: readRevision });
+  await submitting;
+  expect(c.snapshot()).toMatchObject({ view: newer, draft: { body: "Keep this row draft", selected: null },
+    status: readRevision > newer.commentRevision ? "refresh-required" : "confirm" });
+  if (readRevision > newer.commentRevision) {
+    expect(c.recapture()).toBe(false);
+    current = { ...newer, commentRevision: readRevision };
+    await c.retry();
+    expect(c.snapshot()).toMatchObject({ view: current, status: "confirm" });
+  }
+  expect(c.recapture()).toBe(true);
+  expect(c.snapshot()).toMatchObject({ status: "confirm", draft: { body: "Keep this row draft", selected: capture } });
+  expect(requests).toHaveLength(1);
+  await c.submit();
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toMatchObject({ expectedCommentRevision: Math.max(1, readRevision),
+    operation: { kind: "create", body: "Keep this row draft", anchor: capture.anchor, anchorCapture: capture } });
+  expect(requests[1]!.clientMutationId).not.toBe(requests[0]!.clientMutationId);
+  expect(c.snapshot()).toMatchObject({ draft: null, status: "idle", view: current });
+});
+
+it("keeps both view revisions monotone for contexts within a project", () => {
+  const f = fixture(), c = f.composer;
+  const newer = { ...f.view, documentRevision: 2, commentRevision: 2 };
+  c.setContext({ ...f.context(), view: newer });
+  for (const view of [{ ...newer, documentRevision: 1, commentRevision: 3 },
+    { ...newer, documentRevision: 3, commentRevision: 1 }]) {
+    c.setContext({ ...f.context(), view });
+    expect(c.snapshot().view).toEqual(newer);
+  }
+  const current = { ...newer, documentRevision: 3, commentRevision: 3 };
+  c.setContext({ ...f.context(), view: current });
+  expect(c.snapshot().view).toEqual(current);
+  const other = id(999);
+  const otherView = { ...f.view, projectId: other };
+  c.setContext({ ...f.context(), projectId: other, view: otherView });
+  expect(c.snapshot().view).toEqual(otherView);
+});
+
 it("retains failed service drafts, refuses inactive mentions and stops on authorization loss", async () => {
   const f = fixture(), c = f.composer;
   c.begin({ kind: "create", body: "keep" });

@@ -8,6 +8,8 @@ export function createCommentComposer({ client, selection, directory, makeId = (
   let context = { projectId: null, canComment: false, canEdit: false, view: null };
   let draft = null, pending = null, status = "idle", epoch = 0, controller = null;
   const copy = value => structuredClone(value);
+  const olderView = (incoming, held) => held &&
+    (incoming.commentRevision < held.commentRevision || incoming.documentRevision < held.documentRevision);
   const allowed = kind => context.projectId && context.view &&
     (kind === "create" || kind === "reply" ? context.canComment : context.canEdit);
   const choices = () => (directory(context.projectId) ?? []).filter(item =>
@@ -16,7 +18,8 @@ export function createCommentComposer({ client, selection, directory, makeId = (
   const snapshot = () => copy({ draft, status, view: context.view, choices: context.canComment ? choices() : [],
     canSubmit: !!draft && !!allowed(draft.kind) && !["sending", "retry", "refreshing", "refresh-required", "unauthorized"].includes(status) });
   const notify = () => onChange(snapshot());
-  function setContext(next) {
+  // quiet: a bare liveSequence advance must not re-render and drop focus.
+  function setContext(next, { quiet = false } = {}) {
     const switched = next.projectId !== context.projectId;
     const lost = (context.canComment && !next.canComment) || (context.canEdit && !next.canEdit);
     if (switched || lost) {
@@ -28,14 +31,13 @@ export function createCommentComposer({ client, selection, directory, makeId = (
       else if (status === "refreshing") status = "refresh-required";
     }
     const incoming = next.view?.projectId === next.projectId ? next.view : null;
-    const view = !switched && incoming && context.view &&
-      incoming.commentRevision < context.view.commentRevision ? context.view : incoming;
+    const view = !switched && incoming && olderView(incoming, context.view) ? context.view : incoming;
     context = { ...next, view: copy(view) };
     if (status === "unauthorized" && draft && allowed(draft.kind)) {
       // A new authorized snapshot is required before resuming a rejected draft.
       status = pending ? "retry" : "confirm";
     }
-    notify();
+    if (!quiet || switched || lost) notify();
   }
   function capture() {
     const value = selection();
@@ -103,8 +105,15 @@ export function createCommentComposer({ client, selection, directory, makeId = (
       const view = await client.read(projectId, controller.signal);
       if (started !== epoch) return;
       if (view.projectId !== projectId || !Number.isSafeInteger(view.commentRevision) ||
-          view.commentRevision < (context.view?.commentRevision ?? 0)) throw new Error("Unexpected comment view");
-      context.view = copy(view);
+          !Number.isSafeInteger(view.documentRevision) || view.commentRevision < 0) throw new Error("Unexpected comment view");
+      if (olderView(view, context.view)) {
+        // Keep the newer document and comment basis together. If the stale
+        // document carried unseen comments, Retry must obtain a current view.
+        if (view.commentRevision > context.view.commentRevision) {
+          status = "refresh-required";
+          return;
+        }
+      } else context.view = copy(view);
       status = draft ? "confirm" : "idle";
     } catch (error) {
       if (started !== epoch) return;
@@ -157,6 +166,7 @@ export function createCommentComposer({ client, selection, directory, makeId = (
     if (draft?.kind !== "create" || pending || !allowed("create") || !["editing", "confirm", "rejected"].includes(status)) return false;
     const selected = capture();
     if (!selected) return false;
+    if (!draft.selected || !sameAnchor(draft.selected.anchor, selected.anchor) || status !== "editing") status = "confirm";
     draft.selected = selected; notify(); return true;
   }
   return { snapshot, setContext, begin, edit, mention, chooseReattachment, recapture, cancel, submit, retry };
@@ -167,38 +177,60 @@ export function mountCommentComposer({ root, ...options }) {
   const doc = root.ownerDocument;
   const node = (tag, text) => { const el = doc.createElement(tag); if (text !== undefined) el.textContent = text; return el; };
   const button = (text, action) => { const el = node("button", text); el.type = "button"; el.onclick = action; return el; };
+  let bodyLabel, input, messageId;
   function render(state) {
     const { draft, status, choices, canSubmit } = state;
-    const focused = doc.activeElement === root.querySelector("textarea");
-    const caret = focused ? doc.activeElement.selectionStart : null;
-    root.replaceChildren();
-    if (!draft && status === "idle") return;
+    if (messageId !== draft?.messageId) {
+      bodyLabel?.remove();
+      bodyLabel = input = undefined;
+      messageId = draft?.messageId;
+    }
+    // Moving the active textarea would reset native Undo and interrupt composition.
+    for (const child of [...root.children]) {
+      if (child !== bodyLabel) child.remove();
+    }
+    if (!draft && status === "idle") {
+      options.onChange?.(state);
+      return;
+    }
     const feedback = node("p", ({
       retry: "Delivery uncertain. Retry the same submission.", confirm: "Comments refreshed. Review and confirm again.",
       unauthorized: "Comment action no longer permitted. Draft retained.", rejected: "Check the comment or select its target again.",
       "refresh-required": "Comments unavailable. Retry refresh.", sending: "Posting…", refreshing: "Refreshing comments…",
     })[status] ?? "");
-    feedback.setAttribute("role", "status"); root.append(feedback);
+    feedback.setAttribute("role", "status"); root.prepend(feedback);
     if (draft && "body" in draft) {
-      const label = node("label", draft.kind === "reply" ? "Reply" : "New comment");
-      const input = node("textarea"); input.value = draft.body; input.disabled = !canSubmit;
-      input.oninput = () => composer.edit(input.value); label.append(input); root.append(label);
-      if (focused && !input.disabled) { input.focus(); input.setSelectionRange(caret, caret); }
+      if (!input) {
+        bodyLabel = node("label", draft.kind === "reply" ? "Reply" : "New comment");
+        input = node("textarea");
+        input.oninput = () => composer.edit(input.value);
+        bodyLabel.append(input);
+        root.append(bodyLabel);
+      }
+      if (input.value !== draft.body) input.value = draft.body;
+      input.disabled = !canSubmit;
       // Keep a removal control for selected IDs that have left the current
       // directory. They are not directory choices and disappear on deselection.
       const unavailable = draft.mentionActorIds.filter(id => !choices.some(item => item.actorId === id));
       for (const item of [...choices, ...unavailable.map(actorId => ({ actorId, label: "Unavailable mention" }))]) {
         const choice = node("label", item.label);
         const check = node("input"); check.type = "checkbox"; check.checked = draft.mentionActorIds.includes(item.actorId);
-        check.disabled = !canSubmit; check.onchange = () => composer.mention(item.actorId, check.checked);
+        check.disabled = !canSubmit; check.onchange = () => { if (!composer.mention(item.actorId, check.checked)) check.checked = !check.checked; };
         choice.prepend(check); root.append(choice);
       }
     }
-    if (draft?.kind === "reattach" && canSubmit) {
-      root.append(button("Choose selected target", () => composer.chooseReattachment()));
-      if (draft.selected) root.append(node("p", "Selected target: " + (draft.selected.quotedText ?? draft.selected.anchor.kind)));
+    function selectionButton(label, apply) {
+      const el = button(label, () => options.captureSelection ? options.captureSelection(apply) : apply());
+      el.addEventListener("mousedown", event => event.preventDefault());
+      return el;
     }
-    if (draft?.kind === "create" && canSubmit && status !== "editing") root.append(button("Use current selection", () => composer.recapture()));
+    if (draft?.kind === "reattach" && canSubmit) {
+      root.append(selectionButton("Choose selected target", composer.chooseReattachment));
+      if (draft.selected) root.append(node("p", "Selected target: " + (draft.selected.liveText?.quote ?? draft.selected.anchor.kind)));
+    }
+    if (draft?.kind === "create" && canSubmit && status !== "editing") {
+      root.append(selectionButton(options.recaptureLabel ?? "Use current selection", composer.recapture));
+    }
     if (canSubmit) {
       const submit = button(status === "confirm" ? "Confirm submission" : draft.kind === "reattach" ? "Attach discussion here" :
         ({ create: "Post", reply: "Post reply", resolve: "Resolve", reopen: "Reopen" })[draft.kind], () => composer.submit());
@@ -206,7 +238,9 @@ export function mountCommentComposer({ root, ...options }) {
       root.append(submit);
     }
     if (status === "retry" || status === "refresh-required") root.append(button("Retry", () => composer.retry()));
-    if (draft && !["sending", "retry", "refreshing"].includes(status)) root.append(button("Cancel", () => composer.cancel()));
+    if (draft && !["sending", "retry", "refreshing"].includes(status)) root.append(button("Cancel", () => {
+      if (composer.cancel()) options.onCancel?.();
+    }));
     options.onChange?.(state);
   }
   const composer = createCommentComposer({ ...options, onChange: render });

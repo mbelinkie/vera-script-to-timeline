@@ -1,3 +1,4 @@
+import { lowerThirdTitle } from "./lower-third.js";
 import { sameAuthoringJsonV2 } from "../../contracts/browser/authoring-v2-json.js";
 import { audioRoleLabel, filterResearchLibraryItems, libraryFilterOptions } from "./research-search.js";
 import { normalizeResearchStillPage } from "./research-still-panel.js";
@@ -200,14 +201,18 @@ export function researchStillUsage(model) {
   return [...entries.values()];
 }
 
-/** Count only exact, verified Research Music pins already in saved row spans. */
+/** Count only exact, verified Research Audio pins already in saved row spans. */
 export function researchAudioUsage(model, audio) {
-  const matches = (pin, item) => pin && item.status === "candidate" && item.role === "music" &&
+  const spanRoles = { dialogue: "speech", effects: "sound_effect", ambience: "ambience", music: "music" };
+  const matches = (pin, item) => pin && ["candidate", "unassigned"].includes(item.status) &&
     ["researchProjectId", "sourceId", "itemId", "itemVersion", "sourceVersion", "startMs", "endMs", "playbackHash"]
       .every((field) => pin[field] === item[field]);
   return audio.flatMap((item) => {
-    const uses = (model?.rowAudioSpans ?? []).filter((span) => (span.role ?? "music") === "music" &&
-      matches(span.source?.researchSelection, item));
+    const uses = (model?.rowAudioSpans ?? []).filter((span) => {
+      const spanRole = span.role ?? "music";
+      return (item.status === "unassigned" || spanRoles[spanRole] === item.role) &&
+        matches(span.source?.researchSelection, item);
+    });
     return uses.length ? [{ kind: "audio", researchProjectId: item.researchProjectId, itemId: item.itemId,
       scriptCount: uses.length, scriptUses: uses.map((span) => ({ rowId: span.startRowId, useId: span.id })) }] : [];
   });
@@ -222,7 +227,7 @@ const audioDetails = (item) => `${audioRoleLabel(item.role)} · ${audioRange(ite
 export function mountResearchPanel({ root, catalog, quotesCatalog = async () => ({ quotes: [], nextOffset: null }),
   quoteThumbnail, stillsCatalog = async () => ({ stills: [], nextOffset: null }), stillThumbnail,
   audioCatalog = async () => ({ audio: [], nextOffset: null }), audioItem = async () => null,
-  getDocument, insert, insertAudio, insertKeptAudio, getAudioPlacement, insertQuote, onPlaceQuote, insertStill, onPlaceStill, gapChoices, rowChoices, onStatus, onOpen, stashQuote, dragQuote, stashStill, dragStill, stashAudio, dragAudio, stashClipAudio, dragClipAudio, onClose }) {
+  getDocument, insert, insertAudio, insertKeptAudio, getAudioPlacement, insertQuote, onPlaceQuote, onPlaceGraphic, insertStill, onPlaceStill, gapChoices, rowChoices, onStatus, onOpen, stashQuote, dragQuote, stashStill, dragStill, stashAudio, dragAudio, stashClipAudio, dragClipAudio, onClose }) {
   const doc = root.ownerDocument;
   const openButton = doc.getElementById("open-footage");
   const closeButton = root.querySelector("[data-footage-close]");
@@ -957,6 +962,19 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     quoteChooser.hidden = !chosenQuote;
     stillChooser.hidden = !chosenStill;
     stillPlace.disabled = committing || !stillRows.options.length;
+    if (currentKind() === "graphics") {
+      loadMore.hidden = stillMore.hidden = audioMore.hidden = true;
+      const item = make(doc, "div", "footage-panel__placement");
+      const placeGraphic = make(doc, "button", "", "Place on selected words");
+      placeGraphic.type = "button";
+      placeGraphic.dataset.placeGraphic = "";
+      placeGraphic.addEventListener("click", () => onPlaceGraphic?.(placeGraphic));
+      item.append(make(doc, "strong", "", lowerThirdTitle),
+        make(doc, "p", "", "Revision 2 · V4"), placeGraphic);
+      status.textContent = "";
+      results.append(item);
+      return;
+    }
     if (accessDenied) {
       status.textContent = "Research access is unavailable. Choose a project to retry.";
       loadMore.hidden = true;
@@ -1254,7 +1272,9 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     selection = quick ? { placement, stillPlacement, seed } : null;
     audioTarget = audioPlacement;
     resetAudio();
-    kindButtons.forEach((button) => { button.disabled = placement?.kind === "stash" && button.dataset.footageKind !== "footage"; });
+    kindButtons.forEach((button) => {
+      button.disabled = placement?.kind === "stash" && button.dataset.footageKind !== "footage";
+    });
     if (placement?.kind === "stash") {
       setKind("footage");
       search.value = "";

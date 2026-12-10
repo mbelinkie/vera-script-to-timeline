@@ -49,6 +49,7 @@ async function authored(url = PAGE_URL): Promise<ScriptDocumentV2> {
 
 class FakeCaptureService {
   jobState: "queued" | "committed_ready" | "committed_review_required" | "failed" = "committed_ready";
+  failureRecovery: "supplied_picture" | "retry" | "none" | undefined;
   readAllowed = true;
   revisionStatus: "ready" | "review_required" = "ready";
   revisionProjectId = PROJECT;
@@ -67,7 +68,7 @@ class FakeCaptureService {
       captureProfileId: CAPTURE_PROFILE_V2.profileId, captureProfileVersion: this.profileVersion },
   } }));
   readonly job = vi.fn(async () => ({ job: {
-    captureId: CAPTURE, state: this.jobState, outputRevisionId: this.jobState.startsWith("committed") ? REVISION : null,
+    captureId: CAPTURE, state: this.jobState, failureRecovery: this.failureRecovery, outputRevisionId: this.jobState.startsWith("committed") ? REVISION : null,
   } }));
   readonly revision = vi.fn(async () => ({ revision: {
     projectId: this.revisionProjectId, captureId: CAPTURE, revisionId: REVISION, status: this.revisionStatus,
@@ -179,6 +180,17 @@ describe("#394 public webpage capture for Prep Media", () => {
       payload: { pictureKind: "intentional_placeholder", source: { kind: "intentional_placeholder" } },
     });
     expect(validateScriptDocumentV2(result.document).valid).toBe(true);
+  });
+
+  it.each(["supplied_picture", "retry"] as const)("#1028 surfaces %s without changing the authored source", async (recovery) => {
+    const document = await authored();
+    const service = new FakeCaptureService();
+    service.jobState = "failed";
+    service.failureRecovery = recovery;
+    const result = await preparePublicWebpageVisuals(document, options(await root(), service, document));
+    expect(result.captures[0]).toMatchObject({ status: "failed", failureRecovery: recovery, revisionId: null });
+    expect(document.activeDraft.blocks[0]).toMatchObject({ payload: { source: { kind: "url", url: PAGE_URL } } });
+    expect(service.select).not.toHaveBeenCalled();
   });
 
   it.each(["queued", "committed_review_required"] as const)("does not treat %s as a verified capture", async (status) => {

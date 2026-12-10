@@ -1,0 +1,82 @@
+import { createCardPictures } from "./card-pictures.js";
+import { readProjectSession } from "./read-project.js";
+import { regions } from "./regions-index.js";
+import { createRegionRuntime, loadStyles } from "./region-runtime.js";
+import { createScriptWriter } from "./z50-script-writer.js";
+import { createEdits } from "./z50-typing.js";
+
+const frame = document.getElementById("next-frame");
+const status = document.getElementById("next-status");
+const compact = matchMedia("(max-width: 1024px)");
+const params = new URLSearchParams(location.search);
+// DF-50: a writable local session types and undoes through one edit controller;
+// every region still renders from the saved project, redrawn after edits.
+const edits = createEdits({ document, status, remount });
+const runtime = createRegionRuntime({ document, frame, status, compact, params, edits }, regions);
+let savedProject;
+let pictures;
+export function currentProject() { return savedProject; }
+export function currentEdits() { return edits.state(); }
+
+async function remount(scriptDocument, restore) {
+  const scroller = document.getElementById("next-page-scroller");
+  const scrollTop = scroller?.scrollTop ?? 0;
+  const state = edits.state();
+  const project = { ...savedProject, head: { ...savedProject.head, document: scriptDocument,
+    revision: state.revision, digest: state.digest } };
+  runtime.dispose();
+  await runtime.loadStateStyles(project);
+  savedProject = project;
+  await runtime.mount({ ...project, pictures });
+  const next = document.getElementById("next-page-scroller");
+  if (next) next.scrollTop = scrollTop;
+  restore();
+}
+
+async function start() {
+  const projectId = params.get("project");
+  if (projectId !== null) {
+    frame.dataset.state = "loading";
+    status.textContent = "Loading project…";
+  }
+  try {
+    await loadStyles(document, runtime.prepare());
+    if (projectId === null) return;
+    let proof = "";
+    try { proof = localStorage.getItem("vera.authoring.sessionProof") ?? ""; } catch { /* Account mode does not need local storage. */ }
+    const { savedProject: { pictureHeaders, ...project }, get } = await readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
+    await runtime.readRegions(project, get);
+    pictures = createCardPictures({ headers: pictureHeaders });
+    // Only an enrolled local Editor or Producer writes here; account sessions
+    // write through live collaboration, which /next/ does not join yet.
+    const context = project.headerContext;
+    if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
+      edits.attach(createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
+        onChange: state => {
+          frame.dataset.revision = String(state.revision);
+          frame.dataset.save = state.save;
+          edits.changed();
+        } }));
+    }
+    await runtime.loadStateStyles(project);
+    const settled = runtime.mount({ ...project, pictures });
+    savedProject = project;
+    frame.dataset.projectId = project.project.projectId;
+    frame.dataset.revision = String(project.head.revision);
+    await settled;
+    status.textContent = "";
+    frame.dataset.state = "ready";
+    // Keep unsaved typing from being lost to a reload or a closed tab.
+    addEventListener("beforeunload", event => { if (edits.state() && edits.state().save !== "saved") event.preventDefault(); });
+  } catch {
+    try { runtime.dispose(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }
+    pictures?.dispose();
+    pictures = undefined;
+    savedProject = undefined;
+    delete frame.dataset.projectId;
+    delete frame.dataset.revision;
+    frame.dataset.state = "error";
+    status.textContent = "Could not load the project. Open it in an authorized browser.";
+  }
+}
+void start();

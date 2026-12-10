@@ -6,7 +6,9 @@ import { compileTimelineV2, resolveMediaRequirementsV2 } from "../src/compiler-c
 import { canonicalJson, sha256CanonicalJson } from "../src/compiler-core.js";
 import { applyVisualSequenceEditV2, projectPrimarySequenceV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
 import type { WordBoundaryAnchorV2, VisualSequenceEditCommandV2 } from "../src/authoring-v2.js";
-import type { CompilerDependenciesV2, NarrationBlockV2, NarrationBoundaryEvidenceV1, ReviewedBoundaryVerificationV1, ContentSlot, ReturnSlot, ScriptDocumentV2, PointPlacement } from "../src/generated/contracts-v2.js";
+import type { CompilerDependenciesV2, NarrationBlockV2, NarrationBoundaryEvidenceV1, ReviewedBoundaryVerificationV1, ContentSlot, ReturnSlot, ScriptDocumentV2, PointPlacement, OverlayEventV2 } from "../src/generated/contracts-v2.js";
+
+import { TABLE_REVISION, singleTable } from "./table-fixtures.js";
 
 type Input = { document: ScriptDocumentV2; dependencies: CompilerDependenciesV2 };
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -400,6 +402,30 @@ test("overlay event-edge dependencies resolve exact intervals; cycles and incons
   first.timing.start = { kind: "event_edge", eventId: second.id, edge: "end" }; refused(input, "STALE_ANCHOR");
   const original = overlayInput(); row(original).overlayEvents[0]!.timing.durationMs = 600; refused(original, "STALE_ANCHOR");
 });
+test("an overlay whose start follows 12,000 Table starts resolves without overflowing the stack", () => {
+  const input = overlayInput();
+  const baseline = compiled(overlayInput()).report.diagnostics.map((item) => item.code);
+  const first = row(input).overlayEvents[0]!;
+  const links = Number(process.env.LINKS ?? 12000);
+  const tables = Array.from({ length: links }, (_, i): OverlayEventV2 => ({
+    ...structuredClone(first), id: id(0x500000 + i),
+    payload: { kind: "visual" as const, payloadId: id(0x600000 + i), pictureKind: "graphic" as const,
+      source: { kind: "graphic_revision" as const, graphicId: id(0x700000), revisionId: id(0x700001) },
+      sourceUsage: null, audioPolicy: "mute" as const, framingPolicy: "contain" as const },
+    table: { templateRevision: TABLE_REVISION, values: singleTable() },
+  }));
+  tables.forEach((table, i) => {
+    if (i < links - 1) table.timing.start = { kind: "event_edge", eventId: tables[i + 1]!.id, edge: "start" };
+  });
+  row(input).overlayEvents.push(...tables);
+  first.timing.start = { kind: "event_edge", eventId: tables[0]!.id, edge: "start" };
+  const checked = validateScriptDocumentV2(input.document);
+  expect(checked.diagnostics.filter((item) => item.severity !== "warning").slice(0, 3)).toEqual([]);
+  const result = compileTimelineV2(input.document, input.dependencies);
+  if (!result.ok) throw new Error(JSON.stringify(result.diagnostics.slice(0, 2)));
+  expect(result.report.diagnostics.map((item) => item.code).filter((code) => code !== "TABLE_BUILD_UNAVAILABLE")).toEqual(baseline);
+  expect(result.manifest.events.find((item) => item.provenance.overlayEventId === first.id)?.recordRange).toEqual({ startFrame: 24, endFrame: 36 });
+}, 60_000);
 test("overlay row endpoints use adjacent blocks without inventing final-word ends", () => {
   const input = overlayInput(); endpointsOnly(input);
   const next = structuredClone(row(input)); next.id = id(910); next.orderKey = "b0"; next.overlayEvents = [];

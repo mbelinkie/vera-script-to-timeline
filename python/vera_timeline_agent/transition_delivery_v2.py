@@ -1,13 +1,13 @@
 """Narrow #88 picture-transition contract and guarded direct Studio delivery.
 
 The manifest is an *intent*, never authority to choose a different installed
-effect. Portable OTIO remains cut-only; this path is exclusively post-placement
-native AddTransition on the one verified disposable timeline.
+effect. Portable OTIO remains cut-only. A qualified Edge Wipe is bound to
+its own host-local import; direct placement is reserved for Cross Dissolve.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from fractions import Fraction
 from itertools import pairwise
 from typing import Any, TypeGuard, cast
@@ -25,6 +25,20 @@ QUALIFIED_EFFECT: dict[str, str] = {
     "resolveBuild": "21.1.1.10",
     "route": "direct_add_transition",
 }
+
+
+QUALIFIED_EDGE_WIPE: dict[str, str] = {
+    "category": "simple",
+    "name": "Edge Wipe",
+    "sourceIdentity": "resolve/native/simple/13",
+    "fingerprint": "issue-1034/studio-21.2.0.6/native-simple-edge-wipe",
+    "resolveBuild": "21.2.0.6",
+    "route": "seeded_native_otio",
+}
+
+
+def is_edge_wipe(plan: Mapping[str, Any]) -> bool:
+    return plan.get("effectIdentity") == QUALIFIED_EDGE_WIPE
 
 
 def _need(ok: object, reason: str) -> None:
@@ -198,14 +212,17 @@ def validate_signed_transitions(
         )
         seen_ids.add(ident)
         pair = by_id[ident]
+        effect = pair.get("effect")
+        edge_wipe = effect == "Edge Wipe"
         _need(
             plan.get("fromRowId") == pair.get("fromRowId")
             and plan.get("toRowId") == pair.get("toRowId")
-            and pair.get("effect") == "Cross Dissolve",
+            and (edge_wipe or effect == "Cross Dissolve"),
             "transition row pair or effect differs from authoring",
         )
         _need(
-            plan.get("effectIdentity") == QUALIFIED_EFFECT,
+            plan.get("effectIdentity")
+            == (QUALIFIED_EDGE_WIPE if edge_wipe else QUALIFIED_EFFECT),
             "transition category, fingerprint or Studio build is unqualified",
         )
         settings = pair.get("settings")
@@ -215,6 +232,28 @@ def validate_signed_transitions(
         opening = "fromRowId" not in pair
         alignment = settings.get("alignment", "right" if opening else "center")
         left, right = _required_sides(duration, alignment)
+        if edge_wipe:
+            angle = settings.get("angle")
+            _need(
+                not opening
+                and duration == 24
+                and alignment == "center"
+                and _fraction(manifest["timeline"]["frameRate"]) == 24
+                and type(angle) is int
+                and angle in (90, 180)
+                and type(plan.get("angle")) is int
+                and plan["angle"] == angle
+                and set(settings)
+                <= {
+                    "angle",
+                    "durationFrames",
+                    "durationSeconds",
+                    "alignment",
+                },
+                "signed Edge Wipe Angle or placement differs from the request",
+            )
+        else:
+            _need("angle" not in plan, "Cross Dissolve has no qualified Angle setting")
         if opening:
             first = next(
                 (
@@ -504,7 +543,16 @@ def observe_native_transition(item: Any, plan: Mapping[str, Any]) -> bool:
     return (
         item is not None
         and item.GetType() == "transition"
-        and item.GetName() == QUALIFIED_EFFECT["name"]
+        and item.GetName()
+        == (
+            QUALIFIED_EDGE_WIPE["name"]
+            if is_edge_wipe(plan)
+            else QUALIFIED_EFFECT["name"]
+        )
+        and (
+            not is_edge_wipe(plan)
+            or item.GetProperties().get("TransitionCategory") == "simple"
+        )
         and item.GetFusionCompCount() == 0
         and item.GetStart() == plan["startFrame"]
         and item.GetEnd() == plan["endFrame"]
@@ -514,9 +562,139 @@ def observe_native_transition(item: Any, plan: Mapping[str, Any]) -> bool:
     )
 
 
+def edge_wipe_otio(angle: int) -> dict[str, Any]:
+    """Resolve 21.2's native 24-frame seed shape from the #1034 export."""
+
+    def parameter(key: str, value: int | float, kind: str) -> dict[str, Any]:
+        return {
+            "Parameter ID": key,
+            "Parameter Value": value,
+            "Variant Type": kind,
+            "Default Parameter Value": 0 if kind == "Int" else 0.0,
+            "Key Frames": {},
+        }
+
+    _need(type(angle) is int and angle in (90, 180), "unqualified Edge Wipe Angle")
+    offset = {"OTIO_SCHEMA": "RationalTime.1", "rate": 24.0, "value": 12.0}
+    return {
+        "OTIO_SCHEMA": "Transition.1",
+        "name": "Edge Wipe",
+        "transition_type": "Custom_Transition",
+        "in_offset": offset,
+        "out_offset": dict(offset),
+        "metadata": {
+            "Resolve_OTIO": {
+                "Transition Type": "Edge Wipe",
+                "Effects": {
+                    "Type": 13,
+                    "Name": "Edge Wipe",
+                    "Effect Name": "Edge Wipe",
+                    "Enabled": True,
+                    "Display Type": 1,
+                    "Parameters": [
+                        {
+                            **parameter(
+                                "transitionCustomCurvesKeyframes", 0.0, "Double"
+                            ),
+                            "minValue": 0.0,
+                            "maxValue": 1.0,
+                            "Key Frames": {
+                                "0": {"Value": 0.0, "Variant Type": "Double"},
+                                "24": {"Value": 1.0, "Variant Type": "Double"},
+                            },
+                        },
+                        {
+                            **parameter("angle", angle, "Int"),
+                            "minValue": -360.0,
+                            "maxValue": 360.0,
+                        },
+                    ],
+                },
+            }
+        },
+    }
+
+
+def add_edge_wipes_to_otio(
+    document: dict[str, Any], plans: Sequence[Mapping[str, Any]]
+) -> None:
+    """Insert each effect only between its two signed event IDs."""
+    pending = {plan["incomingEventId"]: plan for plan in plans}
+    for track in document["tracks"]["children"]:
+        children = track["children"]
+        result: list[dict[str, Any]] = []
+        prior_id = None
+        for child in children:
+            event_id = child["metadata"].get("vera", {}).get("event_id")
+            plan = pending.pop(event_id, None)
+            if plan is not None:
+                _need(
+                    prior_id == plan["outgoingEventId"]
+                    and track["metadata"]["vera"]["track_id"] == plan["trackId"],
+                    "Edge Wipe OTIO boundary differs from the signed pair",
+                )
+                result.append(edge_wipe_otio(plan["angle"]))
+            result.append(child)
+            prior_id = event_id
+        track["children"] = result
+    _need(not pending, "Edge Wipe OTIO omitted a signed pair")
+
+
+def verify_edge_wipe_otio(
+    document: Mapping[str, Any], plans: Sequence[Mapping[str, Any]], track_index: int
+) -> None:
+    """Compare exported effect metadata against the signed frame and Angle."""
+    actual: list[tuple[int, int, int]] = []
+    for index, track in enumerate(
+        (t for t in document["tracks"]["children"] if t["kind"] == "Video"), 1
+    ):
+        start = document["global_start_time"]
+        _need(start["rate"] == 24, "Edge Wipe export has a wrong rate")
+        cursor = start["value"]
+        for item in track["children"]:
+            if item["OTIO_SCHEMA"] != "Transition.1":
+                duration = item["source_range"]["duration"]
+                _need(duration["rate"] == 24, "Edge Wipe export item has a wrong rate")
+                cursor += duration["value"]
+                continue
+            metadata = item["metadata"]["Resolve_OTIO"]
+            effect = metadata["Effects"]
+            angles = [p for p in effect["Parameters"] if p["Parameter ID"] == "angle"]
+            _need(
+                index == track_index
+                and item["transition_type"] == "Custom_Transition"
+                and item["name"]
+                == metadata["Transition Type"]
+                == effect["Effect Name"]
+                == "Edge Wipe"
+                and type(effect["Type"]) is int
+                and effect["Type"] == 13
+                and effect["Name"] == "Edge Wipe"
+                and effect["Enabled"] is True
+                and all(
+                    item[side]["rate"] == 24 and item[side]["value"] == 12
+                    for side in ("in_offset", "out_offset")
+                )
+                and len(angles) == 1
+                and angles[0]["Variant Type"] == "Int"
+                and type(angles[0]["Parameter Value"]) is int,
+                "Edge Wipe export identity, Angle type or duration differs",
+            )
+            actual.append((index, cursor, angles[0]["Parameter Value"]))
+    _need(
+        sorted(actual)
+        == sorted((track_index, p["boundaryFrame"], p["angle"]) for p in plans),
+        "Edge Wipe export boundary or Angle differs",
+    )
+
+
 def apply_guarded_transition(plan: Mapping[str, Any], locate_boundary: Any) -> str:
     """Precheck live UID/stamp/adjacency/handles; single write; no retry/rollback."""
-    _need(plan["disposition"] == "apply", "only exact qualified plans may be applied")
+    _need(
+        plan["disposition"] == "apply"
+        and plan.get("effectIdentity") == QUALIFIED_EFFECT,
+        "only exact qualified direct plans may be applied",
+    )
     before = locate_boundary(plan)
     _need(before["transition"] is None, "transition already occupies the boundary")
     if "outgoingEventId" not in plan:

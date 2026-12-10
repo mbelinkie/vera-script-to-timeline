@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { chromium } from "playwright";
 import { canPerformProjectAction, type ProjectAction, type ProjectRole } from "@vera/project-authorization";
@@ -53,6 +54,88 @@ async function fixture() {
   };
   return { ...h, initial, first, api, as: (next: string) => { subject = next; } };
 }
+
+it("#1090 refreshes the newest page without consuming the older cursor, even during an older-page read", async () => {
+  const projectId = "generated-project";
+  let head = 5, failNewest = false;
+  const calls: Array<number | undefined> = [];
+  let hold: Promise<void> | undefined;
+  let release = () => {};
+  const api: HistoryApi = {
+    async listDocumentRevisions(project, { limit, beforeRevision }) {
+      calls.push(beforeRevision);
+      if (beforeRevision === undefined && failNewest) {
+        failNewest = false;
+        throw new Error("offline");
+      }
+      const highest = Math.min(head, (beforeRevision ?? head + 1) - 1);
+      const revisions = Array.from({ length: Math.min(limit, highest + 1) }, (_, index) => {
+        const revision = highest - index;
+        return { revision, expectedRevision: revision ? revision - 1 : null, actorId: "generated",
+          clientMutationId: "generated-" + revision, digest: "generated", createdAt: "2026-01-01T00:00:00Z", restoreOrigin: null };
+      });
+      const nextBeforeRevision = highest >= limit ? highest - limit + 1 : null;
+      await hold;
+      return { projectId: project, revisions, nextBeforeRevision };
+    },
+    listCheckpoints: project => Promise.resolve({ projectId: project, checkpoints: [], nextBeforeCheckpointId: null }),
+    getCheckpoint: () => Promise.reject(new Error("unexpected")),
+    createCheckpoint: () => Promise.reject(new Error("unexpected")),
+    approveCheckpoint: () => Promise.reject(new Error("unexpected")),
+  };
+  const controls = createHistoryControls({ api, pageSize: 2 });
+  const set = (savedHead: number | null) => controls.setContext({ projectId, capabilities: ["view_history"], savedHead });
+  const revisions = () => controls.snapshot().history.items.map(item => item.revision);
+  set(head);
+  await controls.loadHistory();
+  assert.deepEqual(revisions(), [5, 4]);
+  hold = new Promise<void>(resolve => { release = resolve; });
+  const older = controls.loadHistory();
+  set(null);
+  head = 6;
+  set(head);
+  hold = undefined;
+  release();
+  await older;
+  assert.deepEqual(revisions(), [6, 5, 4, 3, 2]);
+  assert.equal(controls.snapshot().history.cursor, 2);
+  assert.deepEqual(calls, [undefined, 4, undefined]);
+  await controls.loadHistory();
+  assert.deepEqual(revisions(), [6, 5, 4, 3, 2, 1, 0]);
+  assert.equal(controls.snapshot().history.cursor, null);
+
+  // Even an exhausted older cursor permits retrying a failed newest read.
+  head = 7;
+  failNewest = true;
+  set(head);
+  await vi.waitFor(() => assert.match(controls.snapshot().history.error ?? "", /Couldn’t load revisions/u));
+  assert.deepEqual(revisions(), [6, 5, 4, 3, 2, 1, 0]);
+  await controls.loadHistory();
+  assert.deepEqual(revisions(), [7, 6, 5, 4, 3, 2, 1, 0]);
+  assert.equal(controls.snapshot().history.cursor, null);
+
+  // A jump beyond the newest page cannot be merged across a missing revision.
+  head = 11;
+  set(head);
+  await vi.waitFor(() => assert.deepEqual(revisions(), [11, 10]));
+  assert.equal(controls.snapshot().history.cursor, 10);
+  await controls.loadHistory();
+  assert.deepEqual(revisions(), [11, 10, 9, 8]);
+
+  // Revocation while a newest-page retry is outstanding invalidates its result.
+  head = 12;
+  failNewest = true;
+  set(head);
+  await vi.waitFor(() => assert.match(controls.snapshot().history.error ?? "", /Couldn’t load revisions/u));
+  hold = new Promise<void>(resolve => { release = resolve; });
+  const retry = controls.loadHistory();
+  controls.setContext({ projectId, capabilities: [], savedHead: null });
+  hold = undefined;
+  release();
+  await retry;
+  assert.deepEqual(revisions(), []);
+  assert.equal(controls.snapshot().history.cursor, undefined);
+});
 
 describe("history controls using stored, attributed HTTP fixtures", () => {
   it("mounts the standalone controls in Chromium and hands exact saved selections to the child callbacks", async () => {
@@ -122,6 +205,7 @@ describe("history controls using stored, attributed HTTP fixtures", () => {
       await page.getByRole("textbox").fill("Second cut");
       await page.getByRole("button", { name: "Save checkpoint" }).click();
       await expect.poll(() => page.locator("[data-checkpoint-id]").first().innerText()).toContain("Second cut");
+      await expect.poll(() => page.getByRole("textbox").inputValue()).toBe("");
       expect(await page.getByRole("button", { name: "Approve", exact: true }).count()).toBe(0);
       await set("producer", 2);
       const newest = page.locator("[data-checkpoint-id]").first();
@@ -131,7 +215,15 @@ describe("history controls using stored, attributed HTTP fixtures", () => {
       // Seed an already-restored revision through the real fixture service;
       // this panel only reads its provenance and never performs a restore.
       await f.service.restoreCheckpoint(projectId, f.editor, id(40), { expectedRevision: 2, clientMutationId: id(42) });
+      await page.getByRole("button", { name: "Load more revisions" }).click();
+      await expect.poll(() => page.locator("[data-revision]").count()).toBe(2);
+      await page.getByRole("textbox").fill("Unsubmitted checkpoint");
       await set("producer", 3);
+      expect(await page.locator("[data-revision]").evaluateAll(items => items.map(item => item.getAttribute("data-revision")))).toEqual(["3", "2", "1"]);
+      expect(await page.getByRole("textbox").inputValue()).toBe("Unsubmitted checkpoint");
+      expect(await page.getByRole("button", { name: "Load more revisions" }).count()).toBe(1);
+      await page.getByRole("button", { name: "Load more revisions" }).click();
+      await expect.poll(() => page.locator("[data-revision]").count()).toBe(4);
       await page.getByRole("button", { name: "Refresh history" }).click();
       await expect.poll(() => page.locator('[data-revision="3"]').innerText()).toContain("Restored checkpoint " + id(40) + " · revision 1");
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);

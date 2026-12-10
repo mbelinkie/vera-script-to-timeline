@@ -15,6 +15,10 @@ from vera_timeline_agent import readback_timeline_cli as cli
 from vera_timeline_agent.build_jobs import NeedsAction
 from vera_timeline_agent.build_timeline_once import exclusive_resolve_build
 from vera_timeline_agent.row_timeline_map import make_row_timeline_map
+from vera_timeline_agent.transition_delivery_v2 import (
+    QUALIFIED_EDGE_WIPE,
+    edge_wipe_otio,
+)
 from vera_timeline_agent.workflow_v2 import (
     _marker_stamp,
     _stamp,
@@ -50,6 +54,10 @@ class FakeTransition:
     def __init__(self) -> None:
         self.name = "Cross Dissolve"
         self.uid = "native-dissolve"
+        self.start, self.end = 11, 13
+
+    def GetProperties(self) -> dict[str, str]:
+        return {"TransitionCategory": "simple"}
 
     def GetType(self) -> str:
         return "transition"
@@ -64,13 +72,13 @@ class FakeTransition:
         return 0
 
     def GetStart(self) -> int:
-        return 11
+        return self.start
 
     def GetEnd(self) -> int:
-        return 13
+        return self.end
 
     def GetDuration(self) -> int:
-        return 2
+        return self.end - self.start
 
 
 class FakeTimeline:
@@ -274,8 +282,9 @@ def test_map_present_verifies_current_stamped_items_and_saved_uids(
 
 
 @pytest.mark.parametrize("mapless", [False, True])
-def test_readback_checks_signed_native_dissolve_without_counting_it_as_a_row(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mapless: bool
+@pytest.mark.parametrize("wipe", [False, True], ids=["dissolve", "edge-wipe"])
+def test_readback_checks_signed_native_transition_without_counting_it_as_a_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mapless: bool, wipe: bool
 ) -> None:
     output, _, resolve = _case(tmp_path, monkeypatch)
     attestation = output / "v2-attestation.json"
@@ -308,6 +317,43 @@ def test_readback_checks_signed_native_dissolve_without_counting_it_as_a_row(
     assert resolve.project is not None
     timeline = resolve.project.timeline
     transition = FakeTransition()
+    angle = 180
+    if wipe:
+        transition.name = "Edge Wipe"
+        transition.start, transition.end = 0, 24
+        manifest["transitions"][0].update(
+            effectIdentity=QUALIFIED_EDGE_WIPE,
+            angle=180,
+            startFrame=0,
+            endFrame=24,
+            requestedDurationFrames=24,
+        )
+
+        def export(path: str, mode: str) -> bool:
+            assert mode == "OTIO"
+            clip = {
+                "OTIO_SCHEMA": "Clip.2",
+                "source_range": {"duration": {"value": 12, "rate": 24}},
+            }
+            Path(path).write_text(
+                json.dumps(
+                    {
+                        "global_start_time": {"value": 0, "rate": 24},
+                        "tracks": {
+                            "children": [
+                                {
+                                    "kind": "Video",
+                                    "children": [clip, edge_wipe_otio(angle), clip],
+                                },
+                            ]
+                        },
+                    }
+                )
+            )
+            return True
+
+        monkeypatch.setattr(timeline, "Export", export, raising=False)
+        monkeypatch.setattr(resolve, "EXPORT_OTIO", "OTIO", raising=False)
     timeline.items[("video", 1)].extend([FakeItem(second, "native-e3"), transition])
     snapshot = observe_current_timeline_v2(
         resolve,
@@ -331,10 +377,21 @@ def test_readback_checks_signed_native_dissolve_without_counting_it_as_a_row(
         (output / "row-timeline-map.json").unlink()
 
     assert cli.readback_output(output).startswith("PASS")
+    if wipe:
+        angle = 90
+        with pytest.raises(
+            ValueError, match="Edge Wipe export boundary or Angle differs"
+        ):
+            cli.readback_output(output)
+        angle = 180
+        with monkeypatch.context() as unavailable:
+            unavailable.setattr(timeline, "Export", lambda *_: False)
+            with pytest.raises(ValueError, match="could not export Edge Wipe"):
+                cli.readback_output(output)
     transition.name = "Dip to Color"
     with pytest.raises(ValueError, match="native transition identity or geometry"):
         cli.readback_output(output)
-    transition.name = "Cross Dissolve"
+    transition.name = "Edge Wipe" if wipe else "Cross Dissolve"
     timeline.items[("video", 1)].remove(transition)
     with pytest.raises(ValueError, match="native transition inventory"):
         cli.readback_output(output)

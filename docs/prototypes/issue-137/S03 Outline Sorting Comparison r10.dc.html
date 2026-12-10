@@ -1,0 +1,773 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+[data-ocmp] :focus-visible{outline:2px solid #c49b50;outline-offset:-2px}
+[data-ocmp] a{color:#c49b50}
+[data-ocmp] a:hover{color:#d8bd86}
+</style>
+</helmet>
+<div data-ocmp="1" style="display:grid;gap:10px;justify-items:center;font-family:Inter,system-ui,sans-serif">
+
+<div data-oharness="1" style="display:grid;gap:8px;justify-items:start;width:max-content;max-width:1280px;padding:8px 12px;border:1px solid #b3bbc4;background:#eef0f3;color:#2b2f36;font:500 12px/1.3 ui-monospace,Menlo,monospace">
+<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+<span style="color:#5b626c">Compare (harness only)</span>
+<sc-for list="{{ hDens }}" as="h" hint-placeholder-count="2"><button type="button" data-hdens="{{ h.key }}" onClick="{{ h.pick }}" aria-pressed="{{ h.on }}" style="{{ h.style }}">{{ h.label }}</button></sc-for>
+<span style="color:#5b626c;margin-left:8px">Viewport: use the harness Viewport buttons above</span>
+<button type="button" onClick="{{ hReset }}" style="height:26px;padding:0 10px;border:1px solid #8f98a3;background:#ffffff;color:#2b2f36;font:500 12px/1 ui-monospace,Menlo,monospace;cursor:pointer">Reset comparison</button>
+<button type="button" data-orun="1" onClick="{{ hRun }}" style="height:26px;padding:0 10px;border:1px solid #8f98a3;background:#ffffff;color:#2b2f36;font:500 12px/1 ui-monospace,Menlo,monospace;cursor:pointer">Run checks</button>
+</div>
+<span style="color:#5b626c;max-width:1240px">Same 18-row synthetic Harbor Lights script, selection, Stash, chrome and fonts in both treatments. Moves, Stash and Undo are simulated in this page; the #307 domain functions are not called from here.</span>
+<sc-if value="{{ testOn }}" hint-placeholder-val="{{ false }}"><pre data-oreport="1" style="margin:0;max-width:1240px;white-space:pre-wrap;font:500 11px/1.45 ui-monospace,Menlo,monospace;color:#2b2f36">{{ report }}</pre></sc-if>
+</div>
+
+<fieldset data-oframe="1" style="margin:0;padding:12px;border:2px solid #8f98a3;border-radius:0;min-width:0;width:max-content">
+<legend style="padding:0 8px;margin:0 0 0 12px;font:600 13px/1 ui-monospace,Menlo,monospace;color:#2b2f36;letter-spacing:.02em">{{ legend }}</legend>
+<div data-oapp="1" style="{{ appStyle }}">
+
+<div style="height:30px;flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:0 12px;background:#171a20;border-bottom:1px solid #262b33">
+<span style="width:8px;height:8px;border-radius:999px;background:#3a4048"></span>
+<span style="font:400 11.5px/1.4 Inter,sans-serif;color:#7b828c">vera.suite / script-to-timeline / harbor-lights-explainer</span>
+</div>
+<div style="height:48px;flex:0 0 auto;display:flex;align-items:center;padding:0 16px;background:#14171c;border-bottom:1px solid #262b33">
+<div style="display:grid;gap:0;min-width:0">
+<span style="color:#f2efe8;white-space:nowrap;font:600 17px/22px Inter,sans-serif">Harbor Lights Explainer</span>
+<span style="font:400 11.5px/1.3 Inter,sans-serif;color:#7b828c;white-space:nowrap">Project · Harbor Lights</span>
+</div>
+</div>
+
+<sc-if value="{{ isSort }}" hint-placeholder-val="{{ true }}">
+<div data-otoolbar="1" style="height:44px;flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:0 12px;background:#171a20;border-bottom:1px solid #262b33">
+<button type="button" data-oback="1" onClick="{{ backToScript }}" style="height:30px;padding:0 11px;display:inline-flex;align-items:center;gap:6px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:600 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">← Back to script</button>
+<div style="display:grid;gap:1px;min-width:0;margin-left:4px">
+<span style="font:600 14px/1.2 Inter,sans-serif;color:#f2efe8">Sorting</span>
+<span style="font:400 11.5px/1.2 Inter,sans-serif;color:#8b929e;white-space:nowrap">{{ docCount }}</span>
+</div>
+<span style="flex:1 1 auto"></span>
+<span data-oseltext="1" style="font:500 12.5px/1 Inter,sans-serif;color:#d9d6cf;white-space:nowrap">{{ selText }}</span>
+<button type="button" data-oopenrow="1" onClick="{{ openFocused }}" aria-disabled="{{ noFocusStr }}" style="{{ openBtnStyle }}">Open row</button>
+<button type="button" data-omoveto="1" onClick="{{ moveSelDlg }}" aria-disabled="{{ noSelStr }}" style="{{ moveBtnStyle }}">Move to…</button>
+<button type="button" data-ostashsel="1" onClick="{{ stashSel }}" aria-disabled="{{ noSelStr }}" style="{{ stashSelStyle }}">Stash selected</button>
+<button type="button" data-odrawerbtn="1" onClick="{{ toggleDrawer }}" aria-expanded="{{ drawerStr }}" style="{{ drawerBtnStyle }}">{{ stashBtnLabel }}</button>
+<button type="button" data-oundo="1" onClick="{{ undo }}" aria-disabled="{{ noUndoStr }}" title="Undo (Ctrl/Cmd+Z)" style="{{ undoBtnStyle }}">↶ Undo</button>
+</div>
+</sc-if>
+<sc-if value="{{ isScript }}" hint-placeholder-val="{{ false }}">
+<div style="height:44px;flex:0 0 auto;display:flex;align-items:center;gap:8px;padding:0 12px;background:#171a20;border-bottom:1px solid #262b33">
+<div style="display:grid;gap:1px;min-width:0">
+<span style="font:600 14px/1.2 Inter,sans-serif;color:#f2efe8">Script</span>
+<span style="font:400 11.5px/1.2 Inter,sans-serif;color:#8b929e;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:520px">{{ readingText }}</span>
+</div>
+<span style="flex:1 1 auto"></span>
+<button type="button" data-otosort="1" onClick="{{ toSort }}" style="height:30px;padding:0 12px;display:inline-flex;align-items:center;border:1px solid #d1ad67;border-radius:6px;background:#c49b50;color:#17120a;font:700 12.5px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">Sort rows</button>
+<button type="button" onClick="{{ toggleDrawer }}" aria-expanded="{{ drawerStr }}" style="{{ drawerBtnStyle }}">{{ stashBtnLabel }}</button>
+<button type="button" onClick="{{ undo }}" aria-disabled="{{ noUndoStr }}" style="{{ undoBtnStyle }}">↶ Undo</button>
+</div>
+</sc-if>
+
+<div style="flex:1 1 auto;min-height:0;position:relative;display:flex">
+<sc-if value="{{ isSort }}" hint-placeholder-val="{{ true }}">
+<div data-olist="1" onScroll="{{ onListScroll }}" style="flex:1 1 auto;min-width:0;overflow-y:auto;overflow-x:hidden;position:relative;padding:4px 10px 28px">
+<sc-for list="{{ secs }}" as="s" hint-placeholder-count="4">
+<div data-osecblock="{{ s.id }}" style="{{ s.blockStyle }}">
+<div data-ohead="{{ s.id }}" style="height:32px;margin-top:6px;display:flex;align-items:center;gap:2px;padding:0 10px 0 2px;background:#1a1d23;border:1px solid #262b33;border-radius:6px">
+<button type="button" tabIndex="-1" data-osechandle="{{ s.id }}" onPointerDown="{{ s.onHandleDown }}" onClick="{{ s.onHandleClick }}" aria-label="{{ s.handleAria }}" title="Drag to move this section, or click for Move to…" style="width:24px;height:28px;border:0;border-radius:4px;background:transparent;color:#8b929e;font:400 15px/1 Inter,sans-serif;cursor:grab;touch-action:none;padding:0" style-hover="background:#262b33;color:#d9d6cf">⠿</button>
+<span aria-hidden="true" style="width:1px;height:16px;background:#2f343d;margin:0 3px"></span>
+<button type="button" data-ocollapse="{{ s.id }}" onClick="{{ s.onToggle }}" aria-expanded="{{ s.openStr }}" aria-label="{{ s.collapseAria }}" style="width:24px;height:28px;border:0;border-radius:4px;background:transparent;color:#c9c6bf;font:400 12px/1 Inter,sans-serif;cursor:pointer;padding:0" style-hover="background:#262b33">{{ s.chev }}</button>
+<sc-if value="{{ s.notRenaming }}" hint-placeholder-val="{{ true }}">
+<button type="button" onClick="{{ s.onRename }}" title="Rename section" style="height:26px;padding:0 6px;border:1px solid transparent;border-radius:4px;background:transparent;color:#f2efe8;font:600 13px/1 Inter,sans-serif;cursor:text;white-space:nowrap" style-hover="border-color:#3a4048">{{ s.title }}</button>
+</sc-if>
+<sc-if value="{{ s.renaming }}" hint-placeholder-val="{{ false }}">
+<input data-orename="1" defaultValue="{{ s.title }}" aria-label="Section name" onKeyDown="{{ s.renameKey }}" onBlur="{{ s.renameBlur }}" style="height:26px;width:280px;padding:0 6px;border:1px solid #c49b50;border-radius:4px;background:#111318;color:#f2efe8;font:600 13px/1 Inter,sans-serif">
+</sc-if>
+<span style="font:400 11.5px/1 Inter,sans-serif;color:#8b929e;margin-left:6px;white-space:nowrap">{{ s.countLabel }}</span>
+<span style="flex:1 1 auto"></span>
+<sc-if value="{{ s.stopTag }}" hint-placeholder-val="{{ false }}"><span data-ostop="1" style="height:20px;display:inline-flex;align-items:center;padding:0 8px;border:1px dashed #c49b50;border-radius:4px;color:#f4e1b9;font:600 11px/1 Inter,sans-serif;white-space:nowrap">Selection stops at this section break</span></sc-if>
+</div>
+<sc-if value="{{ s.showRows }}" hint-placeholder-val="{{ true }}">
+<div style="padding-top:2px">
+<sc-for list="{{ s.rows }}" as="row" hint-placeholder-count="6">
+<div data-orow="{{ row.id }}" tabIndex="{{ row.tab }}" aria-label="{{ row.aria }}" onKeyDown="{{ row.onKey }}" onFocus="{{ row.onFocus }}" style="{{ row.style }}">
+<button type="button" tabIndex="-1" data-hit="gutter" data-ogutter="{{ row.id }}" onPointerDown="{{ row.onGutterDown }}" aria-label="{{ row.gutterAria }}" aria-pressed="{{ row.selStr }}" style="display:flex;align-items:stretch;justify-content:center;border:0;background:transparent;padding:0;cursor:pointer;touch-action:none" style-hover="background:#1c2028"><span data-oselmark="{{ row.selStr }}" aria-hidden="true" style="{{ row.boxStyle }}"></span></button>
+<div style="display:flex;align-items:center;justify-content:center">
+<sc-if value="{{ row.showHandle }}" hint-placeholder-val="{{ true }}"><button type="button" tabIndex="-1" data-hit="handle" data-ohandle="{{ row.id }}" onPointerDown="{{ row.onHandleDown }}" onClick="{{ row.onHandleClick }}" aria-label="Move this row" title="Drag to move this row, or click for Move to…" style="width:24px;height:28px;border:0;border-radius:4px;background:transparent;color:#8b929e;font:400 15px/1 Inter,sans-serif;cursor:grab;touch-action:none;padding:0" style-hover="background:#1f232a;color:#d9d6cf">⠿</button></sc-if>
+</div>
+<div data-obody="{{ row.id }}" onDoubleClick="{{ row.onBodyDbl }}" onClick="{{ row.onBodyClick }}" style="min-width:0;display:flex;align-items:center;user-select:none;cursor:default">
+
+<sc-if value="{{ row.isLine }}" hint-placeholder-val="{{ true }}">
+<div style="display:flex;align-items:center;gap:10px;min-width:0;width:100%">
+<div style="width:44px;flex:0 0 44px;display:flex">
+<sc-for list="{{ row.thumbs }}" as="t" hint-placeholder-count="1">
+<sc-if value="{{ t.isImg }}" hint-placeholder-val="{{ true }}"><img src="{{ t.src }}" alt="" style="width:44px;height:25px;object-fit:cover;border-radius:3px;display:block;background:#222"></sc-if>
+<sc-if value="{{ t.isOc }}" hint-placeholder-val="{{ false }}"><span style="width:44px;height:25px;display:flex;align-items:center;justify-content:center;border:1px solid #c9ab68;border-radius:3px;background:#2a2416;color:#e9d3a0;font:700 10px/1 Inter,sans-serif">On cam</span></sc-if>
+<sc-if value="{{ t.isNone }}" hint-placeholder-val="{{ false }}"><span style="width:44px;height:25px;display:flex;align-items:center;justify-content:center;border:1px dashed #6b727c;border-radius:3px;color:#b9b6ae;font:600 10px/1 Inter,sans-serif">No image</span></sc-if>
+</sc-for>
+</div>
+<sc-if value="{{ row.once }}" hint-placeholder-val="{{ true }}"><span data-otext="1" style="flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:400 13px/18px Inter,sans-serif;color:#e7e4dd">{{ row.text }}</span></sc-if>
+<sc-if value="{{ row.split }}" hint-placeholder-val="{{ false }}"><span data-open="1" style="flex:1 1 0;min-width:48px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:400 13px/18px Inter,sans-serif;color:#d0cdc6">{{ row.open }}</span><span data-close="1" style="flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:500 13px/18px Inter,sans-serif;color:#f2efe8">{{ row.close }}</span></sc-if>
+<sc-if value="{{ row.vo }}" hint-placeholder-val="{{ false }}"><span data-otext="1" style="flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:italic 400 13px/18px Inter,sans-serif;color:#b9b6ae">Visual only · {{ row.voName }}</span></sc-if>
+</div>
+</sc-if>
+
+<sc-if value="{{ row.isStrip }}" hint-placeholder-val="{{ false }}">
+<div style="display:grid;grid-template-columns:116px minmax(0,1fr);gap:10px;align-items:center;min-width:0;width:100%">
+<div style="display:flex;gap:4px">
+<sc-for list="{{ row.thumbs }}" as="t" hint-placeholder-count="2">
+<sc-if value="{{ t.isImg }}" hint-placeholder-val="{{ true }}"><img src="{{ t.src }}" alt="" style="width:56px;height:32px;object-fit:cover;border-radius:3px;display:block;background:#222"></sc-if>
+<sc-if value="{{ t.isOc }}" hint-placeholder-val="{{ false }}"><span style="width:56px;height:32px;display:flex;align-items:center;justify-content:center;border:1px solid #c9ab68;border-radius:3px;background:#2a2416;color:#e9d3a0;font:700 10.5px/1 Inter,sans-serif">On cam</span></sc-if>
+<sc-if value="{{ t.isNone }}" hint-placeholder-val="{{ false }}"><span style="width:56px;height:32px;display:flex;align-items:center;justify-content:center;border:1px dashed #6b727c;border-radius:3px;color:#b9b6ae;font:600 10px/1 Inter,sans-serif">No image</span></sc-if>
+</sc-for>
+</div>
+<div style="display:grid;gap:1px;min-width:0">
+<sc-if value="{{ row.once }}" hint-placeholder-val="{{ true }}"><span data-otext="1" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font:500 13px/18px Inter,sans-serif;color:#f2efe8">{{ row.text }}</span></sc-if>
+<sc-if value="{{ row.split }}" hint-placeholder-val="{{ false }}"><span data-open="1" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:500 13px/18px Inter,sans-serif;color:#f2efe8">{{ row.open }}</span><span data-close="1" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:400 12.5px/17px Inter,sans-serif;color:#b9b6ae">{{ row.close }}</span></sc-if>
+<sc-if value="{{ row.vo }}" hint-placeholder-val="{{ false }}"><span data-otext="1" style="font:italic 400 13px/18px Inter,sans-serif;color:#d0cdc6">Visual only</span><span style="font:400 12px/17px Inter,sans-serif;color:#a3a9b2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{{ row.voName }}</span></sc-if>
+</div>
+</div>
+</sc-if>
+
+</div>
+<div style="display:flex;align-items:center;gap:3px;padding:0 4px 0 6px">
+<sc-if value="{{ row.showMoveN }}" hint-placeholder-val="{{ false }}"><button type="button" data-hit="moven" data-omoven="1" onPointerDown="{{ row.onMoveNDown }}" onClick="{{ row.onMoveNClick }}" aria-label="{{ row.moveNAria }}" title="Drag to move the selected rows, or press for Move to…" style="height:26px;padding:0 9px;display:inline-flex;align-items:center;gap:5px;border:1px solid #d1ad67;border-radius:6px;background:#3a3016;color:#f4e1b9;font:700 12px/1 Inter,sans-serif;cursor:grab;white-space:nowrap;touch-action:none"><span aria-hidden="true" style="font-weight:400">⠿</span>{{ row.moveNLabel }}</button></sc-if>
+<button type="button" tabIndex="-1" data-hit="more" data-omore="{{ row.id }}" onClick="{{ row.onMore }}" aria-expanded="{{ row.expStr }}" aria-label="{{ row.moreAria }}" title="{{ row.moreAria }}" style="width:26px;height:26px;border:1px solid #2f343d;border-radius:5px;background:#181b21;color:#c9c6bf;font:400 11px/1 Inter,sans-serif;cursor:pointer;padding:0" style-hover="border-color:#5c636d">{{ row.moreChev }}</button>
+<button type="button" tabIndex="-1" data-hit="open" data-oopen="{{ row.id }}" onClick="{{ row.onOpen }}" aria-label="Open this row in the script" title="Open in script (Enter)" style="width:26px;height:26px;border:1px solid #2f343d;border-radius:5px;background:#181b21;color:#c9c6bf;font:400 13px/1 Inter,sans-serif;cursor:pointer;padding:0" style-hover="border-color:#5c636d">↗</button>
+</div>
+</div>
+<sc-if value="{{ row.exp }}" hint-placeholder-val="{{ false }}">
+<div data-odetail="{{ row.id }}" style="margin:0 0 6px 56px;padding:10px 12px;border:1px solid #2a2f38;border-top:0;border-radius:0 0 6px 6px;background:#171a20;display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:start">
+<div style="display:flex;gap:8px">
+<sc-for list="{{ row.dvis }}" as="v" hint-placeholder-count="2">
+<div style="display:grid;gap:4px;width:96px;align-content:start">
+<sc-if value="{{ v.isImg }}" hint-placeholder-val="{{ true }}"><img src="{{ v.src }}" alt="" style="width:96px;height:54px;object-fit:cover;border-radius:4px;display:block"></sc-if>
+<sc-if value="{{ v.isOc }}" hint-placeholder-val="{{ false }}"><span style="width:96px;height:54px;display:flex;align-items:center;justify-content:center;border:1px solid #c9ab68;border-radius:4px;background:#2a2416;color:#e9d3a0;font:700 11px/1 Inter,sans-serif">On camera</span></sc-if>
+<sc-if value="{{ v.isNone }}" hint-placeholder-val="{{ false }}"><span style="width:96px;height:54px;display:flex;align-items:center;justify-content:center;text-align:center;border:1px dashed #6b727c;border-radius:4px;color:#b9b6ae;font:600 11px/1.3 Inter,sans-serif">Thumbnail unavailable</span></sc-if>
+<span style="font:500 11px/1.3 Inter,sans-serif;color:#a3a9b2;overflow-wrap:anywhere">{{ v.cap }}</span>
+</div>
+</sc-for>
+</div>
+<div style="display:grid;gap:6px;min-width:0">
+<p style="margin:0;font:400 13.5px/1.5 Inter,sans-serif;color:#e7e4dd;text-wrap:pretty;max-width:72ch">{{ row.fullText }}</p>
+<span style="font:400 11.5px/1.3 Inter,sans-serif;color:#8b929e">{{ row.dmeta }}</span>
+</div>
+</div>
+</sc-if>
+</sc-for>
+</div>
+</sc-if>
+<sc-if value="{{ s.empty }}" hint-placeholder-val="{{ false }}"><div data-oempty="{{ s.id }}" style="{{ s.emptyStyle }}">{{ s.emptyText }}</div></sc-if>
+</div>
+</sc-for>
+<sc-if value="{{ lineOn }}" hint-placeholder-val="{{ false }}"><div data-oline="1" style="{{ lineStyle }}"><span style="position:absolute;left:-4px;top:-3px;width:8px;height:8px;border-radius:999px;background:#c49b50"></span><span data-olinelabel="1" style="position:absolute;right:4px;top:-11px;padding:5px 8px;border-radius:5px;background:#c49b50;color:#17120a;font:700 11.5px/1 Inter,sans-serif;white-space:nowrap">{{ lineLabel }}</span></div></sc-if>
+</div>
+</sc-if>
+
+<sc-if value="{{ isScript }}" hint-placeholder-val="{{ false }}">
+<div data-oscript="1" onScroll="{{ onScriptScroll }}" style="flex:1 1 auto;min-width:0;overflow-y:auto;position:relative;padding:8px 0 48px">
+<div style="max-width:780px;margin:0 auto;display:grid;gap:4px;padding:0 24px">
+<sc-for list="{{ sSecs }}" as="s" hint-placeholder-count="3">
+<h2 style="margin:18px 0 6px;font:600 17px/1.3 Inter,sans-serif;color:#f2efe8">{{ s.title }}</h2>
+<sc-if value="{{ s.empty }}" hint-placeholder-val="{{ false }}"><p style="margin:0 0 0 12px;font:400 13px/1.4 Inter,sans-serif;color:#8b929e">No rows yet.</p></sc-if>
+<sc-for list="{{ s.rows }}" as="r" hint-placeholder-count="5">
+<div data-srow="{{ r.id }}" tabIndex="0" onClick="{{ r.pick }}" onKeyDown="{{ r.key }}" aria-current="{{ r.curStr }}" style="{{ r.style }}">
+<div style="display:flex">
+<sc-for list="{{ r.thumbs }}" as="t" hint-placeholder-count="1">
+<sc-if value="{{ t.isImg }}" hint-placeholder-val="{{ true }}"><img src="{{ t.src }}" alt="" style="width:64px;height:36px;object-fit:cover;border-radius:4px;display:block"></sc-if>
+<sc-if value="{{ t.isOc }}" hint-placeholder-val="{{ false }}"><span style="width:64px;height:36px;display:flex;align-items:center;justify-content:center;border:1px solid #c9ab68;border-radius:4px;background:#2a2416;color:#e9d3a0;font:700 10.5px/1 Inter,sans-serif">On cam</span></sc-if>
+<sc-if value="{{ t.isNone }}" hint-placeholder-val="{{ false }}"><span style="width:64px;height:36px;display:flex;align-items:center;justify-content:center;border:1px dashed #6b727c;border-radius:4px;color:#b9b6ae;font:600 10px/1 Inter,sans-serif">No image</span></sc-if>
+</sc-for>
+</div>
+<div style="display:grid;gap:4px;min-width:0">
+<sc-if value="{{ r.cur }}" hint-placeholder-val="{{ false }}"><span style="justify-self:start;padding:3px 7px;border:1px solid #d1ad67;border-radius:4px;color:#f4e1b9;font:600 11px/1 Inter,sans-serif">Reading position</span></sc-if>
+<p style="margin:0;font:400 14.5px/1.55 Inter,sans-serif;color:#e7e4dd;text-wrap:pretty">{{ r.text }}</p>
+</div>
+</div>
+</sc-for>
+</sc-for>
+</div>
+</div>
+</sc-if>
+
+<sc-if value="{{ drawerOpen }}" hint-placeholder-val="{{ false }}">
+<aside data-odrawer="1" aria-label="Stash" style="position:absolute;top:0;right:0;bottom:0;width:330px;display:flex;flex-direction:column;background:#181b21;border-left:1px solid #2f343d;box-shadow:-12px 0 30px rgb(0 0 0 / 40%);z-index:5">
+<div style="display:flex;align-items:center;gap:8px;padding:12px 12px 8px">
+<div style="display:grid;gap:2px">
+<span style="font:600 14px/1.2 Inter,sans-serif;color:#f2efe8">Stash</span>
+<span style="font:400 11.5px/1.2 Inter,sans-serif;color:#8b929e">{{ stashCountLabel }}</span>
+</div>
+<span style="flex:1 1 auto"></span>
+<button type="button" onClick="{{ toggleDrawer }}" aria-label="Close Stash" style="width:28px;height:28px;border:1px solid #3a4048;border-radius:6px;background:#1c2028;color:#e7e4dd;font:400 14px/1 Inter,sans-serif;cursor:pointer;padding:0">×</button>
+</div>
+<p style="margin:0 12px 10px;font:400 12px/1.45 Inter,sans-serif;color:#a3a9b2">Stashed rows are left out of the build until restored. Ideas and Extras are kept separately.</p>
+<div style="flex:1 1 auto;min-height:0;overflow-y:auto;display:grid;gap:10px;align-content:start;padding:0 12px 12px">
+<sc-if value="{{ stashEmpty }}" hint-placeholder-val="{{ false }}"><p style="margin:0;font:400 12.5px/1.4 Inter,sans-serif;color:#8b929e">Nothing stashed.</p></sc-if>
+<sc-for list="{{ bundles }}" as="b" hint-placeholder-count="1">
+<div data-obundle="{{ b.id }}" style="display:grid;gap:8px;padding:10px;border:1px solid #2f343d;border-radius:8px;background:#1c2028">
+<span style="font:600 12px/1 Inter,sans-serif;color:#d9d6cf">{{ b.title }}</span>
+<sc-for list="{{ b.rows }}" as="br" hint-placeholder-count="2">
+<div style="display:grid;grid-template-columns:44px minmax(0,1fr);gap:8px;align-items:start">
+<sc-for list="{{ br.thumbs }}" as="t" hint-placeholder-count="1">
+<sc-if value="{{ t.isImg }}" hint-placeholder-val="{{ true }}"><img src="{{ t.src }}" alt="" style="width:44px;height:25px;object-fit:cover;border-radius:3px;display:block"></sc-if>
+<sc-if value="{{ t.isOc }}" hint-placeholder-val="{{ false }}"><span style="width:44px;height:25px;display:flex;align-items:center;justify-content:center;border:1px solid #c9ab68;border-radius:3px;background:#2a2416;color:#e9d3a0;font:700 10px/1 Inter,sans-serif">On cam</span></sc-if>
+<sc-if value="{{ t.isNone }}" hint-placeholder-val="{{ false }}"><span style="width:44px;height:25px;display:flex;align-items:center;justify-content:center;border:1px dashed #6b727c;border-radius:3px;color:#b9b6ae;font:600 10px/1 Inter,sans-serif">No image</span></sc-if>
+</sc-for>
+<span style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font:400 12.5px/17px Inter,sans-serif;color:#e7e4dd">{{ br.text }}</span>
+</div>
+</sc-for>
+<div style="display:flex;gap:6px;flex-wrap:wrap">
+<button type="button" data-orestore="{{ b.id }}" onClick="{{ b.restore }}" aria-disabled="{{ noTargetStr }}" style="{{ restoreStyle }}">Restore after this row</button>
+<button type="button" data-ochoose="{{ b.id }}" onClick="{{ b.choose }}" style="height:28px;padding:0 10px;border:1px solid #3a4048;border-radius:6px;background:#14171c;color:#e7e4dd;font:600 12px/1 Inter,sans-serif;cursor:pointer;white-space:nowrap">Choose location…</button>
+</div>
+<span style="font:400 11.5px/1.35 Inter,sans-serif;color:#a3a9b2">{{ restoreHint }}</span>
+</div>
+</sc-for>
+</div>
+</aside>
+</sc-if>
+</div>
+
+<div role="status" aria-live="polite" style="height:28px;flex:0 0 auto;display:flex;align-items:center;gap:10px;padding:0 12px;background:#171a20;border-top:1px solid #262b33">
+<span data-ostatus="1" style="flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:400 12px/1 Inter,sans-serif;color:#d9d6cf">{{ statusMsg }}</span>
+<sc-if value="{{ statusUndo }}" hint-placeholder-val="{{ false }}"><button type="button" onClick="{{ undo }}" style="height:22px;padding:0 8px;border:1px solid #d1ad67;border-radius:5px;background:transparent;color:#f4e1b9;font:600 11.5px/1 Inter,sans-serif;cursor:pointer">Undo</button></sc-if>
+<span style="flex:0 0 auto;font:400 11.5px/1 Inter,sans-serif;color:#8b929e;white-space:nowrap">{{ keyHint }}</span>
+</div>
+
+<sc-if value="{{ dlgOpen }}" hint-placeholder-val="{{ false }}">
+<div data-odlg="1" onPointerDown="{{ dlgBackdrop }}" style="position:absolute;inset:0;background:rgb(0 0 0 / 45%);display:flex;align-items:flex-start;justify-content:center;padding-top:96px;z-index:20">
+<div role="dialog" aria-modal="true" aria-label="{{ dlgTitle }}" onPointerDown="{{ stopProp }}" onKeyDown="{{ dlgKey }}" style="width:500px;max-height:70%;display:flex;flex-direction:column;background:#1c2028;border:1px solid #3a4048;border-radius:10px;box-shadow:0 24px 60px rgb(0 0 0 / 55%)">
+<div style="display:flex;align-items:center;gap:8px;padding:12px 12px 8px">
+<span style="font:600 14px/1.2 Inter,sans-serif;color:#f2efe8">{{ dlgTitle }}</span>
+<span style="flex:1 1 auto"></span>
+<button type="button" onClick="{{ closeDlg }}" aria-label="Cancel" style="width:28px;height:28px;border:1px solid #3a4048;border-radius:6px;background:#14171c;color:#e7e4dd;font:400 14px/1 Inter,sans-serif;cursor:pointer;padding:0">×</button>
+</div>
+<input data-odlgq="1" value="{{ dlgQ }}" onChange="{{ onDlgQ }}" placeholder="Filter by words in a row or section" aria-label="Filter destinations" style="margin:0 12px 8px;height:32px;padding:0 10px;border:1px solid #4a515b;border-radius:6px;background:#111318;color:#f2efe8;font:400 13px/1 Inter,sans-serif">
+<div style="flex:1 1 auto;min-height:0;overflow-y:auto;padding:0 6px 8px">
+<sc-if value="{{ dlgNone }}" hint-placeholder-val="{{ false }}"><p style="margin:8px;font:400 12.5px/1.4 Inter,sans-serif;color:#8b929e">No matching destination.</p></sc-if>
+<sc-for list="{{ dlgGroups }}" as="g" hint-placeholder-count="3">
+<div style="padding:8px 8px 4px;font:600 11px/1.2 Inter,sans-serif;letter-spacing:.04em;color:#a3a9b2">{{ g.title }}</div>
+<sc-for list="{{ g.opts }}" as="o" hint-placeholder-count="4">
+<button type="button" data-oopt="1" onClick="{{ o.pick }}" style="display:block;width:100%;text-align:left;padding:7px 10px;border:1px solid transparent;border-radius:6px;background:transparent;color:#e7e4dd;font:400 13px/1.35 Inter,sans-serif;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" style-hover="background:#262b33" style-focus="background:#262117;border-color:#d1ad67">{{ o.label }}</button>
+</sc-for>
+</sc-for>
+</div>
+<div style="padding:8px 12px;border-top:1px solid #2f343d;font:400 11.5px/1.2 Inter,sans-serif;color:#8b929e">↑↓ to move · Enter to choose · Esc to cancel</div>
+</div>
+</div>
+</sc-if>
+<sc-if value="{{ dragging }}" hint-placeholder-val="{{ false }}"><div data-oghost="1" style="{{ ghostStyle }}">{{ ghostLabel }}</div></sc-if>
+</div>
+</fieldset>
+
+<div data-onotes="1" style="display:grid;gap:10px;grid-template-columns:repeat(2,minmax(0,1fr));width:1280px;max-width:100%;padding:12px 14px;border:1px solid #b3bbc4;background:#eef0f3;color:#2b2f36;font:400 12px/1.5 ui-monospace,Menlo,monospace">
+<div style="display:grid;gap:4px;align-content:start">
+<strong style="font-weight:700">A · Line (34px row)</strong>
+<span>Shows: first visual; opening, then the row's ending in brighter type on one line. Short rows are shown once in full.</span>
+<span>Gains: most rows per screen; endings always visible, which helps when judging joins; most of a section fits at once.</span>
+<span>Loses: the middle of long rows, the last visual, and the start of the ending on narrower viewports.</span>
+<span>Hard case: the three presenter rows that open “So the question everyone asks is…” look the same at a glance. Telling them apart depends on the ending text.</span>
+</div>
+<div style="display:grid;gap:4px;align-content:start">
+<strong style="font-weight:700">B · Strip (52px row)</strong>
+<span>Shows: first and last visuals (one when they are the same); opening line first, ending on a second line. Rows up to about two lines are shown whole.</span>
+<span>Gains: the visual change across a row; most rows readable without opening them; the opening carries more of the topic.</span>
+<span>Loses: about a third of the rows per screen; at 1024×768 the last section starts below the fold, so moves across sections scroll more.</span>
+<span>Hard case: the two “From the western breakwater…” rows share their first line and a similar first visual. Only the second line and last visual tell them apart.</span>
+</div>
+<div style="display:grid;gap:4px;align-content:start;grid-column:1 / -1">
+<strong style="font-weight:700">Same in both</strong>
+<span>Select in the left gutter: click, drag for a range, Shift-click to extend. A range stops at a section break and says so. One “Move N rows” handle on the selection; each unselected row has its own handle. Dragging the row body does nothing. Double-click a row or press Enter or ↗ to open it in the script; Back to script opens the first selected row, otherwise the previous reading position. ▸ shows the full row inline (not during a drag). Move to… (or M) is the keyboard alternative. Section handles are separate from collapse and rename. Esc cancels a drag and returns the list to where it was; Ctrl/Cmd+Z undoes.</span>
+<strong style="font-weight:700;margin-top:4px">Capability envelope</strong>
+<span>Proved in the #307 domain (@vera/contracts/authoring-v2): contiguous same-section selection, moving rows into another section's gap, whole-section moves, saved ordered Stash and restore, Stash build exclusion, identity/content/settings/citation/supporting-anchor preservation, and atomic local Undo across consumer views. Refused or stale edits leave the document and history unchanged. This page simulates those operations visually; it does not add proof. Undo is local, not collaborative; comments stay opaque references.</span>
+<span>Not shown here: transitions and row-audio spans. In the domain, intact transition pairs keep their effect, separated pairs keep their IDs and settings as needs review, and new joins are cuts. Active non-cut transitions and active row-audio spans refuse compiler/media-needs delivery (runtime unavailable). Supported audio break: the cue shortens to its starting row with the alert “Music now ends with this row. Review”. Interior insertion/removal, partial multirow, overlapping or cross-section broken spans, and Stash/restore touching spans are refused with no change. No audible trim, fade, mix or Resolve timing is proved. No Resolve update is implied.</span>
+<span>Assumptions: synthetic script text; no durations shown because none are known; thumbnails are existing project images, and one row's thumbnail is deliberately unavailable. Excerpt lengths use approximate character budgets, then the browser truncates. The script view is a minimal stand-in to show where Open and Back to script land. S03 authoring on the other surfaces is unchanged.</span>
+</div>
+</div>
+
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;$preview&quot;:{&quot;width&quot;:1340,&quot;height&quot;:1150},&quot;compact&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:false,&quot;tsType&quot;:&quot;boolean&quot;}}">
+const A = n => ({ k: "img", src: "assets/" + n + ".png", name: n });
+const OC = { k: "oc", name: "On camera" };
+const NA = n => ({ k: "none", name: n });
+const ROWS = {
+  r01: { t: "So the question everyone asks is why a harbor this small needs a light at all. The answer starts with the shape of the mouth.", f: OC, l: A("harbor-mouth-wide") },
+  r02: { t: "From the western breakwater, the channel narrows to forty metres, and on a falling tide the sandbar sits just under the surface, where a skipper coming in from open water can't see it until the bow is already over it.", f: A("harbour_wide_drone"), l: A("harbor-mouth-wide") },
+  r03: { t: "From the western breakwater, the channel narrows to forty metres, which is why the ferry has to commit to its line early.", f: A("channel-light-ferry"), l: A("channel-light-ferry") },
+  r04: { t: "Then the fog came in.", f: A("fogged-lens-clearing"), l: A("fogged-lens-clearing") },
+  r05: { t: "For eleven winters the harbor master kept a handwritten log of every near miss, and when you read it end to end the pattern is hard to ignore: almost all of them happened in the hour after the fog lifted, when skippers assumed the worst was over and opened the throttle before the channel marks were visible again.", f: A("logbook_wide"), l: A("hull_record_cu") },
+  r06: { t: "", f: A("gulls-lift-off"), l: A("gulls-lift-off") },
+  r07: { t: "And that's what the town finally voted to fix.", f: OC, l: OC },
+  r08: { t: "The light itself is the easy part. What matters is the sensor housing at the waterline, which reads visibility every four seconds and never sleeps.", f: A("sensor-housing-waterline"), l: A("sensor-housing-waterline") },
+  r09: { t: "So the question everyone asks is how it knows the fog is coming before anyone on the quay can see it, and the short answer is that it doesn't need to know, it only needs to notice the water in the air first.", f: OC, l: A("fogged-lens-clearing") },
+  r10: { t: "When visibility drops below three hundred metres, the housing sends a signal up the mast and the beacon changes its pattern.", f: NA("mast_signal_cu"), l: A("channel-light-second-blink") },
+  r11: { t: "That second blink is the whole point. A skipper who sees it knows the sandbar is close without having to count seconds.", f: A("channel-light-second-blink"), l: A("channel-light-second-blink") },
+  r12: { t: "Along the north wall the old markers are still in place, painted every spring out of habit, but nobody steers by them anymore because from the channel they disappear behind the ferry ramp.", f: A("north_wall_pan"), l: A("quay_approach_wide") },
+  r13: { t: "Now, none of this works if the lens fogs over, so the housing heats itself a few degrees above the air around it.", f: OC, l: OC },
+  r14: { t: "So the question everyone asks is what all of this costs, and the honest answer is less than the town spends each year on one buoy.", f: OC, l: OC },
+  r15: { t: "Most of that goes on the sensor, which has to be replaced every six years because salt gets into the seals no matter how well they are built.", f: A("weather_board_cu"), l: A("bay_two_shifts_wide") },
+  r16: { t: "The rest is maintenance, and that is mostly one person with a boat and a free Saturday morning twice a year.", f: A("keel_lift"), l: A("keel_lift") },
+  r17: { t: "Compared with what a single grounding costs the ferry operator, the town decided it was an easy call.", f: A("sill_tide_cu"), l: A("sill_tide_cu") },
+  r18: { t: "So next time the fog rolls in and you see that second blink, you'll know what it's telling the boats.", f: OC, l: A("horizon-returns") },
+  x1: { t: "There was an earlier proposal to dredge the sandbar instead, but the estimate came back at nine times the cost of the light.", f: A("harbour_wide_drone"), l: A("harbour_wide_drone") },
+  x2: { t: "We'll come back to the dredging idea in a later episode.", f: OC, l: OC }
+};
+const SECS0 = [
+  { id: "s1", title: "Why the harbor needed a light", rows: ["r01", "r02", "r03", "r04", "r05", "r06", "r07"] },
+  { id: "s2", title: "How the sensor works", rows: ["r08", "r09", "r10", "r11", "r12", "r13"] },
+  { id: "s3", title: "What it costs to run", rows: ["r14", "r15", "r16", "r17", "r18"] },
+  { id: "s4", title: "Credits", rows: [] }
+];
+const STASH0 = [{ id: "b1", rows: ["x1", "x2"] }];
+const SEL0 = ["r04", "r05", "r06"];
+const GOLD = "#d1ad67";
+const cl = o => JSON.parse(JSON.stringify(o));
+const nRows = n => n === 1 ? "1 row" : n + " rows";
+const wordsOf = id => (ROWS[id].t || "").split(" ");
+const ending = (id, n) => { const r = ROWS[id]; if (!r.t) return "visual only: " + r.f.name; const w = wordsOf(id); return w.slice(Math.max(0, w.length - n)).join(" "); };
+const shortLabel = id => { const r = ROWS[id]; if (!r.t) return "Visual only · " + r.f.name; const w = wordsOf(id); return w.length <= 10 ? r.t : w.slice(0, 4).join(" ") + " … " + ending(id, 5); };
+const sameVis = (a, b) => a.k === b.k && a.name === b.name;
+const th = v => ({ isImg: v.k === "img", isOc: v.k === "oc", isNone: v.k === "none", src: v.src || "" });
+const tb = (on, pressed) => ({ height: "30px", padding: "0 11px", display: "inline-flex", alignItems: "center", gap: "6px", border: "1px solid " + (pressed ? GOLD : "#3a4048"), borderRadius: "6px", background: pressed ? "#262117" : "#1c2028", color: pressed ? "#f4e1b9" : "#e7e4dd", font: "600 12.5px/1 Inter, sans-serif", cursor: on ? "pointer" : "default", opacity: on ? 1 : 0.45, whiteSpace: "nowrap" });
+const hb = on => ({ height: "26px", padding: "0 10px", border: "1px solid #8f98a3", background: on ? "#2b2f36" : "#ffffff", color: on ? "#ffffff" : "#2b2f36", font: "500 12px/1 ui-monospace, Menlo, monospace", cursor: "pointer" });
+
+class Component extends DCLogic {
+  state = this.initial({ density: "line", vp: null, testOn: false, report: "" });
+  initial(x) {
+    return Object.assign({ doc: { secs: cl(SECS0), stash: cl(STASH0) }, undo: [], view: "sort", sel: SEL0.slice(), anchor: "r04", focus: "r04", current: "r02", expanded: null, drag: null, dlg: null, drawer: false, status: { msg: "", undo: false }, collapsed: {}, renaming: null, stopTag: null }, x || {});
+  }
+  root() { return document.querySelector("[data-ocmp]"); }
+  q(s) { const r = this.root(); return r ? r.querySelector(s) : null; }
+  list() { return this.q("[data-olist]"); }
+  vp() { return this.state.vp || (this.props.compact ? 1024 : 1280); }
+  componentDidMount() {
+    this._bn = 1; this._scriptTop = 0; this._listTop = 0;
+    this._mv = e => this.onMove(e); this._up = e => this.onUp(e); this._kd = e => this.onKeyGlobal(e);
+    window.addEventListener("pointermove", this._mv); window.addEventListener("pointerup", this._up); window.addEventListener("keydown", this._kd, true);
+  }
+  componentWillUnmount() { window.removeEventListener("pointermove", this._mv); window.removeEventListener("pointerup", this._up); window.removeEventListener("keydown", this._kd, true); cancelAnimationFrame(this._raf); }
+  componentDidUpdate() {
+    const s = this.state, p = this._prev || {};
+    if (p.dlg && !s.dlg && s.view === "sort") setTimeout(() => this.focusEl(this.state.focus), 20);
+    if (s.renaming && p.renaming !== s.renaming) setTimeout(() => { const i = this.q("[data-orename]"); if (i) { i.focus(); i.select(); } }, 20);
+    this._prev = { dlg: s.dlg, renaming: s.renaming };
+  }
+  secOf(id, d) { return (d || this.state.doc).secs.find(x => x.rows.includes(id)); }
+  setStatus(msg, undo) { this.setState({ status: { msg, undo: !!undo } }); }
+  commit(doc, label, extra) {
+    this.setState(st => Object.assign({ doc, undo: st.undo.concat([{ doc: st.doc, sel: st.sel, label }]).slice(-50), status: { msg: label, undo: true } }, extra || {}));
+  }
+  undo() {
+    const u = this.state.undo; if (!u.length) { this.setStatus("Nothing to undo."); return; }
+    const last = u[u.length - 1];
+    this.setState({ doc: last.doc, sel: last.sel, anchor: last.sel[0] || null, undo: u.slice(0, -1), status: { msg: "Undid: " + last.label, undo: false }, stopTag: null, dlg: null });
+  }
+  tLabel(secId, idx, ids) {
+    const d = this.state.doc, sec = d.secs.find(x => x.id === secId), rows = sec.rows.filter(r => !ids.includes(r));
+    if (!rows.length) return "into “" + sec.title + "”";
+    if (idx === 0) return "to the start of “" + sec.title + "”";
+    return "after “…" + ending(rows[idx - 1], 6) + "”";
+  }
+  target(secId, idx, ids) { return { sec: secId, idx, label: this.tLabel(secId, idx, ids) }; }
+  moveRows(ids, t, verb, bid) {
+    const d = cl(this.state.doc);
+    d.secs.forEach(x => { x.rows = x.rows.filter(r => !ids.includes(r)); });
+    if (bid) d.stash = d.stash.filter(b => b.id !== bid);
+    d.secs.find(x => x.id === t.sec).rows.splice(t.idx, 0, ...ids);
+    this.commit(d, verb + " " + nRows(ids.length) + " " + t.label + ".", { sel: ids.slice(), anchor: ids[0], focus: ids[0], stopTag: null, dlg: null, collapsed: Object.assign({}, this.state.collapsed, { [t.sec]: false }) });
+    if (this.state.view === "sort") setTimeout(() => this.focusEl(ids[0]), 40);
+  }
+  moveSec(sid, idx) {
+    const d = cl(this.state.doc), sec = d.secs.find(x => x.id === sid), others = d.secs.filter(x => x.id !== sid);
+    others.splice(idx, 0, sec); d.secs = others;
+    const nxt = others[idx + 1];
+    this.commit(d, "Moved section “" + sec.title + "” " + (nxt ? "before “" + nxt.title + "”" : "to the end") + ".", { dlg: null });
+  }
+  stashSel() {
+    const s = this.state; if (!s.sel.length) return;
+    const ids = s.sel.slice(), d = cl(s.doc);
+    d.secs.forEach(x => { x.rows = x.rows.filter(r => !ids.includes(r)); });
+    d.stash.unshift({ id: "b" + (++this._bn), rows: ids });
+    this.commit(d, "Stashed " + nRows(ids.length) + ". Stashed rows are left out of the build until restored.", { sel: [], anchor: null, expanded: null });
+  }
+  restoreTargetId() { const s = this.state, id = s.view === "sort" ? s.focus : s.current; return id && this.secOf(id) ? id : null; }
+  restoreAfter(bid) {
+    const tid = this.restoreTargetId(); if (!tid) return;
+    const b = this.state.doc.stash.find(x => x.id === bid), sec = this.secOf(tid);
+    this.moveRows(b.rows.slice(), this.target(sec.id, sec.rows.indexOf(tid) + 1, b.rows), "Restored", bid);
+  }
+  setSel(ids, anchor) { this.setState({ sel: ids, anchor, stopTag: null }); }
+  selRange(a, b) {
+    const d = this.state.doc, sa = d.secs.findIndex(x => x.rows.includes(a)), sb = d.secs.findIndex(x => x.rows.includes(b));
+    if (sa < 0 || sb < 0) return;
+    const rows = d.secs[sa].rows, ia = rows.indexOf(a); let ib, stop = null, msg = null;
+    if (sa === sb) ib = rows.indexOf(b);
+    else if (sb > sa) { ib = rows.length - 1; stop = d.secs[sa + 1].id; msg = "Selection stops at the end of “" + d.secs[sa].title + "”."; }
+    else { ib = 0; stop = d.secs[sa].id; msg = "Selection stops at the start of “" + d.secs[sa].title + "”."; }
+    const lo = Math.min(ia, ib), hi = Math.max(ia, ib);
+    this.setState(st => ({ sel: rows.slice(lo, hi + 1), anchor: a, stopTag: stop, status: msg ? { msg, undo: false } : st.status }));
+  }
+  toggleSel(id) {
+    const s = this.state, sel = s.sel, sec = this.secOf(id);
+    if (sel.includes(id)) {
+      if (sel.length === 1) return this.setSel([], null);
+      if (sel[0] === id || sel[sel.length - 1] === id) return this.setSel(sel.filter(x => x !== id), s.anchor === id ? sel.filter(x => x !== id)[0] : s.anchor);
+      return this.setSel([id], id);
+    }
+    if (sel.length && this.secOf(sel[0]) === sec) {
+      const i = sec.rows.indexOf(id), a = sec.rows.indexOf(sel[0]), z = sec.rows.indexOf(sel[sel.length - 1]);
+      if (i === a - 1) return this.setSel([id].concat(sel), s.anchor);
+      if (i === z + 1) return this.setSel(sel.concat([id]), s.anchor);
+    }
+    this.setSel([id], id);
+  }
+  visibleOrder() { const s = this.state; return s.doc.secs.filter(x => !s.collapsed[x.id]).flatMap(x => x.rows); }
+  focusEl(id) {
+    const el = this.q('[data-orow="' + id + '"]'), sc = this.list(); if (!el || !sc) return;
+    el.focus({ preventScroll: true });
+    const r = el.getBoundingClientRect(), b = sc.getBoundingClientRect();
+    if (r.top < b.top) sc.scrollTop -= b.top - r.top + 8; else if (r.bottom > b.bottom) sc.scrollTop += r.bottom - b.bottom + 8;
+  }
+  focusRow(id) { this.setState({ focus: id }, () => this.focusEl(id)); }
+  rowKey(e, id) {
+    const k = e.key, s = this.state;
+    if (e.target !== e.currentTarget) return;
+    if (k === "ArrowDown" || k === "ArrowUp") {
+      e.preventDefault(); const v = this.visibleOrder(), i = v.indexOf(id), j = Math.max(0, Math.min(v.length - 1, i + (k === "ArrowDown" ? 1 : -1))), nid = v[j];
+      if (e.shiftKey) this.selRange(s.sel.length && s.anchor ? s.anchor : id, nid);
+      this.focusRow(nid);
+    } else if (k === " ") { e.preventDefault(); this.toggleSel(id); }
+    else if (k === "Enter") { e.preventDefault(); this.openRow(id); }
+    else if (k === "ArrowRight") { e.preventDefault(); if (!s.drag) this.setState({ expanded: id }); }
+    else if (k === "ArrowLeft") { e.preventDefault(); this.setState({ expanded: null }); }
+    else if (k === "m" || k === "M") { e.preventDefault(); this.openDlg({ mode: "rows", ids: s.sel.includes(id) ? s.sel.slice() : [id] }); }
+  }
+  gutterDown(e, id) {
+    if (e.button !== 0) return; e.preventDefault();
+    const s = this.state;
+    if (e.shiftKey && s.sel.length) { this.selRange(s.anchor || s.sel[0], id); this.focusRow(id); return; }
+    this._gutter = { anchor: id, start: id, moved: false, wasOnly: s.sel.length === 1 && s.sel[0] === id };
+    this.setSel([id], id); this.focusRow(id);
+  }
+  rowAt(y) {
+    const sc = this.list(); if (!sc) return null;
+    const els = [...sc.querySelectorAll("[data-orow]")]; if (!els.length) return null;
+    for (const e of els) { const b = e.getBoundingClientRect(); if (y >= b.top && y < b.bottom) return e.dataset.orow; }
+    return y < els[0].getBoundingClientRect().top ? els[0].dataset.orow : els[els.length - 1].dataset.orow;
+  }
+  pend(e, src) { if (e.button !== 0) return; e.preventDefault(); e.stopPropagation(); this._pend = { src, x: e.clientX, y: e.clientY }; this._px = e.clientX; this._py = e.clientY; }
+  clickHandle(fn) { if (this._dragged) return; fn(); }
+  onMove(e) {
+    this._px = e.clientX; this._py = e.clientY;
+    if (this._gutter) { const id = this.rowAt(e.clientY); if (id && id !== this._gutter.start) this._gutter.moved = true; if (id && this._gutter.moved) this.selRange(this._gutter.anchor, id); return; }
+    if (this._pend && !this.state.drag) { if (Math.abs(e.clientX - this._pend.x) + Math.abs(e.clientY - this._pend.y) > 4) this.startDrag(this._pend.src); return; }
+    if (this.state.drag) this.updTarget();
+  }
+  startDrag(src) {
+    const sc = this.list(); this._pend = null; this._startScroll = sc ? sc.scrollTop : 0;
+    this.setState({ drag: Object.assign({}, src, { x: this._px, y: this._py, target: null }) }, () => { this.updTarget(); this.tick(); });
+  }
+  tick() {
+    cancelAnimationFrame(this._raf);
+    const loop = () => {
+      if (!this.state.drag) return;
+      const sc = this.list();
+      if (sc) { const r = sc.getBoundingClientRect(), y = this._py; let v = 0;
+        if (y < r.top + 40) v = -Math.min(18, Math.ceil((r.top + 40 - y) / 3)); else if (y > r.bottom - 40) v = Math.min(18, Math.ceil((y - (r.bottom - 40)) / 3));
+        if (v) { const before = sc.scrollTop; sc.scrollTop += v; if (sc.scrollTop !== before) this.updTarget(); } }
+      this._raf = requestAnimationFrame(loop);
+    };
+    this._raf = requestAnimationFrame(loop);
+  }
+  computeTarget(y) {
+    const s = this.state, dr = s.drag, sc = this.list(); if (!dr || !sc) return null;
+    const sr = sc.getBoundingClientRect(), d = s.doc;
+    const near = els => { let best = null, bd = 1e9; els.forEach(e => { const b = e.getBoundingClientRect(); const dd = y < b.top ? b.top - y : y > b.bottom ? y - b.bottom : 0; if (dd < bd) { bd = dd; best = { e, b }; } }); return best; };
+    if (dr.kind === "sec") {
+      const blocks = [...sc.querySelectorAll("[data-osecblock]")].filter(e => e.dataset.osecblock !== dr.sid), n = near(blocks); if (!n) return null;
+      const others = d.secs.filter(x => x.id !== dr.sid).map(x => x.id), i = others.indexOf(n.e.dataset.osecblock), before = y < (n.b.top + n.b.bottom) / 2, idx = before ? i : i + 1;
+      const ly = before ? n.b.top + 2 : n.b.bottom + 2;
+      return { idx, y: ly - sr.top + sc.scrollTop, label: idx >= others.length ? "after the last section" : "before “" + d.secs.find(x => x.id === others[idx]).title + "”" };
+    }
+    const ids = dr.ids;
+    const els = [...sc.querySelectorAll("[data-ohead],[data-orow],[data-oempty]")].filter(e => !(e.dataset.orow && ids.includes(e.dataset.orow)));
+    const n = near(els); if (!n) return null;
+    const e = n.e, b = n.b; let sec, idx, ly = null, empty = false;
+    if (e.dataset.ohead || e.dataset.oempty) {
+      sec = e.dataset.ohead || e.dataset.oempty; const left = d.secs.find(x => x.id === sec).rows.filter(r => !ids.includes(r));
+      idx = s.collapsed[sec] ? left.length : 0; empty = !left.length; if (!empty) ly = b.bottom + 1;
+    } else {
+      const id = e.dataset.orow; sec = this.secOf(id).id; const left = this.secOf(id).rows.filter(r => !ids.includes(r)), i = left.indexOf(id), before = y < (b.top + b.bottom) / 2;
+      idx = before ? i : i + 1; ly = before ? b.top : b.bottom;
+      if (!before) { const det = this.q('[data-odetail="' + id + '"]'); if (det) ly = det.getBoundingClientRect().bottom; }
+    }
+    return { sec, idx, empty, y: ly == null ? null : ly - sr.top + sc.scrollTop, label: this.tLabel(sec, idx, ids) };
+  }
+  updTarget() { const t = this.computeTarget(this._py); this.setState(st => st.drag ? { drag: Object.assign({}, st.drag, { x: this._px, y: this._py, target: t }) } : null); }
+  onUp() {
+    if (this._gutter) { const g = this._gutter; this._gutter = null; if (!g.moved && g.wasOnly) this.setSel([], null); return; }
+    if (this.state.drag) {
+      const dr = this.state.drag; cancelAnimationFrame(this._raf); this._dragged = true; setTimeout(() => { this._dragged = false; }, 0);
+      this.setState({ drag: null });
+      if (dr.target) { if (dr.kind === "sec") this.moveSec(dr.sid, dr.target.idx); else this.moveRows(dr.ids, dr.target, "Moved"); }
+      return;
+    }
+    this._pend = null;
+  }
+  cancelDrag() { cancelAnimationFrame(this._raf); const sc = this.list(); if (sc) sc.scrollTop = this._startScroll || 0; this._pend = null; this.setState({ drag: null, status: { msg: "Move cancelled. Nothing changed.", undo: false } }); }
+  onKeyGlobal(e) {
+    const s = this.state; if (!this.root()) return;
+    const typing = e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA");
+    if ((e.metaKey || e.ctrlKey) && (e.key === "z" || e.key === "Z") && !e.shiftKey && !typing) { e.preventDefault(); e.stopImmediatePropagation(); this.undo(); return; }
+    if (e.key !== "Escape") return;
+    if (s.drag || this._pend) this.cancelDrag();
+    else if (s.dlg) this.setState({ dlg: null });
+    else if (s.renaming) this.setState({ renaming: null });
+    else if (s.drawer) this.setState({ drawer: false });
+    else if (s.view === "sort" && s.sel.length) this.setState({ sel: [], anchor: null, stopTag: null, status: { msg: "Selection cleared.", undo: false } });
+    else return;
+    e.preventDefault(); e.stopImmediatePropagation();
+  }
+  openDlg(g) { if (g.mode !== "sec" && (!g.ids || !g.ids.length)) return; this.setState({ dlg: Object.assign({ q: "" }, g), drawer: g.mode === "bundle" ? false : this.state.drawer }, () => setTimeout(() => { const i = this.q("[data-odlgq]"); if (i) i.focus(); }, 30)); }
+  dlgGroups() {
+    const s = this.state, g = s.dlg, d = s.doc, q = (g.q || "").trim().toLowerCase(), match = t => !q || t.toLowerCase().includes(q);
+    if (g.mode === "sec") {
+      const others = d.secs.filter(x => x.id !== g.sid);
+      const opts = others.map((x, i) => ({ label: "Before “" + x.title + "”", idx: i })).concat([{ label: "After the last section", idx: others.length }]).filter(o => match(o.label));
+      return opts.length ? [{ title: "SECTIONS", opts: opts.map(o => ({ label: o.label, pick: () => this.moveSec(g.sid, o.idx) })) }] : [];
+    }
+    const ids = g.ids;
+    return d.secs.map(sec => {
+      const rows = sec.rows.filter(r => !ids.includes(r)), opts = [];
+      const pick = idx => () => this.moveRows(ids, this.target(sec.id, idx, ids), g.mode === "bundle" ? "Restored" : "Moved", g.bid);
+      if (match(sec.title)) opts.push({ label: rows.length ? "Start of section" : "Into this empty section", pick: pick(0) });
+      rows.forEach((id, i) => { const r = ROWS[id]; if (match((r.t || r.f.name) + " " + sec.title)) opts.push({ label: "After “" + shortLabel(id) + "”", pick: pick(i + 1) }); });
+      return { title: sec.title.toUpperCase(), opts };
+    }).filter(x => x.opts.length);
+  }
+  dlgKey(e) {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Enter") return;
+    const els = [this.q("[data-odlgq]")].concat([...this.root().querySelectorAll("[data-oopt]")]), i = els.indexOf(document.activeElement);
+    if (e.key === "Enter") { if (i === 0 && els[1]) { e.preventDefault(); els[1].click(); } return; }
+    e.preventDefault(); const j = Math.max(0, Math.min(els.length - 1, i + (e.key === "ArrowDown" ? 1 : -1))); els[j].focus();
+  }
+  openRow(id) { this.setState({ view: "script", current: id, drawer: false, dlg: null }, () => setTimeout(() => { const sc = this.q("[data-oscript]"), el = this.q('[data-srow="' + id + '"]'); if (sc && el) { sc.scrollTop = Math.max(0, el.offsetTop - 24); el.focus({ preventScroll: true }); } }, 30)); }
+  backToScript() {
+    const id = this.state.sel[0]; if (id) { this.openRow(id); return; }
+    this.setState({ view: "script", drawer: false }, () => setTimeout(() => { const sc = this.q("[data-oscript]"); if (sc) sc.scrollTop = this._scriptTop || 0; const el = this.q('[data-srow="' + this.state.current + '"]'); if (el) el.focus({ preventScroll: true }); }, 30));
+  }
+  toSort() { this.setState({ view: "sort" }, () => setTimeout(() => { const sc = this.list(); if (sc) sc.scrollTop = this._listTop || 0; }, 30)); }
+  measure() {
+    const sc = this.list(), r = sc.getBoundingClientRect(); let full = 0, partial = 0, heads = 0;
+    const inside = b => b.top >= r.top - 0.5 && b.bottom <= r.bottom + 0.5, vis = b => b.bottom > r.top && b.top < r.bottom;
+    sc.querySelectorAll("[data-orow]").forEach(e => { const b = e.getBoundingClientRect(); if (!vis(b)) return; if (inside(b)) full++; else partial++; });
+    sc.querySelectorAll("[data-ohead]").forEach(e => { if (vis(e.getBoundingClientRect())) heads++; });
+    const row = sc.querySelector("[data-orow]"); let minHit = 999;
+    row.querySelectorAll("[data-hit]").forEach(e => { const b = e.getBoundingClientRect(); minHit = Math.min(minHit, Math.round(Math.min(b.width, b.height))); });
+    const mv = sc.querySelector("[data-omoven]"); if (mv) { const b = mv.getBoundingClientRect(); minHit = Math.min(minHit, Math.round(b.height)); }
+    return { full, partial, heads, h: row.offsetHeight, listH: sc.clientHeight, minHit };
+  }
+  visibleText(id) {
+    const out = [];
+    this.root().querySelectorAll('[data-orow="' + id + '"] [data-otext], [data-orow="' + id + '"] [data-open], [data-orow="' + id + '"] [data-close]').forEach(el => {
+      const tn = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode(); if (!tn || !tn.length) return; const er = el.getBoundingClientRect(), len = tn.length;
+      if (el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1) { out.push(tn.data); return; }
+      const ok = n => { const rg = document.createRange(); rg.setStart(tn, n - 1); rg.setEnd(tn, n); const b = rg.getBoundingClientRect(); return b.right <= er.right - 9 && b.bottom <= er.bottom + 0.5; };
+      let lo = 0, hi = len; while (lo < hi) { const m = Math.ceil((lo + hi) / 2); if (ok(m)) lo = m; else hi = m - 1; }
+      out.push(tn.data.slice(0, lo) + (lo < len ? "…" : ""));
+    });
+    return out.join(" | ");
+  }
+  async runChecks() {
+    const wait = st => new Promise(r => this.setState(st || {}, () => setTimeout(r, 90)));
+    const fire = (el, type, o) => el.dispatchEvent(new PointerEvent(type, Object.assign({ bubbles: true, cancelable: true, pointerId: 1, button: 0, isPrimary: true }, o || {})));
+    const key = (el, k, o) => el.dispatchEvent(new KeyboardEvent("keydown", Object.assign({ key: k, bubbles: true, cancelable: true }, o || {})));
+    const ctr = el => { const b = el.getBoundingClientRect(); return { clientX: b.left + b.width / 2, clientY: b.top + b.height / 2 }; };
+    const L = [], F = []; const ok = (c, m) => { L.push((c ? "  pass  " : "  FAIL  ") + m); if (!c) F.push(m); };
+    const keepD = this.state.density, keepV = this.state.vp, init = JSON.stringify({ secs: SECS0, stash: STASH0 });
+    const docStr = () => JSON.stringify(this.state.doc), rowsOf = sid => this.state.doc.secs.find(x => x.id === sid).rows.join(",");
+    L.push("OUTLINE SORTING COMPARISON CHECKS (r10). Automated DOM checks; they do not show that a person recognizes rows on first try.");
+    L.push("Fully visible rows exclude headings and partly visible rows. List at top, nothing expanded, Stash closed.");
+    for (const vp of [1280, 1024]) for (const dens of ["line", "strip"]) {
+      await wait(this.initial({ vp, density: dens, testOn: true, report: this.state.report }));
+      this.list().scrollTop = 0; await wait();
+      const m = this.measure(), tag = (vp === 1280 ? "1280×800" : "1024×768") + " · " + (dens === "line" ? "A · Line" : "B · Strip");
+      L.push(tag + ": " + m.full + " rows fully visible, " + m.partial + " partly visible, " + m.heads + " headings visible; row " + m.h + "px; list " + m.listH + "px; smallest hit target " + m.minHit + "px");
+      ok(m.full >= 10, tag + ": at least 10 fully visible rows");
+      ok(m.minHit >= 24, tag + ": row hit targets at least 24px");
+      ["r01", "r09", "r14"].forEach(id => L.push("    presenter opener as shown: " + this.visibleText(id)));
+      ["r02", "r03"].forEach(id => L.push("    shared opening as shown: " + this.visibleText(id)));
+      L.push("    long row as shown: " + this.visibleText("r05"));
+    }
+    for (const dens of ["line", "strip"]) {
+      const T = dens === "line" ? "A" : "B";
+      L.push("Interaction checks · " + T + " at 1024×768");
+      await wait(this.initial({ vp: 1024, density: dens, testOn: true, report: this.state.report }));
+      this.list().scrollTop = 0; await wait();
+      const shown = el => { const m = el.querySelector("[data-oselmark]"); return !!m && m.getBoundingClientRect().height > 0; };
+      const marks = SEL0.every(id => shown(this.q('[data-ogutter="' + id + '"]'))), clean = [...this.root().querySelectorAll("[data-ogutter]")].filter(e => !SEL0.includes(e.dataset.ogutter)).every(e => !shown(e));
+      const noBoxes = [...this.root().querySelectorAll("[data-ogutter]")].every(e => !e.textContent.trim() && ![...e.querySelectorAll("*")].some(c => parseFloat(getComputedStyle(c).borderTopWidth) > 0));
+      ok(marks && clean && noBoxes && this.q('[data-orow="r04"]').getAttribute("aria-label").indexOf("Selected.") === 0, T + ": gutter is empty when unselected; selected rows get a mark bar, outline and label (not colour alone); no checkbox squares");
+      ok(this.root().querySelectorAll("[data-omoven]").length === 1 && this.q("[data-omoven]").textContent.includes("Move 3 rows"), T + ": one Move 3 rows handle");
+      fire(this.q('[data-ogutter="r09"]'), "pointerdown", { shiftKey: true }); fire(window, "pointerup"); await wait();
+      ok(this.state.sel.join(",") === "r04,r05,r06,r07" && !!this.q("[data-ostop]") && this.state.status.msg.includes("Selection stops"), T + ": Shift-click into the next section stops at the section break with visible feedback");
+      fire(this.q('[data-ogutter="r02"]'), "pointerdown", ctr(this.q('[data-ogutter="r02"]'))); await wait();
+      fire(window, "pointermove", ctr(this.q('[data-ogutter="r03"]'))); fire(window, "pointerup"); await wait();
+      ok(this.state.sel.join(",") === "r02,r03", T + ": gutter drag selects a range");
+      await wait({ sel: SEL0.slice(), anchor: "r04", stopTag: null });
+      let before = docStr() + this.state.sel.join(); const body = this.q('[data-obody="r10"]');
+      fire(body, "pointerdown", ctr(body)); fire(window, "pointermove", { clientX: ctr(body).clientX + 40, clientY: ctr(body).clientY + 120 }); fire(window, "pointerup"); await wait();
+      ok(before === docStr() + this.state.sel.join() && !this.state.drag, T + ": single drag on the row body neither selects nor moves");
+      const tbBtns = () => [...this.root().querySelectorAll("[data-otoolbar] button")].map(b => { const r = b.getBoundingClientRect(); return [r.left, r.top, r.width].map(Math.round).join(); }).join("|");
+      const tb0 = tbBtns(), h = this.q("[data-omoven]");
+      fire(h, "pointerdown", ctr(h)); fire(window, "pointermove", { clientX: ctr(h).clientX, clientY: ctr(h).clientY + 12 }); await wait();
+      const t8 = this.q('[data-orow="r08"]').getBoundingClientRect(); fire(window, "pointermove", { clientX: t8.left + 200, clientY: t8.bottom - 3 }); await wait();
+      ok(!!this.q("[data-oline]") && this.q("[data-olinelabel]").textContent.includes("never sleeps."), T + ": insertion line names the gap (" + (this.q("[data-olinelabel]") || {}).textContent + ")");
+      ok(tb0 === tbBtns(), T + ": toolbar controls stay put during drag");
+      fire(window, "pointerup"); await wait();
+      ok(rowsOf("s2").indexOf("r08,r04,r05,r06,r09") === 0 && rowsOf("s1") === "r01,r02,r03,r07", T + ": pointer drag moves the 3-row group into the next section");
+      key(window, "z", { ctrlKey: true }); await wait();
+      ok(docStr() === init, T + ": Ctrl+Z restores the order");
+      this.list().scrollTop = 0; await wait();
+      const h2 = this.q("[data-omoven]"); fire(h2, "pointerdown", ctr(h2)); fire(window, "pointermove", { clientX: ctr(h2).clientX, clientY: ctr(h2).clientY + 30 }); await wait();
+      this.list().scrollTop = 220; await wait(); key(window, "Escape"); await wait();
+      ok(!this.state.drag && this.list().scrollTop === 0 && docStr() === init, T + ": Esc during a drag cancels and returns the list to its place");
+      const r16 = this.q('[data-orow="r16"]').getBoundingClientRect(), lr = this.list().getBoundingClientRect(), off = r16.top >= lr.bottom;
+      this.q("[data-omoveto]").click(); await wait();
+      ok(!!this.state.dlg && document.activeElement === this.q("[data-odlgq]"), T + ": Move to… opens with focus in the filter");
+      await wait({ dlg: Object.assign({}, this.state.dlg, { q: "twice a year" }) });
+      const opt = [...this.root().querySelectorAll("[data-oopt]")].find(b => b.textContent.includes("twice a year")); opt && opt.click(); await wait();
+      ok(rowsOf("s3") === "r14,r15,r16,r04,r05,r06,r17,r18", T + ": Move to… places the group after “…free Saturday morning twice a year.” (" + (off ? "off-screen" : "on-screen") + " before the move)");
+      this.undo(); await wait();
+      this.q("[data-omoveto]").click(); await wait();
+      const eo = [...this.root().querySelectorAll("[data-oopt]")].find(b => b.textContent === "Into this empty section"); eo && eo.click(); await wait();
+      ok(rowsOf("s4") === "r04,r05,r06", T + ": the empty section accepts the group");
+      this.undo(); await wait();
+      ok(!!this.q('[data-oempty="s4"]'), T + ": empty section shows a visible drop gap");
+      this.q('[data-osechandle="s3"]').click(); await wait();
+      const so = [...this.root().querySelectorAll("[data-oopt]")].find(b => b.textContent.includes("Before “Why")); so && so.click(); await wait();
+      ok(this.state.doc.secs.map(x => x.id).join() === "s3,s1,s2,s4", T + ": section handle moves the whole section");
+      this.undo(); await wait();
+      ok(this.q('[data-osechandle="s1"]') !== this.q('[data-ocollapse="s1"]') && !!this.q('[data-ocollapse="s1"]'), T + ": section handle is separate from collapse and rename");
+      await wait({ focus: "r12" }); this.q("[data-odrawerbtn]").click(); await wait();
+      ok(this.q("[data-odrawerbtn]").textContent.includes("2 rows") && this.root().querySelectorAll("[data-obundle]").length === 1, T + ": Stash counts rows and lists bundles");
+      this.q('[data-orestore="b1"]').click(); await wait();
+      ok(rowsOf("s2") === "r08,r09,r10,r11,r12,x1,x2,r13" && !this.state.doc.stash.length, T + ": Restore after this row puts the bundle after the focused row");
+      this.undo(); await wait();
+      ok(this.state.doc.stash.length === 1 && docStr() === init, T + ": Undo returns the bundle to the Stash");
+      await wait({ drawer: false });
+      this.q('[data-obody="r09"]').dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); await wait();
+      ok(this.state.view === "script" && this.state.current === "r09" && this.q('[data-srow="r09"]').getAttribute("aria-current") === "true", T + ": double-click opens that row in the script");
+      this.q("[data-otosort]").click(); await wait(); await wait({ sel: SEL0.slice(), anchor: "r04" });
+      this.q("[data-oback]").click(); await wait();
+      ok(this.state.current === "r04", T + ": Back to script opens the first selected row");
+      this.q("[data-otosort]").click(); await wait(); await wait({ sel: [], anchor: null });
+      this.q("[data-oback]").click(); await wait();
+      ok(this.state.current === "r04", T + ": with nothing selected, Back to script keeps the previous reading position");
+      this.q("[data-otosort]").click(); await wait(); await wait({ focus: "r10" });
+      const r10 = this.q('[data-orow="r10"]'); r10.focus(); key(r10, "Enter"); await wait();
+      ok(this.state.view === "script" && this.state.current === "r10", T + ": Enter on a focused row opens it");
+      this.q("[data-otosort]").click(); await wait();
+      this.q('[data-omore="r05"]').click(); await wait();
+      ok(!!this.q('[data-odetail="r05"]'), T + ": ▸ shows the full row inline by explicit action");
+    }
+    L.push("Not tested here: human recognition speed or accuracy, touch input, screen-reader announcement wording, and any build, audio, transition or Resolve behaviour.");
+    L.push(F.length ? F.length + " check(s) failed." : "All automated checks passed.");
+    await wait(this.initial({ vp: keepV, density: keepD, testOn: true, report: L.join("\n") }));
+  }
+  renderVals() {
+    const s = this.state, d = s.doc, line = s.density === "line", vp = this.vp(), cmp = vp === 1024, H = line ? 34 : 52;
+    const dr = s.drag, dragIds = dr && dr.kind === "rows" ? dr.ids : [];
+    const excerpt = id => {
+      const t = ROWS[id].t; if (!t) return {};
+      const onceMax = line ? (cmp ? 96 : 130) : (cmp ? 190 : 250), budget = line ? (cmp ? 40 : 54) : (cmp ? 96 : 124);
+      if (t.length <= onceMax) return { once: true };
+      const w = t.split(" "); let k = w.length - 1, len = w[k].length;
+      while (k > 1 && len + 1 + w[k - 1].length <= budget) { k--; len += 1 + w[k].length; }
+      return { split: true, open: w.slice(0, k).join(" ") + " ", close: w.slice(k).join(" ") };
+    };
+    const rowVals = (id, i, sec) => {
+      const r = ROWS[id], isSel = s.sel.includes(id), first = isSel && (i === 0 || !s.sel.includes(sec.rows[i - 1])), last = isSel && (i === sec.rows.length - 1 || !s.sel.includes(sec.rows[i + 1]));
+      const ex = excerpt(id), vis = line ? [r.f] : (sameVis(r.f, r.l) ? [r.f] : [r.f, r.l]), exp = s.expanded === id, moving = dragIds.includes(id);
+      const dvis = sameVis(r.f, r.l) ? [Object.assign(th(r.f), { cap: "Throughout · " + r.f.name })] : [Object.assign(th(r.f), { cap: "First · " + r.f.name }), Object.assign(th(r.l), { cap: "Last · " + r.l.name })];
+      return {
+        id, isLine: line, isStrip: !line, vo: !r.t, voName: r.f.name, once: !!ex.once, split: !!ex.split, open: ex.open || "", close: ex.close || "", text: r.t,
+        thumbs: vis.map(th), dvis, exp, expStr: exp ? "true" : "false", fullText: r.t || "No script text. Visual only.", dmeta: "Section · " + sec.title,
+        style: { height: H + "px", display: "grid", gridTemplateColumns: "28px 24px minmax(0,1fr) auto", alignItems: "stretch", boxSizing: "border-box", borderLeft: "1px solid " + (isSel ? GOLD : "transparent"), borderRight: "1px solid " + (isSel ? GOLD : "transparent"), borderTop: "1px solid " + (first ? GOLD : "transparent"), borderBottom: "1px solid " + (last ? GOLD : "#1f232a"), borderRadius: (first ? "6px 6px " : "0 0 ") + (last ? "6px 6px" : "0 0"), background: isSel ? "#262117" : "transparent", opacity: moving ? 0.4 : 1, outlineOffset: "-2px" },
+        tab: s.focus === id ? "0" : "-1", aria: (isSel ? "Selected. " : "") + (r.t || "Visual only, " + r.f.name),
+        gutterAria: (isSel ? "Deselect" : "Select") + " row: " + shortLabel(id), selStr: isSel ? "true" : "false", mark: "", isSelRow: isSel,
+        boxStyle: { display: isSel ? "block" : "none", width: "4px", alignSelf: "stretch", margin: (first ? "5px" : "-1px") + " 0 " + (last ? "5px" : "-1px"), position: "relative", borderRadius: (first ? "2px 2px " : "0 0 ") + (last ? "2px 2px" : "0 0"), background: "#c49b50" },
+        showHandle: !isSel, showMoveN: first, moveNLabel: "Move " + nRows(s.sel.length), moveNAria: "Move " + nRows(s.sel.length) + ". Drag, or press for Move to…",
+        moreChev: exp ? "▾" : "▸", moreAria: exp ? "Show less of this row" : "Show the full row",
+        onGutterDown: e => this.gutterDown(e, id), onHandleDown: e => this.pend(e, { kind: "rows", ids: [id] }), onHandleClick: () => this.clickHandle(() => this.openDlg({ mode: "rows", ids: [id] })),
+        onMoveNDown: e => this.pend(e, { kind: "rows", ids: this.state.sel.slice() }), onMoveNClick: () => this.clickHandle(() => this.openDlg({ mode: "rows", ids: this.state.sel.slice() })),
+        onBodyDbl: () => this.openRow(id), onBodyClick: () => this.focusRow(id), onKey: e => this.rowKey(e, id), onFocus: () => { if (this.state.focus !== id) this.setState({ focus: id }); },
+        onMore: () => { if (!this.state.drag) this.setState({ expanded: exp ? null : id }); }, onOpen: () => this.openRow(id)
+      };
+    };
+    const secs = d.secs.map(sec => {
+      const collapsed = !!s.collapsed[sec.id], hot = dr && dr.target && dr.target.empty && dr.target.sec === sec.id;
+      const commitName = v => { v = (v || "").trim(); if (this.state.renaming !== sec.id) return; if (!v || v === sec.title) { this.setState({ renaming: null }); return; } const nd = cl(this.state.doc); nd.secs.find(x => x.id === sec.id).title = v; this.commit(nd, "Renamed section to “" + v + "”.", { renaming: null }); };
+      return {
+        id: sec.id, title: sec.title, countLabel: collapsed ? nRows(sec.rows.length) + " hidden" : (sec.rows.length ? nRows(sec.rows.length) : "Empty"),
+        chev: collapsed ? "▸" : "▾", openStr: collapsed ? "false" : "true", collapseAria: (collapsed ? "Expand " : "Collapse ") + "section " + sec.title, handleAria: "Move section " + sec.title,
+        onToggle: () => this.setState({ collapsed: Object.assign({}, s.collapsed, { [sec.id]: !collapsed }) }),
+        onHandleDown: e => this.pend(e, { kind: "sec", sid: sec.id }), onHandleClick: () => this.clickHandle(() => this.openDlg({ mode: "sec", sid: sec.id })),
+        renaming: s.renaming === sec.id, notRenaming: s.renaming !== sec.id, onRename: () => this.setState({ renaming: sec.id }),
+        renameKey: e => { if (e.key === "Enter") { e.preventDefault(); commitName(e.target.value); } }, renameBlur: e => commitName(e.target.value),
+        stopTag: s.stopTag === sec.id, blockStyle: { opacity: dr && dr.kind === "sec" && dr.sid === sec.id ? 0.4 : 1 },
+        showRows: !collapsed && sec.rows.length > 0, rows: sec.rows.map((id, i) => rowVals(id, i, sec)), empty: !collapsed && !sec.rows.length,
+        emptyStyle: { height: H + "px", margin: "2px 0 4px", boxSizing: "border-box", border: "1px dashed " + (hot ? "#c49b50" : "#5c636d"), borderRadius: "6px", background: hot ? "#262117" : "transparent", display: "flex", alignItems: "center", padding: "0 14px", font: "400 12.5px/1.3 Inter, sans-serif", color: hot ? "#f4e1b9" : "#a3a9b2" },
+        emptyText: hot ? "Drop " + nRows(dragIds.length) + " into “" + sec.title + "”" : "Empty section · drag rows here or use Move to…"
+      };
+    });
+    const total = d.secs.reduce((a, x) => a + x.rows.length, 0), stashRows = d.stash.reduce((a, b) => a + b.rows.length, 0), tid = this.restoreTargetId();
+    const g = s.dlg, groups = g ? this.dlgGroups() : [];
+    const cur = ROWS[s.current];
+    return {
+      hDens: [["line", "A · Line"], ["strip", "B · Strip"]].map(([k, l]) => ({ key: k, label: l, on: s.density === k ? "true" : "false", style: hb(s.density === k), pick: () => this.setState({ density: k, expanded: null }) })),
+      hReset: () => { this.setState(this.initial({ density: s.density, vp: null, testOn: s.testOn, report: s.report })); const sc = this.list(); if (sc) sc.scrollTop = 0; this._listTop = 0; this._scriptTop = 0; },
+      hRun: () => { this.setState({ testOn: true, report: "Running…" }); setTimeout(() => this.runChecks().catch(err => this.setState({ report: "Checks stopped: " + err.message })), 30); },
+      testOn: s.testOn, report: s.report,
+      legend: "S03-O · Outline sorting · " + (line ? "A · Line" : "B · Strip") + " · " + (cmp ? "1024 × 768" : "1280 × 800"),
+      appStyle: { width: vp + "px", height: (cmp ? 768 : 800) + "px", position: "relative", display: "flex", flexDirection: "column", background: "#14171c", overflow: "hidden", boxShadow: "0 30px 80px rgb(0 0 0 / 55%)", color: "#e7e4dd" },
+      isSort: s.view === "sort", isScript: s.view === "script",
+      docCount: nRows(total) + " · " + d.secs.length + " sections",
+      selText: s.sel.length ? nRows(s.sel.length) + " selected" : "No rows selected",
+      noSelStr: s.sel.length ? "false" : "true", noFocusStr: s.focus && this.secOf(s.focus) ? "false" : "true", noUndoStr: s.undo.length ? "false" : "true",
+      openBtnStyle: tb(!!(s.focus && this.secOf(s.focus))), moveBtnStyle: tb(!!s.sel.length), stashSelStyle: tb(!!s.sel.length), undoBtnStyle: tb(!!s.undo.length),
+      drawerBtnStyle: tb(true, s.drawer), drawerStr: s.drawer ? "true" : "false", stashBtnLabel: "Stash · " + nRows(stashRows),
+      openFocused: () => { if (s.focus && this.secOf(s.focus)) this.openRow(s.focus); },
+      moveSelDlg: () => this.openDlg({ mode: "rows", ids: s.sel.slice() }), stashSel: () => this.stashSel(), toggleDrawer: () => this.setState({ drawer: !s.drawer }), undo: () => this.undo(),
+      backToScript: () => this.backToScript(), toSort: () => this.toSort(),
+      onListScroll: e => { this._listTop = e.currentTarget.scrollTop; }, onScriptScroll: e => { this._scriptTop = e.currentTarget.scrollTop; },
+      secs,
+      lineOn: !!(dr && dr.target && dr.target.y != null),
+      lineStyle: dr && dr.target && dr.target.y != null ? { position: "absolute", left: "10px", right: "10px", top: (dr.target.y - 1) + "px", height: "2px", background: "#c49b50", zIndex: 3, pointerEvents: "none" } : {},
+      lineLabel: dr && dr.target ? (dr.kind === "sec" ? "Section " : nRows(dragIds.length) + " ") + dr.target.label : "",
+      dragging: !!dr,
+      ghostStyle: dr ? { position: "fixed", left: (dr.x + 14) + "px", top: (dr.y + 12) + "px", zIndex: 50, pointerEvents: "none", padding: "6px 9px", borderRadius: "6px", background: "#3a3016", border: "1px solid " + GOLD, color: "#f4e1b9", font: "700 12px/1 Inter, sans-serif", whiteSpace: "nowrap", boxShadow: "0 8px 20px rgb(0 0 0 / 45%)" } : {},
+      ghostLabel: dr ? (dr.kind === "sec" ? "Moving section “" + d.secs.find(x => x.id === dr.sid).title + "”" : "Moving " + nRows(dragIds.length)) + (dr.target ? "" : " · no destination") : "",
+      sSecs: d.secs.map(sec => ({ id: sec.id, title: sec.title, empty: !sec.rows.length, rows: sec.rows.map(id => { const r = ROWS[id], c = s.current === id; return { id, text: r.t || "Visual only · " + r.f.name, thumbs: [th(r.f)], cur: c, curStr: c ? "true" : "false", pick: () => this.setState({ current: id }), key: e => { if (e.key === "Enter") this.setState({ current: id }); }, style: { display: "grid", gridTemplateColumns: "64px minmax(0,1fr)", gap: "14px", padding: "10px 12px", borderRadius: "6px", border: "1px solid " + (c ? GOLD : "transparent"), background: c ? "#1f1b12" : "transparent", cursor: "pointer" } }; }) })),
+      readingText: cur ? "Reading position: " + shortLabel(s.current) : "",
+      drawerOpen: s.drawer, stashEmpty: !d.stash.length, stashCountLabel: nRows(stashRows) + " in " + d.stash.length + (d.stash.length === 1 ? " bundle" : " bundles"),
+      bundles: d.stash.map(b => ({ id: b.id, title: "Bundle · " + nRows(b.rows.length), rows: b.rows.map(id => ({ id, text: ROWS[id].t || "Visual only · " + ROWS[id].f.name, thumbs: [th(ROWS[id].f)] })), restore: () => this.restoreAfter(b.id), choose: () => this.openDlg({ mode: "bundle", bid: b.id, ids: b.rows.slice() }) })),
+      noTargetStr: tid ? "false" : "true",
+      restoreStyle: { height: "28px", padding: "0 10px", border: "1px solid " + GOLD, borderRadius: "6px", background: "#3a3016", color: "#f4e1b9", font: "700 12px/1 Inter, sans-serif", cursor: tid ? "pointer" : "default", opacity: tid ? 1 : 0.45, whiteSpace: "nowrap" },
+      restoreHint: tid ? "This row: “…" + ending(tid, 6) + "”" : (s.view === "sort" ? "Focus a row in the outline first." : "Click a row in the script first."),
+      statusMsg: s.status.msg, statusUndo: !!s.status.undo && !!s.undo.length,
+      keyHint: s.view === "sort" ? "Space select · Shift+↑↓ extend · M move · Enter open · → more" : "Click a row to set the reading position",
+      dlgOpen: !!g, dlgTitle: !g ? "" : g.mode === "sec" ? "Move section “" + d.secs.find(x => x.id === g.sid).title + "” to…" : (g.mode === "bundle" ? "Restore " : "Move ") + nRows(g.ids.length) + " to…",
+      dlgQ: g ? g.q : "", onDlgQ: e => this.setState({ dlg: Object.assign({}, this.state.dlg, { q: e.target.value }) }), dlgGroups: groups, dlgNone: !!g && !groups.length,
+      dlgKey: e => this.dlgKey(e), closeDlg: () => this.setState({ dlg: null }), dlgBackdrop: () => this.setState({ dlg: null }), stopProp: e => e.stopPropagation()
+    };
+  }
+}
+</script>
+</body>
+</html>

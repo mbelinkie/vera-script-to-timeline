@@ -272,6 +272,7 @@ class CaptureJobView(TypedDict):
     conditionalSelectionResult: Literal[
         "not_requested", "applied", "conflict", "blocked_review"
     ]
+    failureRecovery: NotRequired[Literal["supplied_picture", "retry", "none"]]
     requestedAt: UtcTimestamp
     enqueuedAt: UtcTimestamp | None
     availableAt: UtcTimestamp | None

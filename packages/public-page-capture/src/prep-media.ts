@@ -35,6 +35,7 @@ export interface WebpageCaptureResult {
   readonly label: string;
   readonly status: "ready" | "reused" | "pending" | "failed" | "review_required";
   readonly reason: string | null;
+  readonly failureRecovery?: "supplied_picture" | "retry" | "none";
   readonly rasterPath: string | null;
   readonly captureId: string | null;
   readonly revisionId: string | null;
@@ -197,6 +198,7 @@ async function prepareUrl(
   if (job) {
     if (job.state === "failed" || job.state === "rejected" || job.state === "cancelled") {
       return { ...base, label, status: "failed", reason: `Webpage capture ${job.state}`,
+        ...(job.failureRecovery === undefined ? {} : { failureRecovery: job.failureRecovery }),
         rasterPath: null, captureId, revisionId: null, artifactDigest: null };
     }
     if (job.state === "committed_review_required") {

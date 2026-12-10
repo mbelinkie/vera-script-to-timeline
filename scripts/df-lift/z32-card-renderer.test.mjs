@@ -1,0 +1,183 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { z32CardData } from "../../packages/project-service-host/browser/next/z32-card-model.js";
+import { createZ32Card, z32Bindings, z32Template } from "../../packages/project-service-host/browser/next/z32-card-renderer.js";
+
+const baseURI = "http://localhost:4312/next/";
+const mockDocument = {
+  baseURI,
+  createTextNode: text => ({ text }),
+  createElementNS: (_, tag) => ({
+    tag, localName: tag, attrs: {}, children: [],
+    querySelectorAll(selector) { return elements(this).filter(node => selector.split(", ").includes(node.tag)); },
+    setAttribute(key, value) { this.attrs[key] = value; },
+    removeAttribute(key) { delete this.attrs[key]; },
+    addEventListener() {},
+    append(child) { this.children.push(child); },
+    querySelector(selector) {
+      return elements(this).find(node => selector === '[data-df-node="' + node.attrs["data-df-node"] + '"]') ?? null;
+    },
+  }),
+};
+const elements = node => node.children ? [node, ...node.children.flatMap(elements)] : [];
+const textOf = node => node.text ?? node.children.map(textOf).join("");
+const literal = ' <img src=x onerror=alert(1)> & "quoted" ';
+const visual = (pictureKind, source, extra = {}) =>
+  ({ kind: "visual", payloadId: "saved-payload", pictureKind, source, ...extra });
+const picked = visual("image", { kind: "media_reference", mediaReferenceId: "saved-media" },
+  { researchStill: { title: literal, credit: "Saved credit" } });
+const unpicked = visual("unresolved_visual", { kind: "unresolved_visual", wantedPictureKind: "image", description: literal });
+const capture = visual("capture", { kind: "capture_revision", captureId: "cap", revisionId: "rev" }, { displayName: literal });
+const pendingCapture = visual("unresolved_visual", { kind: "unresolved_visual", wantedPictureKind: "capture", description: literal });
+const placeholder = visual("intentional_placeholder", { kind: "intentional_placeholder", text: literal });
+const need = visual("unresolved_visual", { kind: "unresolved_visual", description: literal });
+const undefinedPayload = { kind: "undefined", payloadId: "saved-payload", description: literal };
+function card(payload, extra = {}) {
+  return { ...z32CardData(payload), rowId: "saved-row", occurrenceId: "saved-slot", ordinal: 4,
+    displayOrdinal: 2, placement: "content", holdSeconds: null,
+    rowName: "When the harbor… Its painted doors", rowWords: true, swappable: false, ...extra };
+}
+
+test("every captured template binds every slot at both viewports; literal text and inert controls", () => {
+  const cases = [
+    [card(picked), "producer", "still-default"],
+    [card(picked), "viewer", "still-viewer"],
+    [card(unpicked), "editor", "still-default"],
+    [card(picked, { placement: "standalone", displayOrdinal: null, holdSeconds: "2.5" }), "producer", "still-standalone"],
+    [card(capture), "editor", "capture"],
+    [card(pendingCapture), "editor", "capture"],
+    [card(placeholder), "editor", "placeholder"],
+    [card(need), "editor", "need-to-find"],
+    [card(undefinedPayload), "editor", "undefined"],
+  ];
+  for (const [model, role, suffix] of cases) {
+    const template = z32Template(model, role);
+    assert.equal(template.name, "z32-" + suffix);
+    for (const size of ["1280x800", "1024x768"]) {
+      const values = z32Bindings(model, template, size);
+      const expected = template.variants[size].slots.filter(s => s.kind !== "media").map(s => s.key).sort();
+      assert.deepEqual(Object.keys(values).sort(), expected);
+      const root = createZ32Card(mockDocument, model, size, role);
+      assert.equal(root.attrs["data-df-variant"], size);
+      assert.equal(root.attrs["data-df-lift"], template.name);
+      assert.equal(root.attrs["data-slot"], model.occurrenceId);
+      assert.equal(root.attrs["data-z32-row"], model.rowId);
+      assert.equal(root.attrs["data-z32-payload"], model.payloadId);
+      assert.equal(root.attrs["data-z32-kind"], model.kind);
+      assert.equal(root.attrs["data-z32-placement"], model.placement);
+      assert.equal(root.attrs["data-z32-order"], "4");
+      assert.equal(root.attrs["data-z32-pending"], String(model.pending));
+      assert.equal(root.attrs["data-z32-selected"], String(model.selected));
+      assert.equal(template.variants[size].slots.filter(s => s.kind === "media").length, suffix === "undefined" ? 0 : 1);
+      // Not wired yet: r36's focus order and semantics stay; CSS says "Not available yet".
+      assert.equal(root.attrs["aria-disabled"], undefined);
+      assert.equal(root.attrs.tabindex, "0");
+      assert.ok(textOf(root).includes(literal));
+
+      assert.ok(root.attrs["aria-label"].includes(literal));
+      assert.ok(!elements(root).some(n => n.tag === "img"));
+      for (const element of elements(root)) {
+        assert.ok(Object.keys(element.attrs).every(key => !/^(?:on|src|href|style|contenteditable|poster|formaction)/iu.test(key)));
+        if (["select", "input", "button"].includes(element.tag)) {
+          assert.equal(element.attrs.disabled, undefined);
+          assert.equal(element.attrs["data-z32-unwired"], "");
+        }
+        if (element.tag === "input") assert.equal(element.attrs.readonly, "");
+        if (element.tag === "button") assert.equal(element.attrs.type, "button");
+      }
+      assert.equal(elements(root).filter(n => n.tag === "button").length, suffix === "still-viewer" ? 0 : 1);
+      if (suffix === "still-standalone") assert.equal(elements(root).find(n => n.tag === "input").attrs.value, "2.5");
+      if (suffix === "undefined") assert.deepEqual(elements(root).filter(n => n.tag === "option").map(n => n.attrs.value),
+        ["undefined", "oc", "clip", "still", "capture", "graphic", "placeholder", "needfind"]);
+      if (model.pending) assert.equal(root.attrs["data-z32-media"], "none");
+    }
+  }
+});
+
+test("viewer role is derived by caller, not query; waiting and missing media remain truthful", () => {
+  for (const role of [null, "viewer", "role-producer", undefined]) assert.equal(z32Template(card(picked), role).name, "z32-still-viewer");
+  const waiting = createZ32Card(mockDocument, card(unpicked, { placement: "waiting", displayOrdinal: null }), "1280x800", "editor");
+  assert.equal(waiting.attrs["aria-label"], "Still Image, " + literal + ". Waiting to attach to words. — activate for details");
+  assert.equal(createZ32Card(mockDocument, card(picked), "1280x800", "producer").attrs["data-z32-media"], "unavailable");
+  assert.equal(createZ32Card(mockDocument, card(unpicked), "1280x800", "producer").attrs["data-z32-media"], "none");
+});
+
+const named = node => elements(node).find(n => n.attrs.role === "img");
+const kinds = new Map([["still", picked], ["capture", capture], ["placeholder", placeholder], ["need", need], ["undefined", undefinedPayload]]);
+const one = (payload, extra) => card({ ...payload, ...(payload.researchStill ? { researchStill: { title: "Harbor entrance overview" } } : {}),
+  ...(payload.displayName ? { displayName: "Harbor entrance overview" } : {}),
+  ...(payload.description ? { description: "Harbor entrance overview" } : {}),
+  ...(payload.source?.description ? { source: { ...payload.source, description: "Harbor entrance overview" } } : {}),
+}, extra);
+
+test("r36's own card labels, from the saved row's words and the saved visual (cardAria, defaultNote, stripAria)", () => {
+  const row = { rowName: "When the harbor… Its painted doors had swollen…", displayOrdinal: 1, swappable: true };
+  const label = (payload, extra = {}, role = "editor") =>
+    createZ32Card(mockDocument, one(payload, { ...row, ...extra }), "1280x800", role).attrs["aria-label"];
+  // Exactly the labels r36 draws for s01's first visual, after Change type… (S03 r36, s03.default).
+  assert.equal(label(picked), "“When the harbor… Its painted doors had swollen…”, visual 1, Still Image, Harbor entrance overview. " +
+    "Full-frame still image. Narration is VO over this range. — activate for details.");
+  assert.equal(label(picked, {}, "viewer"), label(picked));
+  assert.equal(label(capture), "“When the harbor… Its painted doors had swollen…”, visual 1, Web Capture, Harbor entrance overview. " +
+    "Full-frame web capture. Narration is VO over this range. — activate for details.");
+  assert.equal(label(need), "“When the harbor… Its painted doors had swollen…”, visual 1, Need to Find, Harbor entrance overview. " +
+    "Full-frame visual request. Narration is VO over this range; found footage replaces the request without changing its row-local ordinal or exact anchors. — activate for details.");
+  // A placeholder never swaps (the model's swappable), so r36 leaves no trailing full stop.
+  assert.equal(label({ ...placeholder, source: { kind: "intentional_placeholder", text: "Harbor entrance overview" } }, { swappable: false }),
+    "“When the harbor… Its painted doors had swollen…”, visual 1, Onscreen Placeholder, Harbor entrance overview. " +
+    "Full-frame placeholder. Narration is VO over this range until the future visual is designed; replacing it keeps the same ordinal and anchors. — activate for details");
+  assert.equal(label(undefinedPayload, { displayOrdinal: null }), "Visual Undefined, Harbor entrance overview.");
+  // A single visual cannot swap; a row with no spoken words has no row name or ordinal in the label.
+  assert.equal(label(picked, { swappable: false }), "“When the harbor… Its painted doors had swollen…”, visual 1, Still Image, Harbor entrance overview. " +
+    "Full-frame still image. Narration is VO over this range. — activate for details");
+  assert.equal(label(picked, { rowWords: false, swappable: false }),
+    "Still Image, Harbor entrance overview. Visual-only row timed by duration; there are no narration anchors. — activate for details");
+  assert.equal(label(picked, { placement: "standalone", rowWords: false, displayOrdinal: null, swappable: false }),
+    "Still Image, Harbor entrance overview. Visual-only row timed by duration; there are no narration anchors. — activate for details");
+});
+
+test("r36's thumbnail words, hold and type labels, and the selected type", () => {
+  const make = (payload, extra = {}) => createZ32Card(mockDocument, one(payload, extra), "1280x800", "editor");
+  for (const payload of [picked, capture, need]) assert.equal(named(make(payload)).attrs["aria-label"], "Harbor entrance overview");
+  assert.equal(textOf(named(make(picked))), "Harbor entrance overview");
+  assert.equal(textOf(named(make(capture))), "Harbor entrance overview");
+  assert.equal(textOf(named(make(need))), "NEED TO FIND");
+  // r36 bigText: the placeholder's text up to its first dash or sentence end, at most 42 characters.
+  const text = "Map of the harbor — drawn later. Second sentence here";
+  const ph = make({ ...placeholder, source: { kind: "intentional_placeholder", text } });
+  assert.equal(textOf(named(ph)), "Map of the harbor");
+  assert.equal(named(ph).attrs["aria-label"], text);
+  assert.equal(textOf(named(make({ ...placeholder, source: { kind: "intentional_placeholder", text: "First. Second." } }))), "First.");
+  assert.equal(textOf(named(make({ ...placeholder, source: { kind: "intentional_placeholder", text: "x".repeat(60) } }))), "x".repeat(42));
+  const hold = make(picked, { placement: "standalone", displayOrdinal: null, rowWords: false, holdSeconds: "4" });
+  const input = elements(hold).find(n => n.tag === "input");
+  assert.equal(input.attrs["aria-label"], "Hold Harbor entrance overview for this many seconds");
+  assert.equal(input.attrs.value, "4.0");
+  assert.equal(elements(make(picked, { placement: "standalone", holdSeconds: "2.5" })).find(n => n.tag === "input").attrs.value, "2.5");
+  const undef = make(undefinedPayload);
+  const select = elements(undef).find(n => n.tag === "select");
+  assert.equal(select.attrs["aria-label"], "Visual type for this new visual in “When the harbor… Its painted doors”");
+  // The saved type, Visual Undefined, is the first option, so the closed select shows it as r36 does.
+  assert.equal(elements(select).find(n => n.tag === "option").attrs.value, "undefined");
+});
+
+test("no active URLs or dynamic styling, including safe-but-unresolved same-origin URLs", () => {
+  for (const [url, expected] of [["/asset/a", "safe-url-unresolved"], ["https://evil.invalid/a", "unavailable"],
+    ["javascript:alert(1)", "unavailable"], ["data:image/png;base64,AAAA", "unavailable"]]) {
+    const root = createZ32Card(mockDocument, card(visual("image", { kind: "url", url })), "1024x768", "editor");
+    assert.equal(root.attrs["data-z32-media"], expected);
+    assert.ok(!JSON.stringify(root).includes(url));
+  }
+  assert.throws(() => createZ32Card(mockDocument, card(picked), "unknown", "editor"), /viewport/);
+  assert.throws(() => z32Template({ kind: "unknown" }, "editor"), /kind/);
+  const template = z32Template(card(picked), "editor");
+  // Reversible, synchronous descriptor mutations exercise the slot guards.
+  const slots = template.variants["1280x800"].slots;
+  slots.push({ key: "new-slot", kind: "text" });
+  try { assert.throws(() => z32Bindings(card(picked), template, "1280x800"), /binding mismatch/); }
+  finally { slots.pop(); }
+  const mediaIndex = slots.findIndex(s => s.kind === "media");
+  const [media] = slots.splice(mediaIndex, 1);
+  try { assert.throws(() => z32Bindings(card(picked), template, "1280x800"), /media slot mismatch/); }
+  finally { slots.splice(mediaIndex, 0, media); }
+});

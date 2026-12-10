@@ -32,6 +32,9 @@ TI_RUNTIME_FILES = (
     "resolve_native_owner.py",
     "workflow_v2_parent.py",
     "quote_box_native.py",
+    "lower_third_native.py",
+    "ev24_fusion_spike.py",
+    "studio_graphics_runtime.py",
 )
 REQUEST_KEYS = {
     "schemaVersion",
