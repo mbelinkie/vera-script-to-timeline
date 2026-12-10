@@ -1,5 +1,5 @@
 import { createCommentsClient } from "./comments-client.js";
-import { mountCommentComposer } from "./comments-composer.js";
+import { activeDiscussionFor, mountCommentComposer, sameCommentAnchor } from "./comments-composer.js";
 import { cardCommentCount, mountCommentsPanel, scriptCommentLabel } from "./comments-panel.js";
 import { commentDOMRange, commentSelectionIn } from "./narration-editor.js";
 
@@ -108,6 +108,7 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
       captureSelection: apply => void captureCurrent(entry, apply),
       recaptureLabel: intent.anchor?.kind === "block" ? "Use original row" :
         intent.anchor?.kind === "card" ? "Use original visual" : "Use current selection",
+      onMoveDraft: threadId => moveDraftToReply(entry, threadId),
       onCancel() {
         if (entry.intent.kind === "reply") entry.controller.begin(entry.intent);
         if (entry.intent.kind === "create" && root.contains(entry.root)) panel.closeThread();
@@ -124,9 +125,12 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
         if (intent.kind === "reply" && state.status === "idle" && root.contains(entry.root)) schedulePublish();
       },
       onAccepted(accepted, receipt) {
-        // Open the posted discussion only if its composer is still showing;
-        // a late receipt must not pull the panel off a draft being typed.
-        if (accepted.kind === "create" && root.contains(entry.root)) pendingOpen = { threadId: accepted.threadId, entry };
+        // A closed or temporarily unavailable panel may still have this
+        // create selected. Clear it when the accepted thread becomes visible;
+        // a late receipt must not pull the panel off another draft.
+        if (accepted.kind === "create" && sameCommentAnchor(panel.creatingAnchor(), accepted.selected?.anchor)) {
+          pendingOpen = { threadId: accepted.threadId, anchor: accepted.selected.anchor, entry };
+        }
         // A durable write may be visible to other readers before its receipt
         // and refreshed CAS basis reach this panel. Keep the action slot
         // owned until the accepted revision has actually been observed here.
@@ -138,6 +142,26 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     entry.basis = composerContext();
     entry.controller.setContext(entry.basis);
     return entry;
+  }
+  function moveDraftToReply(entry, threadId) {
+    const now = getContext();
+    const { draft, duplicateThreadId } = entry.controller.snapshot();
+    const thread = activeDiscussionFor(view, draft?.selected?.anchor);
+    if (!authorized() || !now.canComment || now.projectId !== context.projectId || now.actorId !== context.actorId ||
+        duplicateThreadId !== threadId || thread?.id !== threadId || !root.contains(entry.root) ||
+        !sameCommentAnchor(panel.creatingAnchor(), entry.intent.anchor) ||
+        !sameCommentAnchor(entry.intent.anchor, draft?.selected?.anchor) ||
+        drafts.get(keyOf(entry.intent)) !== entry || !labelForAnchor(thread.attachment.anchor, thread.attachment)) return;
+    const reply = getDraft({ kind: "reply", threadId });
+    if (!reply.controller.receiveReplyDraft(threadId, draft)) {
+      feedback.textContent = "Cannot move this draft: a reply draft already exists or the target has changed. Your draft is retained.";
+      return;
+    }
+    // duplicateThreadId is exposed only for a nonpending editable create.
+    // No asynchronous operation intervenes between receiving and cancelling.
+    entry.controller.cancel();
+    feedback.textContent = "";
+    panel.openThread(threadId);
   }
   function schedulePublish() {
     if (pendingRefresh) return;
@@ -171,9 +195,13 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
       // The follow-up read can land long after the receipt. Switch only if
       // the posted composer is still the visible, selected, empty create
       // panel; otherwise the person has moved on (e.g. is typing draft B).
-      const { threadId, entry } = pendingOpen; pendingOpen = null;
-      if (!sidebar.hidden && root.contains(entry.root) && !entry.controller.snapshot().draft &&
-          same(panel.creatingAnchor(), entry.intent.anchor)) panel.openThread(threadId);
+      const { threadId, anchor, entry } = pendingOpen; pendingOpen = null;
+      if (!entry.controller.snapshot().draft &&
+          sameCommentAnchor(panel.creatingAnchor(), anchor) &&
+          sameCommentAnchor(entry.intent.anchor, anchor) && drafts.get(keyOf(entry.intent)) === entry) {
+        if (!sidebar.hidden && root.contains(entry.root)) panel.openThread(threadId);
+        else panel.clearSpentCreate(anchor);
+      }
     }
     if (caret && active.isConnected && doc.activeElement !== active) {
       active.focus({ preventScroll: true }); active.setSelectionRange(...caret);
@@ -318,8 +346,7 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
   async function start(anchor, basis) {
     if (!authorized()) return;
     // r36: an active discussion for this exact target is reopened, not duplicated.
-    const existing = view.threads.find(thread => !thread.resolved && thread.attachment.status === "attached" &&
-      same(thread.attachment.anchor, anchor));
+    const existing = activeDiscussionFor(view, anchor);
     if (existing) { openThread(existing.id); return; }
     const result = await takeCapture(anchor, basis);
     if (!result) return;

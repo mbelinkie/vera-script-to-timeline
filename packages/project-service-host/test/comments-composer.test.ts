@@ -2,6 +2,85 @@ import { readFileSync } from "node:fs";
 import { chromium } from "playwright";
 import { expect, it } from "vitest";
 
+it("#1070 F2: fresh create preflight retains text and mentions; transfer never overwrites a reply", async () => {
+  type Anchor = { kind: "card"; blockId: string; cardId: string };
+  type Draft = { kind: string; threadId: string; messageId: string; body: string; mentionActorIds: string[];
+    selected?: { anchor: Anchor } };
+  type View = { projectId: string; documentRevision: number; commentRevision: number;
+    threads: { id: string; resolved: boolean; attachment: { status: string; anchor: Anchor } }[] };
+  type Input = { expectedCommentRevision: number; clientMutationId: string; operation: unknown };
+  type Composer = {
+    setContext(context: { projectId: string; canComment: boolean; canEdit: boolean; view: View }): void;
+    begin(intent: { kind: string; threadId?: string; body?: string }): boolean;
+    edit(body: string): boolean;
+    mention(actorId: string): boolean;
+    submit(): Promise<void>;
+    cancel(): boolean;
+    snapshot(): { draft: Draft | null; status: string; duplicateThreadId: string | null };
+    receiveReplyDraft(threadId: string, source: Draft): boolean;
+  };
+  const { createCommentComposer } = await import(new URL("../browser/comments-composer.js", import.meta.url).href) as {
+    createCommentComposer(options: { client: { read(): Promise<View>; submit(projectId: string, input: Input): Promise<unknown> };
+      selection(): unknown; directory(): { actorId: string; label: string }[]; makeId(): string }): Composer;
+  };
+  const anchor: Anchor = { kind: "card", blockId: "row", cardId: "visual" };
+  const view: View = { projectId: "p", documentRevision: 1, commentRevision: 0, threads: [] };
+  let sequence = 0;
+  const requests: Input[] = [];
+  let directory = [{ actorId: "member", label: "Member" }];
+  const options = {
+    client: { read: () => Promise.resolve(view), submit: (projectId: string, input: Input) => {
+      requests.push(input);
+      return Promise.resolve({ projectId, clientMutationId: input.clientMutationId, commentRevision: ++view.commentRevision });
+    } },
+    selection: () => ({ projectId: "p", documentRevision: 1, anchor }),
+    directory: () => directory,
+    makeId: () => "id-" + ++sequence,
+  };
+  const context = () => ({ projectId: "p", canComment: true, canEdit: false, view });
+  const source = createCommentComposer(options);
+  source.setContext(context());
+  expect(source.begin({ kind: "create", body: "Retained" })).toBe(true);
+  expect(source.mention("member")).toBe(true);
+  const original = source.snapshot().draft!;
+  view.threads.push({ id: "resolved", resolved: true, attachment: { status: "attached", anchor } },
+    { id: "unrelated", resolved: false, attachment: { status: "attached", anchor: { ...anchor, cardId: "other" } } },
+    { id: "stale", resolved: false, attachment: { status: "stale", anchor } });
+  source.setContext(context());
+  expect(source.snapshot().duplicateThreadId).toBeNull();
+  view.threads.push({ id: "peer", resolved: false, attachment: { status: "attached",
+    anchor: { cardId: anchor.cardId, blockId: anchor.blockId, kind: "card" } } });
+  view.commentRevision++;
+  source.setContext(context());
+  await source.submit();
+  expect(requests).toEqual([]);
+  expect(source.snapshot()).toMatchObject({ draft: original, status: "confirm", duplicateThreadId: "peer" });
+
+  const destination = createCommentComposer(options);
+  destination.setContext(context());
+  expect(destination.begin({ kind: "reply", threadId: "peer", body: "Existing reply" })).toBe(true);
+  const occupied = destination.snapshot().draft;
+  expect(destination.receiveReplyDraft("peer", original)).toBe(false);
+  expect(destination.snapshot().draft).toEqual(occupied);
+  expect(source.snapshot().draft).toEqual(original);
+  expect(destination.edit("")).toBe(true);
+  expect(destination.receiveReplyDraft("unrelated", original)).toBe(false);
+  // A directory change must not silently strip a retained mention.
+  directory = [];
+  expect(destination.receiveReplyDraft("peer", original)).toBe(true);
+  expect(destination.snapshot().draft).toMatchObject({ kind: "reply", threadId: "peer", body: "Retained",
+    mentionActorIds: ["member"], messageId: occupied!.messageId });
+  expect(destination.snapshot().draft?.messageId).not.toBe(original.messageId);
+  expect(source.cancel()).toBe(true);
+  await destination.submit();
+  expect(requests).toEqual([]);
+  directory = [{ actorId: "member", label: "Member" }];
+  await destination.submit();
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({ expectedCommentRevision: 1,
+    operation: { kind: "reply", threadId: "peer", body: "Retained", mentionActorIds: ["member"] } });
+});
+
 it.each(["create", "reply"])("removes an unavailable selected mention from a retained %s draft in Chromium", async kind => {
   const browser = await chromium.launch({ headless: true });
   try {

@@ -517,6 +517,119 @@ it("#786 review: a second Comment on the same card reopens the active discussion
   });
 }, 180_000);
 
+it("#1070 F1: a create accepted while Comments is closed returns to the discussion list", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const { page, errors } = await open("editor");
+    const row = rowOf(page, ids[0]!);
+    await row.hover();
+    await row.locator("[data-row-action-trigger]").click();
+    await row.getByRole("menuitem", { name: "Comment on row" }).click();
+    await panel(page).getByRole("textbox").fill("Posted while closed");
+    const path = url(projectId) + "/operations";
+    await page.evaluate(path => {
+      const nativeFetch = window.fetch.bind(window);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      window.fetch = async (input, init) => {
+        const response = await nativeFetch(input, init);
+        if (input === path && init?.method === "POST") await gate;
+        return response;
+      };
+      window.addEventListener("test-release-create", () => {
+        window.fetch = nativeFetch;
+        release();
+      }, { once: true });
+    }, path);
+    let releaseReads!: () => void;
+    const readGate = new Promise<void>(resolve => { releaseReads = resolve; });
+    let heldReads = 0;
+    await page.route(/\/comments(\?.*)?$/u, async route => {
+      if (route.request().method() !== "GET") return route.continue();
+      heldReads++;
+      await readGate;
+      await route.continue();
+    });
+    try {
+      const [response] = await Promise.all([
+        page.waitForResponse(response => response.url() === h.origin + path &&
+          operationKind(response.request().postDataJSON()) === "create", wait),
+        panel(page).getByRole("button", { name: "Post", exact: true }).click(),
+      ]);
+      await expectOk(response);
+      await expect.poll(async () => (await view(h, projectId)).threads.length, wait).toBe(1);
+      const thread = (await view(h, projectId)).threads[0]!;
+      await page.locator("#close-comments").click();
+      expect(await page.locator("#comments-sidebar").isHidden()).toBe(true);
+      const before = heldReads;
+      await page.evaluate(() => { window.dispatchEvent(new Event("test-release-create")); });
+      await expect.poll(() => heldReads, wait).toBeGreaterThan(before);
+      releaseReads();
+      await expect.poll(() => row.getByRole("button", { name: "Row discussion", exact: true }).count(), wait).toBe(1);
+      expect(await page.locator("#comments-sidebar").isHidden()).toBe(true);
+      expect(await page.locator("#open-comments").evaluate(el => el === document.activeElement)).toBe(true);
+      await page.locator("#open-comments").click();
+      const item = panel(page).locator('[data-comment-thread="' + thread.id + '"]');
+      await expect.poll(() => item.isVisible(), wait).toBe(true);
+      expect(await panel(page).getByRole("textbox").count()).toBe(0);
+      await item.click();
+      expect(await panel(page).locator(".comments-panel__messages").innerText()).toContain("Posted while closed");
+      expect((await view(h, projectId)).threads).toHaveLength(1);
+      expect(errors).toEqual([]);
+    } finally {
+      await page.evaluate(() => { window.dispatchEvent(new Event("test-release-create")); });
+      releaseReads();
+      await page.unrouteAll({ behavior: "wait" });
+    }
+  });
+}, 180_000);
+
+it("#1070 F2: a peer card discussion requires explicit draft transfer and a separate reply", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const editor = await open("editor");
+    const peer = await open("viewer");
+    const page = editor.page;
+    const target = ids[4]!;
+    await commentOnCard(page, target);
+    const body = "Retain this exact card draft";
+    await panel(page).getByRole("textbox").fill(body);
+    const mention = panel(page).getByRole("checkbox", { name: h.actors.viewer!.principalId, exact: true });
+    await mention.check();
+    await commentOnCard(peer.page, target);
+    await post(peer.page, "Peer discussion");
+    const card = rowOf(page, target).locator(".visual-card").first();
+    await expect.poll(() => card.getByRole("button", { name: "1 comment", exact: true }).count(), wait).toBe(1);
+    const thread = (await view(h, projectId)).threads[0]!;
+    const requests: (string | undefined)[] = [];
+    page.on("request", request => {
+      if (request.url() === h.origin + url(projectId) + "/operations" && request.method() === "POST") {
+        requests.push(operationKind(request.postDataJSON()));
+      }
+    });
+    await panel(page).getByRole("button", { name: "Post", exact: true }).click();
+    const move = panel(page).getByRole("button", { name: "Move draft to reply", exact: true });
+    await expect.poll(() => move.isVisible(), wait).toBe(true);
+    expect(await panel(page).getByRole("textbox").inputValue()).toBe(body);
+    expect(await mention.isChecked()).toBe(true);
+    expect(requests).toEqual([]);
+    await move.click();
+    await expect.poll(() => panel(page).locator(".comments-panel__messages").innerText(), wait).toContain("Peer discussion");
+    expect(await panel(page).getByRole("textbox").inputValue()).toBe(body);
+    expect(await mention.isChecked()).toBe(true);
+    expect(requests).toEqual([]);
+    await panel(page).getByRole("button", { name: "Post reply", exact: true }).click();
+    await expect.poll(() => panel(page).locator(".comments-panel__messages").innerText(), wait).toContain(body);
+    expect(requests).toEqual(["reply"]);
+    const after = await view(h, projectId);
+    expect(after.threads).toHaveLength(1);
+    expect(after.threads[0]).toMatchObject({ id: thread.id, messages: [
+      { body: "Peer discussion" }, { body, mentionActorIds: [h.actors.viewer!.principalId] },
+    ] });
+    await openList(page);
+    expect(await panel(page).locator("[data-comment-draft]").count()).toBe(0);
+    expect([...editor.errors, ...peer.errors]).toEqual([]);
+  });
+}, 180_000);
+
 it("#786 review: Undo keys typed into a comment reply never undo a Sorting move", async () => {
   await withReview(async (_h, { ids }, open) => {
     const { page, errors } = await open("editor");
