@@ -2973,12 +2973,13 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                         "presenter crop cannot combine with bar removal"
                     )
                 try:
+                    # crop_transform validates every dimension at runtime.
                     presenter_properties = crop_transform(
                         composition["presenterCrop"],
-                        reference.get("width"),
-                        reference.get("height"),
-                        self._v2_timeline.get("width"),
-                        self._v2_timeline.get("height"),
+                        cast(int, reference.get("width")),
+                        cast(int, reference.get("height")),
+                        cast(int, self._v2_timeline.get("width")),
+                        cast(int, self._v2_timeline.get("height")),
                     )
                 except (ValueError, TypeError) as error:
                     raise WorkflowV2Error("invalid presenter crop geometry") from error

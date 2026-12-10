@@ -381,7 +381,7 @@ def test_project_settings_defaults_parity() -> None:
 @pytest.mark.parametrize("stored", [False, True])
 def test_frozen_settings_own_compiler_background_and_framing(stored: bool) -> None:
     value = manifest()
-    settings = {
+    settings: dict[str, Any] = {
         "projectId": PROJECT,
         "schemaVersion": "authoring-project-settings/v2"
         if stored
@@ -469,7 +469,7 @@ class FakeVerifiedBarPort(FakePort):
         (build / "encoded-bars.json").write_text(json.dumps(BAR_EVIDENCE))
 
 
-BAR_EVIDENCE = {
+BAR_EVIDENCE: dict[str, Any] = {
     "schemaVersion": "encoded-bars-evidence/v1",
     "buildId": JOB,
     "manifestId": TARGET,
@@ -628,7 +628,7 @@ def test_loopback_bar_results_uses_scoped_route(
         return {"recorded": True}
 
     monkeypatch.setattr(transport, "_call", call)
-    report = {"changed": [], "skipped": []}
+    report: dict[str, Any] = {"changed": [], "skipped": []}
     transport.bar_results(JOB, 1, report)
     assert calls == [
         (

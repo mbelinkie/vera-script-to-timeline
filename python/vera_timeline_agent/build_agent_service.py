@@ -494,7 +494,7 @@ def project_bar_results(evidence: dict[str, Any], build_id: str) -> dict[str, An
         if (
             decision.get("decision") == "apply"
             and set(decision) == {"decision", "zoom"}
-            and type(zoom) in (int, float)
+            and (type(zoom) is int or type(zoom) is float)
             and 1 < zoom <= 1.4
         ):
             changed.append({**identity, "zoom": zoom})

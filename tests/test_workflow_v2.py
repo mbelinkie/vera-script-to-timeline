@@ -2750,10 +2750,14 @@ def test_video_source_with_still_treatment_gets_still_composition_properties(
     if mode != "legacy":
         # The new crop cases exercise the real still-source Append branch,
         # including its temporary source marks and cleanup.
+        def mark(*args: Any) -> bool:
+            marks.append(args)
+            return True
+
         adapter.media_by_source["source"] = SimpleNamespace(
             GetClipProperty=lambda name: "24" if name == "FPS" else None,
-            SetMarkInOut=lambda *args: marks.append(args) is None,
-            ClearMarkInOut=lambda *args: marks.append(args) is None,
+            SetMarkInOut=mark,
+            ClearMarkInOut=mark,
         )
         adapter._v2_sources["source"]["kind"] = "still"
         event["kind"] = "placeholder"
