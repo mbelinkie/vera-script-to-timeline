@@ -234,6 +234,7 @@ export function renderZ68(document, viewport, savedProject, { section = "all", p
     option.addEventListener("click", () => pick(option.getAttribute("data-xshow-opt")));
   }
   const radios = root.querySelectorAll("[data-xshow]")[0];
+  radios.setAttribute("role", "radiogroup"); // TL1107's role; the lift does not carry it.
   radios.addEventListener("keydown", event => {
     const step = /^Arrow(Right|Down)$/u.test(event.key) ? 1 : /^Arrow(Left|Up)$/u.test(event.key) ? 2 : 0;
     if (!step) return;

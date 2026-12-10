@@ -133,6 +133,7 @@ test("the view renders TL1107's labels and shapes at both sizes", () => {
       [option.getAttribute("data-xshow-opt"), option.getAttribute("aria-checked"), option.textContent]),
     [["notes", "false", "Notes (2)"], ["script", "true", "From the script (6)"], ["all", "false", "All (7)"]]);
     assert.equal(root.one("[data-xshow]").getAttribute("aria-label"), "Show in Stash");
+    assert.equal(root.one("[data-xshow]").getAttribute("role"), "radiogroup");
     assert.match(root.one("[data-breakdown]").textContent, /^From the script · 6 saved items/);
     assert.equal(root.one("[data-xsec]").getAttribute("aria-label"), "Original section");
     assert.deepEqual(root.querySelectorAll("option").map(option => option.textContent),
