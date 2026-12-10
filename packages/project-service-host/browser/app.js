@@ -3295,6 +3295,7 @@ async function rebaseSortingTrial(trial) {
   const focusRowId = active?.closest?.("[data-sorting-row-id]")?.dataset.sortingRowId;
   Object.assign(trial, { baseline: head.baseline, revision: head.revision, digest: head.digest,
     document: result.document, projection, movedRowIds: result.movedRowIds, conflict: null });
+  comments?.refreshTargets();
   sortingStatus("A collaborator's change was merged into this trial. Accept to save this order, or discard to keep the original.");
   // A redraw would unmount a narration editor that is mid-composition and lose
   // its input. The composition's end requests the forced redraw instead.
@@ -3340,6 +3341,7 @@ async function updateSortingDocument(trial, operations, result) {
   trial.operations = operations;
   trial.document = result.document;
   trial.movedRowIds = result.movedRowIds;
+  comments?.refreshTargets();
   return true;
 }
 
@@ -4926,9 +4928,15 @@ function scrollToDiscussionTarget(anchor) {
 }
 function flushNavigation() {
   if (!pendingNavigation || navigationBlocked()) return;
-  const anchor = pendingNavigation;
+  const { anchor, threadId } = pendingNavigation;
   pendingNavigation = null;
-  if (sortingTrial && !sortingTrial.preview) renderEditor();
+  if (!comments?.canNavigate(threadId, anchor)) return;
+  if (sortingTrial && !sortingTrial.preview) {
+    const rowId = anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId;
+    sortingTrial.expanded.clear();
+    sortingTrial.expanded.add(rowId);
+    renderEditor();
+  }
   scrollToDiscussionTarget(anchor);
 }
 comments = mountAuthoringComments({
@@ -4962,12 +4970,10 @@ comments = mountAuthoringComments({
     if (!row || !saved || JSON.stringify(row) !== JSON.stringify(saved)) return null;
     return binding.captureCommentAnchor(scriptDocument, anchor);
   },
-  focusTarget(anchor) {
-    const rowId = anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId;
+  focusTarget(anchor, threadId) {
     // D103: navigation never touches the trial's commands, undo, or order. It
     // only chooses which row is expanded, and redraws once nothing else owns the rows.
-    if (sortingTrial && !sortingTrial.preview) { sortingTrial.expanded.clear(); sortingTrial.expanded.add(rowId); }
-    pendingNavigation = anchor;
+    pendingNavigation = { anchor, threadId };
     if (navigationBlocked()) {
       if (editRefused) sortingStatus("Your unsaved text is kept. The discussion opens after you copy or discard it.");
       scheduleRender(true);
