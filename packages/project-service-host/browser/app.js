@@ -4969,7 +4969,9 @@ comments = mountAuthoringComments({
     // only targets still identical to the synchronized document are eligible.
     const row = basis.activeDraft.blocks.find(item => item.id === anchor.blockId);
     const saved = scriptDocument.activeDraft.blocks.find(item => item.id === anchor.blockId);
-    if (!row || !saved || JSON.stringify(row) !== JSON.stringify(saved)) return null;
+    // Persisted and live-tree rows can have different object key ordering.
+    // Compare all JSON values (including ordered tokens), not their encoding.
+    if (!row || !saved || !binding.sameCommentRow(row, saved)) return null;
     return binding.captureCommentAnchor(scriptDocument, anchor);
   },
   focusTarget(anchor, threadId) {
