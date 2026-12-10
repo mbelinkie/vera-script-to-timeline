@@ -1,0 +1,17 @@
+/* DF-50: r36's focus ring on editable prose (its global [contenteditable]:focus rule). */
+#z20-script [data-prose][contenteditable]:focus {
+  outline: 2px solid #b8933f;
+  outline-offset: 3px;
+  border-radius: 3px;
+}
+
+/* r36 footNotes while narration has focus (footNoteStyle). */
+#next-footer .z50-foot-note {
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  color: #c3c8d0;
+  text-wrap: pretty;
+  min-width: 0;
+}
+@media (max-width: 1024px) {
+  #next-footer .z50-foot-note { font-size: 11px; }
+}

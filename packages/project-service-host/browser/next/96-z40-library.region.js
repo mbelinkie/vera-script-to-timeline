@@ -1,5 +1,4 @@
-import * as controls from "./z40-library-controls-default.generated.js";
-import { mountLibrary, shouldMountLibrary } from "./z40-library.js";
+import { controlTemplates, mountLibrary, shouldMountLibrary } from "./z40-library.js";
 
 export default {
   id: "z40-library",
@@ -10,8 +9,10 @@ export default {
     "z40-library-controls-base.generated.css",
     "z40-library-quotes-list.generated.css",
     "z40-library-footage-list.generated.css",
+    "z40-library.css",
   ],
-  styleStates: ctx => shouldMountLibrary(ctx) ? [controls] : [],
+  // All three Show kinds, so picking one never fetches styles.
+  styleStates: ctx => shouldMountLibrary(ctx) ? Object.values(controlTemplates) : [],
   mount(ctx) {
     if (shouldMountLibrary(ctx)) mountLibrary(ctx);
   },
