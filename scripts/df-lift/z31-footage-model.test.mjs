@@ -105,6 +105,7 @@ test("duplicate row or footage placement identities fail closed; stale cue uses 
   const stale = fixture();
   stale.activeDraft.blocks[0].primaryVisualSequence.slots[1].boundaryBefore.anchor.quotedWord = "stale";
   assert.deepEqual(footageOccurrences(stale).slice(0,4).map(c => c.placementId), ["later","first","overlay","waiting"]);
-  assert.equal(footageOccurrences(stale)[0].ordinal, null);
+  // The shared r36 numbering puts a visual with no resolved start after every resolved one.
+  assert.equal(footageOccurrences(stale)[0].ordinal, 4);
   assert.deepEqual(footageOccurrences(saved()), []);
 });

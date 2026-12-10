@@ -77,6 +77,8 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
       };
     }));
   assert.deepEqual(actual.map(row => [row.id, row.text]), rows.map(row => [row.id, row.text]));
+  // DF-50: a writable session's narration rows are r36's editable textboxes.
+  const writable = await next.evaluate(async () => !!(await import("/next/app.js")).currentEdits());
   for (const [index, row] of rows.entries()) {
     const observed = actual[index];
     assert.equal(observed.left, row.id);
@@ -84,9 +86,11 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
     assert.equal(observed.rightProse, false);
     assert.equal(observed.block, row.id);
     assert.equal(observed.strip, row.id);
-    assert.equal(observed.readOnly, "true");
-    assert.match(observed.label, row.type === "direction" || row.plainDirection ? /^Stage direction: ./u : /^Narration: ./u);
-    assert.equal(observed.editable, false);
+    const editable = writable && row.type === "narration" && row.state === "active" && row.plainDirection !== true;
+    assert.equal(observed.readOnly, editable ? null : "true");
+    const kind = row.type === "direction" || row.plainDirection ? "Stage direction" : "Narration";
+    assert.match(observed.label, new RegExp("^" + kind + (editable ? ", editable" : "") + ": .", "u"));
+    assert.equal(observed.editable, editable);
     assert.ok(["preserve", "break-spaces"].includes(observed.whitespace), "saved paragraph whitespace " + row.id);
     for (const run of observed.whitespaceRuns) {
       assert.ok(["preserve", "break-spaces"].includes(run.collapse), "saved whitespace run " + row.id + ": " + JSON.stringify(run));
