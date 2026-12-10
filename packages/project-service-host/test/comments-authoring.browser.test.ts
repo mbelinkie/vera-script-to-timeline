@@ -7,6 +7,7 @@ import { compileTimelineV2 } from "@vera/contracts/compiler-core-v2";
 import type { CompilerDependenciesV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { CommentView } from "../../project-documents/src/comments.js";
 import { accountFixture } from "./account-fixture.js";
+import { ProjectCommentService } from "@vera/project-documents";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 const wait = { timeout: 15_000 };
@@ -348,7 +349,7 @@ const reviewWords = (text: string) => [...text.matchAll(/[^\s[\]]+/gu)].map(matc
   id: randomUUID(), value: match[0], startOffset: match.index, endOffset: match.index + match[0].length,
 }));
 /** A ten-row project (long enough to scroll) shared by test collaborators. */
-async function reviewProject(h: Fixture) {
+async function reviewProject(h: Fixture, sectionId?: string) {
   const projectId = randomUUID();
   const document = structuredClone(h.document);
   document.id = randomUUID(); document.projectId = projectId; document.title = "Synthetic review-round comments";
@@ -367,6 +368,8 @@ async function reviewProject(h: Fixture) {
     return row;
   });
   document.activeDraft.blocks = blocks;
+  if (sectionId) document.activeDraft.blocks.splice(7, 0, { type: "section", id: sectionId,
+    title: "Second act", orderKey: "row-07a", version: 1 });
   await h.documents.createProject(h.actors.owner!, { projectId, title: document.title, clientRequestId: randomUUID(), document });
   await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.editor!.principalId, "editor");
   await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.viewer!.principalId, "viewer");
@@ -1185,5 +1188,165 @@ it.each([1280, 1024])("#1047 Sorting drops deferred text navigation after eviden
     expect(await h.documents.getDocument(projectId, h.actors.owner!)).toEqual(before);
     expect(await view(h, projectId)).toEqual(accepted);
     expect([...viewer.errors, ...errors]).toEqual([]);
+  });
+}, 180_000);
+
+async function targetInViewport(target: Locator) {
+  await expect.poll(() => target.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    const bar = document.querySelector(".app-bar")!.getBoundingClientRect();
+    return rect.top >= bar.bottom - 1 && rect.top < innerHeight && rect.bottom > bar.bottom;
+  }), wait).toBe(true);
+}
+
+it("#1070 F3/F11: saved row and section gaps navigate and remain readable when orphaned", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    const sectionId = randomUUID();
+    const { projectId, ids } = await reviewProject(h, sectionId);
+    const service = new ProjectCommentService(h.pool, h.auth);
+    const rowThread = randomUUID(), sectionThread = randomUUID();
+    for (const [index, threadId, afterBlockId, beforeBlockId, body] of [
+      [0, rowThread, ids[5]!, ids[6]!, "Saved row gap"],
+      [1, sectionThread, ids[6]!, sectionId, "Saved section gap"],
+    ] as const) {
+      await service.applyOperation(projectId, h.actors.owner!, {
+        expectedCommentRevision: index, clientMutationId: randomUUID(), operation: {
+          kind: "create", threadId, messageId: randomUUID(), body, mentionActorIds: [],
+          anchor: { kind: "between_blocks", afterBlockId, beforeBlockId },
+        },
+      });
+    }
+    expect((await view(h, projectId)).threads.map(t => t.attachment.status)).toEqual(["attached", "attached"]);
+    browser = await chromium.launch();
+    const { page, errors } = await actor(browser, h, "editor", projectId);
+    const heading = page.locator('.script-section-heading[data-section-id="' + sectionId + '"]');
+    const row = rowOf(page, ids[6]!);
+    const gap = (target: Locator) => target.getByRole("button", { name: "Gap discussion", exact: true });
+    await expect.poll(() => gap(row).count(), wait).toBe(1);
+    await expect.poll(() => gap(heading).count(), wait).toBe(1);
+    await gap(row).click();
+    await expect.poll(() => panel(page).locator(".comments-panel__messages").innerText(), wait).toContain("Saved row gap");
+    await gap(heading).click();
+    await expect.poll(() => panel(page).locator(".comments-panel__messages").innerText(), wait).toContain("Saved section gap");
+    expect(await panel(page).locator("[data-discussion-heading]").innerText()).toBe("Gap before “Second act”");
+    for (const width of [1280, 1024]) {
+      await page.setViewportSize({ width, height: width === 1280 ? 800 : 768 });
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await panel(page).getByRole("button", { name: "Go to target" }).click();
+      await targetInViewport(heading);
+    }
+    await page.locator("#open-sorting").click();
+    const previous = rowOf(page, ids[0]!);
+    await previous.getByRole("button", { name: /^Expand/u }).click();
+    const before = await sortOrder(page);
+    await panel(page).getByRole("button", { name: "Go to target" }).click();
+    await targetInViewport(heading);
+    expect(await previous.getAttribute("class")).not.toContain("sorting-row--collapsed");
+    expect(await sortOrder(page)).toEqual(before);
+    expect(await page.locator("#sorting-undo").isEnabled()).toBe(false);
+    await page.locator("#sorting-discard").click();
+    await page.locator("#close-comments").click();
+    await row.hover();
+    await row.locator("[data-row-action-trigger]").click();
+    page.once("dialog", dialog => void dialog.accept());
+    await row.getByRole("menuitem", { name: "Delete row" }).click();
+    await saved(page);
+    await expect.poll(async () => (await view(h, projectId)).threads.map(t => t.attachment.status), wait).toEqual(["stale", "stale"]);
+    await expect.poll(() => gap(heading).count(), wait).toBe(0);
+    await openList(page);
+    const orphaned = panel(page).locator('[data-comment-group="orphaned"]');
+    await expect.poll(() => orphaned.count(), wait).toBe(1);
+    if (await orphaned.getAttribute("aria-expanded") === "false") await orphaned.click();
+    await panel(page).locator('[data-comment-thread="' + sectionThread + '"]').click();
+    expect(await panel(page).locator(".comments-panel__messages").innerText()).toContain("Saved section gap");
+    expect(await panel(page).getByRole("button", { name: "Go to target" }).count()).toBe(0);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 180_000);
+
+it("#1070 F9: Sorting scrolls offscreen row and card discussions at both widths", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const { page, errors } = await open("editor");
+    await commentOnRow(page, ids[8]!, "Far row");
+    await openList(page);
+    await commentOnCard(page, ids[9]!);
+    await post(page, "Far card");
+    const before = await h.documents.getDocument(projectId, h.actors.owner!);
+    const threads = (await view(h, projectId)).threads;
+    await openList(page);
+    await page.locator("#open-sorting").click();
+    await page.getByRole("button", { name: "Move Row 2 words up" }).click();
+    const order = [ids[1], ids[0], ...ids.slice(2)];
+    await expect.poll(() => sortOrder(page), wait).toEqual(order);
+    for (const width of [1280, 1024]) {
+      await page.setViewportSize({ width, height: width === 1280 ? 800 : 768 });
+      for (const thread of threads) {
+        const anchor = thread.attachment.anchor;
+        if (anchor.kind !== "block" && anchor.kind !== "card") throw new Error("Expected row or card");
+        const row = rowOf(page, anchor.blockId);
+        const target = anchor.kind === "card" ? row.locator(".visual-card").first() : row;
+        await openList(page);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await panel(page).locator('[data-comment-thread="' + thread.id + '"]').click();
+        await targetInViewport(target);
+        expect(await row.evaluate(el => {
+          const rect = el.getBoundingClientRect();
+          return rect.top < innerHeight && rect.bottom > document.querySelector(".app-bar")!.getBoundingClientRect().bottom;
+        })).toBe(true);
+        expect(await row.getAttribute("class")).not.toContain("sorting-row--collapsed");
+        expect(await sortOrder(page)).toEqual(order);
+        expect(await page.locator("#sorting-undo").isEnabled()).toBe(true);
+      }
+    }
+    expect(await h.documents.getDocument(projectId, h.actors.owner!)).toEqual(before);
+    expect(errors).toEqual([]);
+  });
+}, 180_000);
+
+it("#1070 F7: deleted deferred Sorting destination preserves the previously expanded row", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const { page, errors } = await open("editor");
+    const owner = await open("owner");
+    const target = ids[9]!, previous = ids[0]!;
+    await commentOnRow(page, target, "Deleted target");
+    const thread = (await view(h, projectId)).threads[0]!;
+    await openList(page);
+    await page.locator("#open-sorting").click();
+    await page.getByRole("button", { name: "Move Row 2 words up" }).click();
+    await expect.poll(() => sortOrder(page), wait).toEqual([ids[1], ids[0], ...ids.slice(2)]);
+    const expand = rowOf(page, previous).getByRole("button", { name: /^Expand/u });
+    if (await expand.count()) await expand.click();
+    // Preserve the old attached view until the real rebase is released.
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/sorting-trial", async route => { await gate; await route.continue(); });
+    await page.route("**/comments*", async route => { await gate; await route.continue(); });
+    try {
+      const rebase = page.waitForRequest("**/sorting-trial");
+      const gone = rowOf(owner.page, target);
+      await gone.hover();
+      await gone.locator("[data-row-action-trigger]").click();
+      owner.page.once("dialog", dialog => void dialog.accept());
+      await gone.getByRole("menuitem", { name: "Delete row" }).click();
+      await rebase;
+      await expect.poll(() => page.locator("#sorting-status").innerText(), wait).toContain("Merging a collaborator");
+      await panel(page).locator('[data-comment-thread="' + thread.id + '"]').click();
+      expect(await panel(page).getByRole("button", { name: "Go to target" }).count()).toBe(1);
+      expect(await rowOf(page, previous).getAttribute("class")).not.toContain("sorting-row--collapsed");
+      expect(await rowOf(page, target).getAttribute("class")).toContain("sorting-row--collapsed");
+    } finally { release(); }
+    await expect.poll(() => page.locator("#sorting-status").innerText(), wait).toContain("was merged into this trial");
+    await expect.poll(() => rowOf(page, target).count(), wait).toBe(0);
+    expect(await rowOf(page, previous).getAttribute("class")).not.toContain("sorting-row--collapsed");
+    expect(await sortOrder(page)).toEqual([ids[1], ids[0], ...ids.slice(2, -1)]);
+    await expect.poll(() => panel(page).getByRole("button", { name: "Go to target" }).count(), wait).toBe(0);
+    expect(await panel(page).locator(".comments-panel__messages").innerText()).toContain("Deleted target");
+    expect(await page.locator("#sorting-undo").isEnabled()).toBe(true);
+    expect([...errors, ...owner.errors]).toEqual([]);
   });
 }, 180_000);

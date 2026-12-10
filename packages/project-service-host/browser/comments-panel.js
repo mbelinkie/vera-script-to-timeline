@@ -47,7 +47,8 @@ export function scriptCommentLabel(document, anchor, cardLabel = () => "Visual",
         : null;
     return card ? cardLabel(card, block) : null;
   }
-  return commentRowLabel(block.text) || (block.type === "visual_only" ? "Visuals-only row" : "Whole row");
+  return commentRowLabel(block.type === "section" ? block.title : block.text) ||
+    (block.type === "section" ? "Section" : block.type === "visual_only" ? "Visuals-only row" : "Whole row");
 }
 
 function targetTitle(anchor, label) {

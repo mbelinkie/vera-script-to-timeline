@@ -7,6 +7,14 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const keyOf = intent => intent.kind === "create" ? JSON.stringify(["create", intent.anchor]) :
   JSON.stringify([intent.kind, intent.threadId]);
 
+// A saved gap points to the following block, which may be a section heading.
+export function discussionBlockElement(rows, block) {
+  if (!block) return undefined;
+  return block.type === "section"
+    ? [...rows.querySelectorAll(".script-section-heading[data-section-id]")].find(el => el.dataset.sectionId === block.id)
+    : [...rows.querySelectorAll("[data-row-id]")].find(el => el.dataset.rowId === block.id);
+}
+
 // Discussion UI has its own revision and lifetime. Nothing here writes the
 // authoring document or changes the operation log of a provisional Sorting trial.
 export function mountAuthoringComments({ sidebar, root, toggle, closeButton, feedback, rows, request,
@@ -418,7 +426,8 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
       if (thread.resolved || thread.attachment.status !== "attached") continue;
       const anchor = thread.attachment.anchor;
       if (!labelForAnchor(anchor, thread.attachment) || anchor.kind === "card") continue;
-      const row = rowElement(anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId);
+      const block = modelRow(model, anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId);
+      const row = discussionBlockElement(rows, block);
       if (!row) continue;
       const range = anchor.kind === "text" && commentDOMRange(narration(row), modelRow(model, anchor.blockId), anchor);
       // A model-valid collapsed row may not have a DOM range yet.
