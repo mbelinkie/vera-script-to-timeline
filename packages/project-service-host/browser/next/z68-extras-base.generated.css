@@ -7135,7 +7135,7 @@
 [data-df-family="z68-extras"][data-df-variant="1280x800"] [data-df-node="0.1.0.1.2.0"] {
   -webkit-font-smoothing: antialiased;
   align-content: normal;
-  align-items: flow-start;
+  align-items: flex-start;
   align-self: auto;
   aspect-ratio: auto;
   background-attachment: scroll;
@@ -10715,7 +10715,7 @@
 [data-df-family="z68-extras"][data-df-variant="1280x800"] [data-df-node="0.1.0.2.2.0"] {
   -webkit-font-smoothing: antialiased;
   align-content: normal;
-  align-items: flow-start;
+  align-items: flex-start;
   align-self: auto;
   aspect-ratio: auto;
   background-attachment: scroll;
@@ -19442,7 +19442,7 @@
 [data-df-family="z68-extras"][data-df-variant="1280x800"] [data-df-node="0.1.1.1.2.0"] {
   -webkit-font-smoothing: antialiased;
   align-content: normal;
-  align-items: flow-start;
+  align-items: flex-start;
   align-self: auto;
   aspect-ratio: auto;
   background-attachment: scroll;
@@ -28571,7 +28571,7 @@
 [data-df-family="z68-extras"][data-df-variant="1280x800"] [data-df-node="0.1.2.1.2.0.0"] {
   -webkit-font-smoothing: antialiased;
   align-content: normal;
-  align-items: flow-start;
+  align-items: flex-start;
   align-self: auto;
   aspect-ratio: auto;
   background-attachment: scroll;
@@ -33583,7 +33583,7 @@
 [data-df-family="z68-extras"][data-df-variant="1280x800"] [data-df-node="0.1.3.1.2.0"] {
   -webkit-font-smoothing: antialiased;
   align-content: normal;
-  align-items: flow-start;
+  align-items: flex-start;
   align-self: auto;
   aspect-ratio: auto;
   background-attachment: scroll;
@@ -43580,7 +43580,7 @@
 [data-df-family="z68-extras"][data-df-variant="1024x768"] [data-df-node="0.1.0.1.2.0"] {
   -webkit-font-smoothing: antialiased;
   align-content: normal;
-  align-items: flow-start;
+  align-items: flex-start;
   align-self: auto;
   aspect-ratio: auto;
   background-attachment: scroll;
@@ -47160,7 +47160,7 @@
 [data-df-family="z68-extras"][data-df-variant="1024x768"] [data-df-node="0.1.0.2.2.0"] {
   -webkit-font-smoothing: antialiased;
   align-content: normal;
-  align-items: flow-start;
+  align-items: flex-start;
   align-self: auto;
   aspect-ratio: auto;
   background-attachment: scroll;
@@ -55887,7 +55887,7 @@
 [data-df-family="z68-extras"][data-df-variant="1024x768"] [data-df-node="0.1.1.1.2.0"] {
   -webkit-font-smoothing: antialiased;
   align-content: normal;
-  align-items: flow-start;
+  align-items: flex-start;
   align-self: auto;
   aspect-ratio: auto;
   background-attachment: scroll;
@@ -65016,7 +65016,7 @@
 [data-df-family="z68-extras"][data-df-variant="1024x768"] [data-df-node="0.1.2.1.2.0.0"] {
   -webkit-font-smoothing: antialiased;
   align-content: normal;
-  align-items: flow-start;
+  align-items: flex-start;
   align-self: auto;
   aspect-ratio: auto;
   background-attachment: scroll;
@@ -70028,7 +70028,7 @@
 [data-df-family="z68-extras"][data-df-variant="1024x768"] [data-df-node="0.1.3.1.2.0"] {
   -webkit-font-smoothing: antialiased;
   align-content: normal;
-  align-items: flow-start;
+  align-items: flex-start;
   align-self: auto;
   aspect-ratio: auto;
   background-attachment: scroll;
