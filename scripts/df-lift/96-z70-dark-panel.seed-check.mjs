@@ -50,9 +50,9 @@ async function assertPanel(next, viewport, cue) {
   assert.equal(await root.getAttribute("data-df-variant"), viewport);
   assert.equal(await root.locator("h3").innerText(), cue.source.researchSelection.title);
   assert.equal(await root.getAttribute("aria-labelledby"), await root.locator("h3").getAttribute("id"));
-  assert.equal(await root.locator("button").count(), 1);
+  assert.equal(await root.locator('button[data-f="fclose"]').count(), 1);
   assert.equal(await root.evaluate(el => getComputedStyle(el).pointerEvents), "none");
-  const close = root.locator("button");
+  const close = root.locator('button[data-f="fclose"]');
   assert.equal(await close.getAttribute("aria-disabled"), "true");
   assert.equal(await close.getAttribute("tabindex"), "-1");
   assert.equal(await close.isDisabled(), true);
@@ -60,7 +60,10 @@ async function assertPanel(next, viewport, cue) {
   assert.deepEqual(await root.locator("[data-df-node]").evaluateAll(nodes =>
     nodes.filter(el => getComputedStyle(el).pointerEvents !== "none")
       .map(el => el.getAttribute("data-df-node"))), [], "all lifted descendants must be pointer-transparent");
-  assert.equal(await root.locator('[data-df-node="0.1"]').evaluate(el => el.children.length), 0);
+  const body = root.locator(':scope > :nth-child(2)[data-z71-music-body]');
+  assert.equal(await body.count(), 1);
+  assert.equal(await body.getAttribute("data-z71-music-body"), cue.id);
+  assert.ok(await body.evaluate(el => el.children.length > 0));
   assert.equal(await next.locator("#next-frame > " + selector).count(), 1);
   assert.deepEqual(await next.locator("#next-body-row").evaluate(el =>
     [...el.children].map(child => child.id || child.getAttribute("role"))),
@@ -105,7 +108,7 @@ export default {
       await ready(next, frame, saved);
       await assertPanel(next, viewport, cue);
       const before = requests.length, beforeFrames = frames.length, musicUrl = next.url();
-      await next.locator(selector + " button").evaluate(button => {
+      await next.locator(selector + ' button[data-f="fclose"]').evaluate(button => {
         button.focus();
         if (document.activeElement === button) throw Error("Disabled music close acquired focus");
         button.click();
