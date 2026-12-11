@@ -16,7 +16,7 @@ import re
 import stat
 from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from fractions import Fraction
 from itertools import pairwise
@@ -26,6 +26,13 @@ from time import perf_counter
 from typing import Any, TypeGuard, cast
 
 from . import lower_third_native, native_image_motion, quote_box_native
+from .presenter_still_crop import crop_transform, valid_crop
+from .quote_template_registry import (
+    QuoteRegistryError,
+    QuoteTemplateRegistry,
+    ev24_profile,
+    local_quote_template_registry,
+)
 from .row_timeline_map import make_row_timeline_map, observe_item_details
 from .studio_spike import _project_settings, _still_source_frame_duration
 from .transition_delivery_v2 import (
@@ -134,6 +141,8 @@ class VerifiedPackageV2:
     view: dict[str, Any]
     attestation: dict[str, Any]
     prepared_motion_sources: frozenset[str] = frozenset()
+    quote_project_id: str = ""
+    quote_bindings: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _digest(payload: bytes) -> str:
@@ -582,7 +591,64 @@ def load_verified_package_v2(path: Path, expected_sha256: str) -> VerifiedPackag
     )
     if _inventory(root) != inventory:
         raise WorkflowV2Error("package changed while it was being loaded")
-    return VerifiedPackageV2(root, manifest, view, attestation, prepared_motion_sources)
+    return VerifiedPackageV2(
+        root,
+        manifest,
+        view,
+        attestation,
+        prepared_motion_sources,
+        document.get("projectId", ""),
+        dependencies.get("quoteBoxTemplateBindings", []),
+    )
+
+
+def _admit_quote_templates(
+    package: VerifiedPackageV2, registry: QuoteTemplateRegistry | None
+) -> dict[tuple[str | None, str], quote_box_native.InstalledQuoteTemplate]:
+    """Resolve every used pin against the live private registry before mutation."""
+    admitted: dict[tuple[str | None, str], quote_box_native.InstalledQuoteTemplate] = {}
+    for event in package.view["events"]:
+        if event.get("kind") != "quote_box":
+            continue
+        quote = event["v2Event"]["quoteBox"]
+        project_revision = quote.get("templateProjectRevisionId")
+        revision = quote["templateRevision"]
+        key = (project_revision, revision)
+        if key in admitted:
+            continue
+        try:
+            if project_revision is None:
+                if revision not in {
+                    quote_box_native.QUOTE_BOX_TEMPLATE_REVISION,
+                    quote_box_native.QUOTE_BOX_SETTING_SHA256,
+                }:
+                    raise WorkflowV2Error(
+                        "quote box legacy template revision is not the installed pin"
+                    )
+                template = quote_box_native.InstalledQuoteTemplate(
+                    quote_box_native.verify_installed_quote_box_setting(),
+                    ev24_profile(),
+                )
+            else:
+                registry = registry or local_quote_template_registry()
+                record = registry.resolve_pin(
+                    package.quote_project_id, project_revision, revision
+                )
+                matches = [
+                    binding
+                    for binding in package.quote_bindings
+                    if binding.get("projectRevisionId") == project_revision
+                ]
+                if matches != [record.frozen_binding()]:
+                    raise WorkflowV2Error(
+                        "native quote receipt differs from frozen template binding"
+                    )
+                template = registry.installed_template(record)
+            template.verify()
+        except (QuoteRegistryError, quote_box_native.QuoteBoxNativeError) as error:
+            raise WorkflowV2Error(str(error)) from error
+        admitted[key] = template
+    return admitted
 
 
 def _validate_receipt(
@@ -1249,6 +1315,10 @@ def _picture_supported(event_kind: object, picture: object, source_kind: str) ->
             and composition.get("verticalAlignment") == "center"
             and composition.get("backgroundColor") == "#000000"
             and composition.get("motionPreset") == "none"
+            and (
+                "presenterCrop" not in composition
+                or valid_crop(composition["presenterCrop"])
+            )
         )
     if kind == "slate":
         return (
@@ -1294,8 +1364,9 @@ def _native_treatment_supported(
 
 
 def _requires_native_otio(view: Mapping[str, Any]) -> bool:
+    # Quote graphics can use direct placement when picture and audio allow it.
     return any(
-        event.get("kind") in {"music", "quote_box"}
+        event.get("kind") == "music"
         or (
             isinstance(event.get("pictureTreatment"), Mapping)
             and "imageMotion" in event["pictureTreatment"]
@@ -2389,8 +2460,10 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         self.expected_events: dict[str, Mapping[str, Any]] = {}
         self.expected_stamps: dict[str, str] = {}
         self.expected_properties: dict[str, dict[str, Any]] = {}
-        self.expected_quote_boxes: dict[str, dict[str, str | int]] = {}
-        self.quote_box_setting_path: Path | None = None
+        self.expected_quote_boxes: dict[str, quote_box_native.QuoteBoxBinding] = {}
+        self.quote_templates: dict[
+            tuple[str | None, str], quote_box_native.InstalledQuoteTemplate
+        ] = {}
         self.lower_third_setting_path: Path | None = None
         self.expected_fades: dict[str, dict[str, int]] = {}
         self.expected_source_ranges: dict[str, tuple[int, int]] = {}
@@ -2704,28 +2777,28 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         quote_box = original.get("quoteBox") if isinstance(original, Mapping) else None
         if not isinstance(quote_box, Mapping):
             raise WorkflowV2Error("quote box has no frozen per-use values")
+        project_revision = quote_box.get("templateProjectRevisionId")
         revision = quote_box.get("templateRevision")
-        if revision not in {
-            quote_box_native.QUOTE_BOX_TEMPLATE_REVISION,
-            quote_box_native.QUOTE_BOX_SETTING_SHA256,
-        }:
-            raise WorkflowV2Error(
-                "quote box template revision is not the installed pin"
-            )
-        setting = self.quote_box_setting_path
-        if setting is None:
-            setting = quote_box_native.verify_installed_quote_box_setting()
+        if not isinstance(revision, str) or (
+            project_revision is not None and not isinstance(project_revision, str)
+        ):
+            raise WorkflowV2Error("quote box has an invalid frozen template pin")
+        key = (project_revision, revision)
+        template = self.quote_templates.get(key)
+        if template is None:
+            raise WorkflowV2Error("quote box has no admitted exact template")
         self.assert_current_target()
         try:
             binding = quote_box_native.configure_quote_box(
                 item,
-                setting,
+                template.setting,
                 quote_box,
                 timeline_height=self._v2_timeline["height"],
+                profile=template.profile,
             )
         except quote_box_native.QuoteBoxNativeError as error:
             raise WorkflowV2Error(str(error)) from error
-        self.expected_quote_boxes[cast(str, event["id"])] = dict(binding.values)
+        self.expected_quote_boxes[cast(str, event["id"])] = binding
 
     def _bind_imported_media(self, view: Mapping[str, Any]) -> None:
         sources = cast(list[Mapping[str, Any]], view["sources"])
@@ -2951,6 +3024,33 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         compose_as_still = isinstance(
             source_record, Mapping
         ) and _uses_still_composition(event, source_kind)
+        presenter_properties: dict[str, float] = {}
+        picture = event.get("pictureTreatment")
+        if isinstance(picture, Mapping) and picture.get("kind") == "still":
+            composition = picture.get("composition")
+            if isinstance(composition, Mapping) and "presenterCrop" in composition:
+                reference = picture.get("reference")
+                bar_removal = event.get("barRemoval")
+                if not compose_as_still or not isinstance(reference, Mapping):
+                    raise WorkflowV2Error("presenter crop needs a bound still")
+                if (
+                    isinstance(bar_removal, Mapping)
+                    and bar_removal.get("decision") == "apply"
+                ):
+                    raise WorkflowV2Error(
+                        "presenter crop cannot combine with bar removal"
+                    )
+                try:
+                    # crop_transform validates every dimension at runtime.
+                    presenter_properties = crop_transform(
+                        composition["presenterCrop"],
+                        cast(int, reference.get("width")),
+                        cast(int, reference.get("height")),
+                        cast(int, self._v2_timeline.get("width")),
+                        cast(int, self._v2_timeline.get("height")),
+                    )
+                except (ValueError, TypeError) as error:
+                    raise WorkflowV2Error("invalid presenter crop geometry") from error
         marked = False
         try:
             if still_media:
@@ -3027,6 +3127,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 "FlipX": False,
                 "FlipY": False,
             }
+            expected_properties.update(presenter_properties)
         bar_removal = event.get("barRemoval")
         if isinstance(bar_removal, Mapping) and bar_removal.get("decision") == "apply":
             if not getattr(self, "_bar_removal_runtime_enabled", False):
@@ -3502,8 +3603,10 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                     )
                                 quote_box_native.verify_quote_box(
                                     item,
-                                    quote_expected,
+                                    quote_expected.values,
                                     timeline_height=self._v2_timeline["height"],
+                                    profile=quote_expected.profile,
+                                    expected_panel_height=quote_expected.panel_height,
                                 )
                             except quote_box_native.QuoteBoxNativeError:
                                 discrepancies.append("quote-box")
@@ -4259,6 +4362,7 @@ def run_workflow_delivery_v2(
     stage_observer: Callable[[str, float, bool], None] | None = None,
     existing_project: str | None = None,
     qualified_route: object | None = None,
+    quote_template_registry: QuoteTemplateRegistry | None = None,
 ) -> dict[str, Any]:
     """Preflight/build one new target, optionally in the named open project."""
     result: dict[str, Any] = {
@@ -4311,14 +4415,11 @@ def run_workflow_delivery_v2(
         has_quote_boxes = any(
             event.get("kind") == "quote_box" for event in view["events"]
         )
-        quote_box_setting: Path | None = None
-        if action == "build" and has_quote_boxes:
-            try:
-                quote_box_setting = (
-                    quote_box_native.verify_installed_quote_box_setting()
-                )
-            except quote_box_native.QuoteBoxNativeError as error:
-                raise WorkflowV2Error(str(error)) from error
+        quote_templates = (
+            _admit_quote_templates(package, quote_template_registry)
+            if action == "build" and has_quote_boxes
+            else {}
+        )
         has_lower_thirds = any(
             event.get("kind") == "lower_third" for event in view["events"]
         )
@@ -4668,7 +4769,7 @@ def run_workflow_delivery_v2(
             binding["requirementKey"]: binding
             for binding in manifest["preparationBindings"]
         }
-        cast(Any, adapter).quote_box_setting_path = quote_box_setting
+        cast(Any, adapter).quote_templates = quote_templates
         cast(Any, adapter).lower_third_setting_path = lower_third_setting
         cast(Any, adapter)._v2_transition_plans = transition_plans
 

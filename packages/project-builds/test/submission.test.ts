@@ -395,6 +395,10 @@ describe("transactionally frozen submission from #380 and #379", () => {
     expect(frozen.snapshot_digest).toBe(result.snapshotDigest);
     const readback = await h.status().get(h.projectId, h.viewer, result.jobId);
     expect(readback.selectedSources).toHaveLength(2);
+    expect(readback.appliedSettings).toMatchObject({
+      hideEncodedBars: false, imageMotionDefault: null, visualOnlyStillDurationMs: null,
+      presenterImage: { stillContentHash: null },
+    });
     expect(JSON.stringify(readback)).not.toContain("documentJson");
     expect(readback.events.map((e) => e.status)).toEqual(["queued"]);
     expect(readback.leaseEpoch).toBe(0);
@@ -790,6 +794,70 @@ describe("epoch-CAS durable status and independently classified evidence", () =>
     expect((await inspected.frozenForAgent(agent, job.jobId, 1)).mode).toBe("studio");
   });
 
+  it("stages bounded bar results only for enabled builds and reads them after exact package proof", async () => {
+    const h = await buildHarness();
+    const off = await h.submissions.submit(h.projectId, h.producer, h.intent());
+    const agent = await h.pair();
+    const stageKey = "verifying_import_package";
+    const receiptDigest = d("bar-package");
+    const status = h.status({ inspect: async (_db, _project, _job, stage, digest) => ({
+      kind: "verified_package", stageKey: stage, receiptDigest: digest,
+      outputDigest: d("verified-package"), verificationDigest: d("independent-package-check"),
+    }) });
+    const progress = { leaseEpoch: 1, status: "running" as const, stageKey, receiptDigest, reasonCode: null };
+    const report = {
+      changed: [{ eventId: randomUUID(), sourceId: randomUUID(), zoom: 1.2 }],
+      skipped: [{ eventId: randomUUID(), sourceId: randomUUID(), reason: "insufficient_evidence" }],
+    };
+    await status.claim(agent, off.jobId);
+    await status.appendProgress(agent, off.jobId, progress);
+    await expect(status.reportBarResults(agent, off.jobId, 1, report)).rejects.toMatchObject({ status: 409 });
+    expect((await status.get(h.projectId, h.viewer, off.jobId)).barHiding).toBeNull();
+    await h.documents.putSettings(h.projectId, h.producer, {
+      expectedSettingsRevision: 1, clientMutationId: randomUUID(),
+      settings: { ...h.settings, hideEncodedBars: true },
+    });
+    const job = await h.submissions.submit(h.projectId, h.editor, h.intent());
+    await status.claim(agent, job.jobId);
+    await expect(status.reportBarResults(agent, job.jobId, 1, report)).rejects.toMatchObject({ status: 409 });
+    await status.appendProgress(agent, job.jobId, progress);
+    await expect(status.reportBarResults(agent, job.jobId, 2, report)).rejects.toMatchObject({ status: 409 });
+    for (const malformed of [
+      { ...report, extra: true },
+      { ...report, changed: [{ ...report.changed[0], zoom: 1 }] },
+      { ...report, changed: [{ ...report.changed[0], zoom: 1.401 }] },
+      { ...report, skipped: [{ ...report.skipped[0], reason: "not a code" }] },
+      { ...report, skipped: [{ ...report.skipped[0], eventId: report.changed[0]!.eventId }] },
+      { ...report, skipped: [{ ...report.skipped[0], sourceId: "not-an-id" }] },
+      { ...report, changed: Array.from({ length: 1001 }, () => ({ ...report.changed[0], eventId: randomUUID() })) },
+    ]) await expect(status.reportBarResults(agent, job.jobId, 1, malformed)).rejects.toMatchObject({ status: 400 });
+    await h.db.query("UPDATE vera_project_members SET role='viewer' WHERE project_id=$1 AND actor_id=$2",
+      [h.projectId, h.editor.principalId]);
+    await expect(status.reportBarResults(agent, job.jobId, 1, report)).rejects.toMatchObject({ status: 403 });
+    await h.db.query("UPDATE vera_project_members SET role='editor' WHERE project_id=$1 AND actor_id=$2",
+      [h.projectId, h.editor.principalId]);
+    await status.reportBarResults(agent, job.jobId, 1, report);
+    await status.reportBarResults(agent, job.jobId, 1, report);
+    await expect(status.reportBarResults(agent, job.jobId, 1, { ...report, skipped: [] }))
+      .rejects.toMatchObject({ status: 409 });
+    expect((await status.get(h.projectId, h.viewer, job.jobId)).barHiding).toBeNull();
+    // An unrelated proof cannot reveal staged results.
+    const unrelated = d("unrelated-package");
+    await status.appendProgress(agent, job.jobId, { ...progress, receiptDigest: unrelated });
+    const synthetic = h.status({ inspect: async (_db, _project, _job, stage, digest) => ({
+      kind: "synthetic", stageKey: stage, receiptDigest: digest,
+      outputDigest: d("unrelated"), verificationDigest: d("synthetic-proof"),
+    }) });
+    await synthetic.inspectEvidence(agent, job.jobId, 1, stageKey, unrelated);
+    expect((await status.get(h.projectId, h.viewer, job.jobId)).barHiding).toBeNull();
+    await status.inspectEvidence(agent, job.jobId, 1, stageKey, receiptDigest);
+    const view = await status.get(h.projectId, h.viewer, job.jobId);
+    expect(view.status).toBe("verified_package");
+    expect(view.barHiding).toEqual(report);
+    await expect(status.get(h.projectId, h.outsider, job.jobId)).rejects.toMatchObject({ status: 403 });
+    await expect(status.reportBarResults(agent, job.jobId, 1, report)).rejects.toMatchObject({ status: 409 });
+  });
+
   it("polls only project-scoped queued builds and refuses revoked agent identity", async () => {
     const h = await buildHarness();
     const ready = await h.submissions.submit(h.projectId, h.producer, h.intent());
@@ -801,6 +869,61 @@ describe("epoch-CAS durable status and independently classified evidence", () =>
       .rejects.toMatchObject({ status: 401 });
     await h.pairing.revokeAgent(h.projectId, h.producer, agent.agentId);
     await expect(h.status().pollQueued(agent)).rejects.toMatchObject({ status: 401 });
+  });
+
+  it("projects each build's frozen settings and refuses a queued old settings snapshot", async () => {
+    const h = await buildHarness();
+    const still = {
+      mediaReferenceId: randomUUID(), artifactId: randomUUID(), artifactVersion: 1,
+      contentHash: d("presenter"), projectRelativeLocator: "media/still.png",
+      width: 1920, height: 1080,
+      provenance: { origin: "local_import" as const, originalFilename: "still.png" },
+    };
+    // Keep the actual v1 row, including a still but no stored crop.
+    await h.documents.putSettings(h.projectId, h.producer, {
+      expectedSettingsRevision: 1, clientMutationId: randomUUID(),
+      settings: { ...h.settings, presenterStill: still, visualOnlyStillDurationMs: 3000,
+        imageMotionDefault: { mode: "none" }, hideEncodedBars: true },
+    });
+    const first = await h.submissions.submit(h.projectId, h.producer, h.intent());
+    const agent = await h.pair();
+    const defaults = {
+      videoFormat: { frameRate: "23.976", resolution: "1920x1080", audioSampleRateHz: 48000 },
+      imageBackground: { mode: "black" },
+      presenterImage: {
+        stillContentHash: null,
+        wide: { zoomPercent: 100, centerX: 0.5, centerY: 0.5 },
+        tight: { zoomPercent: 240, centerX: 0.48, centerY: 0.27 },
+      },
+      hideEncodedBars: true, imageMotionDefault: { mode: "none" }, visualOnlyStillDurationMs: 3000,
+    };
+    const original = await h.status().get(h.projectId, h.viewer, first.jobId);
+    expect(original.appliedSettings).toEqual(defaults);
+    const background = { mode: "solid" as const, color: "#336699" };
+    const edited = await h.documents.patchSetting(h.projectId, h.producer, {
+      baseSettingsRevision: original.settingsRevision, clientMutationId: randomUUID(),
+      setting: "imageBackground", value: background,
+    });
+    const framingProfile = {
+      stillContentHash: still.contentHash,
+      wide: { zoomPercent: 125, centerX: 0.3, centerY: 0.4 },
+      tight: { zoomPercent: 250, centerX: 0.7, centerY: 0.6 },
+    };
+    await h.documents.patchSetting(h.projectId, h.producer, {
+      baseSettingsRevision: edited.settingsRevision, clientMutationId: randomUUID(),
+      setting: "presenterImage", value: { presenterStill: still, framingProfile },
+    });
+    const second = await h.submissions.submit(h.projectId, h.producer, h.intent());
+    expect((await h.status().get(h.projectId, h.viewer, second.jobId)).appliedSettings).toEqual({
+      ...defaults, imageBackground: background, presenterImage: framingProfile,
+    });
+    await expect(h.status().claim(agent, first.jobId))
+      .rejects.toMatchObject({ code: "stale_snapshot", status: 409 });
+    const old = await h.status().get(h.projectId, h.viewer, first.jobId);
+    expect(old.appliedSettings).toEqual(defaults);
+    expect(old.settingsDigest).toBe(original.settingsDigest);
+    expect(old.status).toBe("stale_snapshot");
+    await h.status().claim(agent, second.jobId);
   });
 
   it("rejects stale head before claim and retains the refusal after service restart", async () => {

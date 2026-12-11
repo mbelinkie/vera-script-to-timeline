@@ -1273,7 +1273,8 @@ function fakeResearchCatalog() {
     transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false,
     // #919: a revised current range and a fuller transcript workspace than the cue-only default.
     selectionOverride: undefined as undefined | Partial<ReturnType<typeof researchCandidate>["selection"]>,
-    transcriptOverride: undefined as unknown, extraClips: [] as unknown[] };
+    transcriptOverride: undefined as unknown, extraClips: [] as unknown[],
+    clipExtras: {} as Record<string, unknown> };
   const request: typeof fetch = (input, init) => {
     const { pathname, searchParams } = new URL(input instanceof Request ? input.url : String(input));
     const bearer = (init?.headers as Record<string, string> | undefined)?.Authorization;
@@ -1385,7 +1386,7 @@ function fakeResearchCatalog() {
           ] },
       }));
     }
-    const clip = { ...candidate, hiddenBearer: RESEARCH_SECRET,
+    const clip = { ...candidate, ...state.clipExtras, hiddenBearer: RESEARCH_SECRET,
       video: { ...candidate.video, hiddenBearer: RESEARCH_SECRET },
       selection: { ...candidate.selection, hiddenBearer: RESEARCH_SECRET } };
     if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips`) return Promise.resolve(Response.json([clip, ...state.extraClips]));
@@ -1409,13 +1410,15 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
   const authorizeTimelineProject = vi.fn((id: string, action: "view_document" | "edit_document" = "view_document") =>
     id === TIMELINE_PROJECT && (action === "view_document" || action === "edit_document")
       ? Promise.resolve() : Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
-  const projects = vi.fn<(request: Request) => Promise<Response>>(() =>
-    Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 })));
+  const projects = vi.fn<(request: Request) => Promise<Response>>((request) =>
+    Promise.resolve(new URL(request.url).pathname === `/v1/projects/${TIMELINE_PROJECT}/quote-template-options`
+      ? Response.json({ projectId: TIMELINE_PROJECT, settings: null, choices: [] })
+      : Response.json({ error: "unexpected_project_route" }, { status: 500 })));
   const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, {
     catalog: fake.catalog, authorizeTimelineProject,
   }, false, authorizeTimelineProject, media);
   const browser = async (path: string, opts: {
-    method?: "GET" | "POST" | "DELETE"; session?: string; launch?: string;
+    method?: "GET" | "POST" | "PUT" | "DELETE"; session?: string; launch?: string;
     origin?: string; site?: string; marker?: string; body?: unknown; signal?: AbortSignal;
   } = {}) => await host.handle(new Request(`${origin}/authoring/${path}`, {
     method: opts.method ?? "GET",
@@ -1426,7 +1429,7 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
       ...(opts.session ? { "X-VERA-Session": opts.session } : {}),
       ...(opts.launch ? { "X-VERA-Launch": opts.launch } : {}),
     },
-    ...(opts.method === "POST" ? { body: JSON.stringify(opts.body ?? {}) } : {}),
+    ...(opts.method === "POST" || opts.method === "PUT" ? { body: JSON.stringify(opts.body ?? {}) } : {}),
   })) as Response;
   const session = await browser("session", { method: "POST", launch: host.launchCode });
   expect(session.status).toBe(200);
@@ -1480,6 +1483,21 @@ describe("same-origin, independently authorized Research catalog", () => {
       call.bearer === `Bearer ${RESEARCH_SECRET}`)).toBe(true);
     expect(h.projects).not.toHaveBeenCalled();
     expect(JSON.stringify(clips)).not.toContain(RESEARCH_SECRET);
+  });
+
+  it("passes the clip's logged notes and labels (DF-41 card title and chips), bounded, and nothing else", async () => {
+    const h = await researchBrowserRequests();
+    h.fake.state.clipExtras = { notes: "  Harbor mouth, tide running out ", tags: ["Tide change", " Wide "] };
+    const [listed] = (await (await h.read(clipList)).json() as { clips: Array<Record<string, unknown>> }).clips;
+    expect(listed).toEqual({ ...researchCandidate(), notes: "Harbor mouth, tide running out", tags: ["Tide change", "Wide"] });
+    expect((await (await h.read(detail)).json() as { clip: unknown }).clip).toEqual(listed);
+    for (const clipExtras of [{ notes: 7, tags: "Tide change" }, { notes: "", tags: [] },
+      { notes: "x".repeat(501), tags: ["ok", 3] }, { notes: "\u0000", tags: Array.from({ length: 41 }, (_, i) => `t${i}`) },
+      { tags: ["x".repeat(81)] }]) {
+      h.fake.state.clipExtras = clipExtras;
+      const [clip] = (await (await h.read(clipList)).json() as { clips: unknown[] }).clips;
+      expect(clip).toEqual(researchCandidate());
+    }
   });
 
   it("accepts mixed-case UUIDs in read-only Research routes without bypassing membership", async () => {
@@ -2078,6 +2096,42 @@ describe("protected Research quote placement", () => {
       speakerName: "Edited speaker", speakerTitle: "Edited title", citationText: "Edited citation" });
     expect(replaced.document.stashResearchItems).toBeUndefined();
     expect(h.fake.calls.every(({ method }) => method === "GET")).toBe(true);
+  });
+
+  it("#647 forwards only authenticated quote settings routes and pins the exact new-use revision", async () => {
+    const h = await researchBrowserRequests();
+    const route = `projects/${TIMELINE_PROJECT}/quote-template-options`;
+    const settingsRoute = `projects/${TIMELINE_PROJECT}/settings`;
+    expect((await h.browser(route)).status).toBe(401);
+    expect((await h.read(route, { site: "cross-site" })).status).toBe(403);
+    expect((await h.read(route, { method: "PUT" })).status).toBe(404);
+    expect((await h.read(route + "?other=1")).status).toBe(404);
+    expect((await h.read(settingsRoute, { method: "POST" })).status).toBe(404);
+    expect(h.projects).not.toHaveBeenCalled();
+    const choice = { projectId: TIMELINE_PROJECT, projectRevisionId: "revision_" + "a".repeat(24),
+      settingSha256: "sha256:" + "b".repeat(64), displayName: "Separate", revisionLabel: "2", attribution: "separate" };
+    const settings = { projectId: TIMELINE_PROJECT, quoteTemplateProjectRevisionId: choice.projectRevisionId };
+    const options = { projectId: TIMELINE_PROJECT, settings: { settings }, choices: [choice] };
+    h.projects.mockResolvedValueOnce(Response.json(options));
+    expect(await (await h.read(route)).json()).toEqual(options);
+    expect(h.projects.mock.calls[0]![0].headers.get("authorization")).toBe(`Bearer ${privateToken}`);
+    h.projects.mockResolvedValueOnce(Response.json({ revision: 2 }));
+    expect((await h.read(settingsRoute, { method: "PUT", body: { settings } })).status).toBe(200);
+    h.projects.mockResolvedValueOnce(Response.json(options));
+    const response = await h.read("research-quote-insert", { method: "POST", body: quoteRequest() });
+    expect(response.status).toBe(200);
+    const result = await response.json() as CommandResult;
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const row = result.document.activeDraft.blocks[0] as NarrationBlockV2;
+    expect(row.overlayEvents[0]!.quoteBox).toMatchObject({
+      templateRevision: choice.settingSha256, templateProjectRevisionId: choice.projectRevisionId,
+    });
+    h.projects.mockResolvedValueOnce(Response.json({ ...options, choices: [] }));
+    const refused = await h.read("research-quote-insert", { method: "POST", body: quoteRequest() });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: "quote_template_unavailable" });
+    h.projects.mockResolvedValueOnce(Response.json({ ...options, choices: [{ ...choice, projectId: randomUUID() }] }));
+    expect((await h.read("research-quote-insert", { method: "POST", body: quoteRequest() })).status).toBe(409);
   });
 
   it("lists a slim quote DTO and assembles one edit from the exact current quote", async () => {

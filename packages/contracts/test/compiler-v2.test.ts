@@ -4047,6 +4047,46 @@ describe("pure v2 compiler", () => {
       .toMatchObject([{ recordRange: { startFrame: 24, endFrame: 96 } }]);
   });
 
+  it("projects only the selected temporary presenter crop bound to the effective still", () => {
+    const project = stillReference(id(50), id(51), "project.svg", "assets/project/presenter.svg");
+    const override = stillReference(id(54), id(55), "override.svg", "assets/script/override.svg");
+    const wide = { zoomPercent: 100, centerX: 0.5, centerY: 0.5 };
+    const tight = { zoomPercent: 240, centerX: 0.48, centerY: 0.27 };
+    for (const framing of [undefined, "wide", "tight"] as const) {
+      for (const binding of ["absent", "default", "match", "mismatch", "override-match"] as const) {
+        const doc = presenterDocument();
+        const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+        const slot = row.primaryVisualSequence!.slots[0]!;
+        if (slot.kind !== "content" || slot.payload.kind !== "on_camera") throw new Error("expected presenter");
+        if (framing) slot.payload.framing = framing;
+        const deps = dependencies();
+        deps.occurrenceResolutions = [];
+        deps.preparedMedia = [];
+        deps.authoringDefaults.presenterStill = project;
+        if (binding === "mismatch" || binding === "override-match") {
+          doc.scriptSettings = { presenterStillOverride: override };
+        }
+        if (binding !== "absent") {
+          deps.authoringDefaults.presenterFraming = {
+            wide, tight,
+            ...(binding === "default" ? {} : { stillContentHash: binding === "override-match" ? override.contentHash : project.contentHash }),
+          };
+        }
+        const compiled = compileTimelineV2(doc, deps);
+        if (!compiled.ok) throw new Error(JSON.stringify(compiled));
+        const treatment = compiled.manifest.events.find(event => event.kind === "placeholder")?.pictureTreatment;
+        if (treatment?.kind !== "still") throw new Error("expected temporary still");
+        if (binding === "absent" || binding === "mismatch") {
+          expect(treatment.composition).not.toHaveProperty("presenterCrop");
+        } else {
+          expect(treatment.composition.presenterCrop).toEqual({
+            framing: framing ?? "wide", ...(framing === "tight" ? tight : wide),
+          });
+        }
+      }
+    }
+  });
+
   it("freezes presenter-still fallback, project default, and a distinct script override", () => {
     const cases = [
       { name: "presenter-still-fallback", project: null, override: null, locator: "assets/vera/generic-torso-v1.svg" },
@@ -4875,6 +4915,31 @@ describe("Quote box compiler bindings", () => {
     const problem = compiled.report.diagnostics.find((item) => item.entity.id === overlayId);
     expect(problem?.message).toContain("must stay on a video track below");
   });
+
+  it.each(["ready", "missing", "wrong-project", "wrong-sha", "duplicate", "legacy-only"] as const)(
+    "requires the exact registered quote binding: %s", (mode) => {
+      const { doc, deps, overlayId } = quoteBoxFixture();
+      const quote = (doc.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!.quoteBox!;
+      const revision = "revision_" + "a".repeat(24);
+      const setting = digest("separate attribution template");
+      Object.assign(quote, { templateProjectRevisionId: revision, templateRevision: setting });
+      const binding = { projectId: doc.projectId, projectRevisionId: revision, settingSha256: setting,
+        packageDigest: digest("package"), profileDigest: digest("profile"), receiptDigest: digest("receipt") };
+      if (mode !== "legacy-only") deps.quoteBoxTemplateBindings = mode === "missing" ? [] : [binding];
+      if (mode === "wrong-project") binding.projectId = id(99);
+      if (mode === "wrong-sha") binding.settingSha256 = quoteBoxRevision;
+      if (mode === "duplicate") deps.quoteBoxTemplateBindings!.push({ ...binding, receiptDigest: digest("other receipt") });
+      const compiled = compileTimelineV2(doc, deps);
+      if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+      expect(compiled.report.status).toBe(mode === "ready" ? "ready" : "blocked");
+      const event = compiled.manifest.events.find((item) => item.kind === "quote_box");
+      expect(event).toMatchObject({ quoteBox: quote, trackId: "quote-graphics" });
+      if (mode !== "ready") {
+        const code = ["missing", "legacy-only"].includes(mode) ? "QUOTE_BOX_TEMPLATE_MISSING" : "QUOTE_BOX_TEMPLATE_MISMATCH";
+        expect(compiled.report.diagnostics.some(({ code: actual, entity }) => actual === code && entity?.id === overlayId)).toBe(true);
+      }
+    },
+  );
 
   it("keeps the quote event visible in the report while blocking a missing installed template", () => {
     const { doc, deps } = quoteBoxFixture();

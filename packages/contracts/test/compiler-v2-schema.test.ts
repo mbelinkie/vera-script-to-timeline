@@ -140,6 +140,25 @@ describe("v2 compiler, timeline, and build report contracts", () => {
     expectValid(validateReport, report);
   });
 
+  it("requires closed, SHA-bound quote template receipt metadata", () => {
+    const dependencies = readFixture<Record<string, unknown>>("compiler-dependencies-v2.json");
+    const hash = "sha256:" + "a".repeat(64);
+    const binding = { projectId: (dependencies.document as Record<string, unknown>).projectId,
+      projectRevisionId: "revision_" + "b".repeat(24), settingSha256: hash,
+      packageDigest: hash, profileDigest: hash, receiptDigest: hash };
+    dependencies.quoteBoxTemplateBindings = [binding];
+    expectValid(validateDependencies, dependencies);
+    for (const invalid of [
+      { ...binding, receiptDigest: undefined },
+      { ...binding, settingSha256: "not-a-hash" },
+      { ...binding, projectRevisionId: "not-a-revision" },
+      { ...binding, path: "/private/setting" },
+    ]) {
+      dependencies.quoteBoxTemplateBindings = [invalid];
+      expect(validateDependencies(dependencies)).toBe(false);
+    }
+  });
+
   it("accepts a signed, qualified video transition while leaving cut-only manifests byte-identical", () => {
     const manifest = readFixture<PackageTimelineManifestV2>("timeline-manifest-v2.json");
     const original = JSON.stringify(manifest);

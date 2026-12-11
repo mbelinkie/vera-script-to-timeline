@@ -243,6 +243,13 @@ describe("exact video format and native qualification", () => {
 });
 
 describe("per-setting project settings model", () => {
+  it("keeps the agent and project defaults fixture in parity", () => {
+    const { imageBackground, framingProfile, videoFormat } = PROJECT_SETTINGS_DEFAULTS;
+    expect({ imageBackground, framingProfile, videoFormat }).toEqual(JSON.parse(readFileSync(
+      new URL("../../../tests/data/project-settings-defaults.json", import.meta.url), "utf8",
+    )));
+  });
+
   it("upgrades legacy data immutably without materializing defaults or altering opaque hashes", () => {
     const old = legacySettings();
     const original = structuredClone(old);

@@ -27,6 +27,11 @@ from .v2_package import _compiler_hash
 
 _SOURCE_LIMIT = 8 * 1024**3
 _CHUNK = 1024 * 1024
+DEFAULT_IMAGE_BACKGROUND = {"mode": "black"}
+DEFAULT_PRESENTER_FRAMING = {
+    "wide": {"zoomPercent": 100, "centerX": 0.5, "centerY": 0.5},
+    "tight": {"zoomPercent": 240, "centerX": 0.48, "centerY": 0.27},
+}
 
 
 class FrozenInputRefusal(RuntimeError):
@@ -224,8 +229,20 @@ def checked_compiler_dependencies(
         else:
             defaults.pop("hideEncodedBars", None)
         _check_frozen_video_format(settings, raw["timeline"])
+        # Defaults deliberately have no still hash: only a stored profile is
+        # bound to one specific image. Raw compiler metadata cannot override
+        # the frozen settings, including when those settings are legacy v1.
+        defaults["imageBackground"] = settings.get(
+            "imageBackground", DEFAULT_IMAGE_BACKGROUND
+        )
+        defaults["presenterFraming"] = settings.get(
+            "framingProfile", DEFAULT_PRESENTER_FRAMING
+        )
+        projected = {**raw, "authoringDefaults": defaults}
+        if next(validator.iter_errors(projected), None) is not None:
+            raise FrozenInputRefusal("invalid frozen compiler defaults")
         return json.dumps(
-            {**raw, "authoringDefaults": defaults},
+            projected,
             sort_keys=True,
             separators=(",", ":"),
             allow_nan=False,

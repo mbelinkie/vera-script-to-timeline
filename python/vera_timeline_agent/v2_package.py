@@ -58,6 +58,7 @@ from vera_timeline_agent.presenter_warning_validation import (
     _stable_compiler_id,
     validate_temporary_presenter_report,
 )
+from vera_timeline_agent.quote_box_native import QUOTE_BOX_TEMPLATE_REVISION
 from vera_timeline_agent.source_audio_endpoint import endpoint_plan, endpoint_wav
 from vera_timeline_agent.still_credit import (
     TRACK_ID as STILL_CREDIT_TRACK_ID,
@@ -291,9 +292,12 @@ def _compiler_json_values(value: object, *, key: str | None = None) -> object:
     if isinstance(value, float):
         if key in {"fullGainDb", "gainDb"} and value == -0.1:
             return value
-        if key in {"focusX", "focusY", "scale"} and math.isfinite(value):
-            # ImageMotionV1 admits finite fractions.  JS canonicalJson writes
-            # integral 1.0 as 1, and other finite decimals unchanged.
+        image_motion_decimal = key in {"focusX", "focusY", "scale"} and math.isfinite(
+            value
+        )
+        presenter_crop_coordinate = key in {"centerX", "centerY"} and 0 <= value <= 1
+        if image_motion_decimal or presenter_crop_coordinate:
+            # JS canonicalJson writes integral 1.0 as 1.
             return int(value) if value.is_integer() and abs(value) < 1e21 else value
         if not math.isfinite(value) or not value.is_integer() or abs(value) > _MAX_SAFE:
             raise _error("compiler hash input is not a schema-supported safe integer")
@@ -1020,6 +1024,30 @@ def _validate_manifest_semantics(
         for overlay in block.get("overlayEvents", [])
         if "quoteBox" in overlay
     }
+    # Independently check the frozen metadata even if a ready report was supplied.
+    # Receipt authority and installed bytes are rechecked by the host/native path.
+    quote_bindings = dependencies.get("quoteBoxTemplateBindings", [])
+    for quote in authored_quotes.values():
+        revision = quote.get("templateProjectRevisionId")
+        if revision is None:
+            if (
+                quote["templateRevision"] != QUOTE_BOX_TEMPLATE_REVISION
+                or dependencies.get("quoteBoxTemplateRevision")
+                != QUOTE_BOX_TEMPLATE_REVISION
+            ):
+                raise _error("legacy quote box has no exact frozen EV24 revision")
+            continue
+        matches = [
+            binding
+            for binding in quote_bindings
+            if binding["projectRevisionId"] == revision
+        ]
+        if (
+            len(matches) != 1
+            or matches[0]["projectId"] != document["projectId"]
+            or matches[0]["settingSha256"] != quote["templateRevision"]
+        ):
+            raise _error("quote box has no exact frozen project template binding")
     authored_lower_thirds = {
         (block["id"], overlay["id"]): overlay["lowerThird"]
         for block in document["activeDraft"]["blocks"]
