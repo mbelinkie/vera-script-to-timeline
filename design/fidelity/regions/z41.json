@@ -496,7 +496,7 @@
     {
       "id": "s03.dfz-z41-footer-used-multiple.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r30",
       "reference": {
         "design": "s03-r36",
@@ -600,7 +600,7 @@
     {
       "id": "s03.dfz-z41-transcript-used-single-plain.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r30",
       "reference": {
         "design": "s03-r36",
@@ -652,7 +652,7 @@
     {
       "id": "s03.dfz-z41-transcript-unlabeled-plain.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r30",
       "reference": {
         "design": "s03-r36",
