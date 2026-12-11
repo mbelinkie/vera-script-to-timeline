@@ -68,11 +68,12 @@ function fixture(trailing = "") {
 }
 test("binds exact tokens and saved slots, keeps original nodes and all intervening text, and reverses owned mounts",()=>{
   const {root,prose,row,saved} = fixture();
-  const words = root.querySelectorAll("[data-w]");
+  const originalRuns = prose.children.flatMap(chunk=>chunk.children);
   const slot = row.primaryVisualSequence.slots[0];
   const original = prose.textContent;
   assert.deepEqual([...primaryOrdinals(row,saved.head.document)],[[slot.id,1]]);
   const mounted = mountAnnotations(root,saved,"1280x800");
+  const words = root.querySelectorAll("[data-w]");
   const caps = root.querySelectorAll("[data-z22-cap]");
   assert.deepEqual(caps.map(node=>[node.dataset.z22Slot,node.dataset.z22Token,node.dataset.z22Glyph]),
     [[slot.id,row.tokens[0].id,"⟦1"],[slot.id,row.tokens.at(-1).id,"1⟧"]]);
@@ -96,7 +97,7 @@ test("binds exact tokens and saved slots, keeps original nodes and all interveni
   assert.equal(root.querySelectorAll("[data-z22-row]").length,0);
   assert.ok(words.every(word=>word.dataset.z22Tail===undefined));
   assert.equal(prose.textContent,original);
-  assert.deepEqual(root.querySelectorAll("[data-w]"),words);
+  assert.deepEqual(prose.children.flatMap(chunk=>chunk.children),originalRuns);
 });
 test("no mismatched comment revision is painted and malformed token identity fails closed",()=>{
   const {root,prose,row,saved} = fixture();
@@ -105,7 +106,7 @@ test("no mismatched comment revision is painted and malformed token identity fai
   assert.equal(root.querySelectorAll("[data-z22-highlight]").length,0);
   assert.equal(root.querySelectorAll("[data-z22-cap]").length,2);
   mounted.dispose();
-  root.querySelectorAll("[data-w]")[1].dataset.w="wrong";
+  row.tokens[1].id="wrong";
   assert.throws(()=>mountAnnotations(root,saved,"1280x800"),/token mismatch/);
   assert.equal(root.querySelectorAll("[data-z22-row]").length,0);
   assert.equal(prose.textContent,row.text);
