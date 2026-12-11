@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -868,6 +869,33 @@ def narration_ceiling_frames(samples: int, sample_rate: int, rate: Fraction) -> 
     return -((-samples * rate) // sample_rate)
 
 
+def _check_still_background(
+    treatment: object, binding: JsonObject, defaults: JsonObject, timeline: JsonObject
+) -> None:
+    setting = defaults.get("imageBackground")
+    expected = (
+        setting
+        if isinstance(setting, dict)
+        and setting.get("mode") == "solid"
+        and isinstance(treatment, dict)
+        and treatment.get("kind") == "still_frame"
+        and treatment.get("framingPolicy") == "contain"
+        else None
+    )
+    actual = treatment.get("background") if isinstance(treatment, dict) else None
+    expected_binding = (
+        {**expected, "width": timeline["width"], "height": timeline["height"]}
+        if expected is not None
+        else None
+    )
+    if (
+        actual != expected
+        or binding.get("stillBackground") != expected_binding
+        or (expected is not None and binding.get("mode") != "derived_cfr")
+    ):
+        raise _error("still background differs from frozen intent or timeline binding")
+
+
 def _validate_manifest_semantics(
     document: JsonObject, dependencies: JsonObject, manifest: JsonObject
 ) -> None:
@@ -1353,6 +1381,9 @@ def _validate_manifest_semantics(
                 raise _error(
                     f"visual event {event_id} preparation binding is missing or stale"
                 )
+            _check_still_background(
+                treatment, binding, dependencies["authoringDefaults"], timeline
+            )
             if event.get("sourceTimeMapping") != binding.get("timeMapping"):
                 raise _error(
                     f"visual event {event_id} mapping differs from preparation"
@@ -2334,6 +2365,11 @@ def _validate_still_preparation(
     ):
         raise _error(f"prep {requirement_key} lacks verified PNG evidence")
 
+    solid_version = "one_solid_contain_png_frame_held_at_timeline_rate/v1"
+    if version != solid_version and any(
+        "stillBackground" in item for item in (inputs, binding, evidence)
+    ):
+        raise _error(f"prep {requirement_key} legacy receipt has solid background")
     if version == "one_png_frame_held_at_timeline_rate/v1":
         if binding.get("mode") != "verified_reuse" or source != delivered:
             raise _error(f"prep {requirement_key} lacks verified PNG reuse evidence")
@@ -2349,6 +2385,50 @@ def _validate_still_preparation(
             raise _error(f"prep {requirement_key} has invalid still normalization")
         if orientation >= 5:
             width, height = height, width
+    elif version == solid_version:
+        background = binding.get("stillBackground")
+        orientation = evidence.get("orientation")
+        normalizer = inputs.get("normalizerVersion")
+        if (
+            not isinstance(background, dict)
+            or set(background) != {"mode", "color", "width", "height"}
+            or background.get("mode") != "solid"
+            or not isinstance(background.get("color"), str)
+            or re.fullmatch(r"#[0-9a-f]{6}", background["color"]) is None
+            or type(background.get("width")) is not int
+            or type(background.get("height")) is not int
+            or not 1 <= background["width"] <= native_image_motion.MAX_STILL_EDGE
+            or not 1 <= background["height"] <= native_image_motion.MAX_STILL_EDGE
+            or background["width"] * background["height"]
+            > native_image_motion.MAX_STILL_PIXELS
+            or binding.get("mode") != "derived_cfr"
+            or source.get("codec") not in {"png", "mjpeg"}
+            or type(orientation) is not int
+            or not 1 <= orientation <= 8
+            or not isinstance(normalizer, str)
+            or not normalizer
+            or inputs.get("stillBackground") != background
+            or evidence.get("stillBackground") != background
+            or inputs.get("authorizationReference")
+            != binding.get("authorizationReference")
+            or identity_hash(inputs) != requirement_key
+        ):
+            raise _error(f"prep {requirement_key} has invalid solid still receipt")
+        width, height = background["width"], background["height"]
+        if record.get("commands") != [
+            [
+                "Pillow",
+                normalizer,
+                "EXIF transpose",
+                "RGB to sRGB if profiled",
+                "RGB PNG",
+                "solid contain LANCZOS centered/v1",
+                background["color"],
+                str(width),
+                str(height),
+            ]
+        ]:
+            raise _error(f"prep {requirement_key} has invalid solid still recipe")
     else:
         raise _error(f"prep {requirement_key} has an unsupported still receipt")
 
@@ -2512,6 +2592,34 @@ def _validate_preparations(
             _validate_still_preparation(
                 requirement_key, record, binding, source_probe, delivered_probe
             )
+        elif "stillBackground" in binding or "stillBackground" in inputs:
+            raise _error(
+                f"prep {requirement_key} solid background requires image probes"
+            )
+        if "stillBackground" in binding:
+            timeline = manifest.get("timeline")
+            if not isinstance(timeline, dict):
+                raise _error("solid still receipt requires timeline geometry")
+            source_ids = {
+                item["id"]
+                for item in manifest.get("sources", [])
+                if item.get("preparationRequirementKey") == requirement_key
+            }
+            visual_events = [
+                event
+                for event in manifest.get("events", [])
+                if event.get("kind") in {"primary_visual", "overlay_visual"}
+                and event.get("provenance", {}).get("sourceId") in source_ids
+            ]
+            if not visual_events:
+                raise _error("solid still receipt has no referencing visual event")
+            for event in visual_events:
+                _check_still_background(
+                    event.get("pictureTreatment"),
+                    binding,
+                    dependencies.get("authoringDefaults", {}),
+                    timeline,
+                )
         if mapping.get("sourceFrameMap") != descriptor.get(
             "sourceFrameMap"
         ) or mapping.get("mappingHash") != identity_hash(
@@ -2774,6 +2882,19 @@ def _still_credit_artifact(event: JsonObject, timeline: JsonObject) -> _InputArt
     )
 
 
+def _verify_solid_asset(
+    path: Path, expected_hash: str, preparation: _Preparation
+) -> None:
+    background = preparation.record["binding"].get("stillBackground")
+    if background is None:
+        return
+    dimensions = native_image_motion._verified_rgb_png_dimensions(
+        path, expected_hash, preparation.record["deliveredProbe"]
+    )
+    if dimensions != (background["width"], background["height"]):
+        raise _error("solid still delivered bytes are not the verified RGB canvas")
+
+
 def _media_artifacts(
     manifest: JsonObject,
     prepared: Mapping[str, _Preparation],
@@ -2794,7 +2915,10 @@ def _media_artifacts(
         for event in events.values()
         if event["kind"] in {"primary_visual", "overlay_visual"}
         and isinstance(event.get("pictureTreatment"), dict)
-        and "imageMotion" in event["pictureTreatment"]
+        and (
+            "imageMotion" in event["pictureTreatment"]
+            or "background" in event["pictureTreatment"]
+        )
     }
     expected_hashes: dict[str, tuple[str, str, str]] = {}
     source_usage: dict[str, set[str]] = defaultdict(set)
@@ -2973,6 +3097,9 @@ def _media_artifacts(
                 suffix = ".wav"
         if key.startswith("source:"):
             identity = _id_component(key.removeprefix("source:"), "source id")
+            prep = prepared.get(sources[identity].get("preparationRequirementKey", ""))
+            if prep is not None:
+                _verify_solid_asset(source_path, expected_hash, prep)
             # Studio 21.1.1.10 parses numeric runs anywhere in PNG filenames
             # as image sequences, even when followed by "-still". Give new
             # authored-motion stills a reversible alphabet-only UUID basename.
@@ -3550,6 +3677,13 @@ def _validate_delivery_view(
     }
     if set(sources) != expected_source_ids:
         raise _error("delivery view source set differs from its media events")
+    solid_still_source_ids = {
+        cast(str, event["provenance"]["sourceId"])
+        for event in manifest["events"]
+        if event["kind"] in {"primary_visual", "overlay_visual"}
+        and isinstance(event.get("pictureTreatment"), dict)
+        and "background" in event["pictureTreatment"]
+    }
     motion_still_source_ids = {
         cast(str, cast(JsonObject, event["provenance"])["sourceId"])
         for event in cast(list[JsonObject], manifest["events"])
@@ -3577,6 +3711,12 @@ def _validate_delivery_view(
         if source_id in quote_ids:
             named_as_expected = (
                 relative.name
+                == f"{native_image_motion.native_still_stem(source_id)}.png"
+            )
+        elif source_id in solid_still_source_ids:
+            named_as_expected = (
+                source.get("kind") == "still"
+                and relative.name
                 == f"{native_image_motion.native_still_stem(source_id)}.png"
             )
         elif source_id in motion_still_source_ids:
@@ -5320,6 +5460,9 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
         view_source = sources.get(source_id)
         if view_source is None:
             raise _error(f"manifest source {source_id} is absent from delivery view")
+        prep = prepared.get(source.get("preparationRequirementKey", ""))
+        if prep is not None:
+            _verify_solid_asset(project_root / view_source["path"], content_hash, prep)
         artifacts[artifact_key] = _InputArtifact(
             artifact_key,
             project_root / view_source["path"],
@@ -5470,6 +5613,15 @@ def _verify_package(project_root: Path) -> tuple[V2PackageVerification, JsonObje
         original_path = _safe_package_file(
             project_root, original_matches[0], f"original source {source_id}"
         )
+        prep = prepared.get(source.get("preparationRequirementKey", ""))
+        if (
+            prep is not None
+            and "stillBackground" in prep.record["binding"]
+            and not original_path.name.startswith(f"{source_id}.original.")
+        ):
+            raise _error(
+                f"solid still original {source_id} has a mismatched archive name"
+            )
         if _file_hash(original_path) != source["originalHash"]:
             raise _error(
                 f"package original bytes for {source_id} differ from manifest hash"
