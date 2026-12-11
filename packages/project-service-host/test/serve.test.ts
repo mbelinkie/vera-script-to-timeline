@@ -1421,7 +1421,8 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
       ? Promise.resolve() : Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
   const projects = vi.fn<(request: Request) => Promise<Response>>(() =>
     Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 })));
-  const catalog: AuthoringResearchCatalog = { ...fake.catalog };
+  // Keep the shared fake for tests that replace methods during a request.
+  const catalog: AuthoringResearchCatalog = omitMembers ? { ...fake.catalog } : fake.catalog;
   if (omitMembers) delete catalog.members;
   const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, {
     catalog, authorizeTimelineProject,
