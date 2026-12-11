@@ -267,5 +267,7 @@ test("a capture comparison uses the exception's approved size and paints a maske
   assert.deepEqual(accepted.pixels.acceptedSize, size);
   assert.deepEqual([...accepted.images.diff.data.subarray(8 * 4, 9 * 4)], [246, 247, 248, 255], "a masked strip is not painted as a difference");
   assert.equal(compareCaptures(design, app, { rectangles: [strip] }).pixels.geometryMatch, false, "no size exception: still a size difference");
-  assert.equal(compareCaptures(design, capture(flat(4, 4)), { sizes: [size], rectangles: [strip] }).pass, false, "any other size fails");
+  const wrong = compareCaptures(design, capture(flat(4, 4)), { sizes: [size], rectangles: [strip] });
+  assert.equal(wrong.pass, false, "any other size fails");
+  assert.deepEqual([...wrong.images.diff.data.subarray(8 * 4, 9 * 4)], [55, 114, 220, 255], "a rejected size still shows its extra rows");
 });

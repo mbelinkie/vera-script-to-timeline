@@ -687,7 +687,9 @@ export function compareCaptures(left, right, { rectangles = [], ignoreProperties
   });
   const stable = left.base.stable && right.base.stable;
   const pass = stable && pixels.pixelIdentical && structure.match && routes.every((route) => route.pass);
-  return { pass, stable, pixels, structure, routes, images: evidenceImages(leftPng, rightPng, rectangles) };
+  // Masks hide one-sided strips in the evidence only for an accepted size pair.
+  const images = evidenceImages(leftPng, rightPng, pixels.acceptedSize ? rectangles : []);
+  return { pass, stable, pixels, structure, routes, images };
 }
 
 function summarize(comparison) {
