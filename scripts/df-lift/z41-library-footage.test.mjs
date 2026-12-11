@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
-import { selectLibraryProject, savedLibraryUses, footageCatalogCards, readFootageCatalog } from "../../packages/project-service-host/browser/next/z41-library-data.js";
+import { selectLibraryProject, savedLibraryUses, footageCatalogCards, readFootageCatalog, labelColors, loggedDate } from "../../packages/project-service-host/browser/next/z41-library-data.js";
 import { renderFootageCard, mountLibraryFootage } from "../../packages/project-service-host/browser/next/z41-library-footage.js";
 import { readProject, readProjectSession } from "../../packages/project-service-host/browser/next/read-project.js";
 import descriptor from "../../packages/project-service-host/browser/next/97-z41-library-footage.region.js";
@@ -35,7 +35,7 @@ test("catalog identity, unplaced clips, cross-project and saved version usage", 
   const uses = savedLibraryUses(doc);
   const cards = footageCatalogCards(a,[clip,{...clip,id:d}],uses);
   assert.deepEqual(cards[0], {projectId:a,clipId:c,clipVersion:2,title:"Actual source",transcript:"<saved text>",startMs:100,endMs:2300,
-    loggedAt:null,scriptCount:2,stashCount:1,mediaUnavailable:true});
+    loggedAt:null,labels:[],scriptCount:2,stashCount:1,mediaUnavailable:true});
   assert.equal(cards[1].scriptCount,0);
   assert.equal(cards[1].stashCount,0);
   assert.deepEqual(footageCatalogCards(a,[clip,{...clip,id:d,createdAt:"2026-01-01T12:00:00Z"}]).map(c=>c.clipId),[d,c]);
@@ -49,6 +49,23 @@ test("catalog identity, unplaced clips, cross-project and saved version usage", 
   const [missing] = footageCatalogCards(a,[{id:c,projectId:a,version:1}]);
   assert.equal(missing.title,"Saved footage");
   assert.equal(missing.startMs,null);
+  // The logged note is the card's title (r36 f.title); labels are the clip's own tags.
+  const [noted] = footageCatalogCards(a,[{...clip,notes:"Harbor mouth",tags:["Tide change","Wide"]}]);
+  assert.equal(noted.title,"Harbor mouth");
+  assert.deepEqual(noted.labels,["Tide change","Wide"]);
+  assert.deepEqual(footageCatalogCards(a,[{...clip,notes:" ",tags:"Tide"}])[0].labels,[]);
+  assert.deepEqual(footageCatalogCards(a,[{...clip,tags:["ok",4]}])[0].labels,[]);
+});
+
+test("r36's label colours: R13_HUES in the order labels were first logged; r12 dates", () => {
+  const at = day => "2026-08-"+day+"T10:00:00Z";
+  const cards = footageCatalogCards(a,[{...clip,id:d,createdAt:at(12),tags:["Ferry","Tide change"]},
+    {...clip,createdAt:at("09"),tags:["Tide change"]}]);
+  assert.deepEqual(Object.fromEntries(labelColors(cards)),{"Tide change":"oklch(0.56 0.12 235)",Ferry:"oklch(0.56 0.12 75)"});
+  const many = footageCatalogCards(a,[{...clip,tags:Array.from({length:9},(_,i)=>"L"+i)}]);
+  assert.equal(labelColors(many).get("L8"),"oklch(0.56 0.12 235)");
+  assert.equal(loggedDate("2026-08-09T23:30:00.000Z"),"9 Aug 2026");
+  assert.equal(loggedDate(null),null);
 });
 
 test("attachment mirror counts once; independent attachment and audio count separately", () => {
@@ -136,7 +153,7 @@ test("Z41 catalog uses existing authorized GET closure only after valid saved re
 });
 
 class Node {
-  constructor(tag){ this.tag=tag; this.attrs={}; this.children=[]; }
+  constructor(tag){ this.tag=tag; this.attrs={}; this.children=[]; this.props={}; this.style={setProperty:(k,v)=>{this.props[k]=v;}}; }
   setAttribute(k,v){this.attrs[k]=v;}
   append(...children){for(const c of children){this.children.push(c);c.parent=this;}}
   remove(){if(this.parent){this.parent.children=this.parent.children.filter(c=>c!==this);this.parent=null;}}
@@ -145,20 +162,36 @@ class Node {
 const document = { createElementNS:(_ns,tag)=>new Node(tag),createTextNode:text=>({text}) };
 const walk = root=>[root,...(root.children??[]).flatMap(walk)];
 const content = root=>walk(root).filter(n=>Object.hasOwn(n,"text")).map(n=>n.text).join("");
-test("lifted DOM uses actual text, no search marks, labels or remote media, disabled actions",()=>{
-  for(const viewport of ["1280x800","1024x768"]) for(const count of [0,1,3]){
-    const card={...footageCatalogCards(a,[clip])[0],scriptCount:count,stashCount:1};
-    const root=renderFootageCard(document,viewport,card);
+const byAttr = (root,name) => walk(root).filter(n=>Object.hasOwn(n.attrs??{},name));
+test("r36 card text, labels, usage and no-picture thumbnail from the catalog; nothing remote",()=>{
+  for(const viewport of ["1280x800","1024x768"]) for(const [count,labels] of [[0,[]],[1,["Tide change"]],[3,["Ferry","Channel light"]]]){
+    const card={...footageCatalogCards(a,[{...clip,notes:"Harbor mouth",tags:labels,createdAt:"2026-08-12T09:00:00Z"}])[0],scriptCount:count,stashCount:1};
+    const colors=new Map(labels.map((l,i)=>[l,"oklch(0.56 0.12 "+[235,75][i]+")"]));
+    const root=renderFootageCard(document,viewport,card,colors);
     assert.equal(root.attrs["data-z41-card"],c);
     assert.equal(root.attrs["data-df-variant"],viewport);
-    assert.equal(content(root.querySelector("[data-ftitle]")),card.title);
-    assert.equal(content(root.querySelector("[data-ftr]")),card.transcript);
+    assert.equal(root.attrs["aria-label"],"Harbor mouth. "+(count?count===1?"Used once":"Used 3 times":"Not in the script yet")+". "+
+      (labels.length?"Labels: "+labels.join(", "):"No labels")+".");
+    assert.equal(content(root.querySelector("[data-ftitle]")),"Harbor mouth");
+    assert.equal(root.querySelector("[data-ftitle]").attrs["aria-label"],"Preview Harbor mouth at its logged range");
+    assert.equal(content(walk(root).find(n=>n.attrs?.["data-df-node"]==="0.0.1.1")),"2.2s · logged 12 Aug 2026");
+    // The transcript keeps r36's three runs; no trim is known, so the mark is empty.
+    assert.equal(content(root.querySelector("[data-ftr]")),"<saved text>");
+    assert.equal(content(root.querySelector("[data-ftrmark]")),"");
+    assert.deepEqual(byAttr(root,"data-flab").map(n=>content(n.children.find(x=>Object.hasOwn(x.attrs??{},"data-flabfilter")))),labels);
+    assert.deepEqual(byAttr(root,"data-flab").map(n=>n.children[0].props["background-color"]),labels.map(l=>colors.get(l)));
+    assert.equal(content(root.querySelector("[data-flabadd]")),"+ Label");
     assert.equal(Boolean(root.querySelector("[data-fpill]")),count>0);
-    if(count) assert.equal(content(root.querySelector("[data-fpill]")),"Used "+count+(count===1?" time":" times"));
-    assert.equal(root.querySelector("[data-flab]"),null);
+    if(count) assert.equal(content(root.querySelector("[data-fpill]")),count===1?"Used once":"Used 3 times");
+    assert.equal(content(root.querySelector("[data-fplace]")),"Place in script…");
+    assert.equal(root.querySelector("[data-fthumb]").attrs["data-z41-unwired"],"");
     for(const n of walk(root)){
-      if(n.tag==="button"){assert.equal(n.attrs.disabled,"");assert.equal(n.attrs["aria-disabled"],"true");}
-      assert.ok(!["img","video","audio","mark","a"].includes(n.tag));
+      if(n.tag==="button"){
+        assert.equal(n.attrs.disabled,undefined);
+        // Only the one-use pill does something now: it goes to the use in the script.
+        assert.equal(Object.hasOwn(n.attrs,"data-z41-unwired"),!(count===1&&Object.hasOwn(n.attrs,"data-fpill")));
+      }
+      assert.ok(!["img","video","audio","a"].includes(n.tag));
       assert.ok(Object.keys(n.attrs??{}).every(k=>!/^on|src|href|draggable/u.test(k)));
     }
   }
@@ -180,4 +213,10 @@ test("only Z40 slot, no duplicate owner, resize replaces owned cards and cleanup
   assert.equal(list.children[1].attrs["data-df-variant"],viewport);
   cleanup[0]();
   assert.deepEqual(list.children,[sentinel]);
+});
+
+test("the thumbnail's focus ring shows only on :focus-visible, not baked into the card at rest", async () => {
+  const css = await readFile(new URL("../../packages/project-service-host/browser/next/z41-library.css", import.meta.url), "utf8");
+  assert.match(css, /\[data-z41-card\] \[data-fthumb\] \{\s*outline: 3px none rgb\(231, 228, 221\);\s*outline-offset: 0;\s*\}/);
+  assert.match(css, /\[data-z41-card\] \[data-fthumb\]:focus-visible \{\s*outline: 2px solid #c49b50;\s*outline-offset: 2px;\s*\}/);
 });
