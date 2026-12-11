@@ -149,3 +149,44 @@ test("normalizing drops line numbers and blob ids, and keeps function context", 
   const patch = ["diff --git a/x b/x", "index 111..222 100644", "--- a/x", "+++ b/x", "@@ -3,0 +4 @@ fn", "+added", "-gone"].join("\n");
   assert.equal(normalizeOwnDiff(patch), ["diff --git a/x b/x", "--- a/x", "+++ b/x", "@@ fn", "+added", "-gone"].join("\n"));
 });
+
+test("a merge that moves the PR's line into another class method is not carried", async (t) => {
+  const r = repo(t);
+  const code = (getBody, delBody) => [
+    "class Controller {", "  handleGet() {", ...getBody, "  }", "",
+    "  handleDelete() {", ...delBody, "  }", "}",
+  ];
+  r.git("checkout", "-q", "main");
+  r.write("h.js", code(["  read();"], ["  remove();"]));
+  r.commit("handlers");
+  r.git("update-ref", "refs/remotes/origin/main", r.git("rev-parse", "main"));
+  r.git("checkout", "-q", "pr");
+  r.git("merge", "-q", "--no-edit", "origin/main");
+  r.write("h.js", code(["  read();"], ["  requireAuth();", "  remove();"]));
+  const auth = r.commit("auth on delete");
+  r.git("checkout", "-q", "main");
+  r.write("z.txt", ["later"]);
+  r.commit("main later");
+  r.git("update-ref", "refs/remotes/origin/main", r.git("rev-parse", "main"));
+  r.git("checkout", "-q", "pr");
+  r.git("merge", "-q", "--no-commit", "origin/main");
+  r.write("h.js", code(["  requireAuth();", "  read();"], ["  remove();"]));
+  const head = r.commit("merge main");
+  const result = await decide(head, gitRunner(r.dir), passOnly(auth));
+  assert.equal(result.carry, false);
+  assert.match(result.reason, /clean automatic merge/);
+});
+
+test("a manually resolved conflict still needs review when the normalized diff matches", async (t) => {
+  const r = repo(t);
+  r.git("checkout", "-q", "main");
+  r.write("a.txt", ["zero", "one", "two", "OTHER LINE", "three", "MAIN LINE", "four", "five"]);
+  r.commit("insert at the same spot");
+  r.git("update-ref", "refs/remotes/origin/main", r.git("rev-parse", "main"));
+  r.git("checkout", "-q", "pr");
+  assert.throws(() => r.git("merge", "-q", "--no-commit", "origin/main"));
+  r.write("a.txt", ["zero", "one", "two", "PR LINE", "OTHER LINE", "three", "MAIN LINE", "four", "five"]);
+  const result = await decide(r.commit("manual resolution"), gitRunner(r.dir), passOnly(r.reviewed));
+  assert.equal(result.carry, false);
+  assert.match(result.reason, /clean automatic merge/);
+});

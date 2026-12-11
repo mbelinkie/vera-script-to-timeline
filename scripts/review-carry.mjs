@@ -8,8 +8,8 @@
 // review statuses are copied to the new head. Anything else needs a review.
 // "The same": every added and removed line matches, in order, under the same
 // function-context header. Line numbers and `index` blob ids may differ,
-// since main may add lines around the PR's. A hand-resolved conflict could
-// still move a line within the same function; CI still runs on the new head.
+// since main may add lines around the PR's. To catch moves hidden by that
+// normalization, each merge tree must also match Git's clean two-parent merge.
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
@@ -68,6 +68,17 @@ export function gitRunner(cwd = process.cwd()) {
       const [, ...others] = parents(sha);
       return others.length > 0 && others.every((p) => ok("merge-base", "--is-ancestor", p, main));
     },
+    isCleanMerge: (sha) => {
+      const commits = parents(sha);
+      if (commits.length !== 2) return false;
+      try {
+        const expected = git("merge-tree", "--write-tree", ...commits).trim();
+        return expected === git("rev-parse", sha + "^{tree}").trim();
+      } catch {
+        // Conflicts and Git versions without --write-tree require fresh review.
+        return false;
+      }
+    },
     firstParent: (sha) => parents(sha)[0],
     onMain: (sha) => ok("merge-base", "--is-ancestor", sha, main),
     ownDiff: (sha) => {
@@ -86,6 +97,11 @@ export async function decide(head, git, reviewOf) {
   if (!found.reviewed) return { carry: false, reason: found.reason };
   if (git.ownDiff(found.reviewed) !== git.ownDiff(head)) {
     return { carry: false, reason: `the PR's own change differs from reviewed ${short(found.reviewed)}` };
+  }
+  for (const sha of found.merges) {
+    if (!git.isCleanMerge(sha)) {
+      return { carry: false, reason: `${short(sha)} is not a clean automatic merge` };
+    }
   }
   return { carry: true, ...found };
 }
