@@ -120,6 +120,39 @@ export default {
     await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).waitFor();
     await next.waitForFunction(id => document.activeElement?.id === id, rowMenuId);
 
+    // Crossing the compact breakpoint rebuilds the page scroller; every ⋯ still opens its menu there.
+    await next.setViewportSize({ width: 1024, height: 768 });
+    await next.locator('#z20-script [data-df-variant="1024x768"]').first().waitFor();
+    await button.click();
+    assert.equal(await next.locator("#next-page-scroller [data-cmt-rm]").count(), 1);
+    assert.equal(await focused(next), "stash");
+    await next.keyboard.press("Escape");
+    // A menu open while the viewport changes closes rather than being left behind.
+    await button.click();
+    await next.setViewportSize({ width: 1280, height: 800 });
+    await next.locator('#z20-script [data-df-variant="1280x800"]').first().waitFor();
+    assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
+    assert.equal(await button.getAttribute("aria-expanded"), "false");
+
+    // Typing, then clicking a ⋯: leaving the prose redraws the page under the press,
+    // and the menu still opens on the redrawn ⋯ with Stash focused.
+    const typed = await next.evaluate(() => globalThis.z57Edits().revision);
+    await prose.focus();
+    await prose.evaluate(element => {
+      const range = element.ownerDocument.createRange();
+      range.selectNodeContents(element);
+      range.collapse(false);
+      element.ownerDocument.getSelection().removeAllRanges();
+      element.ownerDocument.getSelection().addRange(range);
+    });
+    await next.keyboard.type(" ahoy");
+    await savedAfter(next, typed);
+    await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).click();
+    await next.locator("#next-page-scroller [data-cmt-rm]").waitFor({ timeout: 5_000 });
+    await next.waitForFunction(() => document.activeElement?.getAttribute("data-cmt-rm-item") === "stash");
+    assert.equal(await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).getAttribute("aria-expanded"), "true");
+    await next.keyboard.press("Escape");
+
     await next.goto(origin + "/next/?project=" + seed.document.projectId);
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
   },

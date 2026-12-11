@@ -69,11 +69,22 @@ export function renderRowMenu(document, viewport, name, items) {
   return menu;
 }
 
-/** Row ⋯ opens the menu; Escape, a press outside or a second press closes it. */
-export function mountRowMenu({ root, scroller, edits, viewport }) {
+// What outlives a remount. Every edit, and leaving prose after typing, redraws
+// every region (z50-typing remount), so a ⋯ pressed just before it, or a menu open
+// across it, reopens on the redrawn ⋯ (r36 keeps cmRM in state across renders).
+let carried = null;
+let pending = false;
+
+/**
+ * Row ⋯ opens the menu; Escape, a press outside, focus elsewhere or a second press
+ * closes it. `scroller()` is looked up on each open: DF-12 rebuilds the page scroller
+ * when the viewport crosses the compact breakpoint, and `onResize` closes the menu then.
+ */
+export function mountRowMenu({ root, scroller, edits, viewport, onResize = () => {} }) {
   const document = root.ownerDocument;
-  let open = null;
+  let open = null, pressed = null, pressedAt = 0;
   const buttons = () => root.querySelectorAll("[data-rowmenu]");
+  const buttonFor = rowId => [...buttons()].find(button => button.getAttribute("data-rowmenu") === rowId);
   for (const button of buttons()) {
     button.removeAttribute("data-z20-unwired");
     button.setAttribute("aria-expanded", "false");
@@ -90,32 +101,40 @@ export function mountRowMenu({ root, scroller, edits, viewport }) {
     const rowId = button.getAttribute("data-rowmenu");
     const saved = edits.state()?.document.activeDraft.blocks.find(block => block.id === rowId);
     const block = edits.state() && z20Blocks(edits.state().document).find(entry => entry.id === rowId);
-    if (!saved || !block) return;
+    const host = scroller();
+    if (!saved || !block || !host?.contains(button)) return;
     const menu = renderRowMenu(document, viewport(), quoted(block.name), rowMenuItems(saved));
-    const box = scroller.getBoundingClientRect();
-    const { top, left } = menuPlacement({ top: box.top, left: box.left, clientWidth: scroller.clientWidth,
-      scrollTop: scroller.scrollTop }, button.getBoundingClientRect());
+    const box = host.getBoundingClientRect();
+    const { top, left } = menuPlacement({ top: box.top, left: box.left, clientWidth: host.clientWidth,
+      scrollTop: host.scrollTop }, button.getBoundingClientRect());
     menu.style.top = top + "px";
     menu.style.left = left + "px";
-    scroller.append(menu);
+    menu.addEventListener("click", click);
+    host.append(menu);
     button.setAttribute("aria-expanded", "true");
     open = { menu, button, rowId, name: block.name };
     menu.querySelector("[data-cmt-rm-item]")?.focus();
   };
   const pick = (entry) => {
-    if (!open || entry.hasAttribute("data-z57-unwired")) return;
+    // One Stash at a time: a second pick before the first lands would name a row already gone.
+    if (!open || pending || entry.hasAttribute("data-z57-unwired")) return;
     const { rowId, name } = open;
     close(false);
+    pending = true;
     void edits.action(stashCommand(rowId), "Stash " + quoted(name), {
       undoFocus: { selector: "#rm-" + safeId(rowId) },
       after: { selector: "#next-z11-row2 [data-undo]" },
-    });
+    }).then(result => {
+      // Refused (or a conflict): nothing redraws, so focus goes back to the ⋯ as r36's cmRMClose does.
+      if (!result?.ok) document.getElementById("rm-" + safeId(rowId))?.focus();
+    }).finally(() => { pending = false; });
   };
   const click = (event) => {
     const button = event.target.closest?.("[data-rowmenu]");
     if (button && root.contains(button)) {
+      pressed = null;
       const same = open?.button === button;
-      close(false);
+      close(same);
       if (!same) show(button);
       return;
     }
@@ -123,6 +142,9 @@ export function mountRowMenu({ root, scroller, edits, viewport }) {
     if (entry) pick(entry);
   };
   const pointerdown = (event) => {
+    const button = event.target.closest?.("[data-rowmenu]");
+    pressed = button && root.contains(button) ? button.getAttribute("data-rowmenu") : null;
+    pressedAt = performance.now();
     if (open && !event.target.closest?.("[data-cmt-rm], [data-rowmenu]")) close(false);
   };
   // Focus moves to the trigger before its second click can toggle the menu.
@@ -130,21 +152,30 @@ export function mountRowMenu({ root, scroller, edits, viewport }) {
     if (open && event.target !== open.button && !open.menu.contains(event.target)) close(false);
   };
   const keydown = (event) => {
-    if (!open?.menu.contains(event.target)) return;
+    if (!open || !(open.menu.contains(event.target) || event.target === open.button)) return;
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); return; }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     const entries = [...open.menu.querySelectorAll("[data-cmt-rm-item]")];
-    const at = entries.indexOf(document.activeElement);
+    const at = entries.indexOf(document.activeElement), down = event.key === "ArrowDown";
     event.preventDefault();
-    entries[(at + (event.key === "ArrowDown" ? 1 : entries.length - 1) + (at < 0 ? 1 : 0)) % entries.length].focus();
+    entries[at < 0 ? (down ? 0 : entries.length - 1) : (at + (down ? 1 : entries.length - 1)) % entries.length].focus();
   };
-  scroller.addEventListener("click", click);
+  root.addEventListener("click", click);
   document.addEventListener("pointerdown", pointerdown, true);
   document.addEventListener("focusin", focusin, true);
   document.addEventListener("keydown", keydown, true);
+  onResize(() => close(false));
+  // A menu open (or a ⋯ pressed) when the last mount went away opens again here.
+  if (carried) {
+    const button = buttonFor(carried);
+    carried = null;
+    if (button) show(button);
+  }
   return () => {
+    // A press counts only while its click can still be on the way (a drag off the ⋯ never clicks).
+    carried = open?.rowId ?? (pressed && performance.now() - pressedAt < 1000 ? pressed : null);
     close(false);
-    scroller.removeEventListener("click", click);
+    root.removeEventListener("click", click);
     document.removeEventListener("pointerdown", pointerdown, true);
     document.removeEventListener("focusin", focusin, true);
     document.removeEventListener("keydown", keydown, true);

@@ -9,8 +9,7 @@ export default {
   mount(ctx) {
     if (!ctx.edits?.writable) return;
     const root = ctx.requireSlot("z20Root");
-    const scroller = ctx.document.getElementById("next-page-scroller");
-    if (!scroller) return;
-    ctx.defer(mountRowMenu({ root, scroller, edits: ctx.edits, viewport: ctx.viewport }));
+    const scroller = () => ctx.document.getElementById("next-page-scroller");
+    ctx.defer(mountRowMenu({ root, scroller, edits: ctx.edits, viewport: ctx.viewport, onResize: ctx.onResize }));
   },
 };

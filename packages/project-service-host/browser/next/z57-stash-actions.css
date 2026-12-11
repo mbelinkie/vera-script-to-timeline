@@ -15,6 +15,10 @@
 [data-df-lift="z57-row-item"][data-z57-unwired]:is(:hover, :focus-visible) {
   anchor-name: --z57-unwired;
 }
+/* Each item scopes the name, so a focused item and a hovered one each anchor their own note. */
+[data-df-lift="z57-row-item"][data-z57-unwired] {
+  anchor-scope: --z57-unwired;
+}
 [data-df-lift="z57-row-item"][data-z57-unwired]::after {
   content: "Not available yet";
   display: none;
