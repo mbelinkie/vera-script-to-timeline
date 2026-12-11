@@ -52,7 +52,7 @@ test("Z10 gate covers all eight regions at both sizes", { timeout: 900_000 }, as
   const report = JSON.parse(await readFile(path.join(evidence, "report.json"), "utf8"));
   assert.equal(report.results.length, 16);
   const markdown = ["## Z10 regional fidelity evidence", "",
-    "Gate diagnostics from the seeded /next/ project. Only role-producer is live; the presence-jonah fixture shares its r2 reference but has explicit synthetic presence. Other reachable states are synthetic presentations; the two viewer states are refused by the producer seed.", ""];
+    "Gate diagnostics from the seeded /next/ project. Only role-producer is live; the presence-jonah fixture shares its r3 reference but has explicit synthetic presence. Other reachable states are synthetic presentations; the two viewer states are refused by the producer seed.", ""];
   for (const id of ids) {
     for (const viewport of viewports) {
       const matches = report.results.filter((item) => item.region === id && item.viewport === viewport);
@@ -66,7 +66,7 @@ test("Z10 gate covers all eight regions at both sizes", { timeout: 900_000 }, as
       assertGateAppDiagnostic(region, result.app);
       if (region.status === "locked") assert.equal(result.app.pass, true, id);
       const entry = headerFixtureFor(region);
-      assert.ok(entry, "exact r2 fixture mapping");
+      assert.ok(entry, "exact r3 fixture mapping");
       markdown.push("### " + id + " — " + viewport,
         "- Gate: self " + result.selfCheck.summary + "; app " + (result.app.summary ?? result.app.reason), "");
 

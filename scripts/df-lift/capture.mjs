@@ -139,7 +139,9 @@ export async function capture(options) {
         const opened = await openDesign(browser, server, inputs.references, staged, legacyS03 ? {
           ...side, window: { width: 1600, height: 1000 },
           viewportSetup: { "1024x768": [{ action: "click", target: { role: "button", name: "1024 × 768", nth: 0 } }] },
-        } : side, viewport, options.allRows || options.frame || options.setup ? '[data-frame="1"]' : options.selector);
+        } : side, viewport, options.allRows || options.frame || options.setup ? '[data-frame="1"]' :
+          // A popup the state's own steps open (a tooltip, a panel) only exists after them.
+          side.setup?.length && stateFrame ? stateFrame : options.selector);
         try {
           // A setup click leaves the pointer on its target; park it so no :hover is recorded,
           // unless the setup (state book or recipe) hovers on purpose (z32 reselect).
