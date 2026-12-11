@@ -87,8 +87,8 @@ try {
   mutate("continuous parking", "if (continuous && !active.length && matches(parked)) return saved;",
     "if (!active.length && parked.length) return saved;",
     "loses parking proof on a parked edit even if reverted before the actual restore", /expected[\s\S]*undefined/iu);
-  mutate("raw span", "exactWordEvidence(owners[0]!, saved)?.raw === proof.raw",
-    "exactWordEvidence(owners[0]!, saved) !== null",
+  mutate("raw span", "const matches = (owners: NarrationBlockV2[]) => owners.length === 1 &&\n    owners[0]!.id === proof.rowId && exactWordEvidence(owners[0]!, saved)?.raw === proof.raw;",
+    "const matches = (owners: NarrationBlockV2[]) => owners.length === 1 && owners[0]!.id === proof.rowId;",
     "never reattaches a parked range returned with raw delimiters", stale);
   mutate("compact-note source provenance",
     'if (thread.attachment.status === "stale" && op.kind === "replace_document" && parked &&\n              op.stashNoteReturnsV1?.includes(parked.rowId)) {\n            const returned = followStashNoteCopy(state.document, document, thread.attachment, op.stashNoteReturnsV1);',
