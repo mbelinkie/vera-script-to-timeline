@@ -1400,16 +1400,16 @@ def _project_context(
             right = len(order) - 1 if gap[1] is None else order.index(gap[1])
             orphan_kinds[key] = "removed" if right == left + 1 else "unproven"
             if orphan_kinds[key] == "unproven":
-                # Moved anchors can destroy an otherwise recognizable gap.
-                # Consider the unmatched roster as a group, never as a row map.
-                remaining_old = [ident for ident, _ in old if ident not in mapping]
+                # A moved neighbor can break the old gap. Only a run still
+                # touching the same side of a surviving anchor is local.
+                # Require independent choices for all unmatched rows before
+                # retiring the orphan, without assigning the old take to any.
                 remaining_new = [
                     ident for ident in current_scripts if ident not in mapping.values()
                 ]
                 old_signatures = {passage_signature(script) for _, script in old}
                 if (
                     mapping
-                    and len(remaining_old) == len(remaining_new)
                     and remaining_new
                     and all(
                         passage_signature(current_scripts[ident])
@@ -1419,7 +1419,14 @@ def _project_context(
                     )
                 ):
                     replacement_gaps[key] = remaining_new
-                    review_regions.update(remaining_new)
+                    nearby = [
+                        ids
+                        for (before, after), ids in current_gaps.items()
+                        if (before is not None and before == gap[0])
+                        or (after is not None and after == gap[1])
+                    ]
+                    if len(nearby) == 1 and len(nearby[0]) == len(old_ids):
+                        review_regions.update(nearby[0])
         else:
             orphan_kinds[key] = "unproven"
             if new_ids and gap != (None, None):
