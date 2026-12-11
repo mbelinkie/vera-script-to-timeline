@@ -2927,7 +2927,7 @@
     {
       "id": "s03.dfz-footer.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r36",
       "reference": {
         "design": "s03-r36",
