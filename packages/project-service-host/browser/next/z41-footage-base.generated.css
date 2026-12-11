@@ -82,6 +82,7 @@
   background-attachment: scroll;
   background-blend-mode: normal;
   background-clip: border-box;
+  background-color: rgba(0, 0, 0, 0);
   background-image: none;
   background-origin: padding-box;
   background-position: 0% 0%;
@@ -4196,6 +4197,7 @@
   background-attachment: scroll;
   background-blend-mode: normal;
   background-clip: border-box;
+  background-color: rgba(0, 0, 0, 0);
   background-image: none;
   background-origin: padding-box;
   background-position: 0% 0%;

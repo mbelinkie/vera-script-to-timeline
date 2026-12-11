@@ -2662,7 +2662,12 @@ def test_unsupported_picture_treatment_fails_before_adapter(tmp_path: Path) -> N
     assert called is False
 
 
-def test_video_source_with_still_treatment_gets_still_composition_properties() -> None:
+@pytest.mark.parametrize(
+    "mode", ["legacy", "wide", "tight", "refused", "readback", "invalid", "bars"]
+)
+def test_video_source_with_still_treatment_gets_still_composition_properties(
+    mode: str,
+) -> None:
     calls: list[str] = []
 
     class Item:
@@ -2676,7 +2681,11 @@ def test_video_source_with_still_treatment_gets_still_composition_properties() -
         def SetProperties(self, properties: dict[str, Any]) -> bool:
             calls.append("scaling" if "Scaling" in properties else "properties")
             self.property_calls.append(dict(properties))
+            if mode == "refused" and "ZoomX" in properties:
+                return False
             self.properties.update(properties)
+            if mode == "readback" and "ZoomX" in properties:
+                self.properties["ZoomX"] = 1.0
             if "Scaling" in properties:
                 self.properties["AnchorPointX"] = 1119.12568
                 self.properties["AnchorPointY"] = 629.507
@@ -2708,13 +2717,17 @@ def test_video_source_with_still_treatment_gets_still_composition_properties() -
     adapter.pool = pool
     adapter._v2_sources = {"source": {"kind": "video"}}
     adapter._v2_tracks = ({"id": "video-track", "kind": "video", "index": 1},)
-    adapter._v2_timeline = {"width": 1920, "height": 1080}
+    adapter._v2_timeline = {
+        "width": 1920,
+        "height": 1080,
+        "frameRate": {"numerator": 24, "denominator": 1},
+    }
     adapter.expected_events = {}
     adapter.expected_stamps = {}
     adapter.expected_properties = {}
     adapter.expected_source_ranges = {}
     adapter.timeline_marker_stamps = {}
-    event = {
+    event: dict[str, Any] = {
         "id": "still-event",
         "kind": "primary_visual",
         "sourceId": "source",
@@ -2736,8 +2749,67 @@ def test_video_source_with_still_treatment_gets_still_composition_properties() -
         },
     }
 
+    marks: list[tuple[Any, ...]] = []
+    if mode != "legacy":
+        # The new crop cases exercise the real still-source Append branch,
+        # including its temporary source marks and cleanup.
+        def mark(*args: Any) -> bool:
+            marks.append(args)
+            return True
+
+        adapter.media_by_source["source"] = SimpleNamespace(
+            GetClipProperty=lambda name: "24" if name == "FPS" else None,
+            SetMarkInOut=mark,
+            ClearMarkInOut=mark,
+        )
+        adapter._v2_sources["source"]["kind"] = "still"
+        event["kind"] = "placeholder"
+        event["sourceRange"] = {"startFrame": 0, "durationFrames": 10}
+        crop: dict[str, Any] = {
+            "framing": "wide",
+            "zoomPercent": 100,
+            "centerX": 0.5,
+            "centerY": 0.5,
+        }
+        if mode != "wide":
+            crop = {
+                "framing": "tight",
+                "zoomPercent": 240,
+                "centerX": 0.48,
+                "centerY": 0.27,
+            }
+        event["pictureTreatment"]["reference"] = {"width": 1920, "height": 1080}
+        event["pictureTreatment"]["composition"]["presenterCrop"] = crop
+        if mode == "invalid":
+            crop["zoomPercent"] = 301
+        if mode == "bars":
+            event["barRemoval"] = {"decision": "apply", "zoom": 1.2}
+    failures = {
+        "refused": "rejected v2 event properties",
+        "readback": "did not retain v2 event properties",
+        "invalid": "invalid presenter crop geometry",
+        "bars": "cannot combine with bar removal",
+    }
+    if mode in failures:
+        with pytest.raises(workflow_v2.WorkflowV2Error, match=failures[mode]):
+            adapter.place_event(event)
+        if mode in {"invalid", "bars"}:
+            assert pool.infos == []
+        return
+
     adapter.place_event(event)
 
+    expected = (
+        {"ZoomX": 2.4, "ZoomY": 2.4, "Pan": 92.16, "Tilt": -596.16}
+        if mode == "tight"
+        else {"ZoomX": 1.0, "ZoomY": 1.0, "Pan": 0.0, "Tilt": 0.0}
+    )
+    assert {key: item.properties[key] for key in expected} == pytest.approx(expected)
+    assert {
+        key: adapter.expected_properties["still-event"][key] for key in expected
+    } == pytest.approx(expected)
+    if mode != "legacy":
+        assert marks == [(0, 10, "video"), ("video",)]
     assert pool.infos[0]["mediaType"] == 1
     assert item.properties["Scaling"] == "fit"
     assert item.properties["CompositeMode"] == "normal"
