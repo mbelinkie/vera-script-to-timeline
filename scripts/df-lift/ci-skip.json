@@ -1,4 +1,4 @@
 {
-  "reason": "z21: regenerated on the CI runner its lifted tree differs between 1280x800 and 1024x768, which fails z21-prose.test and the seeded-narration check. z11: regenerated on the CI runner the selected Stash and Comments tabs capture with the hover background (capture never moves the pointer off the tab after its setup click), so z11 keeps its checked-in bytes until capture moves the pointer (#1425).",
-  "regions": ["z11", "z21"]
+  "reason": "z21: regenerated on the CI runner its lifted tree differs between 1280x800 and 1024x768, which fails z21-prose.test and the seeded-narration check (#1425).",
+  "regions": ["z21"]
 }
