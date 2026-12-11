@@ -98,12 +98,29 @@ export default {
         await next.waitForURL(/z56-state=sorting/u);
         await ready(next, frame);
         await assertSorting(next, viewport);
+        const initialExcerpts = await next.locator(body).locator("[data-otext]").allTextContents();
         await assertCollapse(next);
         await assertInert(next);
         const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
         await next.setViewportSize(VIEWPORTS[alternate]);
         await assertSorting(next, alternate);
+        // A resize with every section closed has no text column to measure.
+        const list = next.locator(body);
+        const excerpts = () => list.locator("[data-otext]").allTextContents();
+        assert.ok(initialExcerpts.length > 0);
+        const toggleAll = async () => {
+          const buttons = list.locator("[data-ocollapse]");
+          const count = await buttons.count();
+          for (let i = 0; i < count; i++) await buttons.nth(i).click();
+        };
+        await toggleAll();
+        assert.equal(await list.locator("[data-orow]").count(), 0);
         await next.setViewportSize(size);
+        await list.locator(`[data-ohead][data-df-variant="${viewport}"]`).first().waitFor();
+        assert.equal(await list.locator("[data-orow]").count(), 0);
+        await toggleAll();
+        await assertSorting(next, viewport);
+        assert.deepEqual(await excerpts(), initialExcerpts);
         // Back returns to the script page.
         await next.goBack();
         await ready(next, frame);
