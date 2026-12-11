@@ -46,8 +46,11 @@ const create = (anchor: CommentAnchorV2, n: number): Extract<CommentOperationV2,
   body: "Review this synthetic wording", mentionActorIds: [actorId], anchor,
 });
 
-function replace(state: CommentStateV2, operationId: string, document: ScriptDocumentV2) {
-  return apply(state, { id: operationId, actorId, kind: "replace_document", document, stashReturnV1: true });
+function replace(state: CommentStateV2, operationId: string, document: ScriptDocumentV2,
+  stashNoteReturnsV1?: string[], liveStashParkThreadsV1?: string[]) {
+  return apply(state, { id: operationId, actorId, kind: "replace_document", document, stashReturnV1: true,
+    ...(stashNoteReturnsV1 ? { stashNoteReturnsV1 } : {}),
+    ...(liveStashParkThreadsV1 ? { liveStashParkThreadsV1 } : {}) });
 }
 
 function stashedFixture() {
@@ -257,7 +260,7 @@ describe("bounded sequential S03 comments", () => {
     expect(state.threads[0]!.attachment.status).toBe("stale");
   });
 
-  it("keeps a cut-word note stale when the note is placed as a new spoken copy", () => {
+  it("reattaches a cut-word comment only to the exact authorized spoken copy of its Stash note", () => {
     const { document, first, second } = fixture();
     // A default camera without a word-start authored visual becomes a compact note.
     first.primaryVisualSequence!.slots = [{
@@ -280,9 +283,59 @@ describe("bounded sequential S03 comments", () => {
     const placed = copied.document.activeDraft.blocks.at(-1) as NarrationBlockV2;
     expect(placed.text).toBe("blue");
     expect(placed.tokens[0]!.id).not.toBe(id(102));
-    state = replace(state, "copy", copied.document);
-    expect(state.threads[0]!.attachment.status).toBe("stale");
+    expect(placed.stashOrigin).toMatchObject({ kind: "note", sourceNoteRowId: id(501), returnEligible: true });
+
+    // The same new text is not enough: only the internal marker emitted by
+    // the real place_stash_rows command may authorize this source note.
+    const untrusted = replace(state, "copy-without-note-authority", copied.document);
+    expect(untrusted.threads[0]!.attachment.status).toBe("stale");
+    expect(untrusted.threads[0]!.attachment.anchor).toEqual(anchor);
+    const wrongRawState = structuredClone(state);
+    wrongRawState.threads[0]!.attachment.parkedStashRangeV1!.raw = "blue!";
+    const wrongRaw = replace(wrongRawState, "copy-with-wrong-raw", copied.document, [id(501)]);
+    expect(wrongRaw.threads[0]!.attachment.status).toBe("stale");
+    expect(wrongRaw.threads[0]!.attachment.anchor).toEqual(anchor);
+
+    state = replace(state, "copy", copied.document, [id(501)]);
+    expect(state.threads[0]).toMatchObject({ id: "thread-0", resolved: false, messages: [{ id: "message-0" }],
+      attachment: { status: "attached", quotedText: "blue", anchor: {
+        kind: "text", blockId: placed.id, startTokenId: placed.tokens[0]!.id, endTokenId: placed.tokens[0]!.id,
+      }, tokens: [{ id: placed.tokens[0]!.id, value: "blue" }] } });
+    expect(state.threads[0]!.attachment).not.toHaveProperty("parkedStashRangeV1");
     expect(deserializeCommentStateV2(serializeCommentStateV2(state))).toEqual(state);
+  });
+
+  it("keeps live captures stale while parked and requires a verified live park before note-copy return", () => {
+    const { document, first, second } = fixture();
+    first.primaryVisualSequence!.slots = [{
+      id: id(400), kind: "content", relation: { kind: "base" }, boundaryBefore: { kind: "row_start" },
+      payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval", version: 1,
+    }];
+    const anchor: CommentAnchorV2 = { kind: "text", blockId: first.id, startTokenId: id(102), endTokenId: id(102) };
+    const capture = { projectId: document.projectId, documentRevision: 1, liveSequence: 2, anchor,
+      liveText: { startRelative: "AA==", endRelative: "AQ==", quote: "blue", characterDigest: "b".repeat(64) } };
+    const initial = apply(createCommentStateV2(document), { ...create(anchor, 0), anchorCapture: capture });
+    const cut = applyRowEditV2(document, 0, { kind: "stash_selected_words", rowId: first.id,
+      bundleId: id(500), stashRowId: id(501), words: { startTokenId: id(102), endTokenId: id(102) } });
+    expect(cut.ok, JSON.stringify(cut.diagnostics)).toBe(true);
+    const withoutLiveProof = replace(initial, "cut-unverified", cut.document);
+    expect(withoutLiveProof.threads[0]!.attachment.parkedStashRangeV1).toBeUndefined();
+
+    const parked = replace(initial, "cut", cut.document, undefined, ["thread-0"]);
+    expect(parked.threads[0]!.attachment).toMatchObject({ status: "stale",
+      anchorCapture: capture, parkedStashRangeV1: { rowId: id(501), raw: "blue" } });
+    const copied = applyRowEditV2(cut.document, 1, {
+      kind: "place_stash_rows", rowIds: [id(501)], includeDescendants: false,
+      destination: { sectionId: null, afterRowId: second.id, beforeRowId: null },
+    });
+    expect(copied.ok, JSON.stringify(copied.diagnostics)).toBe(true);
+    const placed = copied.document.activeDraft.blocks.at(-1) as NarrationBlockV2;
+    const returned = replace(parked, "copy", copied.document, [id(501)]);
+    expect(returned.threads[0]!.attachment).toMatchObject({ status: "stale", anchor: {
+      kind: "text", blockId: placed.id, startTokenId: placed.tokens[0]!.id, endTokenId: placed.tokens[0]!.id,
+    }, pendingStashReturnV1: { noteRowId: id(501), copyRowId: placed.id, raw: "blue" } });
+    expect(returned.threads[0]!.attachment).not.toHaveProperty("anchorCapture");
+    expect(deserializeCommentStateV2(serializeCommentStateV2(returned))).toEqual(returned);
   });
 
   it("follows a cut word with authored camera intent only to its exact returned saved row", () => {

@@ -9,7 +9,7 @@ import { applyProjectBuildsMigration } from "@vera/project-builds";
 import { applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
   applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, ProjectDocumentService,
   type ResearchAuthorizedReadPort } from "@vera/project-documents";
-import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
+import { applyProjectCollaborationMigration, liveCommentAnchorResolver } from "@vera/project-collaboration";
 import type { PrincipalRef } from "@vera/contracts";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { startQaServer } from "../src/serve.js";
@@ -103,7 +103,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     setupHost = host;
     const origin = `http://127.0.0.1:${port}`;
     const auth = new ProjectAuthorizationService(pool);
-    const documents = new ProjectDocumentService(pool, auth);
+    const documents = new ProjectDocumentService(pool, auth, liveCommentAnchorResolver);
     const actors: Record<string, PrincipalRef> = Object.fromEntries(await Promise.all(Object.keys(cookies).map(async (who) => [who,
       await auth.resolveActor({ issuer: qaAuthoring ? qaIssuer : "https://account.synthetic.test", subject: who })] as const)));
     const document = (JSON.parse(readFileSync(new URL(

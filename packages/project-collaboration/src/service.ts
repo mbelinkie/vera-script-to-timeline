@@ -12,6 +12,7 @@ import {
 } from "@vera/project-authorization";
 import {
   checkedDocument,
+  completeStashReturns,
   ProjectDocumentError,
   ProjectDocumentInputError,
   requireUuid,
@@ -19,6 +20,8 @@ import {
   type SavedHeadBasis,
 } from "@vera/project-documents";
 import * as Y from "yjs";
+
+import { captureLiveCommentAnchor, commentDocument, matchesLiveCommentSelection } from "./comment-selection.js";
 
 import {
   applyRootChange, characterKey, findDraftRowText, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, upgradeRows,
@@ -389,6 +392,16 @@ export class ProjectCollaborationService {
       room.materialization = "current";
       room.materializedSequence = room.liveSequence;
       room.diagnostics = diagnosticsFor(basis.document);
+      // Capture in the exact server-applied Yjs update, before any next edit.
+      await completeStashReturns(db, projectId, basis.documentUpdatedBy, {
+        documentRevision: room.documentRevision, liveSequence: room.liveSequence, materialized: true,
+        matches: async (capture, documentId) => capture.anchor.kind === "text" && !!capture.liveText &&
+          commentDocument(room.doc).id === documentId &&
+          await matchesLiveCommentSelection(room.doc, commentDocument(room.doc), capture.anchor, capture.liveText),
+        capture: async (anchor, documentId) => commentDocument(room.doc).id === documentId
+          ? await captureLiveCommentAnchor(room.doc, { projectId, documentRevision: room.documentRevision,
+            liveSequence: room.liveSequence }, anchor) : null,
+      });
     } else if (room.materialization === "current") {
       room.materialization = "pending";
     }

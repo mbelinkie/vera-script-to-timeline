@@ -486,6 +486,7 @@ export {
 } from "./research-clip-usage-v2.js";
 export {
   createCommentStateV2, applyCommentOperationV2, serializeCommentStateV2, deserializeCommentStateV2,
+  isStashReturnCurrentV1,
   commentTextRangeV2, validateCommentAnchorCaptureV2, MAX_LIVE_COMMENT_TEXT_UNITS,
   type CommentAnchorV2, type CommentAnchorCaptureV2, type CommentTextRangeV2,
   type CommentAttachmentV2, type CommentMessageV2, type CommentThreadV2,

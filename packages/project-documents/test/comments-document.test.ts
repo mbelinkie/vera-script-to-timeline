@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 
-import { deserializeCommentStateV2, serializeCommentStateV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, deserializeCommentStateV2, serializeCommentStateV2,
+  type CommentAnchorCaptureV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { ProjectAuthorizationService, type SqlClient, type SqlPool } from "@vera/project-authorization";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ProjectCommentService } from "../src/comments.js";
+import { completeStashReturns, ProjectCommentService, type CommentAnchorResolver } from "../src/comments.js";
 import { ProjectDocumentService } from "../src/service.js";
 import { sha256 } from "../src/model.js";
 import { documentFor, harness } from "./helpers.js";
@@ -170,6 +171,158 @@ describe("atomic document PUT / anchored comment bridge", () => {
     expect(state.document.activeDraft.blocks[1]?.id).toBe(h.block.id);
     expect((await h.db.query<{ n: number }>(
       "SELECT count(*)::integer AS n FROM stt_comment_events")).rows[0]?.n).toBe(1);
+  });
+
+  it("reattaches a cut word to the fresh spoken row created by the authorized compact-note placement", async () => {
+    const h = await setup();
+    if (!h.block.primaryVisualSequence) throw new Error("Expected the default camera sequence");
+    h.block.primaryVisualSequence.slots = [{
+      id: id(), kind: "content", relation: { kind: "base" }, boundaryBefore: { kind: "row_start" },
+      payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval", version: 1,
+    }];
+    const anchor = { kind: "text" as const, blockId: h.block.id,
+      startTokenId: h.block.tokens[1]!.id, endTokenId: h.block.tokens[1]!.id };
+    let liveRevision = 0;
+    let liveSequence = 1;
+    let liveAnchorBlockId: string | null = h.block.id;
+    const resolve: CommentAnchorResolver = async () => ({
+      documentRevision: liveRevision, liveSequence, materialized: true,
+      matches: async (capture) => capture.anchor.kind === "text" &&
+        capture.anchor.blockId === liveAnchorBlockId && capture.liveText?.quote === "blue",
+      capture: async (currentAnchor) => currentAnchor.kind === "text" &&
+        currentAnchor.blockId === liveAnchorBlockId
+        ? { projectId: h.projectId, documentRevision: liveRevision, liveSequence, anchor: currentAnchor,
+          liveText: { startRelative: "AA==", endRelative: "AQ==", quote: "blue", characterDigest: "c".repeat(64) } }
+        : null,
+    });
+    const comments = new ProjectCommentService(h.pool, h.auth, resolve);
+    const documents = new ProjectDocumentService(h.pool, h.auth, resolve);
+    const anchorCapture: CommentAnchorCaptureV2 = { projectId: h.projectId, documentRevision: 0,
+      liveSequence: 1, anchor, liveText: { startRelative: "AA==", endRelative: "AQ==",
+        quote: "blue", characterDigest: "a".repeat(64) } };
+    await comments.applyOperation(h.projectId, h.editor, {
+      expectedCommentRevision: 0, clientMutationId: id(), operation: { ...h.create, anchor, anchorCapture },
+    });
+    const bundleId = id();
+    const stashRowId = id();
+    const cut = applyRowEditV2(h.document, 0, { kind: "stash_selected_words", rowId: h.block.id,
+      bundleId, stashRowId, words: { startTokenId: h.block.tokens[1]!.id, endTokenId: h.block.tokens[1]!.id } });
+    expect(cut.ok, JSON.stringify(cut.diagnostics)).toBe(true);
+    const parked = await documents.putDocument(h.projectId, h.owner, {
+      expectedRevision: 0, clientMutationId: id(), document: cut.document,
+    });
+    expect(parked).toMatchObject({ revision: 1, duplicateDelivery: false });
+    liveRevision = 1;
+    liveSequence = 2;
+    liveAnchorBlockId = null;
+    expect((await comments.getComments(h.projectId, h.owner)).threads[0]?.attachment)
+      .toMatchObject({ status: "stale", quotedText: "blue" });
+
+    const placedReceipt = await documents.applyExtrasOperation(h.projectId, h.owner, {
+      expectedRevision: 1, clientMutationId: id(), operation: { kind: "place_stash_rows", rowIds: [stashRowId],
+        includeDescendants: false, destination: { sectionId: null, afterRowId: h.block.id, beforeRowId: null } },
+    });
+    expect(placedReceipt).toMatchObject({ revision: 2, duplicateDelivery: false });
+    const placedDocument = await documents.getDocument(h.projectId, h.owner);
+    const placed = placedDocument.document.activeDraft.blocks.find(row =>
+      row.type === "narration" && row.stashOrigin?.sourceNoteRowId === stashRowId);
+    if (!placed || placed.type !== "narration") throw new Error("Expected the placed spoken note copy");
+    expect(placed.id).not.toBe(stashRowId);
+    expect(placed.tokens[0]!.id).not.toBe(h.block.tokens[1]!.id);
+    liveRevision = 2;
+    liveSequence = 3;
+    liveAnchorBlockId = placed.id;
+    const actor = (await h.db.query<{ updated_by: string }>(
+      "SELECT updated_by FROM stt_comment_heads WHERE project_id=$1", [h.projectId])).rows[0]!.updated_by;
+    const beforeCapture = await comments.getComments(h.projectId, h.owner);
+    expect(beforeCapture.threads[0]?.attachment.status).toBe("stale");
+    await completeStashReturns(h.db, h.projectId, actor, (await resolve(h.db, h.projectId))!);
+    const view = await comments.getComments(h.projectId, h.owner);
+    expect(view).toMatchObject({ documentRevision: 2, commentRevision: 4, threads: [{
+      id: h.threadId, attachment: { status: "attached", quotedText: "blue", anchor: {
+        kind: "text", blockId: placed.id, startTokenId: placed.tokens[0]!.id, endTokenId: placed.tokens[0]!.id,
+      }, tokens: [{ id: placed.tokens[0]!.id, value: "blue" }] },
+    }] });
+    expect(view.threads[0]!.attachment).not.toHaveProperty("anchorCapture");
+    const persisted = await h.db.query<{ state_json: string }>(
+      "SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [h.projectId]);
+    const state = deserializeCommentStateV2(persisted.rows[0]!.state_json);
+    expect(state.history.at(-2)).toMatchObject({ kind: "replace_document", stashNoteReturnsV1: [stashRowId] });
+    expect(state.history.at(-1)).toMatchObject({ kind: "complete_stash_return", threadId: h.threadId });
+    expect(state.threads[0]!.attachment.anchor).toEqual(view.threads[0]!.attachment.anchor);
+    expect(state.threads[0]!.attachment.anchorCapture).toMatchObject({
+      anchor: view.threads[0]!.attachment.anchor, liveText: { quote: "blue", characterDigest: "c".repeat(64) },
+    });
+    expect(state.threads[0]!.attachment.pendingStashReturnV1).toBeUndefined();
+    expect((await h.db.query<{ n: number }>(
+      "SELECT count(*)::integer AS n FROM stt_comment_events")).rows[0]?.n).toBe(1);
+
+    // Once the new relative-position proof is durable, a later CRDT edit of
+    // that exact occurrence stales the thread rather than recapturing by text.
+    liveSequence = 4;
+    liveAnchorBlockId = null;
+    expect((await comments.getComments(h.projectId, h.owner)).threads[0]?.attachment.status).toBe("stale");
+  });
+
+  it("does not park a live comment whose original CRDT selection was already stale before word Stash", async () => {
+    const h = await setup();
+    if (!h.block.primaryVisualSequence) throw new Error("Expected the default camera sequence");
+    h.block.primaryVisualSequence.slots = [{
+      id: id(), kind: "content", relation: { kind: "base" }, boundaryBefore: { kind: "row_start" },
+      payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval", version: 1,
+    }];
+    const anchor = { kind: "text" as const, blockId: h.block.id,
+      startTokenId: h.block.tokens[1]!.id, endTokenId: h.block.tokens[1]!.id };
+    let liveMatches = true;
+    let liveMaterialized = true;
+    let liveSequence = 1;
+    const resolve: CommentAnchorResolver = async (db, projectId) => {
+      const head = await db.query<{ revision: string }>(
+        "SELECT revision::text FROM stt_document_heads WHERE project_id=$1", [projectId]);
+      const documentRevision = Number(head.rows[0]?.revision ?? 0);
+      return {
+        documentRevision, liveSequence, materialized: liveMaterialized,
+        matches: async () => true,
+        matchesBeforeCurrent: async () => liveMatches,
+        capture: async (currentAnchor) => ({ projectId, documentRevision, liveSequence: 1, anchor: currentAnchor,
+          liveText: { startRelative: "AA==", endRelative: "AQ==", quote: "blue", characterDigest: "b".repeat(64) } }),
+      };
+    };
+    const comments = new ProjectCommentService(h.pool, h.auth, resolve);
+    const documents = new ProjectDocumentService(h.pool, h.auth, resolve);
+    const anchorCapture: CommentAnchorCaptureV2 = { projectId: h.projectId, documentRevision: 0,
+      liveSequence: 1, anchor, liveText: { startRelative: "AA==", endRelative: "AQ==",
+        quote: "blue", characterDigest: "a".repeat(64) } };
+    await comments.applyOperation(h.projectId, h.editor, {
+      expectedCommentRevision: 0, clientMutationId: id(), operation: { ...h.create, anchor, anchorCapture },
+    });
+    liveMatches = false;
+    liveMaterialized = false;
+    liveSequence = 2;
+    const bundleId = id();
+    const stashRowId = id();
+    const cut = applyRowEditV2(h.document, 0, { kind: "stash_selected_words", rowId: h.block.id,
+      bundleId, stashRowId, words: { startTokenId: h.block.tokens[1]!.id, endTokenId: h.block.tokens[1]!.id } });
+    expect(cut.ok, JSON.stringify(cut.diagnostics)).toBe(true);
+    await documents.putDocument(h.projectId, h.owner, {
+      expectedRevision: 0, clientMutationId: id(), document: cut.document,
+    });
+    expect((await comments.getComments(h.projectId, h.owner)).threads[0]?.attachment.status).toBe("stale");
+    const afterCut = await h.db.query<{ state_json: string }>(
+      "SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [h.projectId]);
+    expect(deserializeCommentStateV2(afterCut.rows[0]!.state_json).threads[0]!.attachment.parkedStashRangeV1)
+      .toBeUndefined();
+
+    await documents.applyExtrasOperation(h.projectId, h.owner, {
+      expectedRevision: 1, clientMutationId: id(), operation: { kind: "place_stash_rows", rowIds: [stashRowId],
+        includeDescendants: false, destination: { sectionId: null, afterRowId: h.block.id, beforeRowId: null } },
+    });
+    expect((await comments.getComments(h.projectId, h.owner)).threads[0]?.attachment.status).toBe("stale");
+    const afterPlace = await h.db.query<{ state_json: string }>(
+      "SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [h.projectId]);
+    const state = deserializeCommentStateV2(afterPlace.rows[0]!.state_json);
+    expect(state.threads[0]!.attachment.pendingStashReturnV1).toBeUndefined();
+    expect(state.threads[0]!.attachment.parkedStashRangeV1).toBeUndefined();
   });
 
   it("reads a pre-opt-in Stash/Restore history with manual Reattach and preserves original receipts", async () => {

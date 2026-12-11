@@ -18,6 +18,7 @@ import {
 } from "@vera/project-documents";
 
 import { CollaborationClient } from "../src/client.js";
+import { liveCommentAnchorResolver } from "../src/comment-anchors.js";
 import { CollaborationHub, type CollaborationConnection } from "../src/hub.js";
 import { applyProjectCollaborationMigration } from "../src/migration.js";
 import { ProjectCollaborationService, type CollaborationOptions } from "../src/service.js";
@@ -80,7 +81,7 @@ export async function freshDatabase(): Promise<PGlite> {
 export function server(db: PGlite, options: CollaborationOptions = {}) {
   const pool: SqlPool = { connect: async () => db };
   const auth = new ProjectAuthorizationService(pool);
-  const documents = new ProjectDocumentService(pool, auth);
+  const documents = new ProjectDocumentService(pool, auth, liveCommentAnchorResolver);
   const collaboration = new ProjectCollaborationService(pool, auth, documents, options);
   const hub = new CollaborationHub(collaboration, { revalidateIntervalMs: 0 });
   return { pool, auth, documents, collaboration, hub };

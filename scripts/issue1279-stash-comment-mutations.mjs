@@ -7,6 +7,8 @@ import { createHash } from "node:crypto";
 const root = process.cwd();
 const source = "packages/contracts/src/authoring-v2-comments.ts";
 const test = "packages/contracts/test/comments-v2.test.ts";
+const liveSource = "packages/project-documents/src/comments.ts";
+const liveTest = "test/comments-document.test.ts";
 // The original phase-1 red fixture is retained verbatim in ticket evidence.
 const archivedRed = readFileSync(process.argv[2]);
 if (createHash("sha256").update(archivedRed).digest("hex") !==
@@ -19,10 +21,11 @@ const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).tri
 console.log("Mutation acceptance checkout", sha);
 const temp = mkdtempSync(join(tmpdir(), "vera-1279-vitest-"));
 const saved = readFileSync(source, "utf8"), savedTest = readFileSync(test, "utf8");
+const savedLiveSource = readFileSync(liveSource, "utf8");
 let count = 0;
-function expectFailure(name, title, pattern, assertionLine) {
+function expectFailure(name, title, pattern, assertionLine, workspace = "@vera/contracts", testPath = test) {
   const report = join(temp, "result-" + (++count) + ".json");
-  const args = ["run", "test", "--workspace", "@vera/contracts", "--", "test/comments-v2.test.ts",
+  const args = ["run", "test", "--workspace", workspace, "--", testPath,
     "-t", title, "--reporter=json", "--outputFile=" + report];
   console.log(name, "npm", JSON.stringify(args));
   const result = spawnSync("npm", args, { encoding: "utf8", timeout: 180000, env: { ...process.env, CI: "1" } });
@@ -37,19 +40,33 @@ function expectFailure(name, title, pattern, assertionLine) {
   // diff. Require the assertion message AND exact archived assertion site for
   // the historical deep equality case, not a textual diff it never emits.
   const atAssertion = assertionLine === undefined ||
-    failure.includes("/" + test + ":" + assertionLine + ":");
+    failure.includes("/" + testPath + ":" + assertionLine + ":");
   if (json.numFailedTests !== 1 || failed.length !== 1 ||
       !failed[0].fullName.includes(title) || !pattern.test(failure) || !atAssertion) {
     throw new Error(name + " failed for an unexpected reason: " + JSON.stringify(failed));
   }
   console.log("EXPECTED ASSERTION FAILURE", name, failed[0].fullName, failed[0].failureMessages.join("\n"));
 }
-function mutate(name, from, to, title, pattern) {
-  if (saved.split(from).length !== 2) throw new Error("Mutation site not unique: " + name);
+function mutateMany(name, replacements, title, pattern) {
+  let changed = saved;
+  for (const [from, to] of replacements) {
+    if (changed.split(from).length !== 2) throw new Error("Mutation site not unique: " + name);
+    changed = changed.replace(from, to);
+  }
   try {
-    writeFileSync(source, saved.replace(from, to));
+    writeFileSync(source, changed);
     expectFailure(name, title, pattern);
   } finally { writeFileSync(source, saved); }
+}
+function mutate(name, from, to, title, pattern) {
+  mutateMany(name, [[from, to]], title, pattern);
+}
+function mutateLive(name, from, to, title, pattern) {
+  if (savedLiveSource.split(from).length !== 2) throw new Error("Mutation site not unique: " + name);
+  try {
+    writeFileSync(liveSource, savedLiveSource.replace(from, to));
+    expectFailure(name, title, pattern, undefined, "@vera/project-documents", liveTest);
+  } finally { writeFileSync(liveSource, savedLiveSource); }
 }
 let mutationFailed = false;
 let mutationFailure;
@@ -73,14 +90,37 @@ try {
   mutate("raw span", "exactWordEvidence(owners[0]!, saved)?.raw === proof.raw",
     "exactWordEvidence(owners[0]!, saved) !== null",
     "never reattaches a parked range returned with raw delimiters", stale);
+  mutate("compact-note source provenance",
+    'if (thread.attachment.status === "stale" && op.kind === "replace_document" && parked &&\n              op.stashNoteReturnsV1?.includes(parked.rowId)) {\n            const returned = followStashNoteCopy(state.document, document, thread.attachment, op.stashNoteReturnsV1);',
+    'if (thread.attachment.status === "stale" && op.kind === "replace_document" && parked) {\n            const returned = followStashNoteCopy(state.document, document, thread.attachment, [parked.rowId]);',
+    "reattaches a cut-word comment only to the exact authorized spoken copy of its Stash note", stale);
+  // The same raw-evidence invariant is checked on both source and result;
+  // exercise the complete invariant rather than leaving a redundant guard.
+  mutateMany("compact-note raw span", [
+    ["if (!prior || !current || prior.raw !== proof.raw || current.raw !== proof.raw) return null;",
+      "if (!prior || !current) return null;"],
+    ["copy.text.slice(copy.tokens[startTokenIndex]!.startOffset, copy.tokens[endTokenIndex]!.endOffset) !== proof.raw",
+      "false"],
+  ], "reattaches a cut-word comment only to the exact authorized spoken copy of its Stash note", stale);
   mutate("legacy replay opt-in", 'op.kind === "replace_document" && op.stashReturnV1 === true',
     'op.kind === "replace_document"', "replays legacy Stash/Restore/manual Reattach", stale);
+  mutateLive("pre-Stash live snapshot guard",
+    "const matches = !context.live.materialized && context.live.matchesBeforeCurrent\n            ? await context.live.matchesBeforeCurrent(capture, oldDocument.id, oldDocument)\n            : await context.live.matches(capture, oldDocument.id);",
+    "const matches = true;",
+    "does not park a live comment whose original CRDT selection was already stale before word Stash",
+    /to be undefined/iu);
+  mutateLive("persisted replacement character identity",
+    "capture.liveText?.quote !== pending.raw) capture = null;",
+    "capture.liveText?.quote === pending.raw) capture = null;",
+    "reattaches a cut word to the fresh spoken row created by the authorized compact-note placement",
+    /anchorCapture|to match object|toMatchObject/iu);
 } catch (error) {
   mutationFailed = true;
   mutationFailure = error;
 } finally {
   writeFileSync(source, saved);
   writeFileSync(test, savedTest);
+  writeFileSync(liveSource, savedLiveSource);
   rmSync(temp, { recursive: true, force: true });
 }
 if (!clean()) throw new Error("Mutation checkout not restored");
@@ -88,4 +128,6 @@ if (mutationFailed) throw mutationFailure;
 console.log("All expected red assertions observed; restored source and test.");
 const green = spawnSync("npm", ["run", "test", "--workspace", "@vera/contracts", "--", "test/comments-v2.test.ts"],
   { stdio: "inherit", timeout: 180000, env: { ...process.env, CI: "1" } });
-if (green.error || green.status !== 0 || !clean()) process.exit(1);
+const greenDocuments = spawnSync("npm", ["run", "test", "--workspace", "@vera/project-documents", "--", liveTest],
+  { stdio: "inherit", timeout: 180000, env: { ...process.env, CI: "1" } });
+if (green.error || green.status !== 0 || greenDocuments.error || greenDocuments.status !== 0 || !clean()) process.exit(1);
