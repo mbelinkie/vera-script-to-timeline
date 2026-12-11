@@ -184,3 +184,26 @@ def test_native_admission_matches_exact_frozen_receipt(tmp_path: Path) -> None:
     setting.write_bytes(b"drift")
     with pytest.raises(workflow_v2.WorkflowV2Error, match="SHA mismatch"):
         workflow_v2._admit_quote_templates(package, registry)
+
+
+def test_quotes_can_append_without_forcing_whole_timeline_otio() -> None:
+    quote = {"kind": "quote_box", "pictureTreatment": None}
+    assert not workflow_v2._requires_native_otio({"events": [quote]})
+    motion = {"kind": "primary_visual", "pictureTreatment": {"imageMotion": {}}}
+    assert workflow_v2._requires_native_otio({"events": [quote, motion]})
+
+
+def test_install_render_preflight_refuses_pending_jobs() -> None:
+    from types import SimpleNamespace
+
+    from vera_timeline_agent.resolve_native_owner import require_idle_render_queue
+
+    project = SimpleNamespace(
+        IsRenderingInProgress=lambda: False,
+        GetRenderJobList=lambda: [{"JobId": "job"}],
+        GetRenderJobStatus=lambda _job: {"JobStatus": "Ready"},
+    )
+    with pytest.raises(ValueError, match="a render job is pending"):
+        require_idle_render_queue(project)
+    project.GetRenderJobStatus = lambda _job: {"JobStatus": "Complete"}
+    require_idle_render_queue(project)

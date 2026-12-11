@@ -1364,8 +1364,9 @@ def _native_treatment_supported(
 
 
 def _requires_native_otio(view: Mapping[str, Any]) -> bool:
+    # Quote graphics can use direct placement when picture and audio allow it.
     return any(
-        event.get("kind") in {"music", "quote_box"}
+        event.get("kind") == "music"
         or (
             isinstance(event.get("pictureTreatment"), Mapping)
             and "imageMotion" in event["pictureTreatment"]

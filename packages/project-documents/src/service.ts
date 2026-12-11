@@ -686,12 +686,14 @@ export class ProjectDocumentService {
     const result = await this.quoteTemplates?.listSelectableQuoteTemplates({ id: actor, grants: [
       { capability: "project:member", scope: projectId }, { capability: "template:discover", scope: projectId },
     ] }, projectId);
-    return result?.ok ? result.value.filter((choice) => choice.projectId === projectId) : [];
+    if (result?.ok === false) throw unavailable();
+    return result?.value.filter((choice) => choice.projectId === projectId) ?? [];
   }
 
   private async assertQuoteDefault(projectId: string, actor: string, settings: ProjectSettings | undefined): Promise<void> {
     if (!settings?.quoteTemplateProjectRevisionId) return;
-    try { selectNewQuoteTemplatePin(projectId, settings, await this.selectableQuoteTemplates(projectId, actor)); }
+    const choices = await this.selectableQuoteTemplates(projectId, actor);
+    try { selectNewQuoteTemplatePin(projectId, settings, choices); }
     catch { throw new ProjectDocumentInputError("Selected quote template is unavailable for this project."); }
   }
 

@@ -247,12 +247,13 @@ function localQuoteTemplates(env: NodeJS.ProcessEnv): ProjectQuoteTemplates {
   return {
     async listSelectableQuoteTemplates(_actor, projectId) {
       try {
-        const { stdout } = await runRegistry(python, ["-m", "vera_timeline_agent.quote_template_cli", "list", projectId], {
-          cwd: REPOSITORY_ROOT, env, encoding: "utf8", timeout: 2000, maxBuffer: 64 * 1024,
+        const { stdout } = await runRegistry(python, ["-I", "-m", "vera_timeline_agent.quote_template_cli", "list", projectId], {
+          cwd: REPOSITORY_ROOT, env, encoding: "utf8", timeout: 10_000, maxBuffer: 1024 * 1024,
         });
         return { ok: true, value: JSON.parse(stdout) as SelectableQuoteTemplate[] };
       } catch {
-        return { ok: true, value: [] };
+        return { ok: false, report: { operation: "list_templates", status: "failed",
+          issues: [{ code: "QUOTE_REGISTRY_UNAVAILABLE", status: "unavailable", message: "The local quote template registry is unavailable." }] } };
       }
     },
   };

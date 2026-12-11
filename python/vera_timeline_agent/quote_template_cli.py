@@ -25,6 +25,7 @@ def _probe(
     from .build_timeline_once import _external_resolve, exclusive_resolve_build
     from .placeholder_slate import transparent_graphic_carrier
     from .quote_box_native import configure_quote_box
+    from .resolve_native_owner import require_idle_render_queue
     from .workflow_delivery import PublicResolveAdapter
     from .workflow_v2 import SUPPORTED_V2_IDENTITIES
 
@@ -53,8 +54,24 @@ def _probe(
         pinned = folder / "Quote Probe.setting"
         pinned.write_bytes(setting)
         name = "VERA Quote Template Check " + uuid4().hex[:12]
-        adapter.create_project(name)
+        current = adapter.manager.GetCurrentProject()
+        if current is None:
+            raise QuoteRegistryError(
+                "Open an idle Resolve project before installing a quote template"
+            )
+        current_id = current.GetUniqueId()
+        if not isinstance(current_id, str) or not current_id:
+            raise QuoteRegistryError(
+                "Current Resolve project has no verifiable identity"
+            )
+        require_idle_render_queue(current)
+        selected = adapter.manager.GetCurrentProject()
+        if selected is None or selected.GetUniqueId() != current_id:
+            raise QuoteRegistryError(
+                "Current Resolve project changed during install preflight"
+            )
         try:
+            adapter.create_project(name)
             adapter.assert_current_target()
             adapter.configure_project(
                 {
@@ -111,10 +128,16 @@ def _probe(
                 1080,
             )
         finally:
-            adapter.assert_current_target()
-            if not adapter.manager.CloseProject(adapter.project):
+            if adapter.expected_project_id is not None:
+                adapter.assert_current_target()
+                if not adapter.manager.CloseProject(adapter.project):
+                    raise QuoteRegistryError(
+                        "Resolve did not close the disposable template check project"
+                    )
+            elif adapter.project is not None:
                 raise QuoteRegistryError(
-                    "Resolve did not close the disposable template check project"
+                    "Resolve created an unverified check project. "
+                    "Inspect it before retrying."
                 )
 
 
