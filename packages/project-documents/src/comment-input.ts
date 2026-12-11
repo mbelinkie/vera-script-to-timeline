@@ -3,7 +3,7 @@ import { validateCommentAnchorCaptureV2, type CommentAnchorCaptureV2, type Comme
 import { ProjectDocumentInputError, requireObject, requireUuid } from "./model.js";
 
 /** Internal document operations are never client-writable. */
-export type PublicCommentOperation = Exclude<CommentOperationV2, { kind: "replace_document" | "undo_document" }>;
+export type PublicCommentOperation = Exclude<CommentOperationV2, { kind: "replace_document" | "undo_document" | "complete_stash_return" }>;
 
 export const MAX_COMMENT_BODY_BYTES = 20_000;
 export const MAX_COMMENT_MENTIONS = 25;

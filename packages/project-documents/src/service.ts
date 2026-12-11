@@ -42,7 +42,11 @@ import {
   requireUuid,
   sha256,
 } from "./model.js";
-import { reconcileCommentsForDocumentRevision } from "./comments.js";
+import {
+  reconcileCommentsForDocumentRevision,
+  type CommentAnchorResolver,
+  type CommentDocumentRevisionContext,
+} from "./comments.js";
 import { compareDocuments, compareDocumentsStructured, type SemanticChange,
   type StructuredChange } from "./semantic-diff.js";
 import { applyExtrasHistory } from "./extras-history.js";
@@ -680,6 +684,7 @@ export class ProjectDocumentService {
     private readonly pool: SqlPool,
     private readonly auth: ProjectAuthorizationService,
     private readonly quoteTemplates?: ProjectQuoteTemplates,
+    private readonly resolveCommentAnchors?: CommentAnchorResolver,
   ) {}
 
   private async selectableQuoteTemplates(projectId: string, actor: string): Promise<SelectableQuoteTemplate[]> {
@@ -837,6 +842,7 @@ export class ProjectDocumentService {
     expected: number, actor: string, mutationId: string, requestDigest: string,
     next: { document: ScriptDocumentV2; documentJson: string; digest: string },
     restore?: { checkpointId: string; sourceRevision: number; sourceDigest: string },
+    commentContext?: CommentDocumentRevisionContext,
   ): Promise<MutationReceipt> {
     if (!restore) assertFrozenQuotePinsOnPut(previousDocument, next.document);
     if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Revision exhausted.");
@@ -864,7 +870,7 @@ export class ProjectDocumentService {
     // Keep anchored comments in lockstep with the restored document as well
     // as ordinary PUTs; a comment failure rolls back revision, origin and head.
     await reconcileCommentsForDocumentRevision(db, projectId, previousDocument, expected,
-      next.document, revision, actor);
+      next.document, revision, actor, commentContext);
     return { projectId, clientMutationId: mutationId, revision,
       digest: next.digest, duplicateDelivery: false };
   }
@@ -1730,6 +1736,11 @@ export class ProjectDocumentService {
         return { projectId, clientMutationId: mutationId, revision: int(prior.rows[0].revision),
           digest: prior.rows[0].content_digest, duplicateDelivery: true };
       }
+      // Acquire the live head before the saved document lock. Reconciliation
+      // can park a live word comment only if this pre-edit selection still matches.
+      let live: Awaited<ReturnType<CommentAnchorResolver>> = null;
+      try { live = await this.resolveCommentAnchors?.(db, projectId) ?? null; }
+      catch { /* Fail closed for live provenance; do not block an ordinary document save. */ }
       await guard?.(db);
       const head = await db.query<HeadRow>(
         "SELECT document_id,revision::text,document_json,content_digest " +
@@ -1760,7 +1771,7 @@ export class ProjectDocumentService {
       // choice have separate paths and are intentionally not subject to PUT.
       assertFrozenResearchPinsOnPut(previousDocument, document.document);
       return await this.appendDocumentHead(db, projectId, current, previousDocument,
-        expected, actor, mutationId, requestDigest, document);
+        expected, actor, mutationId, requestDigest, document, undefined, { live });
     }, sessionId);
   }
 
@@ -1871,6 +1882,11 @@ export class ProjectDocumentService {
   ): Promise<MutationReceipt> {
     const projectId = requireUuid(projectIdInput);
     const expected = requireRevision(expectedRevision);
+    // A Stash transfer is materialized before the collaboration transaction
+    // overwrites the locked live head. Only that pre-cut selection can match.
+    let live: Awaited<ReturnType<CommentAnchorResolver>> = null;
+    try { live = await this.resolveCommentAnchors?.(db, projectId) ?? null; }
+    catch { /* Fail closed for live provenance; preserve the ordinary materialization. */ }
     const head = await db.query<HeadRow>(
       "SELECT document_id,revision::text,document_json,content_digest " +
         "FROM stt_document_heads WHERE project_id=$1 FOR UPDATE",
@@ -1886,7 +1902,8 @@ export class ProjectDocumentService {
         projectId, current.document_id).document;
     } catch { throw unavailable(); }
     return await this.appendDocumentHead(db, projectId, current, previousDocument, expected, actor,
-      randomUUID(), fingerprint({ expectedRevision: expected, document: next.document }), next);
+      randomUUID(), fingerprint({ expectedRevision: expected, document: next.document }), next,
+      undefined, { live });
   }
 
   /**
@@ -1996,6 +2013,12 @@ export class ProjectDocumentService {
         return { projectId, clientMutationId: mutationId, revision: revision.revision,
           digest: revision.digest, duplicateDelivery: true };
       }
+      // Resolve the pre-command live head before the saved document lock. A
+      // word Stash may park a comment only when its original CRDT selection
+      // still identifies the exact characters being removed.
+      let live: Awaited<ReturnType<CommentAnchorResolver>> = null;
+      try { live = await this.resolveCommentAnchors?.(db, projectId) ?? null; }
+      catch { /* Fail closed for live provenance; do not block an ordinary Extras save. */ }
       // Comments acquire this same head lock: the edit and comment rebase
       // either commit together or roll back together.
       await guard?.(db);
@@ -2058,8 +2081,23 @@ export class ProjectDocumentService {
       if (next.documentJson === current.document_json) {
         throw new ProjectDocumentError("invalid_request", 400, { operationCode: "ROW_EDIT_NO_CHANGE" });
       }
+      const previousActiveIds = new Set(previousDocument.activeDraft.blocks.map((row) => row.id));
+      const noteIdsInStash = new Set((previousDocument.stash ?? []).flatMap((bundle) => bundle.rows)
+        .filter((row) => row.type === "narration" &&
+          previousDocument.stashOutline?.some((entry) => entry.rowId === row.id && entry.kind === "note"))
+        .map((row) => row.id));
+      const stashNoteReturnsV1 = !history && command.kind === "place_stash_rows"
+        ? [...new Set(next.document.activeDraft.blocks.flatMap((row) => {
+          if (row.type !== "narration" || previousActiveIds.has(row.id) || row.stashOrigin?.kind !== "note" ||
+              row.stashOrigin.returnEligible !== true) return [];
+          const sourceNoteRowId = row.stashOrigin.sourceNoteRowId;
+          return typeof sourceNoteRowId === "string" && noteIdsInStash.has(sourceNoteRowId)
+            ? [sourceNoteRowId] : [];
+        }))].sort()
+        : [];
       return await this.appendDocumentHead(db, projectId, current, previousDocument,
-        expected, actor, mutationId, requestDigest, next);
+        expected, actor, mutationId, requestDigest, next, undefined,
+        { live, ...(stashNoteReturnsV1.length ? { stashNoteReturnsV1 } : {}) });
     }, sessionId);
   }
 
