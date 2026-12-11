@@ -1241,6 +1241,165 @@
       "setup": []
     },
     {
+      "id": "s03.card-menu-camera",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1300
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Visual card menu (⋯), first row's On Camera",
+      "governing": "s03-r29",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-occ][data-logical=\"nrq30\"] [data-vmore]",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "s03.card-menu-footage",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1300
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Visual card menu (⋯), first row's Footage",
+      "governing": "s03-r29",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-occ][data-logical=\"nrq30\"] [data-vmore]",
+            "nth": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "s03.card-menu-still",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1300
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Visual card menu (⋯), second row's first Still Image",
+      "governing": "s03-r29",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-occ][data-logical=\"s01\"] [data-vmore]",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "s03.change-type",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1300
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Change type, second row's first Still Image",
+      "governing": "s03-r29",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-occ][data-logical=\"s01\"] [data-vmore]",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "role": "menuitem",
+            "name": "Change type…"
+          }
+        }
+      ]
+    },
+    {
       "id": "s03.file-needed",
       "design": "s03-r36",
       "entry": "default",

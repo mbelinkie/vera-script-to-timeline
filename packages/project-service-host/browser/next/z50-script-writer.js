@@ -83,8 +83,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     writable: failure !== "conflict",
   });
   const changed = () => onChange(read());
-  const apply = async (current, command) => {
-    const response = await send("/authoring/command", "POST", { document: current, command });
+  const apply = async (current, command, expected = {}) => {
+    const response = await send("/authoring/command", "POST", { document: current, command, ...expected });
     const result = await response.json();
     if (!response.ok || !result?.ok || result.document?.projectId !== projectId) throw new Error(result?.diagnostics?.[0]?.message);
     return result.document;
@@ -260,6 +260,32 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           ...(split ? { split: { ...split, after: next } } : {}) }, next);
         changed();
         return { ok: true, focus };
+      });
+    },
+    /**
+     * DF-51: add, change type or delete a visual, as one Undo step named `label`. The
+     * host checks a visual command against its row's sequence version and a row
+     * command against the script's row-edit revision (classic applyBrowserCommand).
+     */
+    visual(command, label) {
+      return run(async () => {
+        group = null;
+        refusal = "";
+        if (failure === "conflict") return { ok: false, message: conflictSave };
+        const before = document;
+        const expected = command.blockId === undefined ? { expectedRowEditRevision: document.rowEditRevision ?? 0 }
+          : { expectedSequenceVersion: blockOf(command.blockId)?.primaryVisualSequence?.version };
+        let next;
+        try {
+          next = await apply(document, command, expected);
+        } catch (error) {
+          refusal = error.message || "Edit could not be applied.";
+          changed();
+          return { ok: false, message: refusal };
+        }
+        commit({ document: before, label }, next);
+        changed();
+        return { ok: true };
       });
     },
     /** Undo the newest action, or (from the recent-actions menu) every action through the `steps`-th newest. */

@@ -116,6 +116,13 @@ export function createEdits({ document, status, remount }) {
       if (result.ok) await redraw(result.focus);
       return result;
     },
+    /** DF-51: one visual command from a visual menu; `focus` is where focus goes after the redraw. */
+    async visual(command, label, focus) {
+      if (!writer) return { ok: false };
+      const result = await writer.visual(command, label);
+      if (result.ok) await redraw(focus);
+      return result;
+    },
     /** `steps` from the recent-actions menu undoes every action through that one. */
     async undo(from, steps = 1) {
       if (!writer || writer.read().undo.length < steps) return;

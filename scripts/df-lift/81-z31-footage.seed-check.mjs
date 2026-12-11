@@ -85,7 +85,8 @@ async function assertCards(next, saved, viewport, expected) {
     paint: (style => [style.backgroundColor, style.backgroundImage.startsWith('url("data:image/'),
       style.backgroundSize, style.backgroundPosition])(globalThis.getComputedStyle(el.querySelector('[role="img"]'))),
     inert: el.hasAttribute("data-z31-unwired") && !el.hasAttribute("aria-disabled") &&
-      [...el.querySelectorAll("button")].every(b => b.type === "button" && b.hasAttribute("data-z31-unwired") &&
+      // DF-51 wires the card's ⋯ in a writable session (z51-visual-menus.js).
+      [...el.querySelectorAll("button")].every(b => b.type === "button" && (b.hasAttribute("data-vmore") || b.hasAttribute("data-z31-unwired")) &&
         !b.hasAttribute("aria-disabled")),
     more: el.querySelector("[data-vmore]")?.getAttribute("aria-label") ?? null,
     remote: !!el.querySelector("img[src], video, audio, a[href], iframe"),

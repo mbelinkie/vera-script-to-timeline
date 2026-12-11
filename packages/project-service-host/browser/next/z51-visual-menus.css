@@ -1,0 +1,36 @@
+/* DF-51: what r36's visual menu does that its lifted rest state cannot carry. */
+
+/* r36 gives a focused item the browser's own focus ring; the lifted rest
+   state's outline-style: none would hide it. */
+[data-menu-pop][data-df-lift] [role="menuitem"]:focus-visible {
+  outline: -webkit-focus-ring-color auto 1px;
+}
+
+/* An item that is not wired yet looks exactly as designed. Only on hover or
+   keyboard focus does it say so, in a note at its right edge, inside the menu
+   (the menu scrolls, so a note below the item would be cut off). */
+[data-menu-pop][data-df-lift] [data-z51-unwired]:hover,
+[data-menu-pop][data-df-lift] [data-z51-unwired]:focus-visible {
+  position: relative;
+}
+[data-menu-pop][data-df-lift] [data-z51-unwired]::after {
+  content: "Not available yet";
+  display: none;
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  padding: 4px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #101318;
+  color: #e7e4dd;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}
+[data-menu-pop][data-df-lift] [data-z51-unwired]:hover::after,
+[data-menu-pop][data-df-lift] [data-z51-unwired]:focus-visible::after {
+  display: block;
+}

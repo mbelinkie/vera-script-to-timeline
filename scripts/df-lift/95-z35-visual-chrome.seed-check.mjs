@@ -233,7 +233,11 @@ async function assertChrome(next, saved, expected, viewport) {
       assert.equal(zone.controls[0].tab, null);
       assert.equal(zone.controls[0].label, "Add a visual to " + row.name + ". Opens the visual types, Footage first");
     }
-    assertUnwired(zone.controls);
+    // DF-51 wires + Visual in a writable session (z51-visual-menus.js): no note, opens its menu.
+    for (const control of zone.controls) {
+      assert.equal(control.unwired, null);
+      assert.equal(control.note, "none");
+    }
     // r36 opens each card's slot with a 10 px insertion gap.
     for (const gap of row.gaps) {
       assert.equal(gap.gap, gap.slot, "insertion gap before card " + gap.slot);

@@ -32,7 +32,8 @@ async function assertCards(next, expected, viewport, viewer = false) {
     endTokenIndexExclusive: Number(el.getAttribute("data-z30-end")),
     variant: el.getAttribute("data-df-variant"), template: el.getAttribute("data-df-lift"),
     // Unwired controls keep r36's semantics and focus order; CSS says "Not available yet".
-    unwired: [...el.querySelectorAll("button")].every(control => control.hasAttribute("data-z30-unwired")) &&
+    // DF-51 wires the card's ⋯ in a writable session (z51-visual-menus.js).
+    unwired: [...el.querySelectorAll("button:not([data-vmore])")].every(control => control.hasAttribute("data-z30-unwired")) &&
       [el, ...el.querySelectorAll("button")].every(control => !control.hasAttribute("aria-disabled")),
     frames: [...el.querySelectorAll("[data-frame]")].map(control => [
       control.getAttribute("data-frame"), control.getAttribute("aria-pressed")]),

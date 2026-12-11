@@ -1,0 +1,212 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z51-menu.add-visual",
+      "state": "s03.add-visual",
+      "design": {
+        "selector": "[data-menu-pop][aria-label=\"Add a visual\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-frame > [data-menu-pop]",
+        "setup": [
+          {
+            "action": "hover",
+            "target": {
+              "selector": "#z20-script [data-addvisual=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "#z20-script [data-addvisual=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
+            }
+          },
+          {
+            "action": "hover",
+            "target": {
+              "selector": "#next-frame > [data-menu-pop] > span"
+            }
+          }
+        ]
+      },
+      "note": "The + Visual menu on the first row: \"Add a visual\" with the eight types, Footage first (r36 baseVals \"add\")."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z51-menu.camera-actions",
+      "state": "s03.card-menu-camera",
+      "design": {
+        "selector": "[data-menu-pop][aria-label=\"On Camera actions\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-frame > [data-menu-pop]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#z20-script [data-rowid=\"6935a008-6127-5892-81f6-f49e614efb86\"] [data-vmore]",
+              "nth": 0
+            }
+          },
+          {
+            "action": "hover",
+            "target": {
+              "selector": "#next-frame > [data-menu-pop] > span"
+            }
+          }
+        ]
+      },
+      "note": "The first row's On Camera card ⋯: Change type…, Comment, Delete (r36 \"vmore\")."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z51-menu.footage-actions",
+      "state": "s03.card-menu-footage",
+      "design": {
+        "selector": "[data-menu-pop][aria-label=\"Footage actions\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-frame > [data-menu-pop]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#z20-script [data-rowid=\"6935a008-6127-5892-81f6-f49e614efb86\"] [data-vmore]",
+              "nth": 1
+            }
+          },
+          {
+            "action": "hover",
+            "target": {
+              "selector": "#next-frame > [data-menu-pop] > span"
+            }
+          }
+        ]
+      },
+      "note": "The first row's Footage card ⋯: Rename…, Reselect range, Trim, Change type…, Stash, Comment, Delete (r36 \"vmore\")."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z51-menu.still-actions",
+      "state": "s03.card-menu-still",
+      "design": {
+        "selector": "[data-menu-pop][aria-label=\"Still Image actions\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-frame > [data-menu-pop]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#z20-script [data-rowid=\"1c101240-9434-5ef3-93ec-34b36bcfc578\"] [data-vmore]",
+              "nth": 0
+            }
+          },
+          {
+            "action": "hover",
+            "target": {
+              "selector": "#next-frame > [data-menu-pop] > span"
+            }
+          }
+        ]
+      },
+      "note": "The second row's first Still Image card ⋯: Rename…, Reselect range, Change type…, Stash, Comment, Delete (r36 \"vmore\")."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z51-menu.change-type",
+      "state": "s03.change-type",
+      "design": {
+        "selector": "[data-menu-pop][aria-label=\"Change type\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-frame > [data-menu-pop]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "#z20-script [data-rowid=\"1c101240-9434-5ef3-93ec-34b36bcfc578\"] [data-vmore]",
+              "nth": 0
+            }
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "menuitem",
+              "name": "Change type…"
+            }
+          },
+          {
+            "action": "hover",
+            "target": {
+              "selector": "#next-frame > [data-menu-pop] > span"
+            }
+          }
+        ]
+      },
+      "note": "Change type… from the second row's first Still Image card: every other type (r36 \"vtype\")."
+    }
+  ]
+}
