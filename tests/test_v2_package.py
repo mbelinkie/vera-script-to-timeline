@@ -1368,9 +1368,12 @@ def _issue336_case(
         ("scale", 1e-6, "0.000001"),
         ("scale", 1e20, "100000000000000000000"),
         ("scale", 1e21, "1e+21"),
+        ("centerX", 0.55, "0.55"),
+        ("centerY", 1e-7, "1e-7"),
+        ("centerY", 1.0, "1"),
     ],
 )
-def test_issue336_compiler_small_float_hash_matches_js_number_to_string(
+def test_compiler_decimal_hash_matches_js_number_to_string(
     key: str, number: float, js_number: str
 ) -> None:
     canonical = f'{{\n  "{key}": {js_number}\n}}\n'
