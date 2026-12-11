@@ -2064,6 +2064,114 @@
           }
         ]
       }
+    },
+    {
+      "id": "z32-card-subpixel-still-1024",
+      "region": "s03.dfz-z32-still.default",
+      "viewport": "1024x768",
+      "difference": "6,750 px with 0 structure differences: the header text one pixel row lower, the connector dot at the left edge, and a vertical shade over the bottom 29 rows that is uniform across the card and darker in the design.",
+      "reason": "The card sits at a different page position than in r36 (the rows above it are other regions), so its sub-pixel row and the shading the pane draws over it differ. PR #1366, named exception z32-card-subpixel.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1147#issuecomment-7573113030"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 11,
+            "height": 17
+          },
+          {
+            "x": 44,
+            "y": 12,
+            "width": 33,
+            "height": 12
+          },
+          {
+            "x": 79,
+            "y": 12,
+            "width": 38,
+            "height": 11
+          },
+          {
+            "x": 11,
+            "y": 19,
+            "width": 3,
+            "height": 3
+          },
+          {
+            "x": 36,
+            "y": 19,
+            "width": 3,
+            "height": 3
+          },
+          {
+            "x": 11,
+            "y": 35,
+            "width": 6,
+            "height": 4
+          },
+          {
+            "x": 51,
+            "y": 35,
+            "width": 7,
+            "height": 4
+          },
+          {
+            "x": 0,
+            "y": 63,
+            "width": 226,
+            "height": 29
+          }
+        ]
+      }
+    },
+    {
+      "id": "z32-card-subpixel-unpicked-1280",
+      "region": "s03.dfz-z32-unpicked.default",
+      "viewport": "1280x800",
+      "difference": "191 px with 0 structure differences: the four rounded corners, the connector dot and one antialiased line along the top of the picture.",
+      "reason": "The card sits at a different sub-pixel row than in r36, because the rows above it are other regions. PR #1366, named exception z32-card-subpixel.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1147#issuecomment-7573113030"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 8,
+            "height": 15
+          },
+          {
+            "x": 289,
+            "y": 0,
+            "width": 8,
+            "height": 8
+          },
+          {
+            "x": 12,
+            "y": 71,
+            "width": 108,
+            "height": 3
+          },
+          {
+            "x": 0,
+            "y": 133,
+            "width": 8,
+            "height": 8
+          },
+          {
+            "x": 289,
+            "y": 133,
+            "width": 8,
+            "height": 8
+          }
+        ]
+      }
     }
   ]
 }
