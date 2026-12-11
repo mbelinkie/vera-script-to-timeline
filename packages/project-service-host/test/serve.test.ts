@@ -1471,7 +1471,7 @@ describe("Library badge counts", () => {
     const result = await h.read(path);
     expect(result.status).toBe(200);
     expect(result.headers.get("cache-control")).toBe("no-store");
-    const body = await result.json();
+    const body: unknown = await result.json();
     expect(body).toEqual({ quotes: 21, clips: 2 });
     const { clips } = await (await h.read(`${catalog}/clips`)).json() as { clips: unknown[] };
     const first = await (await h.read(`${catalog}/quotes?offset=0`)).json() as { quotes: unknown[]; nextOffset: number };
@@ -1574,8 +1574,8 @@ describe("Library badge counts", () => {
     let afterRead = () => {
       head.revision++;
       head.digest = `sha256:${"b".repeat(64)}`;
-      const stashRow = head.document.stash![0]!.rows[0]!;
-      if (stashRow.type !== "narration") throw new Error("Expected a Stash narration row");
+      const stashRow = head.document.stash?.[0]?.rows[0];
+      if (stashRow?.type !== "narration") throw new Error("Expected a Stash narration row");
       stashRow.notes = [...(stashRow.notes ?? []), "An unrelated Stash note edit"];
       h.fake.state.extraVisibleProjects.push({ id: researchId(710100), name: "New field" });
     };
@@ -1626,9 +1626,9 @@ describe("Library badge counts", () => {
   it("propagates an aborted hidden count read instead of publishing an unavailable badge", async () => {
     const { h } = await setupCounts();
     const controller = new AbortController();
-    h.fake.catalog.projects = async () => {
+    h.fake.catalog.projects = () => {
       controller.abort();
-      throw new DOMException("Aborted", "AbortError");
+      return Promise.reject(new DOMException("Aborted", "AbortError"));
     };
     await expect(h.read(path, { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
   });

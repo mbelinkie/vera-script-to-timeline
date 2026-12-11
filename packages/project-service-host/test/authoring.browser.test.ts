@@ -859,15 +859,14 @@ describe("browser authoring over the local project service", () => {
 
       // Default Library is visible: keep the existing full clip and quote reads.
       await page.goto(`${origin}/next/?project=${projectId}`);
-      await expect(page.locator("#next-frame")).toHaveAttribute("data-state", "ready");
+      await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
       expect(researchPaths()).toContain(`/authoring/research/${projectId}/projects`);
       expect(researchPaths()).toContain(`/authoring/research/${projectId}/projects/${loggedClip.projectId}/clips`);
       expect(researchPaths()).toContain(`/authoring/research/${projectId}/projects/${loggedClip.projectId}/quotes?offset=0`);
       expect(researchPaths()).not.toContain(countPath);
       requestEvidence.default = researchRequests();
-      await expect(page.locator("[data-foot-btn]")).toHaveAttribute("aria-label",
-        "Library, 3 quotes and 1 clips. Closes the library panel.");
-      await expect(page.locator("[data-fpcount]")).toHaveText("4");
+      await expect.poll(() => page.locator("[data-foot-btn]").getAttribute("aria-label")).toBe("Library, 3 quotes and 1 clips. Closes the library panel.");
+      await expect.poll(() => page.locator("[data-fpcount]").textContent()).toBe("4");
       assertNoWrites();
 
       // Stash holds the count GET. The page must not reach ready before it settles.
@@ -879,25 +878,24 @@ describe("browser authoring over the local project service", () => {
       const countResponse = page.waitForResponse((response) => new URL(response.url()).pathname === countPath);
       await page.goto(`${origin}/next/?project=${projectId}&z11-state=stash`);
       await countRequest;
-      await expect(page.locator("#next-frame")).toHaveAttribute("data-state", "loading");
+      await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("loading");
       releaseCount();
-      await expect(page.locator("#next-frame")).toHaveAttribute("data-state", "ready");
+      await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
       const stashResponse = await countResponse;
-      const stashBody = await stashResponse.json();
+      const stashBody: unknown = await stashResponse.json();
       await page.unroute(countPattern);
       expect(stashResponse.status()).toBe(200);
       expect(stashBody).toEqual({ quotes: 3, clips: 1 });
       expect(researchPaths()).toEqual([countPath]);
       requestEvidence.stash = { requests: researchRequests(), status: stashResponse.status(), body: stashBody };
-      await expect(page.locator("[data-foot-btn]")).toHaveAttribute("aria-label",
-        "Library, 3 quotes and 1 clips. Opens the library panel.");
-      await expect(page.locator("[data-fpcount]")).toHaveText("4");
-      await expect(page.locator("[data-undo]")).toBeVisible();
+      await expect.poll(() => page.locator("[data-foot-btn]").getAttribute("aria-label")).toBe("Library, 3 quotes and 1 clips. Opens the library panel.");
+      await expect.poll(() => page.locator("[data-fpcount]").textContent()).toBe("4");
+      await page.locator("[data-undo]").waitFor({ state: "visible" });
       assertNoWrites();
 
       const beforeResize = observed.length;
       await page.setViewportSize({ width: 1024, height: 768 });
-      await expect(page.locator("#next-z11-row2 [data-df-variant]")).toHaveAttribute("data-df-variant", "1024x768");
+      await expect.poll(() => page.locator("#next-z11-row2 [data-df-variant]").getAttribute("data-df-variant")).toBe("1024x768");
       expect(observed.length).toBe(beforeResize);
       requestEvidence.stashAfterResize = { requests: researchRequests(), additionalRequests: observed.length - beforeResize };
 
@@ -905,15 +903,14 @@ describe("browser authoring over the local project service", () => {
       observed.length = 0;
       const commentsResponsePromise = page.waitForResponse((response) => new URL(response.url()).pathname === countPath);
       await page.goto(`${origin}/next/?project=${projectId}&z11-state=comments`);
-      await expect(page.locator("#next-frame")).toHaveAttribute("data-state", "ready");
+      await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
       const commentsResponse = await commentsResponsePromise;
-      const commentsBody = await commentsResponse.json();
+      const commentsBody: unknown = await commentsResponse.json();
       expect(commentsResponse.status()).toBe(200);
       expect(commentsBody).toEqual({ quotes: 3, clips: 1 });
       expect(researchPaths()).toEqual([countPath]);
       requestEvidence.comments = { requests: researchRequests(), status: commentsResponse.status(), body: commentsBody };
-      await expect(page.locator("[data-foot-btn]")).toHaveAttribute("aria-label",
-        "Library, 3 quotes and 1 clips. Opens the library panel.");
+      await expect.poll(() => page.locator("[data-foot-btn]").getAttribute("aria-label")).toBe("Library, 3 quotes and 1 clips. Opens the library panel.");
       assertNoWrites();
 
       // A denied count remains unknown rather than becoming an empty Library.
@@ -922,15 +919,14 @@ describe("browser authoring over the local project service", () => {
         body: JSON.stringify({ error: "research_project_forbidden" }) }));
       const deniedResponsePromise = page.waitForResponse((response) => new URL(response.url()).pathname === countPath);
       await page.goto(`${origin}/next/?project=${projectId}&z11-state=stash`);
-      await expect(page.locator("#next-frame")).toHaveAttribute("data-state", "ready");
+      await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
       const deniedResponse = await deniedResponsePromise;
-      const deniedBody = await deniedResponse.json();
+      const deniedBody: unknown = await deniedResponse.json();
       expect(deniedResponse.status()).toBe(403);
       expect(deniedBody).toEqual({ error: "research_project_forbidden" });
       expect(researchPaths()).toEqual([countPath]);
       requestEvidence.denied = { requests: researchRequests(), status: deniedResponse.status(), body: deniedBody };
-      await expect(page.locator("[data-foot-btn]")).toHaveAttribute("aria-label",
-        "Library, count unavailable. Opens the library panel.");
+      await expect.poll(() => page.locator("[data-foot-btn]").getAttribute("aria-label")).toBe("Library, count unavailable. Opens the library panel.");
       expect(await page.locator("[data-fpcount]").count()).toBe(0);
       assertNoWrites();
       await page.unroute(countPattern);
@@ -941,14 +937,13 @@ describe("browser authoring over the local project service", () => {
       await page.route(accessPattern, (route) => route.fulfill({ status: 200, contentType: "application/json",
         body: JSON.stringify({ actorId: randomUUID(), role: "viewer", membershipVersion: 1 }) }));
       await page.goto(`${origin}/next/?project=${projectId}&z11-state=stash`);
-      await expect(page.locator("#next-frame")).toHaveAttribute("data-state", "ready");
+      await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
       await page.unroute(accessPattern);
       expect(researchPaths()).toContain(`/authoring/research/${projectId}/projects/${loggedClip.projectId}/clips`);
       expect(researchPaths()).toContain(`/authoring/research/${projectId}/projects/${loggedClip.projectId}/quotes?offset=0`);
       expect(researchPaths()).not.toContain(countPath);
       requestEvidence.viewer = researchRequests();
-      await expect(page.locator("[data-foot-btn]")).toHaveAttribute("aria-label",
-        "Library, 3 quotes and 1 clips. Closes the library panel.");
+      await expect.poll(() => page.locator("[data-foot-btn]").getAttribute("aria-label")).toBe("Library, 3 quotes and 1 clips. Closes the library panel.");
       assertNoWrites();
       console.log("#1394 synthetic Chromium request evidence:", JSON.stringify(requestEvidence));
     } finally {
