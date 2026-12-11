@@ -156,7 +156,7 @@ export function checkMaskLimits(source, candidate, limits) {
  * by its design path ("div>span:0 text"), so an accepted difference on one
  * element never hides the same property on the others.
  */
-export function compareStructure(design, app, { ignoreProperties = [], limit = 40 } = {}) {
+export function compareStructure(design, app, { ignoreProperties = [], exactWidths = [], limit = 40 } = {}) {
   const ignored = new Set(ignoreProperties);
   const differences = [];
   let count = 0;
@@ -184,6 +184,8 @@ export function compareStructure(design, app, { ignoreProperties = [], limit = 4
         if (skip(property)) continue;
         const designValue = left[group]?.[key];
         const appValue = right[group]?.[key];
+        if (property === "box.width" && left.path === right.path && exactWidths.some((width) =>
+          width.path === left.path && width.design === designValue && width.app === appValue)) continue;
         if (designValue !== appValue) note({ index, path: left.path, property, design: designValue, app: appValue });
       }
     }
@@ -509,6 +511,12 @@ export function validateExceptions(list, map) {
       `${label}: a pixel limit needs whole changedPixels and maxChannelDelta (0-255)`);
       invariant((exception.pixels.rectangles ?? []).length > 0, `${label}: a pixel limit needs rectangles to apply to`);
     }
+    const width = exception.structure?.exactWidth;
+    if (width !== undefined) {
+      invariant(exception.viewport && typeof width?.path === "string" && width.path.length > 0 &&
+        [width.design, width.app].every((value) => Number.isFinite(value) && value > 0),
+      `${label}: exactWidth needs a viewport, element path and two positive widths`);
+    }
     for (const property of exception.structure?.ignoreProperties ?? []) {
       invariant(typeof property === "string", `${label}: ignoreProperties must be strings`);
     }
@@ -519,7 +527,9 @@ export function validateExceptions(list, map) {
 export function exceptionsFor(list, regionId, viewport) {
   const matching = list.exceptions.filter((exception) => exception.region === regionId &&
     (!exception.viewport || exception.viewport === viewport));
+  const exactWidths = matching.flatMap((entry) => entry.structure?.exactWidth ?? []);
   return {
+    ...(exactWidths.length ? { exactWidths } : {}),
     rectangles: matching.flatMap((exception) => exception.pixels?.rectangles ?? []),
     ignoreProperties: matching.flatMap((exception) => exception.structure?.ignoreProperties ?? []),
     ids: matching.map((exception) => exception.id),

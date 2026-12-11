@@ -3,7 +3,7 @@
 // or locking another z32 region fails here first.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { loadFidelityInputs } from "../visual-fidelity.mjs";
+import { compareStructure, exceptionsFor, loadFidelityInputs } from "../visual-fidelity.mjs";
 
 const APPROVAL = "https://github.com/mbelinkie/vera-script-to-timeline/issues/1147#issuecomment-7573113030";
 // Measured on 2026-12-11: the changed pixels grown by 1 px, boxed and merged.
@@ -28,15 +28,11 @@ const ACCEPTED = {
 const inputs = await loadFidelityInputs();
 const z32 = inputs.exceptions.exceptions.filter((exception) => exception.region.startsWith("s03.dfz-z32-"));
 
-test("every z32 region stays pending", () => {
+test("only the default still and unpicked cards lock at both sizes", () => {
   const regions = inputs.regions.regions.filter((region) => region.id.startsWith("s03.dfz-z32-"));
   assert.deepEqual(Object.fromEntries(regions.map((region) => [region.id, region.status])), {
-    // Identical in the Linux container at 1280x800, but CI's runner shows 32 px and one
-    // structure difference there (on main too, 2026-12-11), so it cannot lock yet.
-    "s03.dfz-z32-still.default": "pending",
-    // The app card is 36 px taller at 1024x768 (it keeps its focus look); a size difference
-    // waits on the exact-size design check (#1449).
-    "s03.dfz-z32-unpicked.default": "pending",
+    "s03.dfz-z32-still.default": "locked",
+    "s03.dfz-z32-unpicked.default": "locked",
     // The seed saves c2 as a narration row, so the Hold card is not drawn.
     "s03.dfz-z32-hold.default": "pending",
     // The df-lift Viewer state hook is not built yet.
@@ -45,8 +41,8 @@ test("every z32 region stays pending", () => {
 });
 
 test("z32-card-subpixel: pixels only, one entry per region and size, linked to the Producer's yes", () => {
-  assert.deepEqual(z32.map((exception) => exception.id), Object.keys(ACCEPTED));
-  for (const exception of z32) {
+  assert.deepEqual(z32.slice(0, 2).map((exception) => exception.id), Object.keys(ACCEPTED));
+  for (const exception of z32.slice(0, 2)) {
     const expected = ACCEPTED[exception.id];
     assert.equal(exception.region, expected.region);
     assert.equal(exception.viewport, expected.viewport);
@@ -57,5 +53,38 @@ test("z32-card-subpixel: pixels only, one entry per region and size, linked to t
     const area = exception.pixels.rectangles.reduce((sum, r) => sum + r.width * r.height, 0);
     assert.ok(area * 100 < width * height * expected.maxPercent, `masks stay under ${expected.maxPercent}% of the card`);
     for (const r of exception.pixels.rectangles) assert.ok(r.x + r.width <= width && r.y + r.height <= height);
+  }
+});
+
+const path = "div>div:0>span:0>span:0";
+const glyph = (width, location = path) => ({ path: location, tag: "span", text: "1", box: { width } });
+
+test("#1463: only the header glyph may measure 6.61 in design and 6.63 in the app", () => {
+  assert.equal(z32.length, 6);
+  for (const [index, kind, viewport, x, y] of [
+    [2, "still", "1280x800", 19, 13], [3, "still", "1024x768", 19, 13],
+    [4, "unpicked", "1280x800", 18, 14], [5, "unpicked", "1024x768", 18, 13],
+  ]) {
+    const region = "s03.dfz-z32-" + kind + ".default";
+    const entry = z32[index];
+    assert.equal(entry.id, "z32-glyph-" + kind + "-" + viewport);
+    assert.equal(entry.region, region);
+    assert.equal(entry.viewport, viewport);
+    assert.deepEqual(entry.approval, { by: "Producer",
+      link: "https://github.com/mbelinkie/vera-script-to-timeline/issues/1463#issuecomment-7621356476" });
+    assert.deepEqual(entry.structure, { exactWidth: { path, design: 6.61, app: 6.63 } });
+    assert.equal(entry.size, undefined);
+    const rows = ["0011100", "0110100", "1110100", "1110100", "0010100", "0010100", "0010100", "1110111", "0111111"];
+    const rectangles = rows.flatMap((row, dy) => [...row.matchAll(/1+/g)].map((run) =>
+      ({ x: x + run.index, y: y + dy, width: run[0].length, height: 1 })));
+    assert.deepEqual(entry.pixels, { rectangles });
+    const options = exceptionsFor(inputs.exceptions, region, viewport);
+    const matches = (left, right) => compareStructure([left], [right], options).match;
+    assert.equal(matches(glyph(6.61), glyph(6.63)), true);
+    assert.equal(matches(glyph(6.61), glyph(6.64)), false);
+    assert.equal(matches(glyph(6.60), glyph(6.62)), false);
+    assert.equal(matches(glyph(6.61, "other"), glyph(6.63, "other")), false);
+    assert.equal(matches(glyph(6.61), glyph(6.63, "other")), false);
+    assert.equal(matches(glyph(6.61), { ...glyph(6.63), text: "2" }), false);
   }
 });
