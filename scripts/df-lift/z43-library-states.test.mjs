@@ -6,7 +6,9 @@ import { resolveState, unreachableReason } from "./measure-region.mjs";
 import { libraryStatus, quotePage, readLibraryStatus } from "../../packages/project-service-host/browser/next/z43-library-state-data.js";
 import { mountLibraryStatus, renderLibraryStatus } from "../../packages/project-service-host/browser/next/z43-library-states.js";
 import descriptor from "../../packages/project-service-host/browser/next/98-z43-library-states.region.js";
-import { readProject } from "../../packages/project-service-host/browser/next/read-project.js";
+import { readProjectSession } from "../../packages/project-service-host/browser/next/read-project.js";
+import footageDescriptor from "../../packages/project-service-host/browser/next/97-z41-library-footage.region.js";
+import { createRegionRuntime } from "../../packages/project-service-host/browser/next/region-runtime.js";
 
 const next = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
 const viewports = ["1280x800", "1024x768"];
@@ -92,20 +94,25 @@ test("readLibraryStatus reads quotes and one picture status through the given GE
   assert.deepEqual(out, { result: null, paths: [] }, "no quote read without an authorized clip catalog");
 });
 
-test("readProject drives the real path: empty or pictures-unavailable catalog becomes libraryStatus", async () => {
+test("ordered Library region reads share one catalog and respect actual sidebar selection", async () => {
   const doc = { projectId: t, schemaVersion: "script-document/v2", activeDraft: { blocks: [], supportingItems: [] } };
   const head = { projectId: t, revision: 1, digest: "sha256:" + "0".repeat(64), document: doc };
   const research = "/authoring/research/" + t + "/projects";
-  const read = async (catalog, options = { includeLibraryFootage: true, includeLibraryStatus: true }) => {
+  const actorId = "00000000-0000-4000-8000-000000000009";
+  const read = async (catalog, { role = "editor", selected = null, regions = [footageDescriptor, descriptor] } = {}) => {
     const calls = [];
-    const result = await readProject(t, "", async (path, init) => {
+    const { savedProject: result, get } = await readProjectSession(t, "", async (path, init) => {
       calls.push([path, init]);
-      if (path === "/authoring/account") return Response.json({ mode: "account", csrfToken: "synthetic" });
+      if (path === "/authoring/account") return Response.json({ mode: "account", actorId, csrfToken: "synthetic" });
+      if (path.endsWith("/access")) return Response.json({ actorId, role, membershipVersion: 1 });
       if (path.endsWith("/document")) return Response.json(head);
       if (path === "/authoring/projects/" + t) return Response.json({ project: { projectId: t, title: "Test" } });
       if (path === research) return Response.json({ projects: [{ id: r, name: "Library" }] });
       return catalog(path) ?? Response.json({ error: "not_found" }, { status: 404 });
-    }, options);
+    }, { includeHeaderContext: true });
+    assert.ok(!calls.some(([path]) => path.includes("/research/")), "core never reads Library");
+    const params = new URLSearchParams(selected === null ? {} : { "z11-state": selected });
+    await createRegionRuntime({ params }, regions).readRegions(result, get);
     return { result, calls };
   };
   const empty = path => path.endsWith("/clips") ? Response.json({ clips: [] }) :
@@ -121,10 +128,44 @@ test("readProject drives the real path: empty or pictures-unavailable catalog be
   const healthy = path => path.includes("/thumbnail?") ? new Response(new Uint8Array([1])) : media(path);
   assert.equal((await read(healthy)).result.libraryStatus, null);
   const unknown = path => path.endsWith("/clips") ? Response.json({ error: "research_unavailable" }, { status: 503 }) : empty(path);
-  assert.equal((await read(unknown)).result.libraryStatus, null, "an unavailable catalog is not an empty Library");
-  ({ result, calls } = await read(empty, { includeLibraryFootage: true }));
+  ({ result, calls } = await read(unknown));
+  assert.equal(result.libraryStatus, null, "an unavailable catalog is not an empty Library");
+  assert.ok(!calls.some(([path]) => path.includes("/quotes")), "Z43 does not guess a project when Z41 is unavailable");
+  ({ result, calls } = await read(empty, { regions: [footageDescriptor] }));
   assert.equal(Object.hasOwn(result, "libraryStatus"), false);
-  assert.ok(!calls.some(([path]) => path.includes("/quotes")), "no status read unless requested");
+  assert.ok(!calls.some(([path]) => path.includes("/quotes")), "no status read without its owner");
+  for (const selected of ["stash", "comments"]) {
+    for (const role of ["editor", "viewer"]) {
+      ({ result, calls } = await read(empty, { selected, role }));
+      const paths = calls.map(([path]) => path).filter(path => path.includes("/research/"));
+      if (role === "viewer") {
+        assert.deepEqual(paths, [research, research + "/" + r + "/clips", research + "/" + r + "/quotes"]);
+        assert.equal(result.libraryStatus, "empty");
+      } else {
+        assert.deepEqual(paths, [research, research + "/" + r + "/clips"]);
+        assert.equal(result.libraryFootage.status, "available");
+        assert.equal(Object.hasOwn(result, "libraryStatus"), false);
+      }
+    }
+  }
+  let release, started;
+  const clipStarted = new Promise(resolve => { started = resolve; });
+  const clipReply = new Promise(resolve => { release = resolve; });
+  let settled = false, quotesStarted = false;
+  const reading = read(path => {
+    if (path.endsWith("/clips")) { started(); return clipReply; }
+    if (path.endsWith("/quotes")) quotesStarted = true;
+    return empty(path);
+  }).then(value => { settled = true; return value; });
+  await Promise.race([clipStarted, reading]);
+  assert.equal(settled, false, "the pre-read barrier waits for the delayed clip catalog");
+  assert.equal(quotesStarted, false, "Z43 waits for Z41");
+  release(Response.json({ clips: [] }));
+  ({ result, calls } = await reading);
+  assert.equal(result.libraryStatus, "empty");
+  assert.equal(quotesStarted, true);
+  assert.deepEqual(calls.map(([path]) => path).filter(path => path.includes("/research/")),
+    [research, research + "/" + r + "/clips", research + "/" + r + "/quotes"]);
 });
 
 test("Z43 manifest registers the two status cards as pending, seed-unreachable, never access-denied", async () => {

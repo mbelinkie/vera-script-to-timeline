@@ -4047,6 +4047,46 @@ describe("pure v2 compiler", () => {
       .toMatchObject([{ recordRange: { startFrame: 24, endFrame: 96 } }]);
   });
 
+  it("projects only the selected temporary presenter crop bound to the effective still", () => {
+    const project = stillReference(id(50), id(51), "project.svg", "assets/project/presenter.svg");
+    const override = stillReference(id(54), id(55), "override.svg", "assets/script/override.svg");
+    const wide = { zoomPercent: 100, centerX: 0.5, centerY: 0.5 };
+    const tight = { zoomPercent: 240, centerX: 0.48, centerY: 0.27 };
+    for (const framing of [undefined, "wide", "tight"] as const) {
+      for (const binding of ["absent", "default", "match", "mismatch", "override-match"] as const) {
+        const doc = presenterDocument();
+        const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+        const slot = row.primaryVisualSequence!.slots[0]!;
+        if (slot.kind !== "content" || slot.payload.kind !== "on_camera") throw new Error("expected presenter");
+        if (framing) slot.payload.framing = framing;
+        const deps = dependencies();
+        deps.occurrenceResolutions = [];
+        deps.preparedMedia = [];
+        deps.authoringDefaults.presenterStill = project;
+        if (binding === "mismatch" || binding === "override-match") {
+          doc.scriptSettings = { presenterStillOverride: override };
+        }
+        if (binding !== "absent") {
+          deps.authoringDefaults.presenterFraming = {
+            wide, tight,
+            ...(binding === "default" ? {} : { stillContentHash: binding === "override-match" ? override.contentHash : project.contentHash }),
+          };
+        }
+        const compiled = compileTimelineV2(doc, deps);
+        if (!compiled.ok) throw new Error(JSON.stringify(compiled));
+        const treatment = compiled.manifest.events.find(event => event.kind === "placeholder")?.pictureTreatment;
+        if (treatment?.kind !== "still") throw new Error("expected temporary still");
+        if (binding === "absent" || binding === "mismatch") {
+          expect(treatment.composition).not.toHaveProperty("presenterCrop");
+        } else {
+          expect(treatment.composition.presenterCrop).toEqual({
+            framing: framing ?? "wide", ...(framing === "tight" ? tight : wide),
+          });
+        }
+      }
+    }
+  });
+
   it("freezes presenter-still fallback, project default, and a distinct script override", () => {
     const cases = [
       { name: "presenter-still-fallback", project: null, override: null, locator: "assets/vera/generic-torso-v1.svg" },

@@ -31,7 +31,7 @@ import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
-import { handleResearchMedia, readAuthorizedClipAudioPin, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
+import { handleResearchMedia, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
 import { serveNextAsset } from "./next-assets.js";
@@ -66,6 +66,7 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/history-panel.js", ["history-panel.js", "text/javascript; charset=utf-8"]],
   ["/history-compare.css", ["history-compare.css", "text/css; charset=utf-8"]],
   ["/history-compare.js", ["history-compare.js", "text/javascript; charset=utf-8"]],
+  ["/history-restore.js", ["history-restore.js", "text/javascript; charset=utf-8"]],
   ["/comments-panel.css", ["comments-panel.css", "text/css; charset=utf-8"]],
   ["/comments-panel.js", ["comments-panel.js", "text/javascript; charset=utf-8"]],
   ["/comments-client.js", ["comments-client.js", "text/javascript; charset=utf-8"]],
@@ -107,6 +108,7 @@ const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/docu
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
 const EXTRAS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/extras-operations$/u;
 const RESEARCH = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?)?$/iu;
+const RESEARCH_CLIP_PICTURE = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/picture$/iu;
 const RESEARCH_STILLS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/stills(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/thumbnail)?$/iu;
 const RESEARCH_QUOTES = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/quotes(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/thumbnail)?$/iu;
 const RESEARCH_MUSIC = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/music$/iu;
@@ -740,6 +742,17 @@ function researchQuoteError(error: unknown): Response {
 }
 
 /** Project-scoped transcript DTO only: upstream extras never reach the browser. */
+// DF-41: the logged note (the Library card's title) and labels, bounded plain text only.
+const plainLabel = (value: unknown, max: number) => typeof value === "string" &&
+  value.trim().length > 0 && value.trim().length <= max && !/\p{Cc}/u.test(value) ? value.trim() : undefined;
+function clipNotesAndTags(candidate: object) {
+  const { notes, tags } = candidate as { notes?: unknown; tags?: unknown };
+  const note = plainLabel(notes, 500);
+  const labels = Array.isArray(tags) && tags.length > 0 && tags.length <= 40 ? tags.map((tag) => plainLabel(tag, 80)) : [];
+  return { ...(note === undefined ? {} : { notes: note }),
+    ...(labels.length && labels.every((tag) => tag !== undefined) ? { tags: labels } : {}) };
+}
+
 function publicResearchClip(candidate: Awaited<ReturnType<AuthoringResearchCatalog["clip"]>>) {
   const { id, projectId, catalogVideoId, version, createdBy, createdAt, updatedAt,
     englishText, originalText } = candidate;
@@ -759,6 +772,7 @@ function publicResearchClip(candidate: Awaited<ReturnType<AuthoringResearchCatal
       ...(lastTokenId === undefined ? {} : { lastTokenId }),
       transcriptStartMs, transcriptEndMs, exportStartMs, exportEndMs, text, timingPrecision },
     englishText, ...(originalText === undefined ? {} : { originalText }),
+    ...clipNotesAndTags(candidate),
   };
 }
 
@@ -921,8 +935,10 @@ export function createAuthoringHandler(
     const musicRoute = RESEARCH_MUSIC.exec(path);
     const audioRoute = RESEARCH_AUDIO.exec(path);
     const quotePictureRoute = RESEARCH_QUOTE_PICTURE.exec(path);
-    const researchRoute = stillRoute ?? quoteRoute ?? musicRoute ?? audioRoute ?? quotePictureRoute ?? RESEARCH.exec(path);
-    const researchNumber = stillRoute || quoteRoute || musicRoute || audioRoute
+    const clipPictureRoute = RESEARCH_CLIP_PICTURE.exec(path);
+    const researchRoute = clipPictureRoute ?? stillRoute ?? quoteRoute ?? musicRoute ?? audioRoute ?? quotePictureRoute ?? RESEARCH.exec(path);
+    const researchNumber = clipPictureRoute ? researchReadNumber(url.searchParams, true)
+      : stillRoute || quoteRoute || musicRoute || audioRoute
       ? researchReadNumber(url.searchParams, Boolean(stillRoute?.[3] || quoteRoute?.[3] || audioRoute?.[3]))
       : null;
     const musicWarnings = MUSIC_WARNINGS.test(path);
@@ -962,7 +978,7 @@ export function createAuthoringHandler(
         !isResearchMedia && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||
-        (stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
+        (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
         Response.json({ error: "not_found" }, { status: 404 });
     }
@@ -1306,6 +1322,29 @@ export function createAuthoringHandler(
         return prompterReply(result.body, result.status);
       } catch {
         return prompterReply({ error: "saved_script_unavailable" }, 503);
+      }
+    }
+    if (clipPictureRoute && researchNumber !== null) {
+      if (!research) return researchResponse(503, { error: "research_unavailable" });
+      try {
+        const png = await readResearchClipPicture(research, researchMedia,
+          clipPictureRoute[1]!.toLowerCase(), clipPictureRoute[2]!.toLowerCase(),
+          clipPictureRoute[3]!.toLowerCase(), researchNumber, request.signal);
+        return new Response(Buffer.from(png), { headers: { ...RESEARCH_HEADERS,
+          "Content-Type": "image/png", "Cross-Origin-Resource-Policy": "same-origin" } });
+      } catch (error) {
+        if (error instanceof ProjectAuthError) {
+          return researchResponse([401, 403, 404].includes(error.status) ? 403 : 503,
+            { error: [401, 403, 404].includes(error.status) ? "action_not_allowed" : "timeline_authorization_unavailable" });
+        }
+        if (error instanceof ResearchReadError) {
+          if (error.status === 404) return researchResponse(404, { error: "research_clip_picture_unavailable" });
+          if (error.status === 409) return researchResponse(409, { error: "research_clip_changed" });
+          if (error.status === 401 || error.status === 403) {
+            return researchResponse(403, { error: "research_project_forbidden" });
+          }
+        }
+        return researchResponse(503, { error: "research_unavailable" });
       }
     }
     if (researchRoute) {

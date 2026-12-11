@@ -1,100 +1,114 @@
-import * as unused from "./z41-footage-unlabeled-plain-default.generated.js";
-import * as single from "./z41-footage-used-single-plain-default.generated.js";
+import * as unused from "./z41-footage-unused-default.generated.js";
+import * as single from "./z41-footage-used-single-default.generated.js";
 import * as multiple from "./z41-footage-used-multiple-default.generated.js";
+import { labelColors, loggedDate } from "./z41-library-data.js";
 
+// r36 has one card; the lifted samples differ only in the usage footer. Labels
+// repeat the lifted label chip, as r36's sc-for does.
 export function footageTemplate(card) {
   const count = card.scriptCount;
   return count > 1 ? multiple : count === 1 ? single : unused;
 }
 
-function duration(card) {
-  return card.startMs === null ? "Duration unavailable" :
-    ((card.endMs - card.startMs) / 1000).toFixed(1) + " s";
+// r36 fpItems / r27: the card's words, from the catalog.
+function usedLabel(count) {
+  return count === 1 ? "Used once" : count ? "Used " + count + " times" : "";
 }
 
-function usesLabel(card) {
-  const count = card.scriptCount;
-  return "Used " + count + (count === 1 ? " time" : " times");
-}
-
-// Bind only authorized fields. The public catalog currently omits notes and
-// labels, so use the source title and no label chips; don't invent search marks.
-export function renderFootageCard(document, viewport, card) {
-  const template = footageTemplate(card);
-  const { tree, slots } = template.variants[viewport];
-  const values = {};
-  const metadata = [duration(card), card.loggedAt ? "logged " + card.loggedAt.slice(0, 10) : null].filter(Boolean).join(" · ");
-  const text = {
-    "0.0.1.0.0.0:text": card.title,
-    "0.0.1.1.0.0:text": metadata,
-    "0.2.0.0.0.0:text": usesLabel(card),
+export function cardText(card) {
+  const count = card.scriptCount, { title, labels } = card;
+  const seconds = card.startMs === null ? null : ((card.endMs - card.startMs) / 1000).toFixed(1) + "s";
+  const date = loggedDate(card.loggedAt);
+  return {
+    aria: title + ". " + (count ? usedLabel(count) : "Not in the script yet") + ". " +
+      (labels.length ? "Labels: " + labels.join(", ") : "No labels") + ".",
+    // r36 also names who logged it; the catalog has only their Research id.
+    meta: [seconds, date ? "logged " + date : null].filter(Boolean).join(" · "),
+    preview: "Preview " + title + " at its logged range",
+    used: usedLabel(count),
+    goAria: count === 1 ? "Used once. Go to it in the script" : "Used " + count + " times. Show the " + count + " script locations",
   };
-  for (const slot of slots) {
-    const [path, attr] = slot.key.split(":");
-    if (slot.kind === "media") continue;
-    if (slot.kind === "text") {
-      values[slot.key] = text[slot.key] ?? "";
-    } else if (attr === "aria-label" || attr === "title") {
-      values[slot.key] = card.title;
-    } else {
-      values[slot.key] = attr === "aria-haspopup" ? "false" : "1";
+}
+
+// The shared generator refuses <mark> (no search marks from a sample). r36 always
+// draws the trim mark; with no known trim it is empty, so build it as the
+// generator builds an element: its lifted attributes and node path.
+function emptyMark(document, node, values) {
+  const mark = document.createElementNS(node.namespace, "mark");
+  for (const [name, v] of Object.entries(node.attrs ?? {})) mark.setAttribute(name, typeof v === "string" ? v : values[v.slot]);
+  mark.setAttribute("data-df-node", node.path);
+  return mark;
+}
+
+// The header and transcript have the same paths in every sample; the footer
+// (pill and Place) is found by its r36 data attribute.
+const LABEL = "0.0.1.2.0";
+const footer = node => Object.keys(node.attrs ?? {}).find(name => name === "data-fpill" || name === "data-fplace");
+
+export function renderFootageCard(document, viewport, card, colors = labelColors([card])) {
+  const template = footageTemplate(card);
+  const { tree } = template.variants[viewport];
+  const words = cardText(card), count = card.scriptCount;
+  let label = "";
+  const text = {
+    "0.0.1.0.0": () => card.title, "0.0.1.1.0": () => words.meta, "0.0.1.2.0.1.0": () => label,
+    "0.0.1.2.0.2": () => "×", "0.0.1.2.1": () => "+ Label", "0.0.1.2.0": () => "+ Label",
+    "0.1.0": () => card.transcript, "0.1.1.0": () => "", "0.1.2": () => "",
+    "data-fpill": () => words.used, "data-fplace": () => "Place in script…",
+  };
+  const attrs = {
+    "0": { "aria-label": () => words.aria, title: () => "Preview and dragging are not available yet." },
+    "0.0.0": { "aria-label": () => words.preview }, "0.0.1.0": { "aria-label": () => words.preview },
+    "0.0.1.2.0.1": { "aria-label": () => "Show only clips labelled " + label },
+    "0.0.1.2.0.2": { "aria-label": () => "Remove the label " + label + " from " + card.title, title: () => "Remove label" },
+    "add": { "aria-label": () => "Add a label to " + card.title },
+    "0.1.1": { title: () => "" },
+    "data-fpill": { "aria-label": () => words.goAria, "aria-haspopup": () => count > 1 ? "menu" : "false" },
+    "data-fplace": { "aria-label": () => "Place " + card.title + " in the script…" },
+  };
+  // Every slot gets an explicit value; data-f* name this clip, or a label its own name.
+  function values(node, key) {
+    const out = {};
+    for (const [name, v] of Object.entries(node.attrs ?? {})) {
+      if (!v || typeof v !== "object" || !v.slot) continue;
+      out[v.slot] = /^data-flab(?!s|add)/u.test(name) ? label : name.startsWith("data-f") ? card.clipId :
+        attrs[key]?.[name]?.() ?? "";
     }
-    if (attr.startsWith("data-f")) values[slot.key] = card.clipId;
-    if (path === "0.0.0" && attr === "aria-label") values[slot.key] = "Thumbnail unavailable: " + card.title;
+    return out;
   }
-  // The shared generator intentionally rejects <mark>; compose the plain
-  // saved transcript from the lifted container. Rebuild only the two
-  // ancestors needed to omit unavailable label chips.
-  function render(node) {
-    const attrs = node.attrs ?? {};
-    if (Object.hasOwn(attrs, "data-flab")) return null;
-    const isTranscript = Object.hasOwn(attrs, "data-ftr");
-    const part = template.instantiate(document, viewport, values, { path: node.path, shallow: true });
+  function build(node, owner) {
+    const own = footer(node) ?? owner;
+    const key = own ?? (Object.hasOwn(node.attrs ?? {}, "data-flabadd") ? "add" : node.path);
+    const part = node.tag === "mark" ? emptyMark(document, node, values(node, key))
+      : template.instantiate(document, viewport, values(node, key), { path: node.path, shallow: true });
     if (node.tag === "button") {
-      part.setAttribute("aria-disabled", "true");
-      part.setAttribute("disabled", "");
-      if (Object.hasOwn(attrs, "data-fthumb")) {
-        part.append(document.createTextNode("Unavailable"));
-        return part;
-      }
-      if (Object.hasOwn(attrs, "data-ftitle")) part.setAttribute("aria-label", "Preview unavailable: " + card.title);
-      if (Object.hasOwn(attrs, "data-fplace")) {
-        part.setAttribute("aria-label", "Place footage (unavailable)");
-        part.append(document.createTextNode("Place in script…"));
-        return part;
-      }
-      if (Object.hasOwn(attrs, "data-flabadd")) {
-        part.setAttribute("aria-label", "Add label (unavailable)");
-        part.append(document.createTextNode("+ Label"));
-        return part;
-      }
-      if (Object.hasOwn(attrs, "data-fpill")) {
-        part.setAttribute("aria-label", usesLabel(card) + " (navigation unavailable)");
-      }
+      if (count === 1 && own === "data-fpill") part.setAttribute("data-z41-jump", "0");
+      else part.setAttribute("data-z41-unwired", "");
     }
-    if (isTranscript) {
-      part.append(document.createTextNode(card.transcript));
-      return part;
-    }
+    if (node.path === LABEL + ".0") part.style?.setProperty("background-color", colors.get(label) ?? "");
     for (const child of node.children ?? []) {
-      if (child.tag) {
-        const element = render(child);
-        if (element) part.append(element);
+      if (child.tag && child.path === LABEL && Object.hasOwn(child.attrs ?? {}, "data-flab")) {
+        for (const name of card.labels) {
+          label = name;
+          part.append(build(child, own));
+        }
+      } else if (child.tag) {
+        part.append(build(child, own));
       } else if (child.slot) {
-        part.append(document.createTextNode(values[child.slot] ?? ""));
+        part.append(document.createTextNode(text[own ?? node.path]?.() ?? ""));
       } else if (typeof child.whitespace === "string") {
         part.append(document.createTextNode(child.whitespace));
       }
     }
     return part;
   }
-  const root = render(tree);
-  for (const [name, value] of Object.entries({
+  const root = build(tree);
+  for (const [name, v] of Object.entries({
     "data-z41-card": card.clipId, "data-z41-title": card.title, "data-z41-project": card.projectId,
     "data-z41-version": card.clipVersion, "data-z41-start-ms": card.startMs ?? "",
     "data-z41-end-ms": card.endMs ?? "", "data-z41-script-count": card.scriptCount,
     "data-z41-stash-count": card.stashCount, "data-z41-media": "unavailable",
-  })) root.setAttribute(name, String(value));
+  })) root.setAttribute(name, String(v));
   return root;
 }
 
@@ -105,16 +119,29 @@ export function mountLibraryFootage(ctx) {
   if (!list) return;
   if (list.querySelector("[data-z41-card]")) throw new Error("Duplicate Z41 card owner");
   if (catalog?.status !== "available") return;
+  const colors = labelColors(catalog.cards);
   let nodes = [];
   function dispose() {
     for (const node of nodes) node.remove();
     nodes = [];
   }
   ctx.defer(dispose);
+  // "Used once" goes to the clip's one use in the script (Z31's footage jump, r36 r12Goto).
+  function jump(event) {
+    const button = event.target?.closest?.("[data-z41-jump]");
+    const card = button?.closest("[data-z41-card]");
+    if (!card || !list.contains(card)) return;
+    event.preventDefault();
+    ctx.document.dispatchEvent(new ctx.document.defaultView.CustomEvent("vera:footage-jump", {
+      detail: { clipId: card.getAttribute("data-z41-card"), index: Number(button.getAttribute("data-z41-jump")) },
+    }));
+  }
+  list.addEventListener?.("click", jump);
+  ctx.defer(() => list.removeEventListener?.("click", jump));
   function render() {
     const target = ctx.slots.get("libraryFootage");
     if (!target) { dispose(); return; }
-    const next = catalog.cards.map(card => renderFootageCard(ctx.document, ctx.viewport(), card));
+    const next = catalog.cards.map(card => renderFootageCard(ctx.document, ctx.viewport(), card, colors));
     dispose();
     target.append(...next);
     nodes = next;

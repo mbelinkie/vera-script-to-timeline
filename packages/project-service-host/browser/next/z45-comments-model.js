@@ -1,4 +1,4 @@
-import { matchingCommentView, textAttachmentRange } from "./z22-data.js";
+import { matchingCommentView, readCommentReply, textAttachmentRange } from "./z22-data.js";
 import { z20Blocks } from "./z20-model.js";
 
 const groupNames = Object.freeze({active: "Active", orph: "Orphaned comments", res: "Resolved"});
@@ -36,7 +36,7 @@ function orphanReason(kind, position, stashed) {
 // A separate, explicitly requested projection: Z22's evidence-only receipt
 // never gains message bodies or history. A denied/stale response is not empty.
 // Saved messages carry no author name or time, so the meta line is the count only.
-export function commentPanelView(view, head) {
+export function commentPanelView(view, head, includeItems = true) {
   if (!matchingCommentView(view, head)) return null;
   const rows = head.document?.activeDraft?.blocks;
   if (!Array.isArray(rows)) return null;
@@ -74,6 +74,7 @@ export function commentPanelView(view, head) {
       attached = byId.get(anchor.beforeBlockId)?.index === position.index + 1;
     }
     const key = thread.resolved ? "res" : attached ? "active" : "orph";
+    if (!includeItems) { threads.push({ key }); continue; }
     const why = attached ? "" : orphanReason(anchor.kind, position, stashed.has(rowId));
     const status = key === "active" ? "" : why;
     const target = anchor.kind === "text" ? "Words in " + quote(rowLabel(rowId)) :
@@ -90,11 +91,15 @@ export function commentPanelView(view, head) {
       order: [position?.index ?? Number.MAX_SAFE_INTEGER, kindOrder[anchor.kind]]});
   }
   const groups = Object.entries(groupNames).map(([key, title]) => {
-    const items = threads.filter(thread => thread.key === key)
-      .sort((a, b) => a.order[0] - b.order[0] || a.order[1] - b.order[1]);
+    const items = threads.filter(thread => thread.key === key);
+    if (includeItems) items.sort((a, b) => a.order[0] - b.order[0] || a.order[1] - b.order[1]);
     return {key, title, count: items.length,
-      items: items.map(({id, target, status, snippet, meta, aria}) => ({id, target, status, snippet, meta, aria}))};
+      items: includeItems ? items.map(({id, target, status, snippet, meta, aria}) => ({id, target, status, snippet, meta, aria})) : []};
   }).filter(group => group.key === "active" || group.count);
   return {projectId: view.projectId, documentRevision: view.documentRevision,
     commentRevision: view.commentRevision, groups};
+}
+
+export async function readCommentPanel(get, head, mode, scope, includeItems) {
+  return commentPanelView(await readCommentReply(get, head, mode, scope), head, includeItems);
 }
