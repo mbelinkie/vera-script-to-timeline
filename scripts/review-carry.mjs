@@ -6,30 +6,34 @@
 // When every commit after the last reviewed one is a merge of main, and the
 // PR's own change against main is the same as at the reviewed commit, the
 // review statuses are copied to the new head. Anything else needs a review.
-// "The same" ignores where hunks sit (main may add lines around them) and the
-// blob ids on `index` lines; every added and removed line must match exactly.
-// CI still runs on the new head.
+// "The same": every added and removed line matches, in order, under the same
+// function-context header. Line numbers and `index` blob ids may differ,
+// since main may add lines around the PR's. A hand-resolved conflict could
+// still move a line within the same function; CI still runs on the new head.
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 
 export const CONTEXTS = ["independent-review", "claude-review"];
 const MAX_MERGES = 20;
 
-/** The PR's own change with hunk positions and blob ids removed. */
+/** The PR's own change with line numbers and blob ids removed. */
 export function normalizeOwnDiff(patch) {
   return patch
     .split("\n")
     .filter((line) => !line.startsWith("index "))
-    .map((line) => (line.startsWith("@@ ") ? "@@" : line))
+    .map((line) => line.replace(/^@@ -[\d,]+ \+[\d,]+ @@/, "@@"))
     .join("\n");
 }
 
 /**
- * Walk first parents from head. Returns { reviewed, merges } or { reason }.
- * git: { isMainMerge(sha), firstParent(sha), onMain(sha) }; passed(sha) -> statuses or null.
+ * Walk first parents from head. Returns { reviewed, statuses, merges } or { reason }.
+ * git: { isMainMerge(sha), firstParent(sha), onMain(sha) }.
+ * reviewOf(sha): null when there is no independent-review status, else
+ * { state, statuses } with the successful CONTEXTS statuses.
  */
-export async function findReviewed(head, git, passed) {
-  if (await passed(head)) return { reason: `${short(head)} already has a review PASS` };
+export async function findReviewed(head, git, reviewOf) {
+  const own = await reviewOf(head);
+  if (own) return { reason: `${short(head)} already has an independent-review status (${own.state})` };
   const merges = [];
   let sha = head;
   for (let i = 0; i < MAX_MERGES; i++) {
@@ -37,8 +41,9 @@ export async function findReviewed(head, git, passed) {
     merges.push(sha);
     sha = git.firstParent(sha);
     if (git.onMain(sha)) return { reason: "no reviewed commit on this branch" };
-    const statuses = await passed(sha);
-    if (statuses) return { reviewed: sha, statuses, merges };
+    const review = await reviewOf(sha);
+    if (review?.state === "success") return { reviewed: sha, statuses: review.statuses, merges };
+    if (review) return { reason: `the last review, on ${short(sha)}, is ${review.state}` };
   }
   return { reason: `more than ${MAX_MERGES} merges since the last review` };
 }
@@ -76,8 +81,8 @@ export function gitRunner(cwd = process.cwd()) {
 }
 
 /** Compare the reviewed commit and head; returns { carry, reason }. */
-export async function decide(head, git, passed) {
-  const found = await findReviewed(head, git, passed);
+export async function decide(head, git, reviewOf) {
+  const found = await findReviewed(head, git, reviewOf);
   if (!found.reviewed) return { carry: false, reason: found.reason };
   if (git.ownDiff(found.reviewed) !== git.ownDiff(head)) {
     return { carry: false, reason: `the PR's own change differs from reviewed ${short(found.reviewed)}` };
@@ -97,12 +102,14 @@ async function main(argv) {
   const head = JSON.parse(gh([`repos/${repo}/pulls/${pr}`])).head.sha;
   const runner = gitRunner();
   runner.git("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main", `+refs/pull/${pr}/head:refs/remotes/origin/pr/${pr}`);
-  const passed = async (sha) => {
+  const reviewOf = async (sha) => {
+    // Latest status per context, so a later FAIL hides an earlier PASS.
     const { statuses } = JSON.parse(gh([`repos/${repo}/commits/${sha}/status`]));
-    const pass = statuses.filter((s) => CONTEXTS.includes(s.context) && s.state === "success");
-    return pass.some((s) => s.context === "independent-review") ? pass : null;
+    const review = statuses.find((s) => s.context === "independent-review");
+    if (!review) return null;
+    return { state: review.state, statuses: statuses.filter((s) => CONTEXTS.includes(s.context) && s.state === "success") };
   };
-  const result = await decide(head, runner, passed);
+  const result = await decide(head, runner, reviewOf);
   if (!result.carry) {
     console.log(`PR #${pr} ${short(head)}: not carried: ${result.reason}.`);
     return;

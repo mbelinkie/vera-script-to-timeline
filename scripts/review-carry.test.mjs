@@ -38,7 +38,8 @@ function repo(t) {
   return { dir, git, write, commit, reviewed };
 }
 
-const passOnly = (sha) => async (s) => (s === sha ? [{ context: "independent-review", state: "success" }] : null);
+const reviewed = (map) => async (sha) => (map[sha] ? { state: map[sha], statuses: map[sha] === "success" ? [{ context: "independent-review" }] : [] } : null);
+const passOnly = (sha) => reviewed({ [sha]: "success" });
 
 test("a clean catch-up merge carries the PASS", async (t) => {
   const r = repo(t);
@@ -104,19 +105,47 @@ test("a merge of some other branch is not carried", async (t) => {
   assert.match(result.reason, /not a merge of main/);
 });
 
-test("nothing is carried without an earlier PASS, or when head already has one", async (t) => {
+test("nothing is carried without an earlier PASS, after a failed review, or over head's own status", async (t) => {
   const r = repo(t);
   r.git("merge", "-q", "--no-edit", "origin/main");
   const head = r.git("rev-parse", "HEAD");
   const none = await decide(head, gitRunner(r.dir), async () => null);
   assert.equal(none.carry, false);
   assert.match(none.reason, /not a merge of main/);
-  const already = await decide(head, gitRunner(r.dir), passOnly(head));
-  assert.equal(already.carry, false);
-  assert.match(already.reason, /already has/);
+  const failed = await decide(head, gitRunner(r.dir), reviewed({ [r.reviewed]: "failure" }));
+  assert.equal(failed.carry, false);
+  assert.match(failed.reason, /last review.*failure/);
+  // A reviewer's FAIL on the merge head is never overwritten.
+  const headFailed = await decide(head, gitRunner(r.dir), reviewed({ [r.reviewed]: "success", [head]: "failure" }));
+  assert.equal(headFailed.carry, false);
+  assert.match(headFailed.reason, /already has an independent-review status \(failure\)/);
 });
 
-test("normalizing drops hunk positions and blob ids only", () => {
+test("a merge that moves the PR's line into another function is not carried", async (t) => {
+  const r = repo(t);
+  const code = (getBody, delBody) => ["function handleGet() {", ...getBody, "}", "", "function handleDelete() {", ...delBody, "}"];
+  r.git("checkout", "-q", "main");
+  r.write("h.js", code(["  read();"], ["  remove();"]));
+  r.commit("handlers");
+  r.git("update-ref", "refs/remotes/origin/main", r.git("rev-parse", "main"));
+  r.git("checkout", "-q", "pr");
+  r.git("merge", "-q", "--no-edit", "origin/main");
+  r.write("h.js", code(["  read();"], ["  requireAuth();", "  remove();"]));
+  const auth = r.commit("auth on delete");
+  r.git("checkout", "-q", "main");
+  r.write("z.txt", ["later"]);
+  r.commit("main later");
+  r.git("update-ref", "refs/remotes/origin/main", r.git("rev-parse", "main"));
+  r.git("checkout", "-q", "pr");
+  r.git("merge", "-q", "--no-commit", "origin/main");
+  r.write("h.js", code(["  requireAuth();", "  read();"], ["  remove();"]));
+  const head = r.commit("merge main");
+  const result = await decide(head, gitRunner(r.dir), passOnly(auth));
+  assert.equal(result.carry, false);
+  assert.match(result.reason, /own change differs/);
+});
+
+test("normalizing drops line numbers and blob ids, and keeps function context", () => {
   const patch = ["diff --git a/x b/x", "index 111..222 100644", "--- a/x", "+++ b/x", "@@ -3,0 +4 @@ fn", "+added", "-gone"].join("\n");
-  assert.equal(normalizeOwnDiff(patch), ["diff --git a/x b/x", "--- a/x", "+++ b/x", "@@", "+added", "-gone"].join("\n"));
+  assert.equal(normalizeOwnDiff(patch), ["diff --git a/x b/x", "--- a/x", "+++ b/x", "@@ fn", "+added", "-gone"].join("\n"));
 });
