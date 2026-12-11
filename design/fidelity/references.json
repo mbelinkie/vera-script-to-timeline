@@ -106,6 +106,18 @@
       "entries": {
         "default": "issue-59-r36-handoff/source/S03 Integrated Authoring r36.dc.html",
         "header-proposal": "issue-59-r36-handoff/source/S03 r36 Header alignment proposal.dc.html"
+      },
+      "supplements": {
+        "kind": "repo-files",
+        "root": "docs/prototypes/issue-59/r36/supplement",
+        "note": "r36 imports S03 Comment Discussion r32; the handoff zip left it out. Same file, unchanged, from the design archive (claude-design-export-2026-12-03.zip member S03 Comment Discussion r32.dc.html). #1165",
+        "files": {
+          "S03 Comment Discussion r32.dc.html": {
+            "size": 10464,
+            "sha256": "d1c0ccc1faa8da805ecae3ef331cbb34e88d5b61d34c0faf3896468ed31ed45c",
+            "stageAs": "issue-59-r36-handoff/source/S03 Comment Discussion r32.dc.html"
+          }
+        }
       }
     },
     {

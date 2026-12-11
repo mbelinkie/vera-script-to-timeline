@@ -1,0 +1,126 @@
+import { row2Selected } from "./z11-row2-data.js";
+import { discussionTemplates, renderDiscussion } from "./z58-discussion.js";
+import { discussionView } from "./z58-discussion-model.js";
+import { postReply, readDiscussions } from "./z58-discussion-state.js";
+
+// DF-58 (#1165): a saved discussion opened from the Comments list (Z45), in
+// r36's discussion view, with a real reply. It shares Z45's side panel.
+const showing = ctx => row2Selected(ctx.savedProject.headerContext?.role, ctx.params.get("z11-state")) === "comments";
+const CONTROLS = ["data-cmt-composer", "data-cmt-close", "data-cmt-post", "data-cmt-discard", "data-cmt-resolve"];
+
+export default {
+  id: "z58-discussion",
+  styleOrder: 158,
+  styles: ["z58-panel-base.generated.css", "z58-message-base.generated.css", "z58-composer-base.generated.css", "z58-discussion.css"],
+  styleStates: ctx => showing(ctx) ? discussionTemplates : [],
+  async read(ctx, get, scope) {
+    if (!showing(ctx)) return;
+    const saved = ctx.savedProject;
+    saved.commentDiscussions = await readDiscussions(get, saved.head, saved.headerContext?.mode, scope);
+  },
+  mount(ctx) {
+    if (!showing(ctx) || !ctx.savedProject.commentDiscussions) return;
+    mountDiscussion(ctx);
+  },
+};
+
+function mountDiscussion(ctx) {
+  const { document } = ctx;
+  const saved = ctx.savedProject;
+  const drafts = new Map();
+  let openId = null, node = null, place = null, sending = false;
+  const panel = () => ctx.requireSlot("sidePanel");
+  const list = () => panel().querySelector(':scope > [data-df-lift="z45-comments-list"]');
+  const control = target => CONTROLS.find(name => target?.closest?.(`[${name}]`)?.closest("[data-z58-discussion]") === node && node);
+  const focus = name => node?.querySelector(`[${name}]`)?.focus();
+
+  const clear = () => {
+    node?.remove();
+    node = null;
+    const shown = list();
+    shown?.removeAttribute("data-z58-hidden");
+  };
+  const render = () => {
+    clear();
+    const view = openId && discussionView(saved.commentDiscussions.view, saved.head, openId);
+    if (!view) { openId = null; return; }
+    node = renderDiscussion(document, ctx.viewport(), view, drafts.get(openId) ?? "");
+    node.setAttribute("data-z58-discussion", "");
+    // The discussion takes the list's place under the title row (r36 `cmVDisc`).
+    list()?.setAttribute("data-z58-hidden", "");
+    panel().querySelector(':scope > [data-df-lift="z45-comments-header"]').after(node);
+  };
+  // r36 cmOpenD: the composer takes focus. cmClose: back on the thread's row in the list.
+  const open = id => { openId = id; render(); focus("data-cmt-composer"); place = "data-cmt-composer"; };
+  const back = () => {
+    const id = openId;
+    openId = null;
+    clear();
+    panel().querySelector(`[data-cmt-item="${CSS.escape(id)}"]`)?.focus();
+  };
+  const redraw = name => {
+    const composer = node?.querySelector("[data-cmt-composer]");
+    const caret = composer ? [composer.selectionStart, composer.selectionEnd] : null;
+    render();
+    focus(name);
+    if (name === "data-cmt-composer" && caret) node?.querySelector("[data-cmt-composer]")?.setSelectionRange(...caret);
+  };
+  const post = async () => {
+    const id = openId;
+    if (sending || !id || !(drafts.get(id) ?? "").trim()) return;
+    sending = true;
+    try {
+      const result = await postReply(saved, id, drafts.get(id));
+      if (result.posted) drafts.delete(id);
+      if (result.view) {
+        saved.commentDiscussions = result.discussions;
+        saved.commentPanelView = result.panelView;
+        // Z45 lists the saved threads again; the discussion keeps the list's place.
+        ctx.frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
+      }
+      if (openId === id) redraw("data-cmt-composer");
+    } finally { sending = false; }
+  };
+
+  const click = event => {
+    const item = event.target.closest?.("[data-cmt-item]");
+    if (item && panel().contains(item) && saved.commentDiscussions.openable.has(item.getAttribute("data-cmt-item"))) {
+      open(item.getAttribute("data-cmt-item"));
+      return;
+    }
+    const name = control(event.target);
+    if (name === "data-cmt-close") back();
+    else if (name === "data-cmt-post") void post();
+    else if (name === "data-cmt-discard") { drafts.delete(openId); redraw("data-cmt-composer"); }
+  };
+  const input = event => {
+    if (control(event.target) !== "data-cmt-composer") return;
+    const had = !!(drafts.get(openId) ?? "").trim();
+    drafts.set(openId, event.target.value);
+    // Post turns gold and Discard draft appears once there is something to post.
+    if (had !== !!event.target.value.trim()) redraw("data-cmt-composer");
+  };
+  const keydown = event => {
+    if (control(event.target) !== "data-cmt-composer") return;
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); back(); }
+    else if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); void post(); }
+  };
+  const focusin = event => { place = control(event.target) ?? place; };
+  const focusout = event => { if (event.relatedTarget && !node?.contains(event.relatedTarget)) place = null; };
+  for (const [type, handler] of [["click", click], ["input", input], ["keydown", keydown], ["focusin", focusin], ["focusout", focusout]]) {
+    ctx.frame.addEventListener(type, handler);
+    ctx.defer(() => ctx.frame.removeEventListener(type, handler));
+  }
+  // Z45 and Z12 rebuild the side panel first; the open discussion keeps its place and focus.
+  const again = () => {
+    if (!openId) return;
+    const active = document.activeElement;
+    const lost = !active || active === document.body || !active.isConnected;
+    render();
+    if (lost && place) focus(place);
+  };
+  ctx.onResize(again);
+  ctx.frame.addEventListener("vera-comments-changed", again);
+  ctx.defer(() => ctx.frame.removeEventListener("vera-comments-changed", again));
+  ctx.defer(clear);
+}
