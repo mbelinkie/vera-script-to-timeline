@@ -117,7 +117,7 @@ export function createEdits({ document, status, remount }) {
       return result;
     },
     /**
-     * DF-52: a dropped or arrow-key bracket move, one Undo step named `label`.
+     * DF-52: a dropped or arrow-key bracket move, or DF-51: a visual menu pick, one Undo step named `label`.
      * The page redraws from the writer's document either way, so a refused move
      * puts the bracket back where it was saved.
      */

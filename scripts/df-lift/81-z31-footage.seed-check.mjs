@@ -85,7 +85,8 @@ async function assertCards(next, saved, viewport, expected) {
     paint: (style => [style.backgroundColor, style.backgroundImage.startsWith('url("data:image/'),
       style.backgroundSize, style.backgroundPosition])(globalThis.getComputedStyle(el.querySelector('[role="img"]'))),
     inert: el.hasAttribute("data-z31-unwired") && !el.hasAttribute("aria-disabled") &&
-      [...el.querySelectorAll("button")].every(b => b.type === "button" && b.hasAttribute("data-z31-unwired") &&
+      // DF-51 wires the card's ⋯ in a writable session (z51-visual-menus.js).
+      [...el.querySelectorAll("button")].every(b => b.type === "button" && (b.hasAttribute("data-vmore") || b.hasAttribute("data-z31-unwired")) &&
         !b.hasAttribute("aria-disabled")),
     more: el.querySelector("[data-vmore]")?.getAttribute("aria-label") ?? null,
     remote: !!el.querySelector("img[src], video, audio, a[href], iframe"),
@@ -144,31 +145,31 @@ export default {
     const markup = await cards.evaluateAll(elements => elements.map(el => el.outerHTML));
     const scroller = next.locator("#next-page-scroller");
     const originalScroll = await scroller.evaluate(el => el.scrollTop);
-    // "Not available yet" shows only on hover or keyboard focus, on the card and on its ⋯.
+    // "Not available yet" shows only on hover or keyboard focus, on the card. Its ⋯ is wired
+    // by DF-51 in a writable session (z51-visual-menus.js), so it has no note.
     const note = locator => locator.evaluate(el => {
       const after = globalThis.getComputedStyle(el, "::after");
       return after.display === "none" ? null : after.content;
     });
     const first = cards.first(), menu = first.locator("[data-vmore]");
     assert.equal(await note(first), null);
-    assert.equal(await note(menu), null);
+    assert.notEqual(await note(menu), '"Not available yet"');
     await first.hover();
     assert.equal(await note(first), '"Not available yet"');
     await menu.hover();
-    assert.equal(await note(menu), '"Not available yet"');
+    assert.notEqual(await note(menu), '"Not available yet"');
     assert.equal(await note(first), null, "one note at a time");
     await next.mouse.move(0, 0);
-    assert.equal(await note(menu), null);
     await first.focus();
     await next.keyboard.press("Tab");
     assert.equal(await menu.evaluate(el => el === document.activeElement), true);
-    assert.equal(await note(menu), '"Not available yet"');
+    assert.notEqual(await note(menu), '"Not available yet"');
     await next.keyboard.press("Shift+Tab");
     assert.equal(await note(first), '"Not available yet"');
     await next.evaluate(() => document.activeElement?.blur());
     for (const card of await cards.all()) {
       await card.click({ force: true });
-      for (const control of await card.locator("button").all()) {
+      for (const control of await card.locator("button:not([data-vmore])").all()) {
         await control.click({ force: true });
         await control.focus();
         await control.press("Enter");

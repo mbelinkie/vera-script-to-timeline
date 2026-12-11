@@ -1,0 +1,8 @@
+{
+  "commands": [
+    ["--design","s03-r36","--state","s03.default","--selector","[data-menu-pop]","--name","z51-menu","--rules","2","--shell","--setup","[{\"action\":\"hover\",\"target\":{\"selector\":\"[data-addvisual=\\\"nrq30\\\"]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-addvisual=\\\"nrq30\\\"]\"}}]"],
+    ["--design","s03-r36","--state","s03.default","--selector","[data-menu-pop] > span","--name","z51-menu-heading","--rules","2","--setup","[{\"action\":\"hover\",\"target\":{\"selector\":\"[data-addvisual=\\\"nrq30\\\"]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-addvisual=\\\"nrq30\\\"]\"}}]"],
+    ["--design","s03-r36","--state","s03.default","--selector","[data-menu-pop] > [role=menuitem]:nth-child(2)","--name","z51-menu-item-meta","--rules","2","--setup","[{\"action\":\"hover\",\"target\":{\"selector\":\"[data-addvisual=\\\"nrq30\\\"]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-addvisual=\\\"nrq30\\\"]\"}}]"],
+    ["--design","s03-r36","--state","s03.default","--selector","[data-menu-pop] > [role=menuitem]:nth-child(3)","--name","z51-menu-item","--rules","2","--setup","[{\"action\":\"hover\",\"target\":{\"selector\":\"[data-addvisual=\\\"nrq30\\\"]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-addvisual=\\\"nrq30\\\"]\"}}]"]
+  ]
+}
