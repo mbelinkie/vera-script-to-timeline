@@ -83,8 +83,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     writable: failure !== "conflict",
   });
   const changed = () => onChange(read());
-  const apply = async (current, command) => {
-    const response = await send("/authoring/command", "POST", { document: current, command });
+  const apply = async (current, command, extra = {}) => {
+    const response = await send("/authoring/command", "POST", { document: current, command, ...extra });
     const result = await response.json();
     if (!response.ok || !result?.ok || result.document?.projectId !== projectId) throw new Error(result?.diagnostics?.[0]?.message);
     return result.document;
@@ -258,6 +258,30 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         commit({ document: before, label, focus: intent.kind === "join" ? { rowId, offset: 0 } : { rowId, offset: intent.offset ?? intent.startOffset },
           ...(split ? { split: { ...split, after: next } } : {}) }, next);
+        changed();
+        return { ok: true, focus };
+      });
+    },
+    /** DF-52: one visual command (a bracket drag's set_visual_range) as one Undo step named `label`. */
+    visual(rowId, command, label, focus) {
+      return run(async () => {
+        group = null;
+        refusal = "";
+        if (failure === "conflict") return { ok: false, message: conflictSave };
+        const row = blockOf(rowId);
+        if (row?.type !== "narration" || !Number.isSafeInteger(row.primaryVisualSequence?.version)) {
+          return { ok: false, message: "This row changed before the edit was saved." };
+        }
+        let next;
+        try {
+          // As the classic editor sends it: the sequence version the move was made on.
+          next = await apply(document, command, { expectedSequenceVersion: row.primaryVisualSequence.version });
+        } catch (error) {
+          refusal = error.message || "Edit could not be applied.";
+          changed();
+          return { ok: false, message: refusal };
+        }
+        commit({ document, label, focus }, next);
         changed();
         return { ok: true, focus };
       });
