@@ -3,7 +3,7 @@
     ["--design","s03-r36","--state","s03.default","--selector","[data-product-nav=\"1\"]","--shell","--name","z10-header-shell"],
     {
       "family": "z10-header",
-      "args": ["--design","tl1104-shell-r2","--selector","[data-topline1]"],
+      "args": ["--design","tl1104-shell-r3","--selector","[data-topline1]"],
       "states": [
         {"name": "authoring-editor", "args": ["--state","tl1104.authoring-editor"]},
         {"name": "authoring-producer", "args": ["--state","tl1104.authoring-producer"]},
@@ -13,6 +13,19 @@
         {"name": "signin-reconnect-checking", "args": ["--state","tl1104.signin-reconnect-checking"]},
         {"name": "authoring-long-name", "args": ["--state","tl1104.authoring-long-name"]},
         {"name": "other-demoted", "args": ["--state","tl1104.other-demoted"]}
+      ]
+    },
+    ["--design","tl1104-shell-r3","--state","tl1104.report-tooltip","--selector","[data-report-tip]","--name","z10-report-tip"],
+    {
+      "family": "z10-report",
+      "args": ["--design","tl1104-shell-r3","--selector","[data-pop=\"report\"]"],
+      "states": [
+        {"name": "empty", "args": ["--state","tl1104.report-empty"]},
+        {"name": "typing", "args": ["--state","tl1104.report-typing"]},
+        {"name": "sending", "args": ["--state","tl1104.report-sending"]},
+        {"name": "sent", "args": ["--state","tl1104.report-sent"]},
+        {"name": "failed", "args": ["--state","tl1104.report-failed"]},
+        {"name": "offline", "args": ["--state","tl1104.report-offline"]}
       ]
     }
   ]

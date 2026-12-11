@@ -7,6 +7,7 @@ import * as checking from "./z10-header-signin-reconnect-checking.generated.js";
 import * as longTitle from "./z10-header-authoring-long-name.generated.js";
 import * as demoted from "./z10-header-other-demoted.generated.js";
 import { headerLabels, headerModel } from "./z10-header-model.js";
+import { createReportController, reportTemplates } from "./z10-report.js";
 
 const templates = {
   "authoring-editor": editor, "authoring-producer": producer,
@@ -30,7 +31,9 @@ export function headerTemplate(state) {
   return templates[state];
 }
 // Load exactly the state delta the live mount will use.
-export function headerStyleStates(receipt) { return [headerTemplate(headerState(headerModel(receipt)))]; }
+export function headerStyleStates(receipt) {
+  return [headerTemplate(headerState(headerModel(receipt))), ...reportTemplates];
+}
 
 export function renderHeader(document, viewport, model, state = headerState(model)) {
   const template = headerTemplate(state);
@@ -41,7 +44,7 @@ export function renderHeader(document, viewport, model, state = headerState(mode
     throw new Error("Missing presence label or initials");
   }
   const wide = viewport === "1280x800";
-  // All eight r2 captures share these paths. Only the wide presence label and
+  // All eight r3 captures share these paths. Only the wide presence label and
   // account name slots differ at 1024. Diagnostic media-href slots are NOT
   // instantiated: no captured prototype URL ever enters the app.
   const values = {
@@ -72,36 +75,43 @@ export function renderHeader(document, viewport, model, state = headerState(mode
     "0.4.2.0.0.0:text": presence?.initials ?? "",
     "0.4.2.1.0.0:text": presence?.label ?? "",
     "0.4.3:data-chip-pad": "1",
-    "0.6:data-popwrap": "settings",
-    "0.6.0:data-gear": "1",
-    "0.6.0:aria-label": "Project settings",
+    "0.6:data-popwrap": "report",
+    "0.6.0:data-report": "1",
+    "0.6.0:aria-label": "Report a problem",
     "0.6.0:aria-haspopup": "dialog",
-    "0.6.0:aria-controls": "",
-    "0.6.0.0.0:text": "⚙",
-    "0.7:data-popwrap": "vs",
-    "0.7.0:data-vs-btn": "1",
+    "0.6.0:aria-controls": "tl-report",
+    "0.6.0.0:data-report-icon": "1",
+    "0.7:data-popwrap": "settings",
+    "0.7.0:data-gear": "1",
+    "0.7.0:aria-label": "Project settings",
     "0.7.0:aria-haspopup": "dialog",
     "0.7.0:aria-controls": "",
-    "0.7.0.0:text": "View settings",
-    "0.7.0.1.0:text": "▾",
-    "0.8:data-popwrap": "acct",
-    "0.8.0:data-acct-btn": "1",
-    "0.8.0:aria-haspopup": "menu",
-    "0.8.0:aria-label": model.account,
-    "0.8.0:title": model.account,
-    "0.8.0.0.0.0:text": model.accountInitials,
+    "0.7.0.0.0:text": "⚙",
+    "0.8:data-popwrap": "vs",
+    "0.8.0:data-vs-btn": "1",
+    "0.8.0:aria-haspopup": "dialog",
+    "0.8.0:aria-controls": "",
+    "0.8.0.0:text": "View settings",
+    "0.8.0.1.0:text": "▾",
+    "0.9:data-popwrap": "acct",
+    "0.9.0:data-acct-btn": "1",
+    "0.9.0:aria-haspopup": "menu",
+    "0.9.0:aria-label": model.account,
+    "0.9.0:title": model.account,
+    "0.9.0.0.0.0:text": model.accountInitials,
     ...(wide ? {
-      "0.8.0.1:data-trunc": "1",
-      "0.8.0.1:title": model.account,
-      "0.8.0.1.0.0:text": model.account,
-      "0.8.0.2.0:text": "▾",
-    } : { "0.8.0.1.0:text": "▾" }),
+      "0.9.0.1:data-trunc": "1",
+      "0.9.0.1:title": model.account,
+      "0.9.0.1.0.0:text": model.account,
+      "0.9.0.2.0:text": "▾",
+    } : { "0.9.0.1.0:text": "▾" }),
   };
   const root = template.instantiate(document, viewport, values);
   // There is no live presence feed. Remove the sample slot rather than invent
   // a participant. A supplied synthetic fixture retains the lifted avatar.
   if (!presence) root.querySelector("[data-pres]").remove();
-  for (const control of root.querySelectorAll("a,button")) {
+  // Report a problem is live (#1396); the other controls stay inert until their tickets.
+  for (const control of root.querySelectorAll("a,button:not([data-report])")) {
     control.removeAttribute("aria-controls");
     control.removeAttribute("aria-describedby");
     control.setAttribute("aria-disabled", "true");
@@ -116,11 +126,33 @@ export function renderHeader(document, viewport, model, state = headerState(mode
   return root;
 }
 
+// One Report a problem controller per header host for the life of the page. A script
+// remount (leaving a narration row) or a viewport switch replaces the row, never the
+// report: its open panel, typed text, focus and any send in flight carry over.
+const reports = new WeakMap();
+/** The mounted header's Report a problem controller (measurement and tests). */
+export function headerReport(host) { return reports.get(host)?.report; }
+
 export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)")) {
   const model = headerModel(receipt);
-  const render = () => host.replaceChildren(renderHeader(host.ownerDocument,
-    media.matches ? "1024x768" : "1280x800", model));
+  let entry = reports.get(host);
+  if (!entry) {
+    entry = { receipt };
+    // Report a problem sends with the verified project read's own headers.
+    entry.report = createReportController({ document: host.ownerDocument,
+      context: () => ({ projectId: entry.receipt.project.projectId, headers: entry.receipt.requestHeaders ?? {} }) });
+    reports.set(host, entry);
+  }
+  entry.receipt = receipt;
+  const { report } = entry;
+  const render = () => {
+    const viewport = media.matches ? "1024x768" : "1280x800";
+    report.detach();
+    host.replaceChildren(renderHeader(host.ownerDocument, viewport, model));
+    report.attach(host.querySelector('[data-popwrap="report"]'), viewport);
+  };
   render();
+  report.start();
   media.addEventListener("change", render);
-  return () => { media.removeEventListener("change", render); host.replaceChildren(); };
+  return () => { media.removeEventListener("change", render); report.detach(); host.replaceChildren(); };
 }

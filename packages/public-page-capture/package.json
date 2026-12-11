@@ -13,6 +13,7 @@
   "scripts": {
     "acceptance": "vitest run test/acceptance.test.ts --testTimeout=120000 --reporter=verbose",
     "lint": "eslint src test --max-warnings=0",
+    "youtube:live-check": "VERA_YOUTUBE_LIVE_CHECK=1 vitest run test/youtube-watch.live.test.ts --reporter=verbose",
     "typecheck": "tsc --project tsconfig.json",
     "test": "vitest run",
     "test:fast": "vitest run --exclude test/acceptance.test.ts --exclude test/commit.test.ts --exclude test/migration.test.ts --exclude test/service.test.ts --exclude test/worker-browser.test.ts --exclude test/worker-lifecycle.test.ts"

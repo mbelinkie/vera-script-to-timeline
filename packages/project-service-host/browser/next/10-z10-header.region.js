@@ -8,6 +8,9 @@ export default {
     "z10-header-shell.generated.css",
     "z10-header-base.generated.css",
     "z10-header.css",
+    // After the header's own sheets: the panel and tooltip sit inside row 1.
+    "z10-report-base.generated.css",
+    "z10-report-tip.generated.css",
   ],
   styleStates: ctx => headerStyleStates(ctx.savedProject),
   prepare(ctx) {

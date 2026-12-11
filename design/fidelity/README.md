@@ -145,6 +145,8 @@ Only when the design and app captures measure exactly these sizes are they
 compared: top-left aligned over the larger box, the overlap exactly, and every
 pixel only one side has counts as changed unless the exception's rectangles
 cover it. Any other size, or no such exception, still fails as a size difference.
+A pixel `limit` on the same region is still measured over the overlap, and a
+pixel only one side has counts as changed by 255.
 An `ignoreProperties` entry is region-wide (`"text"`) or names one element by
 its path in the design's structure (`"div>div:3>button:1 aria.aria-label"`);
 prefer the scoped form, so the same property on other elements is still
