@@ -20,7 +20,10 @@ from vera_timeline_agent.build_media_stage import (
     MediaStageAuthorization,
     MediaStagePort,
 )
-from vera_timeline_agent.build_package_stage import PackageStagePort
+from vera_timeline_agent.build_package_stage import (
+    PackageStagePort,
+    VerifyPackageStagePort,
+)
 from vera_timeline_agent.build_stage_receipt import canonical_json
 from vera_timeline_agent.local_media_import import FFmpegDecoder
 from vera_timeline_agent.media_preparation import (
@@ -231,6 +234,10 @@ def test_frozen_still_preparation_and_recovery(
                 assert image.size == (1920, 1080)
                 assert image.getpixel((0, 0)) == (51, 102, 153)
                 assert image.getpixel((960, 540)) != (51, 102, 153)
+            importing = replace(context, stage="verifying_import_package")
+            verifier = VerifyPackageStagePort()
+            verifier.execute(importing, snapshot)
+            assert verifier.inspect(importing, snapshot).state == EffectState.VERIFIED
     else:
         assert delivered == source
     paths = port.paths(context, snapshot)
