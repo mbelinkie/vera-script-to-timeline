@@ -8,6 +8,18 @@
   border: 1px dashed #8b929e;
 }
 
+/* The lift focuses each thumbnail to scroll its card into view, so the card
+   variants bake r36's global :focus-visible ring into the thumbnail at rest.
+   Put the base rest outline back and draw the ring only on :focus-visible. */
+#next-side-panel [data-z41-card] [data-fthumb] {
+  outline: 3px none rgb(231, 228, 221);
+  outline-offset: 0;
+}
+#next-side-panel [data-z41-card] [data-fthumb]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
+
 /* r36's trim mark (the lift skips <mark>): inline style of [data-ftrmark]. */
 #next-side-panel [data-z41-card] [data-ftrmark] {
   background: #f1e4c2;

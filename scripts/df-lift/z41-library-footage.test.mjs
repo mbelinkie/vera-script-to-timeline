@@ -214,3 +214,9 @@ test("only Z40 slot, no duplicate owner, resize replaces owned cards and cleanup
   cleanup[0]();
   assert.deepEqual(list.children,[sentinel]);
 });
+
+test("the thumbnail's focus ring shows only on :focus-visible, not baked into the card at rest", async () => {
+  const css = await readFile(new URL("../../packages/project-service-host/browser/next/z41-library.css", import.meta.url), "utf8");
+  assert.match(css, /\[data-z41-card\] \[data-fthumb\] \{\s*outline: 3px none rgb\(231, 228, 221\);\s*outline-offset: 0;\s*\}/);
+  assert.match(css, /\[data-z41-card\] \[data-fthumb\]:focus-visible \{\s*outline: 2px solid #c49b50;\s*outline-offset: 2px;\s*\}/);
+});
