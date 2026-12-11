@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import json
+import tempfile
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,7 +40,11 @@ from .media_preparation import (
     _reuse,
     prepare_media,
 )
-from .prep_media_inputs import prepare_still_media
+from .prep_media_inputs import (
+    planned_still_backgrounds,
+    prepare_still_media,
+    refuse_blurred_background,
+)
 from .quote_box_inputs import freeze_lower_third_inputs, freeze_quote_box_inputs
 from .still_credit import freeze_still_credit_inputs
 
@@ -124,16 +129,21 @@ class MediaStagePort:
             raise BuildJobError("narration timing maps are not a list")
         return value
 
-    def _input_deps(
-        self, context: StageContext, snapshot: FrozenBuildSnapshot
-    ) -> dict[str, Any]:
+    @staticmethod
+    def _frozen_deps(snapshot: FrozenBuildSnapshot) -> dict[str, Any]:
         original = json.loads(snapshot.file("dependencies").read_bytes())
         if (
             not isinstance(original, dict)
             or original.get("schemaVersion") != "compiler-dependencies/v2"
         ):
             raise BuildJobError("frozen compiler dependencies have unknown schema")
-        result = copy.deepcopy(original)
+        refuse_blurred_background(original)
+        return original
+
+    def _input_deps(
+        self, context: StageContext, snapshot: FrozenBuildSnapshot
+    ) -> dict[str, Any]:
+        result = copy.deepcopy(self._frozen_deps(snapshot))
         document = json.loads(snapshot.file("document").read_bytes())
         freeze_quote_box_inputs(document, result)
         freeze_lower_third_inputs(document, result)
@@ -249,6 +259,7 @@ class MediaStagePort:
     ) -> Inspection:
         if context.stage != "resolving_media":
             raise BuildJobError("wrong media preparation stage")
+        self._frozen_deps(snapshot)
         paths = self.paths(context, snapshot)
         if not paths["preparations"].exists() or not paths["dependencies"].exists():
             if any(path.exists() for path in paths.values()):
@@ -277,6 +288,7 @@ class MediaStagePort:
         frozen_duration = final["timeline"]["durationFrames"]
         descriptors = final["occurrenceResolutions"]
         still_rows = self._still_rows(needs, descriptors, snapshot)
+        backgrounds = planned_still_backgrounds(needs, final, still_rows)
         if still_rows:
             final["timeline"]["durationFrames"] = needs["durationFrames"]
         rows = self._video_rows(needs, descriptors, still_rows)
@@ -301,6 +313,7 @@ class MediaStagePort:
                 authorization=authorization,
                 tools=self.tools,
                 verify_only=True,
+                still_background=backgrounds.get(item["payloadId"]),
             )
             key = checked.binding["requirementKey"]
             if published.get(key) != str(checked.receipt_path):
@@ -380,11 +393,32 @@ class MediaStagePort:
         paths = self.paths(context, snapshot)
         source = self._input_deps(context, snapshot)
         context.renew_lease()
-        publish_immutable_output(paths["needsInput"], canonical_json(source))
-        needs = self._requirements(context, snapshot, needs_input=paths["needsInput"])
-        publish_immutable_output(paths["needs"], canonical_json(needs))
+        # Preflight solid plans before publishing stage records, so a correctable
+        # mixed-framing refusal does not leave a partially published stage.
+        raw_input = canonical_json(source)
+        solid = (
+            source.get("authoringDefaults", {}).get("imageBackground", {}).get("mode")
+            == "solid"
+        )
+        if solid:
+            with tempfile.TemporaryDirectory(
+                prefix=".media-needs-", dir=snapshot.write_root
+            ) as attempt:
+                needs_input = Path(attempt) / "dependencies.json"
+                needs_input.write_bytes(raw_input)
+                needs = self._requirements(context, snapshot, needs_input=needs_input)
+        else:
+            publish_immutable_output(paths["needsInput"], raw_input)
+            needs = self._requirements(
+                context, snapshot, needs_input=paths["needsInput"]
+            )
+            publish_immutable_output(paths["needs"], canonical_json(needs))
         output = copy.deepcopy(source)
         still_rows = self._still_rows(needs, output["occurrenceResolutions"], snapshot)
+        backgrounds = planned_still_backgrounds(needs, output, still_rows)
+        if solid:
+            publish_immutable_output(paths["needsInput"], raw_input)
+            publish_immutable_output(paths["needs"], canonical_json(needs))
         if still_rows:
             output["timeline"]["durationFrames"] = needs["durationFrames"]
         requirements = self._video_rows(
@@ -418,6 +452,7 @@ class MediaStagePort:
                 source["timeline"]["frameRate"],
                 authorization=authorization,
                 tools=self.tools,
+                still_background=backgrounds.get(item["payloadId"]),
             )
             key = result.binding["requirementKey"]
             descriptor["preparedMediaRequirementKey"] = key

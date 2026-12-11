@@ -20,7 +20,7 @@ from PIL import Image, ImageCms, ImageOps
 from PIL import __version__ as PILLOW_VERSION
 
 from .build_compiler_bridge import invoke_bridge
-from .build_jobs import BuildJobError, publish_immutable_output
+from .build_jobs import BuildJobError, NeedsAction, publish_immutable_output
 from .build_stage_receipt import canonical_json, hash_file
 from .generated.contracts.compiler_dependencies_v2_schema import (
     OccurrenceMediaResolutionV2,
@@ -726,6 +726,83 @@ def compiler_media_needs(script: Path, dependencies: Json, media_root: Path) -> 
         return invoke_bridge("needs", script, plan_input).needs
 
 
+def refuse_blurred_background(dependencies: Json) -> None:
+    if (
+        dependencies.get("authoringDefaults", {}).get("imageBackground", {}).get("mode")
+        == "blurred_copy"
+    ):
+        raise NeedsAction(
+            "blurred background is not available yet; choose black or a solid color"
+        )
+
+
+def planned_still_backgrounds(
+    needs: Json,
+    dependencies: Json,
+    rows: list[tuple[Json, Json]],
+) -> dict[str, PreparedStillBackgroundV1]:
+    """Preflight all occurrences before any still is prepared.
+
+    Local still preparation replaces incoming keys, including null keys, so
+    compare both the incoming key and the actual base preparation identity.
+    """
+    refuse_blurred_background(dependencies)
+    frozen = dependencies.get("authoringDefaults", {}).get("imageBackground", {})
+    if frozen.get("mode") != "solid":
+        return {}
+    supported = {id(item) for item, _ in rows}
+    backgrounds: dict[str, PreparedStillBackgroundV1] = {}
+    groups: dict[tuple[str, str], bool] = {}
+
+    def check(group: tuple[str, str], solid: bool) -> None:
+        if group in groups and groups[group] != solid:
+            raise NeedsAction(
+                "an image is used both whole and filled; give it one framing"
+            )
+        groups[group] = solid
+
+    for item in needs["requirements"]:
+        intent = item.get("stillIntent", {})
+        background = intent.get("background")
+        solid = intent.get("framingPolicy") == "contain"
+        if solid:
+            if background != frozen:
+                raise BuildJobError(
+                    "compiler still intent differs from frozen background"
+                )
+            if id(item) not in supported:
+                raise NeedsAction(
+                    "contained still requires a supported local image preparation"
+                )
+            canvas = cast(
+                PreparedStillBackgroundV1,
+                {
+                    **background,
+                    "width": dependencies["timeline"]["width"],
+                    "height": dependencies["timeline"]["height"],
+                },
+            )
+            _validate_still_background(canvas)
+            backgrounds[item["payloadId"]] = canvas
+        elif background is not None:
+            raise BuildJobError("unexpected background on non-contained still")
+        key = item.get("requirementKey")
+        if key is not None:
+            check(("incoming", key), solid)
+
+    for item, descriptor in rows:
+        base = identity_hash(
+            {
+                "mediaReferenceId": descriptor["mediaReferenceId"],
+                "sourceSnapshot": descriptor["sourceSnapshot"],
+                "sourceFrameMap": descriptor["sourceFrameMap"],
+                "requestedRange": item["requestedRange"],
+            }
+        )
+        check(("base", base), item["payloadId"] in backgrounds)
+    return backgrounds
+
+
 def prepare_still_inputs(
     needs: Json,
     dependencies: Json,
@@ -737,6 +814,7 @@ def prepare_still_inputs(
     report: Callable[[str], None] | None = None,
 ) -> dict[str, tuple[Path, PreparedMedia]]:
     """Bind selected project-local PNG stills using the compiler's exact ranges."""
+    refuse_blurred_background(dependencies)
     descriptors: dict[str, list[Json]] = {}
     for descriptor in dependencies["occurrenceResolutions"]:
         descriptors.setdefault(descriptor["payloadId"], []).append(descriptor)
@@ -748,6 +826,8 @@ def prepare_still_inputs(
     delivery: dict[str, tuple[Path, PreparedMedia]] = {}
     seen: set[str] = set()
     root = media_root / "Prepared Stills"
+    rows: list[tuple[Json, Json]] = []
+    sources: dict[str, Path] = {}
     for need in needs["requirements"]:
         payload_id = need["payloadId"]
         matches = descriptors.get(payload_id, [])
@@ -772,6 +852,13 @@ def prepare_still_inputs(
             raise ValueError(
                 "Local still does not cover the compiler's requested range"
             )
+        rows.append((need, descriptor))
+        sources[payload_id] = source
+
+    backgrounds = planned_still_backgrounds(needs, dependencies, rows)
+    for need, descriptor in rows:
+        payload_id = need["payloadId"]
+        source = sources[payload_id]
         if authorization is None:
             authorization = PreparationAuthorization(
                 "prep-media-project-local",
@@ -787,6 +874,7 @@ def prepare_still_inputs(
             cast(RationalRate, dependencies["timeline"]["frameRate"]),
             authorization=authorization,
             tools=tools,
+            still_background=backgrounds.get(payload_id),
         )
         binding = result.binding
         if binding != read_json_object(result.receipt_path)["binding"]:
