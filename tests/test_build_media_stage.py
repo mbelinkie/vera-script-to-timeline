@@ -133,12 +133,13 @@ def test_frozen_still_preparation_and_recovery(
             check=True,
         )
         source = jpeg
-        authored = fixture["document"]
-        authored["activeDraft"]["blocks"][0]["payload"].pop("framingPolicy")
-        authored.pop("liveContentHash")
-        authored["liveContentHash"] = deps["document"]["contentHash"] = _compiler_hash(
-            authored
-        )
+        fixture["document"]["activeDraft"]["blocks"][0]["payload"].pop("framingPolicy")
+    # Compiler goldens use synthetic content identities. Close the actual saved
+    # document hash before exercising the independent package validator.
+    authored = fixture["document"]
+    authored["liveContentHash"] = deps["document"]["contentHash"] = _compiler_hash(
+        {key: value for key, value in authored.items() if key != "liveContentHash"}
+    )
     fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW)
     try:
         facts = FFmpegDecoder(ffprobe=tools.ffprobe, ffmpeg=tools.ffmpeg).decode(
