@@ -7,7 +7,7 @@ import { PNG } from "pngjs";
 
 import { sha256 } from "../../src/crypto.js";
 import { CaptureDenied, type DnsResolver, type PinnedTransport } from "../../src/policy.js";
-import { TALL_CAPTURE_PROFILE } from "../../src/profile.js";
+import { YOUTUBE_WATCH_CAPTURE_PROFILE } from "../../src/profile.js";
 import type { CaptureRequestLogEntry } from "../../src/worker.js";
 import {
   YOUTUBE_WATCH_SELECTORS,
@@ -29,16 +29,17 @@ interface NetworkLogEntry {
 }
 
 /**
- * The folder for the next approved live run. The Producer approved five after the
- * first (#1032): live-check-2 to live-check-6. It is one past the highest that
- * exists, so removing an earlier folder does not allow another run.
+ * The folder for the next approved live run. After the first (#1032) the Producer
+ * approved five, then two more on Dec 11 to try a larger zoom: live-check-2 to
+ * live-check-8. It is one past the highest that exists, so removing an earlier
+ * folder does not allow another run.
  */
 export function nextLiveCheckDirectory(root: string): string {
   const folder = (run: number) => join(root, `live-check-${run}`);
-  let next = 7;
+  let next = 9;
   while (next > 2 && !existsSync(folder(next - 1))) next -= 1;
-  if (next > 6) {
-    throw new Error(`No approved live checks remain: ${folder(6)} exists.`);
+  if (next > 8) {
+    throw new Error(`No approved live checks remain: ${folder(8)} exists.`);
   }
   return folder(next);
 }
@@ -53,12 +54,13 @@ async function probePage(page: Page) {
       return [name, {
         count: matches.length,
         visible: first?.checkVisibility() ?? false,
+        // Output pixels, like a successful capture's bounds.
         bounds: rect && rect.width > 0 && rect.height > 0
           ? {
-              x: Math.floor(rect.left + window.scrollX),
-              y: Math.floor(rect.top + window.scrollY),
-              width: Math.ceil(rect.width),
-              height: Math.ceil(rect.height),
+              x: Math.floor((rect.left + window.scrollX) * window.devicePixelRatio),
+              y: Math.floor((rect.top + window.scrollY) * window.devicePixelRatio),
+              width: Math.ceil(rect.width * window.devicePixelRatio),
+              height: Math.ceil(rect.height * window.devicePixelRatio),
             }
           : null,
       }];
@@ -128,7 +130,7 @@ export async function runYouTubeWatchCheck(options: {
   let resultCode = "captured";
   let message: string | null = null;
   try {
-    capture = await captureViewport(url, TALL_CAPTURE_PROFILE, resolver, loggingTransport, {
+    capture = await captureViewport(url, YOUTUBE_WATCH_CAPTURE_PROFILE, resolver, loggingTransport, {
       ...adapter,
       onRequest: (entry) => requests.push(entry),
       onFailure: async (page) => { if (!snapshot) await observe(page); },

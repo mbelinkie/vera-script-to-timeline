@@ -97,7 +97,10 @@ const youTubeWatchResponseLimit: NonNullable<CapturePageAdapter["maxResponseByte
       ? MAX_SCRIPT_BYTES
       : undefined;
 
-/** The only way to get the read exception: it is bound to one watch page. */
+/**
+ * The only way to get the read exception: it is bound to one watch page. Use it
+ * with YOUTUBE_WATCH_CAPTURE_PROFILE. `onBounds` gets output-image pixels.
+ */
 export function youTubeWatchAdapter(
   videoId: string,
   onBounds: (bounds: YouTubeWatchBounds) => void,
@@ -116,12 +119,14 @@ export function youTubeWatchAdapter(
 export const YOUTUBE_WATCH_SELECTORS = {
   consent: "ytd-consent-bump-v2-lightbox, ytd-consent-bump-lightbox, form[action^='https://consent.youtube.com/']",
   signIn: "ytd-popup-container [role='dialog'] a[href*='accounts.google.com'], ytd-enforcement-message-view-model",
+  // The "more" button. It shows the description is filled in; it is never clicked.
   expand: "ytd-watch-metadata #description-inline-expander #expand",
-  description: "ytd-watch-metadata #description-inline-expander #expanded",
+  description: "ytd-watch-metadata #description-inline-expander",
   viewCount: "ytd-watch-metadata ytd-watch-info-text #info span, ytd-watch-metadata #info-container #info span, ytd-watch-metadata #description-inline-expander #expanded #info span",
   comments: "ytd-comments#comments",
   commentThread: "ytd-comments#comments ytd-comment-thread-renderer",
   commentText: "#content-text",
+  suggestions: "#related, ytd-watch-next-secondary-results-renderer",
 };
 const selectors = YOUTUBE_WATCH_SELECTORS;
 
@@ -174,8 +179,9 @@ async function waitForVisible(
   }
 }
 
-/** The only provider interactions are one description expansion and, when
- * needed, a bounded scroll to load the first comment. Measure at the origin. */
+/** Pictures the page with the description closed and no suggested videos. The
+ * only provider interaction is a bounded scroll, when needed, to load the first
+ * comment. Measure at the origin, in output-image pixels. */
 export async function prepareYouTubeWatchPage(
   page: Page,
   videoId: string,
@@ -183,24 +189,14 @@ export async function prepareYouTubeWatchPage(
   await assertPublicWatchPage(page, videoId);
   // The page's own script has to build the metadata; the attempt deadline still applies.
   await waitForVisible(page, videoId, selectors.expand, "youtube_description_unavailable",
-    "The public description expander did not appear.", { timeout: 10_000 });
+    "The public description did not appear.", { timeout: 10_000 });
   await assertPublicWatchPage(page, videoId);
-  const expand = page.locator(selectors.expand).first();
-  const box = await expand.boundingBox();
-  if (!box || box.y < 0 || box.y + box.height > 4320 ||
-      box.x < 0 || box.x + box.width > 1920) {
-    throw refusal("youtube_profile_violation", "The description expander is outside the approved viewport.");
-  }
-  try {
-    await expand.click({ timeout: 5000 });
-  } catch (error) {
-    if (!(error instanceof errors.TimeoutError)) throw error;
-    await assertPublicWatchPage(page, videoId);
-    throw refusal("youtube_description_unavailable", "The public description expander could not be activated.");
-  }
-  await waitForVisible(page, videoId, selectors.description, "youtube_description_unavailable",
-    "The expanded public description did not appear.");
-  await assertPublicWatchPage(page, videoId);
+  // Only changes what is drawn. In the one-column layout the comments move up.
+  await page.evaluate((suggestions) => {
+    for (const element of document.querySelectorAll<HTMLElement>(suggestions)) {
+      element.style.setProperty("display", "none", "important");
+    }
+  }, selectors.suggestions);
 
   const topComment = page.locator(selectors.commentThread).first();
   const commentText = topComment.locator(selectors.commentText).first();
@@ -228,21 +224,26 @@ export async function prepareYouTubeWatchPage(
       requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
   });
   await assertPublicWatchPage(page, videoId);
-  const bounds = await page.evaluate(({ viewCount, description, commentThread, commentText }) => {
+  const { scale, ...bounds } = await page.evaluate(({ viewCount, description, commentThread, commentText }) => {
+    // Output pixels: CSS pixels times the browser zoom.
+    const scale = window.devicePixelRatio;
     function textBounds(element: Element | null) {
       if (!(element instanceof HTMLElement) || !element.innerText.trim() ||
           element.checkVisibility({ opacityProperty: true, visibilityProperty: true }) === false) {
         return null;
       }
       const { left, top, right, bottom } = element.getBoundingClientRect();
-      const x = Math.floor(left);
-      const y = Math.floor(top);
-      return { x, y, width: Math.ceil(right) - x, height: Math.ceil(bottom) - y };
+      const x = Math.floor(left * scale);
+      const y = Math.floor(top * scale);
+      return { x, y, width: Math.ceil(right * scale) - x, height: Math.ceil(bottom * scale) - y };
     }
+    // YouTube keeps a hidden copy of the count, so take the one that is drawn.
     const count = [...document.querySelectorAll(viewCount)].find((element) =>
-      /^\d[\d,.]*\s*(?:[KMB])?\s+views?$/iu.test(element.textContent?.trim() ?? ""));
+      /^\d[\d,.]*\s*(?:[KMB])?\s+views?$/iu.test(element.textContent?.trim() ?? "") &&
+      textBounds(element) !== null);
     const firstThread = document.querySelector(commentThread);
     return {
+      scale,
       viewCount: textBounds(count ?? null),
       description: textBounds(document.querySelector(description)),
       topComment: firstThread?.querySelector(commentText) ? textBounds(firstThread) : null,
@@ -255,7 +256,8 @@ export async function prepareYouTubeWatchPage(
   const viewport = page.viewportSize();
   if (!viewport || Object.values(bounds).some((rect) =>
     rect && (rect.x < 0 || rect.y < 0 || rect.width <= 0 || rect.height <= 0 ||
-      rect.x + rect.width > viewport.width || rect.y + rect.height > viewport.height))) {
+      rect.x + rect.width > viewport.width * scale ||
+      rect.y + rect.height > viewport.height * scale))) {
     throw refusal("youtube_profile_violation", "Required content extends outside the approved raster.");
   }
   return { viewCount: bounds.viewCount, description: bounds.description, topComment: bounds.topComment };

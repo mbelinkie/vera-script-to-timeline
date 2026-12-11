@@ -260,12 +260,12 @@ it("drops back to 8 MiB when the script redirects somewhere else", async () => {
   expect(limits).toEqual([16 * MiB, 8 * MiB]);
 });
 
-it("numbers live checks from 2 to 6 and then refuses", () => {
+it("numbers live checks from 2 to 8 and then refuses", () => {
   const root = mkdtempSync(join(tmpdir(), "vera-1032-runs-"));
   try {
-    // The first run's evidence does not count against the five.
+    // The first run's evidence does not count against the seven.
     mkdirSync(join(root, "live-check"));
-    for (const run of [2, 3, 4, 5, 6]) {
+    for (const run of [2, 3, 4, 5, 6, 7, 8]) {
       const directory = nextLiveCheckDirectory(root);
       expect(directory).toBe(join(root, `live-check-${run}`));
       mkdirSync(directory);

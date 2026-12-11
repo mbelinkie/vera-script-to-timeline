@@ -8,7 +8,11 @@ import { expect, it } from "vitest";
 
 import { sha256 } from "../src/crypto.js";
 import type { DnsResolver, PinnedTransport, TransportRequest } from "../src/policy.js";
-import { CAPTURE_PROFILE_V1, TALL_CAPTURE_PROFILE } from "../src/profile.js";
+import {
+  CAPTURE_PROFILE_V1,
+  TALL_CAPTURE_PROFILE,
+  YOUTUBE_WATCH_CAPTURE_PROFILE,
+} from "../src/profile.js";
 import type { CaptureRequestLogEntry } from "../src/worker.js";
 import { youTubeWatchAdapter, type YouTubeWatchBounds } from "../src/youtube-watch.js";
 import { captureViewport } from "./support/capture-viewport.js";
@@ -81,7 +85,7 @@ async function captureFixture(change?: (html: string) => string) {
   const log: CaptureRequestLogEntry[] = [];
   let cookies = "";
   const adapter = youTubeWatchAdapter(videoId, (found) => { bounds = found; });
-  const result = await captureViewport(url, TALL_CAPTURE_PROFILE, resolver, transport, {
+  const result = await captureViewport(url, YOUTUBE_WATCH_CAPTURE_PROFILE, resolver, transport, {
     ...adapter,
     onRequest: (entry) => log.push(entry),
     prepareViewport: async (page) => {
@@ -92,20 +96,32 @@ async function captureFixture(change?: (html: string) => string) {
   return { ...result, bounds, sent, log, cookies };
 }
 
-it("expands the description, reads the first comment, and retains all three regions in the PNG", async () => {
+it("pictures the closed description and first comment at 300% zoom, without suggested videos", async () => {
   const { bounds, raster, receipt, sent, cookies } = await captureFixture();
+  // Output pixels: three times the fixture's CSS pixels. The description box is
+  // its closed height, and the comment has moved up past the hidden suggestions.
   expect(bounds).toEqual({
-    viewCount: { x: 160, y: 1080, width: 120, height: 24 },
-    description: { x: 160, y: 1104, width: 640, height: 96 },
-    topComment: { x: 160, y: 4220, width: 640, height: 48 },
+    viewCount: { x: 48, y: 1080, width: 360, height: 48 },
+    description: { x: 48, y: 1128, width: 1800, height: 180 },
+    topComment: { x: 48, y: 3600, width: 1800, height: 144 },
   });
+  expect(receipt.viewport).toEqual({ width: 640, height: 1440, deviceScaleFactor: 3 });
   expect(receipt.output).toMatchObject({ width: 1920, height: 4320, digest: sha256(raster) });
   expect(receipt.warnings).toEqual(["allowed_provider_read_post"]);
   const png = PNG.sync.read(raster);
-  for (const [y, color] of [[1103, [240, 192, 96, 255]], [1199, [24, 100, 171, 255]], [4267, [150, 216, 170, 255]]] as const) {
-    const offset = (y * png.width + 161) * 4;
-    expect([...png.data.subarray(offset, offset + 4)]).toEqual(color);
-  }
+  const pixel = (x: number, y: number) => {
+    const offset = (y * png.width + x) * 4;
+    return [...png.data.subarray(offset, offset + 4)];
+  };
+  // The first and last row of each region are where the bounds say.
+  expect(pixel(49, 1080)).toEqual([240, 192, 96, 255]);
+  expect(pixel(49, 1127)).toEqual([240, 192, 96, 255]);
+  expect(pixel(49, 1128)).toEqual([24, 100, 171, 255]);
+  expect(pixel(49, 1307)).toEqual([24, 100, 171, 255]);
+  // Nothing below the closed description: no expanded text.
+  expect(pixel(49, 1308)).toEqual([255, 255, 255, 255]);
+  expect(pixel(49, 3599)).toEqual([255, 255, 255, 255]);
+  expect(pixel(49, 3743)).toEqual([150, 216, 170, 255]);
 
   expect(summary(sent)).toEqual([
     "GET www.youtube.com/watch",
@@ -171,7 +187,7 @@ it("blocks every other mutation, host and path from the same watch page", async 
 
 it("does not follow a redirect from the data endpoint", async () => {
   const { sent, transport } = await fixtureSite(undefined, 307);
-  await expect(captureViewport(url, TALL_CAPTURE_PROFILE, resolver, transport,
+  await expect(captureViewport(url, YOUTUBE_WATCH_CAPTURE_PROFILE, resolver, transport,
     youTubeWatchAdapter(videoId, () => undefined)))
     .rejects.toMatchObject({ code: "youtube_top_comment_unavailable" });
   expect(summary(sent)).toEqual([
@@ -195,15 +211,23 @@ it.each([
   expect(receipt.warnings).toEqual(["blocked_mutation_method"]);
 }, 60_000);
 
-it("refuses a consent wall without expanding the description", async () => {
+it("refuses a consent wall", async () => {
   await expect(captureFixture((html) =>
     `${html}<ytd-consent-bump-v2-lightbox>Consent required</ytd-consent-bump-v2-lightbox>`))
     .rejects.toMatchObject({ code: "youtube_consent_required" });
 }, 60_000);
 
 it("refuses when the first comment is clipped by the raster", async () => {
-  await expect(captureFixture((html) => html.replace("top: 4220px", "top: 4300px")))
-    .rejects.toMatchObject({ code: "youtube_profile_violation" });
+  await expect(captureFixture((html) => html.replace("top: 1200px", "top: 1420px")))
+    .rejects.toMatchObject({
+      code: "youtube_profile_violation",
+      safeMessage: "Required content extends outside the approved raster.",
+    });
+}, 60_000);
+
+it("refuses a page whose description never appears", async () => {
+  await expect(captureFixture((html) => html.replace('<button id="expand">…more</button>', "")))
+    .rejects.toMatchObject({ code: "youtube_description_unavailable" });
 }, 60_000);
 
 async function withOutputDirectory(run: (directory: string) => Promise<void>) {
@@ -229,7 +253,7 @@ it("the check records the capture and every request, once, without query strings
     const { result } = await runYouTubeWatchCheck(options);
     expect(result).toMatchObject({
       resultCode: "captured",
-      bounds: { topComment: { x: 160, y: 4220, width: 640, height: 48 } },
+      bounds: { topComment: { x: 48, y: 3600, width: 1800, height: 144 } },
       image: { file: "capture.png", width: 1920, height: 4320, storedBytesMatch: true },
       requestCounts: { allowed: 2, blocked: 1, pending: 0 },
     });
@@ -264,8 +288,8 @@ it("the check still records the page, partial bounds and requests when content i
       resultCode: "youtube_top_comment_unavailable",
       receipt: null,
       bounds: {
-        viewCount: { x: 160, y: 1080, width: 120, height: 24 },
-        description: { x: 160, y: 1104, width: 640, height: 96 },
+        viewCount: { x: 48, y: 1080, width: 360, height: 48 },
+        description: { x: 48, y: 1128, width: 1800, height: 180 },
         topComment: null,
       },
       image: { file: "failure-snapshot.png", width: 1920, height: 4320, storedBytesMatch: true },
@@ -336,7 +360,7 @@ it.each([
   const { transport } = await siteWithScripts(Object.fromEntries(
     Array.from({ length: count }, (_, index) => [`/s/part${index}.js`, size]),
   ));
-  const outcome = await captureViewport(url, TALL_CAPTURE_PROFILE, resolver, transport,
+  const outcome = await captureViewport(url, YOUTUBE_WATCH_CAPTURE_PROFILE, resolver, transport,
     withAdapter ? youTubeWatchAdapter(videoId, () => undefined) : undefined,
   ).then(() => "captured", (error: { code?: string }) => error.code);
   expect(outcome).toBe(expected);
@@ -353,7 +377,7 @@ it("gives an attempt more than 30 seconds only with the adapter", async () => {
     },
   };
   const [watch, plain] = await Promise.allSettled([
-    captureViewport(url, TALL_CAPTURE_PROFILE, resolver, slow,
+    captureViewport(url, YOUTUBE_WATCH_CAPTURE_PROFILE, resolver, slow,
       youTubeWatchAdapter(videoId, () => undefined)),
     captureViewport(url, TALL_CAPTURE_PROFILE, resolver, slow),
   ]);
