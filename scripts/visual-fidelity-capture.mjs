@@ -25,6 +25,7 @@ import {
   designSideOf,
   compareRgba,
   compareStructure,
+  checkMaskLimits,
   exceptionsFor,
   loadFidelityInputs,
   maskRectangles,
@@ -655,7 +656,8 @@ export function evidenceImages(source, candidate) {
 }
 
 /** Compare two captures of the same region at all three levels. */
-function compareCaptures(left, right, { rectangles = [], ignoreProperties = [] } = {}) {
+function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], limits = [] } = {}) {
+  const maskLimits = checkMaskLimits(left.base.png, right.base.png, limits);
   const leftPng = rectangles.length ? maskRectangles(left.base.png, rectangles) : left.base.png;
   const rightPng = rectangles.length ? maskRectangles(right.base.png, rectangles) : right.base.png;
   const pixels = compareRgba(leftPng, rightPng);
@@ -681,8 +683,9 @@ function compareCaptures(left, right, { rectangles = [], ignoreProperties = [] }
     return { name: route.name, pass: steps.every((step) => step.pass), steps };
   });
   const stable = left.base.stable && right.base.stable;
-  const pass = stable && pixels.pixelIdentical && structure.match && routes.every((route) => route.pass);
-  return { pass, stable, pixels, structure, routes, images: evidenceImages(leftPng, rightPng) };
+  const pass = stable && pixels.pixelIdentical && structure.match && routes.every((route) => route.pass) &&
+    maskLimits.every((limit) => limit.pass);
+  return { pass, stable, pixels, structure, routes, maskLimits, images: evidenceImages(leftPng, rightPng) };
 }
 
 function summarize(comparison) {
@@ -694,6 +697,12 @@ function summarize(comparison) {
   const routeFailures = comparison.routes.filter((route) => !route.pass).length;
   if (comparison.routes.length) parts.push(`${routeFailures}/${comparison.routes.length} routes differ`);
   if (!comparison.stable) parts.push("never settled");
+  for (const limit of comparison.maskLimits ?? []) {
+    if (!limit.pass) {
+      parts.push(`${limit.id} over its accepted limit (${limit.changedPixels} px, max delta ${limit.maxChannelDelta}; ` +
+        `allowed ${limit.limit.changedPixels} px, ${limit.limit.maxChannelDelta})`);
+    }
+  }
   return parts.join(", ");
 }
 
@@ -1089,6 +1098,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           routes: comparison.routes,
           stable: comparison.stable,
           exceptionsApplied: allowed.ids,
+          maskLimits: comparison.maskLimits,
           log: { errors: opened.log.errors },
         };
       });
