@@ -65,10 +65,16 @@ async function verify(next, saved, viewport, expected) {
     assert.equal(cap.glyph, JSON.stringify(cap.edge === "start" ? "⟦"+cap.ordinal : cap.ordinal+"⟧"));
   }
   const rows = saved.document.activeDraft.blocks.filter(row => row.type === "narration" || row.type === "direction");
-  const observed = await next.locator("[data-prose]").evaluateAll(nodes => nodes.map(node => ({
-    id: node.dataset.prose, text: node.textContent,
-    tokens: [...node.querySelectorAll("[data-w]")].map(word => [word.dataset.w, word.textContent]),
-  })));
+  const observed = await next.locator("[data-prose]").evaluateAll(async (nodes, rows) => {
+    const { locateWord } = await import("/next/narration-region.js");
+    return nodes.map((prose,i) => ({
+      id: prose.dataset.prose, text: prose.textContent,
+      tokens: rows[i].type === "direction" || rows[i].plainDirection ? [] : rows[i].tokens.map(({id,value}) => {
+        const {node,offset} = locateWord(prose,id);
+        return [id,node.data.slice(offset,offset+value.length)];
+      }),
+    }));
+  },rows);
   assert.deepEqual(observed, rows.map(row => ({id:row.id,text:row.text,
     tokens: row.type === "direction" || row.plainDirection ? [] : row.tokens.map(t=>[t.id,t.value])})));
   assert.equal(await next.locator("[data-z22-highlight]").count(), 0, "local mode has no authorized comment view");
@@ -117,9 +123,8 @@ export default {
       const count = root.querySelectorAll("[data-z22-cap]").length;
       mounted.dispose();
       const restored = root.innerHTML === before;
-      const words = root.querySelectorAll("[data-w]");
-      const last = words[words.length-1];
-      last.dataset.w = "wrong-token";
+      const row = saved.head.document.activeDraft.blocks.findLast(r => r.type === "narration" && !r.plainDirection && r.tokens.length);
+      row.tokens.at(-1).id = "wrong-token";
       const broken = root.innerHTML;
       let rejected = false;
       try { mountAnnotations(root,saved,size); } catch { rejected = true; }
