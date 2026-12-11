@@ -137,15 +137,17 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }
     const visual = button.hasAttribute("data-vmore") ? visualOf(savedDocument, rowId, button.getAttribute("data-vmore")) : null;
     if (!row || (button.hasAttribute("data-vmore") && !visual)) continue;
     for (const { name } of [...button.attributes]) if (unwiredMark.test(name)) button.removeAttribute(name);
-    button.setAttribute("aria-expanded", "false");
-    triggers.push({ button, rowId, visual,
+    // r36 gives a card's ⋯ aria-expanded, but not + Visual (open or closed); keep its markup.
+    const expands = button.hasAttribute("data-vmore");
+    if (expands) button.setAttribute("aria-expanded", "false");
+    triggers.push({ button, rowId, visual, expands,
       wordless: !row.tokens?.some(token => token.spoken !== false) });
   }
   let open = null;
   const close = (restore) => {
     if (!open) return;
     open.node.remove();
-    open.trigger.button.setAttribute("aria-expanded", "false");
+    if (open.trigger.expands) open.trigger.button.setAttribute("aria-expanded", "false");
     if (restore) open.trigger.button.focus();
     open = null;
   };
@@ -161,7 +163,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }
     node.style.top = place.top + "px";
     node.style.maxHeight = place.maxHeight + "px";
     node.style.visibility = "visible";
-    trigger.button.setAttribute("aria-expanded", "true");
+    if (trigger.expands) trigger.button.setAttribute("aria-expanded", "true");
     open = { trigger, node };
     if (keyboard) node.querySelector("[role=menuitem]")?.focus();
   };

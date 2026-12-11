@@ -56,6 +56,8 @@ export default {
     assert.equal(await trigger.getAttribute("aria-expanded"), "false");
     const add = next.locator(`#z20-script [data-addvisual="${row.id}"]`);
     assert.equal(await add.getAttribute("data-z35-unwired"), null);
+    // r36's + Visual carries no aria-expanded, closed or open (the locked Z35 add zone's markup).
+    assert.equal(await add.getAttribute("aria-expanded"), null);
 
     // On Camera: the model neither changes nor deletes it, so r36's items are shown unwired.
     await trigger.click();
