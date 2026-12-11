@@ -85,7 +85,11 @@ type Module = {
   commentRowLabel(text: string): string;
   cardCommentCount(view: CommentView, blockId: string, cardId: string, research: boolean): number;
 };
-type Harness = Window & { panel: Panel; comments: Module; actions: Intent[]; focused: string[] };
+type Harness = Window & {
+  panel: Panel; comments: Module; actions: Intent[]; focused: string[];
+  composerHost?: HTMLElement; composerTextarea?: HTMLTextAreaElement;
+  composerRemoved?: boolean; composerObserver?: MutationObserver;
+};
 
 it("projects real anchored threads, roles, draft retention, counts and keyboard navigation in Chromium", async () => {
   const data = fixture();
@@ -236,6 +240,96 @@ it("projects real anchored threads, roles, draft retention, counts and keyboard 
     expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe("TEXTAREA");
     await card.click();
     expect(await reply.inputValue()).toBe("");
+  } finally { await browser.close(); }
+}, 30_000);
+
+it("#995 a view refresh keeps the active composer attached and preserves equivalent focus", async () => {
+  const data = fixture();
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    const source = readFileSync(new URL("../browser/comments-panel.js", import.meta.url), "utf8");
+    const css = readFileSync(new URL("../browser/comments-panel.css", import.meta.url), "utf8");
+    await page.route("https://comments.test/**", async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/comments-panel.js") await route.fulfill({ contentType: "text/javascript", body: source });
+      else if (path === "/comments-panel.css") await route.fulfill({ contentType: "text/css", body: css });
+      else await route.fulfill({ contentType: "text/html", body: '<link rel="stylesheet" href="/comments-panel.css"><button id="outside">Outside panel</button><main style="width:340px" id="root"></main><script type="module">import * as comments from "/comments-panel.js"; window.comments = comments;</script>' });
+    });
+    await page.goto("https://comments.test/");
+    await page.waitForFunction(() => !!(window as unknown as Harness).comments);
+    await page.evaluate(({ data, author, viewer }) => {
+      const h = window as unknown as Harness;
+      h.actions = [];
+      h.focused = [];
+      h.panel = h.comments.mountCommentsPanel({
+        root: document.querySelector("#root")!, view: data.view, canComment: true, canEdit: false,
+        labelForActor: actor => actor === author ? "Alex" : actor === viewer ? "Jonah" : actor,
+        labelForAnchor: anchor => h.comments.scriptCommentLabel(data.document, anchor, () => "Harbor footage"),
+        focusTarget: (_anchor, threadId) => h.focused.push(threadId),
+        onAction: intent => h.actions.push(intent),
+      });
+    }, { data, author, viewer });
+
+    await page.locator('[data-comment-thread="thread-1"]').click();
+    const reply = page.getByLabel("Reply");
+    await reply.fill("Keep this draft");
+    await reply.evaluate(el => (el as HTMLTextAreaElement).setSelectionRange(3, 3, "forward"));
+    await page.evaluate(() => {
+      const h = window as unknown as Harness;
+      const root = document.querySelector("#root")!;
+      h.composerHost = root.querySelector(".comments-panel__composer")!;
+      h.composerTextarea = h.composerHost.querySelector("textarea")!;
+      h.composerRemoved = false;
+      h.composerObserver = new MutationObserver(records => {
+        for (const record of records) for (const removed of record.removedNodes) {
+          if (removed === h.composerHost || removed.contains(h.composerHost ?? null)) h.composerRemoved = true;
+        }
+      });
+      h.composerObserver.observe(root, { childList: true, subtree: true });
+    });
+    const refreshed = structuredClone(data.view);
+    refreshed.commentRevision++;
+    refreshed.threads[1]!.messages.push({
+      ...refreshed.threads[1]!.messages.at(-1)!, id: "peer-update", body: "Peer update",
+    });
+    await page.evaluate(view => (window as unknown as Harness).panel.update({ view }), refreshed);
+    const composer = await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => {
+      const h = window as unknown as Harness;
+      const original = h.composerTextarea;
+      const current = document.querySelector("#root .comments-panel__composer textarea");
+      h.composerObserver?.disconnect();
+      resolve({
+        removed: h.composerRemoved,
+        hostConnected: h.composerHost?.isConnected ?? false,
+        textareaConnected: original?.isConnected ?? false,
+        sameTextarea: current === original,
+        focused: document.activeElement === original,
+        value: original?.value,
+        selection: original ? [original.selectionStart, original.selectionEnd, original.selectionDirection] : null,
+      });
+    })));
+
+    await page.keyboard.press("Escape");
+    const threadItem = page.locator('[data-comment-thread="thread-0"]');
+    await threadItem.focus();
+    await page.evaluate(view => (window as unknown as Harness).panel.update({ view }), refreshed);
+    const threadFocused = await page.evaluate(() =>
+      (document.activeElement as HTMLElement | null)?.dataset.commentThread === "thread-0");
+
+    const outside = page.getByRole("button", { name: "Outside panel" });
+    await outside.focus();
+    await page.evaluate(view => (window as unknown as Harness).panel.update({ view }), refreshed);
+    const outsideFocused = await outside.evaluate(el => el === document.activeElement);
+
+    expect({ composer, threadFocused, outsideFocused }).toEqual({
+      composer: {
+        removed: false, hostConnected: true, textareaConnected: true, sameTextarea: true,
+        focused: true, value: "Keep this draft", selection: [3, 3, "forward"],
+      },
+      threadFocused: true,
+      outsideFocused: true,
+    });
   } finally { await browser.close(); }
 }, 30_000);
 
