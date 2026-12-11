@@ -181,7 +181,7 @@ test("r36 stages its comment discussion supplement where its dc-import resolves 
   await mkdir(path.join(root, path.dirname(r36.source.path)), { recursive: true });
   await writeFile(path.join(root, r36.source.path), await readFile(path.join(REPOSITORY_ROOT, r36.source.path)));
   await mkdir(path.join(root, supplement.root), { recursive: true });
-  const tampered = Buffer.from(committed);
+  const tampered = new Uint8Array(committed);
   tampered[tampered.length - 2] ^= 1;
   await writeFile(path.join(root, supplement.root, "S03 Comment Discussion r32.dc.html"), tampered);
   await assert.rejects(stageDesign(r36, { root, stagingRoot: path.join(stagingRoot, "t") }), /SHA-256 drift while staging/);

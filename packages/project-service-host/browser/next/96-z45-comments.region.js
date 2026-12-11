@@ -74,7 +74,8 @@ export default {
       clear();
       panel = ctx.requireSlot("sidePanel");
       originalLabel = panel.getAttribute("aria-label");
-      owned = renderComments(ctx.document, ctx.viewport(), ctx.savedProject.commentPanelView, expanded);
+      owned = renderComments(ctx.document, ctx.viewport(), ctx.savedProject.commentPanelView, expanded,
+        ctx.savedProject.commentDiscussions?.openable);
       for (const node of owned) {
         node.addEventListener("click", click);
         node.addEventListener("focusin", focusin);
@@ -86,6 +87,10 @@ export default {
     };
     render();
     ctx.defer(clear);
+    // Z58 posts a reply and reads the saved comments again: list them anew.
+    const changed = () => render();
+    ctx.frame.addEventListener("vera-comments-changed", changed);
+    ctx.defer(() => ctx.frame.removeEventListener("vera-comments-changed", changed));
     ctx.onResize(() => {
       const active = ctx.document.activeElement;
       const lost = !active || active === ctx.document.body || owned?.some(node => node.contains(active));

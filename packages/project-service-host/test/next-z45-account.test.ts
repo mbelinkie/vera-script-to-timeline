@@ -67,25 +67,35 @@ it("lists saved threads as r36 does at both sizes, without writes", async () => 
         const outline = (selector: string) => panel.locator(selector).evaluate(node => getComputedStyle(node).outlineStyle);
         expect(await outline(`[data-cmt-item="${text}"]`)).toBe("solid");
         expect(await outline(`[data-cmt-item="${whole}"]`)).toBe("none");
-        const note = (selector: string) => panel.locator(selector).evaluate(node => getComputedStyle(node, "::after").display);
+        const note = (selector: string) => panel.locator(selector).evaluate(node => {
+          const style = getComputedStyle(node, "::after");
+          return style.content === '"Not available yet"' ? style.display : "none";
+        });
         expect(await note(`[data-cmt-item="${whole}"]`)).toBe("none");
         // Opening the panel focuses the first thread without a "Not available yet" note:
         // the note is for hover and the reader's own keyboard focus.
         expect(await note(`[data-cmt-item="${text}"]`)).toBe("none");
+        // A thread on words or a whole row opens its discussion (DF-58), so it has no note;
+        // the close control is still not wired.
         await panel.locator(`[data-cmt-item="${whole}"]`).hover();
-        expect(await note(`[data-cmt-item="${whole}"]`)).toBe("block");
+        expect(await note(`[data-cmt-item="${whole}"]`)).toBe("none");
+        await panel.locator("[data-cmt-side-close]").hover();
+        expect(await note("[data-cmt-side-close]")).toBe("block");
         await page.mouse.move(0, 0);
         if (process.env.Z45_SHOTS) {
           await mkdir(process.env.Z45_SHOTS, { recursive: true });
           await panel.screenshot({ path: `${process.env.Z45_SHOTS}/account-${variant}.png` });
         }
       }
-      // Moving on by keyboard is the reader's own focus, so the note shows; coming back too.
+      // Moving on by keyboard is the reader's own focus, so an unwired control's note shows.
       await page.keyboard.press("Tab");
       expect(await page.evaluate(() => document.activeElement?.getAttribute("data-cmt-item"))).toBe(whole);
-      expect(await panel.locator(`[data-cmt-item="${whole}"]`).evaluate(node => getComputedStyle(node, "::after").display)).toBe("block");
+      const noteOn = (selector: string) => panel.locator(selector).evaluate(node => getComputedStyle(node, "::after").content);
+      expect(await noteOn(`[data-cmt-item="${whole}"]`)).not.toBe('"Not available yet"');
       await page.keyboard.press("Shift+Tab");
-      expect(await panel.locator(`[data-cmt-item="${text}"]`).evaluate(node => getComputedStyle(node, "::after").display)).toBe("block");
+      await page.keyboard.press("Shift+Tab");
+      expect(await page.evaluate(() => document.activeElement?.hasAttribute("data-cmt-side-close"))).toBe(true);
+      expect(await panel.locator("[data-cmt-side-close]").evaluate(node => getComputedStyle(node, "::after").display)).toBe("block");
       // Clicking a blank part of the page leaves the panel; a resize does not pull focus back.
       await page.mouse.click(5, 790);
       await page.setViewportSize({ width: 1024, height: 768 });
