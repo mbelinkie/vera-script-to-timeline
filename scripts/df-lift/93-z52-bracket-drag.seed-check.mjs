@@ -92,6 +92,23 @@ export default {
     await next.mouse.move(0, 0);
     assert.equal(await wash.count(), 0);
 
+    // Hovering a bracket while typing in its row leaves the caret where it was (review of #1469).
+    const caret = spoken[bracket.startTokenIndex + 1].endOffset;
+    await next.locator(`[data-prose="${row.id}"]`).focus();
+    await next.evaluate(async ([id, offset]) => {
+      (await import("/next/z50-typing.js")).placeCaret(document.querySelector(`[data-prose="${id}"]`), offset);
+    }, [row.id, caret]);
+    await next.locator(cap).hover();
+    await next.mouse.move(0, 0);
+    await saved(next, () => next.keyboard.type("Q"));
+    const typed = (await fixture(page, `/authoring/projects/${copyId}/document`)).document.activeDraft.blocks
+      .find(block => block.id === row.id).text;
+    assert.equal(typed, row.text.slice(0, caret) + "Q" + row.text.slice(caret));
+    await saved(next, () => next.keyboard.press("ControlOrMeta+z"));
+    await next.keyboard.press("Escape");
+    await next.waitForFunction(id => !document.activeElement?.closest?.(`[data-prose="${id}"]`), row.id);
+    assert.deepEqual((await fixture(page, `/authoring/projects/${copyId}/document`)).document, original.document);
+
     // Drag start and move: the bracket follows the word under the pointer; nothing is saved yet.
     const startAt = await center(next.locator(cap));
     await next.mouse.move(...startAt);
