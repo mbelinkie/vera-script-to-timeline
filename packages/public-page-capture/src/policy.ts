@@ -428,6 +428,8 @@ export class PublicEgressGuard {
       readonly signal?: AbortSignal;
       readonly accept?: string;
       readonly jsonBody?: Buffer;
+      /** Another size limit for this URL. Asked again on every redirect hop. */
+      readonly maxResponseBytes?: (url: URL) => number | undefined;
     } = {},
   ): Promise<GuardedResponse> {
     const jsonBody = method === "POST" ? options.jsonBody : undefined;
@@ -481,6 +483,8 @@ export class PublicEgressGuard {
         );
       }
 
+      const maxResponseBytes =
+        options.maxResponseBytes?.(inspected.url) ?? this.limits.maxResponseBytes;
       const selected = answers[0]!;
       const port = Number(
         inspected.url.port ||
@@ -508,7 +512,7 @@ export class PublicEgressGuard {
           },
           ...(jsonBody ? { body: jsonBody } : {}),
           ...(options.signal ? { signal: options.signal } : {}),
-          maxBytes: this.limits.maxResponseBytes,
+          maxBytes: maxResponseBytes,
           timeoutMilliseconds: this.limits.timeoutMilliseconds,
         });
       } catch (error) {
@@ -524,7 +528,7 @@ export class PublicEgressGuard {
           "connect",
         );
       }
-      if (response.body.byteLength > this.limits.maxResponseBytes) {
+      if (response.body.byteLength > maxResponseBytes) {
         deny(
           "response_too_large",
           "The response exceeded the configured capture limit.",

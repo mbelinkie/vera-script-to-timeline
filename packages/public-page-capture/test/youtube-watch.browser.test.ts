@@ -274,3 +274,55 @@ it("the check still records the page, partial bounds and requests when content i
       .toContain("/youtubei/v1/next");
   });
 }, 35_000);
+
+const MiB = 1024 * 1024;
+
+/** The watch page plus one script of each given size under /s/. */
+async function siteWithScripts(sizes: Record<string, number>) {
+  const tags = Object.keys(sizes).map((path) => `<script src="${path}"></script>`).join("");
+  const site = await fixtureSite((html) => `${html}${tags}`);
+  const transport: PinnedTransport = {
+    request: async (request) => {
+      const size = sizes[request.url.pathname];
+      if (size === undefined) return await site.transport.request(request);
+      const response = await respond(request, 200, { "content-type": "text/javascript" }, "");
+      site.sent.push(request);
+      return { ...response, body: Buffer.alloc(size, " ") };
+    },
+  };
+  return { sent: site.sent, transport };
+}
+
+it("the check loads a YouTube script over 8 MiB and records that a larger one passed 16 MiB", async () => {
+  await withOutputDirectory(async (outputDirectory) => {
+    const { transport } = await siteWithScripts({
+      "/s/app.js": 8 * MiB + 1,
+      "/s/huge.js": 16 * MiB + 1,
+    });
+    const { result } = await runYouTubeWatchCheck({ url, videoId, resolver, transport, outputDirectory });
+    expect(result.resultCode).toBe("captured");
+    const { browser, network } = JSON.parse(
+      await readFile(join(outputDirectory, "requests.json"), "utf8"),
+    ) as {
+      browser: CaptureRequestLogEntry[];
+      network: { path: string; maxBytes: number; bytes: number | null }[];
+    };
+    expect(browser.filter(({ path }) => path.startsWith("/s/")).map(
+      ({ path, outcome, reason, bytes }) => [path, outcome, reason, bytes],
+    )).toEqual([
+      ["/s/app.js", "allowed", null, 8 * MiB + 1],
+      ["/s/huge.js", "blocked", "response_too_large", null],
+    ]);
+    expect(network.filter(({ path }) => path.startsWith("/s/")).map(({ maxBytes }) => maxBytes))
+      .toEqual([16 * MiB, 16 * MiB]);
+    expect(network.find(({ path }) => path === "/watch")).toMatchObject({ maxBytes: 8 * MiB });
+  });
+}, 35_000);
+
+it("keeps the same script at 8 MiB in a capture without the adapter", async () => {
+  const { sent, transport } = await siteWithScripts({ "/s/app.js": 8 * MiB + 1 });
+  const { receipt } = await captureViewport(url, TALL_CAPTURE_PROFILE, resolver, transport);
+  expect(sent.find(({ url: requested }) => requested.pathname === "/s/app.js"))
+    .toMatchObject({ maxBytes: 8 * MiB });
+  expect(receipt.warnings).toContain("blocked_subresource");
+}, 35_000);

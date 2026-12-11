@@ -7,11 +7,13 @@ import { NodePinnedTransport, SystemDnsResolver } from "../src/policy.js";
 import { runYouTubeWatchCheck } from "./support/youtube-watch-check.js";
 
 // Contacts YouTube. The Producer approved exactly one run (#1032), after review.
+// That run (evidence in live-check/) stopped at the response size limit; the next
+// one writes to live-check-2/. Each directory can be written only once.
 // Skipped everywhere except `npm run youtube:live-check`.
 it.skipIf(process.env.VERA_YOUTUBE_LIVE_CHECK !== "1")(
   "runs the one approved signed-out watch-page check",
   async () => {
-    const outputDirectory = join(homedir(), ".local/share/vera/issue-1032/live-check");
+    const outputDirectory = join(homedir(), ".local/share/vera/issue-1032/live-check-2");
     const { result } = await runYouTubeWatchCheck({
       url: "https://youtu.be/WmcWZ2Bzoho",
       videoId: "WmcWZ2Bzoho",

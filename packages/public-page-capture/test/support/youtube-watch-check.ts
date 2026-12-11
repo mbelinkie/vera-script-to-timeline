@@ -20,6 +20,8 @@ interface NetworkLogEntry {
   readonly method: string;
   readonly host: string;
   readonly path: string;
+  /** The size limit this request had; `response_too_large` means it was exceeded. */
+  readonly maxBytes: number;
   status: number | null;
   bytes: number | null;
   error: string | null;
@@ -78,6 +80,7 @@ export async function runYouTubeWatchCheck(options: {
         method: request.method,
         host: request.url.hostname,
         path: request.url.pathname,
+        maxBytes: request.maxBytes,
         status: null,
         bytes: null,
         error: null,

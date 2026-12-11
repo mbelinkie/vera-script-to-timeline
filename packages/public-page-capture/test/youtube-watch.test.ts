@@ -5,7 +5,7 @@ import type { Request } from "playwright";
 import { expect, it, vi } from "vitest";
 
 import { NodePinnedTransport, PublicEgressGuard } from "../src/policy.js";
-import { youTubeWatchReadAdmission } from "../src/youtube-watch.js";
+import { youTubeWatchAdapter, youTubeWatchReadAdmission } from "../src/youtube-watch.js";
 
 const videoId = "fixture0123";
 const readUrl = "https://www.youtube.com/youtubei/v1/next?prettyPrint=false";
@@ -162,4 +162,87 @@ it("sends the POST body on the pinned transport, with no cookie or authorization
   expect(received).toMatchObject({ method: "POST", body: "{}" });
   expect(received!.headers).not.toHaveProperty("cookie");
   expect(received!.headers).not.toHaveProperty("authorization");
+});
+
+const MiB = 1024 * 1024;
+const appScript = "https://www.youtube.com/s/_/ytmainappweb/_/js/k=app/m=late,app";
+
+/** Fetches `bytes` through the guard (8 MiB by default) with the adapter's limit. */
+function fetchSized(
+  bytes: number,
+  change: { method?: "GET" | "HEAD"; url?: string; resourceType?: string; redirectTo?: string } = {},
+) {
+  const request = pageRequest({
+    method: change.method ?? "GET",
+    url: change.url ?? appScript,
+    resourceType: change.resourceType ?? "script",
+  });
+  const limit = youTubeWatchAdapter(videoId, () => undefined).maxResponseBytes!;
+  const limits: number[] = [];
+  const guard = new PublicEgressGuard(
+    { resolve: () => Promise.resolve([{ address: "8.8.8.8", family: 4 as const }]) },
+    {
+      request: (sent) => {
+        limits.push(sent.maxBytes);
+        const redirect = limits.length === 1 ? change.redirectTo : undefined;
+        return Promise.resolve({
+          status: redirect ? 302 : 200,
+          headers: redirect ? { location: redirect } : {},
+          body: Buffer.alloc(redirect ? 0 : bytes),
+          remoteAddress: sent.pinnedAddress,
+          tls: {
+            availability: "not_applicable" as const,
+            protocol: null,
+            cipher: null,
+            peerCertificateSha256: null,
+            unavailableReason: "The controlled fixture opens no network socket.",
+          },
+        });
+      },
+    },
+  );
+  const response = guard.fetch(request.url(), change.method ?? "GET", {
+    maxResponseBytes: (url) => limit(request, url),
+  });
+  return { response, limits };
+}
+
+it.each([8 * MiB + 1, 16 * MiB])("allows YouTube's own script at %i bytes", async (bytes) => {
+  const { response, limits } = fetchSized(bytes);
+  expect((await response).body.byteLength).toBe(bytes);
+  expect(limits).toEqual([16 * MiB]);
+});
+
+it("refuses YouTube's own script above 16 MiB", async () => {
+  await expect(fetchSized(16 * MiB + 1).response)
+    .rejects.toMatchObject({ code: "response_too_large" });
+});
+
+it.each([
+  ["the bare domain", { url: "https://youtube.com/s/app.js" }],
+  ["another YouTube host", { url: "https://m.youtube.com/s/app.js" }],
+  ["an image host", { url: "https://i.ytimg.com/s/app.js" }],
+  ["a lookalike host", { url: "https://www.youtube.com.example.org/s/app.js" }],
+  ["HTTP", { url: "http://www.youtube.com/s/app.js" }],
+  ["a script outside /s/", { url: "https://www.youtube.com/app.js" }],
+  ["a path that only starts with s", { url: "https://www.youtube.com/sw.js" }],
+  ["a path that leaves /s/", { url: "https://www.youtube.com/s/../app.js" }],
+  ["a stylesheet", { resourceType: "stylesheet" }],
+  ["a document", { resourceType: "document" }],
+  ["an image", { resourceType: "image" }],
+  ["a fetch", { resourceType: "fetch" }],
+  ["an XHR", { resourceType: "xhr" }],
+  ["a HEAD request", { method: "HEAD" as const }],
+])("keeps the 8 MiB limit for %s", async (_name, change) => {
+  const { response, limits } = fetchSized(8 * MiB + 1, change);
+  await expect(response).rejects.toMatchObject({ code: "response_too_large" });
+  expect(limits).toEqual([8 * MiB]);
+});
+
+it("drops back to 8 MiB when the script redirects somewhere else", async () => {
+  const { response, limits } = fetchSized(8 * MiB + 1, {
+    redirectTo: "https://example.org/s/app.js",
+  });
+  await expect(response).rejects.toMatchObject({ code: "response_too_large" });
+  expect(limits).toEqual([16 * MiB, 8 * MiB]);
 });

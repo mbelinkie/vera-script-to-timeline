@@ -1112,6 +1112,8 @@ export interface CapturePageAdapter {
   readonly admitPost?: (
     request: Request,
   ) => { readonly url: string; readonly body: Buffer } | { readonly refused: string };
+  /** Another size limit for this response. Absent or undefined keeps the profile's. */
+  readonly maxResponseBytes?: (request: Request, url: URL) => number | undefined;
   readonly onRequest?: (entry: CaptureRequestLogEntry) => void;
   readonly onFailure?: (page: Page) => Promise<void>;
 }
@@ -1320,12 +1322,16 @@ export class PublicPageBrowserCapture {
       else state.counters.subresourceRequests += 1;
       this.assertRouteCounters(state.counters, this.profile);
       if (post) state.warnings.add("allowed_provider_read_post");
+      const responseLimit = this.adapter?.maxResponseBytes;
       const response = await guard.fetch(
         post?.url ?? request.url(),
         request.method() as "GET" | "HEAD" | "POST",
         {
           ...(this.signal ? { signal: this.signal } : {}),
           ...(post ? { jsonBody: post.body, accept: "application/json" } : {}),
+          ...(responseLimit
+            ? { maxResponseBytes: (url: URL) => responseLimit(request, url) }
+            : {}),
         },
       );
       state.counters.totalBytes += response.body.byteLength;

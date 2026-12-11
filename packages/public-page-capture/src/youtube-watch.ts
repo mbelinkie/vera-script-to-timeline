@@ -17,6 +17,11 @@ const READ_PATH = "/youtubei/v1/next";
 const READ_URL = `https://${READ_HOST}${READ_PATH}?prettyPrint=false`;
 const MAX_READ_REQUESTS = 8;
 const MAX_READ_BODY_BYTES = 64 * 1024;
+/*
+ * YouTube's main page script is over the profile's 8 MiB response limit, and the
+ * page's metadata is never built without it (Producer decision on #1032, 2026-12-10).
+ */
+const MAX_SCRIPT_BYTES = 16 * 1024 * 1024;
 
 function isWatchPage(url: URL, videoId: string): boolean {
   return url.origin === `https://${READ_HOST}` && url.pathname === "/watch" &&
@@ -74,6 +79,14 @@ export function youTubeWatchReadAdmission(
   };
 }
 
+/** The larger limit is only for YouTube's own static scripts. */
+const youTubeWatchResponseLimit: NonNullable<CapturePageAdapter["maxResponseBytes"]> =
+  (request, url) =>
+    request.method() === "GET" && request.resourceType() === "script" &&
+      url.origin === `https://${READ_HOST}` && url.pathname.startsWith("/s/")
+      ? MAX_SCRIPT_BYTES
+      : undefined;
+
 /** The only way to get the read exception: it is bound to one watch page. */
 export function youTubeWatchAdapter(
   videoId: string,
@@ -81,6 +94,7 @@ export function youTubeWatchAdapter(
 ): CapturePageAdapter {
   return {
     admitPost: youTubeWatchReadAdmission(videoId),
+    maxResponseBytes: youTubeWatchResponseLimit,
     prepareViewport: async (page) => onBounds(await prepareYouTubeWatchPage(page, videoId)),
   };
 }
