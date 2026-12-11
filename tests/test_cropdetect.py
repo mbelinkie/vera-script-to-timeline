@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import replace
 
 import pytest
 from vera_timeline_agent.cropdetect import (
@@ -9,6 +10,7 @@ from vera_timeline_agent.cropdetect import (
     CropRect,
     crop_to_fill_transform,
     evaluate_crop_samples,
+    fit_framing,
     thresholds_hash,
 )
 
@@ -154,6 +156,39 @@ def test_threshold_hash_and_crop_to_fill_geometry_are_stable() -> None:
     assert (transform.center_x, transform.center_y) == pytest.approx((0.5, 0.5))
     assert (transform.offset_x, transform.offset_y) == pytest.approx((-192, -108))
     assert not math.isnan(transform.zoom)
+
+
+@pytest.mark.parametrize(
+    ("size", "rect", "expected"),
+    [
+        ((320, 180), CropRect(0, 22, 320, 134), (1.3637, 0, 0)),
+        ((320, 180), CropRect(0, 8, 320, 140), (1.2858, 0, -92.5776)),
+        ((320, 180), CropRect(10, 0, 272, 180), (1.1765, 98.826, 0)),
+        ((320, 240), CropRect(0, 30, 320, 180), (1.3334, 0, 0)),
+    ],
+)
+def test_fit_candidate_uses_minimum_zoom_and_centers_the_active_picture(
+    size: tuple[int, int],
+    rect: CropRect,
+    expected: tuple[float, float, float],
+) -> None:
+    canvas = (1920, 1080)
+    result = evaluate_crop_samples(
+        size, canvas, "tv", _samples(rect), fit_geometry=True
+    )
+    assert result.active_rect == rect
+    assert result.zoom == expected[0]
+    assert fit_framing(size, canvas, rect) == pytest.approx(expected)
+
+
+def test_fit_candidate_frames_the_intersection_of_stable_samples() -> None:
+    samples = _samples(CropRect(0, 8, 320, 140))
+    samples[-1] = replace(samples[-1], active_rect=CropRect(0, 10, 320, 140))
+    result = evaluate_crop_samples(
+        SOURCE_SIZE, (1920, 1080), "tv", samples, fit_geometry=True
+    )
+    assert result.active_rect == CropRect(0, 10, 320, 138)
+    assert result.zoom == 1.3044
 
 
 def test_transform_rejects_out_of_bounds_crop() -> None:

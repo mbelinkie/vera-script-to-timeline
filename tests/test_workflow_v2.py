@@ -5,7 +5,7 @@ import json
 import uuid
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from fractions import Fraction
 from pathlib import Path
@@ -995,6 +995,60 @@ def test_existing_workflow_never_creates_project_or_changes_its_settings(
     assert adapter.calls.index("save_close_reopen") < adapter.calls.index("verify")
 
 
+def test_existing_fit_project_keeps_centered_video_alongside_new_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attestation, digest, _ = _make_package(
+        tmp_path, frame_rate=(24, 1), visual_event_count=3
+    )
+    package = workflow_v2.load_verified_package_v2(attestation, digest)
+    rows = []
+    for event, size, pan in zip(
+        package.view["events"],
+        ([320, 180], [320, 180], [320, 240]),
+        (0, 98.826, 0),
+        strict=True,
+    ):
+        decision = {"decision": "apply", "zoom": 1.25, "pan": pan, "tilt": 0}
+        event["barRemoval"] = {**decision, "detectionHash": "test"}
+        rows.append(
+            {
+                "eventId": event["id"],
+                "timelineSize": [1920, 1080],
+                "analysis": {"source_size": size},
+                "decision": decision,
+            }
+        )
+    evidence = {"schemaVersion": "encoded-bars-evidence/v2", "events": rows}
+    package = replace(
+        package, fit_only_bar_events=workflow_v2._fit_only_bar_events(evidence)
+    )
+    monkeypatch.setattr(workflow_v2, "load_verified_package_v2", lambda *_: package)
+
+    class FitAdapter(_FakeAdapter):
+        def connected_facts(self) -> Any:
+            return _Connected(version="21.2.0", build="6")
+
+        def preflight_existing_project(self, *_: Any) -> None:
+            self.project = SimpleNamespace(GetSetting=lambda key: "scaleToFit")
+
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        digest,
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="Local",
+        existing_project="Review Project",
+        adapter_factory=lambda _: FitAdapter(),
+    )
+    assert result["status"] == "verified"
+    assert result["barRemovalProjectScaling"] == "scaleToFit"
+    assert [
+        row.get("reason", row["decision"]) for row in result["barRemovalOutcomes"]
+    ] == ["applied", "route_unproven", "route_unproven"]
+
+
 def test_existing_native_whole_otio_refuses_before_adapter_or_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1932,6 +1986,9 @@ def test_23976_build_runs_guarded_save_reopen_and_readback(tmp_path: Path) -> No
 
     assert result["status"] == "verified"
     assert result["nativeRateQualified"] is True
+    assert result["barRemovalOptIn"] is False
+    assert result["barRemovalSkipReason"] == "project_opt_out"
+    assert "barRemovalOutcomes" not in result
     assert adapter.settings["timelineFrameRate"] == "23.976"
     assert adapter.calls[:5] == [
         "connected_facts",
@@ -3652,8 +3709,12 @@ def test_fractional_multiframe_video_still_refuses_before_adapter(
     assert adapter_called is False
 
 
-@pytest.mark.parametrize("decision", [None, "skip", "apply"])
-def test_video_bar_removal_only_writes_a_qualified_apply(decision: str | None) -> None:
+@pytest.mark.parametrize(
+    ("decision", "pan"), [(None, 0.0), ("skip", 0.0), ("apply", 0.0), ("apply", 36.5)]
+)
+def test_video_bar_removal_only_writes_a_qualified_apply(
+    decision: str | None, pan: float
+) -> None:
     properties = {"ZoomX": 1.0, "ZoomY": 1.0, "Pan": 0.0, "Tilt": 0.0}
     writes: list[tuple[str, float]] = []
 
@@ -3693,14 +3754,20 @@ def test_video_bar_removal_only_writes_a_qualified_apply(decision: str | None) -
         "pictureTreatment": None,
     }
     if decision == "apply":
-        event["barRemoval"] = {"decision": "apply", "zoom": 1.25}
+        event["barRemoval"] = {
+            "decision": "apply",
+            "zoom": 1.25,
+            "pan": pan,
+            "tilt": 0.0,
+        }
     elif decision == "skip":
         event["barRemoval"] = {"decision": "skip", "reason": "explicit_framing"}
 
     adapter.place_event(event)
 
     if decision == "apply":
-        assert writes == [("ZoomX", 1.25), ("ZoomY", 1.25)]
+        position_writes = [("Pan", pan)] if pan else []
+        assert writes == [("ZoomX", 1.25), ("ZoomY", 1.25), *position_writes]
         assert adapter.expected_properties["clip-event"] == properties
     else:
         assert writes == []

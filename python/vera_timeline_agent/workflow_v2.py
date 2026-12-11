@@ -135,6 +135,29 @@ class VerifiedPackageV2:
     view: dict[str, Any]
     attestation: dict[str, Any]
     prepared_motion_sources: frozenset[str] = frozenset()
+    # None denotes v1. Only non-centered or mismatched v2 events need
+    # the new direct-placement restrictions on a mixed set of clips.
+    fit_only_bar_events: frozenset[str] | None = None
+
+
+def _fit_only_bar_events(evidence: Mapping[str, Any] | None) -> frozenset[str] | None:
+    if not evidence or evidence["schemaVersion"] != "encoded-bars-evidence/v2":
+        return None
+    extended = set()
+    for row in evidence["events"]:
+        decision = row["decision"]
+        if decision["decision"] != "apply":
+            continue
+        size = (row.get("analysis") or {}).get("source_size")
+        width, height = row["timelineSize"]
+        if (
+            decision["pan"]
+            or decision["tilt"]
+            or not size
+            or size[0] * height != size[1] * width
+        ):
+            extended.add(row["eventId"])
+    return frozenset(extended)
 
 
 def _digest(payload: bytes) -> str:
@@ -583,7 +606,14 @@ def load_verified_package_v2(path: Path, expected_sha256: str) -> VerifiedPackag
     )
     if _inventory(root) != inventory:
         raise WorkflowV2Error("package changed while it was being loaded")
-    return VerifiedPackageV2(root, manifest, view, attestation, prepared_motion_sources)
+    return VerifiedPackageV2(
+        root,
+        manifest,
+        view,
+        attestation,
+        prepared_motion_sources,
+        _fit_only_bar_events(bar_evidence),
+    )
 
 
 def _validate_receipt(
@@ -785,7 +815,9 @@ def _validate_view(
             raise WorkflowV2Error("manifest event identities are invalid or repeated")
         manifest_by_id[event_id] = event
     bar_evidence_by_id: dict[str, Mapping[str, Any]] = {}
+    fit_bars = False
     if bar_evidence is not None:
+        fit_bars = bar_evidence.get("schemaVersion") == "encoded-bars-evidence/v2"
         if (
             set(bar_evidence)
             != {
@@ -796,7 +828,10 @@ def _validate_view(
                 "thresholdsHash",
                 "events",
             }
-            or bar_evidence.get("schemaVersion") != "encoded-bars-evidence/v1"
+            or (
+                not fit_bars
+                and bar_evidence.get("schemaVersion") != "encoded-bars-evidence/v1"
+            )
             or bar_evidence.get("buildId") != manifest.get("buildId")
             or bar_evidence.get("manifestId") != manifest.get("id")
             or not isinstance(bar_evidence.get("events"), list)
@@ -893,7 +928,13 @@ def _validate_view(
         if "encodedBars" in original:
             evidence_row = bar_evidence_by_id.get(event_id)
             removal = event.get("barRemoval")
-            if evidence_row is None or not isinstance(removal, Mapping):
+            intent = original["encodedBars"]
+            if (
+                evidence_row is None
+                or not isinstance(removal, Mapping)
+                or not isinstance(intent, Mapping)
+                or evidence_row.get("intent") != intent
+            ):
                 raise WorkflowV2Error("delivery event lacks frozen bar-removal outcome")
             decision = evidence_row.get("decision")
             if not isinstance(decision, Mapping) or removal.get(
@@ -908,15 +949,31 @@ def _validate_view(
                     {"decision", "zoom", "pan", "tilt", "detectionHash"},
                     "bar-removal delivery decision",
                 )
+                expected_pose: dict[str, Any] = {
+                    "zoom": decision.get("zoom"),
+                    "pan": 0.0,
+                    "tilt": 0.0,
+                }
+                expected_decision_fields = {"decision", "zoom"}
+                if fit_bars:
+                    expected_pose.update(
+                        pan=decision.get("pan"), tilt=decision.get("tilt")
+                    )
+                    expected_decision_fields.update(("pan", "tilt"))
                 if (
                     removal.get("decision") != "apply"
-                    or removal.get("zoom") != decision.get("zoom")
-                    or removal.get("pan") != 0
-                    or removal.get("tilt") != 0
-                ):
-                    raise WorkflowV2Error(
-                        "bar-removal transform is not centered and uniform"
+                    or intent.get("mode") != "detect_and_fill"
+                    or set(decision) != expected_decision_fields
+                    or any(
+                        type(value) not in (int, float)
+                        or not -math.inf < value < math.inf
+                        or type(removal.get(key)) not in (int, float)
+                        or removal[key] != value
+                        for key, value in expected_pose.items()
                     )
+                    or not 1 < expected_pose["zoom"] <= 1.4
+                ):
+                    raise WorkflowV2Error("bar-removal transform differs from evidence")
             else:
                 removal = _closed(
                     removal,
@@ -1389,8 +1446,15 @@ def _native_otio_transport_tracks(view: Mapping[str, Any]) -> list[dict[str, Any
     tracks = [dict(track) for track in view["tracks"]]
     ids = {track["id"] for track in tracks}
     kinds = {event.get("kind") for event in view["events"]}
+    # Studio imports lanes positionally. An image-motion build can have
+    # an empty A5 source-audio lane even with no music or audio events.
+    motion = any(
+        "imageMotion" in (event.get("pictureTreatment") or {})
+        for event in view["events"]
+    )
+    has_a5 = any(t["kind"] == "audio" and t["index"] == 5 for t in tracks)
     for event_kind, kind, prefix, target in (
-        ("music", "audio", "A", 5),
+        (None if motion and has_a5 else "music", "audio", "A", 5),
         (
             "row_audio",
             "audio",
@@ -1415,7 +1479,7 @@ def _native_otio_transport_tracks(view: Mapping[str, Any]) -> list[dict[str, Any
             ),
         ),
     ):
-        if event_kind not in kinds:
+        if event_kind is not None and event_kind not in kinds:
             continue
         occupied = {track["index"] for track in tracks if track["kind"] == kind}
         for index in range(1, target):
@@ -2662,6 +2726,20 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                     raise WorkflowV2Error("native music was not configured")
             else:
                 self.expected_properties[event_id] = {}
+            if (event.get("barRemoval") or {}).get("decision") == "apply":
+                media = item.GetMediaPoolItem()
+                if (
+                    track["kind"] != "video"
+                    or media is None
+                    or media.GetMediaId() != self.media_id_by_source[event["sourceId"]]
+                    or item.GetDuration(False) != event["recordRange"]["durationFrames"]
+                ):
+                    raise WorkflowV2Error(
+                        "bar removal needs the verified imported picture"
+                    )
+                self.expected_properties[event_id].update(
+                    self._apply_bar_removal(item, event)
+                )
             source_range = cast(Mapping[str, int], event["sourceRange"])
             self.expected_source_ranges[event_id] = (
                 source_range["startFrame"],
@@ -2932,6 +3010,49 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         self.expected_properties[event_id] = properties
         self.expected_fades[event_id] = fades
 
+    def _apply_bar_removal(
+        self, item: Any, event: Mapping[str, Any]
+    ) -> dict[str, float]:
+        removal = event.get("barRemoval")
+        if not isinstance(removal, Mapping) or removal.get("decision") != "apply":
+            return {}
+        if not getattr(self, "_bar_removal_runtime_enabled", False):
+            raise WorkflowV2Error(
+                "bar-removal transform reached Resolve without native preflight"
+            )
+        zoom = removal.get("zoom")
+        if (
+            isinstance(zoom, bool)
+            or not isinstance(zoom, (int, float))
+            or not math.isfinite(zoom)
+            or not 1 < zoom <= 1.4
+        ):
+            raise WorkflowV2Error("bar-removal zoom is outside its attested bounds")
+        pan, tilt = removal.get("pan", 0.0), removal.get("tilt", 0.0)
+        if any(
+            type(value) not in (int, float) or not -math.inf < value < math.inf
+            for value in (pan, tilt)
+        ):
+            raise WorkflowV2Error("bar-removal position is outside its attested bounds")
+        properties = {"ZoomX": zoom, "ZoomY": zoom, "Pan": pan, "Tilt": tilt}
+        before = item.GetProperties()
+        neutral = {"ZoomX": 1.0, "ZoomY": 1.0, "Pan": 0.0, "Tilt": 0.0}
+        if not isinstance(before, Mapping) or any(
+            not _property_equal(before.get(key), value)
+            for key, value in neutral.items()
+        ):
+            raise WorkflowV2Error("bar removal needs neutral inspector framing")
+        for property_name, value in properties.items():
+            if value == neutral[property_name]:
+                continue
+            self.assert_current_target()
+            if item.SetProperty(property_name, value) is not True:
+                raise WorkflowV2Error(f"Resolve rejected bar-removal {property_name}")
+        actual = item.GetProperties()
+        if not _properties_match(actual, properties):
+            raise WorkflowV2Error("Resolve did not retain bar-removal framing")
+        return properties
+
     def place_event(self, event: Mapping[str, Any]) -> None:
         self.assert_current_target()
         source_id = cast(str, event["sourceId"])
@@ -3031,7 +3152,6 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         elif event["kind"] == "lower_third":
             self._read_or_configure_lower_third(event, item, configure=True)
         expected_properties: dict[str, Any] = {}
-        bar_properties: dict[str, Any] = {}
         if event["kind"] == "source_audio":
             gain = cast(float, event["gainDb"])
             expected_properties = {"AudioVolumeEnabled": True, "AudioVolume": gain}
@@ -3060,41 +3180,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 "FlipY": False,
             }
             expected_properties.update(presenter_properties)
-        bar_removal = event.get("barRemoval")
-        if isinstance(bar_removal, Mapping) and bar_removal.get("decision") == "apply":
-            if not getattr(self, "_bar_removal_runtime_enabled", False):
-                raise WorkflowV2Error(
-                    "bar-removal transform reached Resolve without native preflight"
-                )
-            zoom = bar_removal.get("zoom")
-            if (
-                isinstance(zoom, bool)
-                or not isinstance(zoom, (int, float))
-                or not math.isfinite(zoom)
-                or zoom <= 1
-                or zoom > 1.4
-            ):
-                raise WorkflowV2Error("bar-removal zoom is outside its attested bounds")
-            bar_properties = {
-                "ZoomX": zoom,
-                "ZoomY": zoom,
-                "Pan": 0.0,
-                "Tilt": 0.0,
-            }
-            for property_name in ("ZoomX", "ZoomY"):
-                self.assert_current_target()
-                if item.SetProperty(property_name, zoom) is not True:
-                    raise WorkflowV2Error(
-                        f"Resolve rejected centered bar-removal {property_name}"
-                    )
-            actual_after_bar_set = item.GetProperties()
-            if not isinstance(actual_after_bar_set, Mapping) or any(
-                not _property_equal(actual_after_bar_set.get(key), value)
-                for key, value in bar_properties.items()
-            ):
-                raise WorkflowV2Error(
-                    "Resolve did not immediately retain centered bar-removal zoom"
-                )
+        bar_properties = self._apply_bar_removal(item, event)
         expected_properties.update(bar_properties)
         if expected_properties:
             remaining_properties = {
@@ -3120,10 +3206,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 if not item.SetProperties(remaining_properties):
                     raise WorkflowV2Error("Resolve rejected v2 event properties")
             actual = item.GetProperties()
-            if not isinstance(actual, Mapping) or any(
-                not _property_equal(actual.get(key), value)
-                for key, value in expected_properties.items()
-            ):
+            if not _properties_match(actual, expected_properties):
                 raise WorkflowV2Error("Resolve did not retain v2 event properties")
         event_id = cast(str, event["id"])
         self.expected_events[event_id] = event
@@ -3511,9 +3594,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                         expected_properties = self.expected_properties.get(event_id, {})
                         if expected_properties:
                             actual_properties = item.GetProperties()
-                            if not isinstance(actual_properties, Mapping) or any(
-                                not _property_equal(actual_properties.get(key), value)
-                                for key, value in expected_properties.items()
+                            if not _properties_match(
+                                actual_properties, expected_properties
                             ):
                                 discrepancies.append("event-properties")
                         expected_fades = getattr(self, "expected_fades", {}).get(
@@ -3679,6 +3761,12 @@ def _property_equal(actual: object, expected: object) -> bool:
             and abs(float(actual) - float(expected)) <= 1e-6
         )
     return actual == expected
+
+
+def _properties_match(actual: object, expected: Mapping[str, Any]) -> bool:
+    return isinstance(actual, Mapping) and all(
+        _property_equal(actual.get(key), value) for key, value in expected.items()
+    )
 
 
 def _source_time_error_samples(
@@ -4362,16 +4450,15 @@ def run_workflow_delivery_v2(
             except lower_third_native.StudioGraphicError as error:
                 raise WorkflowV2Error(str(error)) from error
         timeline = cast(Mapping[str, Any], manifest["timeline"])
-        bar_removal_opt_in = any(
-            isinstance(event, Mapping) and "encodedBars" in event
-            for event in manifest.get("events", [])
+        bar_removal_opt_in = (
+            manifest.get("authoringDefaults", {}).get("hideEncodedBars") is True
         )
-        has_bar_removal_candidate = any(
-            isinstance(event, Mapping)
-            and isinstance(event.get("barRemoval"), Mapping)
-            and event["barRemoval"].get("decision") == "apply"
-            for event in view.get("events", [])
-        )
+        bar_candidates = {
+            event["id"]
+            for event in view["events"]
+            if (event.get("barRemoval") or {}).get("decision") == "apply"
+        }
+        has_bar_removal_candidate = bool(bar_candidates)
         result.update(
             {
                 "buildId": attestation["buildId"],
@@ -4553,14 +4640,36 @@ def run_workflow_delivery_v2(
         ):
             raise WorkflowV2Error("unsupported connected Resolve edition or build")
         bar_removal_runtime_reason: str | None = None
+        restricted_events = (
+            package.fit_only_bar_events or frozenset()
+            if existing_project is not None or transition_plans
+            else frozenset()
+        )
         if has_bar_removal_candidate:
-            if native_otio:
+            if native_otio and not (
+                package.fit_only_bar_events is not None
+                and package.prepared_motion_sources
+                and fractional_rate
+                and not transition_plans
+                and (timeline["width"], timeline["height"]) == (1920, 1080)
+                and all(
+                    event["kind"] in {"primary_visual", "narration"}
+                    for event in view["events"]
+                )
+            ):
                 bar_removal_runtime_reason = "native_otio_route_unproven"
+            elif bar_candidates <= restricted_events:
+                bar_removal_runtime_reason = "route_unproven"
             elif connected_identity != ("21.2.0", "6"):
                 bar_removal_runtime_reason = "resolve_build_unproven"
             elif existing_project is not None:
                 result["barRemovalProjectScaling"] = "existing_project_readback"
         result["barRemovalOptIn"] = bar_removal_opt_in
+        if not bar_removal_opt_in and any(
+            event["kind"] in {"primary_visual", "overlay_visual"}
+            for event in view["events"]
+        ):
+            result["barRemovalSkipReason"] = "project_opt_out"
         result["barRemovalNativeQualified"] = (
             has_bar_removal_candidate and bar_removal_runtime_reason is None
         )
@@ -4761,11 +4870,12 @@ def run_workflow_delivery_v2(
                 runtime_events.append(event)
                 continue
             effective = dict(removal)
-            if removal.get("decision") == "apply" and not bar_removal_allowed:
+            if removal.get("decision") == "apply" and (
+                not bar_removal_allowed or event["id"] in restricted_events
+            ):
                 effective = {
                     "decision": "skip",
-                    "reason": bar_removal_runtime_reason
-                    or "native_transform_unavailable",
+                    "reason": bar_removal_runtime_reason or "route_unproven",
                     "detectionHash": removal["detectionHash"],
                 }
             runtime_event = dict(event)

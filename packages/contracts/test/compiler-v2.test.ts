@@ -5629,11 +5629,11 @@ describe("#943 compiler encodedBars intent", () => {
     { name: "cover", framing: "cover", bars: explicit },
     { name: "native", framing: "native", bars: explicit },
     { name: "explicit motion", motion: nativeMotion,
-      resolvedMotion: "native_dynamic_zoom", bars: keep("motion_route_unproven") },
+      resolvedMotion: "native_dynamic_zoom", bars: explicit },
     { name: "plain (None)", motion: none,
-      resolvedMotion: "none", bars: keep("still_route_unproven") },
+      resolvedMotion: "none", bars: explicit },
     { name: "omitted defaults to native motion",
-      resolvedMotion: "native_dynamic_zoom", bars: keep("motion_route_unproven") },
+      resolvedMotion: "native_dynamic_zoom", bars: { mode: "detect_and_fill" } },
   ];
   it.each(imageCases)("root, overlay and visual-only image $name",
     ({ framing, motion, resolvedMotion, bars }) => {
@@ -5659,6 +5659,15 @@ describe("#943 compiler encodedBars intent", () => {
         { kind: "primary_visual", payloadId: still.payloadId, bars, ...(resolvedMotion ? { motion: resolvedMotion } : {}) },
       ]);
     });
+
+  it("respects an authored project motion even when it matches the implicit default", () => {
+    const input = frozen("visual-only-image-still-25fps-default");
+    const payload = visualOnlyPayload(input.doc);
+    delete payload.framingPolicy;
+    delete payload.imageMotion;
+    input.deps.authoringDefaults.imageMotionDefault = nativeMotion;
+    assertMatrix(input, [{ kind: "primary_visual", payloadId: payload.payloadId, bars: explicit, motion: nativeMotion.mode }]);
+  });
 
   const otherStillCases = (["contain", "cover", "native"] as const).flatMap(framing => [
     { pictureKind: "capture", name: "visual-only-capture-still-25fps-default", framing },

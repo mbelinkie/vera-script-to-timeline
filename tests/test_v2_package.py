@@ -6,7 +6,7 @@ import json
 import os
 import shutil
 import wave
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,7 +21,8 @@ from issue177_package_fixture import (
     make_package_case,
     set_editor_note,
 )
-from vera_timeline_agent import native_image_motion, v2_package, workflow_v2
+from PIL import Image, ImageDraw
+from vera_timeline_agent import cropdetect, native_image_motion, v2_package, workflow_v2
 from vera_timeline_agent.build_timeline_once import (
     CompileResult,
     PreparedInputs,
@@ -59,6 +60,188 @@ from vera_timeline_agent.workflow_v2_cli import (
     attest_package_v2,
     build_release_v2,
 )
+
+
+def test_native_motion_keeps_sparse_source_audio_on_a5_without_music() -> None:
+    view: dict[str, Any] = {
+        "tracks": [
+            {"id": "narration", "kind": "audio", "index": 1, "name": "Narration"},
+            {"id": "source", "kind": "audio", "index": 5, "name": "Source audio"},
+        ],
+        "events": [{"kind": "primary_visual", "pictureTreatment": None}],
+    }
+    for transport in (
+        v2_package._otio_transport_tracks,
+        workflow_v2._native_otio_transport_tracks,
+    ):
+        assert transport(view) == view["tracks"]
+    view["events"].append(
+        {
+            "kind": "primary_visual",
+            "pictureTreatment": {
+                "imageMotion": native_image_motion.DEFAULT_IMAGE_MOTION
+            },
+        }
+    )
+    expected = {
+        1: "Narration",
+        2: "VERA Empty A2",
+        3: "VERA Empty A3",
+        4: "VERA Empty A4",
+        5: "Source audio",
+    }
+    for transport in (
+        v2_package._otio_transport_tracks,
+        workflow_v2._native_otio_transport_tracks,
+    ):
+        tracks = transport(view)
+        assert len(tracks) == 5
+        assert {t["index"]: t["name"] for t in tracks} == expected
+    assert len(view["tracks"]) == 2
+
+
+def test_v1_quote_box_video_keeps_legacy_verification_only() -> None:
+    manifest: dict[str, Any] = {
+        "timeline": {},
+        "events": [{"kind": "primary_visual"}, {"kind": "quote_box"}],
+    }
+    assert v2_package._bar_route(manifest, legacy_evidence=True) == "legacy"
+    assert v2_package._bar_route(manifest) == "unproven"
+    manifest["events"].append({"kind": "music"})
+    assert v2_package._bar_route(manifest, legacy_evidence=True) == "unproven"
+
+
+def test_mixed_bar_route_needs_the_measured_rate_and_picture_lane() -> None:
+    event: dict[str, Any] = {"kind": "primary_visual", "trackRole": "primary_root"}
+    timeline = {
+        "width": 1920,
+        "height": 1080,
+        "frameRate": {"numerator": 24, "denominator": 1},
+    }
+    manifest = {"events": [event], "timeline": timeline}
+    assert v2_package._bar_route(manifest) == "direct"
+    event["pictureTreatment"] = {
+        "imageMotion": native_image_motion.DEFAULT_IMAGE_MOTION
+    }
+    assert v2_package._bar_route(manifest) == "unproven"
+    timeline["frameRate"] = {"numerator": 24000, "denominator": 1001}
+    assert v2_package._bar_route(manifest) == "mixed"
+    for kind in ("music", "quote_box", "overlay_visual"):
+        assert (
+            v2_package._bar_route({**manifest, "events": [event, {"kind": kind}]})
+            == "unproven"
+        )
+
+
+def test_mixed_video_excludes_unmeasured_position_and_aspect() -> None:
+    for size, rect in (
+        ((320, 180), cropdetect.CropRect(0, 8, 320, 140)),
+        ((320, 240), cropdetect.CropRect(0, 30, 320, 180)),
+    ):
+        assert v2_package._fit_video_decision(size, (1920, 1080), rect, mixed=True) == {
+            "decision": "skip",
+            "reason": "route_unproven",
+        }
+        assert (
+            v2_package._fit_video_decision(size, (1920, 1080), rect, mixed=False)[
+                "decision"
+            ]
+            == "apply"
+        )
+    assert v2_package._fit_video_decision(
+        (320, 180), (1920, 1080), cropdetect.CropRect(24, 0, 272, 180), mixed=True
+    ) == {"decision": "apply", "pan": 0, "tilt": 0, "zoom": 1.1765}
+
+
+def test_fit_bar_evidence_cannot_claim_a_different_position() -> None:
+    rect = cropdetect.CropRect(10, 0, 272, 180)
+    samples = tuple(
+        cropdetect.CropFrameSample(index, index / 6, rect, 90, True, 16, 0)
+        for index in range(18)
+    )
+    analysis = json.loads(
+        json.dumps(
+            asdict(
+                cropdetect.CropDetection(
+                    (320, 180),
+                    (0.0, 3.0),
+                    samples,
+                    rect,
+                    zoom=1.1765,
+                    color_range="tv",
+                    frame_rate=(24, 1),
+                    sample_stride=4,
+                    source_frame_count=72,
+                )
+            )
+        )
+    )
+    preparation = _Preparation(
+        "test",
+        {
+            "inputs": {"videoStreamIndex": 0},
+            "deliveredProbe": {"streams": [{"index": 0, "width": 320, "height": 180}]},
+        },
+        b"",
+        "",
+        "",
+    )
+
+    def validate(pan: float) -> None:
+        v2_package._validate_encoded_bars_analysis(
+            "video",
+            analysis,
+            {"decision": "apply", "zoom": 1.1765, "pan": pan, "tilt": 0.0},
+            preparation,
+            Fraction(24),
+            (0, 72),
+            (1920, 1080),
+            "tv",
+            fit_geometry=True,
+        )
+
+    _, pan, _ = cropdetect.fit_framing((320, 180), (1920, 1080), rect)
+    validate(pan)
+    with pytest.raises(V2PackageError, match="does not justify"):
+        validate(-pan)
+
+
+def test_still_bar_analysis_uses_only_the_bound_rgb_picture(tmp_path: Path) -> None:
+    path = tmp_path / "letterbox.png"
+    picture = Image.new("RGB", (320, 180))
+    ImageDraw.Draw(picture).rectangle((0, 20, 319, 159), fill="steelblue")
+    picture.save(path)
+    digest = "sha256:" + sha256(path)
+    artifact = _InputArtifact("source", path, path.name, digest, "still")
+    preparation = _Preparation(
+        "test",
+        {
+            "binding": {"originalSource": {"contentHash": digest}},
+            "deliveredProbe": {"codec": "png", "width": 320, "height": 180},
+        },
+        b"",
+        "",
+        "",
+    )
+    event = {
+        "pictureTreatment": {
+            "framingPolicy": "cover",
+            "imageMotion": native_image_motion.DEFAULT_IMAGE_MOTION,
+        }
+    }
+    analysis, result = v2_package._still_bar_analysis(
+        event, preparation, artifact, (1920, 1080)
+    )
+    assert analysis is not None
+    assert analysis["active_rect"] == {"x": 0, "y": 20, "width": 320, "height": 140}
+    assert result == {"decision": "apply", "zoom": 1.2245, "pan": 0.0, "tilt": 0.0}
+    _, mismatched = v2_package._still_bar_analysis(
+        event, preparation, artifact, (1440, 1080)
+    )
+    assert mismatched == {"decision": "skip", "reason": "still_aspect_unproven"}
+    path.write_bytes(b"changed")
+    with pytest.raises(V2PackageError, match="delivered still changed"):
+        v2_package._still_bar_analysis(event, preparation, artifact, (1920, 1080))
 
 
 def _music_package_case(

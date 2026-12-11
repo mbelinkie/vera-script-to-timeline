@@ -1340,7 +1340,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
                 const delivered = deliveredRangeForOriginalRange(descriptor, binding.timeMapping, sourceIn, deliveredSourceFrames);
                 const common = { documentId: document.id, blockId: block.id, sequenceId: null, slotId: null, payloadId: payload.payloadId, overlayEventId: null, sourceId, originalSourceHash: descriptor.sourceSnapshot.contentHash, deliveredSourceHash: binding.verification.deliveredHash, timingMapHash: null, compilerVersion: dependencies.compiler.version };
                 const pictureTreatment = mediaStillTreatment(payload.pictureKind, payload.framingPolicy, dependencies.authoringDefaults.imageMotionDefault, payload.imageMotion);
-                const bars = encodedBarsIntent(dependencies.authoringDefaults.hideEncodedBars === true, payload.pictureKind, payload.framingPolicy, pictureTreatment);
+                const bars = encodedBarsIntent(dependencies.authoringDefaults, payload);
                 rowEvents.push({ eventId, kind: "primary_visual", trackId: dependencies.roles.primaryRootTrackId, trackRole: "primary_root", recordRange: range, provenance: common, sourceRange: delivered, sourceTimeMapping: binding.timeMapping, preparationBindingHash: sha256CanonicalJson(binding), audio: null, ...(pictureTreatment ? { pictureTreatment } : {}), ...(bars ? { encodedBars: bars } : {}) });
                 if (payload.audioPolicy !== "mute" && isClip) {
                   const sourceAudioTrack = dependencies.roles.sourceAudioTrackIds[0];
@@ -1728,7 +1728,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
             occurrenceRange = deliveredRangeForOriginalRange(descriptor, binding.timeMapping, sourceIn, deliveredSourceFrames);
             mapping = binding.timeMapping;
             const pictureTreatment = mediaStillTreatment(payload.pictureKind, payload.framingPolicy, dependencies.authoringDefaults.imageMotionDefault, payload.imageMotion);
-            const bars = encodedBarsIntent(dependencies.authoringDefaults.hideEncodedBars === true, payload.pictureKind, payload.framingPolicy, pictureTreatment);
+            const bars = encodedBarsIntent(dependencies.authoringDefaults, payload);
             emittedEvent = { eventId, kind: "primary_visual", trackId: structuralTrack, trackRole: structuralRole, recordRange: range, provenance: { ...common, sourceId: deliveredSourceId(descriptor, binding), deliveredSourceHash: binding.verification.deliveredHash }, sourceRange: occurrenceRange, sourceTimeMapping: binding.timeMapping, preparationBindingHash: sha256CanonicalJson(binding), audio: null, ...(pictureTreatment ? { pictureTreatment } : {}), ...(bars ? { encodedBars: bars } : {}) };
             if (payload.audioPolicy === "quiet" && isClip) {
               const audioTrack = dependencies.roles.sourceAudioTrackIds[0];
@@ -1958,7 +1958,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
         diagnostics.push(diagnostic("SOURCE_MAPPING_MISMATCH", error instanceof Error ? error.message : String(error), entity("overlay_event", overlay.id, "pictureTreatment"), undefined, ["repair_document"]));
         continue;
       }
-      const bars = encodedBarsIntent(dependencies.authoringDefaults.hideEncodedBars === true, overlay.payload.pictureKind, overlay.payload.framingPolicy, pictureTreatment);
+      const bars = encodedBarsIntent(dependencies.authoringDefaults, overlay.payload);
       rowEvents.push({ eventId, kind: "overlay_visual", trackId: dependencies.roles.overlayTrackIds[0] ?? "media-needs", trackRole: "overlay", recordRange: range, provenance, sourceRange: delivered, sourceTimeMapping: binding.timeMapping, preparationBindingHash: sha256CanonicalJson(binding), audio: null, ...(pictureTreatment ? { pictureTreatment } : {}), ...(bars ? { encodedBars: bars } : {}) });
       if (overlay.payload.audioPolicy === "quiet" && requirePrepared) {
         const audioTrack = dependencies.roles.sourceAudioTrackIds[0];
@@ -2125,12 +2125,11 @@ function mediaStillTreatment(
 }
 
 function encodedBarsIntent(
-  enabled: boolean,
-  pictureKind: string,
-  framingPolicy: string | undefined,
-  pictureTreatment: TimelineEventV2["pictureTreatment"],
+  defaults: CompilerDependenciesV2["authoringDefaults"],
+  payload: AuthoredVisualPayloadV2,
 ): TimelineEventV2["encodedBars"] {
-  if (!enabled) return undefined;
+  if (defaults.hideEncodedBars !== true) return undefined;
+  const { pictureKind, framingPolicy } = payload;
   if (framingPolicy === "cover" || framingPolicy === "native") {
     return { mode: "keep", reason: "explicit_framing" };
   }
@@ -2145,15 +2144,10 @@ function encodedBarsIntent(
     return { mode: "keep", reason: "explicit_framing" };
   }
   if (pictureKind === "image") {
-    const motion = pictureTreatment?.kind === "still_frame"
-      ? pictureTreatment.imageMotion
-      : undefined;
-    return {
-      mode: "keep",
-      reason: motion?.mode === "native_dynamic_zoom"
-        ? "motion_route_unproven"
-        : "still_route_unproven",
-    };
+    if (payload.imageMotion !== undefined || defaults.imageMotionDefault !== undefined) {
+      return { mode: "keep", reason: "explicit_framing" };
+    }
+    return { mode: "detect_and_fill" };
   }
   if (pictureKind === "capture" || pictureKind === "graphic") {
     return { mode: "keep", reason: "unsupported_picture_kind" };

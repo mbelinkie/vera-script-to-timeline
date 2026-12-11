@@ -1518,6 +1518,72 @@ ambiguous and explicitly framed controls all kept 1.0 zoom and zero pan/tilt.
 Reuse is limited to centered bars on video through the measured clip
 placement route with matching source and timeline aspect.
 
+**#635 normal builds with editable framing.** Studio **21.2.0 build 6**,
+Local scripting on the Intel Mac. Fresh 1920×1080 projects with
+`timelineInputResMismatchBehavior=scaleToFit`. Prep Media used FFmpeg and
+ffprobe 8.1.2. Each generated item ran for 72 frames. First calibrate the
+Inspector transform on the exact disposable target, then compare a separate
+normal CLI build after save, close and reopen. At offsets 0, 36 and 71 the
+reopened properties, four edge means and sampled interior pixels matched
+calibration. All applied items showed picture at all four edges. The source
+hashes stayed unchanged.
+
+Use `scripts/issue600_native_prepare.py` with a fresh directory for each
+fixture. For direct placement use `--framing-matrix direct --controls
+--frame-rate 24 --hide-encoded-bars`. The nine H.264 clips reopened with
+Scaling 0. The centered #600 cases retained their measured zooms. The three
+new cases had black edges before calibration and reopened as follows in the
+normal build (equal Zoom X/Y, positions in timeline pixels).
+
+| Encoded source | Zoom | Pan | Tilt |
+| --- | ---: | ---: | ---: |
+| 320×180, top 8 and bottom 32 | 1.2858 | 0 | −92.5776 |
+| 320×180, left 10 and right 38 | 1.1765 | 98.826 | 0 |
+| 320×240, top and bottom 30, active 320×180 | 1.3334 | 0 | 0 |
+
+The near-black, changing, ambiguous and explicit contain controls kept 1.0
+zoom and zero position. Their reasons were `insufficient_evidence`,
+`changing`, `invalid_geometry` and `framing_ambiguous`, respectively.
+
+For the mixed native OTIO build use `--framing-matrix mixed --frame-rate
+24000/1001 --hide-encoded-bars`. This uses #36’s rate with synthetic
+pictures. The 320×180 videos had centered 20-pixel horizontal and 24-pixel
+vertical bars. Each RGB PNG was 1600×900 with 100 black rows at both ends.
+
+| Mixed item | Reopened zoom | Scaling | Dynamic Zoom | Result |
+| --- | ---: | ---: | --- | --- |
+| Letterboxed video | 1.2858 | 0 | Off | Applied |
+| Pillarboxed video | 1.1765 | 0 | Off | Applied |
+| PNG, implicit cover and motion | 1.2245 | 3 | On | Applied |
+| PNG, explicit contain and motion off | 1.0 | 2 | Off | `explicit_framing` |
+| PNG, authored motion equal to default | 1.0 | 3 | On | `explicit_framing` |
+
+All positions were zero. The Inspector zoom compounds the editable native
+motion, so the still needs 900/700 divided by the starting 1.05, rounded up
+to four decimals. Both moving stills exported the signed linear centered
+1.05→1.20 keys after reopening. The held PNGs still referenced source
+frame 0. Omitting `--hide-encoded-bars` on byte-identical media reported
+`project_opt_out` and produced no detection file. All five Inspector zooms
+were 1.0. Motion, scaling and sampled pictures matched the untouched baseline.
+
+Studio imports OTIO tracks by position. With only A1 and A5 in the plan,
+Studio put Source audio on A2. Inspection found all five pictures intact
+and zero event stamps. Including empty A2–A4 in a fresh import restored A5
+and passed track verification. The normal Resolve steps took 26.06 seconds
+direct, 17.96 seconds mixed and 20.45 seconds mixed with the option off.
+
+Limit the extension to primary pictures on the measured routes. The direct
+aspect exception is centered 16:9 active picture inside 4:3. Mixed video
+requires centered bars and matching aspect. Stills require an unchanged
+RGB PNG with centered horizontal bars, matching aspect and implicit motion.
+Preserve explicit project and occurrence settings. Skip other geometries,
+unmeasured native routes (including music and quote boxes), unsupported
+Studio builds, or unverified project scaling with the recorded reason.
+Existing projects and transitions retain #600 centered video eligibility
+after the Fit check. Skip new offset and aspect corrections there per item.
+Historical v1 quote-box packages still verify, with automatic reframing
+disabled at native import.
+
 **#594 standalone source audio delta:** Studio **21.2.0 build 6**,
 Local scripting, Intel Mac. The regular Prep Media and build commands delivered
 a 1920×1080, 816-frame timeline at 24000/1001 in a new disposable project,
