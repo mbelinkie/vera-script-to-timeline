@@ -134,6 +134,18 @@ class SourceAudio(TypedDict):
     sampleRate: PositiveSafeInteger | None
 
 
+class SolidStillBackgroundV1(TypedDict):
+    mode: Literal["solid"]
+    color: str
+
+
+class PreparedStillBackgroundV1(TypedDict):
+    mode: Literal["solid"]
+    color: str
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+
+
 class Ev24SemanticInputs(TypedDict):
     country: Literal[
         "albania",
@@ -421,6 +433,7 @@ class PreparedMediaBindingV1(TypedDict):
     authorizationReference: NonEmptyString
     artifactLocator: str
     derivation: NotRequired[PreparationDerivationV1]
+    stillBackground: NotRequired[PreparedStillBackgroundV1]
 
 
 class TopmostAppearance(TypedDict):

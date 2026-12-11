@@ -98,6 +98,11 @@ export interface MediaRequirementsInputV2 {
   frameRate: RationalRate;
 }
 
+type SolidStillBackground = Extract<NonNullable<AuthoringDefaultsV2["imageBackground"]>, { mode: "solid" }>;
+type StillFraming = "contain" | "cover" | "native";
+type StillPrepIntent = { framingPolicy: "contain"; background: SolidStillBackground }
+  | { framingPolicy: "cover" | "native"; background?: never };
+
 export interface MediaRequirementV2 {
   occurrenceKey: string;
   payloadId: string;
@@ -108,6 +113,7 @@ export interface MediaRequirementV2 {
   recordRange: FrameRangeV2;
   requiredSourceRange: FrameRangeV2;
   sourceSufficiency: "sufficient" | "insufficient";
+  stillIntent?: StillPrepIntent;
 }
 
 export type MediaRequirementsResultV2 =
@@ -1334,25 +1340,26 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
             : sourceDurationInSeconds(1, descriptor.logicalSourceBounds.frameRate));
           const deliveredSourceFrames = isClip ? range.endFrame - range.startFrame : 1;
           const p5Range = preparationRange(sourceIn, exactDuration, transitionHandles.get(payload.payloadId));
+          const stillIntent = stillPreparationIntent(payload.pictureKind, payload.framingPolicy, dependencies.authoringDefaults.imageBackground);
           if (!requiredEnd || !Number.isSafeInteger(sourceIn) || sourceIn < descriptor.logicalSourceBounds.startFrame || sourceIn >= descriptor.logicalSourceBounds.endFrame || requiredEnd > available.endFrame || requiredEnd > descriptor.logicalSourceBounds.endFrame) {
             const required = { startFrame: sourceIn, endFrame: requiredEnd ?? available.endFrame };
-            requirements.push({ occurrenceKey: occurrenceKey(descriptor), payloadId: payload.payloadId, mediaReferenceId: descriptor.mediaReferenceId, requirementKey, requestedRange: p5Range, sourceRange: available, recordRange: range, requiredSourceRange: required, sourceSufficiency: "insufficient" });
+            requirements.push({ occurrenceKey: occurrenceKey(descriptor), payloadId: payload.payloadId, mediaReferenceId: descriptor.mediaReferenceId, requirementKey, requestedRange: p5Range, sourceRange: available, recordRange: range, requiredSourceRange: required, sourceSufficiency: "insufficient", ...(stillIntent ? { stillIntent } : {}) });
             diagnostics.push(diagnostic("SOURCE_INSUFFICIENT", "The visual-only source does not cover its exact selected duration.", entity("media_reference", descriptor.mediaReferenceId, "sourceSufficiency"), { kind: "source_sufficiency", requiredRange: required, availableRange: available }, ["prepare_media"]));
           } else {
             const required = { startFrame: sourceIn, endFrame: requiredEnd };
             const sufficient = required.startFrame >= available.startFrame && required.endFrame <= available.endFrame;
-            requirements.push({ occurrenceKey: occurrenceKey(descriptor), payloadId: payload.payloadId, mediaReferenceId: descriptor.mediaReferenceId, requirementKey, requestedRange: p5Range, sourceRange: available, recordRange: range, requiredSourceRange: required, sourceSufficiency: sufficient ? "sufficient" : "insufficient" });
+            requirements.push({ occurrenceKey: occurrenceKey(descriptor), payloadId: payload.payloadId, mediaReferenceId: descriptor.mediaReferenceId, requirementKey, requestedRange: p5Range, sourceRange: available, recordRange: range, requiredSourceRange: required, sourceSufficiency: sufficient ? "sufficient" : "insufficient", ...(stillIntent ? { stillIntent } : {}) });
             if (!sufficient) diagnostics.push(diagnostic("SOURCE_INSUFFICIENT", "The visual-only source does not cover its exact selected duration.", entity("media_reference", descriptor.mediaReferenceId, "sourceSufficiency"), { kind: "source_sufficiency", requiredRange: required, availableRange: available }, ["prepare_media"]));
             if (!binding) {
               if (requirePrepared) diagnostics.push(diagnostic("PREPARATION_HASH_MISMATCH", "The visual-only occurrence has no verified preparation binding.", entity("occurrence", descriptor.payloadId, requirementKey ?? "preparedMedia"), undefined, ["prepare_media"]));
-            } else if (!validPreparedBinding(descriptor, binding, dependencies.timeline.frameRate, p5Range)) {
+            } else if (!validPreparedBinding(descriptor, binding, dependencies.timeline.frameRate, p5Range) || !solidBindingMatches(binding, stillIntent, dependencies.timeline)) {
               diagnostics.push(diagnostic("PREPARATION_HASH_MISMATCH", "The visual-only preparation binding does not match its source identity, mapping, target rate or decoded samples.", entity("occurrence", descriptor.payloadId, requirementKey ?? "preparedMedia"), undefined, ["prepare_media"]));
             } else {
               try {
                 const sourceId = deliveredSourceId(descriptor, binding);
                 const delivered = deliveredRangeForOriginalRange(descriptor, binding.timeMapping, sourceIn, deliveredSourceFrames);
                 const common = { documentId: document.id, blockId: block.id, sequenceId: null, slotId: null, payloadId: payload.payloadId, overlayEventId: null, sourceId, originalSourceHash: descriptor.sourceSnapshot.contentHash, deliveredSourceHash: binding.verification.deliveredHash, timingMapHash: null, compilerVersion: dependencies.compiler.version };
-                const pictureTreatment = mediaStillTreatment(payload.pictureKind, payload.framingPolicy, dependencies.authoringDefaults.imageMotionDefault, payload.imageMotion);
+                const pictureTreatment = mediaStillTreatment(payload.pictureKind, payload.framingPolicy, dependencies.authoringDefaults.imageMotionDefault, payload.imageMotion, stillIntent);
                 const bars = encodedBarsIntent(dependencies.authoringDefaults.hideEncodedBars === true, payload.pictureKind, payload.framingPolicy, pictureTreatment);
                 rowEvents.push({ eventId, kind: "primary_visual", trackId: dependencies.roles.primaryRootTrackId, trackRole: "primary_root", recordRange: range, provenance: common, sourceRange: delivered, sourceTimeMapping: binding.timeMapping, preparationBindingHash: sha256CanonicalJson(binding), audio: null, ...(pictureTreatment ? { pictureTreatment } : {}), ...(bars ? { encodedBars: bars } : {}) });
                 if (payload.audioPolicy !== "mute" && isClip) {
@@ -1722,8 +1729,9 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
           : isClip ? recordDurationInSeconds(range.endFrame - range.startFrame, dependencies.timeline.frameRate) : sourceDurationInSeconds(1, descriptor.logicalSourceBounds.frameRate);
         const deliveredSourceFrames = isClip ? range.endFrame - range.startFrame : 1;
         const p5Range = preparationRange(sourceIn, exactDuration, transitionHandles.get(payloadId!));
+        const stillIntent = stillPreparationIntent(payload.pictureKind, payload.framingPolicy, dependencies.authoringDefaults.imageBackground);
         const sufficient = !!requiredEnd && sourceIn >= available.startFrame && sourceIn < available.endFrame && sourceIn >= descriptor.logicalSourceBounds.startFrame && sourceIn < descriptor.logicalSourceBounds.endFrame && requiredEnd <= available.endFrame && requiredEnd <= descriptor.logicalSourceBounds.endFrame;
-        requirements.push({ occurrenceKey: occurrenceKey(descriptor), payloadId: payloadId!, mediaReferenceId: descriptor.mediaReferenceId, requirementKey, requestedRange: p5Range, sourceRange: available, recordRange: range, requiredSourceRange: required, sourceSufficiency: sufficient ? "sufficient" : "insufficient" });
+        requirements.push({ occurrenceKey: occurrenceKey(descriptor), payloadId: payloadId!, mediaReferenceId: descriptor.mediaReferenceId, requirementKey, requestedRange: p5Range, sourceRange: available, recordRange: range, requiredSourceRange: required, sourceSufficiency: sufficient ? "sufficient" : "insufficient", ...(stillIntent ? { stillIntent } : {}) });
         if (!requiredEnd) diagnostics.push(diagnostic("SOURCE_MAPPING_MISMATCH", "The logical source rate or requested source range is invalid.", entity("occurrence", descriptor.payloadId, "sourceFrameMap"), undefined, ["rebind_media"]));
         else if (!sufficient) diagnostics.push(diagnostic("SOURCE_INSUFFICIENT", "The source does not cover the exact requested record duration.", entity("media_reference", descriptor.mediaReferenceId, "sourceSufficiency"), { kind: "source_sufficiency", requiredRange: required, availableRange: available }, ["prepare_media"]));
         if (complete && requiredEnd) {
@@ -1734,13 +1742,13 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
         }
         if (!binding) {
           if (requirePrepared) diagnostics.push(diagnostic("PREPARATION_HASH_MISMATCH", "The source descriptor has no matching verified preparation binding.", entity("occurrence", descriptor.payloadId, requirementKey ?? "preparedMedia"), undefined, ["prepare_media"]));
-        } else if (!validPreparedBinding(descriptor, binding, dependencies.timeline.frameRate, p5Range)) {
+        } else if (!validPreparedBinding(descriptor, binding, dependencies.timeline.frameRate, p5Range) || !solidBindingMatches(binding, stillIntent, dependencies.timeline)) {
           diagnostics.push(diagnostic("PREPARATION_HASH_MISMATCH", "The verified preparation binding does not match its source identity, mapping, target rate or decoded samples.", entity("occurrence", descriptor.payloadId, requirementKey ?? "preparedMedia"), undefined, ["prepare_media"]));
         } else if (sufficient && requiredEnd) {
           try {
             occurrenceRange = deliveredRangeForOriginalRange(descriptor, binding.timeMapping, sourceIn, deliveredSourceFrames);
             mapping = binding.timeMapping;
-            const pictureTreatment = mediaStillTreatment(payload.pictureKind, payload.framingPolicy, dependencies.authoringDefaults.imageMotionDefault, payload.imageMotion);
+            const pictureTreatment = mediaStillTreatment(payload.pictureKind, payload.framingPolicy, dependencies.authoringDefaults.imageMotionDefault, payload.imageMotion, stillIntent);
             const bars = encodedBarsIntent(dependencies.authoringDefaults.hideEncodedBars === true, payload.pictureKind, payload.framingPolicy, pictureTreatment);
             emittedEvent = { eventId, kind: "primary_visual", trackId: structuralTrack, trackRole: structuralRole, recordRange: range, provenance: { ...common, sourceId: deliveredSourceId(descriptor, binding), deliveredSourceHash: binding.verification.deliveredHash }, sourceRange: occurrenceRange, sourceTimeMapping: binding.timeMapping, preparationBindingHash: sha256CanonicalJson(binding), audio: null, ...(pictureTreatment ? { pictureTreatment } : {}), ...(bars ? { encodedBars: bars } : {}) };
             if (payload.audioPolicy === "quiet" && isClip) {
@@ -1939,8 +1947,9 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
       const exactDuration = isClip ? recordDurationInSeconds(end - start, dependencies.timeline.frameRate) : sourceDurationInSeconds(1, descriptor.logicalSourceBounds.frameRate);
       const deliveredSourceFrames = isClip ? end - start : 1;
       const p5Range = preparationRange(sourceIn, exactDuration);
+      const stillIntent = stillPreparationIntent(overlay.payload.pictureKind, overlay.payload.framingPolicy, dependencies.authoringDefaults.imageBackground);
       const sufficient = !!requiredEnd && sourceIn >= available.startFrame && sourceIn < available.endFrame && sourceIn >= descriptor.logicalSourceBounds.startFrame && sourceIn < descriptor.logicalSourceBounds.endFrame && requiredEnd <= available.endFrame && requiredEnd <= descriptor.logicalSourceBounds.endFrame;
-      requirements.push({ occurrenceKey: occurrenceKey(descriptor), payloadId: overlay.payload.payloadId, mediaReferenceId: descriptor.mediaReferenceId, requirementKey: descriptor.preparedMediaRequirementKey, requestedRange: p5Range, sourceRange: available, recordRange: range, requiredSourceRange: required, sourceSufficiency: sufficient ? "sufficient" : "insufficient" });
+      requirements.push({ occurrenceKey: occurrenceKey(descriptor), payloadId: overlay.payload.payloadId, mediaReferenceId: descriptor.mediaReferenceId, requirementKey: descriptor.preparedMediaRequirementKey, requestedRange: p5Range, sourceRange: available, recordRange: range, requiredSourceRange: required, sourceSufficiency: sufficient ? "sufficient" : "insufficient", ...(stillIntent ? { stillIntent } : {}) });
       if (!requiredEnd) {
         diagnostics.push(diagnostic("SOURCE_MAPPING_MISMATCH", "The overlay source mapping cannot resolve its exact interval.", entity("overlay_event", overlay.id, "sourceFrameMap"), undefined, ["rebind_media"]));
         continue;
@@ -1953,7 +1962,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
         if (requirePrepared) diagnostics.push(diagnostic("PREPARATION_HASH_MISMATCH", "The overlay has no verified preparation binding.", entity("overlay_event", overlay.id, "preparedMedia"), undefined, ["prepare_media"]));
         continue;
       }
-      if (!validPreparedBinding(descriptor, binding, dependencies.timeline.frameRate, p5Range)) {
+      if (!validPreparedBinding(descriptor, binding, dependencies.timeline.frameRate, p5Range) || !solidBindingMatches(binding, stillIntent, dependencies.timeline)) {
         diagnostics.push(diagnostic("PREPARATION_HASH_MISMATCH", "The overlay preparation binding does not match its source identity, mapping, target rate or decoded samples.", entity("occurrence", descriptor.payloadId, descriptor.preparedMediaRequirementKey ?? "preparedMedia"), undefined, ["prepare_media"]));
         continue;
       }
@@ -1966,7 +1975,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
       const provenance: TimelineEventV2["provenance"] = { documentId: document.id, blockId: block.id, sequenceId: null, slotId: null, payloadId: overlay.payload.payloadId, overlayEventId: overlay.id, sourceId: deliveredSourceId(descriptor, binding), originalSourceHash: descriptor.sourceSnapshot.contentHash, deliveredSourceHash: binding.verification.deliveredHash, timingMapHash: row.map.timingHash, ...provenanceEvidence, compilerVersion: dependencies.compiler.version };
       let pictureTreatment: TimelineEventV2["pictureTreatment"];
       try {
-        pictureTreatment = mediaStillTreatment(overlay.payload.pictureKind, overlay.payload.framingPolicy, dependencies.authoringDefaults.imageMotionDefault, overlay.payload.imageMotion);
+        pictureTreatment = mediaStillTreatment(overlay.payload.pictureKind, overlay.payload.framingPolicy, dependencies.authoringDefaults.imageMotionDefault, overlay.payload.imageMotion, stillIntent);
       } catch (error) {
         diagnostics.push(diagnostic("SOURCE_MAPPING_MISMATCH", error instanceof Error ? error.message : String(error), entity("overlay_event", overlay.id, "pictureTreatment"), undefined, ["repair_document"]));
         continue;
@@ -2121,20 +2130,53 @@ function effectivePresenterStill(document: ScriptDocumentV2, dependencies: Compi
   return document.scriptSettings?.presenterStillOverride ?? dependencies.authoringDefaults.presenterStill ?? (genericTorso as PresenterStillReference);
 }
 
+// Resolve framing once for both pre-preparation intent and emitted treatment.
+function stillFramingPolicy(pictureKind: string, framingPolicy: string | undefined): StillFraming | undefined {
+  if (pictureKind !== "image" && pictureKind !== "capture" && pictureKind !== "graphic") return undefined;
+  const resolved = pictureKind === "image" && framingPolicy === undefined ? "cover" : framingPolicy;
+  if (resolved !== "contain" && resolved !== "cover" && resolved !== "native") throw new RangeError("Media-backed still frames require a supported framing policy.");
+  return resolved;
+}
+
+function stillPreparationIntent(
+  pictureKind: string,
+  framingPolicy: string | undefined,
+  background: AuthoringDefaultsV2["imageBackground"],
+): StillPrepIntent | undefined {
+  // Historical black needs stay byte-identical, including absence of this field.
+  if (background?.mode !== "solid") return undefined;
+  const framing = stillFramingPolicy(pictureKind, framingPolicy);
+  if (!framing) return undefined;
+  return framing === "contain" ? { framingPolicy: framing, background: structuredClone(background) }
+    : { framingPolicy: framing };
+}
+
+function solidBindingMatches(
+  binding: CompilerDependenciesV2["preparedMedia"][number],
+  intent: StillPrepIntent | undefined,
+  timeline: Pick<CompilerDependenciesV2["timeline"], "width" | "height">,
+): boolean {
+  const expected = intent?.background
+    ? { ...intent.background, width: timeline.width, height: timeline.height }
+    : undefined;
+  return expected === undefined
+    ? binding.stillBackground === undefined
+    : binding.mode === "derived_cfr" && binding.stillBackground !== undefined
+      && sameJson(binding.stillBackground, expected);
+}
+
 function mediaStillTreatment(
   pictureKind: string,
   framingPolicy: string | undefined,
   projectDefault: ImageMotionV1 | undefined,
   occurrenceOverride: ImageMotionV1 | undefined,
+  intent: StillPrepIntent | undefined,
 ): TimelineEventV2["pictureTreatment"] {
-  if (pictureKind === "clip") return undefined;
   if (pictureKind !== "image" && pictureKind !== "capture" && pictureKind !== "graphic") return undefined;
-  // Only an omitted ordinary-image policy gets the new default; explicit legacy policies stay frozen.
+  const resolvedFramingPolicy = stillFramingPolicy(pictureKind, framingPolicy)!;
   const omittedImageFraming = pictureKind === "image" && framingPolicy === undefined;
-  const resolvedFramingPolicy = omittedImageFraming ? "cover" : framingPolicy;
-  if (resolvedFramingPolicy !== "contain" && resolvedFramingPolicy !== "cover" && resolvedFramingPolicy !== "native") throw new RangeError("Media-backed still frames require a supported framing policy.");
   const imageMotion = occurrenceOverride ?? projectDefault ?? (omittedImageFraming ? omittedImageFramingMotion : undefined);
-  return { kind: "still_frame", pictureKind, framingPolicy: resolvedFramingPolicy, ...(imageMotion ? { imageMotion: structuredClone(imageMotion) } : {}) };
+  return { kind: "still_frame", pictureKind, framingPolicy: resolvedFramingPolicy, ...(imageMotion ? { imageMotion: structuredClone(imageMotion) } : {}), ...(intent?.background ? { background: intent.background } : {}) };
 }
 
 function encodedBarsIntent(
@@ -2610,7 +2652,8 @@ function makeReport(diagnostics: BuildDiagnosticV2[], manifest: TimelineManifest
       && sameJson(descriptor.sourceSnapshot, firstDescriptor.sourceSnapshot)
       && sameJson(descriptor.sourceFrameMap, firstDescriptor.sourceFrameMap));
     const validBinding = !!binding && sameSource && items.every((item, index) => item.sourceSufficiency === "sufficient"
-      && validPreparedBinding(descriptors[index]!, binding, manifest.timeline.frameRate, item.requestedRange));
+      && validPreparedBinding(descriptors[index]!, binding, manifest.timeline.frameRate, item.requestedRange)
+      && solidBindingMatches(binding, item.stillIntent, manifest.timeline));
     const diagnosticIds = sorted
       .filter((diagnostic) => items.some((item) => diagnostic.entity.id === item.payloadId || diagnostic.entity.id === item.mediaReferenceId))
       .map((diagnostic) => diagnostic.id);

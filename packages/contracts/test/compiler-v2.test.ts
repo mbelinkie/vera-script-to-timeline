@@ -5685,6 +5685,95 @@ describe("#943 compiler encodedBars intent", () => {
       ]);
     });
 
+  it.each(["contain", "cover", "native", undefined] as const)(
+    "#1378 freezes solid preparation intent and treatment in all three occurrence paths (%s)",
+    (framing) => {
+      const background = { mode: "solid", color: "#336699" } as const;
+      for (const input of [frozen("narrated-image-still-holds"), frozen("visual-only-image-still-25fps-default")]) {
+        const payloads = input.doc.activeDraft.blocks[0]!.type === "narration"
+          ? narratedPayloads(input.doc) : [visualOnlyPayload(input.doc)];
+        for (const payload of payloads) {
+          if (framing === undefined) delete payload.framingPolicy;
+          else payload.framingPolicy = framing;
+        }
+        const resolved = framing ?? "cover";
+        const needs = () => resolveMediaRequirementsV2(input.doc, {
+          timing: input.deps.narrationTimingMaps,
+          defaults: input.deps.authoringDefaults,
+          sourceDescriptors: input.deps.occurrenceResolutions,
+          frameRate: input.deps.timeline.frameRate,
+        });
+        const legacy = needs();
+        input.deps.authoringDefaults.imageBackground = { mode: "black" };
+        expect(needs()).toEqual(legacy);
+        input.deps.authoringDefaults.imageBackground = background;
+        const planned = needs();
+        expect(planned.ok, JSON.stringify(planned)).toBe(true);
+        if (!planned.ok) throw new Error("expected media needs");
+        expect(planned.requirements).toHaveLength(payloads.length);
+        for (const item of planned.requirements) {
+          expect(item).toMatchObject({ stillIntent: { framingPolicy: resolved,
+            ...(resolved === "contain" ? { background } : {}) } });
+          if (resolved !== "contain") expect(item).not.toHaveProperty("stillIntent.background");
+        }
+        if (resolved === "contain") {
+          const missing = compileTimelineV2(input.doc, input.deps);
+          expect(missing.ok && missing.report.status).toBe("blocked");
+          for (const binding of input.deps.preparedMedia) {
+            binding.stillBackground = { ...background, width: input.deps.timeline.width, height: input.deps.timeline.height };
+          }
+        }
+        const result = compileReady(input);
+        for (const payload of payloads) {
+          const treatment = result.manifest.events.find(e => e.provenance.payloadId === payload.payloadId)?.pictureTreatment;
+          expect(treatment).toMatchObject({ kind: "still_frame", framingPolicy: resolved });
+          if (resolved === "contain") expect(treatment).toMatchObject({ background });
+          else expect(treatment).not.toHaveProperty("background");
+        }
+        if (resolved === "contain") {
+          for (const [index] of input.deps.preparedMedia.entries()) {
+            for (const patch of [{ color: "#112233" }, { width: input.deps.timeline.width + 1 }, { height: input.deps.timeline.height + 1 }]) {
+              const mismatch = structuredClone(input);
+              const binding = mismatch.deps.preparedMedia[index]!;
+              binding.stillBackground = { ...background, width: input.deps.timeline.width, height: input.deps.timeline.height, ...patch };
+              const rejected = compileTimelineV2(mismatch.doc, mismatch.deps);
+              expect(rejected.ok && rejected.report.status).toBe("blocked");
+              if (rejected.ok) {
+                expect(rejected.report.mediaPreparation.status).toBe("blocked");
+                expect(rejected.report.diagnostics.map(d => d.code)).toContain("PREPARATION_HASH_MISMATCH");
+              }
+            }
+          }
+          const black = structuredClone(input);
+          black.deps.authoringDefaults.imageBackground = { mode: "black" };
+          const rejected = compileTimelineV2(black.doc, black.deps);
+          expect(rejected.ok && rejected.report.status).toBe("blocked");
+        } else {
+          input.deps.preparedMedia[0]!.stillBackground = { ...background, width: input.deps.timeline.width, height: input.deps.timeline.height };
+          const rejected = compileTimelineV2(input.doc, input.deps);
+          expect(rejected.ok && rejected.report.status).toBe("blocked");
+        }
+      }
+    });
+
+  it.each(["visual-only-capture-still-25fps-default", "visual-only-graphic-still-25fps-default.issue-218-migrated"])(
+    "#1378 applies the same solid treatment to contained captures and graphics (%s)", (name) => {
+      const input = frozen(name);
+      const payload = visualOnlyPayload(input.doc);
+      payload.framingPolicy = "contain";
+      const background = { mode: "solid", color: "#336699" } as const;
+      input.deps.authoringDefaults.imageBackground = background;
+      const planned = resolveMediaRequirementsV2(input.doc, {
+        timing: input.deps.narrationTimingMaps, defaults: input.deps.authoringDefaults,
+        sourceDescriptors: input.deps.occurrenceResolutions, frameRate: input.deps.timeline.frameRate,
+      });
+      expect(planned.ok && planned.requirements[0]).toMatchObject({ stillIntent: { framingPolicy: "contain", background } });
+      input.deps.preparedMedia[0]!.stillBackground = { ...background, width: input.deps.timeline.width, height: input.deps.timeline.height };
+      const result = compileReady(input);
+      expect(result.manifest.events.find(e => e.provenance.payloadId === payload.payloadId)?.pictureTreatment)
+        .toMatchObject({ kind: "still_frame", pictureKind: payload.pictureKind, framingPolicy: "contain", background });
+    });
+
   const otherStillCases = (["contain", "cover", "native"] as const).flatMap(framing => [
     { pictureKind: "capture", name: "visual-only-capture-still-25fps-default", framing },
     { pictureKind: "graphic", name: "visual-only-graphic-still-25fps-default.issue-218-migrated", framing },
