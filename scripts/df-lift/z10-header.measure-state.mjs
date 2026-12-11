@@ -51,6 +51,7 @@ export async function setupHeader({ page, viewport, state }) {
       if (actual.role !== "producer") throw Error("live producer fixture requires a producer receipt");
     } else {
       await loadStateStyles(document, headerTemplate(template));
+      headerReport(host)?.detach();
       host.replaceChildren(renderHeader(document, viewport, model, template));
       // Report a problem stays live on the synthetic row.
       headerReport(host)?.attach(host.querySelector('[data-popwrap="report"]'), viewport);
@@ -67,6 +68,7 @@ export async function restoreHeader({ page, viewport }) {
     const { headerModel } = await import("/next/z10-header-model.js");
     const { renderHeader, headerReport } = await import("/next/z10-header.js");
     const host = document.getElementById("next-z10-header");
+    headerReport(host)?.detach();
     host.replaceChildren(renderHeader(document, viewport, headerModel(currentProject())));
     headerReport(host)?.attach(host.querySelector('[data-popwrap="report"]'), viewport);
   }, viewport);

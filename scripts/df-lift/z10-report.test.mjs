@@ -1,6 +1,6 @@
 // Report a problem (#1138): every lifted panel state binds, and the controller
 // opens, sends to #1396's endpoint and shows each r3 state in a real browser.
-/* global document, window, Event */
+/* global document, window, Event, InputEvent, CompositionEvent */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
@@ -170,10 +170,24 @@ test("the header's bug button opens the panel, sends to the endpoint and shows e
     await page.evaluate(() => window.answer.resolve({ status: 201 }));
     await page.waitForFunction(() => window.report.state().shown === "sent");
     assert.match(await page.locator("[data-report-sent]").textContent(), /Thanks, it’s been sent\./u);
+    assert.ok(await page.locator('[data-pop="report"]').evaluate(el => el === document.activeElement), "focus stays in the panel");
     await page.evaluate(() => window.flushTimers());
     assert.equal(await page.locator('[data-pop="report"]').count(), 0, "closes on its own");
     assert.ok(await bug.evaluate(el => el === document.activeElement), "focus returns to the button");
     assert.equal(await page.evaluate(() => window.report.state().text), "");
+
+    // An input method's composition is not interrupted: the box is redrawn only when it ends.
+    await bug.click();
+    const composing = await page.locator("[data-report-text]").evaluate(box => {
+      box.value = "あ";
+      box.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+      const same = document.querySelector("[data-report-text]") === box;
+      box.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      return same;
+    });
+    assert.ok(composing, "the box is not replaced mid-composition");
+    assert.equal(await shown(), "typing", "and the state follows when it ends");
+    await page.locator("[data-report-cancel]").click();
 
     // A network error is a failed send too; Escape closes and keeps the text; Cancel discards it.
     await bug.click();
@@ -201,6 +215,60 @@ test("the header's bug button opens the panel, sends to the endpoint and shows e
     await page.keyboard.press("Tab");
     assert.ok(await page.locator("[data-report-text]").evaluate(el => el === document.activeElement));
     assert.equal(await page.evaluate(() => window.calls.length), 3, "send, Try again, second send");
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+});
+
+// Review on #1452: leaving a narration row remounts every region. Pressing the bug button
+// must not start that remount, and a remount or a viewport switch must not lose the panel.
+test("Report a problem survives a script remount and a viewport switch", { timeout: 120_000 }, async () => {
+  const { chromium } = await import("playwright");
+  const { startStaticServer, LAUNCH_ARGS } = await import("../visual-fidelity-capture.mjs");
+  const server = await startStaticServer(REPOSITORY_ROOT);
+  const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
+  try {
+    const page = await browser.newPage();
+    await page.goto(server.baseUrl + "/package.json");
+    await page.setContent("<!doctype html><p id=prose contenteditable>Narration</p><nav id=shell><div id=host></div></nav>");
+    await page.evaluate(async () => {
+      const { mountHeader, headerReport } = await import("/packages/project-service-host/browser/next/z10-header.js");
+      const receipt = { project: { title: "Saved title", projectId: "11111111-2222-4333-8444-555555555555" },
+        headerContext: { mode: "local", role: "editor" }, requestHeaders: { "X-VERA-Authoring": "1" } };
+      const listeners = [];
+      window.media = { matches: false, addEventListener: (_n, fn) => listeners.push(fn),
+        removeEventListener: (_n, fn) => listeners.splice(listeners.indexOf(fn), 1), fire: () => listeners.forEach(fn => fn()) };
+      const host = document.getElementById("host");
+      window.leaves = 0;
+      // The script's own rule (z50-typing): leaving a narration row remounts the regions.
+      window.remount = () => {
+        window.cleanup();
+        document.getElementById("shell").before(host); // the header shell moves its anchor
+        document.getElementById("shell").append(host);
+        window.cleanup = mountHeader(host, receipt, window.media);
+      };
+      document.getElementById("prose").addEventListener("focusout", () => { window.leaves += 1; window.remount(); });
+      window.cleanup = mountHeader(host, receipt, window.media);
+      window.report = () => headerReport(host).state();
+    });
+    await page.locator("#prose").click();
+    await page.keyboard.type(" more");
+    await page.locator("[data-report]").click();
+    assert.equal(await page.evaluate(() => window.report().shown), "empty", "the first click opens the panel");
+    assert.equal(await page.evaluate(() => window.leaves), 1, "focus left the row for the text box, not on the press");
+    assert.ok(await page.locator("[data-report-text]").evaluate(el => el === document.activeElement), "focus is in the text box");
+    await page.keyboard.type("Lost?");
+    await page.evaluate(() => window.remount());
+    assert.equal(await page.locator("[data-report-text]").inputValue(), "Lost?", "a remount keeps the text");
+    assert.ok(await page.locator("[data-report-text]").evaluate(el => el === document.activeElement), "and the focus");
+    await page.keyboard.type(" No");
+    await page.evaluate(() => { window.media.matches = true; window.media.fire(); });
+    assert.equal(await page.locator('[data-pop="report"]').getAttribute("data-df-variant"), "1024x768");
+    assert.ok(await page.locator("[data-report-text]").evaluate(el => el === document.activeElement), "a viewport switch keeps focus");
+    await page.keyboard.type(".");
+    assert.equal(await page.locator("[data-report-text]").inputValue(), "Lost? No.");
+    assert.equal(await page.locator("[data-report]").count(), 1);
   } finally {
     await browser.close();
     await server.close();

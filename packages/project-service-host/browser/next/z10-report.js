@@ -100,6 +100,7 @@ export function createReportController({ document, context, request = fetch, nav
   let viewport = "1280x800";
   let token = 0;
   let shownState = null;
+  let aim = null;
 
   const button = () => wrap?.querySelector("[data-report]");
   const panel = () => wrap?.querySelector('[data-pop="report"]');
@@ -131,14 +132,15 @@ export function createReportController({ document, context, request = fetch, nav
       const box = next.querySelector("[data-report-text]");
       if (hadBox && box) { box.focus(); box.setSelectionRange(...selection); }
     }
-    if (focus === "panel") (panel()?.querySelector("textarea, button:not([disabled])") ?? panel())?.focus();
-    else if (focus === "busy") panel()?.focus();
-    else if (focus === "box") {
-      const box = panel()?.querySelector("[data-report-text]");
-      box?.focus();
-      box?.setSelectionRange(box.value.length, box.value.length);
-    }
-    else if (focus === "button") button()?.focus();
+    const target = focus === "panel" ? panel()?.querySelector("textarea, button:not([disabled])") ?? panel()
+      : focus === "busy" ? panel() : focus === "box" ? panel()?.querySelector("[data-report-text]")
+        : focus === "button" ? button() : null;
+    if (!target) return;
+    if (target.matches("[data-report-text]")) target.setSelectionRange(target.value.length, target.value.length);
+    // Moving focus can itself remount the row (leaving a narration row): remember the aim.
+    aim = target.matches("[data-report-text]") ? { at: "box", range: [target.value.length, target.value.length] }
+      : { at: target.matches("[data-report]") ? "button" : "panel" };
+    try { target.focus(); } finally { aim = null; }
   }
 
   function close(focusButton) {
@@ -166,7 +168,7 @@ export function createReportController({ document, context, request = fetch, nav
     } catch { ok = false; }
     if (mine !== token || data.phase !== "sending") return;
     if (!ok) { set({ phase: "failed" }, "box"); return; }
-    set({ phase: "sent" });
+    set({ phase: "sent" }, "busy");
     timers.setTimeout(() => {
       if (mine !== token || data.phase !== "sent") return;
       const wasOpen = data.open;
@@ -185,8 +187,14 @@ export function createReportController({ document, context, request = fetch, nav
     },
     input(event) {
       if (!event.target.matches("[data-report-text]") || data.phase === "sending") return;
+      // Replacing the box mid-composition would break an input method; draw when it ends.
+      if (event.isComposing) { data = { ...data, text: event.target.value }; return; }
       set({ text: event.target.value, phase: data.phase === "failed" ? "idle" : data.phase });
     },
+    compositionend(event) { if (event.target.matches("[data-report-text]")) handlers.input({ target: event.target }); },
+    // Pressing the button must not take focus from the script: leaving a narration row
+    // remounts the regions, and a button removed mid-press never gets its click.
+    mousedown(event) { if (event.target.closest("[data-report]")) event.preventDefault(); },
     keydown(event) {
       if (event.key === "Escape") {
         if (data.open) { event.preventDefault(); event.stopPropagation(); close("escape"); }
@@ -212,28 +220,54 @@ export function createReportController({ document, context, request = fetch, nav
   const outside = (event) => { if (data.open && wrap && !wrap.contains(event.target)) close(); };
   const network = () => set({ online: navigator?.onLine !== false });
 
+  let started = false;
+  let held = null;
+  /** Where focus is inside the panel or on the button, to put it back on the next row. */
+  function focusNow() {
+    const active = document.activeElement;
+    if (!wrap || !active || !wrap.contains(active)) return null;
+    if (active.matches("[data-report-text]")) return { at: "box", range: [active.selectionStart, active.selectionEnd] };
+    return { at: active.matches("[data-report]") ? "button" : "panel" };
+  }
   return {
-    /** Attach to a freshly rendered row's report wrapper; the panel survives re-renders. */
+    /**
+     * Attach to a rendered row's report wrapper. The controller outlives the row: a
+     * viewport switch or a script remount draws the same panel, text and focus again.
+     */
     attach(element, size) {
+      const keep = held ?? focusNow();
+      held = null;
+      const fresh = element !== wrap;
       wrap = element;
       viewport = size;
-      shownState = null;
-      element.addEventListener("click", handlers.click);
-      element.addEventListener("input", handlers.input);
-      element.addEventListener("keydown", handlers.keydown);
-      element.addEventListener("mouseover", handlers.over);
-      element.addEventListener("mouseout", handlers.out);
-      element.addEventListener("focusin", handlers.focusin);
-      element.addEventListener("focusout", handlers.focusout);
+      if (fresh) {
+        shownState = null;
+        for (const name of ["click", "input", "keydown", "focusin", "focusout", "compositionend", "mousedown"]) {
+          element.addEventListener(name, handlers[name]);
+        }
+        element.addEventListener("mouseover", handlers.over);
+        element.addEventListener("mouseout", handlers.out);
+      }
       draw();
+      if (keep?.at === "box") {
+        const box = panel()?.querySelector("[data-report-text]");
+        box?.focus();
+        box?.setSelectionRange(...keep.range);
+      } else if (keep?.at === "button") button()?.focus();
+      else if (keep?.at === "panel") panel()?.focus();
     },
+    /** The row is going away (remount or resize): remember focus, keep every report state. */
+    detach() { held = focusNow() ?? aim ?? held; wrap = null; shownState = null; },
     start() {
+      if (started) return;
+      started = true;
       document.addEventListener("pointerdown", outside, true);
       globalThis.addEventListener?.("online", network);
       globalThis.addEventListener?.("offline", network);
     },
     dispose() {
       token += 1;
+      started = false;
       document.removeEventListener("pointerdown", outside, true);
       globalThis.removeEventListener?.("online", network);
       globalThis.removeEventListener?.("offline", network);

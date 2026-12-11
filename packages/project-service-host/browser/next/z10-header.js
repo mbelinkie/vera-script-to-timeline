@@ -126,23 +126,33 @@ export function renderHeader(document, viewport, model, state = headerState(mode
   return root;
 }
 
+// One Report a problem controller per header host for the life of the page. A script
+// remount (leaving a narration row) or a viewport switch replaces the row, never the
+// report: its open panel, typed text, focus and any send in flight carry over.
 const reports = new WeakMap();
 /** The mounted header's Report a problem controller (measurement and tests). */
-export function headerReport(host) { return reports.get(host); }
+export function headerReport(host) { return reports.get(host)?.report; }
 
 export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)")) {
   const model = headerModel(receipt);
-  // Report a problem sends with the verified project read's own headers.
-  const report = createReportController({ document: host.ownerDocument,
-    context: () => ({ projectId: receipt.project.projectId, headers: receipt.requestHeaders ?? {} }) });
+  let entry = reports.get(host);
+  if (!entry) {
+    entry = { receipt };
+    // Report a problem sends with the verified project read's own headers.
+    entry.report = createReportController({ document: host.ownerDocument,
+      context: () => ({ projectId: entry.receipt.project.projectId, headers: entry.receipt.requestHeaders ?? {} }) });
+    reports.set(host, entry);
+  }
+  entry.receipt = receipt;
+  const { report } = entry;
   const render = () => {
     const viewport = media.matches ? "1024x768" : "1280x800";
+    report.detach();
     host.replaceChildren(renderHeader(host.ownerDocument, viewport, model));
     report.attach(host.querySelector('[data-popwrap="report"]'), viewport);
   };
-  reports.set(host, report);
   render();
   report.start();
   media.addEventListener("change", render);
-  return () => { media.removeEventListener("change", render); report.dispose(); reports.delete(host); host.replaceChildren(); };
+  return () => { media.removeEventListener("change", render); report.detach(); host.replaceChildren(); };
 }
