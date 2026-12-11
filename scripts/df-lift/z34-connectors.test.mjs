@@ -218,7 +218,7 @@ test("missing, duplicate, foreign and compact targets cannot acquire a lane", ()
     f => f.cards[0].setAttribute("data-next-card-owner", "z35"),
     f => f.annotations.dispose(),
     f => f.right.setAttribute("data-rowid", "foreign"),
-    f => { const word = new Node("span"); word.setAttribute("data-w", f.ranges[0].startTokenId); f.prose.append(word); },
+    f => { f.prose.append(dom.createTextNode("foreign")); },
     f => { f.cards[0].remove(); f.left.append(f.cards[0]); },
   ]) {
     const f = fixture();
