@@ -1,0 +1,44 @@
+/* r36's pointer and focus rules for the row actions menu (S03 Integrated Authoring
+   r36.dc.html, style-hover and style-focus on the cmRM items). The lifted templates
+   hold the resting look; these add only what r36 changes under the pointer or focus. */
+[data-df-lift="z57-row-item"][data-df-variant]:hover {
+  background: #232833;
+}
+[data-df-lift="z57-row-item"][data-df-variant]:focus {
+  outline: 2px solid #f4e1b9;
+  outline-offset: -2px;
+}
+
+/* An action that is not wired yet looks exactly as designed. Only on hover or
+   keyboard focus does it say so: a pseudo-element placed against the item with
+   anchor positioning (as DF-44 does), so no element's own layout or style changes. */
+[data-df-lift="z57-row-item"][data-z57-unwired]:is(:hover, :focus-visible) {
+  anchor-name: --z57-unwired;
+}
+[data-df-lift="z57-row-item"][data-z57-unwired]::after {
+  content: "Not available yet";
+  display: none;
+  position: absolute;
+  position-anchor: --z57-unwired;
+  z-index: 90;
+  top: anchor(top);
+  right: anchor(right);
+  padding: 4px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #101318;
+  color: #e7e4dd;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}
+[data-df-lift="z57-row-item"][data-z57-unwired]:is(:hover, :focus-visible)::after {
+  display: block;
+}
+
+/* r36 treats a row whose menu is open as hovered (hov includes cmRM.rowId): its ⋯
+   and "+ Comment on row" keep showing. */
+#z20-script [data-rowmenu][aria-expanded="true"],
+#z20-script [data-rowband]:has([data-rowmenu][aria-expanded="true"]) [data-cmt-addrow] {
+  opacity: 1;
+}
