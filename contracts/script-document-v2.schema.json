@@ -194,6 +194,11 @@
             }
           ]
         },
+        "templateProjectRevisionId": {
+          "type": "string",
+          "pattern": "^revision_[a-f0-9]{24}$",
+          "description": "Immutable authorized project template revision paired with the raw setting SHA."
+        },
         "templateRevision": {
           "type": "string",
           "minLength": 1,
@@ -203,6 +208,12 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 20000
+        }
+      },
+      "dependentSchemas": {
+        "templateProjectRevisionId": {
+          "type": "object",
+          "properties": { "templateRevision": { "$ref": "#/$defs/ContentHash" } }
         }
       }
     },
@@ -1983,12 +1994,23 @@
             }
           ]
         },
+        "templateProjectRevisionId": {
+          "type": "string",
+          "pattern": "^revision_[a-f0-9]{24}$",
+          "description": "Immutable authorized project template revision paired with the raw setting SHA."
+        },
         "templateRevision": {
           "type": "string",
           "minLength": 1
         },
         "backgroundPayloadId": {
           "$ref": "#/$defs/EntityId"
+        }
+      },
+      "dependentSchemas": {
+        "templateProjectRevisionId": {
+          "type": "object",
+          "properties": { "templateRevision": { "$ref": "#/$defs/ContentHash" } }
         }
       }
     },

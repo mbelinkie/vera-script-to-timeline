@@ -302,7 +302,8 @@ function renderVisualCard(document, payload, researchClip, options = {}) {
       citation.append(document.createTextNode(characters.slice(span.end).join("")));
     } else citation.textContent = source;
     if (source) meta.append(citation);
-    meta.append(makeElement(document, "span", "visual-card__quote-template", "EV24 Quote Box"));
+    meta.append(makeElement(document, "span", "visual-card__quote-template",
+      quoteBox.templateProjectRevisionId ? "Project quote template" : "EV24 Quote Box"));
     if (options.quoteRangeLabel) {
       meta.append(makeElement(document, "span", "visual-card__quote-range", options.quoteRangeLabel));
     }

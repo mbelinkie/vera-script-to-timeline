@@ -294,6 +294,7 @@ class QuoteBoxV2(TypedDict):
     citationText: str
     citationOverridden: NotRequired[Literal[True]]
     italicSpan: ItalicSpan | None
+    templateProjectRevisionId: NotRequired[str]
     templateRevision: str
     backgroundPayloadId: EntityId
 
@@ -530,6 +531,7 @@ class StashResearchQuoteSnapshotV2(TypedDict):
     citationText: str
     citationOverridden: NotRequired[Literal[True]]
     italicSpan: ItalicSpan | None
+    templateProjectRevisionId: NotRequired[str]
     templateRevision: str
     spokenText: str
 
