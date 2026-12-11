@@ -38,7 +38,7 @@ test("registry rejects duplicate IDs, order and CSS, malformed CSS and missing m
   const a = descriptor("a", 10), b = descriptor("b", 20);
   for (const invalid of [[], [a, { ...b, id: "a" }], [a, { ...b, styleOrder: 10 }],
     [a, { ...b, styles: a.styles }], [{ ...a, styles: ["../escape.css"] }],
-    [{ ...a, mount: undefined }], [{ ...a, styles: [] }]]) {
+    [{ ...a, mount: undefined }], [{ ...a, read: true }], [{ ...a, styles: [] }]]) {
     assert.throws(() => orderedStyles(invalid));
   }
   assert.deepEqual(orderedStyles([b, a]), ["a.css", "b.css"]);
@@ -160,4 +160,33 @@ test("style failure rejects readiness and removes partially loaded links", async
   document.links[1].dispatchEvent(new Event("error"));
   await assert.rejects(promise, /b.css/);
   assert.ok(document.links.every(link => link.removed));
+});
+
+test("pre-reads settle in descriptor order before state styles and mount", async () => {
+  const env = fixture(), saved = {}, events = [];
+  const get = () => {};
+  let release, readScope;
+  const a = {...descriptor("a", 20), async read(ctx, read, scope) {
+    assert.equal(ctx.savedProject, saved);
+    assert.equal(read, get);
+    readScope = scope;
+    scope.set("shared", 7);
+    await new Promise(resolve => { release = resolve; });
+    saved.count = 7;
+    events.push("first");
+  }};
+  const b = {...descriptor("b", 10), read(ctx, read, scope) {
+    assert.equal(scope.get("shared"), 7);
+    assert.equal(ctx.savedProject.count, 7);
+    events.push("second");
+  }};
+  const runtime = createRegionRuntime(env, [a, b]);
+  runtime.prepare();
+  const reading = runtime.readRegions(saved, get);
+  assert.deepEqual(events, []);
+  release();
+  await reading;
+  assert.deepEqual(events, ["first", "second"]);
+  assert.deepEqual(saved, {count: 7});
+  assert.equal(readScope.size, 0, "raw shared reads are discarded before mount");
 });

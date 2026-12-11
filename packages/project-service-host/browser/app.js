@@ -18,6 +18,7 @@ import { sortingConflict } from "./sorting-rebase.js";
 import { discussionBlockElement, mountAuthoringComments } from "./comments-authoring.js";
 import { mountHistoryPanel } from "./history-panel.js";
 import { mountHistoryCompare } from "./history-compare.js";
+import { mountHistoryRestore } from "./history-restore.js";
 import { mountClipBreaker } from "./clip-breaker.js";
 
 const element = (id) => document.getElementById(id);
@@ -107,6 +108,7 @@ let sortingTrial = null;
 let stashPanel;
 let comments;
 let historyControls;
+let historyRestore;
 let historyContext;
 let historyDenied = false;
 let stashScriptDrag = null;
@@ -274,6 +276,7 @@ let projectLifetime;
 let liveAuthoring;
 let collaborationPanel;
 let liveSavedHead;
+let observedRestoreRevision;
 let applyingLiveChange = false;
 let liveReadReady = false;
 
@@ -303,6 +306,7 @@ function closeLiveAuthoring() {
   cancelScheduledRender();
   liveAuthoring?.close();
   liveAuthoring = liveSavedHead = undefined;
+  observedRestoreRevision = undefined;
   liveReadReady = false;
 }
 
@@ -415,6 +419,13 @@ function observeLiveAuthoring(binding) {
     liveSavedHead = { projectId: binding.projectId, revision: status.documentRevision,
       digest: status.documentDigest, liveSequence: status.liveSequence,
       materialization: status.materialization, buildable: status.buildable };
+  }
+  if (live.acknowledged && status?.restoreRevision !== observedRestoreRevision) {
+    observedRestoreRevision = status?.restoreRevision;
+    typingGroup = null;
+    researchPanel?.update();
+    researchStillPanel?.update();
+    void refreshMusicWarnings();
   }
   if (status?.materialization === "current" && typeof status.documentDigest === "string" && liveHeadReady() && !live.hasUnsyncedChanges && live.documentReady && live.document) {
     captureClipBreakerSaved(live.document, status.documentRevision, status.documentDigest);
@@ -3820,7 +3831,7 @@ function lockExtrasEditor(locked) {
 }
 
 element("project-home").addEventListener("click", (event) => {
-  if (pendingExtras) event.preventDefault();
+  if (pendingExtras || historyRestore?.busy) event.preventDefault();
 });
 
 export function queueExtrasOperation(resolve, label) {
@@ -4006,7 +4017,7 @@ function rebaseNarrationEdit(row, command, basis, authoredEdit) {
 function queueCommand(command, label, options = {}) {
   if (!canEditAccount() || liveAuthoring && !liveReadReady) return Promise.resolve(false);
   if (sortingTrial) return options.selectedStashDrop ? Promise.resolve(false) : queueSortingCommand(command, label, options);
-  if (pendingExtras || options.structural && composingRows.size) return Promise.resolve(false);
+  if (pendingExtras || historyRestore?.busy || options.structural && composingRows.size) return Promise.resolve(false);
   if (extrasFailure && !extrasFailure.action) extrasFailure = undefined;
   const generation = accountGeneration;
   const inputAt = performance.now();
@@ -4376,7 +4387,7 @@ function updateUndo() {
 }
 
 function runLiveHistory(direction) {
-  if (!liveAuthoring || !liveReadReady || !canEditAccount() || pendingExtras || sortingTrial ||
+  if (!liveAuthoring || !liveReadReady || !canEditAccount() || pendingExtras || historyRestore?.busy || sortingTrial ||
       prompterDialog.open || composingRows.size || editRefused || conflicted) return;
   const action = liveAuthoring.history(direction).at(-1);
   if (!action) return;
@@ -4399,7 +4410,7 @@ function runLiveHistory(direction) {
 
 function undo() {
   if (!canEditAccount()) return;
-  if (pendingExtras || sortingTrial || prompterDialog.open || composingRows.size) return;
+  if (pendingExtras || historyRestore?.busy || sortingTrial || prompterDialog.open || composingRows.size) return;
   if (liveAuthoring) { runLiveHistory("undo"); return; }
   const entry = undoStack.at(-1);
   if (entry?.durable) {
@@ -4469,7 +4480,7 @@ function undo() {
 element("undo").addEventListener("click", undo);
 document.addEventListener("keydown", (event) => {
   // Modal controls own keys while the editor behind them is inactive.
-  if (document.querySelector("dialog[open]") || pendingExtras) return;
+  if (document.querySelector("dialog[open]") || pendingExtras || historyRestore?.busy) return;
   // Sidebar inputs own native text undo, never script or Sorting history.
   if (event.target?.closest?.("#comments-sidebar, #history-sidebar")) return;
   // Unsaved Wall of Text typing belongs to the textarea's native undo/redo,
@@ -4558,7 +4569,7 @@ function showOpenError(error) {
 }
 
 async function openScript(projectId) {
-  if (pendingExtras || sortingTrial?.acceptance) return;
+  if (pendingExtras || historyRestore?.busy || sortingTrial?.acceptance) return;
   if (opening && (!accountPanel.accountMode() || !openRequest || openRequest.projectId === projectId)) return;
   occurrenceFootage?.close(false);
   opening = true;
@@ -5000,7 +5011,8 @@ function historyCapabilities() {
       scriptDocument?.projectId !== activeProjectId || accountHold || accountEnded) return [];
   const role = accountPanel.accountMode() ? accountRole : "producer";
   if (!["producer", "editor", "viewer"].includes(role)) return [];
-  return ["view_history", ...(role !== "viewer" ? ["edit_document", "create_checkpoint"] : []),
+  return ["view_history", ...(role !== "viewer" ? ["create_checkpoint",
+    ...(accountPanel.accountMode() ? ["edit_document"] : [])] : []),
     ...(role === "producer" ? ["approve_checkpoint"] : [])];
 }
 function closeHistory(returnFocus = true) {
@@ -5013,6 +5025,7 @@ function closeHistory(returnFocus = true) {
 }
 function syncHistory() {
   if (!historyControls) return;
+  historyRestore?.sync();
   const capabilities = historyCapabilities();
   const toggle = element("open-history");
   toggle.hidden = !capabilities.includes("view_history");
@@ -5069,7 +5082,29 @@ historyControls = mountHistoryPanel({
     mount.querySelector("select")?.focus();
     return child;
   },
-  // #792 supplies the guarded Restore callback.
+  onRestore: selection => { void historyRestore.restore(selection); },
+});
+const restoreStatus = document.createElement("div");
+element("history-panel").insertBefore(restoreStatus, element("history-panel").children[1]);
+historyRestore = mountHistoryRestore({
+  root: restoreStatus,
+  getIdentity: () => accountPanel.accountMode() && !historyDenied && canEditAccount() &&
+    liveAuthoring && accountWriteSession && !accountHold && !accountEnded
+    ? activeProjectId + ":" + accountGeneration + ":" + accountWriteSession : null,
+  getHead: () => {
+    if (!prompterReady() || prompterDialog.open || !accountWriteSession || !liveAuthoring ||
+        liveAuthoring.read().hasUnsyncedChanges || liveAuthoring.read().failure) return null;
+    const { head, pending, refused } = acknowledgedSavedHead();
+    return head && !pending && !refused ? head : null;
+  },
+  request: (id, checkpoint, input) => historyRequest(id, "checkpoints/" + checkpoint + "/restore", "POST", input),
+  onBusy: busy => {
+    commandsPending += busy ? 1 : -1;
+    lockExtrasEditor(busy || Boolean(pendingExtras));
+    setSaveStatus();
+    if (!busy && renderRequested) scheduleRender();
+  },
+  onSettled: () => { void historyControls.refresh(); },
 });
 element("open-history").addEventListener("click", () => {
   if (!element("history-sidebar").hidden) { closeHistory(); return; }
