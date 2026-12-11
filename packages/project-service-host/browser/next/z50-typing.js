@@ -123,6 +123,16 @@ export function createEdits({ document, status, remount }) {
       if (result.ok) await redraw(after);
       return result;
     },
+    /**
+     * DF-52: a dropped or arrow-key bracket move, one Undo step named `label`.
+     * The page redraws from the writer's document either way, so a refused move
+     * puts the bracket back where it was saved.
+     */
+    async visual(rowId, command, label, focus) {
+      const result = await writer.visual(rowId, command, label, focus);
+      await redraw(focus);
+      return result;
+    },
     /** `steps` from the recent-actions menu undoes every action through that one. */
     async undo(from, steps = 1) {
       if (!writer || writer.read().undo.length < steps) return;
