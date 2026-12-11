@@ -12,6 +12,7 @@ import {
 } from "@vera/project-authorization";
 import {
   checkedDocument,
+  completeStashReturns,
   ProjectDocumentError,
   ProjectDocumentInputError,
   requireUuid,
@@ -19,6 +20,8 @@ import {
   type SavedHeadBasis,
 } from "@vera/project-documents";
 import * as Y from "yjs";
+
+import { captureLiveCommentAnchor, commentDocument, matchesLiveCommentSelection } from "./comment-selection.js";
 
 import {
   applyRootChange, characterKey, findDraftRowText, needsRowUpgrade, observeDraftRowEdit, readRoot, sameJson, seedRoot, upgradeRows,
@@ -392,6 +395,16 @@ export class ProjectCollaborationService {
     } else if (room.materialization === "current") {
       room.materialization = "pending";
     }
+    // Capture in the exact server-applied Yjs update, before any next edit.
+    await completeStashReturns(db, projectId, basis.documentUpdatedBy, {
+      documentRevision: room.documentRevision, liveSequence: room.liveSequence, materialized: room.materialization === "current",
+      matches: async (capture, documentId) => capture.anchor.kind === "text" && !!capture.liveText &&
+        commentDocument(room.doc).id === documentId &&
+        await matchesLiveCommentSelection(room.doc, commentDocument(room.doc), capture.anchor, capture.liveText),
+      capture: async (anchor, documentId) => commentDocument(room.doc).id === documentId
+        ? await captureLiveCommentAnchor(room.doc, { projectId, documentRevision: room.documentRevision,
+          liveSequence: room.liveSequence }, anchor) : null,
+    }, commentDocument(room.doc));
   }
 
   /** Accept one client's Yjs update. Returns false when it changed nothing. */
@@ -597,11 +610,16 @@ export class ProjectCollaborationService {
         // this writer was in flight takes effect here, even before fan-out.
         const epochMismatch = restoreRevision !== (room.restoreRevision ?? 0);
         if (!epochMismatch) {
-          const stopObserving = observeDraftRowEdit(room.doc, id => { rowId = id; });
+          let stashChanged = false;
+          const stopObserving = observeDraftRowEdit(room.doc, id => { rowId = id; }, () => { stashChanged = true; });
           try {
             if (await this.accept(db, projectId, room, actor, update)) updates.push(update);
           } finally { stopObserving(); }
-          if (room.materialization === "pending" && this.delay <= 0) await this.materialize(db, projectId, room);
+          // Save a Stash transfer before save() replaces the locked pre-cut
+          // Yjs head. Subsequent typing can still use the ordinary debounce.
+          if (room.materialization === "pending" && (this.delay <= 0 || stashChanged)) {
+            await this.materialize(db, projectId, room);
+          }
         }
         const changed = this.stamp(room) !== before;
         if (changed) await this.save(db, projectId, room);

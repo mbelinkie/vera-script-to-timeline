@@ -492,9 +492,13 @@ export function findDraftRowText(doc: Y.Doc, rowId: string): Y.Text | undefined 
 }
 
 /** Observe the visible Draft row affected by the current Yjs transaction. */
-export function observeDraftRowEdit(doc: Y.Doc, edited: (rowId: string) => void): () => void {
+export function observeDraftRowEdit(doc: Y.Doc, edited: (rowId: string) => void, stashChanged: () => void): () => void {
   const root = doc.getMap(ROOT_KEY);
   const observe = (events: Y.YEvent<Y.AbstractType<unknown>>[]): void => {
+    if (events.some(event => event.path[0] === "document" &&
+        (event.path[1] === "stash" || (event.path.length === 1 && event.changes.keys.has("stash"))))) {
+      stashChanged();
+    }
     for (const event of events) {
       const [document, draft, blocks, rowId] = event.path;
       if (document !== "document" || draft !== "activeDraft" || blocks !== "blocks") continue;
