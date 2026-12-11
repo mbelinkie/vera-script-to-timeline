@@ -687,8 +687,8 @@ export function compareCaptures(left, right, { rectangles = [], ignoreProperties
   });
   const stable = left.base.stable && right.base.stable;
   const pass = stable && pixels.pixelIdentical && structure.match && routes.every((route) => route.pass);
-  // Masks hide one-sided strips in the evidence only for an accepted size pair.
-  const images = evidenceImages(leftPng, rightPng, pixels.acceptedSize ? rectangles : []);
+  // Cut (#1450): the evidence shows every one-sided strip, as on main, even for an accepted size pair.
+  const images = evidenceImages(leftPng, rightPng);
   return { pass, stable, pixels, structure, routes, images };
 }
 

@@ -255,7 +255,7 @@ test("concurrent app pages keep their own clocks", async () => {
   }
 });
 
-test("a capture comparison uses the exception's approved size and paints a masked strip as unchanged (#1449)", () => {
+test("a capture comparison uses the exception's approved size; the diff image still shows the strip (#1449)", () => {
   const flat = (width, height) => ({ width, height, data: new Uint8Array(width * height * 4).fill(255) });
   const capture = (png) => ({ base: { png, structure: [], stable: true }, routes: [] });
   const size = { design: { width: 4, height: 2 }, app: { width: 4, height: 3 } };
@@ -265,7 +265,7 @@ test("a capture comparison uses the exception's approved size and paints a maske
   const accepted = compareCaptures(design, app, { sizes: [size], rectangles: [strip] });
   assert.equal(accepted.pass, true);
   assert.deepEqual(accepted.pixels.acceptedSize, size);
-  assert.deepEqual([...accepted.images.diff.data.subarray(8 * 4, 9 * 4)], [246, 247, 248, 255], "a masked strip is not painted as a difference");
+  assert.deepEqual([...accepted.images.diff.data.subarray(8 * 4, 9 * 4)], [55, 114, 220, 255], "an accepted strip is still shown in the diff image (cut, #1450)");
   assert.equal(compareCaptures(design, app, { rectangles: [strip] }).pixels.geometryMatch, false, "no size exception: still a size difference");
   const wrong = compareCaptures(design, capture(flat(4, 4)), { sizes: [size], rectangles: [strip] });
   assert.equal(wrong.pass, false, "any other size fails");
