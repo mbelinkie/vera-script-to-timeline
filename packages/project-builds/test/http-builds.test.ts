@@ -32,13 +32,14 @@ function harness() {
   const frozenForAgent = vi.fn(async () => ({ jobId, documentJson: "{}" }));
   const appendProgress = vi.fn(async () => "5");
   const inspectEvidence = vi.fn(async () => "6");
+  const reportBarResults = vi.fn(async () => undefined);
   const handler = createProjectBuildHttpHandler({
     identity: { authenticate: async () => ({ issuer: "test", subject: "synthetic" }) },
     authorization: { authenticateRequest } as unknown as ProjectAuthorizationService,
     submissions: { submit } as unknown as ProjectBuildSubmissionService,
     status: { get, cancel, pollQueued, claim, frozenForAgent, appendProgress,
       latestDisplay, latestMusicWarnings, publishMusicWarnings,
-      inspectEvidence } as unknown as ProjectBuildStatusService,
+      inspectEvidence, reportBarResults } as unknown as ProjectBuildStatusService,
   });
   function send(path: string, method = "GET", token = userToken, payload?: unknown,
     version = "1"): Promise<Response> {
@@ -50,7 +51,7 @@ function harness() {
     }));
   }
   return { send, authenticateRequest, submit, get, cancel, pollQueued, claim, frozenForAgent,
-    appendProgress, inspectEvidence, latestDisplay, latestMusicWarnings, publishMusicWarnings };
+    appendProgress, inspectEvidence, reportBarResults, latestDisplay, latestMusicWarnings, publishMusicWarnings };
 }
 
 describe("#382 private build transport boundary", () => {
@@ -148,6 +149,19 @@ describe("#382 private build transport boundary", () => {
     h.inspectEvidence.mockRejectedValueOnce(new BuildServiceError("invalid_transition", 409));
     expect((await h.send(inspectRoute, "POST", userToken, inspectBody)).status).toBe(409);
     expect(h.inspectEvidence).toHaveBeenCalledTimes(3);
+    expect(h.authenticateRequest).not.toHaveBeenCalled();
+  });
+
+  it("routes bar projections through the scoped lease service", async () => {
+    const h = harness();
+    const route = `/v1/agent/projects/${projectId}/jobs/${jobId}/leases/1/bar-results`;
+    const report = { changed: [{ eventId: randomUUID(), sourceId: randomUUID(), zoom: 1.2 }], skipped: [] };
+    expect(await (await h.send(route, "POST", machineToken, report)).json()).toEqual({ recorded: true });
+    expect(h.reportBarResults).toHaveBeenCalledWith(
+      { projectId, agentToken: machineToken, credentialVersion: 1 }, jobId, 1, report);
+    expect((await h.send(route, "GET", machineToken)).status).toBe(404);
+    h.reportBarResults.mockRejectedValueOnce(new BuildServiceError("idempotency_conflict", 409));
+    expect((await h.send(route, "POST", machineToken, report)).status).toBe(409);
     expect(h.authenticateRequest).not.toHaveBeenCalled();
   });
 

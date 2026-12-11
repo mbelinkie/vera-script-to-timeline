@@ -1666,7 +1666,12 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
           ));
         } else {
           presenterChoice = "temporary_still";
-          emittedEvent = { eventId, kind: "placeholder", trackId: structuralTrack, trackRole: structuralRole, recordRange: range, provenance: common, sourceRange: null, sourceTimeMapping: null, preparationBindingHash: null, audio: null, pictureTreatment: { kind: "still", reference: still!, composition: { framingPolicy: "contain", horizontalAlignment: "center", verticalAlignment: "center", backgroundColor: "#000000", motionPreset: "none" } } };
+          const profile = dependencies.authoringDefaults.presenterFraming;
+          const framing = payload.framing ?? "wide";
+          const presenterCrop = profile && (!profile.stillContentHash || profile.stillContentHash === still?.contentHash)
+            ? { framing, ...profile[framing] }
+            : undefined;
+          emittedEvent = { eventId, kind: "placeholder", trackId: structuralTrack, trackRole: structuralRole, recordRange: range, provenance: common, sourceRange: null, sourceTimeMapping: null, preparationBindingHash: null, audio: null, pictureTreatment: { kind: "still", reference: still!, composition: { framingPolicy: "contain", horizontalAlignment: "center", verticalAlignment: "center", backgroundColor: "#000000", motionPreset: "none", ...(presenterCrop ? { presenterCrop } : {}) } } };
           diagnostics.push(diagnostic("TEMPORARY_PRESENTER_STILL", "On Camera uses the effective temporary presenter still.", entity("slot", slot.id, "presenterStill"), undefined, ["REPLACE_TEMPORARY_PRESENTER"], "warning"));
         }
       } else if (payload.kind === "undefined" || payload.kind === "visual" && (payload.pictureKind === "intentional_placeholder" || payload.pictureKind === "unresolved_visual")) {

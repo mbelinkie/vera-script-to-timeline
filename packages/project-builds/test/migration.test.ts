@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   applyProjectBuildsMigration,
+  BUILD_BAR_RESULTS_MIGRATION, BUILD_BAR_RESULTS_MIGRATION_DIGEST,
   BUILD_REFUSALS_MIGRATION,
   BUILD_REFUSALS_MIGRATION_DIGEST,
   LATEST_MUSIC_WARNINGS_MIGRATION,
@@ -81,8 +82,9 @@ describe("forward-only checksum-pinned build schema", () => {
       "stt_build_evidence",
       "stt_build_preflight_refusals",
       "stt_project_latest_music_warnings",
+      "stt_build_bar_results",
     ]) expect(names).toContain(name);
-    expect(names).toHaveLength(20); // original 11 + 9 new, including latest music warnings
+    expect(names).toHaveLength(21); // original 11 + 10 new
     const receipts = await db.query<{ checksum: string; version: number }>(
       "SELECT encode(checksum,'hex') AS checksum,schema_version AS version " +
         "FROM vera_schema_migrations WHERE migration_name=$1", [PROJECT_BUILDS_MIGRATION],
@@ -98,7 +100,12 @@ describe("forward-only checksum-pinned build schema", () => {
         "WHERE migration_name=$1", [LATEST_MUSIC_WARNINGS_MIGRATION],
     );
     expect(musicWarningsReceipt.rows[0]?.checksum).toBe(LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST);
-    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(5);
+    const barsReceipt = await db.query<{ checksum: string }>(
+      "SELECT encode(checksum,'hex') AS checksum FROM vera_schema_migrations " +
+        "WHERE migration_name=$1", [BUILD_BAR_RESULTS_MIGRATION],
+    );
+    expect(barsReceipt.rows[0]?.checksum).toBe(BUILD_BAR_RESULTS_MIGRATION_DIGEST);
+    expect((await db.query("SELECT * FROM vera_schema_migrations")).rows).toHaveLength(6);
   });
 
   it("rejects tampered checksum/version and leaves the original tables/data untouched", async () => {
