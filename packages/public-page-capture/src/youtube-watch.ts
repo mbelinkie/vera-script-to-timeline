@@ -26,6 +26,12 @@ const MAX_READ_BODY_BYTES = 64 * 1024;
 const MAX_SCRIPT_BYTES = 16 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
 const ATTEMPT_MILLISECONDS = 60_000;
+// The page also fetches about 90 button icons, past the profile's 128 subresources.
+const MAX_SUBRESOURCE_REQUESTS = 300;
+// Room above that for the page itself and its frames.
+const MAX_TOTAL_REQUESTS = 320;
+// Requests are handled one at a time, so the comment data waits behind the icons.
+const FIRST_COMMENT_MILLISECONDS = 30_000;
 
 function isWatchPage(url: URL, videoId: string): boolean {
   return url.origin === `https://${READ_HOST}` && url.pathname === "/watch" &&
@@ -100,6 +106,8 @@ export function youTubeWatchAdapter(
     admitPost: youTubeWatchReadAdmission(videoId),
     maxResponseBytes: youTubeWatchResponseLimit,
     maxTotalBytes: MAX_TOTAL_BYTES,
+    maxSubresourceRequests: MAX_SUBRESOURCE_REQUESTS,
+    maxTotalRequests: MAX_TOTAL_REQUESTS,
     attemptMilliseconds: ATTEMPT_MILLISECONDS,
     prepareViewport: async (page) => onBounds(await prepareYouTubeWatchPage(page, videoId)),
   };
@@ -211,7 +219,8 @@ export async function prepareYouTubeWatchPage(
       throw refusal("youtube_profile_violation", "The comments begin outside the approved raster.");
     }
     await waitForVisible(page, videoId, `${selectors.commentThread} ${selectors.commentText}`,
-      "youtube_top_comment_unavailable", "The first public comment did not load.");
+      "youtube_top_comment_unavailable", "The first public comment did not load.",
+      { timeout: FIRST_COMMENT_MILLISECONDS });
   }
   await page.evaluate(async () => {
     window.scrollTo({ top: 0, left: 0, behavior: "instant" });

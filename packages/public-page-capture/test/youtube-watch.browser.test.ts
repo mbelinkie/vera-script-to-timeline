@@ -128,7 +128,7 @@ it("expands the description, reads the first comment, and retains all three regi
   });
   // The provider's Set-Cookie never reached the browser.
   expect(cookies).toBe("SID=fixture-cookie");
-}, 35_000);
+}, 60_000);
 
 it("blocks every other mutation, host and path from the same watch page", async () => {
   const attempts = `<script>
@@ -167,7 +167,7 @@ it("blocks every other mutation, host and path from the same watch page", async 
   expect(mutations.filter(({ outcome }) => outcome === "blocked")).toHaveLength(26);
   expect(log.filter(({ outcome }) => outcome === "pending")).toEqual([]);
   expect(receipt.warnings).toContain("blocked_mutation_method");
-}, 35_000);
+}, 60_000);
 
 it("does not follow a redirect from the data endpoint", async () => {
   const { sent, transport } = await fixtureSite(undefined, 307);
@@ -178,7 +178,7 @@ it("does not follow a redirect from the data endpoint", async () => {
     "GET www.youtube.com/watch",
     "POST www.youtube.com/youtubei/v1/next",
   ]);
-}, 35_000);
+}, 60_000);
 
 it.each([
   ["fixed-viewport", CAPTURE_PROFILE_V1],
@@ -193,18 +193,18 @@ it.each([
   const { receipt } = await captureViewport(url, profile, resolver, transport);
   expect(summary(sent)).toEqual(["GET www.youtube.com/watch"]);
   expect(receipt.warnings).toEqual(["blocked_mutation_method"]);
-}, 35_000);
+}, 60_000);
 
 it("refuses a consent wall without expanding the description", async () => {
   await expect(captureFixture((html) =>
     `${html}<ytd-consent-bump-v2-lightbox>Consent required</ytd-consent-bump-v2-lightbox>`))
     .rejects.toMatchObject({ code: "youtube_consent_required" });
-}, 35_000);
+}, 60_000);
 
 it("refuses when the first comment is clipped by the raster", async () => {
   await expect(captureFixture((html) => html.replace("top: 4220px", "top: 4300px")))
     .rejects.toMatchObject({ code: "youtube_profile_violation" });
-}, 35_000);
+}, 60_000);
 
 async function withOutputDirectory(run: (directory: string) => Promise<void>) {
   const root = await mkdtemp(join(tmpdir(), "vera-1032-check-"));
@@ -254,7 +254,7 @@ it("the check records the capture and every request, once, without query strings
     ]);
     await expect(runYouTubeWatchCheck(options)).rejects.toMatchObject({ code: "EEXIST" });
   });
-}, 35_000);
+}, 60_000);
 
 it("the check still records the page, partial bounds and requests when content is missing", async () => {
   await withOutputDirectory(async (outputDirectory) => {
@@ -274,7 +274,7 @@ it("the check still records the page, partial bounds and requests when content i
     expect(await readFile(join(outputDirectory, "requests.json"), "utf8"))
       .toContain("/youtubei/v1/next");
   });
-}, 35_000);
+}, 60_000);
 
 const MiB = 1024 * 1024;
 
@@ -318,7 +318,7 @@ it("the check loads a YouTube script over 8 MiB and records that a larger one pa
       .toEqual([16 * MiB, 16 * MiB]);
     expect(network.find(({ path }) => path === "/watch")).toMatchObject({ maxBytes: 8 * MiB });
   });
-}, 35_000);
+}, 60_000);
 
 it("keeps the same script at 8 MiB in a capture without the adapter", async () => {
   const { sent, transport } = await siteWithScripts({ "/s/app.js": 8 * MiB + 1 });
@@ -326,7 +326,7 @@ it("keeps the same script at 8 MiB in a capture without the adapter", async () =
   expect(sent.find(({ url: requested }) => requested.pathname === "/s/app.js"))
     .toMatchObject({ maxBytes: 8 * MiB });
   expect(receipt.warnings).toContain("blocked_subresource");
-}, 35_000);
+}, 60_000);
 
 it.each([
   ["allows 35 MiB in all with the adapter", 5, 7 * MiB, true, "captured"],

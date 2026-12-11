@@ -211,9 +211,13 @@ function fetchSized(
   return { response, limits };
 }
 
-it("allows the whole capture 64 MiB and 60 seconds", () => {
-  expect(youTubeWatchAdapter(videoId, () => undefined))
-    .toMatchObject({ maxTotalBytes: 64 * MiB, attemptMilliseconds: 60_000 });
+it("allows the whole capture 64 MiB, 60 seconds and 300 subresources", () => {
+  expect(youTubeWatchAdapter(videoId, () => undefined)).toMatchObject({
+    maxTotalBytes: 64 * MiB,
+    attemptMilliseconds: 60_000,
+    maxSubresourceRequests: 300,
+    maxTotalRequests: 320,
+  });
 });
 
 it.each([8 * MiB + 1, 16 * MiB])("allows YouTube's own script at %i bytes", async (bytes) => {

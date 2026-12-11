@@ -1116,6 +1116,9 @@ export interface CapturePageAdapter {
   readonly maxResponseBytes?: (request: Request, url: URL) => number | undefined;
   /** Another download limit for the whole capture. Absent keeps the profile's. */
   readonly maxTotalBytes?: number;
+  /** Other request-count limits for the whole capture. Absent keeps the profile's. */
+  readonly maxSubresourceRequests?: number;
+  readonly maxTotalRequests?: number;
   /** Another attempt deadline, applied by whoever times the capture. */
   readonly attemptMilliseconds?: number;
   readonly onRequest?: (entry: CaptureRequestLogEntry) => void;
@@ -1488,8 +1491,10 @@ export class PublicPageBrowserCapture {
     if (
       counters.topLevelRequests > limits.topLevelRequests ||
       counters.frameRequests > limits.frameRequests ||
-      counters.subresourceRequests > limits.subresourceRequests ||
-      counters.totalRequests > limits.totalRequests ||
+      counters.subresourceRequests >
+        (this.adapter?.maxSubresourceRequests ?? limits.subresourceRequests) ||
+      counters.totalRequests >
+        (this.adapter?.maxTotalRequests ?? limits.totalRequests) ||
       counters.totalBytes > (this.adapter?.maxTotalBytes ?? limits.totalBytes)
     ) {
       throw new CaptureDenied(
