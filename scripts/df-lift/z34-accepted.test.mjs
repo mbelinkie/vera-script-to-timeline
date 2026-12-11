@@ -42,7 +42,6 @@ const RECTANGLES = {
 
 const inputs = await loadFidelityInputs();
 const z34 = inputs.exceptions.exceptions.filter((exception) => exception.region.startsWith("s03.dfz-z34-"));
-const byId = Object.fromEntries(z34.map((exception) => [exception.id, exception]));
 const regionOf = (part) => `s03.dfz-z34-${part}`;
 
 /** The ids this PR records, in file order: per size, per region, by difference. */
