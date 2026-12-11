@@ -142,8 +142,8 @@ export async function capture(options) {
         } : side, viewport, options.allRows || options.frame || options.setup ? '[data-frame="1"]' : options.selector);
         try {
           // A setup click leaves the pointer on its target; park it so no :hover is recorded,
-          // unless the recipe's own setup hovers on purpose (z32 reselect).
-          if (!(options.setup ?? []).some((step) => step.action === "hover")) await opened.page.mouse.move(0, 0);
+          // unless the setup (state book or recipe) hovers on purpose (z32 reselect).
+          if (!(side.setup ?? []).some((step) => step.action === "hover")) await opened.page.mouse.move(0, 0);
           await pauseClock(opened.page);
           const settled = await settle(opened.page, settleSelector);
           if (!settled.stable) throw Error("Locked design did not settle at " + viewport);
