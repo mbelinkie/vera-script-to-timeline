@@ -20,7 +20,7 @@ import { editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveAuthoringTran
 import { editCitationText } from "@vera/contracts/research-quote-citations";
 import { prepareSavedPrompter } from "./prompter-authoring.js";
 import {
-  publicResearchQuote, ResearchReadError, type createResearchClient, type ResearchQuoteRecord,
+  boundedResearchMemberName, publicResearchQuote, ResearchReadError, type createResearchClient, type ResearchQuoteRecord,
 } from "@vera/contracts/research-clip-client";
 import {
   insertResearchClipBrowserV2, type ResearchClipBrowserInsertV2,
@@ -661,7 +661,7 @@ interface QuoteDefaultUndo {
 /** Host-only Research authority. No request transport or bearer reaches the browser. */
 type ResearchClient = ReturnType<typeof createResearchClient>;
 export type AuthoringResearchCatalog = Pick<ResearchClient, "projects" | "clips" | "clip"> &
-  Partial<Pick<ResearchClient, "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "setQuoteDisplayText" | "matchedClipCues" | "matchedCutTranscript" | "countCandidates" |
+  Partial<Pick<ResearchClient, "members" | "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "setQuoteDisplayText" | "matchedClipCues" | "matchedCutTranscript" | "countCandidates" |
     "musicSelections" | "musicSelection" | "musicPlayback" | "audioSelections" | "audioSelection" | "audioPreparationSelection"> & {
     quotePicture(projectId: string, quote: ResearchQuoteRecord): Promise<ResearchQuotePictureV2 | null>;
     retainedQuotePicture(picture: ResearchQuotePictureV2): Promise<Uint8Array | null>;
@@ -747,6 +747,20 @@ function researchQuoteError(error: unknown): Response {
   return researchResponse(503, { error: "research_unavailable" });
 }
 
+type ResearchCatalogClip = Awaited<ReturnType<AuthoringResearchCatalog["clip"]>>;
+
+/** Optional enrichment only after the authorized clip read succeeds. Never cache roster data. */
+async function currentResearchLoggerNames(catalog: AuthoringResearchCatalog, projectId: string,
+  clips: readonly ResearchCatalogClip[]): Promise<Map<string, string>> {
+  if (!catalog.members || !clips.some((clip) => clip.createdBy !== undefined)) return new Map();
+  try {
+    return new Map((await catalog.members(projectId)).map(({ userId, displayName }) =>
+      [userId.toLowerCase(), displayName]));
+  } catch {
+    return new Map(); // An unavailable roster must not hide authorized clips.
+  }
+}
+
 /** Project-scoped transcript DTO only: upstream extras never reach the browser. */
 // DF-41: the logged note (the Library card's title) and labels, bounded plain text only.
 const plainLabel = (value: unknown, max: number) => typeof value === "string" &&
@@ -759,15 +773,17 @@ function clipNotesAndTags(candidate: object) {
     ...(labels.length && labels.every((tag) => tag !== undefined) ? { tags: labels } : {}) };
 }
 
-function publicResearchClip(candidate: Awaited<ReturnType<AuthoringResearchCatalog["clip"]>>) {
+function publicResearchClip(candidate: ResearchCatalogClip, names: ReadonlyMap<string, string>) {
   const { id, projectId, catalogVideoId, version, createdBy, createdAt, updatedAt,
     englishText, originalText } = candidate;
+  const createdByName = createdBy === undefined ? undefined : boundedResearchMemberName(names.get(createdBy.toLowerCase()));
   const { youtubeVideoId, canonicalUrl, title, channel, sourceLanguage } = candidate.video;
   const { trackId, transcriptVersion, firstSegmentId, lastSegmentId, firstTokenId, lastTokenId,
     transcriptStartMs, transcriptEndMs, exportStartMs, exportEndMs, text, timingPrecision } = candidate.selection;
   return {
     id, projectId, catalogVideoId, version,
     ...(createdBy === undefined ? {} : { createdBy }),
+    ...(createdByName === undefined ? {} : { createdByName }),
     ...(createdAt === undefined ? {} : { createdAt }),
     ...(updatedAt === undefined ? {} : { updatedAt }),
     video: { youtubeVideoId, canonicalUrl, title,
@@ -1464,12 +1480,13 @@ export function createAuthoringHandler(
           return researchResponse(503, { error: "research_unavailable" });
         }
         if (clipId) {
-          return researchResponse(200, { clip: publicResearchClip(
-            await research.catalog.clip(researchProjectId, clipId),
-          ) });
+          const clip = await research.catalog.clip(researchProjectId, clipId);
+          const names = await currentResearchLoggerNames(research.catalog, researchProjectId, [clip]);
+          return researchResponse(200, { clip: publicResearchClip(clip, names) });
         }
-        return researchResponse(200, { clips: (await research.catalog.clips(researchProjectId))
-          .map(publicResearchClip) });
+        const clips = await research.catalog.clips(researchProjectId);
+        const names = await currentResearchLoggerNames(research.catalog, researchProjectId, clips);
+        return researchResponse(200, { clips: clips.map((clip) => publicResearchClip(clip, names)) });
       } catch (error) {
         // Research's errors and headers can contain user data or credentials.
         if (quoteRoute || quotePictureRoute) return researchQuoteError(error);

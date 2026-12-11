@@ -20,6 +20,7 @@
     "./subtitle-copy": "./src/subtitle-copy.ts",
     "./subtitle-captions": "./src/subtitle-captions.ts",
     "./selective-outbound": "./src/selective-outbound.ts",
+    "./outbound-review-cards": "./src/outbound-review-cards.ts",
     "./selective-outbound-file-store": "./src/selective-outbound-file-store.ts",
     "./compiler-core": "./src/compiler-core.ts",
     "./compiler-core-v2": "./src/compiler-core-v2.ts",
