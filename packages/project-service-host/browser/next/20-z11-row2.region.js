@@ -2,6 +2,7 @@ import { mountRow2, row2StyleStates } from "./z11-row2.js";
 import { row2Counts, row2Selected, tabAddress } from "./z11-row2-data.js";
 import { authorizedQuoteCatalog } from "./z42-catalog.js";
 import { decorateUndo } from "./z50-typing.js";
+import { mountUndoMenu } from "./z50-undo-menu.js";
 
 const selected = ctx => row2Selected(ctx.savedProject.headerContext?.role, ctx.params.get("z11-state"));
 
@@ -24,11 +25,12 @@ export default {
     // The tab state is presentation only; the panels read the same address.
     // DF-50: a writable session's Undo is wired (title, enabled state, click).
     const edits = ctx.edits?.writable ? ctx.edits : null;
+    const menu = edits ? mountUndoMenu(host, edits, ctx.compact) : null;
     const row = mountRow2(host, selected(ctx), row2Counts(saved), ctx.compact,
       tab => view.location.assign(tabAddress(view.location.href, tab)),
-      edits ? root => decorateUndo(root, edits) : undefined);
+      edits ? root => { decorateUndo(root, edits); menu.decorate(); } : undefined);
     const controller = new AbortController();
-    ctx.defer(() => { controller.abort(); row.stop(); });
+    ctx.defer(() => { controller.abort(); menu?.stop(); row.stop(); });
     if (edits) {
       ctx.defer(edits.subscribe(() => row.decorate()));
       const undo = event => { if (event.target.closest?.("[data-undo]")) void edits.undo("button"); };

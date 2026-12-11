@@ -336,9 +336,9 @@ export default {
     assert.deepEqual(regions.map(region => region.id), [
       "return.default", "addzone.default", "return.role-viewer", "addzone.role-viewer", "addzone.add-visual",
     ].map(id => z35RegionPrefix + id));
-    // + Visual at rest is locked (identical on CI at both sizes); the others stay pending.
+    // The chip and + Visual at rest are locked (the chip with #1150's accepted differences); the others stay pending.
     assert.deepEqual(regions.map(region => region.status),
-      ["pending", "locked", "pending", "pending", "pending"]);
+      ["locked", "locked", "pending", "pending", "pending"]);
     console.log("Z35 canonical saved all-row compact appearances:", JSON.stringify(expected));
     return { expected, cardOrder, regions, first: first.id };
   },
