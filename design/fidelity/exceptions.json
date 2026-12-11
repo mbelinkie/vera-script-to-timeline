@@ -625,6 +625,88 @@
           }
         ]
       }
+    },
+    {
+      "id": "z31-footage-title-real-1280",
+      "region": "s03.dfz-z31-nrq30.default",
+      "viewport": "1280x800",
+      "difference": "The narrated card's headline: r36 \"Channel light · wake reaches the piling\", app \"channel-light-dusk_0809.mov\" (two lines either way). 1,365 px in the headline, plus the headline's text and width and the card's aria-label (which names the headline). 3 structure differences.",
+      "reason": "r36's per-use title is sample data; the saved placement's title is the clip's displayName. PR #1370, named exception 1 (footage-title-real).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 128,
+            "y": 37,
+            "width": 83,
+            "height": 14
+          },
+          {
+            "x": 213,
+            "y": 37,
+            "width": 31,
+            "height": 12
+          },
+          {
+            "x": 128,
+            "y": 53,
+            "width": 102,
+            "height": 14
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div aria.aria-label",
+          "div>div:1>div:1>span:0>span:0 text",
+          "div>div:1>div:1>span:0>span:0 box.width"
+        ]
+      }
+    },
+    {
+      "id": "z31-footage-picture-real-1280",
+      "region": "s03.dfz-z31-nrq30.default",
+      "viewport": "1280x800",
+      "difference": "The picture: r36's sample image (a blob: URL) against the seeded stand-in frame (a data: PNG). 6,329 px in the picture, plus its background-image. 1 structure difference.",
+      "reason": "The card shows the seeded clip's own frame read through /authoring/research-media, not the design's sample image. PR #1370, named exception 2 (footage-picture-real).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 11,
+            "y": 34,
+            "width": 111,
+            "height": 63
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1>span:0 style.background-image"
+        ]
+      }
+    },
+    {
+      "id": "z31-footage-excerpt-real-1280",
+      "region": "s03.dfz-z31-nrq30.default",
+      "viewport": "1280x800",
+      "difference": "The picture's aria-label: r36 quotes the trimmed excerpt (\"…and the second one, held, while she comes through…\"), the app the clip's whole logged transcript (\"And the second one, held, while she comes throu…\"). 1 structure difference, no pixels.",
+      "reason": "The saved receipt holds only the logged transcript (englishText), with no per-word timings to cut it to the trimmed range. PR #1370, named exception 3 (footage-excerpt-real).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1>span:0 aria.aria-label"
+        ]
+      }
     }
   ]
 }
