@@ -48,7 +48,10 @@ function span(first, last) {
 export function mountBracketDrag(root, saved, edits, size) {
   const document = root.ownerDocument;
   const disposers = [];
-  let drag = null;
+  let drag = null, saving = false;
+  // Typing since the page last drew changes the row's words: a bracket waits for
+  // the redraw rather than move against words that are no longer saved.
+  const current = () => !saving && edits.state()?.document === saved.head.document;
   // Hover is read from what is under the pointer, not enter/leave on the
   // bracket: washing a range re-parents the words, which resets those events.
   let hover = null;
@@ -80,14 +83,20 @@ export function mountBracketDrag(root, saved, edits, size) {
       const clip = slots.get(bracket.slotId)?.payload?.pictureKind === "clip";
       const focusLook = { start: clip ? focusClipOpen : focusOpen, end: clip ? focusClipClose : focusClose };
       let wash = null, focused = null;
-      // Wrapping or unwrapping the range re-parents a focused bracket, which
-      // blurs it; focus is put back, and those focus changes are not the user's.
+      // Wrapping or unwrapping the range re-parents its words and brackets. That
+      // blurs a focused bracket and moves a typing caret out of the words, so
+      // both are put back; those focus changes are not the user's.
       let painting = false;
       const keepFocus = (change) => {
         const active = document.activeElement;
+        const selection = document.getSelection();
+        const caret = selection?.rangeCount && prose.contains(selection.anchorNode) && prose.contains(selection.focusNode)
+          ? [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset] : null;
         painting = true;
         try { change(); } finally {
           if (active && active !== document.activeElement && active.isConnected) active.focus({ preventScroll: true });
+          // Text nodes are never moved, only their wrappers, so the saved points are still exact.
+          if (caret && caret[0].isConnected && caret[2].isConnected) selection.setBaseAndExtent(...caret);
           painting = false;
         }
       };
@@ -108,8 +117,11 @@ export function mountBracketDrag(root, saved, edits, size) {
       };
       const save = (next, focus) => {
         const command = rangeCommand(row, bracket, next);
-        if (command) void edits.visual(row.id, command, rangeLabel, focus);
-        return !!command;
+        if (!command) return false;
+        // One move at a time: the page redraws from the saved range before the next.
+        saving = true;
+        void edits.visual(row.id, command, rangeLabel, focus);
+        return true;
       };
       for (const edge of ["start", "end"]) {
         const cap = caps[edge];
@@ -144,6 +156,7 @@ export function mountBracketDrag(root, saved, edits, size) {
           pointermove: (event) => {
             if (event.pointerId !== drag.pointerId) return;
             event.preventDefault();
+            if (!(event.buttons & 1)) { end(false); return; }
             const word = document.elementFromPoint(event.clientX, event.clientY)?.closest?.("[data-w]");
             const at = word && prose.contains(word) ? index.get(word.dataset.w) : undefined;
             if (at === undefined) return;
@@ -152,6 +165,9 @@ export function mountBracketDrag(root, saved, edits, size) {
           },
           pointerup: (event) => { if (event.pointerId === drag.pointerId) { event.preventDefault(); end(true); } },
           pointercancel: () => end(false),
+          // A release outside the window never arrives: a move with no button down, or
+          // the window losing focus, ends the drag without saving.
+          blur: (event) => { if (event.target === document.defaultView) end(false); },
           keydown: (event) => {
             if (event.key !== "Escape") return;
             event.preventDefault();
@@ -161,8 +177,9 @@ export function mountBracketDrag(root, saved, edits, size) {
         };
         const listen = (on) => {
           for (const [name, listener] of Object.entries(during)) {
-            if (on) document.addEventListener(name, listener, true);
-            else document.removeEventListener(name, listener, true);
+            const target = name === "blur" ? document.defaultView : document;
+            if (on) target.addEventListener(name, listener, true);
+            else target.removeEventListener(name, listener, true);
           }
         };
         const end = (commit) => {
@@ -182,7 +199,7 @@ export function mountBracketDrag(root, saved, edits, size) {
           focus: () => { if (painting) return; focused = edge; look(true); paint(); },
           blur: () => { if (painting) return; focused = null; look(false); paint(); },
           pointerdown: (event) => {
-            if (event.button !== 0 || drag) return;
+            if (event.button !== 0 || drag || !current()) return;
             // r36 dragOpen/dragClose: the press starts a drag; it neither focuses nor selects.
             event.preventDefault();
             event.stopPropagation();
@@ -196,7 +213,7 @@ export function mountBracketDrag(root, saved, edits, size) {
             event.stopPropagation();
             if (event.key === "Tab" || event.metaKey || event.ctrlKey) return;
             event.preventDefault();
-            if (drag || event.altKey || event.shiftKey || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
+            if (drag || !current() || event.altKey || event.shiftKey || !["ArrowLeft", "ArrowRight"].includes(event.key)) return;
             const at = edge === "start" ? bracket.startTokenIndex : bracket.endTokenIndexExclusive;
             const next = moveBracket(bracket, edge, at + (event.key === "ArrowLeft" ? -1 : 1), spoken.length, brackets);
             save(next, { selector: "#" + CSS.escape(cap.id) });
