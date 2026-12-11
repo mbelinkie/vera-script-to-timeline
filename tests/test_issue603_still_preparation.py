@@ -25,6 +25,7 @@ from vera_timeline_agent.media_preparation import (
     MediaPreparationError,
     MediaTools,
     PreparationAuthorization,
+    PreparedMedia,
     file_hash,
     wire,
 )
@@ -681,7 +682,7 @@ def test_solid_receipt_identity_authorization_and_recovery(
         *,
         verify: bool = False,
         allowed: bool = True,
-    ) -> prep_media_inputs.PreparedMedia:
+    ) -> PreparedMedia:
         return prep_media_inputs.prepare_still_media(
             source,
             descriptor,
@@ -731,7 +732,7 @@ def test_solid_receipt_identity_authorization_and_recovery(
         "background": setting,
     }
     timeline = {"width": 64, "height": 36}
-    dependencies = {
+    dependencies: dict[str, Any] = {
         "occurrenceResolutions": [descriptor],
         "authoringDefaults": {"imageBackground": setting},
     }

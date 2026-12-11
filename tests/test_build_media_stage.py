@@ -6,6 +6,7 @@ import subprocess
 from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
+from typing import Any
 
 import pytest
 from PIL import Image
@@ -319,7 +320,7 @@ def test_solid_preflight_conflicts_and_independent_sources(
     framing: str, shared_key: str | None
 ) -> None:
     background = {"mode": "solid", "color": "#336699"}
-    deps = {
+    deps: dict[str, Any] = {
         "authoringDefaults": {"imageBackground": background},
         "timeline": {"width": 1920, "height": 1080},
     }
