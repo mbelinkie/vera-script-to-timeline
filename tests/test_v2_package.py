@@ -6,7 +6,7 @@ import json
 import os
 import shutil
 import wave
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,7 +21,8 @@ from issue177_package_fixture import (
     make_package_case,
     set_editor_note,
 )
-from vera_timeline_agent import native_image_motion, v2_package, workflow_v2
+from PIL import Image, ImageDraw
+from vera_timeline_agent import cropdetect, native_image_motion, v2_package, workflow_v2
 from vera_timeline_agent.build_timeline_once import (
     CompileResult,
     PreparedInputs,
@@ -59,6 +60,97 @@ from vera_timeline_agent.workflow_v2_cli import (
     attest_package_v2,
     build_release_v2,
 )
+
+
+def test_fit_bar_evidence_cannot_claim_a_different_position() -> None:
+    rect = cropdetect.CropRect(10, 0, 272, 180)
+    samples = tuple(
+        cropdetect.CropFrameSample(index, index / 6, rect, 90, True, 16, 0)
+        for index in range(18)
+    )
+    analysis = json.loads(
+        json.dumps(
+            asdict(
+                cropdetect.CropDetection(
+                    (320, 180),
+                    (0.0, 3.0),
+                    samples,
+                    rect,
+                    zoom=1.1765,
+                    color_range="tv",
+                    frame_rate=(24, 1),
+                    sample_stride=4,
+                    source_frame_count=72,
+                )
+            )
+        )
+    )
+    preparation = _Preparation(
+        "test",
+        {
+            "inputs": {"videoStreamIndex": 0},
+            "deliveredProbe": {"streams": [{"index": 0, "width": 320, "height": 180}]},
+        },
+        b"",
+        "",
+        "",
+    )
+
+    def validate(pan: float) -> None:
+        v2_package._validate_encoded_bars_analysis(
+            "video",
+            analysis,
+            {"decision": "apply", "zoom": 1.1765, "pan": pan, "tilt": 0.0},
+            preparation,
+            Fraction(24),
+            (0, 72),
+            (1920, 1080),
+            "tv",
+            fit_geometry=True,
+        )
+
+    _, pan, _ = cropdetect.fit_framing((320, 180), (1920, 1080), rect)
+    validate(pan)
+    with pytest.raises(V2PackageError, match="does not justify"):
+        validate(-pan)
+
+
+def test_still_bar_analysis_uses_only_the_bound_rgb_picture(tmp_path: Path) -> None:
+    path = tmp_path / "letterbox.png"
+    picture = Image.new("RGB", (320, 180))
+    ImageDraw.Draw(picture).rectangle((0, 20, 319, 159), fill="steelblue")
+    picture.save(path)
+    digest = "sha256:" + sha256(path)
+    artifact = _InputArtifact("source", path, path.name, digest, "still")
+    preparation = _Preparation(
+        "test",
+        {
+            "binding": {"originalSource": {"contentHash": digest}},
+            "deliveredProbe": {"codec": "png", "width": 320, "height": 180},
+        },
+        b"",
+        "",
+        "",
+    )
+    event = {
+        "pictureTreatment": {
+            "framingPolicy": "cover",
+            "imageMotion": native_image_motion.DEFAULT_IMAGE_MOTION,
+        }
+    }
+    analysis, result = v2_package._still_bar_analysis(
+        event, preparation, artifact, (1920, 1080)
+    )
+    assert analysis is not None
+    assert analysis["active_rect"] == {"x": 0, "y": 20, "width": 320, "height": 140}
+    assert result == {"decision": "apply", "zoom": 1.2858, "pan": 0.0, "tilt": 0.0}
+    _, mismatched = v2_package._still_bar_analysis(
+        event, preparation, artifact, (1440, 1080)
+    )
+    assert mismatched == {"decision": "skip", "reason": "still_aspect_unproven"}
+    path.write_bytes(b"changed")
+    with pytest.raises(V2PackageError, match="delivered still changed"):
+        v2_package._still_bar_analysis(event, preparation, artifact, (1920, 1080))
 
 
 def _music_package_case(

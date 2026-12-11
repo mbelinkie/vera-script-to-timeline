@@ -169,6 +169,7 @@ def analyze_media(
     used_range: tuple[float, float],
     *,
     timeline_size: tuple[int, int] | None = None,
+    fit_geometry: bool = False,
     ffmpeg: str = "ffmpeg",
     ffprobe: str = "ffprobe",
 ) -> CropDetection:
@@ -287,7 +288,7 @@ def analyze_media(
         )
 
     assessment = evaluate_crop_samples(
-        probe.size, timeline_size, probe.color_range, samples
+        probe.size, timeline_size, probe.color_range, samples, fit_geometry=fit_geometry
     )
     if not assessment.accepted:
         return _refused(
@@ -323,6 +324,8 @@ def evaluate_crop_samples(
     timeline_size: tuple[int, int] | None,
     color_range: str,
     samples: Sequence[CropFrameSample],
+    *,
+    fit_geometry: bool = False,
 ) -> CropAssessment:
     """Apply the deterministic R3-R8 confidence rules to frame evidence."""
     width, height = _positive_size(source_size, "source_size")
@@ -354,11 +357,26 @@ def evaluate_crop_samples(
         return CropAssessment(None, "not_flat_black", None)
 
     geometry_reason = _geometry_refusal(
-        reference_rect, source_size, check_coverage=False
+        reference_rect,
+        source_size,
+        check_coverage=False,
+        require_symmetry=not fit_geometry,
     )
     if geometry_reason is not None:
         return CropAssessment(None, geometry_reason, None)
-    zoom = _zoom_for_samples(informative, reference_rect, source_size)
+    if fit_geometry and timeline_size is not None:
+        # A stable edge can still vary by a few pixels. Frame the area shared
+        # by every informative sample so an occasional bar cannot peek through.
+        left = max(sample.active_rect.x for sample in informative)
+        top = max(sample.active_rect.y for sample in informative)
+        right = min(sample.active_rect.right for sample in informative)
+        bottom = min(sample.active_rect.bottom for sample in informative)
+        reference_rect = CropRect(left, top, right - left, bottom - top)
+        if _geometry_refusal(reference_rect, source_size, require_symmetry=False):
+            return CropAssessment(None, "invalid_geometry", None)
+        zoom, _, _ = fit_framing(source_size, timeline_size, reference_rect)
+    else:
+        zoom = _zoom_for_samples(informative, reference_rect, source_size)
     if zoom > MAX_ZOOM:
         return CropAssessment(None, "zoom_exceeds_limit", zoom)
     if (
@@ -366,7 +384,9 @@ def evaluate_crop_samples(
         or reference_rect.height / height < MIN_DIMENSION_COVERAGE
     ):
         return CropAssessment(None, "invalid_geometry", zoom)
-    if timeline_size is None or not _same_aspect(source_size, timeline_size):
+    if timeline_size is None or (
+        not fit_geometry and not _same_aspect(source_size, timeline_size)
+    ):
         return CropAssessment(None, "route_unproven", zoom)
     return CropAssessment(reference_rect, None, zoom)
 
@@ -762,7 +782,11 @@ def _informative_rects_stable(
 
 
 def _geometry_refusal(
-    rect: CropRect, size: tuple[int, int], *, check_coverage: bool = True
+    rect: CropRect,
+    size: tuple[int, int],
+    *,
+    check_coverage: bool = True,
+    require_symmetry: bool = True,
 ) -> str | None:
     width, height = size
     spans_width = rect.x == 0 and rect.right == width
@@ -784,7 +808,7 @@ def _geometry_refusal(
     minimum_bar = max(MIN_BAR_SIZE_PX, math.ceil(dimension * MIN_BAR_SIZE_RATIO))
     if min(first_bar, second_bar) < minimum_bar:
         return "invalid_geometry"
-    if abs(first_bar - second_bar) > symmetry_tolerance:
+    if require_symmetry and abs(first_bar - second_bar) > symmetry_tolerance:
         return "invalid_geometry"
     return None
 
@@ -893,6 +917,20 @@ def crop_to_fill_transform(
         offset_x=output_width / 2 - center_x * source_width * output_scale,
         offset_y=output_height / 2 - center_y * source_height * output_scale,
     )
+
+
+def fit_framing(
+    source_size: tuple[int, int],
+    timeline_size: tuple[int, int],
+    active_rect: CropRect,
+) -> tuple[float, float, float]:
+    """Return uniform zoom, rightward and upward translation for a Fit canvas."""
+    candidate = crop_to_fill_transform(source_size, timeline_size, active_rect)
+    zoom = _round_zoom_up(candidate.zoom)
+    scale = candidate.output_scale * zoom / candidate.zoom
+    pan = (source_size[0] / 2 - active_rect.x - active_rect.width / 2) * scale
+    tilt = (active_rect.y + active_rect.height / 2 - source_size[1] / 2) * scale
+    return zoom, pan, tilt
 
 
 def _positive_size(size: tuple[int, int], label: str) -> tuple[int, int]:

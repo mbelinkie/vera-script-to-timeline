@@ -3655,8 +3655,12 @@ def test_fractional_multiframe_video_still_refuses_before_adapter(
     assert adapter_called is False
 
 
-@pytest.mark.parametrize("decision", [None, "skip", "apply"])
-def test_video_bar_removal_only_writes_a_qualified_apply(decision: str | None) -> None:
+@pytest.mark.parametrize(
+    ("decision", "pan"), [(None, 0.0), ("skip", 0.0), ("apply", 0.0), ("apply", 36.5)]
+)
+def test_video_bar_removal_only_writes_a_qualified_apply(
+    decision: str | None, pan: float
+) -> None:
     properties = {"ZoomX": 1.0, "ZoomY": 1.0, "Pan": 0.0, "Tilt": 0.0}
     writes: list[tuple[str, float]] = []
 
@@ -3696,14 +3700,20 @@ def test_video_bar_removal_only_writes_a_qualified_apply(decision: str | None) -
         "pictureTreatment": None,
     }
     if decision == "apply":
-        event["barRemoval"] = {"decision": "apply", "zoom": 1.25}
+        event["barRemoval"] = {
+            "decision": "apply",
+            "zoom": 1.25,
+            "pan": pan,
+            "tilt": 0.0,
+        }
     elif decision == "skip":
         event["barRemoval"] = {"decision": "skip", "reason": "explicit_framing"}
 
     adapter.place_event(event)
 
     if decision == "apply":
-        assert writes == [("ZoomX", 1.25), ("ZoomY", 1.25)]
+        position_writes = [("Pan", pan)] if pan else []
+        assert writes == [("ZoomX", 1.25), ("ZoomY", 1.25), *position_writes]
         assert adapter.expected_properties["clip-event"] == properties
     else:
         assert writes == []

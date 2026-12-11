@@ -463,8 +463,9 @@ def _checked_frozen(
 def project_bar_results(evidence: dict[str, Any], build_id: str) -> dict[str, Any]:
     """Only the bounded, path-free projection of already verified evidence."""
     rows = evidence.get("events")
+    version = evidence.get("schemaVersion")
     if (
-        evidence.get("schemaVersion") != "encoded-bars-evidence/v1"
+        version not in ("encoded-bars-evidence/v1", "encoded-bars-evidence/v2")
         or evidence.get("buildId") != build_id
         or not isinstance(rows, list)
         or len(rows) > 2000
@@ -473,6 +474,9 @@ def project_bar_results(evidence: dict[str, Any], build_id: str) -> dict[str, An
     changed: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
     seen: set[str] = set()
+    apply_fields = {"decision", "zoom"}
+    if version == "encoded-bars-evidence/v2":
+        apply_fields.update(("pan", "tilt"))
     for row in rows:
         if not isinstance(row, dict):
             raise AgentTransportRefusal("invalid verified bar row")
@@ -493,7 +497,12 @@ def project_bar_results(evidence: dict[str, Any], build_id: str) -> dict[str, An
         zoom, reason = decision.get("zoom"), decision.get("reason")
         if (
             decision.get("decision") == "apply"
-            and set(decision) == {"decision", "zoom"}
+            and set(decision) == apply_fields
+            and all(
+                type(decision[key]) in (int, float)
+                and -float("inf") < decision[key] < float("inf")
+                for key in apply_fields - {"decision", "zoom"}
+            )
             and (type(zoom) is int or type(zoom) is float)
             and 1 < zoom <= 1.4
         ):

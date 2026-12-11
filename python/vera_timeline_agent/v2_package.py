@@ -21,6 +21,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from decimal import Decimal
 from fractions import Fraction
+from io import BytesIO
 from itertools import pairwise
 from json import encoder as json_encoder
 from json.encoder import encode_basestring, encode_basestring_ascii
@@ -29,10 +30,12 @@ from time import perf_counter
 from typing import Any, cast
 
 import jsonschema  # type: ignore[import-untyped]
+import numpy as np
 import opentimelineio as otio  # type: ignore[import-untyped]
+from PIL import Image
 from referencing import Registry, Resource
 
-from vera_timeline_agent import cropdetect, native_image_motion
+from vera_timeline_agent import cropdetect, native_image_motion, still_cropdetect
 from vera_timeline_agent.build_jobs import BuildJobError
 from vera_timeline_agent.lower_third_native import (
     StudioGraphicError,
@@ -82,6 +85,7 @@ OTIO_FILENAME = "timeline.otio"
 VERIFICATION_FILENAME = "package-verification.json"
 ENCODED_BARS_FILENAME = "encoded-bars.json"
 ENCODED_BARS_SCHEMA_VERSION = "encoded-bars-evidence/v1"
+ENCODED_BARS_FIT_SCHEMA_VERSION = "encoded-bars-evidence/v2"
 VIEW_SCHEMA_VERSION = "resolve-native-view/v2"
 VERIFICATION_SCHEMA_VERSION = "v2-package-verification/v1"
 _HASH_PREFIX = "sha256:"
@@ -3240,7 +3244,7 @@ def _delivery_view(
     encoded_bars_evidence: JsonObject | None = None,
 ) -> JsonObject:
     encoded_bars_evidence = _validate_encoded_bars_evidence(
-        manifest, dependencies, prepared, encoded_bars_evidence
+        manifest, dependencies, prepared, artifacts, encoded_bars_evidence
     )
     events = cast(list[JsonObject], manifest["events"])
     source_records = _unique_by_id(manifest.get("sources"), "source")
@@ -3443,8 +3447,8 @@ def _delivery_view(
                 projected["barRemoval"] = {
                     "decision": "apply",
                     "zoom": decision["zoom"],
-                    "pan": 0.0,
-                    "tilt": 0.0,
+                    "pan": decision.get("pan", 0.0),
+                    "tilt": decision.get("tilt", 0.0),
                     "detectionHash": row["recordHash"],
                 }
             else:
@@ -4040,10 +4044,54 @@ def _encoded_bars_color_range(
     intent: JsonObject, preparation: _Preparation
 ) -> str | None:
     if intent.get("mode") == "detect_and_fill":
+        if preparation.record["deliveredProbe"].get("kind") == "image":
+            return "pc"
         value = _delivered_probe_video(preparation).get("color_range")
         if value in ("tv", "pc"):
             return cast(str, value)
     return None
+
+
+def _still_bar_analysis(
+    event: JsonObject,
+    preparation: _Preparation,
+    artifact: _InputArtifact,
+    timeline_size: tuple[int, int],
+) -> tuple[JsonObject | None, JsonObject]:
+    probe = preparation.record["deliveredProbe"]
+    binding = preparation.record["binding"]
+    if (
+        binding["originalSource"]["contentHash"] != artifact.content_hash
+        or probe.get("codec") != "png"
+    ):
+        return None, {"decision": "skip", "reason": "still_source_unproven"}
+    treatment = event.get("pictureTreatment") or {}
+    if (
+        treatment.get("framingPolicy") != "cover"
+        or treatment.get("imageMotion") != native_image_motion.DEFAULT_IMAGE_MOTION
+    ):
+        return None, {"decision": "skip", "reason": "motion_route_unproven"}
+    size = (probe["width"], probe["height"])
+    if size[0] * timeline_size[1] != size[1] * timeline_size[0]:
+        return None, {"decision": "skip", "reason": "still_aspect_unproven"}
+    if artifact.origin.stat().st_size > native_image_motion.MAX_STILL_PNG_BYTES:
+        return None, {"decision": "skip", "reason": "still_source_unproven"}
+    raw = artifact.origin.read_bytes()
+    if _hash_bytes(raw) != artifact.content_hash:
+        raise _SuppliedHashMismatch("delivered still changed before bar analysis")
+    with Image.open(BytesIO(raw)) as image:
+        if image.mode != "RGB" or image.size != size:
+            return None, {"decision": "skip", "reason": "still_source_unproven"}
+        assessment = still_cropdetect.detect_still_crop(np.asarray(image), "pc")
+    analysis = asdict(assessment)
+    if assessment.active_rect is None:
+        return analysis, {"decision": "skip", "reason": assessment.refusal_reason}
+    zoom, pan, tilt = cropdetect.fit_framing(
+        size, timeline_size, assessment.active_rect
+    )
+    if zoom > cropdetect.MAX_ZOOM:
+        return analysis, {"decision": "skip", "reason": "zoom_exceeds_limit"}
+    return analysis, {"decision": "apply", "zoom": zoom, "pan": pan, "tilt": tilt}
 
 
 def _make_encoded_bars_evidence(
@@ -4052,6 +4100,7 @@ def _make_encoded_bars_evidence(
     prepared: Mapping[str, _Preparation],
     artifacts: Mapping[str, _InputArtifact],
     *,
+    fit_geometry: bool = False,
     timing: _PackageSubtimings | None = None,
 ) -> JsonObject | None:
     """Analyze eligible clips once, before the view is frozen and Resolve runs."""
@@ -4141,6 +4190,13 @@ def _make_encoded_bars_evidence(
         analysis_tool_hash: str | None = None
         if intent.get("mode") == "keep":
             decision = {"decision": "skip", "reason": intent["reason"]}
+        elif (
+            fit_geometry and preparation.record["deliveredProbe"].get("kind") == "image"
+        ):
+            with _measure(timing, "still bar detection"):
+                analysis, decision = _still_bar_analysis(
+                    event, preparation, source_artifact, timeline_size
+                )
         elif has_native_otio_route:
             decision = {
                 "decision": "skip",
@@ -4169,6 +4225,7 @@ def _make_encoded_bars_evidence(
                         source_artifact.origin,
                         used_range,
                         timeline_size=timeline_size,
+                        fit_geometry=fit_geometry,
                         ffmpeg=analyzer_tool.ffmpeg,
                         ffprobe=analyzer_tool.ffprobe,
                     )
@@ -4184,8 +4241,13 @@ def _make_encoded_bars_evidence(
                         "decision": "skip",
                         "reason": "probe_mismatch",
                     }
-                elif detection.accepted and detection.zoom is not None:
+                elif detection.active_rect is not None and detection.zoom is not None:
                     decision = {"decision": "apply", "zoom": detection.zoom}
+                    if fit_geometry:
+                        _, pan, tilt = cropdetect.fit_framing(
+                            detection.source_size, timeline_size, detection.active_rect
+                        )
+                        decision.update(pan=pan, tilt=tilt)
                 else:
                     decision = {
                         "decision": "skip",
@@ -4215,7 +4277,11 @@ def _make_encoded_bars_evidence(
         row["recordHash"] = _hash_bytes(_canonical_json(row))
         rows.append(row)
     return {
-        "schemaVersion": ENCODED_BARS_SCHEMA_VERSION,
+        "schemaVersion": (
+            ENCODED_BARS_FIT_SCHEMA_VERSION
+            if fit_geometry
+            else ENCODED_BARS_SCHEMA_VERSION
+        ),
         "buildId": manifest["buildId"],
         "manifestId": manifest["id"],
         "detectorVersion": cropdetect.DETECTOR_VERSION,
@@ -4228,6 +4294,7 @@ def _validate_encoded_bars_evidence(
     manifest: JsonObject,
     dependencies: JsonObject,
     prepared: Mapping[str, _Preparation],
+    artifacts: Mapping[str, _InputArtifact],
     evidence: object,
 ) -> JsonObject | None:
     """Check the frozen detector binding and pure geometry without decoding again."""
@@ -4246,8 +4313,12 @@ def _validate_encoded_bars_evidence(
         "events",
     }:
         raise _error("bar-removal evidence is missing or malformed")
+    fit_geometry = evidence.get("schemaVersion") == ENCODED_BARS_FIT_SCHEMA_VERSION
     if (
-        evidence.get("schemaVersion") != ENCODED_BARS_SCHEMA_VERSION
+        (
+            not fit_geometry
+            and evidence.get("schemaVersion") != ENCODED_BARS_SCHEMA_VERSION
+        )
         or evidence.get("buildId") != manifest.get("buildId")
         or evidence.get("manifestId") != manifest.get("id")
         or evidence.get("detectorVersion") != cropdetect.DETECTOR_VERSION
@@ -4357,6 +4428,20 @@ def _validate_encoded_bars_evidence(
                     f"bar-removal evidence {event_id} ignores authored framing"
                 )
             continue
+        if fit_geometry and binding.record["deliveredProbe"].get("kind") == "image":
+            artifact = artifacts.get(f"source:{source_id}")
+            if artifact is None or artifact.content_hash != row.get("deliveredHash"):
+                raise _error(
+                    f"bar-removal still {event_id} has no bound delivered asset"
+                )
+            if row["analysisToolHash"] is not None or (
+                analysis,
+                decision,
+            ) != _still_bar_analysis(event, binding, artifact, timeline_size):
+                raise _error(
+                    f"bar-removal still {event_id} differs from the delivered picture"
+                )
+            continue
         if analysis is None:
             if (
                 set(decision) != {"decision", "reason"}
@@ -4393,6 +4478,7 @@ def _validate_encoded_bars_evidence(
             (source_start, source_end),
             timeline_size,
             color_range,
+            fit_geometry=fit_geometry,
         )
     return evidence
 
@@ -4406,6 +4492,8 @@ def _validate_encoded_bars_analysis(
     source_range: tuple[int, int],
     timeline_size: tuple[int, int],
     color_range: str | None,
+    *,
+    fit_geometry: bool = False,
 ) -> None:
     expected_keys = {
         "source_size",
@@ -4495,12 +4583,20 @@ def _validate_encoded_bars_analysis(
             "height",
         }:
             raise _error(f"bar-removal analysis {event_id} has invalid active bounds")
+        source_dimensions = cast(tuple[int, int], source_size)
         assessment = cropdetect.evaluate_crop_samples(
-            cast(tuple[int, int], source_size),
+            source_dimensions,
             timeline_size,
             cast(str, analysis["color_range"]),
             samples,
+            fit_geometry=fit_geometry,
         )
+        expected_decision: JsonObject = {"decision": "apply", "zoom": zoom}
+        if fit_geometry and assessment.active_rect is not None:
+            _, pan, tilt = cropdetect.fit_framing(
+                source_dimensions, timeline_size, assessment.active_rect
+            )
+            expected_decision.update(pan=pan, tilt=tilt)
         stride = max(1, round(float(rate) / cropdetect.SAMPLE_RATE_FPS))
         if (
             analysis.get("source_frame_count") != end - start
@@ -4516,7 +4612,7 @@ def _validate_encoded_bars_analysis(
             or asdict(assessment.active_rect) != active_value
             or assessment.zoom != zoom
             or refusal is not None
-            or decision != {"decision": "apply", "zoom": zoom}
+            or decision != expected_decision
         ):
             raise _error(f"bar-removal analysis {event_id} does not justify its zoom")
     elif (
