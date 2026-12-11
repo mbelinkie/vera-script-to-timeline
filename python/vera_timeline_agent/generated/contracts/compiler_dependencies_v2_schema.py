@@ -234,6 +234,15 @@ type EntityId = script_document_v2_schema.EntityId
 type ContentHash = script_document_v2_schema.ContentHash
 
 
+class QuoteBoxTemplateBindingV2(TypedDict):
+    projectId: EntityId
+    projectRevisionId: str
+    settingSha256: str
+    packageDigest: str
+    profileDigest: str
+    receiptDigest: str
+
+
 class BuildIdentityV2(TypedDict):
     buildId: EntityId
     manifestId: EntityId
@@ -739,6 +748,7 @@ class CompilerDependenciesV2(TypedDict):
     presenterAlignmentResolutions: list[PresenterAlignmentResolutionV1]
     lowerThirdTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateRevision: NotRequired[ContentHash | None]
+    quoteBoxTemplateBindings: NotRequired[list[QuoteBoxTemplateBindingV2]]
     narrationBoundaryEvidence: NotRequired[list[NarrationBoundaryEvidenceV1]]
     narrationQuietGapEvidence: NotRequired[list[NarrationQuietGapEvidenceV1]]
     graphicProvenanceSnapshots: NotRequired[list[GraphicProvenanceSnapshot]]

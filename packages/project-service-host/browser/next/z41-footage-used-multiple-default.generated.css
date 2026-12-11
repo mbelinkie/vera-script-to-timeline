@@ -12,6 +12,10 @@
   background-size: cover;
   box-shadow: none;
   flex-basis: auto;
+  outline-color: rgb(196, 155, 80);
+  outline-offset: 2px;
+  outline-style: solid;
+  outline-width: 2px;
 }
 [data-df-lift="z41-footage-used-multiple-default"][data-df-variant="1280x800"] [data-df-node="0.0.1"] {
   transform-origin: 99px 29.5469px;
