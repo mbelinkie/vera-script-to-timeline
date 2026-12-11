@@ -26,6 +26,7 @@ import {
   compareRgba,
   compareStructure,
   exceptionsFor,
+  inRectangles,
   loadFidelityInputs,
   maskRectangles,
   stageDesign,
@@ -617,8 +618,11 @@ export function decideSelfRender({ firstSecond, thirdFirst = null, thirdSecond =
   };
 }
 
-/** #122 evidence images: a 50/50 overlay and a magenta difference mask. */
-export function evidenceImages(source, candidate) {
+/**
+ * #122 evidence images: a 50/50 overlay and a magenta difference mask. Pixels only
+ * one side has are red or blue, unless an approved exception's rectangles mask them (#1449).
+ */
+export function evidenceImages(source, candidate, rectangles = []) {
   const width = Math.max(source.width, candidate.width);
   const height = Math.max(source.height, candidate.height);
   const overlay = blankPng(width, height, [242, 243, 245]);
@@ -629,6 +633,7 @@ export function evidenceImages(source, candidate) {
       const inSource = x < source.width && y < source.height;
       const inCandidate = x < candidate.width && y < candidate.height;
       if (!inSource || !inCandidate) {
+        if (!inSource && !inCandidate || inRectangles(rectangles, x, y)) continue;
         const color = inSource ? [222, 57, 57] : [55, 114, 220];
         overlay.data.set([...color, 255], outputOffset);
         diff.data.set([...color, 255], outputOffset);
@@ -655,7 +660,7 @@ export function evidenceImages(source, candidate) {
 }
 
 /** Compare two captures of the same region at all three levels. */
-function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], sizes = [] } = {}) {
+export function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], sizes = [] } = {}) {
   const leftPng = rectangles.length ? maskRectangles(left.base.png, rectangles) : left.base.png;
   const rightPng = rectangles.length ? maskRectangles(right.base.png, rectangles) : right.base.png;
   const pixels = compareRgba(leftPng, rightPng, { sizes, rectangles });
@@ -682,7 +687,7 @@ function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], 
   });
   const stable = left.base.stable && right.base.stable;
   const pass = stable && pixels.pixelIdentical && structure.match && routes.every((route) => route.pass);
-  return { pass, stable, pixels, structure, routes, images: evidenceImages(leftPng, rightPng) };
+  return { pass, stable, pixels, structure, routes, images: evidenceImages(leftPng, rightPng, rectangles) };
 }
 
 function summarize(comparison) {

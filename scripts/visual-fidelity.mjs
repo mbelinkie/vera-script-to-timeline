@@ -70,7 +70,7 @@ export function acceptedSize(sizes, design, app) {
     size.app.width === app.width && size.app.height === app.height);
 }
 
-const inRectangles = (rectangles, x, y) =>
+export const inRectangles = (rectangles, x, y) =>
   rectangles.some((r) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
 
 /**
@@ -78,7 +78,8 @@ const inRectangles = (rectangles, x, y) =>
  * exception names both exact sizes (`sizes`, source = design, candidate = app).
  * Then the images are compared top-left aligned over the larger box: the overlap
  * exactly, and every pixel only one side has counts as changed unless one of the
- * exception's `rectangles` covers it. No tolerance anywhere.
+ * exception's `rectangles` covers it. A corner neither side has (narrower and
+ * taller) has nothing to compare and is skipped. No tolerance anywhere.
  */
 export function compareRgba(source, candidate, { sizes = [], rectangles = [] } = {}) {
   const size = source.width === candidate.width && source.height === candidate.height ?
@@ -101,8 +102,10 @@ export function compareRgba(source, candidate, { sizes = [], rectangles = [] } =
   for (let pixel = 0; pixel < pixels; pixel += 1) {
     const x = pixel % width;
     const y = Math.floor(pixel / width);
-    if (x >= source.width || y >= source.height || x >= candidate.width || y >= candidate.height) {
-      if (!inRectangles(rectangles, x, y)) changedPixels += 1;
+    const inSource = x < source.width && y < source.height;
+    const inCandidate = x < candidate.width && y < candidate.height;
+    if (!inSource || !inCandidate) {
+      if ((inSource || inCandidate) && !inRectangles(rectangles, x, y)) changedPixels += 1;
       continue;
     }
     const sourceOffset = (y * source.width + x) * 4;

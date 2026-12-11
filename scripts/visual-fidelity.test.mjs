@@ -266,6 +266,12 @@ test("an approved exact size lets a size difference compare; any other size stil
   // Sides swapped do not match either: the design side is the first image.
   assert.equal(compareRgba(flat(300, 135), design, { sizes: allowed.sizes, rectangles: [strip] }).geometryMatch, false);
 
+  // Narrower and taller: both one-sided strips need masks; the corner neither side has is skipped.
+  const corner = { design: { width: 300, height: 120 }, app: { width: 285, height: 135 } };
+  const strips = [{ x: 285, y: 0, width: 15, height: 120 }, { x: 0, y: 120, width: 285, height: 15 }];
+  assert.equal(compareRgba(design, flat(285, 135), { sizes: [corner], rectangles: strips }).pixelIdentical, true);
+  assert.equal(compareRgba(design, flat(285, 135), { sizes: [corner], rectangles: strips.slice(1) }).changedPixels, 15 * 120);
+
   // No size exception: a size difference fails exactly as before.
   assert.deepEqual(compareRgba(design, flat(300, 135), { rectangles: [strip] }), compareRgba(design, flat(300, 135)));
   assert.deepEqual(compareRgba(design, flat(300, 135)), {

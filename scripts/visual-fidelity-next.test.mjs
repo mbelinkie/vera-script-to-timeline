@@ -6,7 +6,7 @@ import http from "node:http";
 import { test } from "node:test";
 import { chromium } from "playwright";
 import { setImmediate as tick } from "node:timers/promises";
-import { LAUNCH_ARGS, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, startSeededApp } from "./visual-fidelity-capture.mjs";
+import { LAUNCH_ARGS, compareCaptures, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, startSeededApp } from "./visual-fidelity-capture.mjs";
 import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
 
 const seeded = { origin: "http://127.0.0.1:41234", projectId: "c7120289-0914-5a17-a07c-00c5e7ce3dff", saved: { revision: 119 } };
@@ -253,4 +253,19 @@ test("concurrent app pages keep their own clocks", async () => {
     server.closeAllConnections();
     server.close();
   }
+});
+
+test("a capture comparison uses the exception's approved size and paints a masked strip as unchanged (#1449)", () => {
+  const flat = (width, height) => ({ width, height, data: new Uint8Array(width * height * 4).fill(255) });
+  const capture = (png) => ({ base: { png, structure: [], stable: true }, routes: [] });
+  const size = { design: { width: 4, height: 2 }, app: { width: 4, height: 3 } };
+  const strip = { x: 0, y: 2, width: 4, height: 1 };
+  const design = capture(flat(4, 2));
+  const app = capture(flat(4, 3));
+  const accepted = compareCaptures(design, app, { sizes: [size], rectangles: [strip] });
+  assert.equal(accepted.pass, true);
+  assert.deepEqual(accepted.pixels.acceptedSize, size);
+  assert.deepEqual([...accepted.images.diff.data.subarray(8 * 4, 9 * 4)], [246, 247, 248, 255], "a masked strip is not painted as a difference");
+  assert.equal(compareCaptures(design, app, { rectangles: [strip] }).pixels.geometryMatch, false, "no size exception: still a size difference");
+  assert.equal(compareCaptures(design, capture(flat(4, 4)), { sizes: [size], rectangles: [strip] }).pass, false, "any other size fails");
 });
