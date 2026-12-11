@@ -699,3 +699,63 @@ def test_still_credit_compiles_packages_and_verifies_real_graphic(
         assert graphic.mode == "RGBA"
         assert graphic.getchannel("A").getextrema() == (0, 255)
     assert attest_package_v2(built.project_root, tmp_path / "attestation.json").exists()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("moved", [False, True], ids=["removed", "later-slot"])
+def test_quote_without_covering_research_background(
+    quote_case: Any, moved: bool
+) -> None:
+    case = quote_case
+    set_quote_background_intentional(case, research=True)
+    document, dependencies, manifest, report = [
+        json.loads(path.read_text())
+        for path in (
+            case.document_path,
+            case.dependencies_path,
+            case.manifest_path,
+            case.report_path,
+        )
+    ]
+    block = document["activeDraft"]["blocks"][0]
+    overlays = block["overlayEvents"]
+    slots = block["primaryVisualSequence"]["slots"]
+    if moved:
+        later = copy.deepcopy(slots[0])
+        later.update(
+            id=str(uuid4()),
+            relation={"kind": "sequential"},
+            boundaryBefore={
+                "kind": "spoken_word",
+                "anchor": overlays[1]["timing"]["start"]["anchor"],
+            },
+        )
+        slots.append(later)
+    slots[0]["payload"].update(
+        payloadId=str(uuid4()),
+        pictureKind="intentional_placeholder",
+        source={"kind": "intentional_placeholder", "text": "Opening"},
+    )
+    del overlays[1:]
+    _refresh_document_closure(document, dependencies, manifest, report)
+    case.document_path.write_bytes(canonical_json_bytes(document))
+    case.dependencies_path.write_bytes(canonical_json_bytes(dependencies))
+    result = _compile_case(case)
+    assert result["report"]["diagnostics"] == []
+    assert result["report"]["summary"]["placeholderCount"] == int(moved)
+    timeline = result["manifest"]["timeline"]
+    for event in result["manifest"]["events"]:
+        if event["kind"] == "placeholder":
+            path = case.document_path.parent / (event["eventId"] + ".png")
+            path.write_bytes(
+                render_placeholder_slate(
+                    event["pictureTreatment"]["text"],
+                    timeline["width"],
+                    timeline["height"],
+                )
+            )
+            case.media_paths["event:" + event["eventId"]] = path
+    built = case.build()
+    assert verify_v2_package(built.project_root).event_count == len(
+        result["manifest"]["events"]
+    )
