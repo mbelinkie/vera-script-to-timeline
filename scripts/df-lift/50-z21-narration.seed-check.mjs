@@ -25,8 +25,11 @@ function canonicalCamera(saved) {
 async function assertSavedProse(next, saved, camera, state, viewport) {
   const rows = saved.document.activeDraft.blocks.filter(block =>
     block.type === "narration" || block.type === "direction");
-  const actual = await next.locator("#next-narration [data-prose]").evaluateAll(elements =>
-    elements.map(el => {
+  const actual = await next.locator("#next-narration [data-prose]").evaluateAll(async (elements,rows) => {
+    const { locateWord } = await import("/next/narration-region.js");
+    return elements.map((el,index) => {
+      const row = rows[index];
+      const tokens = row.type === "direction" || row.plainDirection ? [] : row.tokens;
       // Lifted prose has transparent wrappers. Check the actual opaque surface
       // behind each text run, rather than merely whether its DOM box is visible.
       const contrast = element => {
@@ -63,19 +66,22 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
         runContrasts: [...el.querySelectorAll("span")].filter(span =>
           [...span.childNodes].some(node => node.nodeType === 3 && node.textContent.trim()))
           .map(span => contrast(span)),
-        words: [...el.querySelectorAll("[data-w]")].map(word => {
-          // r36: a word carries its trailing space in its own style.
-          let gap = word.nextElementSibling;
-          while (gap?.hasAttribute("data-cap")) gap = gap.nextElementSibling;
-          const space = gap && !gap.hasAttribute("data-w") && /^ +$/u.test(gap.textContent) ? getComputedStyle(gap) : null;
+        words: tokens.map(({id,value}) => {
+          const {node,offset} = locateWord(el,id);
+          const word = node.parentElement;
+          const end = offset + value.length;
+          const gap = word.nextElementSibling;
+          const space = node.data[end] === " " ? getComputedStyle(word) :
+            gap && /^ +$/u.test(gap.textContent) ? getComputedStyle(gap) : null;
           return {
-            id: word.getAttribute("data-w"), text: word.textContent,
+            id, text: node.data.slice(offset,end),
             weight: getComputedStyle(word).fontWeight, style: getComputedStyle(word).fontStyle,
             space: space && [space.fontWeight, space.fontStyle],
           };
         }),
       };
-    }));
+    });
+  }, rows);
   assert.deepEqual(actual.map(row => [row.id, row.text]), rows.map(row => [row.id, row.text]));
   // DF-50: a writable session's narration rows are r36's editable textboxes.
   const writable = await next.evaluate(async () => !!(await import("/next/app.js")).currentEdits());
