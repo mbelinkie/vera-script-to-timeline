@@ -292,9 +292,12 @@ def _compiler_json_values(value: object, *, key: str | None = None) -> object:
     if isinstance(value, float):
         if key in {"fullGainDb", "gainDb"} and value == -0.1:
             return value
-        if key in {"focusX", "focusY", "scale"} and math.isfinite(value):
-            # ImageMotionV1 admits finite fractions.  JS canonicalJson writes
-            # integral 1.0 as 1, and other finite decimals unchanged.
+        image_motion_decimal = key in {"focusX", "focusY", "scale"} and math.isfinite(
+            value
+        )
+        presenter_crop_coordinate = key in {"centerX", "centerY"} and 0 <= value <= 1
+        if image_motion_decimal or presenter_crop_coordinate:
+            # JS canonicalJson writes integral 1.0 as 1.
             return int(value) if value.is_integer() and abs(value) < 1e21 else value
         if not math.isfinite(value) or not value.is_integer() or abs(value) > _MAX_SAFE:
             raise _error("compiler hash input is not a schema-supported safe integer")

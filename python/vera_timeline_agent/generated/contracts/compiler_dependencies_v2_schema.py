@@ -46,6 +46,30 @@ class FrameRangeV2(TypedDict):
     endFrame: PositiveSafeInteger
 
 
+class SettingsImageBackgroundV2(TypedDict):
+    mode: Literal["black"]
+
+
+class SettingsImageBackgroundV26(TypedDict):
+    mode: Literal["blurred_copy"]
+
+
+class SettingsImageBackgroundV27(TypedDict):
+    mode: Literal["solid"]
+    color: str
+
+
+type SettingsImageBackgroundV24 = (
+    SettingsImageBackgroundV2 | SettingsImageBackgroundV26 | SettingsImageBackgroundV27
+)
+
+
+class CompilerStillCropV2(TypedDict):
+    zoomPercent: int
+    centerX: float
+    centerY: float
+
+
 class SourceAudioLevelPolicy(TypedDict):
     version: NonEmptyString
     quietGainDb: Literal[-18]
@@ -242,6 +266,12 @@ class CompilerIdentityV2(TypedDict):
     sourceHash: ContentHash
     profileHash: ContentHash
     reportCitationText: NotRequired[Literal["report-citation-text/v1"]]
+
+
+class PresenterFramingV2(TypedDict):
+    stillContentHash: NotRequired[ContentHash]
+    wide: CompilerStillCropV2
+    tight: CompilerStillCropV2
 
 
 class NarrationAudioBindingV2(TypedDict):
@@ -590,6 +620,8 @@ class AuthoringDefaultsV2(TypedDict):
     presenterStill: script_document_v2_schema.PresenterStillReference | None
     imageMotionDefault: NotRequired[script_document_v2_schema.ImageMotionV1]
     hideEncodedBars: NotRequired[bool]
+    imageBackground: NotRequired[SettingsImageBackgroundV24]
+    presenterFraming: NotRequired[PresenterFramingV2]
     sourceAudioLevelPolicy: SourceAudioLevelPolicy
 
 

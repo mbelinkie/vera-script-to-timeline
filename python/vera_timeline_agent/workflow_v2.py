@@ -26,6 +26,7 @@ from time import perf_counter
 from typing import Any, TypeGuard, cast
 
 from . import lower_third_native, native_image_motion, quote_box_native
+from .presenter_still_crop import crop_transform, valid_crop
 from .quote_template_registry import (
     QuoteRegistryError,
     QuoteTemplateRegistry,
@@ -1314,6 +1315,10 @@ def _picture_supported(event_kind: object, picture: object, source_kind: str) ->
             and composition.get("verticalAlignment") == "center"
             and composition.get("backgroundColor") == "#000000"
             and composition.get("motionPreset") == "none"
+            and (
+                "presenterCrop" not in composition
+                or valid_crop(composition["presenterCrop"])
+            )
         )
     if kind == "slate":
         return (
@@ -3018,6 +3023,33 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         compose_as_still = isinstance(
             source_record, Mapping
         ) and _uses_still_composition(event, source_kind)
+        presenter_properties: dict[str, float] = {}
+        picture = event.get("pictureTreatment")
+        if isinstance(picture, Mapping) and picture.get("kind") == "still":
+            composition = picture.get("composition")
+            if isinstance(composition, Mapping) and "presenterCrop" in composition:
+                reference = picture.get("reference")
+                bar_removal = event.get("barRemoval")
+                if not compose_as_still or not isinstance(reference, Mapping):
+                    raise WorkflowV2Error("presenter crop needs a bound still")
+                if (
+                    isinstance(bar_removal, Mapping)
+                    and bar_removal.get("decision") == "apply"
+                ):
+                    raise WorkflowV2Error(
+                        "presenter crop cannot combine with bar removal"
+                    )
+                try:
+                    # crop_transform validates every dimension at runtime.
+                    presenter_properties = crop_transform(
+                        composition["presenterCrop"],
+                        cast(int, reference.get("width")),
+                        cast(int, reference.get("height")),
+                        cast(int, self._v2_timeline.get("width")),
+                        cast(int, self._v2_timeline.get("height")),
+                    )
+                except (ValueError, TypeError) as error:
+                    raise WorkflowV2Error("invalid presenter crop geometry") from error
         marked = False
         try:
             if still_media:
@@ -3094,6 +3126,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 "FlipX": False,
                 "FlipY": False,
             }
+            expected_properties.update(presenter_properties)
         bar_removal = event.get("barRemoval")
         if isinstance(bar_removal, Mapping) and bar_removal.get("decision") == "apply":
             if not getattr(self, "_bar_removal_runtime_enabled", False):

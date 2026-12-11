@@ -2730,7 +2730,55 @@
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-kind=\"heading\"]:first-of-type + [data-z20-kind=\"row\"]"
       },
-      "note": "Whole first row band including both child mounts and strip."
+      "note": "Whole first row band including both child mounts and strip. The frame's own elements (band, both cells, comment marks, strip, row menu) match r36 at both sizes; its height and pixels follow the prose (Z21/Z22), the connector (Z34) and the cards (Z30-Z35) inside it (#1141)."
+    },
+    {
+      "id": "s03.dfz-z20-section.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.role-viewer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] > [data-sechead]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"heading\"]:first-of-type"
+      },
+      "note": "First saved section heading as a Viewer sees it: no section menu. Measured only from a real Viewer session (isViewerState); the seed enrolls one producer."
+    },
+    {
+      "id": "s03.dfz-z20-row-frame.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.role-viewer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] > [data-rowband]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-kind=\"heading\"]:first-of-type + [data-z20-kind=\"row\"]"
+      },
+      "note": "Whole first row band as a Viewer sees it: no row menu, no + Comment on row. Measured only from a real Viewer session (isViewerState); the seed enrolls one producer."
     },
     {
       "id": "s03.dfz-footer.default",

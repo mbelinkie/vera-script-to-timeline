@@ -72,6 +72,10 @@ def test_independent_attestation_roundtrip_and_media_drift(tmp_path: Path) -> No
     assert loaded.attestation["verifier"]["sourceHashes"][validator_source] == sha256(
         Path(__file__).resolve().parents[1] / validator_source
     )
+    crop_source = "python/vera_timeline_agent/presenter_still_crop.py"
+    assert loaded.attestation["verifier"]["sourceHashes"][crop_source] == sha256(
+        Path(__file__).resolve().parents[1] / crop_source
+    )
     with pytest.raises(ValueError, match="new"):
         attest_package_v2(case.project_root, attestation)
     assert sha256(attestation) == digest
@@ -153,6 +157,7 @@ def test_release_reproducible_and_refuses_overwrite(tmp_path: Path) -> None:
     assert manifest["deliveryVersion"] == "2"
     inventory = {item["path"] for item in manifest["files"]}
     assert any(item.endswith("workflow_v2.py") for item in inventory)
+    assert any(item.endswith("presenter_still_crop.py") for item in inventory)
     assert not any(item.endswith("v2_package.py") for item in inventory)
     with pytest.raises(FileExistsError):
         build_release_v2(tmp_path / "one")
@@ -181,7 +186,7 @@ def test_stdlib_bootstrap_retains_unique_refusals(tmp_path: Path) -> None:
     )
     first, second, third = launch(release), launch(release), launch(release)
     assert first.stdout != second.stdout != third.stdout
-    assert len(list(evidence.glob("started-*.json"))) == 1
+    assert len(list(evidence.glob("started-*.json"))) == 1, first.stdout
     assert len(list(evidence.glob("bootstrap-refusal-*.json"))) == 2
     for replay in (second, third):
         assert json.loads(replay.stdout)["status"] == "workflow_v2_launcher_failed"
@@ -217,7 +222,7 @@ def test_bootstrap_ignores_finder_metadata_but_still_checks_release(
     )
     output = launch(release).stdout
     assert "installed source inventory differs from release" not in output
-    assert len(list(evidence.glob("started-*.json"))) == 1
+    assert len(list(evidence.glob("started-*.json"))) == 1, output
 
 
 @pytest.mark.parametrize(

@@ -29,6 +29,7 @@ TI_RUNTIME_FILES = (
     "transition_delivery_v2.py",
     "workflow_v2_launcher.py",
     "native_image_motion.py",
+    "presenter_still_crop.py",
     "resolve_native_owner.py",
     "workflow_v2_parent.py",
     "quote_box_native.py",
