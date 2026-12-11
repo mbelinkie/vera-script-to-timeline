@@ -1,0 +1,6355 @@
+{
+  "schemaVersion": 1,
+  "issue": 1110,
+  "pass": true,
+  "command": "npm run fidelity:gate",
+  "environment": {
+    "node": "24.19.0",
+    "playwright": "1.63.0",
+    "chromium": "153.0.8010.12",
+    "chromiumRevision": "1243",
+    "platform": "linux",
+    "release": "6.18.44-fc-v1523",
+    "arch": "x64",
+    "deviceScaleFactor": 1,
+    "colorProfile": "sRGB",
+    "lcdText": false,
+    "locale": "en-US",
+    "timezone": "America/New_York",
+    "reducedMotion": "reduce",
+    "fixedTime": "2026-12-04T15:00:00.000Z"
+  },
+  "font": {
+    "interAvailable": true,
+    "widths": {
+      "inter": 658.28125,
+      "fallback": 698.390625
+    }
+  },
+  "references": {
+    "pass": true,
+    "checked": [
+      "s03-r36",
+      "s03-r30",
+      "s03-r29",
+      "tl1104-shell-r2",
+      "tl1104-shell-r3",
+      "f19-compare-r3",
+      "s15-r3",
+      "s16-r6",
+      "s16-youtube-r2",
+      "s17-r10",
+      "s18-r2",
+      "table-card",
+      "research-pages-r5",
+      "s04-s05-prompter",
+      "inbound-123-r2",
+      "clip-breaker",
+      "tl1107-extras-r4",
+      "s01-s03-v3"
+    ],
+    "skipped": [
+      "research-r14: archive-only; pass --archive to check its 3 members",
+      "footage-jump-695: covered-by",
+      "research-producer-controls: unlocated (Plan 2.2: the design file was not located. Spec is specs/active/research-107-producer-controls.md in the Research repo.)"
+    ],
+    "problems": []
+  },
+  "failures": [],
+  "selfRenderRetries": [],
+  "states": [
+    {
+      "state": "tl1104.authoring-producer",
+      "viewport": "1280x800",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Producer",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.header-row1.role-producer",
+        "s03.dfz-z10.header-row1.presence-jonah"
+      ],
+      "image": "1280x800/states/tl1104.authoring-producer/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1280,
+          "height": 800,
+          "pixels": 1024000,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.authoring-editor",
+      "viewport": "1280x800",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Editor",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.header-row1.default"
+      ],
+      "image": "1280x800/states/tl1104.authoring-editor/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1280,
+          "height": 800,
+          "pixels": 1024000,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.authoring-viewer",
+      "viewport": "1280x800",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Viewer · read only",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.header-row1.role-viewer"
+      ],
+      "image": "1280x800/states/tl1104.authoring-viewer/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1280,
+          "height": 800,
+          "pixels": 1024000,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.authoring-long-name",
+      "viewport": "1280x800",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Very long project name",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.header-row1.long-title"
+      ],
+      "image": "1280x800/states/tl1104.authoring-long-name/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1280,
+          "height": 800,
+          "pixels": 1024000,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.authoring-not-available-tip",
+      "viewport": "1280x800",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Invited person hovers Authoring: Not available yet tooltip",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.na-tip.research"
+      ],
+      "image": "1280x800/states/tl1104.authoring-not-available-tip/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1280,
+          "height": 800,
+          "pixels": 1024000,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.other-demoted",
+      "viewport": "1280x800",
+      "screen": "TL1104 Other person",
+      "name": "Demoted while editing · Copy or Discard",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.header-row1.made-viewer"
+      ],
+      "image": "1280x800/states/tl1104.other-demoted/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1280,
+          "height": 800,
+          "pixels": 1024000,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.signin-reconnect-checking",
+      "viewport": "1280x800",
+      "screen": "TL1104 Sign-in",
+      "name": "VERA is back · checking before saving",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.header-row1.sync-hold"
+      ],
+      "image": "1280x800/states/tl1104.signin-reconnect-checking/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1280,
+          "height": 800,
+          "pixels": 1024000,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.signin-unavailable-in-app",
+      "viewport": "1280x800",
+      "screen": "TL1104 Sign-in",
+      "name": "VERA is unavailable · open tab (Jonah)",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.header-row1.sync-offline"
+      ],
+      "image": "1280x800/states/tl1104.signin-unavailable-in-app/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1280,
+          "height": 800,
+          "pixels": 1024000,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.gear-tooltip",
+      "viewport": "1280x800",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Gear hovered: Project settings tooltip",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.gear-tip.default"
+      ],
+      "image": "1280x800/states/tl1104.gear-tooltip/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1280,
+          "height": 800,
+          "pixels": 1024000,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.report-tooltip",
+      "viewport": "1280x800",
+      "screen": "TL1104 Report a problem",
+      "name": "Button · tooltip on hover",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.report-tip.default"
+      ],
+      "image": "1280x800/states/tl1104.report-tooltip/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1280,
+          "height": 800,
+          "pixels": 1024000,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.report-empty",
+      "viewport": "1280x800",
+      "screen": "TL1104 Report a problem",
+      "name": "Panel open · empty",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.report-panel.empty"
+      ],
+      "image": "1280x800/states/tl1104.report-empty/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1280,
+          "height": 800,
+          "pixels": 1024000,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.report-typing",
+      "viewport": "1280x800",
+      "screen": "TL1104 Report a problem",
+      "name": "Typing · Send enabled",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.report-panel.typing"
+      ],
+      "image": "1280x800/states/tl1104.report-typing/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1280,
+          "height": 800,
+          "pixels": 1024000,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.report-sent",
+      "viewport": "1280x800",
+      "screen": "TL1104 Report a problem",
+      "name": "Sent",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.report-panel.sent"
+      ],
+      "image": "1280x800/states/tl1104.report-sent/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1280,
+          "height": 800,
+          "pixels": 1024000,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.report-failed",
+      "viewport": "1280x800",
+      "screen": "TL1104 Report a problem",
+      "name": "Send failed · text kept",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.report-panel.failed"
+      ],
+      "image": "1280x800/states/tl1104.report-failed/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1280,
+          "height": 800,
+          "pixels": 1024000,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.report-offline",
+      "viewport": "1280x800",
+      "screen": "TL1104 Report a problem",
+      "name": "Offline · text kept",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.report-panel.offline"
+      ],
+      "image": "1280x800/states/tl1104.report-offline/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1280,
+          "height": 800,
+          "pixels": 1024000,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.authoring-producer",
+      "viewport": "1024x768",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Producer",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.header-row1.role-producer",
+        "s03.dfz-z10.header-row1.presence-jonah"
+      ],
+      "image": "1024x768/states/tl1104.authoring-producer/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1024,
+          "height": 768,
+          "pixels": 786432,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.authoring-editor",
+      "viewport": "1024x768",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Editor",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.header-row1.default"
+      ],
+      "image": "1024x768/states/tl1104.authoring-editor/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1024,
+          "height": 768,
+          "pixels": 786432,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.authoring-viewer",
+      "viewport": "1024x768",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Viewer · read only",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.header-row1.role-viewer"
+      ],
+      "image": "1024x768/states/tl1104.authoring-viewer/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1024,
+          "height": 768,
+          "pixels": 786432,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.authoring-long-name",
+      "viewport": "1024x768",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Very long project name",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.header-row1.long-title"
+      ],
+      "image": "1024x768/states/tl1104.authoring-long-name/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1024,
+          "height": 768,
+          "pixels": 786432,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.authoring-not-available-tip",
+      "viewport": "1024x768",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Invited person hovers Authoring: Not available yet tooltip",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.na-tip.research"
+      ],
+      "image": "1024x768/states/tl1104.authoring-not-available-tip/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1024,
+          "height": 768,
+          "pixels": 786432,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.other-demoted",
+      "viewport": "1024x768",
+      "screen": "TL1104 Other person",
+      "name": "Demoted while editing · Copy or Discard",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.header-row1.made-viewer"
+      ],
+      "image": "1024x768/states/tl1104.other-demoted/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1024,
+          "height": 768,
+          "pixels": 786432,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.signin-reconnect-checking",
+      "viewport": "1024x768",
+      "screen": "TL1104 Sign-in",
+      "name": "VERA is back · checking before saving",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.header-row1.sync-hold"
+      ],
+      "image": "1024x768/states/tl1104.signin-reconnect-checking/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1024,
+          "height": 768,
+          "pixels": 786432,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.signin-unavailable-in-app",
+      "viewport": "1024x768",
+      "screen": "TL1104 Sign-in",
+      "name": "VERA is unavailable · open tab (Jonah)",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.header-row1.sync-offline"
+      ],
+      "image": "1024x768/states/tl1104.signin-unavailable-in-app/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1024,
+          "height": 768,
+          "pixels": 786432,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.gear-tooltip",
+      "viewport": "1024x768",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Gear hovered: Project settings tooltip",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.gear-tip.default"
+      ],
+      "image": "1024x768/states/tl1104.gear-tooltip/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1024,
+          "height": 768,
+          "pixels": 786432,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.report-tooltip",
+      "viewport": "1024x768",
+      "screen": "TL1104 Report a problem",
+      "name": "Button · tooltip on hover",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.report-tip.default"
+      ],
+      "image": "1024x768/states/tl1104.report-tooltip/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1024,
+          "height": 768,
+          "pixels": 786432,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.report-empty",
+      "viewport": "1024x768",
+      "screen": "TL1104 Report a problem",
+      "name": "Panel open · empty",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.report-panel.empty"
+      ],
+      "image": "1024x768/states/tl1104.report-empty/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1024,
+          "height": 768,
+          "pixels": 786432,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.report-typing",
+      "viewport": "1024x768",
+      "screen": "TL1104 Report a problem",
+      "name": "Typing · Send enabled",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.report-panel.typing"
+      ],
+      "image": "1024x768/states/tl1104.report-typing/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1024,
+          "height": 768,
+          "pixels": 786432,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.report-sent",
+      "viewport": "1024x768",
+      "screen": "TL1104 Report a problem",
+      "name": "Sent",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.report-panel.sent"
+      ],
+      "image": "1024x768/states/tl1104.report-sent/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1024,
+          "height": 768,
+          "pixels": 786432,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.report-failed",
+      "viewport": "1024x768",
+      "screen": "TL1104 Report a problem",
+      "name": "Send failed · text kept",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.report-panel.failed"
+      ],
+      "image": "1024x768/states/tl1104.report-failed/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1024,
+          "height": 768,
+          "pixels": 786432,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    },
+    {
+      "state": "tl1104.report-offline",
+      "viewport": "1024x768",
+      "screen": "TL1104 Report a problem",
+      "name": "Offline · text kept",
+      "design": "tl1104-shell-r3",
+      "governing": "tl1104-shell-r3",
+      "regions": [
+        "s03.dfz-z10.report-panel.offline"
+      ],
+      "image": "1024x768/states/tl1104.report-offline/screen.png",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, identical",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1024,
+          "height": 768,
+          "pixels": 786432,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        }
+      }
+    }
+  ],
+  "results": [
+    {
+      "region": "s03.dfz-z10.header-row1.role-producer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.authoring-producer",
+      "viewport": "1280x800",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1250,
+          "height": 42,
+          "pixels": 52500,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "6309 px changed, 518 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1250,
+          "height": 42,
+          "pixels": 52500,
+          "changedPixels": 6309,
+          "changedPercent": 12.017143,
+          "meanAbsoluteChannelDelta": 7.063822,
+          "maxChannelDelta": 215,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": false,
+          "elements": {
+            "design": 42,
+            "app": 37
+          },
+          "differenceCount": 518,
+          "differences": [
+            {
+              "index": -1,
+              "property": "element count",
+              "design": 42,
+              "app": 37
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "aria.aria-disabled",
+              "app": "true"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 8,
+              "path": "div>div:4",
+              "property": "box.width",
+              "design": 278.14,
+              "app": 156.53
+            },
+            {
+              "index": 11,
+              "path": "div>div:4>span:1",
+              "property": "box.width",
+              "design": 56.27,
+              "app": 48.52
+            },
+            {
+              "index": 13,
+              "path": "div>div:4>span:1>span:1",
+              "property": "box.width",
+              "design": 43.27,
+              "app": 35.52
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "text",
+              "design": "Synced",
+              "app": "Saved"
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "box.width",
+              "design": 43.27,
+              "app": 35.52
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "role",
+              "design": "status",
+              "app": ""
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-hidden",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-label",
+              "design": "Jonah Lee is editing"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.height",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.width",
+              "design": 101.86,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.x",
+              "design": 616.86,
+              "app": 609.11
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.y",
+              "design": 12,
+              "app": 21
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.align-items",
+              "design": "center",
+              "app": "normal"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-bottom-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-left-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-right-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-top-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.display",
+              "design": "flex",
+              "app": "block"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.font-size",
+              "design": "12px",
+              "app": "11.5px"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.font-weight",
+              "design": "500",
+              "app": "600"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.gap",
+              "design": "6px",
+              "app": "normal"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.line-height",
+              "design": "12px",
+              "app": "11.5px"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.outline-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.visibility",
+              "design": "visible",
+              "app": "hidden"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "aria.aria-hidden",
+              "design": "true"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.height",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.width",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.x",
+              "design": 616.86,
+              "app": 609.11
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.y",
+              "design": 12,
+              "app": 21
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.align-items",
+              "design": "center",
+              "app": "normal"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.background-color",
+              "design": "rgb(169, 139, 208)",
+              "app": "rgba(0, 0, 0, 0)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-bottom-color",
+              "design": "rgb(29, 17, 48)",
+              "app": "rgb(231, 228, 221)"
+            }
+          ]
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.header-row1.presence-jonah",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.authoring-producer",
+      "viewport": "1280x800",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1250,
+          "height": 42,
+          "pixels": 52500,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "7025 px changed, 58 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1250,
+          "height": 42,
+          "pixels": 52500,
+          "changedPixels": 7025,
+          "changedPercent": 13.380952,
+          "meanAbsoluteChannelDelta": 8.23033,
+          "maxChannelDelta": 215,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": false,
+          "elements": {
+            "design": 42,
+            "app": 42
+          },
+          "differenceCount": 58,
+          "differences": [
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "aria.aria-disabled",
+              "app": "true"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 8,
+              "path": "div>div:4",
+              "property": "box.width",
+              "design": 278.14,
+              "app": 357.11
+            },
+            {
+              "index": 11,
+              "path": "div>div:4>span:1",
+              "property": "box.width",
+              "design": 56.27,
+              "app": 48.52
+            },
+            {
+              "index": 13,
+              "path": "div>div:4>span:1>span:1",
+              "property": "box.width",
+              "design": 43.27,
+              "app": 35.52
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "text",
+              "design": "Synced",
+              "app": "Saved"
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "box.width",
+              "design": 43.27,
+              "app": 35.52
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-label",
+              "design": "Jonah Lee is editing",
+              "app": "Synthetic participant activity"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.width",
+              "design": 101.86,
+              "app": 188.58
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.x",
+              "design": 616.86,
+              "app": 609.11
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.x",
+              "design": 616.86,
+              "app": 609.11
+            },
+            {
+              "index": 17,
+              "path": "div>div:4>span:2>span:0>span:0",
+              "property": "text",
+              "design": "JL",
+              "app": "SP"
+            },
+            {
+              "index": 17,
+              "path": "div>div:4>span:2>span:0>span:0",
+              "property": "box.width",
+              "design": 10.36,
+              "app": 11.73
+            },
+            {
+              "index": 17,
+              "path": "div>div:4>span:2>span:0>span:0",
+              "property": "box.x",
+              "design": 620.67,
+              "app": 612.23
+            },
+            {
+              "index": 18,
+              "path": "div>div:4>span:2>span:1",
+              "property": "box.width",
+              "design": 77.86,
+              "app": 164.58
+            },
+            {
+              "index": 18,
+              "path": "div>div:4>span:2>span:1",
+              "property": "box.x",
+              "design": 640.86,
+              "app": 633.11
+            },
+            {
+              "index": 19,
+              "path": "div>div:4>span:2>span:1>span:0",
+              "property": "text",
+              "design": "Jonah editing",
+              "app": "Synthetic participant activity"
+            },
+            {
+              "index": 19,
+              "path": "div>div:4>span:2>span:1>span:0",
+              "property": "box.width",
+              "design": 77.86,
+              "app": 164.58
+            },
+            {
+              "index": 19,
+              "path": "div>div:4>span:2>span:1>span:0",
+              "property": "box.x",
+              "design": 640.86,
+              "app": 633.11
+            },
+            {
+              "index": 20,
+              "path": "div>div:4>span:3",
+              "property": "box.x",
+              "design": 730.72,
+              "app": 809.69
+            },
+            {
+              "index": 21,
+              "path": "div>div:4>span:3>span:0",
+              "property": "box.x",
+              "design": 730.72,
+              "app": 809.69
+            },
+            {
+              "index": 22,
+              "path": "div>span:5",
+              "property": "box.width",
+              "design": 152.67,
+              "app": 56.02
+            },
+            {
+              "index": 22,
+              "path": "div>span:5",
+              "property": "box.x",
+              "design": 742.72,
+              "app": 821.69
+            },
+            {
+              "index": 23,
+              "path": "div>div:6",
+              "property": "box.x",
+              "design": 907.39,
+              "app": 889.7
+            },
+            {
+              "index": 24,
+              "path": "div>div:6>button:0",
+              "property": "box.x",
+              "design": 907.39,
+              "app": 889.7
+            },
+            {
+              "index": 25,
+              "path": "div>div:6>button:0>svg:0",
+              "property": "box.x",
+              "design": 915.08,
+              "app": 897.39
+            },
+            {
+              "index": 26,
+              "path": "div>div:6>button:0>svg:0>path:0",
+              "property": "box.x",
+              "design": 918.93,
+              "app": 901.24
+            },
+            {
+              "index": 27,
+              "path": "div>div:6>button:0>svg:0>rect:1",
+              "property": "box.x",
+              "design": 917.83,
+              "app": 900.14
+            },
+            {
+              "index": 28,
+              "path": "div>div:6>button:0>svg:0>path:2",
+              "property": "box.x",
+              "design": 915.63,
+              "app": 897.94
+            },
+            {
+              "index": 29,
+              "path": "div>div:7",
+              "property": "box.x",
+              "design": 945.77,
+              "app": 928.08
+            },
+            {
+              "index": 30,
+              "path": "div>div:7>button:0",
+              "property": "aria.aria-controls",
+              "design": "tl-settings"
+            },
+            {
+              "index": 30,
+              "path": "div>div:7>button:0",
+              "property": "aria.aria-disabled",
+              "app": "true"
+            },
+            {
+              "index": 30,
+              "path": "div>div:7>button:0",
+              "property": "box.x",
+              "design": 945.77,
+              "app": 928.08
+            },
+            {
+              "index": 31,
+              "path": "div>div:7>button:0>span:0",
+              "property": "box.x",
+              "design": 954.77,
+              "app": 937.08
+            },
+            {
+              "index": 32,
+              "path": "div>div:8",
+              "property": "box.x",
+              "design": 988.33,
+              "app": 970.64
+            },
+            {
+              "index": 33,
+              "path": "div>div:8>button:0",
+              "property": "aria.aria-controls",
+              "design": "tl-view"
+            }
+          ]
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.header-row1.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.authoring-editor",
+      "viewport": "1280x800",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1250,
+          "height": 42,
+          "pixels": 52500,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "6571 px changed, 518 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1250,
+          "height": 42,
+          "pixels": 52500,
+          "changedPixels": 6571,
+          "changedPercent": 12.51619,
+          "meanAbsoluteChannelDelta": 6.919771,
+          "maxChannelDelta": 215,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": false,
+          "elements": {
+            "design": 42,
+            "app": 37
+          },
+          "differenceCount": 518,
+          "differences": [
+            {
+              "index": -1,
+              "property": "element count",
+              "design": 42,
+              "app": 37
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "aria.aria-disabled",
+              "app": "true"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 8,
+              "path": "div>div:4",
+              "property": "box.width",
+              "design": 249.77,
+              "app": 138.19
+            },
+            {
+              "index": 11,
+              "path": "div>div:4>span:1",
+              "property": "box.width",
+              "design": 56.27,
+              "app": 48.52
+            },
+            {
+              "index": 13,
+              "path": "div>div:4>span:1>span:1",
+              "property": "box.width",
+              "design": 43.27,
+              "app": 35.52
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "text",
+              "design": "Synced",
+              "app": "Saved"
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "box.width",
+              "design": 43.27,
+              "app": 35.52
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "role",
+              "design": "status",
+              "app": ""
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-hidden",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-label",
+              "design": "Mira Chen is editing"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.height",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.width",
+              "design": 91.83,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.x",
+              "design": 598.52,
+              "app": 590.77
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.y",
+              "design": 12,
+              "app": 21
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.align-items",
+              "design": "center",
+              "app": "normal"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-bottom-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-left-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-right-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-top-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.display",
+              "design": "flex",
+              "app": "block"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.font-size",
+              "design": "12px",
+              "app": "11.5px"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.font-weight",
+              "design": "500",
+              "app": "600"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.gap",
+              "design": "6px",
+              "app": "normal"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.line-height",
+              "design": "12px",
+              "app": "11.5px"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.outline-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.visibility",
+              "design": "visible",
+              "app": "hidden"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "aria.aria-hidden",
+              "design": "true"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.height",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.width",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.x",
+              "design": 598.52,
+              "app": 590.77
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.y",
+              "design": 12,
+              "app": 21
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.align-items",
+              "design": "center",
+              "app": "normal"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.background-color",
+              "design": "rgb(169, 139, 208)",
+              "app": "rgba(0, 0, 0, 0)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-bottom-color",
+              "design": "rgb(29, 17, 48)",
+              "app": "rgb(231, 228, 221)"
+            }
+          ]
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.header-row1.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.authoring-viewer",
+      "viewport": "1280x800",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1250,
+          "height": 42,
+          "pixels": 52500,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": false,
+        "reason": "the seeded /next/ cannot reach state tl1104.authoring-viewer yet (no df-lift state hook)"
+      }
+    },
+    {
+      "region": "s03.dfz-z10.header-row1.long-title",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.authoring-long-name",
+      "viewport": "1280x800",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1250,
+          "height": 42,
+          "pixels": 52500,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "16055 px changed, 535 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1250,
+          "height": 42,
+          "pixels": 52500,
+          "changedPixels": 16055,
+          "changedPercent": 30.580952,
+          "meanAbsoluteChannelDelta": 16.59454,
+          "maxChannelDelta": 222,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": false,
+          "elements": {
+            "design": 42,
+            "app": 37
+          },
+          "differenceCount": 535,
+          "differences": [
+            {
+              "index": -1,
+              "property": "element count",
+              "design": 42,
+              "app": 37
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "aria.aria-disabled",
+              "app": "true"
+            },
+            {
+              "index": 3,
+              "path": "div>h1:2",
+              "property": "box.width",
+              "design": 314.58,
+              "app": 437.08
+            },
+            {
+              "index": 4,
+              "path": "div>h1:2>span:0",
+              "property": "text",
+              "design": "Harbor Lights Explainer: How One Tide Sensor Rewrote the Shoreline Flood Map (Long-form Review Cut)",
+              "app": "Harbor Lights ExplainerHarbor Lights ExplainerHarbor Lights ExplainerHarbor Lights ExplainerHarbor Lights ExplainerHarbor Lights ExplainerHarbor Lights ExplainerHarbor Lights Explainer"
+            },
+            {
+              "index": 4,
+              "path": "div>h1:2>span:0",
+              "property": "box.width",
+              "design": 805.63,
+              "app": 1450.88
+            },
+            {
+              "index": 5,
+              "path": "div>div:3",
+              "property": "box.x",
+              "design": 410.2,
+              "app": 532.7
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "box.x",
+              "design": 411.2,
+              "app": 533.7
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "box.x",
+              "design": 488.78,
+              "app": 611.28
+            },
+            {
+              "index": 8,
+              "path": "div>div:4",
+              "property": "box.width",
+              "design": 278.14,
+              "app": 138.19
+            },
+            {
+              "index": 8,
+              "path": "div>div:4",
+              "property": "box.x",
+              "design": 582.02,
+              "app": 704.52
+            },
+            {
+              "index": 9,
+              "path": "div>div:4>span:0",
+              "property": "aria.aria-label",
+              "design": "Your role: Producer",
+              "app": "Your role: Editor"
+            },
+            {
+              "index": 9,
+              "path": "div>div:4>span:0",
+              "property": "box.width",
+              "design": 71.02,
+              "app": 52.67
+            },
+            {
+              "index": 9,
+              "path": "div>div:4>span:0",
+              "property": "box.x",
+              "design": 595.02,
+              "app": 717.52
+            },
+            {
+              "index": 10,
+              "path": "div>div:4>span:0>span:0",
+              "property": "text",
+              "design": "Producer",
+              "app": "Editor"
+            },
+            {
+              "index": 10,
+              "path": "div>div:4>span:0>span:0",
+              "property": "box.width",
+              "design": 51.02,
+              "app": 32.67
+            },
+            {
+              "index": 10,
+              "path": "div>div:4>span:0>span:0",
+              "property": "box.x",
+              "design": 605.02,
+              "app": 727.52
+            },
+            {
+              "index": 11,
+              "path": "div>div:4>span:1",
+              "property": "box.width",
+              "design": 56.27,
+              "app": 48.52
+            },
+            {
+              "index": 11,
+              "path": "div>div:4>span:1",
+              "property": "box.x",
+              "design": 678.03,
+              "app": 782.19
+            },
+            {
+              "index": 12,
+              "path": "div>div:4>span:1>span:0",
+              "property": "box.x",
+              "design": 678.03,
+              "app": 782.19
+            },
+            {
+              "index": 13,
+              "path": "div>div:4>span:1>span:1",
+              "property": "box.width",
+              "design": 43.27,
+              "app": 35.52
+            },
+            {
+              "index": 13,
+              "path": "div>div:4>span:1>span:1",
+              "property": "box.x",
+              "design": 691.03,
+              "app": 795.19
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "text",
+              "design": "Synced",
+              "app": "Saved"
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "box.width",
+              "design": 43.27,
+              "app": 35.52
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "box.x",
+              "design": 691.03,
+              "app": 795.19
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "role",
+              "design": "status",
+              "app": ""
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-hidden",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-label",
+              "design": "Jonah Lee is editing"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.height",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.width",
+              "design": 101.86,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.x",
+              "design": 746.3,
+              "app": 842.7
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.y",
+              "design": 12,
+              "app": 21
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.align-items",
+              "design": "center",
+              "app": "normal"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-bottom-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-left-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-right-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            }
+          ]
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.na-tip.research",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.authoring-not-available-tip",
+      "viewport": "1280x800",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 121,
+          "height": 36,
+          "pixels": 4356,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "44 px changed, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 121,
+          "height": 36,
+          "pixels": 4356,
+          "changedPixels": 44,
+          "changedPercent": 1.010101,
+          "meanAbsoluteChannelDelta": 0.011096,
+          "maxChannelDelta": 6,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": true,
+          "elements": {
+            "design": 1,
+            "app": 1
+          },
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.header-row1.made-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.other-demoted",
+      "viewport": "1280x800",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1250,
+          "height": 42,
+          "pixels": 52500,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": false,
+        "reason": "the seeded /next/ cannot reach state tl1104.other-demoted yet (no df-lift state hook)"
+      }
+    },
+    {
+      "region": "s03.dfz-z10.header-row1.sync-hold",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.signin-reconnect-checking",
+      "viewport": "1280x800",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1250,
+          "height": 42,
+          "pixels": 52500,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "6335 px changed, 512 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1250,
+          "height": 42,
+          "pixels": 52500,
+          "changedPixels": 6335,
+          "changedPercent": 12.066667,
+          "meanAbsoluteChannelDelta": 6.554133,
+          "maxChannelDelta": 215,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": false,
+          "elements": {
+            "design": 42,
+            "app": 37
+          },
+          "differenceCount": 512,
+          "differences": [
+            {
+              "index": -1,
+              "property": "element count",
+              "design": 42,
+              "app": 37
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "aria.aria-disabled",
+              "app": "true"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 8,
+              "path": "div>div:4",
+              "property": "box.width",
+              "design": 342.36,
+              "app": 238.53
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "role",
+              "design": "status",
+              "app": ""
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-hidden",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-label",
+              "design": "Mira Chen is editing"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.height",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.width",
+              "design": 91.83,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.y",
+              "design": 12,
+              "app": 21
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.align-items",
+              "design": "center",
+              "app": "normal"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-bottom-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-left-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-right-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-top-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.display",
+              "design": "flex",
+              "app": "block"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.font-size",
+              "design": "12px",
+              "app": "11.5px"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.font-weight",
+              "design": "500",
+              "app": "600"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.gap",
+              "design": "6px",
+              "app": "normal"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.line-height",
+              "design": "12px",
+              "app": "11.5px"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.outline-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.visibility",
+              "design": "visible",
+              "app": "hidden"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "aria.aria-hidden",
+              "design": "true"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.height",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.width",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.y",
+              "design": 12,
+              "app": 21
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.align-items",
+              "design": "center",
+              "app": "normal"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.background-color",
+              "design": "rgb(169, 139, 208)",
+              "app": "rgba(0, 0, 0, 0)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-bottom-color",
+              "design": "rgb(29, 17, 48)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-bottom-left-radius",
+              "design": "999px",
+              "app": "0px"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-bottom-right-radius",
+              "design": "999px",
+              "app": "0px"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-left-color",
+              "design": "rgb(29, 17, 48)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-right-color",
+              "design": "rgb(29, 17, 48)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-top-color",
+              "design": "rgb(29, 17, 48)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-top-left-radius",
+              "design": "999px",
+              "app": "0px"
+            }
+          ]
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.header-row1.sync-offline",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.signin-unavailable-in-app",
+      "viewport": "1280x800",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1250,
+          "height": 42,
+          "pixels": 52500,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "6334 px changed, 512 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1250,
+          "height": 42,
+          "pixels": 52500,
+          "changedPixels": 6334,
+          "changedPercent": 12.064762,
+          "meanAbsoluteChannelDelta": 6.555892,
+          "maxChannelDelta": 215,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": false,
+          "elements": {
+            "design": 42,
+            "app": 37
+          },
+          "differenceCount": 512,
+          "differences": [
+            {
+              "index": -1,
+              "property": "element count",
+              "design": 42,
+              "app": 37
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "aria.aria-disabled",
+              "app": "true"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 8,
+              "path": "div>div:4",
+              "property": "box.width",
+              "design": 362.39,
+              "app": 258.56
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "role",
+              "design": "status",
+              "app": ""
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-hidden",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-label",
+              "design": "Mira Chen is editing"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.height",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.width",
+              "design": 91.83,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.y",
+              "design": 12,
+              "app": 21
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.align-items",
+              "design": "center",
+              "app": "normal"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-bottom-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-left-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-right-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-top-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.display",
+              "design": "flex",
+              "app": "block"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.font-size",
+              "design": "12px",
+              "app": "11.5px"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.font-weight",
+              "design": "500",
+              "app": "600"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.gap",
+              "design": "6px",
+              "app": "normal"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.line-height",
+              "design": "12px",
+              "app": "11.5px"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.outline-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.visibility",
+              "design": "visible",
+              "app": "hidden"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "aria.aria-hidden",
+              "design": "true"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.height",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.width",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.y",
+              "design": 12,
+              "app": 21
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.align-items",
+              "design": "center",
+              "app": "normal"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.background-color",
+              "design": "rgb(169, 139, 208)",
+              "app": "rgba(0, 0, 0, 0)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-bottom-color",
+              "design": "rgb(29, 17, 48)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-bottom-left-radius",
+              "design": "999px",
+              "app": "0px"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-bottom-right-radius",
+              "design": "999px",
+              "app": "0px"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-left-color",
+              "design": "rgb(29, 17, 48)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-right-color",
+              "design": "rgb(29, 17, 48)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-top-color",
+              "design": "rgb(29, 17, 48)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-top-left-radius",
+              "design": "999px",
+              "app": "0px"
+            }
+          ]
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.gear-tip.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.gear-tooltip",
+      "viewport": "1280x800",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 115,
+          "height": 36,
+          "pixels": 4140,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "733 px changed, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 115,
+          "height": 36,
+          "pixels": 4140,
+          "changedPixels": 733,
+          "changedPercent": 17.705314,
+          "meanAbsoluteChannelDelta": 11.28905,
+          "maxChannelDelta": 178,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": true,
+          "elements": {
+            "design": 1,
+            "app": 1
+          },
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.report-tip.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.report-tooltip",
+      "viewport": "1280x800",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 125,
+          "height": 36,
+          "pixels": 4500,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "686 px changed, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 125,
+          "height": 36,
+          "pixels": 4500,
+          "changedPixels": 686,
+          "changedPercent": 15.244444,
+          "meanAbsoluteChannelDelta": 5.335111,
+          "maxChannelDelta": 120,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": true,
+          "elements": {
+            "design": 1,
+            "app": 1
+          },
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.report-panel.empty",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.report-empty",
+      "viewport": "1280x800",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 225,
+          "pixels": 76500,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "4215 px changed, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 225,
+          "pixels": 76500,
+          "changedPixels": 4215,
+          "changedPercent": 5.509804,
+          "meanAbsoluteChannelDelta": 1.170837,
+          "maxChannelDelta": 184,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": true,
+          "elements": {
+            "design": 9,
+            "app": 9
+          },
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.report-panel.typing",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.report-typing",
+      "viewport": "1280x800",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 225,
+          "pixels": 76500,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "7792 px changed, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 225,
+          "pixels": 76500,
+          "changedPixels": 7792,
+          "changedPercent": 10.185621,
+          "meanAbsoluteChannelDelta": 3.327451,
+          "maxChannelDelta": 186,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": true,
+          "elements": {
+            "design": 9,
+            "app": 9
+          },
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.report-panel.sent",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.report-sent",
+      "viewport": "1280x800",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 78,
+          "pixels": 26520,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "1445 px changed, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 78,
+          "pixels": 26520,
+          "changedPixels": 1445,
+          "changedPercent": 5.448718,
+          "meanAbsoluteChannelDelta": 1.81184,
+          "maxChannelDelta": 113,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": true,
+          "elements": {
+            "design": 5,
+            "app": 5
+          },
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.report-panel.failed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.report-failed",
+      "viewport": "1280x800",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 277,
+          "pixels": 94180,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "9086 px changed, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 277,
+          "pixels": 94180,
+          "changedPixels": 9086,
+          "changedPercent": 9.647484,
+          "meanAbsoluteChannelDelta": 3.111782,
+          "maxChannelDelta": 186,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": true,
+          "elements": {
+            "design": 12,
+            "app": 12
+          },
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.report-panel.offline",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.report-offline",
+      "viewport": "1280x800",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 271,
+          "pixels": 92140,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "9091 px changed, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 271,
+          "pixels": 92140,
+          "changedPixels": 9091,
+          "changedPercent": 9.866507,
+          "meanAbsoluteChannelDelta": 3.261265,
+          "maxChannelDelta": 186,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": true,
+          "elements": {
+            "design": 10,
+            "app": 10
+          },
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.header-row1.role-producer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.authoring-producer",
+      "viewport": "1024x768",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1002,
+          "height": 42,
+          "pixels": 42084,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "662 px changed, 452 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1002,
+          "height": 42,
+          "pixels": 42084,
+          "changedPixels": 662,
+          "changedPercent": 1.573044,
+          "meanAbsoluteChannelDelta": 1.405776,
+          "maxChannelDelta": 202,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": false,
+          "elements": {
+            "design": 40,
+            "app": 35
+          },
+          "differenceCount": 452,
+          "differences": [
+            {
+              "index": -1,
+              "property": "element count",
+              "design": 40,
+              "app": 35
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "aria.aria-disabled",
+              "app": "true"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 8,
+              "path": "div>div:4",
+              "property": "box.width",
+              "design": 186.28,
+              "app": 146.53
+            },
+            {
+              "index": 11,
+              "path": "div>div:4>span:1",
+              "property": "box.width",
+              "design": 56.27,
+              "app": 48.52
+            },
+            {
+              "index": 13,
+              "path": "div>div:4>span:1>span:1",
+              "property": "box.width",
+              "design": 43.27,
+              "app": 35.52
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "text",
+              "design": "Synced",
+              "app": "Saved"
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "box.width",
+              "design": 43.27,
+              "app": 35.52
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "role",
+              "design": "status",
+              "app": ""
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-hidden",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-label",
+              "design": "Jonah Lee is editing"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.height",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.width",
+              "design": 24,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.x",
+              "design": 590.86,
+              "app": 583.11
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.y",
+              "design": 12,
+              "app": 21
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.align-items",
+              "design": "center",
+              "app": "normal"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-bottom-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-left-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-right-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-top-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.display",
+              "design": "flex",
+              "app": "block"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.font-size",
+              "design": "12px",
+              "app": "11.5px"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.font-weight",
+              "design": "500",
+              "app": "600"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.gap",
+              "design": "6px",
+              "app": "normal"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.line-height",
+              "design": "12px",
+              "app": "11.5px"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.outline-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.visibility",
+              "design": "visible",
+              "app": "hidden"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "aria.aria-hidden",
+              "design": "true"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.height",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.width",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.x",
+              "design": 590.86,
+              "app": 583.11
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.y",
+              "design": 12,
+              "app": 21
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.align-items",
+              "design": "center",
+              "app": "normal"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.background-color",
+              "design": "rgb(169, 139, 208)",
+              "app": "rgba(0, 0, 0, 0)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-bottom-color",
+              "design": "rgb(29, 17, 48)",
+              "app": "rgb(231, 228, 221)"
+            }
+          ]
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.header-row1.presence-jonah",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.authoring-producer",
+      "viewport": "1024x768",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1002,
+          "height": 42,
+          "pixels": 42084,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "774 px changed, 33 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1002,
+          "height": 42,
+          "pixels": 42084,
+          "changedPixels": 774,
+          "changedPercent": 1.839179,
+          "meanAbsoluteChannelDelta": 1.584981,
+          "maxChannelDelta": 202,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": false,
+          "elements": {
+            "design": 40,
+            "app": 40
+          },
+          "differenceCount": 33,
+          "differences": [
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "aria.aria-disabled",
+              "app": "true"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 8,
+              "path": "div>div:4",
+              "property": "box.width",
+              "design": 186.28,
+              "app": 178.53
+            },
+            {
+              "index": 11,
+              "path": "div>div:4>span:1",
+              "property": "box.width",
+              "design": 56.27,
+              "app": 48.52
+            },
+            {
+              "index": 13,
+              "path": "div>div:4>span:1>span:1",
+              "property": "box.width",
+              "design": 43.27,
+              "app": 35.52
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "text",
+              "design": "Synced",
+              "app": "Saved"
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "box.width",
+              "design": 43.27,
+              "app": 35.52
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-label",
+              "design": "Jonah Lee is editing",
+              "app": "Synthetic participant activity"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.x",
+              "design": 590.86,
+              "app": 583.11
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.x",
+              "design": 590.86,
+              "app": 583.11
+            },
+            {
+              "index": 17,
+              "path": "div>div:4>span:2>span:0>span:0",
+              "property": "text",
+              "design": "JL",
+              "app": "SP"
+            },
+            {
+              "index": 17,
+              "path": "div>div:4>span:2>span:0>span:0",
+              "property": "box.width",
+              "design": 10.36,
+              "app": 11.73
+            },
+            {
+              "index": 17,
+              "path": "div>div:4>span:2>span:0>span:0",
+              "property": "box.x",
+              "design": 594.67,
+              "app": 586.23
+            },
+            {
+              "index": 18,
+              "path": "div>div:4>span:2>span:1",
+              "property": "box.x",
+              "design": 614.86,
+              "app": 607.11
+            },
+            {
+              "index": 19,
+              "path": "div>div:4>span:2>span:1>span:0",
+              "property": "box.x",
+              "design": 614.86,
+              "app": 607.11
+            },
+            {
+              "index": 20,
+              "path": "div>div:4>span:3",
+              "property": "box.x",
+              "design": 622.86,
+              "app": 615.11
+            },
+            {
+              "index": 21,
+              "path": "div>div:4>span:3>span:0",
+              "property": "box.x",
+              "design": 622.86,
+              "app": 615.11
+            },
+            {
+              "index": 22,
+              "path": "div>span:5",
+              "property": "box.width",
+              "design": 105.33,
+              "app": 113.08
+            },
+            {
+              "index": 22,
+              "path": "div>span:5",
+              "property": "box.x",
+              "design": 630.86,
+              "app": 623.11
+            },
+            {
+              "index": 28,
+              "path": "div>div:6>button:0>svg:0>path:2",
+              "property": "box.x",
+              "design": 752.43,
+              "app": 752.42
+            },
+            {
+              "index": 30,
+              "path": "div>div:7>button:0",
+              "property": "aria.aria-controls",
+              "design": "tl-settings"
+            },
+            {
+              "index": 30,
+              "path": "div>div:7>button:0",
+              "property": "aria.aria-disabled",
+              "app": "true"
+            },
+            {
+              "index": 33,
+              "path": "div>div:8>button:0",
+              "property": "aria.aria-controls",
+              "design": "tl-view"
+            },
+            {
+              "index": 33,
+              "path": "div>div:8>button:0",
+              "property": "aria.aria-disabled",
+              "app": "true"
+            },
+            {
+              "index": 36,
+              "path": "div>div:9>button:0",
+              "property": "aria.aria-disabled",
+              "app": "true"
+            },
+            {
+              "index": 36,
+              "path": "div>div:9>button:0",
+              "property": "aria.aria-label",
+              "design": "Account: Alex Rivera, alex@harborlights.org",
+              "app": "Local browser"
+            },
+            {
+              "index": 38,
+              "path": "div>div:9>button:0>span:0>span:0",
+              "property": "text",
+              "design": "AR",
+              "app": "LB"
+            },
+            {
+              "index": 38,
+              "path": "div>div:9>button:0>span:0>span:0",
+              "property": "box.width",
+              "design": 14.75,
+              "app": 12.89
+            },
+            {
+              "index": 38,
+              "path": "div>div:9>button:0>span:0>span:0",
+              "property": "box.x",
+              "design": 963.59,
+              "app": 964.52
+            }
+          ]
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.header-row1.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.authoring-editor",
+      "viewport": "1024x768",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1002,
+          "height": 42,
+          "pixels": 42084,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "649 px changed, 452 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1002,
+          "height": 42,
+          "pixels": 42084,
+          "changedPixels": 649,
+          "changedPercent": 1.542154,
+          "meanAbsoluteChannelDelta": 1.300613,
+          "maxChannelDelta": 202,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": false,
+          "elements": {
+            "design": 40,
+            "app": 35
+          },
+          "differenceCount": 452,
+          "differences": [
+            {
+              "index": -1,
+              "property": "element count",
+              "design": 40,
+              "app": 35
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "aria.aria-disabled",
+              "app": "true"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 8,
+              "path": "div>div:4",
+              "property": "box.width",
+              "design": 167.94,
+              "app": 128.19
+            },
+            {
+              "index": 11,
+              "path": "div>div:4>span:1",
+              "property": "box.width",
+              "design": 56.27,
+              "app": 48.52
+            },
+            {
+              "index": 13,
+              "path": "div>div:4>span:1>span:1",
+              "property": "box.width",
+              "design": 43.27,
+              "app": 35.52
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "text",
+              "design": "Synced",
+              "app": "Saved"
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "box.width",
+              "design": 43.27,
+              "app": 35.52
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "role",
+              "design": "status",
+              "app": ""
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-hidden",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-label",
+              "design": "Mira Chen is editing"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.height",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.width",
+              "design": 24,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.x",
+              "design": 572.52,
+              "app": 564.77
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.y",
+              "design": 12,
+              "app": 21
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.align-items",
+              "design": "center",
+              "app": "normal"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-bottom-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-left-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-right-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-top-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.display",
+              "design": "flex",
+              "app": "block"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.font-size",
+              "design": "12px",
+              "app": "11.5px"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.font-weight",
+              "design": "500",
+              "app": "600"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.gap",
+              "design": "6px",
+              "app": "normal"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.line-height",
+              "design": "12px",
+              "app": "11.5px"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.outline-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.visibility",
+              "design": "visible",
+              "app": "hidden"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "aria.aria-hidden",
+              "design": "true"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.height",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.width",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.x",
+              "design": 572.52,
+              "app": 564.77
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.y",
+              "design": 12,
+              "app": 21
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.align-items",
+              "design": "center",
+              "app": "normal"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.background-color",
+              "design": "rgb(169, 139, 208)",
+              "app": "rgba(0, 0, 0, 0)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-bottom-color",
+              "design": "rgb(29, 17, 48)",
+              "app": "rgb(231, 228, 221)"
+            }
+          ]
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.header-row1.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.authoring-viewer",
+      "viewport": "1024x768",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1002,
+          "height": 42,
+          "pixels": 42084,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": false,
+        "reason": "the seeded /next/ cannot reach state tl1104.authoring-viewer yet (no df-lift state hook)"
+      }
+    },
+    {
+      "region": "s03.dfz-z10.header-row1.long-title",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.authoring-long-name",
+      "viewport": "1024x768",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1002,
+          "height": 42,
+          "pixels": 42084,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "7861 px changed, 469 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1002,
+          "height": 42,
+          "pixels": 42084,
+          "changedPixels": 7861,
+          "changedPercent": 18.679308,
+          "meanAbsoluteChannelDelta": 10.659696,
+          "maxChannelDelta": 222,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": false,
+          "elements": {
+            "design": 40,
+            "app": 35
+          },
+          "differenceCount": 469,
+          "differences": [
+            {
+              "index": -1,
+              "property": "element count",
+              "design": 40,
+              "app": 35
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "aria.aria-disabled",
+              "app": "true"
+            },
+            {
+              "index": 3,
+              "path": "div>h1:2",
+              "property": "box.width",
+              "design": 266.81,
+              "app": 324.95
+            },
+            {
+              "index": 4,
+              "path": "div>h1:2>span:0",
+              "property": "text",
+              "design": "Harbor Lights Explainer: How One Tide Sensor Rewrote the Shoreline Flood Map (Long-form Review Cut)",
+              "app": "Harbor Lights ExplainerHarbor Lights ExplainerHarbor Lights ExplainerHarbor Lights ExplainerHarbor Lights ExplainerHarbor Lights ExplainerHarbor Lights ExplainerHarbor Lights Explainer"
+            },
+            {
+              "index": 4,
+              "path": "div>h1:2>span:0",
+              "property": "box.width",
+              "design": 805.63,
+              "app": 1450.88
+            },
+            {
+              "index": 5,
+              "path": "div>div:3",
+              "property": "box.x",
+              "design": 350.44,
+              "app": 408.58
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "box.x",
+              "design": 351.44,
+              "app": 409.58
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "box.x",
+              "design": 429.02,
+              "app": 487.16
+            },
+            {
+              "index": 8,
+              "path": "div>div:4",
+              "property": "box.width",
+              "design": 186.28,
+              "app": 128.19
+            },
+            {
+              "index": 8,
+              "path": "div>div:4",
+              "property": "box.x",
+              "design": 518.25,
+              "app": 576.39
+            },
+            {
+              "index": 9,
+              "path": "div>div:4>span:0",
+              "property": "aria.aria-label",
+              "design": "Your role: Producer",
+              "app": "Your role: Editor"
+            },
+            {
+              "index": 9,
+              "path": "div>div:4>span:0",
+              "property": "box.width",
+              "design": 71.02,
+              "app": 52.67
+            },
+            {
+              "index": 9,
+              "path": "div>div:4>span:0",
+              "property": "box.x",
+              "design": 529.25,
+              "app": 587.39
+            },
+            {
+              "index": 10,
+              "path": "div>div:4>span:0>span:0",
+              "property": "text",
+              "design": "Producer",
+              "app": "Editor"
+            },
+            {
+              "index": 10,
+              "path": "div>div:4>span:0>span:0",
+              "property": "box.width",
+              "design": 51.02,
+              "app": 32.67
+            },
+            {
+              "index": 10,
+              "path": "div>div:4>span:0>span:0",
+              "property": "box.x",
+              "design": 539.25,
+              "app": 597.39
+            },
+            {
+              "index": 11,
+              "path": "div>div:4>span:1",
+              "property": "box.width",
+              "design": 56.27,
+              "app": 48.52
+            },
+            {
+              "index": 11,
+              "path": "div>div:4>span:1",
+              "property": "box.x",
+              "design": 608.27,
+              "app": 648.06
+            },
+            {
+              "index": 12,
+              "path": "div>div:4>span:1>span:0",
+              "property": "box.x",
+              "design": 608.27,
+              "app": 648.06
+            },
+            {
+              "index": 13,
+              "path": "div>div:4>span:1>span:1",
+              "property": "box.width",
+              "design": 43.27,
+              "app": 35.52
+            },
+            {
+              "index": 13,
+              "path": "div>div:4>span:1>span:1",
+              "property": "box.x",
+              "design": 621.27,
+              "app": 661.06
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "text",
+              "design": "Synced",
+              "app": "Saved"
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "box.width",
+              "design": 43.27,
+              "app": 35.52
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "box.x",
+              "design": 621.27,
+              "app": 661.06
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "role",
+              "design": "status",
+              "app": ""
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-hidden",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-label",
+              "design": "Jonah Lee is editing"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.height",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.width",
+              "design": 24,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.x",
+              "design": 672.53,
+              "app": 704.58
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.y",
+              "design": 12,
+              "app": 21
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.align-items",
+              "design": "center",
+              "app": "normal"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-bottom-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-left-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-right-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            }
+          ]
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.na-tip.research",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.authoring-not-available-tip",
+      "viewport": "1024x768",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 121,
+          "height": 36,
+          "pixels": 4356,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "27 px changed, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 121,
+          "height": 36,
+          "pixels": 4356,
+          "changedPixels": 27,
+          "changedPercent": 0.619835,
+          "meanAbsoluteChannelDelta": 0.020508,
+          "maxChannelDelta": 39,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": true,
+          "elements": {
+            "design": 1,
+            "app": 1
+          },
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.header-row1.made-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.other-demoted",
+      "viewport": "1024x768",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1002,
+          "height": 42,
+          "pixels": 42084,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": false,
+        "reason": "the seeded /next/ cannot reach state tl1104.other-demoted yet (no df-lift state hook)"
+      }
+    },
+    {
+      "region": "s03.dfz-z10.header-row1.sync-hold",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.signin-reconnect-checking",
+      "viewport": "1024x768",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1002,
+          "height": 42,
+          "pixels": 42084,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "404 px changed, 446 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1002,
+          "height": 42,
+          "pixels": 42084,
+          "changedPixels": 404,
+          "changedPercent": 0.959985,
+          "meanAbsoluteChannelDelta": 0.846054,
+          "maxChannelDelta": 176,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": false,
+          "elements": {
+            "design": 40,
+            "app": 35
+          },
+          "differenceCount": 446,
+          "differences": [
+            {
+              "index": -1,
+              "property": "element count",
+              "design": 40,
+              "app": 35
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "aria.aria-disabled",
+              "app": "true"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 8,
+              "path": "div>div:4",
+              "property": "box.width",
+              "design": 260.53,
+              "app": 228.53
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "role",
+              "design": "status",
+              "app": ""
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-hidden",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-label",
+              "design": "Mira Chen is editing"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.height",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.width",
+              "design": 24,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.y",
+              "design": 12,
+              "app": 21
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.align-items",
+              "design": "center",
+              "app": "normal"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-bottom-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-left-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-right-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-top-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.display",
+              "design": "flex",
+              "app": "block"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.font-size",
+              "design": "12px",
+              "app": "11.5px"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.font-weight",
+              "design": "500",
+              "app": "600"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.gap",
+              "design": "6px",
+              "app": "normal"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.line-height",
+              "design": "12px",
+              "app": "11.5px"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.outline-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.visibility",
+              "design": "visible",
+              "app": "hidden"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "aria.aria-hidden",
+              "design": "true"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.height",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.width",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "box.y",
+              "design": 12,
+              "app": 21
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.align-items",
+              "design": "center",
+              "app": "normal"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.background-color",
+              "design": "rgb(169, 139, 208)",
+              "app": "rgba(0, 0, 0, 0)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-bottom-color",
+              "design": "rgb(29, 17, 48)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-bottom-left-radius",
+              "design": "999px",
+              "app": "0px"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-bottom-right-radius",
+              "design": "999px",
+              "app": "0px"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-left-color",
+              "design": "rgb(29, 17, 48)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-right-color",
+              "design": "rgb(29, 17, 48)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-top-color",
+              "design": "rgb(29, 17, 48)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "style.border-top-left-radius",
+              "design": "999px",
+              "app": "0px"
+            }
+          ]
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.header-row1.sync-offline",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.signin-unavailable-in-app",
+      "viewport": "1024x768",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1002,
+          "height": 42,
+          "pixels": 42084,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "4749 px changed, 459 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 1002,
+          "height": 42,
+          "pixels": 42084,
+          "changedPixels": 4749,
+          "changedPercent": 11.284574,
+          "meanAbsoluteChannelDelta": 8.390639,
+          "maxChannelDelta": 224,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": false,
+          "elements": {
+            "design": 40,
+            "app": 35
+          },
+          "differenceCount": 459,
+          "differences": [
+            {
+              "index": -1,
+              "property": "element count",
+              "design": 40,
+              "app": 35
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 1,
+              "path": "div>a:0",
+              "property": "aria.aria-disabled",
+              "app": "true"
+            },
+            {
+              "index": 3,
+              "path": "div>h1:2",
+              "property": "box.width",
+              "design": 172.22,
+              "app": 185.14
+            },
+            {
+              "index": 5,
+              "path": "div>div:3",
+              "property": "box.x",
+              "design": 255.84,
+              "app": 268.77
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 6,
+              "path": "div>div:3>a:0",
+              "property": "box.x",
+              "design": 256.84,
+              "app": 269.77
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "role",
+              "design": "",
+              "app": "link"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "aria.aria-disabled",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 7,
+              "path": "div>div:3>a:1",
+              "property": "box.x",
+              "design": 334.42,
+              "app": 347.34
+            },
+            {
+              "index": 8,
+              "path": "div>div:4",
+              "property": "box.width",
+              "design": 280.56,
+              "app": 248.56
+            },
+            {
+              "index": 8,
+              "path": "div>div:4",
+              "property": "box.x",
+              "design": 423.66,
+              "app": 436.58
+            },
+            {
+              "index": 9,
+              "path": "div>div:4>span:0",
+              "property": "box.x",
+              "design": 434.66,
+              "app": 447.58
+            },
+            {
+              "index": 10,
+              "path": "div>div:4>span:0>span:0",
+              "property": "box.x",
+              "design": 444.66,
+              "app": 457.58
+            },
+            {
+              "index": 11,
+              "path": "div>div:4>span:1",
+              "property": "box.x",
+              "design": 495.33,
+              "app": 508.25
+            },
+            {
+              "index": 12,
+              "path": "div>div:4>span:1>span:0",
+              "property": "box.x",
+              "design": 495.33,
+              "app": 508.25
+            },
+            {
+              "index": 13,
+              "path": "div>div:4>span:1>span:1",
+              "property": "box.x",
+              "design": 508.33,
+              "app": 521.25
+            },
+            {
+              "index": 14,
+              "path": "div>div:4>span:1>span:1>span:0",
+              "property": "box.x",
+              "design": 508.33,
+              "app": 521.25
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "role",
+              "design": "status",
+              "app": ""
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-hidden",
+              "design": "false",
+              "app": "true"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "aria.aria-label",
+              "design": "Mira Chen is editing"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.height",
+              "design": 18,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.width",
+              "design": 24,
+              "app": 0
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.x",
+              "design": 672.22,
+              "app": 685.14
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "box.y",
+              "design": 12,
+              "app": 21
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.align-items",
+              "design": "center",
+              "app": "normal"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-bottom-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-left-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-right-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.border-top-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.display",
+              "design": "flex",
+              "app": "block"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.font-size",
+              "design": "12px",
+              "app": "11.5px"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.font-weight",
+              "design": "500",
+              "app": "600"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.gap",
+              "design": "6px",
+              "app": "normal"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.line-height",
+              "design": "12px",
+              "app": "11.5px"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.outline-color",
+              "design": "rgb(230, 220, 245)",
+              "app": "rgb(231, 228, 221)"
+            },
+            {
+              "index": 15,
+              "path": "div>div:4>span:2",
+              "property": "style.visibility",
+              "design": "visible",
+              "app": "hidden"
+            },
+            {
+              "index": 16,
+              "path": "div>div:4>span:2>span:0",
+              "property": "aria.aria-hidden",
+              "design": "true"
+            }
+          ]
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.gear-tip.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.gear-tooltip",
+      "viewport": "1024x768",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 115,
+          "height": 36,
+          "pixels": 4140,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "78 px changed, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 115,
+          "height": 36,
+          "pixels": 4140,
+          "changedPixels": 78,
+          "changedPercent": 1.884058,
+          "meanAbsoluteChannelDelta": 0.117472,
+          "maxChannelDelta": 47,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": true,
+          "elements": {
+            "design": 1,
+            "app": 1
+          },
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.report-tip.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.report-tooltip",
+      "viewport": "1024x768",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 125,
+          "height": 36,
+          "pixels": 4500,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "77 px changed, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 125,
+          "height": 36,
+          "pixels": 4500,
+          "changedPixels": 77,
+          "changedPercent": 1.711111,
+          "meanAbsoluteChannelDelta": 0.03163,
+          "maxChannelDelta": 15,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": true,
+          "elements": {
+            "design": 1,
+            "app": 1
+          },
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.report-panel.empty",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.report-empty",
+      "viewport": "1024x768",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 225,
+          "pixels": 76500,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "112 px changed, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 225,
+          "pixels": 76500,
+          "changedPixels": 112,
+          "changedPercent": 0.146405,
+          "meanAbsoluteChannelDelta": 0.038619,
+          "maxChannelDelta": 186,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": true,
+          "elements": {
+            "design": 9,
+            "app": 9
+          },
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.report-panel.typing",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.report-typing",
+      "viewport": "1024x768",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 225,
+          "pixels": 76500,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "95 px changed, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 225,
+          "pixels": 76500,
+          "changedPixels": 95,
+          "changedPercent": 0.124183,
+          "meanAbsoluteChannelDelta": 0.038497,
+          "maxChannelDelta": 186,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": true,
+          "elements": {
+            "design": 9,
+            "app": 9
+          },
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.report-panel.sent",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.report-sent",
+      "viewport": "1024x768",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 78,
+          "pixels": 26520,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "72 px changed, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 78,
+          "pixels": 26520,
+          "changedPixels": 72,
+          "changedPercent": 0.271493,
+          "meanAbsoluteChannelDelta": 0.003544,
+          "maxChannelDelta": 9,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": true,
+          "elements": {
+            "design": 5,
+            "app": 5
+          },
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.report-panel.failed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.report-failed",
+      "viewport": "1024x768",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 277,
+          "pixels": 94180,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "120 px changed, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 277,
+          "pixels": 94180,
+          "changedPixels": 120,
+          "changedPercent": 0.127416,
+          "meanAbsoluteChannelDelta": 0.037283,
+          "maxChannelDelta": 184,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": true,
+          "elements": {
+            "design": 12,
+            "app": 12
+          },
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    },
+    {
+      "region": "s03.dfz-z10.report-panel.offline",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": "tl1104-shell-r3/default",
+      "state": "tl1104.report-offline",
+      "viewport": "1024x768",
+      "selfCheck": {
+        "pass": true,
+        "summary": "0 px, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 271,
+          "pixels": 92140,
+          "changedPixels": 0,
+          "changedPercent": 0,
+          "meanAbsoluteChannelDelta": 0,
+          "maxChannelDelta": 0,
+          "pixelIdentical": true
+        },
+        "structure": {
+          "match": true,
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true
+      },
+      "designLog": {
+        "errors": [],
+        "blocked": [],
+        "unmapped": []
+      },
+      "app": {
+        "measured": true,
+        "pass": false,
+        "summary": "137 px changed, 0 structure differences",
+        "pixels": {
+          "geometryMatch": true,
+          "width": 340,
+          "height": 271,
+          "pixels": 92140,
+          "changedPixels": 137,
+          "changedPercent": 0.148687,
+          "meanAbsoluteChannelDelta": 0.057651,
+          "maxChannelDelta": 185,
+          "pixelIdentical": false
+        },
+        "structure": {
+          "match": true,
+          "elements": {
+            "design": 10,
+            "app": 10
+          },
+          "differenceCount": 0,
+          "differences": []
+        },
+        "routes": [],
+        "stable": true,
+        "exceptionsApplied": [],
+        "maskLimits": [],
+        "log": {
+          "errors": [
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+            "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+          ]
+        }
+      }
+    }
+  ]
+}
