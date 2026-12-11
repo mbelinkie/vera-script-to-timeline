@@ -118,6 +118,38 @@ export function maskRectangles(image, rectangles) {
 }
 
 /**
+ * A masked difference the Producer accepted with limits (for example "at most
+ * 21 pixels, each off by at most 9/255") stays measured: inside that
+ * exception's own rectangles, at most `changedPixels` pixels may differ, none
+ * by more than `maxChannelDelta` in any colour channel. Checked on the
+ * unmasked captures, so the mask never hides more than was accepted.
+ */
+export function checkMaskLimits(source, candidate, limits) {
+  if (source.width !== candidate.width || source.height !== candidate.height) return [];
+  return limits.map(({ id, rectangles, changedPixels: allowedPixels, maxChannelDelta: allowedDelta }) => {
+    const counted = new Set();
+    let maxChannelDelta = 0;
+    for (const { x, y, width, height } of rectangles) {
+      for (let row = Math.max(0, y); row < Math.min(source.height, y + height); row += 1) {
+        for (let column = Math.max(0, x); column < Math.min(source.width, x + width); column += 1) {
+          const pixel = row * source.width + column;
+          let delta = 0;
+          for (let channel = 0; channel < 3; channel += 1) {
+            delta = Math.max(delta, Math.abs(source.data[pixel * 4 + channel] - candidate.data[pixel * 4 + channel]));
+          }
+          if (delta === 0) continue;
+          counted.add(pixel);
+          maxChannelDelta = Math.max(maxChannelDelta, delta);
+        }
+      }
+    }
+    const changedPixels = counted.size;
+    return { id, changedPixels, maxChannelDelta, limit: { changedPixels: allowedPixels, maxChannelDelta: allowedDelta },
+      pass: changedPixels <= allowedPixels && maxChannelDelta <= allowedDelta };
+  });
+}
+
+/**
  * Level 1: structure and values. Each side is the ordered list of elements in
  * the region (tag, role, aria attributes, own text, box and computed styles).
  * An ignored property is either region-wide ("text") or scoped to one element
@@ -470,6 +502,13 @@ export function validateExceptions(list, map) {
       invariant(["x", "y", "width", "height"].every((key) => Number.isSafeInteger(rectangle[key]) && rectangle[key] >= 0),
         `${label}: rectangles need whole-pixel x, y, width and height`);
     }
+    if (exception.pixels?.limit !== undefined) {
+      const { changedPixels, maxChannelDelta } = exception.pixels.limit;
+      invariant(Number.isSafeInteger(changedPixels) && changedPixels >= 0 &&
+        Number.isSafeInteger(maxChannelDelta) && maxChannelDelta >= 0 && maxChannelDelta <= 255,
+      `${label}: a pixel limit needs whole changedPixels and maxChannelDelta (0-255)`);
+      invariant((exception.pixels.rectangles ?? []).length > 0, `${label}: a pixel limit needs rectangles to apply to`);
+    }
     for (const property of exception.structure?.ignoreProperties ?? []) {
       invariant(typeof property === "string", `${label}: ignoreProperties must be strings`);
     }
@@ -484,6 +523,9 @@ export function exceptionsFor(list, regionId, viewport) {
     rectangles: matching.flatMap((exception) => exception.pixels?.rectangles ?? []),
     ignoreProperties: matching.flatMap((exception) => exception.structure?.ignoreProperties ?? []),
     ids: matching.map((exception) => exception.id),
+    limits: matching.filter((exception) => exception.pixels?.limit).map((exception) => ({
+      id: exception.id, rectangles: exception.pixels.rectangles, ...exception.pixels.limit,
+    })),
   };
 }
 

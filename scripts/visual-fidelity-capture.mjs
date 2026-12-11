@@ -25,6 +25,7 @@ import {
   designSideOf,
   compareRgba,
   compareStructure,
+  checkMaskLimits,
   exceptionsFor,
   loadFidelityInputs,
   maskRectangles,
@@ -200,12 +201,14 @@ export async function nextStatePlan(region, hooks) {
 }
 
 // State resolution is part of the app capture, not a group-level prerequisite.
-export async function captureRegionApp(region, measure, hooks) {
-  return captureAppSide(async () => {
+export async function captureRegionApp(region, measure, hooks, finalize) {
+  const result = await captureAppSide(async () => {
     const nextState = region.app?.state === "next-project" ? await nextStatePlan(region, hooks) : null;
     if (nextState && !nextState.plan) return { measured: false, reason: nextState.reason };
     return measure(nextState?.plan);
   });
+  // Evidence persistence is a run-level obligation, not a capture refusal.
+  return result.measured && finalize ? finalize(result) : result;
 }
 
 /** Designs are served unmodified. Their React runtime comes from locked copies; nothing else leaves the machine. */
@@ -655,7 +658,8 @@ export function evidenceImages(source, candidate) {
 }
 
 /** Compare two captures of the same region at all three levels. */
-function compareCaptures(left, right, { rectangles = [], ignoreProperties = [] } = {}) {
+function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], limits = [] } = {}) {
+  const maskLimits = checkMaskLimits(left.base.png, right.base.png, limits);
   const leftPng = rectangles.length ? maskRectangles(left.base.png, rectangles) : left.base.png;
   const rightPng = rectangles.length ? maskRectangles(right.base.png, rectangles) : right.base.png;
   const pixels = compareRgba(leftPng, rightPng);
@@ -681,8 +685,9 @@ function compareCaptures(left, right, { rectangles = [], ignoreProperties = [] }
     return { name: route.name, pass: steps.every((step) => step.pass), steps };
   });
   const stable = left.base.stable && right.base.stable;
-  const pass = stable && pixels.pixelIdentical && structure.match && routes.every((route) => route.pass);
-  return { pass, stable, pixels, structure, routes, images: evidenceImages(leftPng, rightPng) };
+  const pass = stable && pixels.pixelIdentical && structure.match && routes.every((route) => route.pass) &&
+    maskLimits.every((limit) => limit.pass);
+  return { pass, stable, pixels, structure, routes, maskLimits, images: evidenceImages(leftPng, rightPng) };
 }
 
 function summarize(comparison) {
@@ -694,11 +699,33 @@ function summarize(comparison) {
   const routeFailures = comparison.routes.filter((route) => !route.pass).length;
   if (comparison.routes.length) parts.push(`${routeFailures}/${comparison.routes.length} routes differ`);
   if (!comparison.stable) parts.push("never settled");
+  for (const limit of comparison.maskLimits ?? []) {
+    if (!limit.pass) {
+      parts.push(`${limit.id} over its accepted limit (${limit.changedPixels} px, max delta ${limit.maxChannelDelta}; ` +
+        `allowed ${limit.limit.changedPixels} px, ${limit.limit.maxChannelDelta})`);
+    }
+  }
   return parts.join(", ");
 }
 
 export async function writePng(file, png) {
   await writeFile(file, PNG.sync.write(png));
+}
+
+export async function writeAppEvidence(regionPath, { evidence, ...report }) {
+  for (const [name, write] of [
+    ["app.png", file => writeFile(file, evidence.bytes)],
+    ["app-overlay.png", file => writePng(file, evidence.overlay)],
+    ["app-diff.png", file => writePng(file, evidence.diff)],
+  ]) {
+    const file = path.join(regionPath, name);
+    try {
+      await write(file);
+    } catch (error) {
+      throw new Error(`Evidence write error for ${file}: ${error.message}`, { cause: error });
+    }
+  }
+  return report;
 }
 
 export function htmlEscape(value) {
@@ -734,13 +761,16 @@ async function writeContactSheet(browser, viewportPath, viewportName, results) {
   await page.close();
 }
 
-function summaryMarkdown(report) {
+export function summaryMarkdown(report) {
+  const attempts = report.results.filter(({ app }) => app?.measured === true || app?.captureFailed === true);
   const lines = [
     `## Design fidelity gate: ${report.pass ? "pass" : "FAIL"}`,
     "",
     `References: ${report.references.pass ? `${report.references.checked.length} designs hash-checked` : "**hash drift**"}. ` +
       `Inter bundled: ${report.font.interAvailable ? "yes" : "**no**"}. Chromium ${report.environment.chromium} (revision ${report.environment.chromiumRevision}).`,
     "",
+    ...(attempts.length && attempts.every(({ app }) => !app.measured && app.captureFailed) ?
+      [`**Warning: All attempted app captures failed (${attempts.length}).** No app comparison was measured.`, ""] : []),
     ...(report.states?.length ? [
       `### State book: ${report.states.filter((state) => state.selfCheck.pass).length} of ${report.states.length} state renders reproduce with 0 px`,
       "",
@@ -1076,9 +1106,6 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           await opened?.context.close().catch(() => undefined);
         }
         const comparison = compareCaptures(firstCapture, appCapture, allowed);
-        await writeFile(path.join(regionPath, "app.png"), appCapture.base.bytes);
-        await writePng(path.join(regionPath, "app-overlay.png"), comparison.images.overlay);
-        await writePng(path.join(regionPath, "app-diff.png"), comparison.images.diff);
         return {
           measured: true,
           pass: comparison.pass,
@@ -1089,9 +1116,11 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           routes: comparison.routes,
           stable: comparison.stable,
           exceptionsApplied: allowed.ids,
+          maskLimits: comparison.maskLimits,
           log: { errors: opened.log.errors },
+          evidence: { bytes: appCapture.base.bytes, ...comparison.images },
         };
-      });
+      }, undefined, result => writeAppEvidence(regionPath, result));
       const result = {
         region: region.id,
         kind: region.kind,

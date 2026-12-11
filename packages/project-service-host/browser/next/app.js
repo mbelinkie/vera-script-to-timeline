@@ -15,6 +15,8 @@ const edits = createEdits({ document, status, remount });
 const runtime = createRegionRuntime({ document, frame, status, compact, params, edits }, regions);
 let savedProject;
 let pictures;
+// The verified read's request headers, for regions that call the host (Report a problem).
+let requestHeaders;
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 
@@ -27,7 +29,7 @@ async function remount(scriptDocument, restore) {
   runtime.dispose();
   await runtime.loadStateStyles(project);
   savedProject = project;
-  await runtime.mount({ ...project, pictures });
+  await runtime.mount({ ...project, pictures, requestHeaders });
   const next = document.getElementById("next-page-scroller");
   if (next) next.scrollTop = scrollTop;
   restore();
@@ -47,6 +49,7 @@ async function start() {
     const { savedProject: { pictureHeaders, ...project }, get } = await readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
     await runtime.readRegions(project, get);
     pictures = createCardPictures({ headers: pictureHeaders });
+    requestHeaders = { ...pictureHeaders };
     // Only an enrolled local Editor or Producer writes here; account sessions
     // write through live collaboration, which /next/ does not join yet.
     const context = project.headerContext;
@@ -59,7 +62,7 @@ async function start() {
         } }));
     }
     await runtime.loadStateStyles(project);
-    const settled = runtime.mount({ ...project, pictures });
+    const settled = runtime.mount({ ...project, pictures, requestHeaders });
     savedProject = project;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
@@ -72,6 +75,7 @@ async function start() {
     try { runtime.dispose(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }
     pictures?.dispose();
     pictures = undefined;
+    requestHeaders = undefined;
     savedProject = undefined;
     delete frame.dataset.projectId;
     delete frame.dataset.revision;

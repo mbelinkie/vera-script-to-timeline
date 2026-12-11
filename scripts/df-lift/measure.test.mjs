@@ -97,6 +97,13 @@ test("all current manifest states resolve through discovered region owners", asy
       await plan.restore({ page });
       const kind = r.state.slice("s03.library-".length);
       assert.deepEqual(clicked, ['#next-side-panel [data-q30kind="' + kind + '"]', '#next-side-panel [data-q30kind="all"]'], r.id);
+    } else if (r.id.startsWith("s03.dfz-z10.report-")) {
+      // DF-10: Report a problem is opened on the live header's own controller.
+      const shown = [];
+      await plan.setup({ page: { evaluate: async (_fn, patch) => shown.push(patch) } });
+      assert.equal(shown.length, 1, r.id);
+      assert.equal(shown[0].open, !r.id.endsWith(".report-tip.default"), r.id);
+      assert.equal(typeof plan.restore, "function");
     } else if (r.app.selector !== "#next-z10-header [data-topline1]") assert.equal(plan.setup, undefined, r.id);
     if (r.app.selector === "#next-z10-header [data-topline1]") {
       assert.equal(typeof plan.setup, "function");
