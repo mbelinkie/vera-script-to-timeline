@@ -47,7 +47,8 @@ export function scriptCommentLabel(document, anchor, cardLabel = () => "Visual",
         : null;
     return card ? cardLabel(card, block) : null;
   }
-  return commentRowLabel(block.text) || (block.type === "visual_only" ? "Visuals-only row" : "Whole row");
+  return commentRowLabel(block.type === "section" ? block.title : block.text) ||
+    (block.type === "section" ? "Section" : block.type === "visual_only" ? "Visuals-only row" : "Whole row");
 }
 
 function targetTitle(anchor, label) {
@@ -238,7 +239,14 @@ export function mountCommentsPanel({ root, ...initial }) {
   // target chrome for an open discussion: never detach a composing textarea,
   // action controls or history just because the script was painted.
   function refreshTargets() {
-    if (!props.view || props.error || creating) return;
+    if (!props.view || props.error) return;
+    if (creating) {
+      const heading = root.querySelector("[data-create-heading]");
+      const label = currentLabel(creating);
+      const title = label ? targetTitle(creating, label) : "Original target unavailable";
+      if (heading && heading.textContent !== title) heading.textContent = title;
+      return;
+    }
     const thread = selectedThread();
     if (thread) {
       const heading = root.querySelector("[data-discussion-heading]");
@@ -348,7 +356,9 @@ export function mountCommentsPanel({ root, ...initial }) {
       root.append(button("Back to all comments", closeThread));
       const label = currentLabel(creating);
       if ((label || props.renderComposer) && canCompose()) {
-        root.append(node("h3", label ? targetTitle(creating, label) : "Original target unavailable"));
+        const title = node("h3", label ? targetTitle(creating, label) : "Original target unavailable");
+        title.dataset.createHeading = "";
+        root.append(title);
         composer(root, createKey(creating), { kind: "create", anchor: structuredClone(creating) }, false);
         const slot = node("div");
         slot.dataset.commentsActionSlot = "";
@@ -369,7 +379,7 @@ export function mountCommentsPanel({ root, ...initial }) {
   });
   render();
   return {
-    update(next) {
+    update(next, { preserveCreate = false } = {}) {
       const previousProject = props.view?.projectId;
       const previousThread = selected;
       const input = selectedThread() && root.querySelector(".comments-panel__composer textarea");
@@ -383,6 +393,11 @@ export function mountCommentsPanel({ root, ...initial }) {
         projectId = props.view.projectId;
       }
       if (props.view && selected && !selectedThread()) selected = null;
+      if (preserveCreate && previousProject === props.view?.projectId && creating &&
+          canCompose() && root.querySelector("[data-create-heading]")) {
+        refreshTargets();
+        return;
+      }
       render();
       if (selection && previousProject === props.view?.projectId && previousThread === selected) {
         const reply = root.querySelector(".comments-panel__composer textarea");
@@ -396,6 +411,12 @@ export function mountCommentsPanel({ root, ...initial }) {
     closeThread,
     refreshTargets,
     creatingAnchor: () => creating && !selected ? structuredClone(creating) : null,
+    clearSpentCreate(anchor) {
+      if (selected !== null || !creating || createKey(creating) !== createKey(anchor)) return false;
+      creating = null;
+      render();
+      return true;
+    },
     reset() { selected = creating = null; drafts.clear(); groups.orphaned = groups.resolved = false; render(); },
     beginCreate(anchor) {
       if (!canCompose() || anchor.kind === "between_blocks" || !currentLabel(anchor)) return false;
