@@ -54,6 +54,11 @@
     "imageBackground": {
       "$ref": "#/$defs/SettingsImageBackgroundV2"
     },
+    "quoteTemplateProjectRevisionId": {
+      "type": "string",
+      "pattern": "^revision_[a-f0-9]{24}$",
+      "description": "Exact validated project template revision for new quote uses; absent means legacy EV24."
+    },
     "framingProfile": {
       "$ref": "#/$defs/SettingsStillFramingProfileV2"
     }

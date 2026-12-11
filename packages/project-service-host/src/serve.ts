@@ -1,10 +1,12 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import type { Server } from "node:http";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import { ProjectAuthorizationService } from "@vera/project-authorization";
+import type { SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
   type AcceptedSourceAuthority, type IndependentEvidenceInspector,
@@ -13,7 +15,7 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
 import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
-  type FootageReplacementSave, type ResearchAuthorizedReadPort, SubtitleCopyService } from "@vera/project-documents";
+  type FootageReplacementSave, type ProjectQuoteTemplates, type ResearchAuthorizedReadPort, SubtitleCopyService } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { createAccountAuthoringHandler, type AccountMode } from "./account-session.js";
@@ -67,6 +69,8 @@ export interface QaHostInfrastructure {
   researchMedia?: ResearchMediaConfig;
   /** Without a token, Report a problem answers that it is not set up. */
   problemReports?: ProblemReportConfig;
+  /** Trusted, already-validated quote registry; absent means legacy EV24 only. */
+  quoteTemplates?: ProjectQuoteTemplates;
 }
 
 /**
@@ -166,7 +170,7 @@ export async function startQaServer(
     await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
     if (idleFailed) throw new QaStartupRefusal();
     const auth = new ProjectAuthorizationService(pool);
-    const documents = new ProjectDocumentService(pool, auth);
+    const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates);
     const agents = new ProjectAgentAuthenticationService(pool, auth);
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,
       pairing: new ProjectAgentPairingService(pool, auth), agents });
@@ -236,6 +240,25 @@ export async function startQaServer(
   }
 }
 
+const runRegistry = promisify(execFile);
+
+function localQuoteTemplates(env: NodeJS.ProcessEnv): ProjectQuoteTemplates {
+  const python = resolve(REPOSITORY_ROOT, ".venv/bin/python");
+  return {
+    async listSelectableQuoteTemplates(_actor, projectId) {
+      try {
+        const { stdout } = await runRegistry(python, ["-I", "-m", "vera_timeline_agent.quote_template_cli", "list", projectId], {
+          cwd: REPOSITORY_ROOT, env, encoding: "utf8", timeout: 10_000, maxBuffer: 1024 * 1024,
+        });
+        return { ok: true, value: JSON.parse(stdout) as SelectableQuoteTemplate[] };
+      } catch {
+        return { ok: false, report: { operation: "list_templates", status: "failed",
+          issues: [{ code: "QUOTE_REGISTRY_UNAVAILABLE", status: "unavailable", message: "The local quote template registry is unavailable." }] } };
+      }
+    },
+  };
+}
+
 /** Only the trusted checkout's own HEAD is used for source pin verification. */
 export async function serveQaFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
@@ -301,6 +324,7 @@ export async function serveQaFromEnvironment(
     }
     return await startQaServer({ ...config, authoringToken }, {
       problemReports,
+      quoteTemplates: localQuoteTemplates(env),
       ...(researchCatalog ? { researchCatalog } : {}),
       ...(researchMedia ? { researchMedia } : {}),
     });

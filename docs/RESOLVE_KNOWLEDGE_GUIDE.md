@@ -188,6 +188,14 @@ the pinned EV24 Quote Box graph for both a generated MLA citation and an edit
 to its preceding text. The V4 controls selected *Café Nord* at 32–40 and
 17–25 inclusive, respectively, with emoji before the title. [Studio result](https://github.com/mbelinkie/vera-script-to-timeline/issues/630#issuecomment-7003099397).
 
+**#647 project quote templates.** The standard installer and Build CLI on
+Studio 21.2.0 build 6 with Local scripting read back a V4 EV24 quote and an
+independently authored title with separate Name and Title controls after
+save, close and reopen. Quote graphics use direct placement on this fixture.
+Picture motion still selects the native OTIO path. This result applies to
+21.2.0 build 6 as the team moves to its next Resolve version.
+[Native result and install instructions](verification/issue-647.md).
+
 ### RK-05 — Fairlight state readback is weaker than audible/rendered attachment
 
 **Historical native subset; delivered integration unproved.**
