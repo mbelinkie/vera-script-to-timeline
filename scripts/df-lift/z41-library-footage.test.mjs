@@ -68,6 +68,18 @@ test("r36's label colours: R13_HUES in the order labels were first logged; r12 d
   assert.equal(loggedDate(null),null);
 });
 
+test("optional logger name leaves existing Library cards and availability unchanged", async () => {
+  const read = candidate => readFootageCatalog(async path => path.endsWith("/projects") ?
+    response({projects:[{id:a}]}) : response({clips:[candidate]}),t,doc);
+  const baseline = {...clip,createdBy:d};
+  const named = {...baseline,createdByName:"Dana Pell"};
+  const result = await read(named);
+  assert.equal(result.status,"available");
+  assert.deepEqual(result,await read(baseline));
+  assert.deepEqual(footageCatalogCards(a,[named],savedLibraryUses(doc)),
+    footageCatalogCards(a,[baseline],savedLibraryUses(doc)));
+});
+
 test("attachment mirror counts once; independent attachment and audio count separately", () => {
   const p = {...payload(pin(a)),audioPolicy:"mute",framingPolicy:"fit",selectedSourceRange:{startFrame:1,durationFrames:2},sourceUsage:{sourceInFrame:1}};
   const attachment = {id:"attached",payload:{...p},researchClip:pin(a),visualOnlyTiming:{selectedSourceRange:p.selectedSourceRange}};

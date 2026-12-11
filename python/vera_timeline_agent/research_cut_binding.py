@@ -18,6 +18,9 @@ from .build_stage_receipt import hash_file
 from .media_preparation import MediaInspection, MediaTools, inspect_media, wire
 
 Json = dict[str, Any]
+_CLOCK_BOX_SIZE = 56
+_TRANSCRIPT_CLOCK_UUID = bytes.fromhex("8a4266a98b524776bd451c894db33d53")
+_AUDIO_OFFSET_UUID = bytes.fromhex("c30e9fa558be458a9873487a4c1824c6")
 
 
 def cut_identity(snapshot: Json) -> Json:
@@ -122,6 +125,41 @@ def _verified_cut(
     return folder / video_name, video_hash, record
 
 
+def _read_clock_tail(video: Path, initial: tuple[int, int, int, int, int]) -> bytes:
+    """Read up to two fixed-size EOF boxes from the same regular file."""
+    with os.fdopen(
+        os.open(video, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb", buffering=0
+    ) as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or _file_identity(info) != initial:
+            raise ValueError("Research cut changed during clock inspection")
+        size = min(info.st_size, 2 * _CLOCK_BOX_SIZE)
+        stream.seek(-size, os.SEEK_END)
+        tail = stream.read(size)
+        if (
+            len(tail) != size
+            or _file_identity(os.fstat(stream.fileno())) != initial
+            or _file_identity(video.stat(follow_symlinks=False)) != initial
+        ):
+            raise ValueError("Research cut changed during clock inspection")
+    return tail
+
+
+def cut_commits_transcript_clock(video: Path) -> bool:
+    """Recognize clock evidence at EOF, not its validity or digest."""
+    initial = _file_identity(video.stat(follow_symlinks=False))
+    tail = _read_clock_tail(video, initial)
+    # The producer writes the transcript box last. A known offset box alone
+    # is incomplete evidence, not a legacy cut. A damaged size/type header
+    # must not turn a recognized clock UUID into a legacy fallback either.
+    return len(tail) >= _CLOCK_BOX_SIZE and tail[
+        -_CLOCK_BOX_SIZE + 8 : -_CLOCK_BOX_SIZE + 24
+    ] in (
+        _TRANSCRIPT_CLOCK_UUID,
+        _AUDIO_OFFSET_UUID,
+    )
+
+
 def verified_transcript_clock(
     folder: Path, snapshot: Json, media: MediaInspection
 ) -> Json | None:
@@ -199,9 +237,9 @@ def _verified_clock_evidence(
     evidence = {key: value for key, value in clock.items() if key != "mediaSha256"}
     canonical = json.dumps(evidence, sort_keys=True, separators=(",", ":")).encode()
     expected = (
-        (56).to_bytes(4, "big")
+        _CLOCK_BOX_SIZE.to_bytes(4, "big")
         + b"uuid"
-        + bytes.fromhex("8a4266a98b524776bd451c894db33d53")
+        + _TRANSCRIPT_CLOCK_UUID
         + hashlib.sha256(canonical).digest()
     )
     offset = record.get("audioStartOffset")
@@ -231,20 +269,10 @@ def _verified_clock_evidence(
             ).digest()
         )
     try:
-        with os.fdopen(
-            os.open(video, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
-        ) as stream:
-            info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or _file_identity(info) != initial:
-                return None
-            stream.seek(-min(info.st_size, 112), os.SEEK_END)
-            tail = stream.read(112)
-            if (
-                not tail.endswith(expected)
-                or _file_identity(os.fstat(stream.fileno())) != initial
-            ):
-                return None
-    except OSError:
+        tail = _read_clock_tail(video, initial)
+        if not tail.endswith(expected):
+            return None
+    except (OSError, ValueError):
         return None
     return clock, offset if offset_box and tail == offset_box + expected else None
 

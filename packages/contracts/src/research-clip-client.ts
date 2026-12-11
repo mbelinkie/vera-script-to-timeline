@@ -48,6 +48,41 @@ function validId(value: unknown): value is string {
   return typeof value === "string" && UUID.test(value);
 }
 
+export interface ResearchMemberName {
+  userId: string;
+  displayName: string;
+}
+
+export function boundedResearchMemberName(value: unknown): string | undefined {
+  // Reject forbidden characters before trimming; do not silently repair names.
+  if (typeof value !== "string" || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Surrogate}]/u.test(value)) return undefined;
+  const name = value.trim();
+  return name.length > 0 && name.length <= 80 ? name : undefined;
+}
+
+function readResearchMemberNames(value: unknown, projectId: string): ResearchMemberName[] {
+  const invalidRoster = () => new Error("Research returned an invalid member list.");
+  if (!Array.isArray(value)) throw invalidRoster();
+  const result: ResearchMemberName[] = [];
+  const seen = new Set<string>();
+  for (const row of value as unknown[]) {
+    // The nested user summary is available to all roles; Owner-only fields are ignored.
+    if (!record(row) || !validId(row.projectId) ||
+        row.projectId.toLowerCase() !== projectId.toLowerCase() ||
+        !validId(row.userId) || !record(row.user) ||
+        !validId(row.user.id) || row.user.id.toLowerCase() !== row.userId.toLowerCase() ||
+        typeof row.user.displayName !== "string") {
+      throw invalidRoster();
+    }
+    const userId = row.userId.toLowerCase();
+    if (seen.has(userId)) throw invalidRoster();
+    seen.add(userId);
+    const displayName = boundedResearchMemberName(row.user.displayName);
+    if (displayName !== undefined) result.push({ userId, displayName });
+  }
+  return result;
+}
+
 async function readKeptImage(response: Response, asset: ResearchStillAssetV2): Promise<Uint8Array> {
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Research returned an empty kept image.");
@@ -505,6 +540,21 @@ export function createResearchClient(options: {
         throw new Error("Research returned an invalid project list.");
       }
       return result as ResearchProject[];
+    },
+
+    async members(projectId: string): Promise<ResearchMemberName[]> {
+      if (!validId(projectId)) throw new Error("Research project ID must be a UUID.");
+      // Enrichment is optional: do not delay an already-authorized catalog on a slow roster.
+      const deadline = AbortSignal.timeout(1_000);
+      const response = await send(`/api/projects/${projectId.toLowerCase()}/members`,
+        "application/json", undefined, 1_000, deadline);
+      let body: unknown;
+      try {
+        body = await abortable(response.json(), deadline);
+      } catch {
+        throw new Error("Research returned invalid or unavailable member JSON.");
+      }
+      return readResearchMemberNames(body, projectId);
     },
 
     async clips(projectId: string): Promise<ResearchLoggedCandidateInputV2[]> {
