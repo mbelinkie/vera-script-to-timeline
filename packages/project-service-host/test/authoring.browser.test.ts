@@ -833,14 +833,10 @@ describe("browser authoring over the local project service", () => {
     const page = await context.newPage();
     try {
       const projectId = await createProject(page, origin, "Library badge count-only browser fixture");
-      const seeded = documentFixture(projectId);
-      const narration = seeded.document.activeDraft.blocks.find((block) => block.type === "narration");
-      const slot = narration?.type === "narration" ? narration.primaryVisualSequence?.slots[0] : undefined;
-      if (!slot || slot.kind !== "content" || slot.payload.kind !== "visual") {
-        throw new Error("count-only browser fixture has no saved visual slot");
-      }
-      slot.payload.researchClip = snapshotResearchCandidateV2(loggedClip);
-      await saveDocumentFixture(page, projectId, seeded.document);
+      // The single visible synthetic Research project is sufficient for both
+      // catalog selectors. Use a normal valid saved document without inventing
+      // a media binding; the host tests cover active-project disambiguation.
+      await saveDocumentFixture(page, projectId, documentFixture(projectId).document);
 
       const observed: Array<{ path: string; method: string }> = [];
       page.on("request", (request) => {
@@ -931,7 +927,7 @@ describe("browser authoring over the local project service", () => {
       assertNoWrites();
       await page.unroute(countPattern);
 
-      // Actual Viewer chrome overrides a requested hidden preview state.
+      // A synthetic Viewer access response overrides a requested hidden preview state.
       observed.length = 0;
       const accessPattern = `**/authoring/projects/${projectId}/access`;
       await page.route(accessPattern, (route) => route.fulfill({ status: 200, contentType: "application/json",

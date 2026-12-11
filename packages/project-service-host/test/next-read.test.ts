@@ -234,8 +234,9 @@ it("allows the count-only catalog read a bounded longer timeout without changing
     expect(timeout).toHaveBeenCalledWith(12_000);
     expect(timeout).toHaveBeenCalledWith(60_000);
     expect(request.mock.calls.at(-1)?.[1]).toMatchObject({
-      method: "GET", cache: "no-store", redirect: "error", signal: expect.any(AbortSignal) as unknown,
+      method: "GET", cache: "no-store", redirect: "error",
     });
+    expect(request.mock.calls.at(-1)?.[1]?.signal).toBeInstanceOf(AbortSignal);
     await expect(get(`/authoring/research/${projectId}/library-counts`, { timeoutMs: 60_001 }))
       .rejects.toThrow("Invalid authoring read timeout");
   } finally { timeout.mockRestore(); }

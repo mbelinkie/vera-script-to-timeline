@@ -1474,6 +1474,13 @@ describe("Library badge counts", () => {
     expect(result.headers.get("cache-control")).toBe("no-store");
     const body: unknown = await result.json();
     expect(body).toEqual({ quotes: 21, clips: 2 });
+    // Measure count-route work before issuing the independent parity reads.
+    expect(h.projects).not.toHaveBeenCalled();
+    expect(h.readSavedHead).toHaveBeenCalledTimes(2);
+    expect(h.readSavedHead.mock.calls.every(([request]) => request.method === "GET" &&
+      new URL(request.url).pathname === `/v1/projects/${TIMELINE_PROJECT}/document`)).toBe(true);
+    expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(2);
+    expect(h.fake.calls.filter(({ pathname }) => pathname === "/api/projects")).toHaveLength(2);
     const { clips } = await (await h.read(`${catalog}/clips`)).json() as { clips: unknown[] };
     const first = await (await h.read(`${catalog}/quotes?offset=0`)).json() as { quotes: unknown[]; nextOffset: number };
     expect(first.nextOffset).toBe(20);
@@ -1482,11 +1489,6 @@ describe("Library badge counts", () => {
     expect(body).toEqual({ quotes: first.quotes.length + last.quotes.length, clips: clips.length });
     expect(head).toEqual(before);
     expect(h.projects).not.toHaveBeenCalled();
-    expect(h.readSavedHead).toHaveBeenCalledTimes(2);
-    expect(h.readSavedHead.mock.calls.every(([request]) => request.method === "GET" &&
-      new URL(request.url).pathname === `/v1/projects/${TIMELINE_PROJECT}/document`)).toBe(true);
-    expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(2);
-    expect(h.fake.calls.filter(({ pathname }) => pathname === "/api/projects")).toHaveLength(2);
     expect(h.fake.calls.every(call => call.method === "GET")).toBe(true);
   });
 
@@ -1591,6 +1593,7 @@ describe("Library badge counts", () => {
     expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(2);
     expect(h.fake.calls.filter(({ pathname }) => pathname === "/api/projects")).toHaveLength(2);
 
+    const beforeSelectionChange = structuredClone(head);
     h.fake.state.extraVisibleProjects = [{ id: OTHER_RESEARCH_PROJECT, name: "Other field" }];
     h.authorizeTimelineProject.mockClear();
     h.fake.calls.length = 0;
@@ -1610,6 +1613,9 @@ describe("Library badge counts", () => {
 
     h.authorizeTimelineProject.mockClear();
     h.fake.calls.length = 0;
+    // Restore the original valid selection so the next independent requests
+    // reach the catalog instead of attempting to read the other project's fixture.
+    Object.assign(head, beforeSelectionChange);
     afterRead = () => { h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403)); };
     const denied = await h.read(path);
     expect(denied.status).toBe(403);
