@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  distinctPhrase, rowExcerpt, rowName, sortTiles, sortingView,
+  distinctPhrase, laterReserve, rowExcerpt, rowName, sortTiles, sortingView,
 } from "../../packages/project-service-host/browser/next/z56-sort-model.js";
 
 // A saved row's words as tokens, the way the product stores them.
@@ -115,4 +115,15 @@ test("tiles show the first and last visuals with the count between (r36 thumbs)"
   assert.deepEqual(sortTiles([oc, pic("a")]).map(t => [t.which, t.column]), [["First", 1], ["Last", 3]]);
   assert.deepEqual(sortTiles([oc, pic("a"), pic("b"), oc]).map(t => [t.which, t.column, t.more ?? null]),
     [["First", 1, null], [null, 2, 2], ["Last", 3, null]]);
+});
+
+test("every face the excerpt measures is one the region loads before it measures", async () => {
+  const { measuredFonts } = await import("../../packages/project-service-host/browser/next/z56-sort-model.js");
+  const seen = new Set();
+  const record = (text, font) => { seen.add(font); return text.length; };
+  const long = "one two three four five six seven eight nine ten eleven".split(" ").map((t, i) => ({ t, b: i < 2 }));
+  rowExcerpt({ words: long, kind: "clip" }, { width: 30, measure: record, reserve: laterReserve("a phrase", record) });
+  rowExcerpt({ words: long, kind: "words" }, { width: 30, measure: record });
+  assert.ok(seen.size >= 6);
+  for (const font of seen) assert.ok(measuredFonts.includes(font), font);
 });

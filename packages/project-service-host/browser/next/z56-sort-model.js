@@ -118,6 +118,9 @@ export function sortingView(document) {
 }
 
 const F0 = "400 13px", F1 = "600 13px";
+// Every face the excerpt measures. The page loads them all before it measures,
+// so canvas text never falls back to another font's widths.
+export const measuredFonts = [F0, F1, "600 10.5px", "700 14px", "500 11px", "italic 500 12px"];
 const spaced = words => words.map((word, i) => ({ t: word.t + (i < words.length - 1 ? " " : ""), b: word.b, n: !word.b }));
 // r36 srtVals excerpt: the whole row if it fits the text column, otherwise an
 // opening and an ending (at most 42% of the room) around the orange omission.

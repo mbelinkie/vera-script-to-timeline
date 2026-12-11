@@ -1,5 +1,6 @@
 import { footageFrameRequest, footageOccurrences } from "./z31-footage-model.js";
 import { mountSorting, sortingRequested, z56Templates } from "./z56-sorting.js";
+import { measuredFonts } from "./z56-sort-model.js";
 
 // DF-56 (#1163): Sort rows opens the Sorting list in place of the script page.
 // Only an Editor or Producer sorts; a Viewer keeps the script page.
@@ -36,7 +37,9 @@ export default {
     if (!ctx.document.getElementById("next-script-change") || !script()) throw Error("Missing the script page for Sorting");
     let mounted, cancelled = false;
     ctx.defer(() => { cancelled = true; mounted?.dispose(); script()?.style.removeProperty("display"); });
-    return loadPictures(saved).then(found => {
+    // Text is measured in Inter; wait for every face it uses (r36 srtMeasure does the same).
+    const fonts = Promise.all(measuredFonts.map(font => ctx.document.fonts.load(font + " Inter").catch(() => [])));
+    return Promise.all([loadPictures(saved), fonts]).then(([found]) => {
       if (cancelled) return;
       const pictures = beat => found.get(beat.rowId + "\n" + beat.payloadId) ?? null;
       const render = () => {
