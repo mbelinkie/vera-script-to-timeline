@@ -71,6 +71,8 @@ export function renderReportPanel(document, viewport, state, text) {
   if (box) {
     // The lift disables every input; this one is the panel's only control for text.
     box.removeAttribute("disabled");
+    // The lift keeps no `rows`; r3's text box is five rows tall.
+    box.setAttribute("rows", "5");
     box.value = text;
     box.readOnly = state === "sending";
   }
@@ -80,8 +82,11 @@ export function renderReportPanel(document, viewport, state, text) {
 }
 
 export function renderReportTip(document, viewport) {
-  return tip.instantiate(document, viewport, { "0:id": "report-tip", "0:data-report-tip": "1",
+  const element = tip.instantiate(document, viewport, { "0:id": "report-tip", "0:data-report-tip": "1",
     "0.0:text": words.heading });
+  // The lift drops ARIA roles it doesn't allow; r3's tooltip is role="tooltip".
+  element.setAttribute("role", "tooltip");
+  return element;
 }
 
 /**

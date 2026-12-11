@@ -11,7 +11,7 @@ const tipId = "s03.dfz-z10.report-tip.default";
 export const reportPanels = Object.freeze({
   empty: { open: true, text: "", phase: "idle", online: true },
   typing: { open: true, text: DESIGN_TEXT, phase: "idle", online: true },
-  sending: { open: true, text: DESIGN_TEXT, phase: "sending", online: true },
+  // No sending region: r3's own spinner turns, so the design never renders the same twice.
   sent: { open: true, text: DESIGN_TEXT, phase: "sent", online: true },
   failed: { open: true, text: DESIGN_TEXT, phase: "failed", online: true },
   offline: { open: true, text: DESIGN_TEXT, phase: "idle", online: false },

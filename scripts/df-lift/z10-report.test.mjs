@@ -57,6 +57,7 @@ test("every lifted panel state binds the design's words at both sizes, no sample
       assert.equal(box.attrs.disabled, undefined, "the text box is live");
       assert.equal(box.value, "Typed words");
       assert.equal(box.readOnly, state === "sending");
+      assert.equal(box.attrs.rows, "5");
       assert.equal(box.attrs.placeholder, "What went wrong? What were you trying to do?");
       assert.match(text(panel), /We’ll include the mode, page, app version and your role\./u);
       const send = panel.querySelector("[data-report-send]");
@@ -67,6 +68,7 @@ test("every lifted panel state binds the design's words at both sizes, no sample
       if (state === "offline") assert.match(text(panel), /You’re offline\. Try again when you’re back\./u);
     }
     assert.equal(text(renderReportTip(fake, viewport)), "Report a problem");
+    assert.equal(renderReportTip(fake, viewport).attrs.role, "tooltip");
   }
   for (const state of states) assert.ok(Object.keys(reportValues(state, "x")).length > 5);
 });

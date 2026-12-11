@@ -2757,30 +2757,6 @@
       "note": "DF-10 (#1138) Report a problem panel on the live seeded header; the measurement opens it with the design's state data (typed text, send outcome, offline)."
     },
     {
-      "id": "s03.dfz-z10.report-panel.sending",
-      "kind": "region",
-      "status": "pending",
-      "authority": "tl1104-shell-r3",
-      "reference": {
-        "design": "tl1104-shell-r3",
-        "entry": "default"
-      },
-      "state": "tl1104.report-sending",
-      "viewports": [
-        "1280x800",
-        "1024x768"
-      ],
-      "design": {
-        "selector": "[data-pop=\"report\"]"
-      },
-      "app": {
-        "state": "next-project",
-        "title": "Harbor Lights Explainer",
-        "selector": "#next-z10-header [data-pop=\"report\"]"
-      },
-      "note": "DF-10 (#1138) Report a problem panel on the live seeded header; the measurement opens it with the design's state data (typed text, send outcome, offline)."
-    },
-    {
       "id": "s03.dfz-z10.report-panel.sent",
       "kind": "region",
       "status": "pending",
