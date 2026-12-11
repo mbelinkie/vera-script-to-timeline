@@ -2736,7 +2736,7 @@
       "id": "s03.dfz-z20-section.role-viewer",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r29",
+      "authority": "s03-r36",
       "reference": {
         "design": "s03-r36",
         "entry": "default"
@@ -2760,7 +2760,7 @@
       "id": "s03.dfz-z20-row-frame.role-viewer",
       "kind": "region",
       "status": "pending",
-      "authority": "s03-r29",
+      "authority": "s03-r36",
       "reference": {
         "design": "s03-r36",
         "entry": "default"
