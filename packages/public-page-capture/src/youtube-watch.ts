@@ -211,7 +211,7 @@ export async function prepareYouTubeWatchPage(
       return { x, y, width: Math.ceil(right) - x, height: Math.ceil(bottom) - y };
     }
     const count = [...document.querySelectorAll(viewCount)].find((element) =>
-      /^(?:\d[\d,.]*\s*(?:[KMB]\s*)?) views?$/iu.test(element.textContent?.trim() ?? ""));
+      /^\d[\d,.]*\s*(?:[KMB])?\s+views?$/iu.test(element.textContent?.trim() ?? ""));
     const firstThread = document.querySelector(commentThread);
     return {
       viewCount: textBounds(count ?? null),
