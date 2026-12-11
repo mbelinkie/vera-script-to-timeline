@@ -141,10 +141,14 @@ There are no tolerances. An exception's rectangles are the only masks.
 
 An approved size difference (#1449) adds, with a `viewport`,
 `"size": { "design": { "width": 300, "height": 120 }, "app": { "width": 300, "height": 135 } }`.
+The equivalent compact form is `"size": { "design": [300, 120], "app": [300, 135] }`.
+Each pair is exactly two positive integers in width, height order. The region
+and viewport must both match. A size grants no pixel mask on its own.
 Only when the design and app captures measure exactly these sizes are they
 compared: top-left aligned over the larger box, the overlap exactly, and every
 pixel only one side has counts as changed unless the exception's rectangles
 cover it. Any other size, or no such exception, still fails as a size difference.
+A corner outside both captures contributes no changes to the verdict.
 A pixel `limit` on the same region is still measured over the overlap, and a
 pixel only one side has counts as changed by 255.
 An `ignoreProperties` entry is region-wide (`"text"`) or names one element by

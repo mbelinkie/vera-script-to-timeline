@@ -509,3 +509,35 @@ test('"+ Visual" is governed by S03 r36 on the C0 sheet', async (t) => {
     assert.match(html, new RegExp(`<article id="${state.id.replaceAll(".", "\\.")}"><h3>[^<]+</h3><p class="meta">Governed by <a href="[^"]+">S03 Integrated Authoring r36 \\(S07-S11\\)</a>`));
   }
 });
+
+test("#1449: a compact size and its strip mask belong to one region at one viewport", () => {
+  const map = { regions: [{ id: "card" }, { id: "other" }] };
+  const size = { design: [3, 2], app: [3, 3] };
+  const strip = { x: 0, y: 2, width: 3, height: 1 };
+  const entry = {
+    id: "meta", region: "card", viewport: "1280x800", difference: "one extra row", reason: "meta line",
+    approval: { by: "Producer", link: "https://github.com/mbelinkie/vera-script-to-timeline/issues/1449#issuecomment-1" },
+    size, pixels: { rectangles: [strip] },
+  };
+  const list = (change) => validateExceptions({ schemaVersion: 1, exceptions: [{ ...entry, ...change }] }, map);
+  const flat = (width, height) => ({ width, height, data: new Uint8Array(width * height * 4) });
+  const compare = (change, left = size.design, right = size.app) =>
+    compareRgba(flat(...left), flat(...right), exceptionsFor(list(change), "card", "1280x800"));
+  assert.equal(compare({}).pixelIdentical, true);
+  for (const change of [{ region: "other" }, { viewport: "1024x768" }, { size: undefined }]) {
+    assert.equal(compare(change).geometryMatch, false);
+  }
+  for (const delta of [-1, 1]) {
+    for (const index of [0, 1]) {
+      const offset = (box) => box.with(index, box[index] + delta);
+      // Keep a real mismatch even when moving a height would make the two captures equal.
+      assert.equal(compare({ size: { ...size, design: offset(size.design) } }).geometryMatch, false);
+      assert.equal(compare({ size: { ...size, app: offset(size.app) } }).geometryMatch, false);
+    }
+  }
+  assert.equal(compare({ pixels: undefined }).changedPixels, 3);
+  assert.equal(compare({ pixels: { rectangles: [{ ...strip, width: 2 }] } }).changedPixels, 1);
+  for (const app of [[3], [3, 3, 0], [3, 0], [3, 3.1], ["3", 3]]) {
+    assert.throws(() => list({ size: { ...size, app } }), /whole-pixel/);
+  }
+});
