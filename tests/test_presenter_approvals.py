@@ -1263,6 +1263,37 @@ def test_reworded_region_requires_independent_choices(
     )
 
 
+@pytest.mark.parametrize("reword", [False, True])
+def test_moved_neighbor_with_unrelated_insertion(
+    fake_media: tuple[Path, Path], reword: bool
+) -> None:
+    path, video, takes, initial = _approved_fixture(fake_media)
+    a, _b, c, d, e, f = takes["rows"]
+    rows: list[Json | str] = [a, d, e, f, c, "Unrelated new ending"]
+    if reword:
+        rows.insert(1, "Revised second passage")
+    current = _reanalyzed(takes, rows)
+    path.write_text(json.dumps(current), encoding="utf-8")
+    report = approved_performance(current, initial, SHA)
+    assert report["rows"][-1]["state"] == "undecided"
+    assert report["rows"][-1]["scriptChange"]["kind"] == "new"
+    if reword:
+        assert report["rows"][1]["state"] == "needs_another_look"
+        assert "active" not in report["rows"][1]
+    chosen = initial
+    for row in current["rows"]:
+        chosen = choose_approval(
+            path, video, row["id"], "temp_voice", hash_video=lambda _: SHA
+        )
+    assert not approval_blockers(approved_performance(current, chosen, SHA))
+    if reword:
+        undone = undo_approval(path, video, "row-2", hash_video=lambda _: SHA)
+        assert any(
+            "orphaned approval" in reason
+            for reason in approval_blockers(approved_performance(current, undone, SHA))
+        )
+
+
 def test_projection_insert_and_middle_delete(
     fake_media: tuple[Path, Path],
 ) -> None:
