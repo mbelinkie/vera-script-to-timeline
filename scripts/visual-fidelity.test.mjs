@@ -15,6 +15,7 @@ import {
   exceptionsFor,
   loadFidelityInputs,
   maskRectangles,
+  nextAppViewport,
   validateArchiveEntries,
   validateExceptions,
   validateRegionMap,
@@ -242,6 +243,14 @@ test("a masked difference with an accepted limit is still measured inside its re
   assert.equal(checkMaskLimits(left, right, [{ ...corner, maxChannelDelta: 8 }])[0].pass, false, "one level too far fails");
   assert.equal(checkMaskLimits(left, right, [{ ...corner, rectangles: [{ x: 0, y: 0, width: 3, height: 1 }] }])[0].pass, false);
   assert.deepEqual(checkMaskLimits(left, { ...right, width: 2 }, [corner]), [], "a size difference is reported elsewhere");
+});
+
+test("the rebuilt app is opened below the design's dropped window strip (Q2)", () => {
+  // #692 F2 / Q2: the 30 px window strip is prototype dressing; the app is compared at the
+  // size of what is below it. The old front end keeps the full design size.
+  assert.deepEqual(nextAppViewport("1280x800"), { width: 1280, height: 770 });
+  assert.deepEqual(nextAppViewport("1024x768"), { width: 1024, height: 738 });
+  assert.throws(() => nextAppViewport("800x600"), /unknown viewport/);
 });
 
 test("only locked regions and an unrepeatable design block a merge", () => {

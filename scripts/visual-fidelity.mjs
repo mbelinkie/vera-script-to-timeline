@@ -22,6 +22,19 @@ export const VIEWPORTS = {
   "1280x800": { width: 1280, height: 800, label: "1280 × 800" },
   "1024x768": { width: 1024, height: 768, label: "1024 × 768" },
 };
+/**
+ * The design's fake window strip (r36's "vera.suite / …" bar). The Producer dropped it (#692 F2, Q2,
+ * accepted in #1110): a real browser tab has no strip, so the rebuilt app at /next/ is opened at
+ * the size of what is below it (1280×770, 1024×738) and its frame fills that window.
+ */
+export const DESIGN_WINDOW_STRIP_PX = 30;
+
+/** The window size /next/ is opened at for a design viewport: the design's size minus the dropped strip. */
+export function nextAppViewport(viewportName) {
+  invariant(Object.hasOwn(VIEWPORTS, viewportName), `unknown viewport ${viewportName}`);
+  const { width, height } = VIEWPORTS[viewportName];
+  return { width, height: height - DESIGN_WINDOW_STRIP_PX };
+}
 const UNZIP_BUFFER = 64 * 1024 * 1024;
 
 function invariant(condition, message) {
