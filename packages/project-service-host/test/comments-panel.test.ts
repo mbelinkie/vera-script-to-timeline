@@ -80,6 +80,7 @@ type Module = {
     root: Element; view: CommentView; canComment: boolean; canEdit: boolean;
     labelForActor: (actor: string) => string; labelForAnchor: (anchor: CommentAnchorV2, attachment?: CommentAttachmentV2) => string | null;
     focusTarget: (anchor: CommentAnchorV2, threadId: string) => void; onAction: (intent: Intent) => void;
+    actionPending?: (threadId: string) => boolean; renderActions?: (parent: Element, threadId: string) => void;
   }): Panel;
   scriptCommentLabel(document: ScriptDocumentV2, anchor: CommentAnchorV2, label: () => string, attachment?: CommentAttachmentV2): string | null;
   commentRowLabel(text: string): string;
@@ -89,6 +90,7 @@ type Harness = Window & {
   panel: Panel; comments: Module; actions: Intent[]; focused: string[];
   composerHost?: HTMLElement; composerTextarea?: HTMLTextAreaElement;
   composerRemoved?: boolean; composerObserver?: MutationObserver;
+  actionSlot?: HTMLElement; actionRoot?: HTMLElement; actionRemoved?: boolean;
 };
 
 it("projects real anchored threads, roles, draft retention, counts and keyboard navigation in Chromium", async () => {
@@ -267,6 +269,14 @@ it("#995 a view refresh keeps the active composer attached and preserves equival
         labelForActor: actor => actor === author ? "Alex" : actor === viewer ? "Jonah" : actor,
         labelForAnchor: anchor => h.comments.scriptCommentLabel(data.document, anchor, () => "Harbor footage"),
         focusTarget: (_anchor, threadId) => h.focused.push(threadId),
+        actionPending: () => true,
+        renderActions: parent => {
+          if (!h.actionRoot) {
+            h.actionRoot = document.createElement("div");
+            h.actionRoot.dataset.commentsActionRoot = "";
+          }
+          if (h.actionRoot.parentNode !== parent) parent.append(h.actionRoot);
+        },
         onAction: intent => h.actions.push(intent),
       });
     }, { data, author, viewer });
@@ -280,10 +290,15 @@ it("#995 a view refresh keeps the active composer attached and preserves equival
       const root = document.querySelector("#root")!;
       h.composerHost = root.querySelector(".comments-panel__composer")!;
       h.composerTextarea = h.composerHost.querySelector("textarea")!;
+      h.actionSlot = root.querySelector("[data-comments-action-slot]")!;
+      h.actionRoot = h.actionSlot.querySelector("[data-comments-action-root]")!;
       h.composerRemoved = false;
+      h.actionRemoved = false;
       h.composerObserver = new MutationObserver(records => {
         for (const record of records) for (const removed of record.removedNodes) {
           if (removed === h.composerHost || removed.contains(h.composerHost ?? null)) h.composerRemoved = true;
+          if (removed === h.actionSlot || removed.contains(h.actionSlot ?? null) ||
+              removed === h.actionRoot || removed.contains(h.actionRoot ?? null)) h.actionRemoved = true;
         }
       });
       h.composerObserver.observe(root, { childList: true, subtree: true });
@@ -307,6 +322,11 @@ it("#995 a view refresh keeps the active composer attached and preserves equival
         focused: document.activeElement === original,
         value: original?.value,
         selection: original ? [original.selectionStart, original.selectionEnd, original.selectionDirection] : null,
+        actionRemoved: h.actionRemoved,
+        actionSlotConnected: h.actionSlot?.isConnected ?? false,
+        sameActionSlot: root.querySelector("[data-comments-action-slot]") === h.actionSlot,
+        actionRootConnected: h.actionRoot?.isConnected ?? false,
+        sameActionRoot: root.querySelector("[data-comments-action-root]") === h.actionRoot,
       });
     })));
 
@@ -326,6 +346,8 @@ it("#995 a view refresh keeps the active composer attached and preserves equival
       composer: {
         removed: false, hostConnected: true, textareaConnected: true, sameTextarea: true,
         focused: true, value: "Keep this draft", selection: [3, 3, "forward"],
+        actionRemoved: false, actionSlotConnected: true, sameActionSlot: true,
+        actionRootConnected: true, sameActionRoot: true,
       },
       threadFocused: true,
       outsideFocused: true,
