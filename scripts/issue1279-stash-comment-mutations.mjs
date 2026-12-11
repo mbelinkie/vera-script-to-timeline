@@ -23,7 +23,7 @@ const temp = mkdtempSync(join(tmpdir(), "vera-1279-vitest-"));
 const saved = readFileSync(source, "utf8"), savedTest = readFileSync(test, "utf8");
 const savedLiveSource = readFileSync(liveSource, "utf8");
 let count = 0;
-function expectFailure(name, title, pattern, assertionLine, workspace = "@vera/contracts", testPath = test) {
+function expectFailure(name, title, pattern, assertionLine, workspace = "@vera/contracts", testPath = "test/comments-v2.test.ts") {
   const report = join(temp, "result-" + (++count) + ".json");
   const args = ["run", "test", "--workspace", workspace, "--", testPath,
     "-t", title, "--reporter=json", "--outputFile=" + report];
