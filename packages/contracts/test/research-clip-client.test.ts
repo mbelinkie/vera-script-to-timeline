@@ -29,6 +29,88 @@ const serviceError = (status: number) => new Response(JSON.stringify({
   error: { code: "upstream", message: SECRET },
 }), { status, headers: { "content-type": "application/json" } });
 
+describe("Research project member names", () => {
+  const owner = "abcdef12-0000-0000-0000-000000000001";
+  const viewer = "abcdef12-0000-0000-0000-000000000002";
+  const row = (id: string, displayName: string) => ({
+    projectId: PROJECT, userId: id, role: "viewer", version: 1,
+    user: { id, handle: SECRET, displayName },
+  });
+
+  it("projects viewer and Owner wire rows to only validated ids and names", async () => {
+    const fake = fakeService(() => Response.json([
+      { ...row(owner.toUpperCase(), "  Dana Pell  "), role: "owner",
+        displayName: "Ignored flat name", verifiedEmail: SECRET },
+      row(viewer, "Jo O’Neil"),
+      row(researchId(710011), "x".repeat(81)),
+      row(researchId(710012), "\u202eNo"),
+    ]));
+    expect(await client(fake.request).members(PROJECT.toUpperCase())).toEqual([
+      { userId: owner, displayName: "Dana Pell" },
+      { userId: viewer, displayName: "Jo O’Neil" },
+    ]);
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]!.url.pathname).toBe("/api/projects/" + PROJECT + "/members");
+    expect(fake.calls[0]!.init).toMatchObject({ method: "GET", redirect: "manual",
+      headers: { Accept: "application/json", Authorization: "Bearer " + SECRET } });
+    expect(fake.calls[0]!.init?.body).toBeUndefined();
+  });
+
+  it("omits unsafe or blank names without dropping valid other members", async () => {
+    const invalid = ["", "   ", "x".repeat(81), "\tName", "Name\r", "a\nb", "a\u007fb",
+      "a\u0085b", "a\u200bb", "a\u202eb", "a\u2028b", "a\u2029b", "a\ud800b", "\ufeffName"];
+    const fake = fakeService(() => Response.json([
+      ...invalid.map((name, i) => row(researchId(710100 + i), name)),
+      row(owner, "  " + "x".repeat(80) + "  "),
+      row(viewer, "Élodie 山田 😀"),
+    ]));
+    expect(await client(fake.request).members(PROJECT)).toEqual([
+      { userId: owner, displayName: "x".repeat(80) },
+      { userId: viewer, displayName: "Élodie 山田 😀" },
+    ]);
+  });
+
+  it("rejects structurally malformed rosters atomically and invalid input before transport", async () => {
+    const good = row(owner, "Dana Pell");
+    for (const body of [null, {}, [good, null], [good, good],
+      [good, row(owner.toUpperCase(), "Other")],
+      [good, { ...good, userId: viewer }],
+      [good, { ...good, user: { ...good.user, id: "invalid" } }],
+      [good, { ...good, userId: 7 }], [good, { ...good, projectId: viewer }],
+      [good, { ...good, user: { ...good.user, displayName: 7 } }],
+      [good, { ...good, user: undefined, displayName: "Flat only" }]]) {
+      const fake = fakeService(() => Response.json(body));
+      await expect(client(fake.request).members(PROJECT)).rejects.toThrow("invalid member list");
+    }
+    const fake = fakeService(() => Response.json([]));
+    await expect(client(fake.request).members("../elsewhere")).rejects.toThrow("must be a UUID");
+    expect(fake.calls).toHaveLength(0);
+    expect(await client(fake.request).members(PROJECT)).toEqual([]);
+  });
+
+  it("bounds an optional member read even when the transport does not settle", async () => {
+    const fake = fakeService(() => new Promise<Response>(() => undefined));
+    await expect(client(fake.request).members(PROJECT)).rejects.toThrow("Research is unavailable");
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]!.init?.signal?.aborted).toBe(true);
+  });
+
+  it("keeps transport failures sanitized and never follows redirects", async () => {
+    for (const handler of [
+      () => serviceError(403), () => serviceError(404), () => serviceError(500),
+      () => new Response(SECRET, { status: 302, headers: { Location: "https://example.invalid/" } }),
+      () => new Response(SECRET), () => Promise.reject(new Error(SECRET)),
+    ]) {
+      const fake = fakeService(handler);
+      const error = await client(fake.request).members(PROJECT).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect(String(error)).not.toContain(SECRET);
+      expect(fake.calls).toHaveLength(1);
+      expect(fake.calls[0]!.init?.redirect).toBe("manual");
+    }
+  });
+});
+
 describe("authorized Research quote records", () => {
   const sourceId = researchId(730000);
   const quoteId = researchId(730001);

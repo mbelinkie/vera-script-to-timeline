@@ -29,7 +29,7 @@ export async function setupHeader({ page, viewport, state }) {
   return page.evaluate(async ({ viewport, state, template }) => {
     const { currentProject } = await import("/next/app.js");
     const { headerModel, headerLabels } = await import("/next/z10-header-model.js");
-    const { headerTemplate, renderHeader } = await import("/next/z10-header.js");
+    const { headerTemplate, renderHeader, headerReport } = await import("/next/z10-header.js");
     const { loadStateStyles } = await import("/next/region-runtime.js");
     const host = document.getElementById("next-z10-header");
     const actual = headerModel(currentProject());
@@ -51,7 +51,10 @@ export async function setupHeader({ page, viewport, state }) {
       if (actual.role !== "producer") throw Error("live producer fixture requires a producer receipt");
     } else {
       await loadStateStyles(document, headerTemplate(template));
+      headerReport(host)?.detach();
       host.replaceChildren(renderHeader(document, viewport, model, template));
+      // Report a problem stays live on the synthetic row.
+      headerReport(host)?.attach(host.querySelector('[data-popwrap="report"]'), viewport);
     }
     return { title: model.title, ...headerLabels(model), account: model.account,
       accountInitials: model.accountInitials, presence: model.presence, saveStatus: model.saveStatus,
@@ -63,9 +66,11 @@ export async function restoreHeader({ page, viewport }) {
   return page.evaluate(async (viewport) => {
     const { currentProject } = await import("/next/app.js");
     const { headerModel } = await import("/next/z10-header-model.js");
-    const { renderHeader } = await import("/next/z10-header.js");
-    document.getElementById("next-z10-header").replaceChildren(
-      renderHeader(document, viewport, headerModel(currentProject())));
+    const { renderHeader, headerReport } = await import("/next/z10-header.js");
+    const host = document.getElementById("next-z10-header");
+    headerReport(host)?.detach();
+    host.replaceChildren(renderHeader(document, viewport, headerModel(currentProject())));
+    headerReport(host)?.attach(host.querySelector('[data-popwrap="report"]'), viewport);
   }, viewport);
 }
 

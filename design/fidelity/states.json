@@ -1882,7 +1882,7 @@
     },
     {
       "id": "tl1104.home-few",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -1905,7 +1905,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Home",
       "name": "A few projects (the header's home form)",
       "setup": [
@@ -1928,7 +1928,7 @@
     },
     {
       "id": "tl1104.new-blank",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -1951,7 +1951,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 New project",
       "name": "Blank (dark dialog)",
       "setup": [
@@ -1974,7 +1974,7 @@
     },
     {
       "id": "tl1104.research-producer",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -1997,7 +1997,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Research",
       "name": "Producer",
       "setup": [
@@ -2020,7 +2020,7 @@
     },
     {
       "id": "tl1104.research-invited",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2043,7 +2043,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Research",
       "name": "Invited Researcher · Authoring not available yet (focused)",
       "setup": [
@@ -2066,7 +2066,7 @@
     },
     {
       "id": "tl1104.research-viewer",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2089,7 +2089,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Research",
       "name": "Viewer",
       "setup": [
@@ -2112,7 +2112,7 @@
     },
     {
       "id": "tl1104.research-long-name",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2135,7 +2135,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Research",
       "name": "Very long project name",
       "setup": [
@@ -2158,7 +2158,7 @@
     },
     {
       "id": "tl1104.research-long-sync-failed",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2181,7 +2181,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Research",
       "name": "Long name · sync failed",
       "setup": [
@@ -2204,7 +2204,7 @@
     },
     {
       "id": "tl1104.research-sync-failed",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2227,7 +2227,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Research",
       "name": "Sync failed",
       "setup": [
@@ -2250,7 +2250,7 @@
     },
     {
       "id": "tl1104.research-not-member",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2273,7 +2273,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Research",
       "name": "Not a member",
       "setup": [
@@ -2296,7 +2296,7 @@
     },
     {
       "id": "tl1104.authoring-producer",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2319,7 +2319,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Authoring",
       "name": "Producer",
       "setup": [
@@ -2342,7 +2342,7 @@
     },
     {
       "id": "tl1104.authoring-editor",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2365,7 +2365,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Authoring",
       "name": "Editor",
       "setup": [
@@ -2388,7 +2388,7 @@
     },
     {
       "id": "tl1104.authoring-researcher",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2411,7 +2411,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Authoring",
       "name": "Researcher · read only",
       "setup": [
@@ -2434,7 +2434,7 @@
     },
     {
       "id": "tl1104.authoring-viewer",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2457,7 +2457,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Authoring",
       "name": "Viewer · read only",
       "setup": [
@@ -2480,7 +2480,7 @@
     },
     {
       "id": "tl1104.authoring-long-name",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2503,7 +2503,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Authoring",
       "name": "Very long project name",
       "setup": [
@@ -2526,7 +2526,7 @@
     },
     {
       "id": "tl1104.authoring-long-sync-failed",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2549,7 +2549,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Authoring",
       "name": "Long name · sync failed · presence",
       "setup": [
@@ -2572,7 +2572,7 @@
     },
     {
       "id": "tl1104.authoring-researcher-long-sync",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2595,7 +2595,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Authoring",
       "name": "Researcher · long name · sync failed",
       "setup": [
@@ -2618,7 +2618,7 @@
     },
     {
       "id": "tl1104.authoring-sync-failed",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2641,7 +2641,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Authoring",
       "name": "Sync failed",
       "setup": [
@@ -2664,7 +2664,7 @@
     },
     {
       "id": "tl1104.authoring-not-available",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2687,7 +2687,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Authoring",
       "name": "Invited person opens Authoring (Not available yet)",
       "setup": [
@@ -2710,7 +2710,7 @@
     },
     {
       "id": "tl1104.other-demoted",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2733,7 +2733,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Other person",
       "name": "Demoted while editing · Copy or Discard",
       "setup": [
@@ -2756,7 +2756,7 @@
     },
     {
       "id": "tl1104.signin-session-expired",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2779,7 +2779,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Sign-in",
       "name": "Session expired · edits kept (Jonah)",
       "setup": [
@@ -2802,7 +2802,7 @@
     },
     {
       "id": "tl1104.signin-reconnect-checking",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2825,7 +2825,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Sign-in",
       "name": "VERA is back · checking before saving",
       "setup": [
@@ -2848,7 +2848,7 @@
     },
     {
       "id": "tl1104.signin-unavailable-in-app",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2871,7 +2871,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Sign-in",
       "name": "VERA is unavailable · open tab (Jonah)",
       "setup": [
@@ -2894,7 +2894,7 @@
     },
     {
       "id": "tl1104.account-menu",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2917,7 +2917,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Authoring",
       "name": "Account menu open (dark)",
       "setup": [
@@ -2946,7 +2946,7 @@
     },
     {
       "id": "tl1104.project-settings",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -2969,7 +2969,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Authoring",
       "name": "Project settings open on Members (dark)",
       "setup": [
@@ -2998,7 +2998,7 @@
     },
     {
       "id": "tl1104.gear-tooltip",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -3021,7 +3021,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Authoring",
       "name": "Gear hovered: Project settings tooltip",
       "setup": [
@@ -3050,7 +3050,7 @@
     },
     {
       "id": "tl1104.research-library",
-      "design": "tl1104-shell-r2",
+      "design": "tl1104-shell-r3",
       "entry": "default",
       "window": {
         "width": 1600,
@@ -3073,7 +3073,7 @@
           }
         ]
       },
-      "governing": "tl1104-shell-r2",
+      "governing": "tl1104-shell-r3",
       "screen": "TL1104 Header in Research",
       "name": "Research row 2: Library selected",
       "setup": [
@@ -3096,6 +3096,419 @@
           "action": "click",
           "target": {
             "selector": "[data-restab=\"library\"]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.report-tooltip",
+      "design": "tl1104-shell-r3",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r3",
+      "screen": "TL1104 Report a problem",
+      "name": "Button · tooltip on hover",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Report a problem",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "tl1104.report-tooltip",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.report-empty",
+      "design": "tl1104-shell-r3",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r3",
+      "screen": "TL1104 Report a problem",
+      "name": "Panel open · empty",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Report a problem",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "tl1104.report-empty",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.report-typing",
+      "design": "tl1104-shell-r3",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r3",
+      "screen": "TL1104 Report a problem",
+      "name": "Typing · Send enabled",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Report a problem",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "tl1104.report-typing",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.report-sending",
+      "design": "tl1104-shell-r3",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r3",
+      "screen": "TL1104 Report a problem",
+      "name": "Sending",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Report a problem",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "tl1104.report-sending",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.report-sent",
+      "design": "tl1104-shell-r3",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r3",
+      "screen": "TL1104 Report a problem",
+      "name": "Sent",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Report a problem",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "tl1104.report-sent",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.report-failed",
+      "design": "tl1104-shell-r3",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r3",
+      "screen": "TL1104 Report a problem",
+      "name": "Send failed · text kept",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Report a problem",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "tl1104.report-failed",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.report-offline",
+      "design": "tl1104-shell-r3",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r3",
+      "screen": "TL1104 Report a problem",
+      "name": "Offline · text kept",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Report a problem",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "tl1104.report-offline",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.report-research",
+      "design": "tl1104-shell-r3",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r3",
+      "screen": "TL1104 Report a problem",
+      "name": "Research · Researcher · panel closed",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Report a problem",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "tl1104.report-research",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "tl1104.report-long-name-1024",
+      "design": "tl1104-shell-r3",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r3",
+      "screen": "TL1104 Report a problem",
+      "name": "Long name · sync failed · presence (1024)",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Report a problem",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "tl1104.report-long-name-1024",
+          "target": {
+            "selector": "[data-hstate]"
           }
         }
       ]

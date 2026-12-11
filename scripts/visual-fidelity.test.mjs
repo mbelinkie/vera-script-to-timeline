@@ -11,6 +11,7 @@ import {
   compareRgba,
   compareStructure,
   designSideOf,
+  checkMaskLimits,
   exceptionsFor,
   loadFidelityInputs,
   maskRectangles,
@@ -219,7 +220,28 @@ test("every exception needs the Producer's recorded approval, linked", () => {
     /exception x1 \(region s03\.row\): viewport "1280x80" is not an allowed size \(1280x800, 1024x768\)/);
   assert.throws(() => validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, viewport: "" }] }, map), /not an allowed size/);
   assert.deepEqual(exceptionsFor({ exceptions: [exception] }, "s03.row", "1280x800"),
-    { rectangles: [{ x: 1, y: 2, width: 3, height: 4 }], ignoreProperties: [], ids: ["x1"] });
+    { rectangles: [{ x: 1, y: 2, width: 3, height: 4 }], ignoreProperties: [], ids: ["x1"], limits: [] });
+  const limited = { ...exception, pixels: { ...exception.pixels, limit: { changedPixels: 21, maxChannelDelta: 9 } } };
+  assert.doesNotThrow(() => validateExceptions({ schemaVersion: 1, exceptions: [limited] }, map));
+  assert.deepEqual(exceptionsFor({ exceptions: [limited] }, "s03.row", "1280x800").limits,
+    [{ id: "x1", rectangles: [{ x: 1, y: 2, width: 3, height: 4 }], changedPixels: 21, maxChannelDelta: 9 }]);
+  for (const limit of [{ changedPixels: 21 }, { changedPixels: -1, maxChannelDelta: 9 }, { changedPixels: 21, maxChannelDelta: 256 }, { changedPixels: 2.5, maxChannelDelta: 9 }]) {
+    assert.throws(() => validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, pixels: { ...exception.pixels, limit } }] }, map), /pixel limit/);
+  }
+  assert.throws(() => validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, pixels: { rectangles: [], limit: { changedPixels: 1, maxChannelDelta: 1 } } }] }, map), /needs rectangles/);
+});
+
+test("a masked difference with an accepted limit is still measured inside its rectangles", () => {
+  // 3x1: pixel 0 same, pixel 1 off by 9, pixel 2 off by 10 (outside the first mask).
+  const left = { width: 3, height: 1, data: Uint8Array.from([0, 0, 0, 255, 50, 50, 50, 255, 50, 50, 50, 255]) };
+  const right = { width: 3, height: 1, data: Uint8Array.from([0, 0, 0, 255, 59, 50, 50, 255, 50, 40, 50, 255]) };
+  const corner = { id: "c", rectangles: [{ x: 0, y: 0, width: 2, height: 1 }, { x: 1, y: 0, width: 1, height: 1 }], changedPixels: 1, maxChannelDelta: 9 };
+  assert.deepEqual(checkMaskLimits(left, right, [corner]), [{ id: "c", changedPixels: 1, maxChannelDelta: 9,
+    limit: { changedPixels: 1, maxChannelDelta: 9 }, pass: true }], "overlapping rectangles count a pixel once");
+  assert.equal(checkMaskLimits(left, right, [{ ...corner, changedPixels: 0 }])[0].pass, false, "one pixel too many fails");
+  assert.equal(checkMaskLimits(left, right, [{ ...corner, maxChannelDelta: 8 }])[0].pass, false, "one level too far fails");
+  assert.equal(checkMaskLimits(left, right, [{ ...corner, rectangles: [{ x: 0, y: 0, width: 3, height: 1 }] }])[0].pass, false);
+  assert.deepEqual(checkMaskLimits(left, { ...right, width: 2 }, [corner]), [], "a size difference is reported elsewhere");
 });
 
 test("only locked regions and an unrepeatable design block a merge", () => {

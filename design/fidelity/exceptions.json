@@ -2064,6 +2064,1024 @@
           }
         ]
       }
+    },
+    {
+      "id": "z34-overlay-cap-inert-mark-open-1280",
+      "region": "s03.dfz-z34-overlay-open.default",
+      "viewport": "1280x800",
+      "difference": "The overlay cap │2 is an inert <span> whose glyph is generated content, where r36 draws a <button> with the glyph as its text: the cap's tag and its label's text only.",
+      "reason": "PR #1383, named difference 1 (overlay-cap-inert-mark): the read-only prose keeps its saved text, the same decision as DF-22's brackets (#1143).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button tag",
+          "button>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-open-1280",
+      "region": "s03.dfz-z34-overlay-open.default",
+      "viewport": "1280x800",
+      "difference": "The cap's glyph in CI's Chromium 153, 87 px: the cap 0.07 px wider and its label box 1 px taller and 1 px higher. Chromium 158 draws them identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 3,
+            "y": 0,
+            "width": 4,
+            "height": 14
+          },
+          {
+            "x": 8,
+            "y": 0,
+            "width": 10,
+            "height": 12
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button box.width",
+          "button>span:0 box.height",
+          "button>span:0 box.width",
+          "button>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-cap-inert-mark-close-1280",
+      "region": "s03.dfz-z34-overlay-close.default",
+      "viewport": "1280x800",
+      "difference": "The overlay cap 2│ is an inert <span> whose glyph is generated content, where r36 draws a <button> with the glyph as its text: the cap's tag and its label's text only.",
+      "reason": "PR #1383, named difference 1 (overlay-cap-inert-mark): the read-only prose keeps its saved text, the same decision as DF-22's brackets (#1143).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button tag",
+          "button>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-close-subpixel-close-1280",
+      "region": "s03.dfz-z34-overlay-close.default",
+      "viewport": "1280x800",
+      "difference": "The close cap's glyph antialiasing, 40 px: the glyph sits 0.02 px further left.",
+      "reason": "PR #1383, named difference 2 (overlay-close-subpixel): DF-21's per-word sub-pixel shift (#1142).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 1,
+            "y": 0,
+            "width": 9,
+            "height": 12
+          }
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-close-1280",
+      "region": "s03.dfz-z34-overlay-close.default",
+      "viewport": "1280x800",
+      "difference": "The cap's glyph in CI's Chromium 153, 65 px: the cap 0.07 px wider and its label box 1 px taller and 1 px higher. Chromium 158 draws them identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 11,
+            "y": 0,
+            "width": 5,
+            "height": 14
+          },
+          {
+            "x": 0,
+            "y": 1,
+            "width": 10,
+            "height": 11
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button box.width",
+          "button>span:0 box.height",
+          "button>span:0 box.width",
+          "button>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-cap-inert-mark-open-thumbs-off-1280",
+      "region": "s03.dfz-z34-overlay-open.thumbs-off",
+      "viewport": "1280x800",
+      "difference": "The overlay cap │2 is an inert <span> whose glyph is generated content, where r36 draws a <button> with the glyph as its text: the cap's tag and its label's text only.",
+      "reason": "PR #1383, named difference 1 (overlay-cap-inert-mark): the read-only prose keeps its saved text, the same decision as DF-22's brackets (#1143).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button tag",
+          "button>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-open-thumbs-off-1280",
+      "region": "s03.dfz-z34-overlay-open.thumbs-off",
+      "viewport": "1280x800",
+      "difference": "The cap's glyph in CI's Chromium 153, 87 px: the cap 0.07 px wider and its label box 1 px taller and 1 px higher. Chromium 158 draws them identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 3,
+            "y": 0,
+            "width": 4,
+            "height": 14
+          },
+          {
+            "x": 8,
+            "y": 0,
+            "width": 10,
+            "height": 12
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button box.width",
+          "button>span:0 box.height",
+          "button>span:0 box.width",
+          "button>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-cap-inert-mark-close-thumbs-off-1280",
+      "region": "s03.dfz-z34-overlay-close.thumbs-off",
+      "viewport": "1280x800",
+      "difference": "The overlay cap 2│ is an inert <span> whose glyph is generated content, where r36 draws a <button> with the glyph as its text: the cap's tag and its label's text only.",
+      "reason": "PR #1383, named difference 1 (overlay-cap-inert-mark): the read-only prose keeps its saved text, the same decision as DF-22's brackets (#1143).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button tag",
+          "button>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-close-subpixel-close-thumbs-off-1280",
+      "region": "s03.dfz-z34-overlay-close.thumbs-off",
+      "viewport": "1280x800",
+      "difference": "The close cap's glyph antialiasing, 40 px: the glyph sits 0.02 px further left.",
+      "reason": "PR #1383, named difference 2 (overlay-close-subpixel): DF-21's per-word sub-pixel shift (#1142).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 1,
+            "y": 0,
+            "width": 9,
+            "height": 12
+          }
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-close-thumbs-off-1280",
+      "region": "s03.dfz-z34-overlay-close.thumbs-off",
+      "viewport": "1280x800",
+      "difference": "The cap's glyph in CI's Chromium 153, 65 px: the cap 0.07 px wider and its label box 1 px taller and 1 px higher. Chromium 158 draws them identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 11,
+            "y": 0,
+            "width": 5,
+            "height": 14
+          },
+          {
+            "x": 0,
+            "y": 1,
+            "width": 10,
+            "height": 11
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button box.width",
+          "button>span:0 box.height",
+          "button>span:0 box.width",
+          "button>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z34-lane-pin-subpixel-pin-primary-1280",
+      "region": "s03.dfz-z34-lane-primary.default",
+      "viewport": "1280x800",
+      "difference": "The c3 primary still pin's digit lands one pixel row higher, with its corners' antialiasing, 41 px. Position and size are identical.",
+      "reason": "PR #1383, named difference 4 (lane-pin-subpixel): the c3 row's top falls on a different sub-pixel, set by the rows above (the same cause as DF-33's graphic-card-subpixel).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 4,
+            "height": 3
+          },
+          {
+            "x": 5,
+            "y": 0,
+            "width": 11,
+            "height": 16
+          },
+          {
+            "x": 0,
+            "y": 13,
+            "width": 4,
+            "height": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-pin-primary-1280",
+      "region": "s03.dfz-z34-lane-primary.default",
+      "viewport": "1280x800",
+      "difference": "The c3 primary still pin's digit in CI's Chromium 153, 5 px: 5.42 vs 5.41 px wide, x 5.28 vs 5.30. Chromium 158 draws it identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 6,
+            "y": 4,
+            "width": 5,
+            "height": 5
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "span>span:0 box.width",
+          "span>span:0 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z34-lane-pin-subpixel-pin-overlay-1280",
+      "region": "s03.dfz-z34-lane-overlay.default",
+      "viewport": "1280x800",
+      "difference": "The c3 graphic overlay pin's digit lands one pixel row higher, with its corners' antialiasing, 54 px. Position and size are identical.",
+      "reason": "PR #1383, named difference 4 (lane-pin-subpixel): the c3 row's top falls on a different sub-pixel, set by the rows above (the same cause as DF-33's graphic-card-subpixel).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 5,
+            "y": 0,
+            "width": 11,
+            "height": 16
+          },
+          {
+            "x": 0,
+            "y": 12,
+            "width": 4,
+            "height": 4
+          }
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-pin-overlay-1280",
+      "region": "s03.dfz-z34-lane-overlay.default",
+      "viewport": "1280x800",
+      "difference": "The c3 graphic overlay pin's digit in CI's Chromium 153, 1 px: 5.42 vs 5.41 px wide, x 5.28 vs 5.30. Chromium 158 draws it identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 7,
+            "y": 3,
+            "width": 3,
+            "height": 3
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "span>span:0 box.width",
+          "span>span:0 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-pin-footage-1280",
+      "region": "s03.dfz-z34-lane-footage.default",
+      "viewport": "1280x800",
+      "difference": "The nrq30 footage pin's digit in CI's Chromium 153, 22 px: 5.42 vs 5.41 px wide, x 5.28 vs 5.30. Chromium 158 draws it identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 5,
+            "y": 3,
+            "width": 7,
+            "height": 9
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "span>span:0 box.width",
+          "span>span:0 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-cap-inert-mark-open-1024",
+      "region": "s03.dfz-z34-overlay-open.default",
+      "viewport": "1024x768",
+      "difference": "The overlay cap │2 is an inert <span> whose glyph is generated content, where r36 draws a <button> with the glyph as its text: the cap's tag and its label's text only.",
+      "reason": "PR #1383, named difference 1 (overlay-cap-inert-mark): the read-only prose keeps its saved text, the same decision as DF-22's brackets (#1143).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button tag",
+          "button>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-open-1024",
+      "region": "s03.dfz-z34-overlay-open.default",
+      "viewport": "1024x768",
+      "difference": "The cap's glyph in CI's Chromium 153, 87 px: the cap 0.07 px wider and its label box 1 px taller and 1 px higher. Chromium 158 draws them identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 3,
+            "y": 0,
+            "width": 4,
+            "height": 14
+          },
+          {
+            "x": 8,
+            "y": 0,
+            "width": 10,
+            "height": 12
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button box.width",
+          "button>span:0 box.height",
+          "button>span:0 box.width",
+          "button>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-cap-inert-mark-close-1024",
+      "region": "s03.dfz-z34-overlay-close.default",
+      "viewport": "1024x768",
+      "difference": "The overlay cap 2│ is an inert <span> whose glyph is generated content, where r36 draws a <button> with the glyph as its text: the cap's tag and its label's text only.",
+      "reason": "PR #1383, named difference 1 (overlay-cap-inert-mark): the read-only prose keeps its saved text, the same decision as DF-22's brackets (#1143).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button tag",
+          "button>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-close-subpixel-close-1024",
+      "region": "s03.dfz-z34-overlay-close.default",
+      "viewport": "1024x768",
+      "difference": "The close cap's glyph antialiasing, 40 px: the glyph sits 0.02 px further left.",
+      "reason": "PR #1383, named difference 2 (overlay-close-subpixel): DF-21's per-word sub-pixel shift (#1142).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 1,
+            "y": 0,
+            "width": 9,
+            "height": 12
+          }
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-close-1024",
+      "region": "s03.dfz-z34-overlay-close.default",
+      "viewport": "1024x768",
+      "difference": "The cap's glyph in CI's Chromium 153, 65 px: the cap 0.07 px wider and its label box 1 px taller and 1 px higher. Chromium 158 draws them identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 11,
+            "y": 0,
+            "width": 5,
+            "height": 14
+          },
+          {
+            "x": 0,
+            "y": 1,
+            "width": 10,
+            "height": 11
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button box.width",
+          "button>span:0 box.height",
+          "button>span:0 box.width",
+          "button>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-cap-inert-mark-open-thumbs-off-1024",
+      "region": "s03.dfz-z34-overlay-open.thumbs-off",
+      "viewport": "1024x768",
+      "difference": "The overlay cap │2 is an inert <span> whose glyph is generated content, where r36 draws a <button> with the glyph as its text: the cap's tag and its label's text only.",
+      "reason": "PR #1383, named difference 1 (overlay-cap-inert-mark): the read-only prose keeps its saved text, the same decision as DF-22's brackets (#1143).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button tag",
+          "button>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-open-thumbs-off-1024",
+      "region": "s03.dfz-z34-overlay-open.thumbs-off",
+      "viewport": "1024x768",
+      "difference": "The cap's glyph in CI's Chromium 153, 87 px: the cap 0.07 px wider and its label box 1 px taller and 1 px higher. Chromium 158 draws them identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 3,
+            "y": 0,
+            "width": 4,
+            "height": 14
+          },
+          {
+            "x": 8,
+            "y": 0,
+            "width": 10,
+            "height": 12
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button box.width",
+          "button>span:0 box.height",
+          "button>span:0 box.width",
+          "button>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-cap-inert-mark-close-thumbs-off-1024",
+      "region": "s03.dfz-z34-overlay-close.thumbs-off",
+      "viewport": "1024x768",
+      "difference": "The overlay cap 2│ is an inert <span> whose glyph is generated content, where r36 draws a <button> with the glyph as its text: the cap's tag and its label's text only.",
+      "reason": "PR #1383, named difference 1 (overlay-cap-inert-mark): the read-only prose keeps its saved text, the same decision as DF-22's brackets (#1143).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button tag",
+          "button>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-close-subpixel-close-thumbs-off-1024",
+      "region": "s03.dfz-z34-overlay-close.thumbs-off",
+      "viewport": "1024x768",
+      "difference": "The close cap's glyph antialiasing, 40 px: the glyph sits 0.02 px further left.",
+      "reason": "PR #1383, named difference 2 (overlay-close-subpixel): DF-21's per-word sub-pixel shift (#1142).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 1,
+            "y": 0,
+            "width": 9,
+            "height": 12
+          }
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-close-thumbs-off-1024",
+      "region": "s03.dfz-z34-overlay-close.thumbs-off",
+      "viewport": "1024x768",
+      "difference": "The cap's glyph in CI's Chromium 153, 65 px: the cap 0.07 px wider and its label box 1 px taller and 1 px higher. Chromium 158 draws them identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 11,
+            "y": 0,
+            "width": 5,
+            "height": 14
+          },
+          {
+            "x": 0,
+            "y": 1,
+            "width": 10,
+            "height": 11
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button box.width",
+          "button>span:0 box.height",
+          "button>span:0 box.width",
+          "button>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z34-r36-1024-stale-alignment-pin-primary-1024",
+      "region": "s03.dfz-z34-lane-primary.default",
+      "viewport": "1024x768",
+      "difference": "The c3 primary still pin's four corners, 18 px of antialiasing.",
+      "reason": "PR #1383, named difference 5 (r36-1024-stale-alignment): after its own 1024 × 768 button r36 keeps its 1280 alignment and lane geometry; /next/ applies r36's rule at 1024.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 4,
+            "height": 3
+          },
+          {
+            "x": 12,
+            "y": 0,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 12,
+            "y": 12,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 0,
+            "y": 13,
+            "width": 4,
+            "height": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-pin-primary-1024",
+      "region": "s03.dfz-z34-lane-primary.default",
+      "viewport": "1024x768",
+      "difference": "The c3 primary still pin's digit in CI's Chromium 153, 24 px: 5.42 vs 5.41 px wide, x 5.28 vs 5.30. Chromium 158 draws it identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 5,
+            "y": 2,
+            "width": 7,
+            "height": 9
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "span>span:0 box.width",
+          "span>span:0 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z34-r36-1024-stale-alignment-pin-overlay-1024",
+      "region": "s03.dfz-z34-lane-overlay.default",
+      "viewport": "1024x768",
+      "difference": "The c3 graphic overlay pin's four corners, 18 px of antialiasing.",
+      "reason": "PR #1383, named difference 5 (r36-1024-stale-alignment): after its own 1024 × 768 button r36 keeps its 1280 alignment and lane geometry; /next/ applies r36's rule at 1024.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 12,
+            "y": 0,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 0,
+            "y": 12,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 12,
+            "y": 12,
+            "width": 4,
+            "height": 4
+          }
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-pin-overlay-1024",
+      "region": "s03.dfz-z34-lane-overlay.default",
+      "viewport": "1024x768",
+      "difference": "The c3 graphic overlay pin's digit in CI's Chromium 153, 31 px: 5.42 vs 5.41 px wide, x 5.28 vs 5.30. Chromium 158 draws it identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 5,
+            "y": 2,
+            "width": 7,
+            "height": 9
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "span>span:0 box.width",
+          "span>span:0 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-pin-footage-1024",
+      "region": "s03.dfz-z34-lane-footage.default",
+      "viewport": "1024x768",
+      "difference": "The nrq30 footage pin's digit in CI's Chromium 153, 24 px: 5.42 vs 5.41 px wide, x 5.28 vs 5.30. Chromium 158 draws it identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 5,
+            "y": 3,
+            "width": 7,
+            "height": 9
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "span>span:0 box.width",
+          "span>span:0 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z12-footer-runtime-no-pace-1280",
+      "region": "s03.dfz-footer.default",
+      "viewport": "1280x800",
+      "difference": "The runtime button reads r36's no-pace wording, \"Runtime not estimated · no narration pace set\" / \"3,117 spoken words · no pace set\", and its aria-label to match, where r36 shows its sample pace (\"Est. 21:44 · excludes 1 untimed row\" / \"… · 150 wpm manual · 0:58 visual-only\"). The narrower button moves the right-hand zone 29.71 px right and widens the left zone by the same amount.",
+      "reason": "The product has no narration pace setting yet, and the visual-only total needs the timeline frame rate, which the saved document doesn't carry. PR #1350, named difference 1 (runtime).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1140#issuecomment-7573106640"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 935,
+            "y": 8,
+            "width": 307,
+            "height": 40
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1 box.width",
+          "div>div:1>div:0 box.width",
+          "div>div:2 box.x",
+          "div>div:3 box.width",
+          "div>div:3 box.x",
+          "div>div:3>p:0 box.x",
+          "div>div:3>p:0>span:0 box.x",
+          "div>div:3>p:0>span:0>span:0 box.x",
+          "div>div:3>button:1 aria.aria-label",
+          "div>div:3>button:1 box.width",
+          "div>div:3>button:1 box.x",
+          "div>div:3>button:1>span:0 box.width",
+          "div>div:3>button:1>span:0 box.x",
+          "div>div:3>button:1>span:0>span:0 text",
+          "div>div:3>button:1>span:0>span:0 box.width",
+          "div>div:3>button:1>span:0>span:0 box.x",
+          "div>div:3>button:1>span:1 box.width",
+          "div>div:3>button:1>span:1 box.x",
+          "div>div:3>button:1>span:1>span:0 text",
+          "div>div:3>button:1>span:1>span:0 box.width",
+          "div>div:3>button:1>span:1>span:0 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z12-footer-picture-changes-seed-s11-1280",
+      "region": "s03.dfz-footer.default",
+      "viewport": "1280x800",
+      "difference": "\"50 picture changes · 0 transitions\" where r36 reads 52, drawn where the runtime's width puts it.",
+      "reason": "The seed saves r36's row s11 (On Camera, still, On Camera) as a cutaway with a return, so under r36's own picture-change rule that row has 1 main-level picture, not 3. PR #1350, named difference 2 (picture changes).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1140#issuecomment-7573106640"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 717,
+            "y": 21,
+            "width": 237,
+            "height": 15
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:3>p:0 box.width",
+          "div>div:3>p:0>span:0 box.width",
+          "div>div:3>p:0>span:0>span:0 text",
+          "div>div:3>p:0>span:0>span:0 box.width"
+        ]
+      }
+    },
+    {
+      "id": "z12-footer-corner-antialiasing-1280",
+      "region": "s03.dfz-footer.default",
+      "viewport": "1280x800",
+      "difference": "Antialiasing on the footer's two bottom rounded corners: at most 21 pixels, each off by at most 9/255 (6 px today, at most 1 level per channel). The gate enforces both limits inside these rectangles.",
+      "reason": "The window's rounded corners antialias a few levels differently from r36; likely the frame (#1137), not confirmed. Lock run of 2026-12-10 on #1140, accepted as a third named difference with these limits.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1140#issuecomment-7603918895"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 46,
+            "width": 7,
+            "height": 9
+          },
+          {
+            "x": 1271,
+            "y": 46,
+            "width": 7,
+            "height": 9
+          }
+        ],
+        "limit": {
+          "changedPixels": 21,
+          "maxChannelDelta": 9
+        }
+      }
+    },
+    {
+      "id": "z12-footer-runtime-no-pace-1024",
+      "region": "s03.dfz-footer.default",
+      "viewport": "1024x768",
+      "difference": "The runtime button reads r36's no-pace wording, \"Runtime not estimated · no narration pace set\" / \"3,117 spoken words · no pace set\", and its aria-label to match, where r36 shows its sample pace (\"Est. 21:44 · excludes 1 untimed row\" / \"… · 150 wpm manual · 0:58 visual-only\"). The narrower button moves the right-hand zone 29.71 px right and widens the left zone by the same amount.",
+      "reason": "The product has no narration pace setting yet, and the visual-only total needs the timeline frame rate, which the saved document doesn't carry. PR #1350, named difference 1 (runtime).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1140#issuecomment-7573106640"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 685,
+            "y": 7,
+            "width": 307,
+            "height": 40
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1 box.width",
+          "div>div:1>div:0 box.width",
+          "div>div:2 box.x",
+          "div>div:3 box.width",
+          "div>div:3 box.x",
+          "div>div:3>p:0 box.x",
+          "div>div:3>p:0>span:0 box.x",
+          "div>div:3>p:0>span:0>span:0 box.x",
+          "div>div:3>button:1 aria.aria-label",
+          "div>div:3>button:1 box.width",
+          "div>div:3>button:1 box.x",
+          "div>div:3>button:1>span:0 box.width",
+          "div>div:3>button:1>span:0 box.x",
+          "div>div:3>button:1>span:0>span:0 text",
+          "div>div:3>button:1>span:0>span:0 box.width",
+          "div>div:3>button:1>span:0>span:0 box.x",
+          "div>div:3>button:1>span:1 box.width",
+          "div>div:3>button:1>span:1 box.x",
+          "div>div:3>button:1>span:1>span:0 text",
+          "div>div:3>button:1>span:1>span:0 box.width",
+          "div>div:3>button:1>span:1>span:0 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z12-footer-picture-changes-seed-s11-1024",
+      "region": "s03.dfz-footer.default",
+      "viewport": "1024x768",
+      "difference": "\"50 picture changes · 0 transitions\" where r36 reads 52, drawn where the runtime's width puts it.",
+      "reason": "The seed saves r36's row s11 (On Camera, still, On Camera) as a cutaway with a return, so under r36's own picture-change rule that row has 1 main-level picture, not 3. PR #1350, named difference 2 (picture changes).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1140#issuecomment-7573106640"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 475,
+            "y": 21,
+            "width": 229,
+            "height": 15
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:3>p:0 box.width",
+          "div>div:3>p:0>span:0 box.width",
+          "div>div:3>p:0>span:0>span:0 text",
+          "div>div:3>p:0>span:0>span:0 box.width"
+        ]
+      }
+    },
+    {
+      "id": "z12-footer-corner-antialiasing-1024",
+      "region": "s03.dfz-footer.default",
+      "viewport": "1024x768",
+      "difference": "Antialiasing on the footer's two bottom rounded corners: at most 21 pixels, each off by at most 9/255 (21 px today (11 bottom-left, 10 bottom-right), at most 9 levels per channel). The gate enforces both limits inside these rectangles.",
+      "reason": "The window's rounded corners antialias a few levels differently from r36; likely the frame (#1137), not confirmed. Lock run of 2026-12-10 on #1140, accepted as a third named difference with these limits.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1140#issuecomment-7603918895"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 44,
+            "width": 7,
+            "height": 9
+          },
+          {
+            "x": 1015,
+            "y": 44,
+            "width": 7,
+            "height": 9
+          }
+        ],
+        "limit": {
+          "changedPixels": 21,
+          "maxChannelDelta": 9
+        }
+      }
     }
   ]
 }
