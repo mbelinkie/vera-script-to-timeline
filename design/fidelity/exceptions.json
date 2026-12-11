@@ -2064,6 +2064,218 @@
           }
         ]
       }
+    },
+    {
+      "id": "z12-footer-runtime-no-pace-1280",
+      "region": "s03.dfz-footer.default",
+      "viewport": "1280x800",
+      "difference": "The runtime button reads r36's no-pace wording, \"Runtime not estimated · no narration pace set\" / \"3,117 spoken words · no pace set\", and its aria-label to match, where r36 shows its sample pace (\"Est. 21:44 · excludes 1 untimed row\" / \"… · 150 wpm manual · 0:58 visual-only\"). The narrower button moves the right-hand zone 29.71 px right and widens the left zone by the same amount.",
+      "reason": "The product has no narration pace setting yet, and the visual-only total needs the timeline frame rate, which the saved document doesn't carry. PR #1350, named difference 1 (runtime).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1140#issuecomment-7573106640"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 935,
+            "y": 8,
+            "width": 307,
+            "height": 40
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1 box.width",
+          "div>div:1>div:0 box.width",
+          "div>div:2 box.x",
+          "div>div:3 box.width",
+          "div>div:3 box.x",
+          "div>div:3>p:0 box.x",
+          "div>div:3>p:0>span:0 box.x",
+          "div>div:3>p:0>span:0>span:0 box.x",
+          "div>div:3>button:1 aria.aria-label",
+          "div>div:3>button:1 box.width",
+          "div>div:3>button:1 box.x",
+          "div>div:3>button:1>span:0 box.width",
+          "div>div:3>button:1>span:0 box.x",
+          "div>div:3>button:1>span:0>span:0 text",
+          "div>div:3>button:1>span:0>span:0 box.width",
+          "div>div:3>button:1>span:0>span:0 box.x",
+          "div>div:3>button:1>span:1 box.width",
+          "div>div:3>button:1>span:1 box.x",
+          "div>div:3>button:1>span:1>span:0 text",
+          "div>div:3>button:1>span:1>span:0 box.width",
+          "div>div:3>button:1>span:1>span:0 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z12-footer-picture-changes-seed-s11-1280",
+      "region": "s03.dfz-footer.default",
+      "viewport": "1280x800",
+      "difference": "\"50 picture changes · 0 transitions\" where r36 reads 52, drawn where the runtime's width puts it.",
+      "reason": "The seed saves r36's row s11 (On Camera, still, On Camera) as a cutaway with a return, so under r36's own picture-change rule that row has 1 main-level picture, not 3. PR #1350, named difference 2 (picture changes).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1140#issuecomment-7573106640"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 717,
+            "y": 21,
+            "width": 237,
+            "height": 15
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:3>p:0 box.width",
+          "div>div:3>p:0>span:0 box.width",
+          "div>div:3>p:0>span:0>span:0 text",
+          "div>div:3>p:0>span:0>span:0 box.width"
+        ]
+      }
+    },
+    {
+      "id": "z12-footer-corner-antialiasing-1280",
+      "region": "s03.dfz-footer.default",
+      "viewport": "1280x800",
+      "difference": "Antialiasing on the footer's two bottom rounded corners: at most 21 pixels, each off by at most 9/255 (6 px today, at most 1 level per channel). The gate enforces both limits inside these rectangles.",
+      "reason": "The window's rounded corners antialias a few levels differently from r36; likely the frame (#1137), not confirmed. Lock run of 2026-12-10 on #1140, accepted as a third named difference with these limits.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1140#issuecomment-7603918895"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 46,
+            "width": 7,
+            "height": 9
+          },
+          {
+            "x": 1271,
+            "y": 46,
+            "width": 7,
+            "height": 9
+          }
+        ],
+        "limit": {
+          "changedPixels": 21,
+          "maxChannelDelta": 9
+        }
+      }
+    },
+    {
+      "id": "z12-footer-runtime-no-pace-1024",
+      "region": "s03.dfz-footer.default",
+      "viewport": "1024x768",
+      "difference": "The runtime button reads r36's no-pace wording, \"Runtime not estimated · no narration pace set\" / \"3,117 spoken words · no pace set\", and its aria-label to match, where r36 shows its sample pace (\"Est. 21:44 · excludes 1 untimed row\" / \"… · 150 wpm manual · 0:58 visual-only\"). The narrower button moves the right-hand zone 29.71 px right and widens the left zone by the same amount.",
+      "reason": "The product has no narration pace setting yet, and the visual-only total needs the timeline frame rate, which the saved document doesn't carry. PR #1350, named difference 1 (runtime).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1140#issuecomment-7573106640"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 685,
+            "y": 7,
+            "width": 307,
+            "height": 40
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1 box.width",
+          "div>div:1>div:0 box.width",
+          "div>div:2 box.x",
+          "div>div:3 box.width",
+          "div>div:3 box.x",
+          "div>div:3>p:0 box.x",
+          "div>div:3>p:0>span:0 box.x",
+          "div>div:3>p:0>span:0>span:0 box.x",
+          "div>div:3>button:1 aria.aria-label",
+          "div>div:3>button:1 box.width",
+          "div>div:3>button:1 box.x",
+          "div>div:3>button:1>span:0 box.width",
+          "div>div:3>button:1>span:0 box.x",
+          "div>div:3>button:1>span:0>span:0 text",
+          "div>div:3>button:1>span:0>span:0 box.width",
+          "div>div:3>button:1>span:0>span:0 box.x",
+          "div>div:3>button:1>span:1 box.width",
+          "div>div:3>button:1>span:1 box.x",
+          "div>div:3>button:1>span:1>span:0 text",
+          "div>div:3>button:1>span:1>span:0 box.width",
+          "div>div:3>button:1>span:1>span:0 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z12-footer-picture-changes-seed-s11-1024",
+      "region": "s03.dfz-footer.default",
+      "viewport": "1024x768",
+      "difference": "\"50 picture changes · 0 transitions\" where r36 reads 52, drawn where the runtime's width puts it.",
+      "reason": "The seed saves r36's row s11 (On Camera, still, On Camera) as a cutaway with a return, so under r36's own picture-change rule that row has 1 main-level picture, not 3. PR #1350, named difference 2 (picture changes).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1140#issuecomment-7573106640"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 475,
+            "y": 21,
+            "width": 229,
+            "height": 15
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:3>p:0 box.width",
+          "div>div:3>p:0>span:0 box.width",
+          "div>div:3>p:0>span:0>span:0 text",
+          "div>div:3>p:0>span:0>span:0 box.width"
+        ]
+      }
+    },
+    {
+      "id": "z12-footer-corner-antialiasing-1024",
+      "region": "s03.dfz-footer.default",
+      "viewport": "1024x768",
+      "difference": "Antialiasing on the footer's two bottom rounded corners: at most 21 pixels, each off by at most 9/255 (21 px today (11 bottom-left, 10 bottom-right), at most 9 levels per channel). The gate enforces both limits inside these rectangles.",
+      "reason": "The window's rounded corners antialias a few levels differently from r36; likely the frame (#1137), not confirmed. Lock run of 2026-12-10 on #1140, accepted as a third named difference with these limits.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1140#issuecomment-7603918895"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 44,
+            "width": 7,
+            "height": 9
+          },
+          {
+            "x": 1015,
+            "y": 44,
+            "width": 7,
+            "height": 9
+          }
+        ],
+        "limit": {
+          "changedPixels": 21,
+          "maxChannelDelta": 9
+        }
+      }
     }
   ]
 }
