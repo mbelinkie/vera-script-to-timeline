@@ -125,8 +125,12 @@ export function mountRowMenu({ root, scroller, edits, viewport }) {
   const pointerdown = (event) => {
     if (open && !event.target.closest?.("[data-cmt-rm], [data-rowmenu]")) close(false);
   };
+  // Focus moves to the trigger before its second click can toggle the menu.
+  const focusin = (event) => {
+    if (open && event.target !== open.button && !open.menu.contains(event.target)) close(false);
+  };
   const keydown = (event) => {
-    if (!open) return;
+    if (!open?.menu.contains(event.target)) return;
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); return; }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     const entries = [...open.menu.querySelectorAll("[data-cmt-rm-item]")];
@@ -136,11 +140,13 @@ export function mountRowMenu({ root, scroller, edits, viewport }) {
   };
   scroller.addEventListener("click", click);
   document.addEventListener("pointerdown", pointerdown, true);
+  document.addEventListener("focusin", focusin, true);
   document.addEventListener("keydown", keydown, true);
   return () => {
     close(false);
     scroller.removeEventListener("click", click);
     document.removeEventListener("pointerdown", pointerdown, true);
+    document.removeEventListener("focusin", focusin, true);
     document.removeEventListener("keydown", keydown, true);
   };
 }

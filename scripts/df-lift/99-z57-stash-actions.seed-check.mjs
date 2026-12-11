@@ -47,7 +47,7 @@ export default {
     await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
       clientRequestId: randomUUID(), document: copy });
     const original = await fixture(page, `/authoring/projects/${copyId}/document`);
-    const row = original.document.activeDraft.blocks.find(block => block.type === "narration" && block.text.length > 20);
+    const row = original.document.activeDraft.blocks.find(block => block.type === "narration" && !block.plainDirection && block.text.length > 20);
     await next.setViewportSize({ width: 1280, height: 800 });
     await next.goto(origin + "/next/?project=" + copyId + "&z11-state=stash");
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
@@ -78,6 +78,19 @@ export default {
     assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
     assert.equal(await button.getAttribute("aria-expanded"), "false");
     assert.equal(await focused(next), rowMenuId);
+
+    // Leaving the menu for editable prose must release the arrow keys.
+    const prose = next.locator(`[data-prose="${row.id}"]`);
+    await button.click();
+    await prose.focus();
+    await next.keyboard.press("ArrowDown");
+    assert.ok(await prose.evaluate(element => element === document.activeElement));
+    assert.equal(await button.getAttribute("aria-expanded"), "false");
+
+    // Clicking the trigger a second time closes the menu without reopening it.
+    await button.click();
+    await button.click();
+    assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
 
     // A press outside closes it too.
     await button.click();
