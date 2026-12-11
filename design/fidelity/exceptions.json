@@ -625,6 +625,1445 @@
           }
         ]
       }
+    },
+    {
+      "id": "z31-footage-title-real-1280",
+      "region": "s03.dfz-z31-nrq30.default",
+      "viewport": "1280x800",
+      "difference": "The narrated card's headline: r36 \"Channel light · wake reaches the piling\", app \"channel-light-dusk_0809.mov\" (two lines either way). 1,365 px in the headline, plus the headline's text and width and the card's aria-label (which names the headline). 3 structure differences.",
+      "reason": "r36's per-use title is sample data; the saved placement's title is the clip's displayName. PR #1370, named exception 1 (footage-title-real).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 128,
+            "y": 37,
+            "width": 83,
+            "height": 14
+          },
+          {
+            "x": 213,
+            "y": 37,
+            "width": 31,
+            "height": 12
+          },
+          {
+            "x": 128,
+            "y": 53,
+            "width": 102,
+            "height": 14
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div aria.aria-label",
+          "div>div:1>div:1>span:0>span:0 text",
+          "div>div:1>div:1>span:0>span:0 box.width"
+        ]
+      }
+    },
+    {
+      "id": "z31-footage-picture-real-1280",
+      "region": "s03.dfz-z31-nrq30.default",
+      "viewport": "1280x800",
+      "difference": "The picture: r36's sample image (a blob: URL) against the seeded stand-in frame (a data: PNG). 6,329 px in the picture, plus its background-image. 1 structure difference.",
+      "reason": "The card shows the seeded clip's own frame read through /authoring/research-media, not the design's sample image. PR #1370, named exception 2 (footage-picture-real).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 11,
+            "y": 34,
+            "width": 111,
+            "height": 63
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1>span:0 style.background-image"
+        ]
+      }
+    },
+    {
+      "id": "z31-footage-excerpt-real-1280",
+      "region": "s03.dfz-z31-nrq30.default",
+      "viewport": "1280x800",
+      "difference": "The picture's aria-label: r36 quotes the trimmed excerpt (\"…and the second one, held, while she comes through…\"), the app the clip's whole logged transcript (\"And the second one, held, while she comes throu…\"). 1 structure difference, no pixels.",
+      "reason": "The saved receipt holds only the logged transcript (englishText), with no per-word timings to cut it to the trimmed range. PR #1370, named exception 3 (footage-excerpt-real).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1>span:0 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z33-graphic-card-subpixel-1280",
+      "region": "s03.dfz-z33-graphic.default",
+      "viewport": "1280x800",
+      "difference": "Glyph antialiasing of the 2 badge, the ⋯ dots and the LOWER THIRD template text, 521 px, with 0 structure differences.",
+      "reason": "The graphic card lands on a different sub-pixel row from the design; its fractional position depends on the rows above it, which belong to other regions. PR #1371, named exception graphic-card-subpixel.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1148#issuecomment-7573107770"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 18,
+            "y": 12,
+            "width": 8,
+            "height": 12
+          },
+          {
+            "x": 267,
+            "y": 17,
+            "width": 14,
+            "height": 5
+          },
+          {
+            "x": 22,
+            "y": 60,
+            "width": 47,
+            "height": 13
+          },
+          {
+            "x": 70,
+            "y": 60,
+            "width": 41,
+            "height": 12
+          }
+        ]
+      }
+    },
+    {
+      "id": "z33-graphic-card-subpixel-1024",
+      "region": "s03.dfz-z33-graphic.default",
+      "viewport": "1024x768",
+      "difference": "Glyph antialiasing of the GRAPHIC pill text, 277 px, with 0 structure differences.",
+      "reason": "The graphic card lands on a different sub-pixel row from the design; its fractional position depends on the rows above it, which belong to other regions. PR #1371, named exception graphic-card-subpixel.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1148#issuecomment-7573107770"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 44,
+            "y": 12,
+            "width": 53,
+            "height": 11
+          }
+        ]
+      }
+    },
+    {
+      "id": "z33-row-band-hover-tint-1280",
+      "region": "s03.dfz-z33-graphic.default",
+      "viewport": "1280x800",
+      "difference": "The four rounded corners, 78 px, at most 3 levels per channel: the row band behind them.",
+      "reason": "r36 tints the row band #fdfdfc while its row is hovered or a card in it has focus (bandStyle, hovRow); /next/ leaves the band white. That is the row frame's rule (DF-20, #1141). PR #1371, named exception row-band-hover-tint.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1148#issuecomment-7573107770"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 9,
+            "height": 8
+          },
+          {
+            "x": 288,
+            "y": 0,
+            "width": 9,
+            "height": 8
+          },
+          {
+            "x": 0,
+            "y": 97,
+            "width": 9,
+            "height": 8
+          },
+          {
+            "x": 288,
+            "y": 98,
+            "width": 9,
+            "height": 7
+          }
+        ]
+      }
+    },
+    {
+      "id": "z33-row-band-hover-tint-1024",
+      "region": "s03.dfz-z33-graphic.default",
+      "viewport": "1024x768",
+      "difference": "The four rounded corners: the row band behind them, 9 by 8 px at each corner as measured at the top left.",
+      "reason": "r36 tints the row band #fdfdfc while its row is hovered or a card in it has focus (bandStyle, hovRow); /next/ leaves the band white. That is the row frame's rule (DF-20, #1141). PR #1371, named exception row-band-hover-tint.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1148#issuecomment-7573107770"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 9,
+            "height": 8
+          },
+          {
+            "x": 217,
+            "y": 0,
+            "width": 9,
+            "height": 8
+          },
+          {
+            "x": 0,
+            "y": 84,
+            "width": 9,
+            "height": 8
+          },
+          {
+            "x": 217,
+            "y": 84,
+            "width": 9,
+            "height": 8
+          }
+        ]
+      }
+    },
+    {
+      "id": "z33-overlay-lane-mark-1024",
+      "region": "s03.dfz-z33-graphic.default",
+      "viewport": "1024x768",
+      "difference": "The overlay lane mark on the card's left edge, 58 px.",
+      "reason": "The overlay lane mark (connectors, z34) crosses the card's left border at a slightly different height. PR #1371, named exception overlay-lane-mark.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1148#issuecomment-7573107770"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 19,
+            "width": 11,
+            "height": 13
+          }
+        ]
+      }
+    },
+    {
+      "id": "z41-e1-no-picture-multiple-labels.default",
+      "region": "s03.dfz-z41-footage-multiple-labels.default",
+      "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
+      "reason": "E1, PR #1413: Authoring has no picture route for a logged clip that is not placed in the script.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 style.background-color",
+          "div>div:0>button:0 style.background-image",
+          "div>div:0>button:0 style.border-bottom-color",
+          "div>div:0>button:0 style.border-bottom-style",
+          "div>div:0>button:0 style.border-bottom-width",
+          "div>div:0>button:0 style.border-left-color",
+          "div>div:0>button:0 style.border-left-style",
+          "div>div:0>button:0 style.border-left-width",
+          "div>div:0>button:0 style.border-right-color",
+          "div>div:0>button:0 style.border-right-style",
+          "div>div:0>button:0 style.border-right-width",
+          "div>div:0>button:0 style.border-top-color",
+          "div>div:0>button:0 style.border-top-style",
+          "div>div:0>button:0 style.border-top-width"
+        ]
+      }
+    },
+    {
+      "id": "z41-e2-meta-line-multiple-labels.default",
+      "region": "s03.dfz-z41-footage-multiple-labels.default",
+      "difference": "The meta line: r36 reads '<duration> · <logger name> · logged <date>'; the app reads '<duration> · logged <date>'. The same line carries E3's date and E4's duration.",
+      "reason": "E2, PR #1413: the catalog has only the logger's Research user id, not their name. The shorter line does not wrap, so the card is 15 px shorter.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>span:1>span:0 box.width",
+          "div>div:0>div:1>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e4-logged-range-multiple-labels.default",
+      "region": "s03.dfz-z41-footage-multiple-labels.default",
+      "difference": "The transcript trim highlight and preview wording: r36 marks 'your latest trim' with word timings; the app's mark is empty and the aria label says 'at its logged range'.",
+      "reason": "E4, PR #1413: the catalog has no remembered trim and no word timings.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>span:1>span:0 box.height",
+          "div>span:1>span:0 box.width",
+          "div>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e5-label-colour-multiple-labels.default",
+      "region": "s03.dfz-z41-footage-multiple-labels.default",
+      "difference": "Label chip colours: the app colours labels from R13_HUES in the order labels were first logged, which does not reproduce r36's sample assignment.",
+      "reason": "E5, PR #1413: Research labels have no colour. The Producer accepted the first-logged-order rule.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>div:2>span:0>span:0 style.background-color",
+          "div>div:0>div:1>div:2>span:1>span:0 style.background-color"
+        ]
+      }
+    },
+    {
+      "id": "z41-e1-no-picture-unlabeled-plain.default",
+      "region": "s03.dfz-z41-footage-unlabeled-plain.default",
+      "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
+      "reason": "E1, PR #1413: Authoring has no picture route for a logged clip that is not placed in the script.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 style.background-color",
+          "div>div:0>button:0 style.background-image",
+          "div>div:0>button:0 style.border-bottom-color",
+          "div>div:0>button:0 style.border-bottom-style",
+          "div>div:0>button:0 style.border-bottom-width",
+          "div>div:0>button:0 style.border-left-color",
+          "div>div:0>button:0 style.border-left-style",
+          "div>div:0>button:0 style.border-left-width",
+          "div>div:0>button:0 style.border-right-color",
+          "div>div:0>button:0 style.border-right-style",
+          "div>div:0>button:0 style.border-right-width",
+          "div>div:0>button:0 style.border-top-color",
+          "div>div:0>button:0 style.border-top-style",
+          "div>div:0>button:0 style.border-top-width",
+          "div>div:0>button:0 style.box-shadow"
+        ]
+      }
+    },
+    {
+      "id": "z41-e2-meta-line-unlabeled-plain.default",
+      "region": "s03.dfz-z41-footage-unlabeled-plain.default",
+      "difference": "The meta line: r36 reads '<duration> · <logger name> · logged <date>'; the app reads '<duration> · logged <date>'. The same line carries E3's date and E4's duration.",
+      "reason": "E2, PR #1413: the catalog has only the logger's Research user id, not their name. The shorter line does not wrap, so the card is 15 px shorter.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>span:1>span:0 box.width",
+          "div>div:0>div:1>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e4-logged-range-unlabeled-plain.default",
+      "region": "s03.dfz-z41-footage-unlabeled-plain.default",
+      "difference": "The transcript trim highlight and preview wording: r36 marks 'your latest trim' with word timings; the app's mark is empty and the aria label says 'at its logged range'.",
+      "reason": "E4, PR #1413: the catalog has no remembered trim and no word timings.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>span:1>mark:1 box.y",
+          "div>span:1>mark:1>span:0 box.y",
+          "div>span:1>span:2 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z41-e1-no-picture-unlabeled.default",
+      "region": "s03.dfz-z41-footage-unlabeled.default",
+      "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
+      "reason": "E1, PR #1413: Authoring has no picture route for a logged clip that is not placed in the script.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 style.background-color",
+          "div>div:0>button:0 style.background-image",
+          "div>div:0>button:0 style.border-bottom-color",
+          "div>div:0>button:0 style.border-bottom-style",
+          "div>div:0>button:0 style.border-bottom-width",
+          "div>div:0>button:0 style.border-left-color",
+          "div>div:0>button:0 style.border-left-style",
+          "div>div:0>button:0 style.border-left-width",
+          "div>div:0>button:0 style.border-right-color",
+          "div>div:0>button:0 style.border-right-style",
+          "div>div:0>button:0 style.border-right-width",
+          "div>div:0>button:0 style.border-top-color",
+          "div>div:0>button:0 style.border-top-style",
+          "div>div:0>button:0 style.border-top-width"
+        ]
+      }
+    },
+    {
+      "id": "z41-e2-meta-line-unlabeled.default",
+      "region": "s03.dfz-z41-footage-unlabeled.default",
+      "difference": "The meta line: r36 reads '<duration> · <logger name> · logged <date>'; the app reads '<duration> · logged <date>'. The same line carries E3's date and E4's duration.",
+      "reason": "E2, PR #1413: the catalog has only the logger's Research user id, not their name. The shorter line does not wrap, so the card is 15 px shorter.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>span:1>span:0 box.width",
+          "div>div:0>div:1>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e4-logged-range-unlabeled.default",
+      "region": "s03.dfz-z41-footage-unlabeled.default",
+      "difference": "The transcript trim highlight and preview wording: r36 marks 'your latest trim' with word timings; the app's mark is empty and the aria label says 'at its logged range'.",
+      "reason": "E4, PR #1413: the catalog has no remembered trim and no word timings.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>span:1>mark:1 box.height",
+          "div>span:1>mark:1 box.width",
+          "div>span:1>mark:1 box.x",
+          "div>span:1>mark:1 box.y",
+          "div>span:1>mark:1>span:0 box.height",
+          "div>span:1>mark:1>span:0 box.width",
+          "div>span:1>mark:1>span:0 box.x",
+          "div>span:1>mark:1>span:0 box.y",
+          "div>span:1>mark:1>span:0 text",
+          "div>span:1>span:0 box.height",
+          "div>span:1>span:0 box.width",
+          "div>span:1>span:0 text",
+          "div>span:1>span:2 box.height",
+          "div>span:1>span:2 box.width",
+          "div>span:1>span:2 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e1-no-picture-unused.default",
+      "region": "s03.dfz-z41-footage-unused.default",
+      "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
+      "reason": "E1, PR #1413: Authoring has no picture route for a logged clip that is not placed in the script.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 style.background-color",
+          "div>div:0>button:0 style.background-image",
+          "div>div:0>button:0 style.border-bottom-color",
+          "div>div:0>button:0 style.border-bottom-style",
+          "div>div:0>button:0 style.border-bottom-width",
+          "div>div:0>button:0 style.border-left-color",
+          "div>div:0>button:0 style.border-left-style",
+          "div>div:0>button:0 style.border-left-width",
+          "div>div:0>button:0 style.border-right-color",
+          "div>div:0>button:0 style.border-right-style",
+          "div>div:0>button:0 style.border-right-width",
+          "div>div:0>button:0 style.border-top-color",
+          "div>div:0>button:0 style.border-top-style",
+          "div>div:0>button:0 style.border-top-width"
+        ]
+      }
+    },
+    {
+      "id": "z41-e2-meta-line-unused.default",
+      "region": "s03.dfz-z41-footage-unused.default",
+      "difference": "The meta line: r36 reads '<duration> · <logger name> · logged <date>'; the app reads '<duration> · logged <date>'. The same line carries E3's date and E4's duration.",
+      "reason": "E2, PR #1413: the catalog has only the logger's Research user id, not their name. The shorter line does not wrap, so the card is 15 px shorter.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>span:1>span:0 box.width",
+          "div>div:0>div:1>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e4-logged-range-unused.default",
+      "region": "s03.dfz-z41-footage-unused.default",
+      "difference": "The transcript trim highlight and preview wording: r36 marks 'your latest trim' with word timings; the app's mark is empty and the aria label says 'at its logged range'.",
+      "reason": "E4, PR #1413: the catalog has no remembered trim and no word timings.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>span:1>mark:1 box.height",
+          "div>span:1>mark:1 box.width",
+          "div>span:1>mark:1 box.x",
+          "div>span:1>mark:1 box.y",
+          "div>span:1>mark:1>span:0 box.height",
+          "div>span:1>mark:1>span:0 text",
+          "div>span:1>span:0 box.height",
+          "div>span:1>span:0 box.width",
+          "div>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e5-label-colour-unused.default",
+      "region": "s03.dfz-z41-footage-unused.default",
+      "difference": "Label chip colours: the app colours labels from R13_HUES in the order labels were first logged, which does not reproduce r36's sample assignment.",
+      "reason": "E5, PR #1413: Research labels have no colour. The Producer accepted the first-logged-order rule.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>div:2>span:0>span:0 style.background-color"
+        ]
+      }
+    },
+    {
+      "id": "z41-e1-no-picture-unused.library-footage",
+      "region": "s03.dfz-z41-footage-unused.library-footage",
+      "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
+      "reason": "E1, PR #1413: Authoring has no picture route for a logged clip that is not placed in the script.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 style.background-color",
+          "div>div:0>button:0 style.background-image",
+          "div>div:0>button:0 style.border-bottom-color",
+          "div>div:0>button:0 style.border-bottom-style",
+          "div>div:0>button:0 style.border-bottom-width",
+          "div>div:0>button:0 style.border-left-color",
+          "div>div:0>button:0 style.border-left-style",
+          "div>div:0>button:0 style.border-left-width",
+          "div>div:0>button:0 style.border-right-color",
+          "div>div:0>button:0 style.border-right-style",
+          "div>div:0>button:0 style.border-right-width",
+          "div>div:0>button:0 style.border-top-color",
+          "div>div:0>button:0 style.border-top-style",
+          "div>div:0>button:0 style.border-top-width"
+        ]
+      }
+    },
+    {
+      "id": "z41-e2-meta-line-unused.library-footage",
+      "region": "s03.dfz-z41-footage-unused.library-footage",
+      "difference": "The meta line: r36 reads '<duration> · <logger name> · logged <date>'; the app reads '<duration> · logged <date>'. The same line carries E3's date and E4's duration.",
+      "reason": "E2, PR #1413: the catalog has only the logger's Research user id, not their name. The shorter line does not wrap, so the card is 15 px shorter.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>span:1>span:0 box.width",
+          "div>div:0>div:1>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e4-logged-range-unused.library-footage",
+      "region": "s03.dfz-z41-footage-unused.library-footage",
+      "difference": "The transcript trim highlight and preview wording: r36 marks 'your latest trim' with word timings; the app's mark is empty and the aria label says 'at its logged range'.",
+      "reason": "E4, PR #1413: the catalog has no remembered trim and no word timings.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>span:1>mark:1 box.height",
+          "div>span:1>mark:1 box.width",
+          "div>span:1>mark:1 box.x",
+          "div>span:1>mark:1 box.y",
+          "div>span:1>mark:1>span:0 box.height",
+          "div>span:1>mark:1>span:0 text",
+          "div>span:1>span:0 box.height",
+          "div>span:1>span:0 box.width",
+          "div>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e5-label-colour-unused.library-footage",
+      "region": "s03.dfz-z41-footage-unused.library-footage",
+      "difference": "Label chip colours: the app colours labels from R13_HUES in the order labels were first logged, which does not reproduce r36's sample assignment.",
+      "reason": "E5, PR #1413: Research labels have no colour. The Producer accepted the first-logged-order rule.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>div:2>span:0>span:0 style.background-color"
+        ]
+      }
+    },
+    {
+      "id": "z41-e1-no-picture-used-multiple.default",
+      "region": "s03.dfz-z41-footage-used-multiple.default",
+      "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
+      "reason": "E1, PR #1413: Authoring has no picture route for a logged clip that is not placed in the script.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 style.background-color",
+          "div>div:0>button:0 style.background-image",
+          "div>div:0>button:0 style.border-bottom-color",
+          "div>div:0>button:0 style.border-bottom-style",
+          "div>div:0>button:0 style.border-bottom-width",
+          "div>div:0>button:0 style.border-left-color",
+          "div>div:0>button:0 style.border-left-style",
+          "div>div:0>button:0 style.border-left-width",
+          "div>div:0>button:0 style.border-right-color",
+          "div>div:0>button:0 style.border-right-style",
+          "div>div:0>button:0 style.border-right-width",
+          "div>div:0>button:0 style.border-top-color",
+          "div>div:0>button:0 style.border-top-style",
+          "div>div:0>button:0 style.border-top-width"
+        ]
+      }
+    },
+    {
+      "id": "z41-e2-meta-line-used-multiple.default",
+      "region": "s03.dfz-z41-footage-used-multiple.default",
+      "difference": "The meta line: r36 reads '<duration> · <logger name> · logged <date>'; the app reads '<duration> · logged <date>'. The same line carries E3's date and E4's duration.",
+      "reason": "E2, PR #1413: the catalog has only the logger's Research user id, not their name. The shorter line does not wrap, so the card is 15 px shorter.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>span:1>span:0 box.width",
+          "div>div:0>div:1>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e4-logged-range-used-multiple.default",
+      "region": "s03.dfz-z41-footage-used-multiple.default",
+      "difference": "The transcript trim highlight and preview wording: r36 marks 'your latest trim' with word timings; the app's mark is empty and the aria label says 'at its logged range'.",
+      "reason": "E4, PR #1413: the catalog has no remembered trim and no word timings.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 aria.aria-label",
+          "div>div:0>div:1>button:0 aria.aria-label",
+          "div>span:1>mark:1 box.height",
+          "div>span:1>mark:1 box.width",
+          "div>span:1>mark:1 box.x",
+          "div>span:1>mark:1 box.y",
+          "div>span:1>mark:1>span:0 box.height",
+          "div>span:1>mark:1>span:0 box.width",
+          "div>span:1>mark:1>span:0 box.x",
+          "div>span:1>mark:1>span:0 box.y",
+          "div>span:1>mark:1>span:0 text",
+          "div>span:1>span:0 box.height",
+          "div>span:1>span:0 box.width",
+          "div>span:1>span:0 text",
+          "div>span:1>span:2 box.width",
+          "div>span:1>span:2 box.x",
+          "div>span:1>span:2 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e1-no-picture-used-multiple.library-footage",
+      "region": "s03.dfz-z41-footage-used-multiple.library-footage",
+      "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
+      "reason": "E1, PR #1413: Authoring has no picture route for a logged clip that is not placed in the script.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 style.background-color",
+          "div>div:0>button:0 style.background-image",
+          "div>div:0>button:0 style.border-bottom-color",
+          "div>div:0>button:0 style.border-bottom-style",
+          "div>div:0>button:0 style.border-bottom-width",
+          "div>div:0>button:0 style.border-left-color",
+          "div>div:0>button:0 style.border-left-style",
+          "div>div:0>button:0 style.border-left-width",
+          "div>div:0>button:0 style.border-right-color",
+          "div>div:0>button:0 style.border-right-style",
+          "div>div:0>button:0 style.border-right-width",
+          "div>div:0>button:0 style.border-top-color",
+          "div>div:0>button:0 style.border-top-style",
+          "div>div:0>button:0 style.border-top-width"
+        ]
+      }
+    },
+    {
+      "id": "z41-e2-meta-line-used-multiple.library-footage",
+      "region": "s03.dfz-z41-footage-used-multiple.library-footage",
+      "difference": "The meta line: r36 reads '<duration> · <logger name> · logged <date>'; the app reads '<duration> · logged <date>'. The same line carries E3's date and E4's duration.",
+      "reason": "E2, PR #1413: the catalog has only the logger's Research user id, not their name. The shorter line does not wrap, so the card is 15 px shorter.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>span:1>span:0 box.width",
+          "div>div:0>div:1>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e4-logged-range-used-multiple.library-footage",
+      "region": "s03.dfz-z41-footage-used-multiple.library-footage",
+      "difference": "The transcript trim highlight and preview wording: r36 marks 'your latest trim' with word timings; the app's mark is empty and the aria label says 'at its logged range'.",
+      "reason": "E4, PR #1413: the catalog has no remembered trim and no word timings.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 aria.aria-label",
+          "div>div:0>div:1>button:0 aria.aria-label",
+          "div>span:1>mark:1 box.height",
+          "div>span:1>mark:1 box.width",
+          "div>span:1>mark:1 box.x",
+          "div>span:1>mark:1 box.y",
+          "div>span:1>mark:1>span:0 box.height",
+          "div>span:1>mark:1>span:0 box.width",
+          "div>span:1>mark:1>span:0 box.x",
+          "div>span:1>mark:1>span:0 box.y",
+          "div>span:1>mark:1>span:0 text",
+          "div>span:1>span:0 box.height",
+          "div>span:1>span:0 box.width",
+          "div>span:1>span:0 text",
+          "div>span:1>span:2 box.width",
+          "div>span:1>span:2 box.x",
+          "div>span:1>span:2 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e1-no-picture-used-single-plain.default",
+      "region": "s03.dfz-z41-footage-used-single-plain.default",
+      "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
+      "reason": "E1, PR #1413: Authoring has no picture route for a logged clip that is not placed in the script.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 style.background-color",
+          "div>div:0>button:0 style.background-image",
+          "div>div:0>button:0 style.border-bottom-color",
+          "div>div:0>button:0 style.border-bottom-style",
+          "div>div:0>button:0 style.border-bottom-width",
+          "div>div:0>button:0 style.border-left-color",
+          "div>div:0>button:0 style.border-left-style",
+          "div>div:0>button:0 style.border-left-width",
+          "div>div:0>button:0 style.border-right-color",
+          "div>div:0>button:0 style.border-right-style",
+          "div>div:0>button:0 style.border-right-width",
+          "div>div:0>button:0 style.border-top-color",
+          "div>div:0>button:0 style.border-top-style",
+          "div>div:0>button:0 style.border-top-width",
+          "div>div:0>button:0 style.box-shadow"
+        ]
+      }
+    },
+    {
+      "id": "z41-e2-meta-line-used-single-plain.default",
+      "region": "s03.dfz-z41-footage-used-single-plain.default",
+      "difference": "The meta line: r36 reads '<duration> · <logger name> · logged <date>'; the app reads '<duration> · logged <date>'. The same line carries E3's date and E4's duration.",
+      "reason": "E2, PR #1413: the catalog has only the logger's Research user id, not their name. The shorter line does not wrap, so the card is 15 px shorter.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>span:1>span:0 box.width",
+          "div>div:0>div:1>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e4-logged-range-used-single-plain.default",
+      "region": "s03.dfz-z41-footage-used-single-plain.default",
+      "difference": "The transcript trim highlight and preview wording: r36 marks 'your latest trim' with word timings; the app's mark is empty and the aria label says 'at its logged range'.",
+      "reason": "E4, PR #1413: the catalog has no remembered trim and no word timings.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>span:1>mark:1 box.y",
+          "div>span:1>mark:1>span:0 box.y",
+          "div>span:1>span:2 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z41-e5-label-colour-used-single-plain.default",
+      "region": "s03.dfz-z41-footage-used-single-plain.default",
+      "difference": "Label chip colours: the app colours labels from R13_HUES in the order labels were first logged, which does not reproduce r36's sample assignment.",
+      "reason": "E5, PR #1413: Research labels have no colour. The Producer accepted the first-logged-order rule.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>div:2>span:0>span:0 style.background-color"
+        ]
+      }
+    },
+    {
+      "id": "z41-e1-no-picture-used-single.default",
+      "region": "s03.dfz-z41-footage-used-single.default",
+      "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
+      "reason": "E1, PR #1413: Authoring has no picture route for a logged clip that is not placed in the script.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 style.background-color",
+          "div>div:0>button:0 style.background-image",
+          "div>div:0>button:0 style.border-bottom-color",
+          "div>div:0>button:0 style.border-bottom-style",
+          "div>div:0>button:0 style.border-bottom-width",
+          "div>div:0>button:0 style.border-left-color",
+          "div>div:0>button:0 style.border-left-style",
+          "div>div:0>button:0 style.border-left-width",
+          "div>div:0>button:0 style.border-right-color",
+          "div>div:0>button:0 style.border-right-style",
+          "div>div:0>button:0 style.border-right-width",
+          "div>div:0>button:0 style.border-top-color",
+          "div>div:0>button:0 style.border-top-style",
+          "div>div:0>button:0 style.border-top-width"
+        ]
+      }
+    },
+    {
+      "id": "z41-e2-meta-line-used-single.default",
+      "region": "s03.dfz-z41-footage-used-single.default",
+      "difference": "The meta line: r36 reads '<duration> · <logger name> · logged <date>'; the app reads '<duration> · logged <date>'. The same line carries E3's date and E4's duration.",
+      "reason": "E2, PR #1413: the catalog has only the logger's Research user id, not their name. The shorter line does not wrap, so the card is 15 px shorter.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>span:1>span:0 box.width",
+          "div>div:0>div:1>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e4-logged-range-used-single.default",
+      "region": "s03.dfz-z41-footage-used-single.default",
+      "difference": "The transcript trim highlight and preview wording: r36 marks 'your latest trim' with word timings; the app's mark is empty and the aria label says 'at its logged range'.",
+      "reason": "E4, PR #1413: the catalog has no remembered trim and no word timings.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>span:1>mark:1 box.height",
+          "div>span:1>mark:1 box.width",
+          "div>span:1>mark:1 box.x",
+          "div>span:1>mark:1 box.y",
+          "div>span:1>mark:1>span:0 box.height",
+          "div>span:1>mark:1>span:0 text",
+          "div>span:1>span:0 box.height",
+          "div>span:1>span:0 box.width",
+          "div>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e5-label-colour-used-single.default",
+      "region": "s03.dfz-z41-footage-used-single.default",
+      "difference": "Label chip colours: the app colours labels from R13_HUES in the order labels were first logged, which does not reproduce r36's sample assignment.",
+      "reason": "E5, PR #1413: Research labels have no colour. The Producer accepted the first-logged-order rule.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>div:2>span:0>span:0 style.background-color"
+        ]
+      }
+    },
+    {
+      "id": "z41-e6-subpixel-rows-footer-used-multiple-1280",
+      "region": "s03.dfz-z41-footer-used-multiple.default",
+      "viewport": "1280x800",
+      "difference": "Text and background rows 1 px apart on alternating lines, 1630 px, with 0 structure differences.",
+      "reason": "E6, PR #1413: the design frame's fractional placement rounds whole rows differently (the same cause as DF-40's E2). The fix belongs to the gate.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 11,
+            "y": 5,
+            "width": 31,
+            "height": 13
+          },
+          {
+            "x": 43,
+            "y": 5,
+            "width": 43,
+            "height": 13
+          },
+          {
+            "x": 0,
+            "y": 19,
+            "width": 299,
+            "height": 5
+          }
+        ]
+      }
+    },
+    {
+      "id": "z41-e6-subpixel-rows-footer-used-multiple-1024",
+      "region": "s03.dfz-z41-footer-used-multiple.default",
+      "viewport": "1024x768",
+      "difference": "Text and background rows 1 px apart on alternating lines, 1036 px, with 0 structure differences.",
+      "reason": "E6, PR #1413: the design frame's fractional placement rounds whole rows differently (the same cause as DF-40's E2). The fix belongs to the gate.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 19,
+            "width": 259,
+            "height": 5
+          }
+        ]
+      }
+    },
+    {
+      "id": "z41-e6-subpixel-rows-transcript-used-single-plain-1280",
+      "region": "s03.dfz-z41-transcript-used-single-plain.default",
+      "viewport": "1280x800",
+      "difference": "Text and background rows 1 px apart on alternating lines, 1469 px, with 0 structure differences.",
+      "reason": "E6, PR #1413: the design frame's fractional placement rounds whole rows differently (the same cause as DF-40's E2). The fix belongs to the gate.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 18,
+            "width": 22,
+            "height": 13
+          },
+          {
+            "x": 48,
+            "y": 18,
+            "width": 29,
+            "height": 13
+          },
+          {
+            "x": 97,
+            "y": 18,
+            "width": 22,
+            "height": 13
+          },
+          {
+            "x": 137,
+            "y": 18,
+            "width": 20,
+            "height": 13
+          },
+          {
+            "x": 158,
+            "y": 18,
+            "width": 32,
+            "height": 13
+          },
+          {
+            "x": 191,
+            "y": 18,
+            "width": 23,
+            "height": 13
+          },
+          {
+            "x": 250,
+            "y": 18,
+            "width": 37,
+            "height": 13
+          },
+          {
+            "x": 215,
+            "y": 19,
+            "width": 33,
+            "height": 12
+          },
+          {
+            "x": 23,
+            "y": 20,
+            "width": 24,
+            "height": 11
+          },
+          {
+            "x": 78,
+            "y": 20,
+            "width": 18,
+            "height": 11
+          },
+          {
+            "x": 121,
+            "y": 20,
+            "width": 15,
+            "height": 11
+          }
+        ]
+      }
+    },
+    {
+      "id": "z41-e6-subpixel-rows-transcript-unlabeled-plain-1280",
+      "region": "s03.dfz-z41-transcript-unlabeled-plain.default",
+      "viewport": "1280x800",
+      "difference": "Text and background rows 1 px apart on alternating lines, 5633 px, with 0 structure differences.",
+      "reason": "E6, PR #1413: the design frame's fractional placement rounds whole rows differently (the same cause as DF-40's E2). The fix belongs to the gate.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 18,
+            "width": 16,
+            "height": 13
+          },
+          {
+            "x": 17,
+            "y": 18,
+            "width": 35,
+            "height": 15
+          },
+          {
+            "x": 71,
+            "y": 18,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 77,
+            "y": 18,
+            "width": 24,
+            "height": 13
+          },
+          {
+            "x": 119,
+            "y": 18,
+            "width": 30,
+            "height": 13
+          },
+          {
+            "x": 150,
+            "y": 18,
+            "width": 25,
+            "height": 12
+          },
+          {
+            "x": 186,
+            "y": 18,
+            "width": 52,
+            "height": 13
+          },
+          {
+            "x": 239,
+            "y": 18,
+            "width": 23,
+            "height": 13
+          },
+          {
+            "x": 263,
+            "y": 18,
+            "width": 19,
+            "height": 13
+          },
+          {
+            "x": 54,
+            "y": 20,
+            "width": 15,
+            "height": 11
+          },
+          {
+            "x": 103,
+            "y": 20,
+            "width": 15,
+            "height": 11
+          },
+          {
+            "x": 176,
+            "y": 20,
+            "width": 8,
+            "height": 11
+          },
+          {
+            "x": 71,
+            "y": 27,
+            "width": 4,
+            "height": 3
+          },
+          {
+            "x": 0,
+            "y": 35,
+            "width": 50,
+            "height": 13
+          },
+          {
+            "x": 52,
+            "y": 35,
+            "width": 10,
+            "height": 13
+          },
+          {
+            "x": 64,
+            "y": 35,
+            "width": 20,
+            "height": 13
+          },
+          {
+            "x": 86,
+            "y": 35,
+            "width": 38,
+            "height": 15
+          },
+          {
+            "x": 126,
+            "y": 35,
+            "width": 38,
+            "height": 13
+          },
+          {
+            "x": 166,
+            "y": 35,
+            "width": 19,
+            "height": 13
+          },
+          {
+            "x": 187,
+            "y": 35,
+            "width": 33,
+            "height": 15
+          },
+          {
+            "x": 222,
+            "y": 35,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 228,
+            "y": 35,
+            "width": 49,
+            "height": 15
+          },
+          {
+            "x": 222,
+            "y": 44,
+            "width": 4,
+            "height": 3
+          },
+          {
+            "x": 0,
+            "y": 68,
+            "width": 48,
+            "height": 13
+          },
+          {
+            "x": 49,
+            "y": 68,
+            "width": 20,
+            "height": 13
+          },
+          {
+            "x": 113,
+            "y": 68,
+            "width": 48,
+            "height": 13
+          },
+          {
+            "x": 163,
+            "y": 68,
+            "width": 38,
+            "height": 15
+          },
+          {
+            "x": 203,
+            "y": 68,
+            "width": 39,
+            "height": 15
+          },
+          {
+            "x": 243,
+            "y": 68,
+            "width": 22,
+            "height": 13
+          },
+          {
+            "x": 70,
+            "y": 70,
+            "width": 41,
+            "height": 12
+          },
+          {
+            "x": 0,
+            "y": 85,
+            "width": 61,
+            "height": 15
+          },
+          {
+            "x": 63,
+            "y": 85,
+            "width": 33,
+            "height": 13
+          },
+          {
+            "x": 98,
+            "y": 85,
+            "width": 49,
+            "height": 15
+          },
+          {
+            "x": 148,
+            "y": 85,
+            "width": 18,
+            "height": 13
+          },
+          {
+            "x": 167,
+            "y": 85,
+            "width": 19,
+            "height": 13
+          },
+          {
+            "x": 220,
+            "y": 85,
+            "width": 51,
+            "height": 15
+          },
+          {
+            "x": 188,
+            "y": 87,
+            "width": 31,
+            "height": 11
+          }
+        ]
+      }
+    },
+    {
+      "id": "z41-e6-subpixel-rows-transcript-unlabeled-plain-1024",
+      "region": "s03.dfz-z41-transcript-unlabeled-plain.default",
+      "viewport": "1024x768",
+      "difference": "Text and background rows 1 px apart on alternating lines, 2252 px, with 0 structure differences.",
+      "reason": "E6, PR #1413: the design frame's fractional placement rounds whole rows differently (the same cause as DF-40's E2). The fix belongs to the gate.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 18,
+            "width": 30,
+            "height": 13
+          },
+          {
+            "x": 32,
+            "y": 18,
+            "width": 16,
+            "height": 13
+          },
+          {
+            "x": 50,
+            "y": 18,
+            "width": 35,
+            "height": 15
+          },
+          {
+            "x": 104,
+            "y": 18,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 110,
+            "y": 18,
+            "width": 24,
+            "height": 13
+          },
+          {
+            "x": 152,
+            "y": 18,
+            "width": 30,
+            "height": 13
+          },
+          {
+            "x": 183,
+            "y": 18,
+            "width": 25,
+            "height": 12
+          },
+          {
+            "x": 87,
+            "y": 20,
+            "width": 15,
+            "height": 11
+          },
+          {
+            "x": 136,
+            "y": 20,
+            "width": 15,
+            "height": 11
+          },
+          {
+            "x": 209,
+            "y": 20,
+            "width": 8,
+            "height": 11
+          },
+          {
+            "x": 104,
+            "y": 27,
+            "width": 4,
+            "height": 3
+          },
+          {
+            "x": 9,
+            "y": 68,
+            "width": 31,
+            "height": 13
+          },
+          {
+            "x": 41,
+            "y": 68,
+            "width": 35,
+            "height": 14
+          },
+          {
+            "x": 78,
+            "y": 68,
+            "width": 22,
+            "height": 13
+          },
+          {
+            "x": 102,
+            "y": 68,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 108,
+            "y": 68,
+            "width": 31,
+            "height": 13
+          },
+          {
+            "x": 171,
+            "y": 68,
+            "width": 49,
+            "height": 13
+          },
+          {
+            "x": 221,
+            "y": 68,
+            "width": 20,
+            "height": 13
+          },
+          {
+            "x": 0,
+            "y": 70,
+            "width": 7,
+            "height": 11
+          },
+          {
+            "x": 140,
+            "y": 70,
+            "width": 29,
+            "height": 11
+          },
+          {
+            "x": 102,
+            "y": 77,
+            "width": 4,
+            "height": 3
+          }
+        ]
+      }
     }
   ]
 }

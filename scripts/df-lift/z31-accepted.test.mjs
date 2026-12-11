@@ -1,0 +1,63 @@
+// DF-31 (#1146): the Producer said yes to all of PR #1370's named differences
+// on 2026-12-09. Only the narrated card at 1280x800 is fully explained by
+// them today (exceptions 1-3), so only that pair is recorded. These tests pin
+// the entries exactly, so widening a mask, adding an ignored property or
+// locking a z31 region fails here first.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { loadFidelityInputs } from "../visual-fidelity.mjs";
+
+const APPROVAL = "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690";
+const NRQ30 = "s03.dfz-z31-nrq30.default";
+// Measured on 2026-12-11: the changed pixels grown by 1 px, one rectangle per connected patch.
+const EXPECTED = {
+  "z31-footage-title-real-1280": {
+    rectangles: [{ x: 128, y: 37, width: 83, height: 14 }, { x: 213, y: 37, width: 31, height: 12 }, { x: 128, y: 53, width: 102, height: 14 }],
+    ignoreProperties: ["div aria.aria-label", "div>div:1>div:1>span:0>span:0 text", "div>div:1>div:1>span:0>span:0 box.width"],
+  },
+  "z31-footage-picture-real-1280": {
+    rectangles: [{ x: 11, y: 34, width: 111, height: 63 }],
+    ignoreProperties: ["div>div:1>span:0 style.background-image"],
+  },
+  "z31-footage-excerpt-real-1280": {
+    rectangles: [],
+    ignoreProperties: ["div>div:1>span:0 aria.aria-label"],
+  },
+};
+// The narrated card at 1280x800, and its picture and headline areas in that crop.
+const CARD = { x: 0, y: 0, width: 267, height: 115 };
+const PICTURE = { x: 11, y: 34, width: 111, height: 63 };
+const HEADLINE = { x: 128, y: 37, width: 116, height: 30 };
+
+const inside = (r, box) => r.x >= box.x && r.y >= box.y && r.x + r.width <= box.x + box.width && r.y + r.height <= box.y + box.height;
+
+const inputs = await loadFidelityInputs();
+const z31 = inputs.exceptions.exceptions.filter((exception) => exception.region.startsWith("s03.dfz-z31-"));
+
+test("every z31 region stays pending: no card is fully explained at both sizes", () => {
+  const regions = inputs.regions.regions.filter((region) => region.id.startsWith("s03.dfz-z31-"));
+  assert.equal(regions.length, 16);
+  for (const region of regions) assert.equal(region.status, "pending", region.id);
+});
+
+test("exceptions 1-3: the narrated card at 1280x800 only, linked to the Producer's yes", () => {
+  assert.deepEqual(z31.map((exception) => exception.id), Object.keys(EXPECTED));
+  for (const exception of z31) {
+    const expected = EXPECTED[exception.id];
+    assert.equal(exception.region, NRQ30);
+    assert.equal(exception.viewport, "1280x800");
+    assert.deepEqual(exception.approval, { by: "Producer", link: APPROVAL });
+    assert.deepEqual(exception.pixels?.rectangles ?? [], expected.rectangles);
+    assert.deepEqual(exception.structure?.ignoreProperties ?? [], expected.ignoreProperties);
+    for (const property of exception.structure.ignoreProperties) {
+      assert.match(property, /^div(>\S+)? \S+$/u, "every ignored property is scoped to one element");
+    }
+    for (const r of exception.pixels?.rectangles ?? []) assert.ok(inside(r, CARD));
+  }
+});
+
+test("the masks cover only the picture and the headline", () => {
+  const byId = Object.fromEntries(z31.map((exception) => [exception.id, exception]));
+  for (const r of byId["z31-footage-picture-real-1280"].pixels.rectangles) assert.ok(inside(r, PICTURE));
+  for (const r of byId["z31-footage-title-real-1280"].pixels.rectangles) assert.ok(inside(r, HEADLINE));
+});

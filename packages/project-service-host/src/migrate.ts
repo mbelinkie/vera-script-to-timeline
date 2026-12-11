@@ -26,6 +26,7 @@ import {
   applyProjectBuildsMigration,
   BUILD_REFUSALS_MIGRATION,
   BUILD_REFUSALS_MIGRATION_DIGEST,
+  BUILD_BAR_RESULTS_MIGRATION, BUILD_BAR_RESULTS_MIGRATION_DIGEST,
   LATEST_MUSIC_WARNINGS_MIGRATION,
   LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST,
   PROJECT_BUILDS_MIGRATION,
@@ -77,6 +78,7 @@ export const ALLOWED_TABLES: ReadonlySet<string> = new Set([
   "stt_build_evidence",
   "stt_build_preflight_refusals",
   "stt_project_latest_music_warnings",
+  "stt_build_bar_results",
   "stt_live_heads",
   "stt_live_updates",
   "stt_live_clients",
@@ -93,6 +95,7 @@ export const EXPECTED_MIGRATIONS = [
   { name: PROJECT_BUILDS_MIGRATION, version: 1, checksum: PROJECT_BUILDS_MIGRATION_DIGEST },
   { name: BUILD_REFUSALS_MIGRATION, version: 1, checksum: BUILD_REFUSALS_MIGRATION_DIGEST },
   { name: LATEST_MUSIC_WARNINGS_MIGRATION, version: 1, checksum: LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST },
+  { name: BUILD_BAR_RESULTS_MIGRATION, version: 1, checksum: BUILD_BAR_RESULTS_MIGRATION_DIGEST },
   { name: PROJECT_COLLABORATION_MIGRATION, version: 1, checksum: PROJECT_COLLABORATION_MIGRATION_DIGEST },
 ] as const;
 

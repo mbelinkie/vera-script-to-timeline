@@ -4,7 +4,7 @@ import { shouldMountLibrary } from "./z40-library.js";
 export default {
   id: "z41-library-footage",
   styleOrder: 141,
-  styles: ["z41-footage-base.generated.css"],
+  styles: ["z41-footage-base.generated.css", "z41-library.css"],
   async read(ctx, get) {
     // Only a visible Library needs the full card catalog. Hidden Stash and
     // Comments use Z11's count-only pre-read instead.
