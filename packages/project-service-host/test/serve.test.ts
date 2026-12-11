@@ -16,7 +16,7 @@ import scriptDocumentSchema from "../../../contracts/script-document-v2.schema.j
 import { singleTable, tableDocument, tableIds, tableRows, tokenId, wordAnchor } from "../../contracts/test/table-fixtures.js";
 import { checkTable } from "../browser/table-paste.js";
 import type { TableLimits } from "../browser/table-paste.js";
-import { applyRowEditV2, projectPrimarySequenceV2, validateScriptDocumentV2, transitionUseSnapshotsV2, snapshotResearchCandidateV2, type TableHighlightCommandV2, type TransitionMenuCommandV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, createResearchClipOccurrenceV2, projectPrimarySequenceV2, validateScriptDocumentV2, transitionUseSnapshotsV2, snapshotResearchCandidateV2, type TableHighlightCommandV2, type TransitionMenuCommandV2 } from "@vera/contracts/authoring-v2";
 import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
 import { createResearchClient, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
 import { ProjectAuthError } from "@vera/project-authorization";
@@ -1245,6 +1245,7 @@ afterEach(async () => {
 
 const TIMELINE_PROJECT = researchId(900080);
 const RESEARCH_PROJECT = researchId(710002);
+const OTHER_RESEARCH_PROJECT = researchId(710099);
 const RESEARCH_CLIP = researchId(710001);
 const RESEARCH_STILL = researchId(710003);
 const LEGACY_STILL = researchId(710004);
@@ -1268,6 +1269,7 @@ function fakeResearchCatalog() {
   const calls: Array<{ pathname: string; method: string | undefined;
     redirect: RequestRedirect | undefined; bearer: string | undefined }> = [];
   const state = { visible: true, failStatus: 0, offline: false, stillVersion: 3, quoteVersion: 7,
+    extraVisibleProjects: [] as Array<{ id: string; name: string }>,
     quoteDisplayText: "This is the spoken quotation.", quoteImage: "none",
     stillProject: RESEARCH_PROJECT, missingStill: false, corruptThumbnail: false, oversizedStill: false,
     transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false,
@@ -1286,6 +1288,7 @@ function fakeResearchCatalog() {
     }));
     if (pathname === "/api/projects") return Promise.resolve(Response.json(state.visible ? [
       { id: RESEARCH_PROJECT, name: "Field research", hiddenBearer: RESEARCH_SECRET },
+      ...state.extraVisibleProjects,
     ] : []));
     const project = `/api/projects/${RESEARCH_PROJECT}`;
     const quote = { kind: "quote", id: RESEARCH_QUOTE, projectId: RESEARCH_PROJECT,
@@ -1452,6 +1455,8 @@ describe("Library badge counts", () => {
     const h = await researchBrowserRequests(undefined, undefined, true);
     const { doc } = researchStashFixture(false);
     doc.projectId = TIMELINE_PROJECT;
+    doc.activeDraft.blocks = [researchOccurrence(880098, false)];
+    h.fake.state.extraVisibleProjects = [{ id: OTHER_RESEARCH_PROJECT, name: "Other field" }];
     const saved = checkedDocument(doc, TIMELINE_PROJECT);
     const head = { projectId: TIMELINE_PROJECT, revision: 7, digest: saved.digest, document: saved.document };
     h.readSavedHead.mockImplementation(() => Promise.resolve(Response.json(head)));
@@ -1479,6 +1484,8 @@ describe("Library badge counts", () => {
     expect(h.readSavedHead).toHaveBeenCalledTimes(2);
     expect(h.readSavedHead.mock.calls.every(([request]) => request.method === "GET" &&
       new URL(request.url).pathname === `/v1/projects/${TIMELINE_PROJECT}/document`)).toBe(true);
+    expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(2);
+    expect(h.fake.calls.filter(({ pathname }) => pathname === "/api/projects")).toHaveLength(2);
     expect(h.fake.calls.every(call => call.method === "GET")).toBe(true);
   });
 
@@ -1561,22 +1568,54 @@ describe("Library badge counts", () => {
     expect(projects).not.toHaveBeenCalled();
   });
 
-  it("refuses a changed saved head or lost access during the catalog read", async () => {
+  it("ignores unrelated Stash saves but refuses a changed selection or lost access during the catalog read", async () => {
     const { h, head } = await setupCounts();
     const quotes = h.fake.catalog.quotes.bind(h.fake.catalog);
-    let afterRead = () => { head.revision++; };
+    let afterRead = () => {
+      head.revision++;
+      head.digest = `sha256:${"b".repeat(64)}`;
+      const stashRow = head.document.stash![0]!.rows[0]!;
+      if (stashRow.type !== "narration") throw new Error("Expected a Stash narration row");
+      stashRow.notes = [...(stashRow.notes ?? []), "An unrelated Stash note edit"];
+      h.fake.state.extraVisibleProjects.push({ id: researchId(710100), name: "New field" });
+    };
     h.fake.catalog.quotes = async (...args) => {
       const page = await quotes(...args);
       afterRead();
       return page;
     };
+    const unrelated = await h.read(path);
+    expect(unrelated.status).toBe(200);
+    expect(await unrelated.json()).toEqual({ quotes: 1, clips: 1 });
+    expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(2);
+    expect(h.fake.calls.filter(({ pathname }) => pathname === "/api/projects")).toHaveLength(2);
+
+    h.fake.state.extraVisibleProjects = [{ id: OTHER_RESEARCH_PROJECT, name: "Other field" }];
+    h.authorizeTimelineProject.mockClear();
+    h.fake.calls.length = 0;
+    afterRead = () => {
+      head.revision++;
+      head.digest = `sha256:${"c".repeat(64)}`;
+      head.document.activeDraft.blocks = [createResearchClipOccurrenceV2({
+        rowId: researchId(880999), payloadId: researchId(881000), orderKey: "changed-project",
+        candidate: { ...researchCandidate(), projectId: OTHER_RESEARCH_PROJECT },
+      })];
+    };
     const stale = await h.read(path);
     expect(stale.status).toBe(409);
     expect(await stale.json()).toEqual({ error: "library_counts_stale" });
+    expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(2);
+    expect(h.fake.calls.filter(({ pathname }) => pathname === "/api/projects")).toHaveLength(2);
+
+    h.authorizeTimelineProject.mockClear();
+    h.fake.calls.length = 0;
     afterRead = () => { h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403)); };
     const denied = await h.read(path);
     expect(denied.status).toBe(403);
     expect(await denied.json()).toEqual({ error: "action_not_allowed" });
+
+    h.authorizeTimelineProject.mockClear();
+    h.fake.calls.length = 0;
     afterRead = () => { h.fake.state.visible = false; };
     const revoked = await h.read(path);
     expect(revoked.status).toBe(403);

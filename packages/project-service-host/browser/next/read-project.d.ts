@@ -8,7 +8,7 @@ type SavedProject = { project: ProjectView; head: DocumentView };
 
 type ReadOptions = { includeHeaderContext?: boolean; includePictureHeaders?: boolean };
 type Receipt = SavedProject & { headerContext?: HeaderContext; pictureHeaders?: Record<string, string> };
-export type SessionGet = (path: string) => Promise<Response>;
+export type SessionGet = (path: string, options?: { timeoutMs?: number }) => Promise<Response>;
 export function readProjectSession(projectId: string | null, sessionProof: string,
   request: typeof fetch | undefined, options: ReadOptions & { includeHeaderContext: true }):
   Promise<{ savedProject: Receipt & { headerContext: HeaderContext }; get: SessionGet }>;

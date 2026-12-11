@@ -49,50 +49,51 @@ export async function handleLibraryBadgeCounts(
     if (!catalog.quotes) return unavailable();
     const uses = savedLibraryUses(head.document);
     const active = uses.filter(use => use.surface === "script").map(use => use.projectId);
+    request.signal.throwIfAborted();
     const visible = await catalog.projects();
+    request.signal.throwIfAborted();
     const footageId = selectLibraryProject(visible, active);
     const quoteId = selectQuoteProject(visible, head.document);
     if (!footageId || !quoteId) return unavailable();
 
-    // Match the old catalog reads' fresh access checks, and refuse a changed
-    // selection (e.g. a newly ambiguous visible project list) rather than
-    // combining catalogs that no longer describe the same saved project.
-    const requireCurrentSelection = async (): Promise<Response | null> => {
-      request.signal.throwIfAborted();
-      await research.authorizeTimelineProject(timelineProjectId);
-      const current = await catalog.projects();
-      const ids = new Set(current.map(({ id }) => id.toLowerCase()));
-      if (!ids.has(footageId) || !ids.has(quoteId)) return forbidden();
-      if (selectLibraryProject(current, active) !== footageId ||
-          selectQuoteProject(current, head.document) !== quoteId) return unavailable();
-      return null;
-    };
-
-    const beforeClips = await requireCurrentSelection();
-    if (beforeClips) return beforeClips;
+    // The route dispatch already checked Timeline membership. Keep Research
+    // authorization and project selection bounded to the start/end of this
+    // request, not every quote page in a potentially large catalog.
+    const visibleIds = visible.map(({ id }) => id.toLowerCase()).sort();
     const clips = footageCatalogCards(footageId, (await catalog.clips(footageId)).map(projectClip), uses);
     if (clips === null) return unavailable();
     const quotes: ReturnType<typeof publicResearchQuote>[] = [];
     let offset = 0;
     for (let page = 0; page < 100; page++) {
-      const beforePage = await requireCurrentSelection();
-      if (beforePage) return beforePage;
+      request.signal.throwIfAborted();
       const result = await catalog.quotes(quoteId, offset);
+      request.signal.throwIfAborted();
       if (!Array.isArray(result.quotes)) return unavailable();
       quotes.push(...result.quotes.map(publicResearchQuote));
       if (result.nextOffset === null) {
         const cards = projectQuoteCards(quotes, head.document, quoteId, visible.length === 1);
         if (cards === null || !Number.isSafeInteger(cards.length + clips.length)) return unavailable();
-        const finalSelection = await requireCurrentSelection();
-        if (finalSelection) return finalSelection;
-        // A final authorized saved-head read is the last awaited step. A save
-        // or permission change while Research was pending invalidates the read.
+        // Recheck permission and visibility once after pagination. A catalog
+        // change invalidates the projection; unrelated saved Stash/metadata
+        // changes do not, because they cannot change either selected project.
+        request.signal.throwIfAborted();
         await research.authorizeTimelineProject(timelineProjectId);
+        const latestVisible = await catalog.projects();
+        request.signal.throwIfAborted();
+        const latestVisibleIds = latestVisible.map(({ id }) => id.toLowerCase()).sort();
+        const visibleIdsStillMatch = visibleIds.length === latestVisibleIds.length &&
+          visibleIds.every((id, index) => id === latestVisibleIds[index]);
+        const latestIds = new Set(latestVisibleIds);
+        if (!latestIds.has(footageId) || !latestIds.has(quoteId)) return forbidden();
         const latest = await readHead();
         if (latest instanceof Response) return latest;
-        if (latest.revision !== head.revision || latest.digest !== head.digest ||
-            latest.document.id !== head.document.id ||
-            (latest.document.rowEditRevision ?? 0) !== (head.document.rowEditRevision ?? 0)) return stale();
+        request.signal.throwIfAborted();
+        const latestUses = savedLibraryUses(latest.document);
+        const latestActive = latestUses.filter(use => use.surface === "script").map(use => use.projectId);
+        if (selectLibraryProject(latestVisible, latestActive) !== footageId ||
+            selectQuoteProject(latestVisible, latest.document) !== quoteId) {
+          return visibleIdsStillMatch ? stale() : unavailable();
+        }
         request.signal.throwIfAborted();
         return reply(200, { quotes: cards.length, clips: clips.length });
       }

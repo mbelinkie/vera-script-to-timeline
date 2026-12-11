@@ -1,5 +1,7 @@
 import { validId } from "./z42-quote-model.js";
 
+export const LIBRARY_BADGE_COUNTS_TIMEOUT_MS = 60_000;
+
 /** Parse only the two public badge totals; malformed or extended bodies stay unknown. */
 export function parseLibraryBadgeCounts(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -15,7 +17,8 @@ export function parseLibraryBadgeCounts(value) {
 export async function readLibraryBadgeCounts(get, timelineProjectId, current = () => true) {
   if (typeof get !== "function" || !validId(timelineProjectId) || !current()) return null;
   try {
-    const response = await get(`/authoring/research/${timelineProjectId.toLowerCase()}/library-counts`);
+    const response = await get(`/authoring/research/${timelineProjectId.toLowerCase()}/library-counts`,
+      { timeoutMs: LIBRARY_BADGE_COUNTS_TIMEOUT_MS });
     if (!response?.ok || !current()) return null;
     const counts = parseLibraryBadgeCounts(await response.json());
     return current() ? counts : null;
