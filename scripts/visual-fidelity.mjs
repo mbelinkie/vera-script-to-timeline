@@ -120,6 +120,9 @@ export function maskRectangles(image, rectangles) {
 /**
  * Level 1: structure and values. Each side is the ordered list of elements in
  * the region (tag, role, aria attributes, own text, box and computed styles).
+ * An ignored property is either region-wide ("text") or scoped to one element
+ * by its design path ("div>span:0 text"), so an accepted difference on one
+ * element never hides the same property on the others.
  */
 export function compareStructure(design, app, { ignoreProperties = [], limit = 40 } = {}) {
   const ignored = new Set(ignoreProperties);
@@ -129,15 +132,16 @@ export function compareStructure(design, app, { ignoreProperties = [], limit = 4
     count += 1;
     if (differences.length < limit) differences.push(difference);
   };
-  if (design.length !== app.length) {
+  if (design.length !== app.length && !ignored.has("element count")) {
     note({ index: -1, property: "element count", design: design.length, app: app.length });
   }
   const length = Math.min(design.length, app.length);
   for (let index = 0; index < length; index += 1) {
     const left = design[index];
     const right = app[index];
+    const skip = (property) => ignored.has(property) || ignored.has(`${left.path} ${property}`);
     for (const key of ["tag", "role", "text"]) {
-      if (!ignored.has(key) && left[key] !== right[key]) {
+      if (!skip(key) && left[key] !== right[key]) {
         note({ index, path: left.path, property: key, design: left[key], app: right[key] });
       }
     }
@@ -145,7 +149,7 @@ export function compareStructure(design, app, { ignoreProperties = [], limit = 4
       const keys = new Set([...Object.keys(left[group] ?? {}), ...Object.keys(right[group] ?? {})]);
       for (const key of [...keys].sort()) {
         const property = `${group}.${key}`;
-        if (ignored.has(property)) continue;
+        if (skip(property)) continue;
         const designValue = left[group]?.[key];
         const appValue = right[group]?.[key];
         if (designValue !== appValue) note({ index, path: left.path, property, design: designValue, app: appValue });
