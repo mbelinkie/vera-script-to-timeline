@@ -64,10 +64,19 @@ export function validateSourceLock(lock) {
   }
 }
 
+function sizeBox(box) {
+  if (!Array.isArray(box)) return box;
+  return box.length === 2 ? { width: box[0], height: box[1] } : undefined;
+}
+
 /** The approved size difference that matches both measured sizes exactly, if any (#1449). */
 export function acceptedSize(sizes, design, app) {
-  return sizes.find((size) => size.design.width === design.width && size.design.height === design.height &&
-    size.app.width === app.width && size.app.height === app.height);
+  return sizes.find((size) => {
+    const left = sizeBox(size.design);
+    const right = sizeBox(size.app);
+    return left?.width === design.width && left.height === design.height &&
+      right?.width === app.width && right.height === app.height;
+  });
 }
 
 export const inRectangles = (rectangles, x, y) =>
@@ -556,7 +565,7 @@ export function validateExceptions(list, map) {
     }
     if (exception.size !== undefined) {
       const whole = (box) => Number.isSafeInteger(box?.width) && box.width > 0 && Number.isSafeInteger(box?.height) && box.height > 0;
-      invariant(exception.viewport !== undefined && whole(exception.size.design) && whole(exception.size.app),
+      invariant(exception.viewport !== undefined && whole(sizeBox(exception.size?.design)) && whole(sizeBox(exception.size?.app)),
         `${label}: size needs a viewport and both sides' exact whole-pixel sizes`);
     }
   }
