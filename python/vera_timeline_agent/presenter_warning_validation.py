@@ -295,14 +295,31 @@ def _expected_quote_background_warnings(
             and 0 <= picture["recordRange"]["startFrame"] <= start
             and picture["recordRange"]["endFrame"] >= end
         ]
-        # The compiler explicitly allows a non-covering Research placement
-        # without a warning; do not authorize a diagnostic in that case.
+        # A moved Research card still emits an unresolved slate in its own
+        # primary slot. Only a covering card also emits a quote warning.
         if not covering and quote.get("researchQuoteUseId"):
-            continue
-        _require(
-            len(covering) == 1, "intentional quote needs one covering background event"
-        )
-        picture = covering[0]
+            if not research_placeholder:
+                continue
+            _require(
+                len(background_events) == 1
+                and owner["blockId"] == block["id"]
+                and owner["slotId"] is not None,
+                "moved Research slate needs a unique primary slot in the quote row",
+            )
+            picture = background_events[0]
+            bounds = picture["recordRange"]
+            _require(
+                type(bounds["startFrame"]) is int
+                and type(bounds["endFrame"]) is int
+                and 0 <= bounds["startFrame"] < bounds["endFrame"],
+                "moved Research slate has an invalid record range",
+            )
+        else:
+            _require(
+                len(covering) == 1,
+                "intentional quote needs one covering background event",
+            )
+            picture = covering[0]
         picture_provenance = picture["provenance"]
         track = tracks.get(picture["trackId"], {})
         _require(
@@ -339,6 +356,10 @@ def _expected_quote_background_warnings(
             and 0 < track["index"] < graphics["index"],
             "intentional quote background does not match its authored covering slate",
         )
+        if research_placeholder:
+            research_slate_events.add(_identity(picture.get("eventId")))
+            if not covering:
+                continue
         path = "quoteBox/backgroundPayloadId"
         code = "VISUAL_UNDEFINED"
         message = (
@@ -357,8 +378,6 @@ def _expected_quote_background_warnings(
             "evidence": {"kind": "details", "message": message},
             "recoveryActionKinds": ["repair_document"],
         }
-        if research_placeholder:
-            research_slate_events.add(_identity(picture.get("eventId")))
     return expected, research_slate_events
 
 

@@ -649,3 +649,32 @@ def test_intentional_quote_mixed_recovery_keeps_compiler_order() -> None:
         OutputConsistencyError, match="recovery action is not canonical"
     ):
         validate_temporary_presenter_report(document, manifest, report)
+
+
+@pytest.mark.parametrize("mutation", ["warning", "text", "empty", "duplicate", "row"])
+def test_moved_research_slate_refuses_invalid_evidence(mutation: str) -> None:
+    document, manifest, report = _research_quote_case()
+    slate = manifest["events"][0]
+    slate["recordRange"]["endFrame"] = 10
+    if mutation != "warning":
+        report["diagnostics"] = []
+        report["recoveryActions"] = []
+    if mutation == "text":
+        slate["pictureTreatment"]["text"] = "Other"
+    elif mutation == "empty":
+        slate["recordRange"]["endFrame"] = 0
+    elif mutation == "duplicate":
+        manifest["events"].append({**slate, "eventId": "extra"})
+    elif mutation == "row":
+        blocks = document["activeDraft"]["blocks"]
+        other = deepcopy(blocks[0])
+        other.update(id="other", overlayEvents=[])
+        blocks[0]["primaryVisualSequence"] = None
+        blocks.append(other)
+        slate["provenance"]["blockId"] = "other"
+    slates: set[str] = set()
+    with pytest.raises(OutputConsistencyError):
+        validate_temporary_presenter_report(
+            document, manifest, report, research_slate_events=slates
+        )
+    assert not slates
