@@ -41,6 +41,7 @@ from vera_timeline_agent.v2_package import (
     DELIVERY_VIEW_FILENAME,
     OTIO_FILENAME,
     V2PackageError,
+    _validate_report_semantics,
     verify_v2_package,
 )
 from vera_timeline_agent.workflow_v2_cli import attest_package_v2
@@ -48,6 +49,57 @@ from vera_timeline_agent.workflow_v2_cli import attest_package_v2
 QUOTE_BOX_SHA256 = (
     "sha256:b089282e6ccab68426eb5f0b39168cb11c051e6798cbe08230b41bf640ff3754"
 )
+
+
+@pytest.mark.parametrize("research", [False, True])
+def test_quote_slate_report_counts_exact_disposition(research: bool) -> None:
+    event: dict[str, Any] = {
+        "eventId": "slate",
+        "kind": "placeholder",
+        "trackId": "picture",
+        "recordRange": {"startFrame": 0, "endFrame": 48},
+        "provenance": {"sourceId": None},
+        "pictureTreatment": {
+            "kind": "slate",
+            "purpose": "unresolved" if research else "intentional",
+        },
+    }
+    manifest = {"events": [event], "preparationBindings": []}
+    result: dict[str, Any] = {
+        "eventId": "slate",
+        "kind": "placeholder",
+        "trackId": "picture",
+        "recordRange": event["recordRange"],
+        "sourceId": None,
+        "disposition": "placeholder" if research else "placed",
+    }
+    report: dict[str, Any] = {
+        "eventResults": [result],
+        "diagnostics": [],
+        "recoveryActions": [],
+        "mediaPreparation": {"status": "not_required", "requirements": []},
+        "summary": {
+            "eventCount": 1,
+            "placedCount": int(not research),
+            "placeholderCount": int(research),
+            "blockedCount": 0,
+            "diagnosticCount": 0,
+            "manualCompletionCount": 0,
+            "recoveryActionCount": 0,
+        },
+    }
+    validated = {"slate"} if research else set()
+    _validate_report_semantics(manifest, report, {}, set(), validated)
+    if research:
+        with pytest.raises(V2PackageError, match="lacks a validated Research quote"):
+            _validate_report_semantics(manifest, report, {}, set(), set())
+    result["disposition"] = "placed" if research else "placeholder"
+    with pytest.raises(V2PackageError, match="does not exactly cover event"):
+        _validate_report_semantics(manifest, report, {}, set(), validated)
+    result["disposition"] = "placeholder" if research else "placed"
+    report["summary"]["placeholderCount"] = int(not research)
+    with pytest.raises(V2PackageError, match="summary does not describe"):
+        _validate_report_semantics(manifest, report, {}, set(), validated)
 
 
 @pytest.fixture
@@ -148,6 +200,13 @@ def test_intentional_quote_background_packages_and_verifies(
         }
     ]
     assert report["manualCompletionItems"] == []
+    (slate,) = [event for event in manifest["events"] if event["kind"] == "placeholder"]
+    (slate_result,) = [
+        row for row in report["eventResults"] if row["eventId"] == slate["eventId"]
+    ]
+    assert slate_result["disposition"] == ("placeholder" if research else "placed")
+    assert report["summary"]["placeholderCount"] == int(research)
+    assert report["summary"]["placedCount"] == len(manifest["events"]) - int(research)
     built = quote_case.build()
     assert verify_v2_package(built.project_root).event_count == len(manifest["events"])
     retained = (

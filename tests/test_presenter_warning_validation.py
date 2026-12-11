@@ -424,7 +424,25 @@ def _research_quote_case() -> tuple[dict[str, Any], dict[str, Any], dict[str, An
 
 
 def test_research_quote_need_to_find_warning_is_canonical() -> None:
-    assert validate_temporary_presenter_report(*_research_quote_case()) == set()
+    slates: set[str] = set()
+    assert (
+        validate_temporary_presenter_report(
+            *_research_quote_case(), research_slate_events=slates
+        )
+        == set()
+    )
+    assert slates == {"slate"}
+
+
+def test_intentional_quote_does_not_count_as_unresolved_slate() -> None:
+    slates: set[str] = set()
+    assert (
+        validate_temporary_presenter_report(
+            *_intentional_quote_case(), research_slate_events=slates
+        )
+        == set()
+    )
+    assert slates == set()
 
 
 @pytest.mark.parametrize(
@@ -446,8 +464,12 @@ def test_research_quote_need_to_find_requires_matching_evidence(
     else:
         report["diagnostics"] = []
         report["recoveryActions"] = []
+    slates: set[str] = set()
     with pytest.raises(OutputConsistencyError):
-        validate_temporary_presenter_report(document, manifest, report)
+        validate_temporary_presenter_report(
+            document, manifest, report, research_slate_events=slates
+        )
+    assert slates == set()
 
 
 @pytest.mark.parametrize(

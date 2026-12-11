@@ -143,7 +143,7 @@ _QUOTE_BACKGROUND_MESSAGE = (
 
 def _expected_quote_background_warnings(
     blocks: list[Any], events: dict[str, Json], manifest: Json
-) -> dict[str, Json]:
+) -> tuple[dict[str, Json], set[str]]:
     """Derive warnings from active authored owners and their concrete events."""
     quotes: list[tuple[Json, Json]] = [
         (block, overlay)
@@ -153,7 +153,7 @@ def _expected_quote_background_warnings(
         if overlay.get("quoteBox") is not None
     ]
     if not quotes:
-        return {}
+        return {}, set()
 
     payloads: dict[str, tuple[Json, Json]] = {}
 
@@ -207,6 +207,7 @@ def _expected_quote_background_warnings(
                 )
 
     expected: dict[str, Json] = {}
+    research_slate_events: set[str] = set()
     quote_ids: set[str] = set()
     tracks = {track["id"]: track for track in manifest.get("tracks", [])}
     for block, overlay in quotes:
@@ -356,7 +357,9 @@ def _expected_quote_background_warnings(
             "evidence": {"kind": "details", "message": message},
             "recoveryActionKinds": ["repair_document"],
         }
-    return expected
+        if research_placeholder:
+            research_slate_events.add(_identity(picture.get("eventId")))
+    return expected, research_slate_events
 
 
 def _diagnostic_recovery_actions(diagnostics: list[Json], manifest: Json) -> list[Json]:
@@ -427,15 +430,20 @@ def _diagnostic_recovery_actions(diagnostics: list[Json], manifest: Json) -> lis
 
 @_refusal
 def validate_temporary_presenter_report(
-    document: Any, manifest: Any, report: Any
+    document: Any,
+    manifest: Any,
+    report: Any,
+    *,
+    research_slate_events: set[str] | None = None,
 ) -> set[str]:
     """Validate renderable v2 warnings against their authored owners and events.
 
     This stdlib-only check is shared by host packaging, cached admission replay,
     and the installed native boundary. Music, transition and speech warnings
     are admitted independently. Quote background warnings require authored links
-    and concrete intentional slates. Presenter warnings require concrete still
-    events and matching recovery and manual-completion rows.
+    and concrete slates. Presenter warnings require concrete still events and
+    matching recovery and manual-completion rows. The optional slate set receives
+    exact Research Need to Find event IDs only after validation succeeds.
     """
     _require(
         type(document) is dict and type(manifest) is dict and type(report) is dict,
@@ -538,7 +546,9 @@ def validate_temporary_presenter_report(
     _require(
         type(diagnostic_values) is list, "build report diagnostics are not an array"
     )
-    expected_quotes = _expected_quote_background_warnings(blocks, events, manifest)
+    expected_quotes, validated_research_slates = _expected_quote_background_warnings(
+        blocks, events, manifest
+    )
     seen_quotes: set[str] = set()
     presenter_diagnostics = []
     warned_speech_slots: set[str] = set()
@@ -662,6 +672,8 @@ def validate_temporary_presenter_report(
             report.get("manualCompletionItems") in (None, []),
             "build report has manual completion items without diagnostics",
         )
+        if research_slate_events is not None:
+            research_slate_events.update(validated_research_slates)
         return set()
 
     expected_slots = set(events_by_temporary_slot)
@@ -733,6 +745,8 @@ def validate_temporary_presenter_report(
         report.get("manualCompletionItems") == expected_completions,
         "presenter manual completion items are not canonical",
     )
+    if research_slate_events is not None:
+        research_slate_events.update(validated_research_slates)
     return {
         event_id
         for slot_events in events_by_temporary_slot.values()
