@@ -46,6 +46,26 @@ const create = (anchor: CommentAnchorV2, n: number): Extract<CommentOperationV2,
   body: "Review this synthetic wording", mentionActorIds: [actorId], anchor,
 });
 
+function replace(state: CommentStateV2, operationId: string, document: ScriptDocumentV2,
+  stashNoteReturnsV1?: string[], liveStashParkThreadsV1?: string[]) {
+  return apply(state, { id: operationId, actorId, kind: "replace_document", document, stashReturnV1: true,
+    ...(stashNoteReturnsV1 ? { stashNoteReturnsV1 } : {}),
+    ...(liveStashParkThreadsV1 ? { liveStashParkThreadsV1 } : {}) });
+}
+
+function stashedFixture() {
+  const data = fixture();
+  const { document, first, second } = data;
+  const parked = applyRowEditV2(document, 0, { kind: "stash_rows", rowIds: [first.id], bundleId: id(500) });
+  expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+  const returned = applyRowEditV2(parked.document, 1, {
+    kind: "restore_stash_rows", rowIds: [first.id],
+    destination: { sectionId: null, afterRowId: second.id, beforeRowId: null },
+  });
+  expect(returned.ok, JSON.stringify(returned.diagnostics)).toBe(true);
+  return { ...data, parked: parked.document, returned: returned.document };
+}
+
 describe("bounded sequential S03 comments", () => {
   it("attributes create/reply/resolve/reopen on all four anchor kinds and round trips exact history", () => {
     const { document, anchors } = fixture();
@@ -75,7 +95,7 @@ describe("bounded sequential S03 comments", () => {
     let state = apply(initial, { ...create(anchor, 0), anchorCapture });
     const moved = applyRowEditV2(document, 0, { kind: "stash_rows", rowIds: [first.id], bundleId: id(500) });
     expect(moved.ok).toBe(true);
-    state = apply(state, { id: "stash", actorId, kind: "replace_document", document: moved.document });
+    state = apply(state, { id: "stash", actorId, kind: "replace_document", stashReturnV1: true, document: moved.document });
     expect(state.threads[0]?.attachment.anchorCapture).toEqual(anchorCapture);
     expect(deserializeCommentStateV2(serializeCommentStateV2(state))).toEqual(state);
     const invalid = applyCommentOperationV2(initial, 0, {
@@ -118,6 +138,255 @@ describe("bounded sequential S03 comments", () => {
     expect(deserializeCommentStateV2(serializeCommentStateV2(state))).toEqual(state);
   });
 
+  it("reattaches the original discussion after real Stash restore", () => {
+    const { document, first, second, anchors } = fixture();
+    let state = apply(createCommentStateV2(document), create(anchors[0]!, 0));
+    state = apply(state, { id: "resolve", actorId, kind: "resolve", threadId: "thread-0" });
+    const original = structuredClone(state.threads[0]!);
+    const parked = applyRowEditV2(document, 0, { kind: "stash_rows", rowIds: [first.id], bundleId: id(500) });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    state = replace(state, "park", parked.document);
+    expect(state.threads[0]!.attachment.status).toBe("stale");
+    const unrelated = structuredClone(parked.document);
+    (unrelated.activeDraft.blocks[0] as NarrationBlockV2).notes.push("Unrelated authoring change");
+    state = replace(state, "unrelated", unrelated);
+    state = deserializeCommentStateV2(serializeCommentStateV2(state));
+    const returned = applyRowEditV2(unrelated, 1, {
+      kind: "restore_stash_rows", rowIds: [first.id],
+      destination: { sectionId: null, afterRowId: second.id, beforeRowId: null },
+    });
+    expect(returned.ok, JSON.stringify(returned.diagnostics)).toBe(true);
+    state = replace(state, "return", returned.document);
+    expect(state.threads[0]).toEqual(original);
+    expect(deserializeCommentStateV2(serializeCommentStateV2(state))).toEqual(state);
+  });
+
+  it("replays legacy Stash/Restore/manual Reattach byte-for-byte and permits a new-mode return of a legacy park", () => {
+    const { document, anchors, parked, returned } = stashedFixture();
+    const initial = apply(createCommentStateV2(document), create(anchors[0]!, 0));
+    const oldPark = { id: "legacy-park", actorId, kind: "replace_document" as const, document: parked };
+    const oldReturn = { id: "legacy-return", actorId, kind: "replace_document" as const, document: returned };
+    const legacyParked = apply(initial, oldPark);
+    const parkedReplay = deserializeCommentStateV2(serializeCommentStateV2(legacyParked));
+    const legacyReturned = apply(parkedReplay, oldReturn);
+    expect(legacyReturned.threads[0]!.attachment.status).toBe("stale");
+    expect(legacyReturned.threads[0]!.attachment.parkedStashRangeV1).toBeUndefined();
+    const explicit = { id: "manual", actorId, kind: "reattach" as const, threadId: "thread-0", anchor: anchors[0]! };
+    const originalJson = JSON.stringify({ schemaVersion: "authoring-comments/v1", initialDocument: initial.initialDocument,
+      operations: [...initial.history, oldPark, oldReturn, explicit] });
+    const legacyReplay = deserializeCommentStateV2(originalJson);
+    expect(serializeCommentStateV2(legacyReplay)).toBe(originalJson);
+    expect(legacyReplay.threads).toEqual(initial.threads);
+    const newReturn = replace(parkedReplay, "new-return", returned);
+    expect(newReturn.threads).toEqual(initial.threads);
+    expect(deserializeCommentStateV2(serializeCommentStateV2(newReturn))).toEqual(newReturn);
+    for (const invalid of [false, null, 1, undefined]) {
+      const operation = { ...oldReturn, stashReturnV1: invalid } as unknown as CommentOperationV2;
+      expect(applyCommentOperationV2(parkedReplay, parkedReplay.revision, operation)).toMatchObject({
+        ok: false, state: parkedReplay,
+      });
+    }
+    const invalidKind = { ...explicit, stashReturnV1: true };
+    expect(applyCommentOperationV2(legacyReturned, legacyReturned.revision, invalidKind)).toMatchObject({
+      ok: false, state: legacyReturned,
+    });
+  });
+
+  it.each(["fresh interior ID", "edited word", "partial span", "raw delimiters"] as const)(
+    "never reattaches a parked range returned with %s, even if later reverted", (change) => {
+      const { document, first, parked, returned } = stashedFixture();
+      const anchor: CommentAnchorV2 = { kind: "text", blockId: first.id, startTokenId: id(101), endTokenId: id(103) };
+      const initial = apply(createCommentStateV2(document), create(anchor, 0));
+      let state = replace(initial, "park", parked);
+      const changed = structuredClone(returned);
+      const row = changed.activeDraft.blocks.find((block) => block.id === first.id) as NarrationBlockV2;
+      if (change === "fresh interior ID") row.tokens[1]!.id = id(900);
+      if (change === "edited word") {
+        row.text = "hello pink world";
+        row.tokens[1]!.value = "pink";
+      }
+      if (change === "partial span") {
+        row.text = "hello world";
+        row.tokens.splice(1, 1);
+        row.tokens[1]!.startOffset = 6;
+        row.tokens[1]!.endOffset = 11;
+      }
+      if (change === "raw delimiters") {
+        // Same ordered IDs, token values and semantic quote; only raw span differs.
+        row.text = "hello [blue] world";
+        row.tokens[1]!.spoken = false;
+        row.tokens[1]!.startOffset = 7;
+        row.tokens[1]!.endOffset = 11;
+        row.tokens[2]!.startOffset = 13;
+        row.tokens[2]!.endOffset = 18;
+      }
+      row.version++;
+      expect(validateScriptDocumentV2(changed).valid).toBe(true);
+      state = replace(state, "changed-return", changed);
+      expect(state.threads[0]!.attachment.status).toBe("stale");
+      expect(state.threads[0]!.attachment.parkedStashRangeV1).toBeUndefined();
+      state = replace(state, "revert", returned);
+      expect(state.threads[0]!.attachment.status).toBe("stale");
+      expect(deserializeCommentStateV2(serializeCommentStateV2(state))).toEqual(state);
+    },
+  );
+
+  it("loses parking proof on a parked edit even if reverted before the actual restore", () => {
+    const { document, anchors, parked, returned } = stashedFixture();
+    let state = replace(apply(createCommentStateV2(document), create(anchors[0]!, 0)), "park", parked);
+    const changed = structuredClone(parked);
+    const row = changed.stash![0]!.rows[0] as NarrationBlockV2;
+    row.text = "hello pink world";
+    row.tokens[1]!.value = "pink";
+    row.version++;
+    state = replace(state, "edit-parked", changed);
+    expect(state.threads[0]!.attachment.parkedStashRangeV1).toBeUndefined();
+    state = replace(state, "revert-parked", parked);
+    state = replace(state, "return", returned);
+    expect(state.threads[0]!.attachment.status).toBe("stale");
+  });
+
+  it("does not grant a previously stale thread parking proof from a later move", () => {
+    const { document, first, anchors, parked, returned } = stashedFixture();
+    let state = apply(createCommentStateV2(document), create(anchors[0]!, 0));
+    const changed = structuredClone(document);
+    (changed.activeDraft.blocks.find((row) => row.id === first.id) as NarrationBlockV2).tokens[1]!.id = id(900);
+    state = replace(state, "delete-identity", changed);
+    state = replace(state, "same-id-return", document);
+    expect(state.threads[0]!.attachment.status).toBe("stale");
+    state = replace(state, "park", parked);
+    expect(state.threads[0]!.attachment.parkedStashRangeV1).toBeUndefined();
+    state = replace(state, "return", returned);
+    expect(state.threads[0]!.attachment.status).toBe("stale");
+  });
+
+  it("reattaches a cut-word comment only to the exact authorized spoken copy of its Stash note", () => {
+    const { document, first, second } = fixture();
+    // A default camera without a word-start authored visual becomes a compact note.
+    first.primaryVisualSequence!.slots = [{
+      id: id(400), kind: "content", relation: { kind: "base" }, boundaryBefore: { kind: "row_start" },
+      payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval", version: 1,
+    }];
+    const anchor: CommentAnchorV2 = { kind: "text", blockId: first.id, startTokenId: id(102), endTokenId: id(102) };
+    let state = apply(createCommentStateV2(document), create(anchor, 0));
+    const cut = applyRowEditV2(document, 0, { kind: "stash_selected_words", rowId: first.id,
+      bundleId: id(500), stashRowId: id(501), words: { startTokenId: id(102), endTokenId: id(102) } });
+    expect(cut.ok, JSON.stringify(cut.diagnostics)).toBe(true);
+    expect(cut.document.stashOutline).toContainEqual({ rowId: id(501), kind: "note", sectionId: null, parentRowId: null });
+    state = replace(state, "cut", cut.document);
+    expect(state.threads[0]!.attachment.status).toBe("stale");
+    const copied = applyRowEditV2(cut.document, 1, {
+      kind: "place_stash_rows", rowIds: [id(501)], includeDescendants: false,
+      destination: { sectionId: null, afterRowId: second.id, beforeRowId: null },
+    });
+    expect(copied.ok, JSON.stringify(copied.diagnostics)).toBe(true);
+    const placed = copied.document.activeDraft.blocks.at(-1) as NarrationBlockV2;
+    expect(placed.text).toBe("blue");
+    expect(placed.tokens[0]!.id).not.toBe(id(102));
+    expect(placed.stashOrigin).toMatchObject({ kind: "note", sourceNoteRowId: id(501), returnEligible: true });
+
+    // The same new text is not enough: only the internal marker emitted by
+    // the real place_stash_rows command may authorize this source note.
+    const untrusted = replace(state, "copy-without-note-authority", copied.document);
+    expect(untrusted.threads[0]!.attachment.status).toBe("stale");
+    expect(untrusted.threads[0]!.attachment.anchor).toEqual(anchor);
+    const wrongRawState = structuredClone(state);
+    wrongRawState.threads[0]!.attachment.parkedStashRangeV1!.raw = "blue!";
+    const wrongRaw = replace(wrongRawState, "copy-with-wrong-raw", copied.document, [id(501)]);
+    expect(wrongRaw.threads[0]!.attachment.status).toBe("stale");
+    expect(wrongRaw.threads[0]!.attachment.anchor).toEqual(anchor);
+
+    state = replace(state, "copy", copied.document, [id(501)]);
+    expect(state.threads[0]).toMatchObject({ id: "thread-0", resolved: false, messages: [{ id: "message-0" }],
+      attachment: { status: "attached", quotedText: "blue", anchor: {
+        kind: "text", blockId: placed.id, startTokenId: placed.tokens[0]!.id, endTokenId: placed.tokens[0]!.id,
+      }, tokens: [{ id: placed.tokens[0]!.id, value: "blue" }] } });
+    expect(state.threads[0]!.attachment).not.toHaveProperty("parkedStashRangeV1");
+    expect(deserializeCommentStateV2(serializeCommentStateV2(state))).toEqual(state);
+  });
+
+  it("keeps live captures stale while parked and requires a verified live park before note-copy return", () => {
+    const { document, first, second } = fixture();
+    first.primaryVisualSequence!.slots = [{
+      id: id(400), kind: "content", relation: { kind: "base" }, boundaryBefore: { kind: "row_start" },
+      payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval", version: 1,
+    }];
+    const anchor: CommentAnchorV2 = { kind: "text", blockId: first.id, startTokenId: id(102), endTokenId: id(102) };
+    const capture = { projectId: document.projectId, documentRevision: 1, liveSequence: 2, anchor,
+      liveText: { startRelative: "AA==", endRelative: "AQ==", quote: "blue", characterDigest: "b".repeat(64) } };
+    const initial = apply(createCommentStateV2(document), { ...create(anchor, 0), anchorCapture: capture });
+    const cut = applyRowEditV2(document, 0, { kind: "stash_selected_words", rowId: first.id,
+      bundleId: id(500), stashRowId: id(501), words: { startTokenId: id(102), endTokenId: id(102) } });
+    expect(cut.ok, JSON.stringify(cut.diagnostics)).toBe(true);
+    const withoutLiveProof = replace(initial, "cut-unverified", cut.document);
+    expect(withoutLiveProof.threads[0]!.attachment.parkedStashRangeV1).toBeUndefined();
+
+    const parked = replace(initial, "cut", cut.document, undefined, ["thread-0"]);
+    expect(parked.threads[0]!.attachment).toMatchObject({ status: "stale",
+      anchorCapture: capture, parkedStashRangeV1: { rowId: id(501), raw: "blue" } });
+    const copied = applyRowEditV2(cut.document, 1, {
+      kind: "place_stash_rows", rowIds: [id(501)], includeDescendants: false,
+      destination: { sectionId: null, afterRowId: second.id, beforeRowId: null },
+    });
+    expect(copied.ok, JSON.stringify(copied.diagnostics)).toBe(true);
+    const placed = copied.document.activeDraft.blocks.at(-1) as NarrationBlockV2;
+    const returned = replace(parked, "copy", copied.document, [id(501)]);
+    expect(returned.threads[0]!.attachment).toMatchObject({ status: "stale", anchor: {
+      kind: "text", blockId: placed.id, startTokenId: placed.tokens[0]!.id, endTokenId: placed.tokens[0]!.id,
+    }, pendingStashReturnV1: { noteRowId: id(501), copyRowId: placed.id, raw: "blue" } });
+    expect(returned.threads[0]!.attachment).not.toHaveProperty("anchorCapture");
+    expect(deserializeCommentStateV2(serializeCommentStateV2(returned))).toEqual(returned);
+  });
+
+  it("follows a cut word with authored camera intent only to its exact returned saved row", () => {
+    const { document, first, second } = fixture();
+    first.primaryVisualSequence!.slots = [{
+      id: id(400), kind: "content", relation: { kind: "base" }, boundaryBefore: { kind: "row_start" },
+      payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval", version: 1,
+    }, {
+      id: id(401), kind: "content", relation: { kind: "sequential" },
+      boundaryBefore: { kind: "spoken_word", anchor: {
+        blockId: first.id, tokenId: id(102), quotedWord: "blue", affinity: "before", anchorVersion: 1,
+      } },
+      payload: { kind: "on_camera", presenterChoiceId: null, framing: "tight" },
+      playoutPolicy: "match_structural_interval", version: 1,
+    }];
+    const anchor: CommentAnchorV2 = { kind: "text", blockId: first.id, startTokenId: id(102), endTokenId: id(102) };
+    const initial = apply(createCommentStateV2(document), create(anchor, 0));
+    const cut = applyRowEditV2(document, 0, { kind: "stash_selected_words", rowId: first.id,
+      bundleId: id(500), stashRowId: id(501), words: { startTokenId: id(102), endTokenId: id(102) } });
+    expect(cut.ok, JSON.stringify(cut.diagnostics)).toBe(true);
+    expect(cut.document.stashOutline).toContainEqual({ rowId: id(501), kind: "row", sectionId: null, parentRowId: null });
+    const parked = replace(initial, "cut", cut.document);
+    expect(parked.threads[0]!.attachment.status).toBe("stale");
+    const returned = applyRowEditV2(cut.document, 1, {
+      kind: "restore_stash_rows", rowIds: [id(501)],
+      destination: { sectionId: null, afterRowId: second.id, beforeRowId: null },
+    });
+    expect(returned.ok, JSON.stringify(returned.diagnostics)).toBe(true);
+    const state = replace(parked, "return", returned.document);
+    expect(state.threads[0]).toEqual({
+      ...initial.threads[0],
+      attachment: { ...initial.threads[0]!.attachment, anchor: { ...anchor, blockId: id(501) } },
+    });
+    expect(deserializeCommentStateV2(serializeCommentStateV2(state))).toEqual(state);
+  });
+
+  it("preserves verified Undo of Stash without requiring the new replacement mode", () => {
+    const { document, first, anchors } = fixture();
+    const session = createRowEditSessionV2(document);
+    const initial = apply(createCommentStateV2(document), create(anchors[0]!, 0));
+    const parked = session.apply({ kind: "stash_rows", rowIds: [first.id], bundleId: id(500) });
+    expect(parked.ok).toBe(true);
+    const state = replace(initial, "park", parked.document);
+    const undone = session.undo();
+    expect(undone.ok).toBe(true);
+    const restored = apply(state, { id: "undo", actorId, kind: "undo_document", undoOfOperationId: "park",
+      document: undone.document });
+    expect(restored.threads).toEqual(initial.threads);
+    expect(deserializeCommentStateV2(serializeCommentStateV2(restored))).toEqual(restored);
+  });
+
   it("never guesses after deletion or token replacement even when identical quoted words return", () => {
     const { document, first, anchors } = fixture();
     let state = apply(createCommentStateV2(document), create(anchors[0]!, 0));
@@ -128,16 +397,16 @@ describe("bounded sequential S03 comments", () => {
     row.tokens[1]!.startOffset = 6;
     row.tokens[1]!.endOffset = 11;
     row.version++;
-    state = apply(state, { id: "delete", actorId, kind: "replace_document", document: deleted });
+    state = apply(state, { id: "delete", actorId, kind: "replace_document", stashReturnV1: true, document: deleted });
     expect(state.threads[0]!.attachment.status).toBe("stale");
     expect(state.threads[0]!.attachment.quotedText).toBe("blue world");
     state = deserializeCommentStateV2(serializeCommentStateV2(state));
-    state = apply(state, { id: "restore-identities", actorId, kind: "replace_document", document });
+    state = apply(state, { id: "restore-identities", actorId, kind: "replace_document", stashReturnV1: true, document });
     expect(state.threads[0]!.attachment.status).toBe("stale");
     const restored = structuredClone(document);
     const restoredRow = restored.activeDraft.blocks[0] as NarrationBlockV2;
     restoredRow.tokens[1]!.id = id(999);
-    state = apply(state, { id: "restore-words", actorId, kind: "replace_document", document: restored });
+    state = apply(state, { id: "restore-words", actorId, kind: "replace_document", stashReturnV1: true, document: restored });
     expect(state.threads[0]!.attachment.status).toBe("stale");
     state = apply(state, { id: "explicit", actorId, kind: "reattach", threadId: "thread-0", anchor: { kind: "text", blockId: first.id, startTokenId: id(999), endTokenId: id(103) } });
     expect(state.threads[0]!.attachment.status).toBe("attached");
