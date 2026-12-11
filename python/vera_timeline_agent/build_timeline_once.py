@@ -92,6 +92,7 @@ class DeliveryResult:
     named_transition_cuts: tuple[str, ...] = ()
     music_warnings: tuple[str, ...] = ()
     bar_removal_outcomes: tuple[tuple[str, str], ...] = ()
+    bar_removal_skip_reason: str | None = None
 
 
 @dataclass
@@ -874,6 +875,7 @@ def deliver_compiled(
             (outcome["eventId"], outcome.get("reason", "applied"))
             for outcome in native.get("barRemovalOutcomes", ())
         ),
+        bar_removal_skip_reason=native.get("barRemovalSkipReason"),
     )
 
 

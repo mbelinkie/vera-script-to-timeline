@@ -4329,9 +4329,8 @@ def run_workflow_delivery_v2(
             except lower_third_native.StudioGraphicError as error:
                 raise WorkflowV2Error(str(error)) from error
         timeline = cast(Mapping[str, Any], manifest["timeline"])
-        bar_removal_opt_in = any(
-            isinstance(event, Mapping) and "encodedBars" in event
-            for event in manifest.get("events", [])
+        bar_removal_opt_in = (
+            manifest.get("authoringDefaults", {}).get("hideEncodedBars") is True
         )
         has_bar_removal_candidate = any(
             isinstance(event, Mapping)
@@ -4528,6 +4527,11 @@ def run_workflow_delivery_v2(
             elif existing_project is not None:
                 result["barRemovalProjectScaling"] = "existing_project_readback"
         result["barRemovalOptIn"] = bar_removal_opt_in
+        if not bar_removal_opt_in and any(
+            event["kind"] in {"primary_visual", "overlay_visual"}
+            for event in view["events"]
+        ):
+            result["barRemovalSkipReason"] = "project_opt_out"
         result["barRemovalNativeQualified"] = (
             has_bar_removal_candidate and bar_removal_runtime_reason is None
         )

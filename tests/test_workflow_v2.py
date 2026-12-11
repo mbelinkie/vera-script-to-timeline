@@ -1932,6 +1932,9 @@ def test_23976_build_runs_guarded_save_reopen_and_readback(tmp_path: Path) -> No
 
     assert result["status"] == "verified"
     assert result["nativeRateQualified"] is True
+    assert result["barRemovalOptIn"] is False
+    assert result["barRemovalSkipReason"] == "project_opt_out"
+    assert "barRemovalOutcomes" not in result
     assert adapter.settings["timelineFrameRate"] == "23.976"
     assert adapter.calls[:5] == [
         "connected_facts",
