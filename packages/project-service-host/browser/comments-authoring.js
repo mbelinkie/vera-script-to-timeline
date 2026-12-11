@@ -1,11 +1,23 @@
 import { createCommentsClient } from "./comments-client.js";
-import { mountCommentComposer } from "./comments-composer.js";
+import { activeDiscussionFor, mountCommentComposer, sameCommentAnchor } from "./comments-composer.js";
 import { cardCommentCount, mountCommentsPanel, scriptCommentLabel } from "./comments-panel.js";
 import { commentDOMRange, commentSelectionIn } from "./narration-editor.js";
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// A new saved document revision changes the capture/CAS basis, not the
+// visible discussion controls when every other view field is unchanged.
+const sameDiscussionView = (a, b) => !!a && !!b &&
+  same({ ...a, documentRevision: 0 }, { ...b, documentRevision: 0 });
 const keyOf = intent => intent.kind === "create" ? JSON.stringify(["create", intent.anchor]) :
   JSON.stringify([intent.kind, intent.threadId]);
+
+// A saved gap points to the following block, which may be a section heading.
+export function discussionBlockElement(rows, block) {
+  if (!block) return undefined;
+  return block.type === "section"
+    ? [...rows.querySelectorAll(".script-section-heading[data-section-id]")].find(el => el.dataset.sectionId === block.id)
+    : [...rows.querySelectorAll("[data-row-id]")].find(el => el.dataset.rowId === block.id);
+}
 
 // Discussion UI has its own revision and lifetime. Nothing here writes the
 // authoring document or changes the operation log of a provisional Sorting trial.
@@ -108,6 +120,7 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
       captureSelection: apply => void captureCurrent(entry, apply),
       recaptureLabel: intent.anchor?.kind === "block" ? "Use original row" :
         intent.anchor?.kind === "card" ? "Use original visual" : "Use current selection",
+      onMoveDraft: threadId => moveDraftToReply(entry, threadId),
       onCancel() {
         if (entry.intent.kind === "reply") entry.controller.begin(entry.intent);
         if (entry.intent.kind === "create" && root.contains(entry.root)) panel.closeThread();
@@ -124,9 +137,12 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
         if (intent.kind === "reply" && state.status === "idle" && root.contains(entry.root)) schedulePublish();
       },
       onAccepted(accepted, receipt) {
-        // Open the posted discussion only if its composer is still showing;
-        // a late receipt must not pull the panel off a draft being typed.
-        if (accepted.kind === "create" && root.contains(entry.root)) pendingOpen = { threadId: accepted.threadId, entry };
+        // A closed or temporarily unavailable panel may still have this
+        // create selected. Clear it when the accepted thread becomes visible;
+        // a late receipt must not pull the panel off another draft.
+        if (accepted.kind === "create" && sameCommentAnchor(panel.creatingAnchor(), accepted.selected?.anchor)) {
+          pendingOpen = { threadId: accepted.threadId, anchor: accepted.selected.anchor, entry };
+        }
         // A durable write may be visible to other readers before its receipt
         // and refreshed CAS basis reach this panel. Keep the action slot
         // owned until the accepted revision has actually been observed here.
@@ -136,20 +152,42 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     });
     drafts.set(key, entry);
     entry.basis = composerContext();
+    entry.directory = directory;
     entry.controller.setContext(entry.basis);
     return entry;
+  }
+  function moveDraftToReply(entry, threadId) {
+    const now = getContext();
+    const { draft, duplicateThreadId } = entry.controller.snapshot();
+    const thread = activeDiscussionFor(view, draft?.selected?.anchor);
+    if (!authorized() || !now.canComment || now.projectId !== context.projectId || now.actorId !== context.actorId ||
+        duplicateThreadId !== threadId || thread?.id !== threadId || !root.contains(entry.root) ||
+        !sameCommentAnchor(panel.creatingAnchor(), entry.intent.anchor) ||
+        !sameCommentAnchor(entry.intent.anchor, draft?.selected?.anchor) ||
+        drafts.get(keyOf(entry.intent)) !== entry || !labelForAnchor(thread.attachment.anchor, thread.attachment)) return;
+    const reply = getDraft({ kind: "reply", threadId });
+    if (!reply.controller.receiveReplyDraft(threadId, draft)) {
+      feedback.textContent = "Cannot move this draft: a reply draft already exists or the target has changed. Your draft is retained.";
+      return;
+    }
+    // duplicateThreadId is exposed only for a nonpending editable create.
+    // No asynchronous operation intervenes between receiving and cancelling.
+    entry.controller.cancel();
+    feedback.textContent = "";
+    panel.openThread(threadId);
   }
   function schedulePublish() {
     if (pendingRefresh) return;
     pendingRefresh = true;
     queueMicrotask(() => { pendingRefresh = false; publish(); });
   }
-  function syncComposers() {
+  function syncComposers(preserveRevision = false) {
     const next = composerContext();
     for (const entry of drafts.values()) {
       if (!same(entry.basis, next) || entry.directory !== directory) {
         const quiet = entry.directory === directory && entry.basis &&
-          same({ ...entry.basis, liveSequence: 0 }, { ...next, liveSequence: 0 });
+          same({ ...entry.basis, liveSequence: 0, view: null }, { ...next, liveSequence: 0, view: null }) &&
+          (same(entry.basis.view, next.view) || (preserveRevision && sameDiscussionView(entry.basis.view, next.view)));
         entry.basis = next; entry.directory = directory; entry.controller.setContext(next, { quiet: !!quiet });
       }
     }
@@ -171,9 +209,13 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
       // The follow-up read can land long after the receipt. Switch only if
       // the posted composer is still the visible, selected, empty create
       // panel; otherwise the person has moved on (e.g. is typing draft B).
-      const { threadId, entry } = pendingOpen; pendingOpen = null;
-      if (!sidebar.hidden && root.contains(entry.root) && !entry.controller.snapshot().draft &&
-          same(panel.creatingAnchor(), entry.intent.anchor)) panel.openThread(threadId);
+      const { threadId, anchor, entry } = pendingOpen; pendingOpen = null;
+      if (!entry.controller.snapshot().draft &&
+          sameCommentAnchor(panel.creatingAnchor(), anchor) &&
+          sameCommentAnchor(entry.intent.anchor, anchor) && drafts.get(keyOf(entry.intent)) === entry) {
+        if (!sidebar.hidden && root.contains(entry.root)) panel.openThread(threadId);
+        else panel.clearSpentCreate(anchor);
+      }
     }
     if (caret && active.isConnected && doc.activeElement !== active) {
       active.focus({ preventScroll: true }); active.setSelectionRange(...caret);
@@ -193,7 +235,18 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
       if (epoch !== requestEpoch || !context.canComment) return;
       if (fresh.projectId !== projectId || fresh.commentRevision < (view?.commentRevision ?? -1) ||
           fresh.documentRevision < (view?.documentRevision ?? -1)) return;
-      if (failure || !same(view, fresh)) { view = fresh; failure = false; publish(); }
+      if (failure || !same(view, fresh)) {
+        const revisionOnly = !failure && sameDiscussionView(view, fresh) &&
+          !pendingOpen && activeActions.size === 0 && panel.creatingAnchor();
+        view = fresh; failure = false;
+        if (revisionOnly) {
+          // Keep the actual create controls mounted while adopting the fresh
+          // basis. Submission still checks the captured revision and sequence.
+          syncComposers(true);
+          panel.update({ view }, { preserveCreate: true });
+          paint();
+        } else publish();
+      }
       // Labels are not presently available from the trusted identity store.
       // Use the authorized member code, never a guessed person or role.
       if (!sidebar.hidden) {
@@ -318,8 +371,7 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
   async function start(anchor, basis) {
     if (!authorized()) return;
     // r36: an active discussion for this exact target is reopened, not duplicated.
-    const existing = view.threads.find(thread => !thread.resolved && thread.attachment.status === "attached" &&
-      same(thread.attachment.anchor, anchor));
+    const existing = activeDiscussionFor(view, anchor);
     if (existing) { openThread(existing.id); return; }
     const result = await takeCapture(anchor, basis);
     if (!result) return;
@@ -391,7 +443,8 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
       if (thread.resolved || thread.attachment.status !== "attached") continue;
       const anchor = thread.attachment.anchor;
       if (!labelForAnchor(anchor, thread.attachment) || anchor.kind === "card") continue;
-      const row = rowElement(anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId);
+      const block = modelRow(model, anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId);
+      const row = discussionBlockElement(rows, block);
       if (!row) continue;
       const range = anchor.kind === "text" && commentDOMRange(narration(row), modelRow(model, anchor.blockId), anchor);
       // A model-valid collapsed row may not have a DOM range yet.
