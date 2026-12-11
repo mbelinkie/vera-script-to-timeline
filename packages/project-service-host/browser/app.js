@@ -566,6 +566,93 @@ class ApiError extends Error {
   }
 }
 
+const quoteTemplateDialog = element("quote-template-dialog");
+const quoteTemplateChoice = element("quote-template-choice");
+const quoteTemplateSave = element("quote-template-save");
+const quoteTemplateStatus = element("quote-template-status");
+let quoteTemplateBasis;
+let quoteTemplateGeneration = 0;
+const canManageQuoteTemplate = () => !accountPanel.accountMode() || accountRole === "producer" && canEditAccount();
+
+function quoteTemplateEditable() {
+  return quoteTemplateBasis && quoteTemplateBasis.projectId === activeProjectId && canManageQuoteTemplate();
+}
+
+async function openQuoteTemplate() {
+  const projectId = activeProjectId;
+  if (!projectId || opening) return;
+  const generation = ++quoteTemplateGeneration;
+  quoteTemplateBasis = undefined;
+  quoteTemplateChoice.disabled = quoteTemplateSave.disabled = true;
+  quoteTemplateChoice.replaceChildren();
+  quoteTemplateStatus.textContent = "Loading project templates…";
+  if (!quoteTemplateDialog.open) quoteTemplateDialog.showModal();
+  try {
+    const result = await api(`/${projectId}/quote-template-options`);
+    if (generation !== quoteTemplateGeneration || projectId !== activeProjectId || !quoteTemplateDialog.open) return;
+    if (result.projectId !== projectId) throw new Error("Wrong project");
+    const selected = result.settings?.settings.quoteTemplateProjectRevisionId ?? "";
+    quoteTemplateChoice.append(new Option("EV24 Quote Box (default)", ""));
+    for (const choice of result.choices) {
+      quoteTemplateChoice.append(new Option(`${choice.displayName} · ${choice.revisionLabel} (${choice.attribution} attribution)`, choice.projectRevisionId));
+    }
+    const unavailable = selected && !result.choices.some((choice) => choice.projectRevisionId === selected);
+    if (unavailable) {
+      const option = new Option("Saved template unavailable — choose a replacement", selected);
+      option.disabled = true;
+      quoteTemplateChoice.append(option);
+    }
+    quoteTemplateChoice.value = selected;
+    quoteTemplateBasis = { ...result, selected };
+    quoteTemplateChoice.disabled = !quoteTemplateEditable();
+    quoteTemplateStatus.textContent = unavailable ? "The saved template is unavailable. New quotes cannot use it." :
+      canManageQuoteTemplate() ? "" : "Only a Producer can change this project default.";
+  } catch {
+    if (generation === quoteTemplateGeneration && quoteTemplateDialog.open) quoteTemplateStatus.textContent = "Could not load project quote templates.";
+  }
+}
+
+element("open-quote-template").addEventListener("click", () => void openQuoteTemplate());
+element("quote-template-close").addEventListener("click", () => quoteTemplateDialog.close());
+quoteTemplateDialog.addEventListener("close", () => {
+  ++quoteTemplateGeneration;
+  quoteTemplateBasis = undefined;
+});
+quoteTemplateChoice.addEventListener("change", () => {
+  quoteTemplateSave.disabled = !quoteTemplateEditable() || quoteTemplateChoice.value === quoteTemplateBasis.selected;
+});
+quoteTemplateSave.addEventListener("click", async () => {
+  if (!quoteTemplateEditable()) return;
+  const basis = quoteTemplateBasis;
+  const generation = quoteTemplateGeneration;
+  const selected = quoteTemplateChoice.value;
+  if (selected === basis.selected || selected && !basis.choices.some((choice) => choice.projectRevisionId === selected)) return;
+  quoteTemplateChoice.disabled = quoteTemplateSave.disabled = true;
+  const settings = basis.settings ? { ...basis.settings.settings, version: basis.settings.settings.version + 1 } : {
+    schemaVersion: "authoring-project-settings/v1", id: crypto.randomUUID(), projectId: basis.projectId,
+    version: 1, settingsHash: "",
+  };
+  if (selected) settings.quoteTemplateProjectRevisionId = selected;
+  else delete settings.quoteTemplateProjectRevisionId;
+  delete settings.settingsHash;
+  try {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(settings)));
+    settings.settingsHash = "sha256:" + Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (generation !== quoteTemplateGeneration || !quoteTemplateEditable()) return;
+    await api(`/${basis.projectId}/settings`, "PUT", {
+      expectedSettingsRevision: basis.settings?.settingsRevision ?? 0, clientMutationId: crypto.randomUUID(), settings,
+    });
+    if (generation !== quoteTemplateGeneration || basis.projectId !== activeProjectId || !quoteTemplateDialog.open) return;
+    await openQuoteTemplate();
+    if (quoteTemplateBasis?.selected === selected) quoteTemplateStatus.textContent = "Saved. Existing quotes are unchanged.";
+  } catch (error) {
+    if (generation !== quoteTemplateGeneration || !quoteTemplateDialog.open) return;
+    quoteTemplateBasis = undefined;
+    quoteTemplateStatus.textContent = error.status === 409 ? "Project settings changed. Close and reopen to reload before saving." :
+      "Could not save this template. Close and reopen to check availability.";
+  }
+});
+
 const savedDigestPattern = /^sha256:[0-9a-f]{64}$/u;
 
 function prompterReady() {
@@ -744,6 +831,7 @@ function readProjectId(text) {
 }
 
 async function showScript(projectId) {
+  if (quoteTemplateDialog.open) quoteTemplateDialog.close();
   selectedDropDrag?.reset();
   await connecting;
   if (liveAuthoring && composingRows.size) {

@@ -1410,13 +1410,15 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
   const authorizeTimelineProject = vi.fn((id: string, action: "view_document" | "edit_document" = "view_document") =>
     id === TIMELINE_PROJECT && (action === "view_document" || action === "edit_document")
       ? Promise.resolve() : Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
-  const projects = vi.fn<(request: Request) => Promise<Response>>(() =>
-    Promise.resolve(Response.json({ error: "unexpected_project_route" }, { status: 500 })));
+  const projects = vi.fn<(request: Request) => Promise<Response>>((request) =>
+    Promise.resolve(new URL(request.url).pathname === `/v1/projects/${TIMELINE_PROJECT}/quote-template-options`
+      ? Response.json({ projectId: TIMELINE_PROJECT, settings: null, choices: [] })
+      : Response.json({ error: "unexpected_project_route" }, { status: 500 })));
   const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, {
     catalog: fake.catalog, authorizeTimelineProject,
   }, false, authorizeTimelineProject, media);
   const browser = async (path: string, opts: {
-    method?: "GET" | "POST" | "DELETE"; session?: string; launch?: string;
+    method?: "GET" | "POST" | "PUT" | "DELETE"; session?: string; launch?: string;
     origin?: string; site?: string; marker?: string; body?: unknown; signal?: AbortSignal;
   } = {}) => await host.handle(new Request(`${origin}/authoring/${path}`, {
     method: opts.method ?? "GET",
@@ -1427,7 +1429,7 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
       ...(opts.session ? { "X-VERA-Session": opts.session } : {}),
       ...(opts.launch ? { "X-VERA-Launch": opts.launch } : {}),
     },
-    ...(opts.method === "POST" ? { body: JSON.stringify(opts.body ?? {}) } : {}),
+    ...(opts.method === "POST" || opts.method === "PUT" ? { body: JSON.stringify(opts.body ?? {}) } : {}),
   })) as Response;
   const session = await browser("session", { method: "POST", launch: host.launchCode });
   expect(session.status).toBe(200);
@@ -2094,6 +2096,42 @@ describe("protected Research quote placement", () => {
       speakerName: "Edited speaker", speakerTitle: "Edited title", citationText: "Edited citation" });
     expect(replaced.document.stashResearchItems).toBeUndefined();
     expect(h.fake.calls.every(({ method }) => method === "GET")).toBe(true);
+  });
+
+  it("#647 forwards only authenticated quote settings routes and pins the exact new-use revision", async () => {
+    const h = await researchBrowserRequests();
+    const route = `projects/${TIMELINE_PROJECT}/quote-template-options`;
+    const settingsRoute = `projects/${TIMELINE_PROJECT}/settings`;
+    expect((await h.browser(route)).status).toBe(401);
+    expect((await h.read(route, { site: "cross-site" })).status).toBe(403);
+    expect((await h.read(route, { method: "PUT" })).status).toBe(404);
+    expect((await h.read(route + "?other=1")).status).toBe(404);
+    expect((await h.read(settingsRoute, { method: "POST" })).status).toBe(404);
+    expect(h.projects).not.toHaveBeenCalled();
+    const choice = { projectId: TIMELINE_PROJECT, projectRevisionId: "revision_" + "a".repeat(24),
+      settingSha256: "sha256:" + "b".repeat(64), displayName: "Separate", revisionLabel: "2", attribution: "separate" };
+    const settings = { projectId: TIMELINE_PROJECT, quoteTemplateProjectRevisionId: choice.projectRevisionId };
+    const options = { projectId: TIMELINE_PROJECT, settings: { settings }, choices: [choice] };
+    h.projects.mockResolvedValueOnce(Response.json(options));
+    expect(await (await h.read(route)).json()).toEqual(options);
+    expect(h.projects.mock.calls[0]![0].headers.get("authorization")).toBe(`Bearer ${privateToken}`);
+    h.projects.mockResolvedValueOnce(Response.json({ revision: 2 }));
+    expect((await h.read(settingsRoute, { method: "PUT", body: { settings } })).status).toBe(200);
+    h.projects.mockResolvedValueOnce(Response.json(options));
+    const response = await h.read("research-quote-insert", { method: "POST", body: quoteRequest() });
+    expect(response.status).toBe(200);
+    const result = await response.json() as CommandResult;
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const row = result.document.activeDraft.blocks[0] as NarrationBlockV2;
+    expect(row.overlayEvents[0]!.quoteBox).toMatchObject({
+      templateRevision: choice.settingSha256, templateProjectRevisionId: choice.projectRevisionId,
+    });
+    h.projects.mockResolvedValueOnce(Response.json({ ...options, choices: [] }));
+    const refused = await h.read("research-quote-insert", { method: "POST", body: quoteRequest() });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: "quote_template_unavailable" });
+    h.projects.mockResolvedValueOnce(Response.json({ ...options, choices: [{ ...choice, projectId: randomUUID() }] }));
+    expect((await h.read("research-quote-insert", { method: "POST", body: quoteRequest() })).status).toBe(409);
   });
 
   it("lists a slim quote DTO and assembles one edit from the exact current quote", async () => {

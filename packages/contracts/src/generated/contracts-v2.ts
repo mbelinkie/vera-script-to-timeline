@@ -1178,6 +1178,10 @@ export interface QuoteBoxV2 {
     start: number;
     end: number;
   };
+  /**
+   * Immutable authorized project template revision paired with the raw setting SHA.
+   */
+  templateProjectRevisionId?: string;
   templateRevision: string;
   backgroundPayloadId: string;
 }
@@ -1534,6 +1538,10 @@ export interface StashResearchQuoteSnapshotV2 {
     start: number;
     end: number;
   };
+  /**
+   * Immutable authorized project template revision paired with the raw setting SHA.
+   */
+  templateProjectRevisionId?: string;
   templateRevision: string;
   spokenText: string;
 }
@@ -1724,6 +1732,10 @@ export interface AuthoringProjectSettingsV1 {
         easing: "linear" | "ease_in" | "ease_out" | "ease_in_out";
       };
   /**
+   * Exact validated project template revision for new quote uses; absent means legacy EV24.
+   */
+  quoteTemplateProjectRevisionId?: string;
+  /**
    * Opt in to detecting and removing stable baked-in bars from eligible video clips during new builds; absent means off.
    */
   hideEncodedBars?: boolean;
@@ -1793,6 +1805,10 @@ export interface CompilerDependenciesV2 {
    * Optional frozen hash of the installed EV24 Quote Box .setting. Omitted for documents without quote boxes; null records a missing or mismatched installed template.
    */
   quoteBoxTemplateRevision?: string | null;
+  /**
+   * Verified registered quote templates frozen by the trusted build host. Missing bindings never fall back to the scalar legacy EV24 pin.
+   */
+  quoteBoxTemplateBindings?: QuoteBoxTemplateBindingV2[];
   narrationBoundaryEvidence?: NarrationBoundaryEvidenceV1[];
   /**
    * Quiet intervals observed on the delivered narration PCM and bound to its frozen timing map.
@@ -2080,6 +2096,14 @@ export interface PresenterAlignmentResolutionV1 {
   recognizedWord: {
     text: string;
   };
+}
+export interface QuoteBoxTemplateBindingV2 {
+  projectId: string;
+  projectRevisionId: string;
+  settingSha256: string;
+  packageDigest: string;
+  profileDigest: string;
+  receiptDigest: string;
 }
 export interface NarrationBoundaryEvidenceV1 {
   blockId: string;
@@ -2783,6 +2807,10 @@ export interface AuthoringProjectSettingsV2 {
         mode: "solid";
         color: string;
       };
+  /**
+   * Exact validated project template revision for new quote uses; absent means legacy EV24.
+   */
+  quoteTemplateProjectRevisionId?: string;
   framingProfile?: SettingsStillFramingProfileV2;
 }
 export interface PresenterStillReference2 {
