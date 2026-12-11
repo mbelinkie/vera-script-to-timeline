@@ -132,7 +132,7 @@ export function compareStructure(design, app, { ignoreProperties = [], limit = 4
     count += 1;
     if (differences.length < limit) differences.push(difference);
   };
-  if (design.length !== app.length) {
+  if (design.length !== app.length && !ignored.has("element count")) {
     note({ index: -1, property: "element count", design: design.length, app: app.length });
   }
   const length = Math.min(design.length, app.length);

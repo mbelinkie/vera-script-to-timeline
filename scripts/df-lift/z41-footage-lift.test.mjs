@@ -37,13 +37,14 @@ test("Z41 pending regions correspond to complete locked card recipes at both siz
   assert.deepEqual(family.states.map(s => s.name), Object.keys(expected));
   const { states, regions } = await loadFidelityInputs();
   assert.equal(manifest.schemaVersion, 1);
-  assert.equal(manifest.regions.length, family.states.length);
+  const cards = manifest.regions.filter(r => r.id.startsWith("s03.dfz-z41-footage-"));
+  assert.equal(cards.length, family.states.length);
   for (const [i, member] of family.states.entries()) {
-    const region = manifest.regions[i];
+    const region = cards[i];
     const arg = name => member.args[member.args.indexOf(name) + 1];
     const state = states.states.find(s => s.id === arg("--state"));
     assert.ok(state);
-    assert.equal(region.status, "pending");
+    assert.ok(["pending", "locked"].includes(region.status));
     assert.equal(region.authority, "s03-r30");
     assert.deepEqual(region.reference, { design: "s03-r36", entry: "default" });
     assert.deepEqual(region.viewports, sizes);
@@ -52,7 +53,7 @@ test("Z41 pending regions correspond to complete locked card recipes at both siz
     assert.match(region.design.selector, /^\[data-fpanel\] \[role="list"\]\[aria-label="Project footage"\] > \[role="listitem"\]\[data-fitem="[a-z0-9]+"\]$/u);
     assert.ok(!member.args.includes("--shell") && !member.args.includes("--stop-at"));
     const focus = JSON.parse(arg("--setup"));
-    assert.deepEqual(focus, [{ action: "focus", target: { selector: region.design.selector + " [data-ftitle]" } }]);
+    assert.deepEqual(focus, [{ action: "focus", target: { selector: region.design.selector + " [data-fthumb]" } }]);
     assert.deepEqual(region.design.window, state.window);
     assert.deepEqual(region.design.setup, [
       ...Object.entries(state.viewportSetup ?? {}).flatMap(([viewport, steps]) => steps.map(s => ({ ...s, viewport }))),

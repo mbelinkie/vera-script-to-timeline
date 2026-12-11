@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { ProjectCommentService } from "@vera/project-documents";
 import { accountFixture } from "./account-fixture.js";
-import { readProject } from "../browser/next/read-project.js";
-import { commentRanges } from "../browser/next/z22-data.js";
+import { readProjectSession } from "../browser/next/read-project.js";
+import { commentRanges, readCommentEvidence } from "../browser/next/z22-data.js";
 
 function isCommentRequest([path]: Parameters<typeof fetch>): boolean {
   if (typeof path !== "string") throw new Error("Expected relative URL");
@@ -40,7 +40,8 @@ it("reads persisted text evidence through the authorized Viewer account, with no
       return fetch(h.origin + path, { ...init, headers });
     });
     const viewer = requestFor("viewer");
-    const result = await readProject(h.projectId, "", viewer, { includeCommentContext: true, includeHeaderContext: true });
+    const { savedProject, get } = await readProjectSession(h.projectId, "", viewer, { includeHeaderContext: true });
+    const result = { ...savedProject, commentView: await readCommentEvidence(get, savedProject.head, savedProject.headerContext.mode, new Map()) };
     expect(result.headerContext.role).toBe("viewer");
     expect(result.head).toEqual(before);
     expect(result.commentView).toMatchObject({ projectId: h.projectId, documentRevision: before.revision,
@@ -52,11 +53,11 @@ it("reads persisted text evidence through the authorized Viewer account, with no
     expect(viewer.mock.calls.map(([path]) => path)).toEqual([
       "/authoring/account", "/authoring/projects/" + h.projectId,
       "/authoring/projects/" + h.projectId + "/document",
-      "/authoring/projects/" + h.projectId + "/comments",
       "/authoring/projects/" + h.projectId + "/access",
+      "/authoring/projects/" + h.projectId + "/comments",
     ]);
     const outsider = requestFor("outsider");
-    await expect(readProject(h.projectId, "", outsider, { includeCommentContext: true })).rejects.toThrow();
+    await expect(readProjectSession(h.projectId, "", outsider)).rejects.toThrow();
     expect(outsider.mock.calls.some(isCommentRequest)).toBe(false);
     expect((await h.db.query("SELECT id FROM vera_project_write_sessions WHERE project_id=$1", [h.projectId])).rows).toEqual([]);
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
@@ -86,7 +87,8 @@ it("fails closed on denied, malformed, foreign, or nonmatching comment revisions
         }
         return Promise.resolve(path.endsWith("/document") ? Response.json(head) : Response.json({ project }));
       });
-      const result = await readProject(projectId, "a".repeat(64), request, { includeCommentContext: true });
+      const { savedProject, get } = await readProjectSession(projectId, "a".repeat(64), request, { includeHeaderContext: true });
+      const result = { ...savedProject, commentView: await readCommentEvidence(get, savedProject.head, savedProject.headerContext.mode, new Map()) };
       expect(result.head).toEqual(head);
       // The matching authorized reply is the first reply in each mode.
       if (mode === "account" && index === 0) expect(result.commentView).toEqual(view);

@@ -1,5 +1,5 @@
 import { createCardPictures } from "./card-pictures.js";
-import { readProject } from "./read-project.js";
+import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
 import { createRegionRuntime, loadStyles } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
@@ -44,8 +44,8 @@ async function start() {
     if (projectId === null) return;
     let proof = "";
     try { proof = localStorage.getItem("vera.authoring.sessionProof") ?? ""; } catch { /* Account mode does not need local storage. */ }
-    // The Comments panel projection reuses the one /comments read; row 2 counts its active group.
-    const { pictureHeaders, ...project } = await readProject(projectId, proof, fetch, { includeHeaderContext: true, includeCommentContext: true, includePictureHeaders: true, includeCommentPanel: true, includeLibraryFootage: regions.some(region => region.id === "z40-library"), includeLibraryStatus: regions.some(region => region.id === "z43-library-states") });
+    const { savedProject: { pictureHeaders, ...project }, get } = await readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
+    await runtime.readRegions(project, get);
     pictures = createCardPictures({ headers: pictureHeaders });
     // Only an enrolled local Editor or Producer writes here; account sessions
     // write through live collaboration, which /next/ does not join yet.

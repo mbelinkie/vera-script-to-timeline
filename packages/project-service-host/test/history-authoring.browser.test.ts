@@ -99,7 +99,7 @@ it("#790/#777 mount paginated History, checkpoints and exact saved comparisons f
       await history(page).getByRole("button", { name: "Refresh history" }).click();
       await expect.poll(() => list(page, "checkpoint-id").count(), wait).toBe(20);
       expect(await compare.count()).toBe(0);
-      expect(await history(page).getByRole("button", { name: "Restore", exact: true }).count()).toBe(0);
+      expect(await history(page).getByRole("button", { name: "Restore", exact: true }).count()).toBe(page === viewer.page ? 0 : 20);
     }
     expect(await history(viewer.page).getByRole("textbox").count()).toBe(0);
     expect(await history(viewer.page).getByRole("button", { name: "Approve", exact: true }).count()).toBe(0);

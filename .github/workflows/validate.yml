@@ -13,8 +13,10 @@ on:
 permissions:
   contents: read
 
+# Keep one pending run per ref, without interrupting a running main validation.
+# PR pushes still cancel the previous run for that PR.
 concurrency:
-  group: validate-${{ github.event.pull_request.number || github.sha }}
+  group: validate-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:

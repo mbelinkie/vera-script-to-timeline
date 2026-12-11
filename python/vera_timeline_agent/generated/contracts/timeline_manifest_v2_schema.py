@@ -41,12 +41,20 @@ class EncodedBarsIntentV12(TypedDict):
 type EncodedBarsIntentV1 = EncodedBarsIntentV11 | EncodedBarsIntentV12
 
 
+class PresenterCrop(TypedDict):
+    framing: Literal["wide", "tight"]
+    zoomPercent: int
+    centerX: float
+    centerY: float
+
+
 class Composition(TypedDict):
     framingPolicy: Literal["contain"]
     horizontalAlignment: Literal["center"]
     verticalAlignment: Literal["center"]
     backgroundColor: Literal["#000000"]
     motionPreset: Literal["none"]
+    presenterCrop: NotRequired[PresenterCrop]
 
 
 class StillFramePictureTreatmentV2(TypedDict):
