@@ -176,7 +176,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }
     close(false);
     const focus = trigger.visual && action !== "delete" ? '[data-vmore="' + trigger.visual.slotId + '"]'
       : '[data-addvisual="' + trigger.rowId + '"]';
-    void edits.visual(picked.command, picked.label, { selector: "#z20-script " + focus });
+    void edits.visual(trigger.rowId, picked.command, picked.label, { selector: "#z20-script " + focus });
   };
   const click = (event) => {
     const button = event.target.closest?.("[data-vmore], [data-addvisual]");

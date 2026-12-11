@@ -135,8 +135,9 @@ test("the writer saves a visual command as one Undo step with its expected versi
   };
   const w = createScriptWriter({ projectId: "p", head: { document, revision: 4, digest: "sha256:" + "0".repeat(64) },
     headers: {}, request, newId: () => "x" });
-  const result = await w.visual({ kind: "delete_visual", blockId: "r1", slotId: "s1" }, "Delete Placeholder");
-  assert.deepEqual(result, { ok: true });
+  const focus = { selector: "#z20-script [data-addvisual=\"r1\"]" };
+  const result = await w.visual("r1", { kind: "delete_visual", blockId: "r1", slotId: "s1" }, "Delete Placeholder", focus);
+  assert.deepEqual(result, { ok: true, focus });
   assert.deepEqual(calls[0], { path: "/authoring/command", body: { document,
     command: { kind: "delete_visual", blockId: "r1", slotId: "s1" }, expectedSequenceVersion: 7 } });
   assert.equal(undoTitle(w.read()), "Undo Delete Placeholder (Cmd/Ctrl+Z)");
@@ -147,11 +148,11 @@ test("the writer saves a visual command as one Undo step with its expected versi
   await w.undo();
   assert.equal(w.read().document, document);
 
-  await w.visual({ kind: "add_visual_to_wordless_row", rowId: "v1", payloadId: "a", slotId: "b", visualType: "need_to_find" }, "Add Need to Find");
+  await w.visual("v1", { kind: "add_visual_to_wordless_row", rowId: "v1", payloadId: "a", slotId: "b", visualType: "need_to_find" }, "Add Need to Find");
   assert.equal(calls.at(-2).body.expectedRowEditRevision, 3);
   assert.equal(Object.hasOwn(calls.at(-2).body, "expectedSequenceVersion"), false);
 
-  const refused = await w.visual({ kind: "delete_visual", blockId: "r1", slotId: "refused" }, "Delete Placeholder");
+  const refused = await w.visual("r1", { kind: "delete_visual", blockId: "r1", slotId: "refused" }, "Delete Placeholder");
   assert.deepEqual(refused, { ok: false, message: "Keep one visual." });
   assert.equal(w.read().message, "Keep one visual.");
 });

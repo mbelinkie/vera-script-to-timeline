@@ -7,6 +7,7 @@ import { compileTimelineV2 } from "@vera/contracts/compiler-core-v2";
 import type { CompilerDependenciesV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { CommentView } from "../../project-documents/src/comments.js";
 import { accountFixture } from "./account-fixture.js";
+import { ProjectCommentService } from "@vera/project-documents";
 
 type Fixture = Awaited<ReturnType<typeof accountFixture>>;
 const wait = { timeout: 15_000 };
@@ -208,6 +209,19 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
     // Deliberately let the server commit before the browser receives its
     // receipt. The panel must not expose a conflicting next action yet.
     const operationPath = url(h.projectId) + "/operations";
+    let releaseReads!: () => void;
+    const readGate = new Promise<void>(resolve => { releaseReads = resolve; });
+    let heldReads = 0;
+    await editor.page.route(/\/comments(\?.*)?$/u, async route => {
+      if (route.request().method() === "GET") {
+        heldReads++;
+        await readGate;
+      }
+      await route.continue();
+    });
+    const releaseReceipt = () => editor.page.evaluate(() => {
+      window.dispatchEvent(new Event("test-release-comment-receipt"));
+    });
     await editor.page.evaluate(path => {
       const nativeFetch = window.fetch.bind(window);
       let releaseReceipt!: () => void;
@@ -235,9 +249,24 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
       await expect.poll(async () => (await view(h)).threads[0]?.attachment.status, wait).toBe("attached");
       expect((await view(h)).threads[0]).toMatchObject({ id: thread.id, attachment: { quotedText: "second edit" } });
       expect(await panel(editor.page).getByRole("button", { name: "Resolve", exact: true }).count()).toBe(0);
+      // F5/F8: receipt consumed, but every follow-up comments read is held.
+      const acceptedRevision = (await view(h)).commentRevision;
+      const readsBeforeReceipt = heldReads;
+      await releaseReceipt();
+      await expect.poll(() => heldReads, wait).toBeGreaterThan(readsBeforeReceipt);
+      await expect.poll(() => panel(editor.page).locator("[data-comments-action-slot]").innerText(), wait)
+        .toContain("Refreshing comments");
+      expect(await panel(editor.page).getByRole("button", { name: "Attach discussion here" }).count()).toBe(0);
+      expect(await panel(editor.page).getByRole("button", { name: "Resolve", exact: true }).count()).toBe(0);
+      expect((await view(h)).commentRevision).toBe(acceptedRevision);
     } finally {
-      await editor.page.evaluate(() => { window.dispatchEvent(new Event("test-release-comment-receipt")); });
+      try { await releaseReceipt(); }
+      finally {
+        releaseReads();
+        await editor.page.unrouteAll({ behavior: "wait" });
+      }
     }
+    await panel(editor.page).getByRole("button", { name: "Resolve", exact: true }).waitFor({ state: "visible", timeout: wait.timeout });
     const transition = async (label: string, kind: string) => {
       const basis = (await view(h)).commentRevision;
       const [response] = await Promise.all([
@@ -348,7 +377,7 @@ const reviewWords = (text: string) => [...text.matchAll(/[^\s[\]]+/gu)].map(matc
   id: randomUUID(), value: match[0], startOffset: match.index, endOffset: match.index + match[0].length,
 }));
 /** A ten-row project (long enough to scroll) shared by test collaborators. */
-async function reviewProject(h: Fixture) {
+async function reviewProject(h: Fixture, sectionId?: string) {
   const projectId = randomUUID();
   const document = structuredClone(h.document);
   document.id = randomUUID(); document.projectId = projectId; document.title = "Synthetic review-round comments";
@@ -367,6 +396,8 @@ async function reviewProject(h: Fixture) {
     return row;
   });
   document.activeDraft.blocks = blocks;
+  if (sectionId) document.activeDraft.blocks.splice(7, 0, { type: "section", id: sectionId,
+    title: "Second act", orderKey: "row-07a", version: 1 });
   await h.documents.createProject(h.actors.owner!, { projectId, title: document.title, clientRequestId: randomUUID(), document });
   await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.editor!.principalId, "editor");
   await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.viewer!.principalId, "viewer");
@@ -517,6 +548,121 @@ it("#786 review: a second Comment on the same card reopens the active discussion
   });
 }, 180_000);
 
+it("#1070 F1: a create accepted while Comments is closed returns to the discussion list", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const { page, errors } = await open("editor");
+    const row = rowOf(page, ids[0]!);
+    await row.hover();
+    await row.locator("[data-row-action-trigger]").click();
+    await row.getByRole("menuitem", { name: "Comment on row" }).click();
+    await panel(page).getByRole("textbox").fill("Posted while closed");
+    const path = url(projectId) + "/operations";
+    await page.evaluate(path => {
+      const nativeFetch = window.fetch.bind(window);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => { release = resolve; });
+      window.fetch = async (input, init) => {
+        const response = await nativeFetch(input, init);
+        if (input === path && init?.method === "POST") await gate;
+        return response;
+      };
+      window.addEventListener("test-release-create", () => {
+        window.fetch = nativeFetch;
+        release();
+      }, { once: true });
+    }, path);
+    let releaseReads!: () => void;
+    const readGate = new Promise<void>(resolve => { releaseReads = resolve; });
+    let heldReads = 0;
+    await page.route(/\/comments(\?.*)?$/u, async route => {
+      if (route.request().method() !== "GET") return route.continue();
+      heldReads++;
+      await readGate;
+      await route.continue();
+    });
+    try {
+      const [response] = await Promise.all([
+        page.waitForResponse(response => response.url() === h.origin + path &&
+          operationKind(response.request().postDataJSON()) === "create", wait),
+        panel(page).getByRole("button", { name: "Post", exact: true }).click(),
+      ]);
+      await expectOk(response);
+      await expect.poll(async () => (await view(h, projectId)).threads.length, wait).toBe(1);
+      const thread = (await view(h, projectId)).threads[0]!;
+      await page.locator("#close-comments").click();
+      expect(await page.locator("#comments-sidebar").isHidden()).toBe(true);
+      const before = heldReads;
+      await page.evaluate(() => { window.dispatchEvent(new Event("test-release-create")); });
+      await expect.poll(() => heldReads, wait).toBeGreaterThan(before);
+      releaseReads();
+      await expect.poll(() => row.getByRole("button", { name: "Row discussion", exact: true }).count(), wait).toBe(1);
+      expect(await page.locator("#comments-sidebar").isHidden()).toBe(true);
+      expect(await page.locator("#open-comments").evaluate(el => el === document.activeElement)).toBe(true);
+      await page.locator("#open-comments").click();
+      const item = panel(page).locator('[data-comment-thread="' + thread.id + '"]');
+      await expect.poll(() => item.isVisible(), wait).toBe(true);
+      expect(await panel(page).getByRole("textbox").count()).toBe(0);
+      await item.click();
+      expect(await panel(page).locator(".comments-panel__messages").innerText()).toContain("Posted while closed");
+      expect((await view(h, projectId)).threads).toHaveLength(1);
+      expect(errors).toEqual([]);
+    } finally {
+      try { await page.evaluate(() => { window.dispatchEvent(new Event("test-release-create")); }); }
+      finally {
+        releaseReads();
+        await page.unrouteAll({ behavior: "wait" });
+      }
+    }
+  });
+}, 180_000);
+
+it("#1070 F2: a peer card discussion requires explicit draft transfer and a separate reply", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const editor = await open("editor");
+    const peer = await open("viewer");
+    const page = editor.page;
+    const target = ids[4]!;
+    await commentOnCard(page, target);
+    const body = "Retain this exact card draft";
+    await panel(page).getByRole("textbox").fill(body);
+    const mention = panel(page).getByRole("checkbox", { name: h.actors.viewer!.principalId, exact: true });
+    await mention.check();
+    await commentOnCard(peer.page, target);
+    await post(peer.page, "Peer discussion");
+    const card = rowOf(page, target).locator(".visual-card").first();
+    await expect.poll(() => card.getByRole("button", { name: "1 comment", exact: true }).count(), wait).toBe(1);
+    const thread = (await view(h, projectId)).threads[0]!;
+    const requests: (string | undefined)[] = [];
+    page.on("request", request => {
+      if (request.url() === h.origin + url(projectId) + "/operations" && request.method() === "POST") {
+        requests.push(operationKind(request.postDataJSON()));
+      }
+    });
+    await panel(page).getByRole("button", { name: "Post", exact: true }).click();
+    const move = panel(page).getByRole("button", { name: "Move draft to reply", exact: true });
+    await expect.poll(() => move.isVisible(), wait).toBe(true);
+    expect(await panel(page).getByRole("textbox").inputValue()).toBe(body);
+    expect(await mention.isChecked()).toBe(true);
+    expect(requests).toEqual([]);
+    await move.click();
+    await expect.poll(() => panel(page).locator(".comments-panel__messages").innerText(), wait).toContain("Peer discussion");
+    expect(await panel(page).getByRole("textbox").inputValue()).toBe(body);
+    expect(await mention.isChecked()).toBe(true);
+    expect(requests).toEqual([]);
+    await panel(page).getByRole("button", { name: "Post reply", exact: true }).click();
+    await expect.poll(() => panel(page).locator(".comments-panel__messages").innerText(), wait).toContain(body);
+    expect(requests).toEqual(["reply"]);
+    const after = await view(h, projectId);
+    expect(after.threads).toHaveLength(1);
+    expect(after.threads[0]).toMatchObject({ id: thread.id, messages: [
+      { body: "Peer discussion" }, { body, mentionActorIds: [h.actors.viewer!.principalId] },
+    ] });
+    await openList(page);
+    expect(await panel(page).locator("[data-comment-draft]").count()).toBe(0);
+    expect([...editor.errors, ...peer.errors]).toEqual([]);
+  });
+}, 180_000);
+
 it("#786 review: Undo keys typed into a comment reply never undo a Sorting move", async () => {
   await withReview(async (_h, { ids }, open) => {
     const { page, errors } = await open("editor");
@@ -581,7 +727,10 @@ it("#786 review: a discussion opened while Sorting rebases still expands its row
       await expect.poll(() => page.locator("#sorting-status").innerText(), wait).toContain("Merging a collaborator");
       await openList(page);
       await panel(page).locator('[data-comment-thread="' + cardThread.id + '"]').click();
-    } finally { release(); }
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: "wait" });
+    }
     await expect.poll(() => page.locator("#sorting-status").innerText(), wait).toContain("was merged into this trial");
     await expect.poll(() => rowOf(page, ids[9]!).getAttribute("class"), wait).not.toContain("sorting-row--collapsed");
     expect(await rowOf(page, ids[0]!).getAttribute("class")).toContain("sorting-row--collapsed");
@@ -1072,5 +1221,310 @@ it.each([1280, 1024])("#1047 Sorting drops deferred text navigation after eviden
     expect(await h.documents.getDocument(projectId, h.actors.owner!)).toEqual(before);
     expect(await view(h, projectId)).toEqual(accepted);
     expect([...viewer.errors, ...errors]).toEqual([]);
+  });
+}, 180_000);
+
+async function targetInViewport(target: Locator) {
+  await expect.poll(() => target.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    const bar = document.querySelector(".app-bar")!.getBoundingClientRect();
+    return rect.top >= bar.bottom - 1 && rect.top < innerHeight && rect.bottom > bar.bottom;
+  }), wait).toBe(true);
+}
+
+it("#1070 F6: provisional middle-token selection cannot start a discussion until restored", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const { page, errors } = await open("editor");
+    const before = await h.documents.getDocument(projectId, h.actors.owner!);
+    const commentsBefore = await view(h, projectId);
+    const original = before.document.activeDraft.blocks[0];
+    if (original?.type !== "narration") throw new Error("Expected narration");
+    const writes: string[] = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && request.url().endsWith(url(projectId) + "/operations")) writes.push(request.url());
+    });
+    await page.locator("#open-sorting").click();
+    const editable = (id: string) => rowOf(page, id).locator("[data-narration-editor]");
+    const expand = async (id: string) => {
+      const button = rowOf(page, id).getByRole("button", { name: /^Expand /u });
+      if (await button.count()) await button.click();
+      await editable(id).waitFor({ state: "visible", timeout: wait.timeout });
+    };
+    await expand(ids[0]!);
+    const [result] = await Promise.all([
+      page.waitForResponse(response => response.url().endsWith("/sorting-trial") && response.request().method() === "POST", wait),
+      selectWords(editable(ids[0]!), "extra ", 6),
+    ]);
+    await expectOk(result);
+    const preview = await result.json() as { document: ScriptDocumentV2 };
+    const changed = preview.document.activeDraft.blocks.find(row => row.id === original.id);
+    if (changed?.type !== "narration") throw new Error("Expected preview narration");
+    expect(changed.tokens[0]!.id).toBe(original.tokens[0]!.id);
+    expect(changed.tokens.at(-1)!.id).toBe(original.tokens.at(-1)!.id);
+    expect(changed.text).not.toBe(original.text);
+    await expect.poll(() => page.locator("#sorting-undo").isEnabled(), wait).toBe(true);
+    await expect.poll(() => editable(ids[0]!).innerText(), wait).toBe(changed.text);
+    const addSelection = async (id: string) => {
+      await selectWords(editable(id));
+      await rowOf(page, id).locator("[data-comment-selection]:visible").click({ timeout: wait.timeout });
+    };
+    await addSelection(ids[0]!);
+    await expect.poll(() => page.locator("#comments-feedback").innerText(), wait)
+      .toContain("Select the target again after the script is synced.");
+    expect(await panel(page).getByRole("textbox").count()).toBe(0);
+    expect(await panel(page).locator("[data-comment-draft]").count()).toBe(0);
+    expect(writes).toEqual([]);
+    // Positive controls: an unchanged row in the same trial, then Undo of
+    // the provisional edit. Both must permit the ordinary selection action.
+    const unchanged = before.document.activeDraft.blocks.find(row => row.id === ids[1]);
+    const trialUnchanged = preview.document.activeDraft.blocks.find(row => row.id === ids[1]);
+    if (unchanged?.type !== "narration" || trialUnchanged?.type !== "narration") throw new Error("Expected unchanged narration");
+    expect(trialUnchanged, "The positive control must be identical in value to its saved row").toEqual(unchanged);
+    await expand(ids[1]!);
+    expect(await editable(ids[1]!).innerText()).toBe(unchanged.text);
+    const expectCreate = async (id: string) => {
+      // Read only the synthetic fixture through the existing live/Sorting
+      // inspection surface. Distinguish a value mismatch from serialization
+      // order and a UI failure, without changing any capture behavior.
+      const basis = await page.evaluate<{ saved: unknown; trial: unknown; sameEncoding: boolean }>(
+        `import('/app.js').then(app => {
+          const id = ${JSON.stringify(id)};
+          const saved = app.currentLiveAuthoring().read().document.activeDraft.blocks.find(row => row.id === id);
+          const trial = app.currentSortingTrial().document.activeDraft.blocks.find(row => row.id === id);
+          return { saved, trial, sameEncoding: JSON.stringify(saved) === JSON.stringify(trial) };
+        })`,
+      );
+      expect(basis.saved).toBeDefined();
+      expect(basis.trial, "Positive control: live and trial row values").toEqual(basis.saved);
+      await addSelection(id);
+      await expect.poll(async () => ({
+        post: await panel(page).getByRole("button", { name: "Post", exact: true }).isVisible(),
+        feedback: await page.locator("#comments-feedback").innerText(),
+      }), { ...wait, message: `Positive capture of unchanged/restored row (identical JSON encoding: ${basis.sameEncoding})` })
+        .toEqual({ post: true, feedback: "" });
+      expect(await panel(page).getByRole("textbox").count()).toBe(1);
+    };
+    await expectCreate(ids[1]!);
+    await panel(page).getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.locator("#sorting-undo").click();
+    await expand(ids[0]!);
+    await expect.poll(() => editable(ids[0]!).innerText(), wait).toBe(original.text);
+    await expectCreate(ids[0]!);
+    expect(await panel(page).getByRole("button", { name: "Post", exact: true }).isEnabled()).toBe(true);
+    expect(writes).toEqual([]);
+    expect(await view(h, projectId)).toEqual(commentsBefore);
+    expect(await h.documents.getDocument(projectId, h.actors.owner!)).toEqual(before);
+    expect(errors).toEqual([]);
+  });
+}, 180_000);
+
+it("#1070 F10: retained reply and mention survive Editor to Viewer discard", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const { page, errors } = await open("editor");
+    await commentOnRow(page, ids[0]!, "Existing discussion");
+    const thread = (await view(h, projectId)).threads[0]!;
+    const before = await h.documents.getDocument(projectId, h.actors.owner!);
+    const body = "Retained synthetic reply";
+    const mention = () => panel(page).getByRole("checkbox", { name: h.actors.viewer!.principalId, exact: true });
+    await panel(page).getByRole("textbox").fill(body);
+    await mention().check();
+    const sessions = h.mode.sessions!;
+    const originalLookup = sessions.session.bind(sessions);
+    let arrived = false;
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    sessions.session = async request => {
+      if (new URL(request.url).pathname === "/authoring/projects/" + projectId + "/collaboration" &&
+          request.headers.get("cookie") === h.cookies.editor) {
+        arrived = true;
+        await held;
+      }
+      return await originalLookup(request);
+    };
+    try {
+      await rowOf(page, ids[1]!).locator("[data-narration-editor]").fill("Refused synthetic script edit");
+      await expect.poll(() => arrived, wait).toBe(true);
+      await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
+    } finally {
+      sessions.session = originalLookup;
+      release();
+    }
+    await page.locator("#account-notice").waitFor({ state: "visible", timeout: wait.timeout });
+    await expect.poll(() => page.locator("#account-panel").innerText(), wait).toContain("Viewer · read only");
+    expect(await h.documents.getDocument(projectId, h.actors.owner!)).toEqual(before);
+    await page.getByRole("button", { name: "Discard unsaved edits" }).click();
+    await page.locator("#account-notice").waitFor({ state: "hidden", timeout: wait.timeout });
+    expect(await page.locator('[contenteditable="true"]').count()).toBe(0);
+    expect(await page.locator("#script-rows").innerText()).not.toContain("Refused synthetic script edit");
+    await openList(page);
+    await panel(page).locator('[data-comment-thread="' + thread.id + '"]').click();
+    await expect.poll(() => panel(page).getByRole("textbox").inputValue(), wait).toBe(body);
+    await expect.poll(() => mention().isChecked(), wait).toBe(true);
+    const submit = panel(page).getByRole("button", { name: /^(Post reply|Confirm submission)$/u });
+    await submit.click();
+    await expect.poll(async () => (await view(h, projectId)).threads[0]?.messages.length, wait).toBe(2);
+    expect((await view(h, projectId)).threads[0]!.messages[1]).toMatchObject({
+      actorId: h.actors.editor!.principalId, body, mentionActorIds: [h.actors.viewer!.principalId],
+    });
+    expect(await h.documents.getDocument(projectId, h.actors.owner!)).toEqual(before);
+    expect(errors).toEqual([]);
+  });
+}, 180_000);
+
+it("#1070 F3/F11: saved row and section gaps navigate and remain readable when orphaned", async () => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  try {
+    const sectionId = randomUUID();
+    const { projectId, ids } = await reviewProject(h, sectionId);
+    const service = new ProjectCommentService(h.pool, h.auth);
+    const rowThread = randomUUID(), sectionThread = randomUUID();
+    for (const [index, threadId, afterBlockId, beforeBlockId, body] of [
+      [0, rowThread, ids[5]!, ids[6]!, "Saved row gap"],
+      [1, sectionThread, ids[6]!, sectionId, "Saved section gap"],
+    ] as const) {
+      await service.applyOperation(projectId, h.actors.owner!, {
+        expectedCommentRevision: index, clientMutationId: randomUUID(), operation: {
+          kind: "create", threadId, messageId: randomUUID(), body, mentionActorIds: [],
+          anchor: { kind: "between_blocks", afterBlockId, beforeBlockId },
+        },
+      });
+    }
+    expect((await view(h, projectId)).threads.map(t => t.attachment.status)).toEqual(["attached", "attached"]);
+    browser = await chromium.launch();
+    const { page, errors } = await actor(browser, h, "editor", projectId);
+    const heading = page.locator('.script-section-heading[data-section-id="' + sectionId + '"]');
+    const row = rowOf(page, ids[6]!);
+    const gap = (target: Locator) => target.getByRole("button", { name: "Gap discussion", exact: true });
+    await expect.poll(() => gap(row).count(), wait).toBe(1);
+    await expect.poll(() => gap(heading).count(), wait).toBe(1);
+    await gap(row).click();
+    await expect.poll(() => panel(page).locator(".comments-panel__messages").innerText(), wait).toContain("Saved row gap");
+    await gap(heading).click();
+    await expect.poll(() => panel(page).locator(".comments-panel__messages").innerText(), wait).toContain("Saved section gap");
+    expect(await panel(page).locator("[data-discussion-heading]").innerText()).toBe("Gap before “Second act”");
+    for (const width of [1280, 1024]) {
+      await page.setViewportSize({ width, height: width === 1280 ? 800 : 768 });
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await panel(page).getByRole("button", { name: "Go to target" }).click();
+      await targetInViewport(heading);
+    }
+    await page.locator("#open-sorting").click();
+    const previous = rowOf(page, ids[0]!);
+    await previous.getByRole("button", { name: /^Expand/u }).click();
+    const before = await sortOrder(page);
+    await panel(page).getByRole("button", { name: "Go to target" }).click();
+    await targetInViewport(heading);
+    expect(await previous.getAttribute("class")).not.toContain("sorting-row--collapsed");
+    expect(await sortOrder(page)).toEqual(before);
+    expect(await page.locator("#sorting-undo").isEnabled()).toBe(false);
+    await page.locator("#sorting-discard").click();
+    await page.locator("#close-comments").click();
+    await row.hover();
+    await row.locator("[data-row-action-trigger]").click();
+    await Promise.all([
+      page.waitForEvent("dialog", wait).then(dialog => dialog.accept()),
+      row.getByRole("menuitem", { name: "Delete row" }).click(),
+    ]);
+    await saved(page);
+    await expect.poll(async () => (await view(h, projectId)).threads.map(t => t.attachment.status), wait).toEqual(["stale", "stale"]);
+    await expect.poll(() => gap(heading).count(), wait).toBe(0);
+    await openList(page);
+    const orphaned = panel(page).locator('[data-comment-group="orphaned"]');
+    await expect.poll(() => orphaned.count(), wait).toBe(1);
+    if (await orphaned.getAttribute("aria-expanded") === "false") await orphaned.click();
+    await panel(page).locator('[data-comment-thread="' + sectionThread + '"]').click();
+    expect(await panel(page).locator(".comments-panel__messages").innerText()).toContain("Saved section gap");
+    expect(await panel(page).getByRole("button", { name: "Go to target" }).count()).toBe(0);
+    expect(errors).toEqual([]);
+  } finally {
+    await browser?.close();
+    await h.stop();
+  }
+}, 180_000);
+
+it("#1070 F9: Sorting scrolls offscreen row and card discussions at both widths", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const { page, errors } = await open("editor");
+    await commentOnRow(page, ids[8]!, "Far row");
+    await openList(page);
+    await commentOnCard(page, ids[9]!);
+    await post(page, "Far card");
+    const before = await h.documents.getDocument(projectId, h.actors.owner!);
+    const threads = (await view(h, projectId)).threads;
+    await openList(page);
+    await page.locator("#open-sorting").click();
+    await page.getByRole("button", { name: "Move Row 2 words up" }).click();
+    const order = [ids[1], ids[0], ...ids.slice(2)];
+    await expect.poll(() => sortOrder(page), wait).toEqual(order);
+    for (const width of [1280, 1024]) {
+      await page.setViewportSize({ width, height: width === 1280 ? 800 : 768 });
+      for (const thread of threads) {
+        const anchor = thread.attachment.anchor;
+        if (anchor.kind !== "block" && anchor.kind !== "card") throw new Error("Expected row or card");
+        const row = rowOf(page, anchor.blockId);
+        const target = anchor.kind === "card" ? row.locator(".visual-card").first() : row;
+        await openList(page);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        await panel(page).locator('[data-comment-thread="' + thread.id + '"]').click();
+        await targetInViewport(target);
+        expect(await row.evaluate(el => {
+          const rect = el.getBoundingClientRect();
+          return rect.top < innerHeight && rect.bottom > document.querySelector(".app-bar")!.getBoundingClientRect().bottom;
+        })).toBe(true);
+        expect(await row.getAttribute("class")).not.toContain("sorting-row--collapsed");
+        expect(await sortOrder(page)).toEqual(order);
+        expect(await page.locator("#sorting-undo").isEnabled()).toBe(true);
+      }
+    }
+    expect(await h.documents.getDocument(projectId, h.actors.owner!)).toEqual(before);
+    expect(errors).toEqual([]);
+  });
+}, 180_000);
+
+it("#1070 F7: deleted deferred Sorting destination preserves the previously expanded row", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const { page, errors } = await open("editor");
+    const owner = await open("owner");
+    const target = ids[9]!, previous = ids[0]!;
+    await commentOnRow(page, target, "Deleted target");
+    const thread = (await view(h, projectId)).threads[0]!;
+    await openList(page);
+    await page.locator("#open-sorting").click();
+    await page.getByRole("button", { name: "Move Row 2 words up" }).click();
+    await expect.poll(() => sortOrder(page), wait).toEqual([ids[1], ids[0], ...ids.slice(2)]);
+    const expand = rowOf(page, previous).getByRole("button", { name: /^Expand/u });
+    if (await expand.count()) await expand.click();
+    // Preserve the old attached view until the real rebase is released.
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/sorting-trial", async route => { await gate; await route.continue(); });
+    await page.route("**/comments*", async route => { await gate; await route.continue(); });
+    try {
+      const gone = rowOf(owner.page, target);
+      await gone.hover();
+      await gone.locator("[data-row-action-trigger]").click();
+      await Promise.all([
+        page.waitForRequest("**/sorting-trial", wait),
+        owner.page.waitForEvent("dialog", wait).then(dialog => dialog.accept()),
+        gone.getByRole("menuitem", { name: "Delete row" }).click(),
+      ]);
+      await expect.poll(() => page.locator("#sorting-status").innerText(), wait).toContain("Merging a collaborator");
+      await panel(page).locator('[data-comment-thread="' + thread.id + '"]').click();
+      expect(await panel(page).getByRole("button", { name: "Go to target" }).count()).toBe(1);
+      expect(await rowOf(page, previous).getAttribute("class")).not.toContain("sorting-row--collapsed");
+      expect(await rowOf(page, target).getAttribute("class")).toContain("sorting-row--collapsed");
+    } finally {
+      release();
+      await page.unrouteAll({ behavior: "wait" });
+    }
+    await expect.poll(() => page.locator("#sorting-status").innerText(), wait).toContain("was merged into this trial");
+    await expect.poll(() => rowOf(page, target).count(), wait).toBe(0);
+    expect(await rowOf(page, previous).getAttribute("class")).not.toContain("sorting-row--collapsed");
+    expect(await sortOrder(page)).toEqual([ids[1], ids[0], ...ids.slice(2, -1)]);
+    await expect.poll(() => panel(page).getByRole("button", { name: "Go to target" }).count(), wait).toBe(0);
+    expect(await panel(page).locator(".comments-panel__messages").innerText()).toContain("Deleted target");
+    expect(await page.locator("#sorting-undo").isEnabled()).toBe(true);
+    expect([...errors, ...owner.errors]).toEqual([]);
   });
 }, 180_000);

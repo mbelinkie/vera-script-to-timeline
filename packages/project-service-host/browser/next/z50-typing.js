@@ -116,11 +116,14 @@ export function createEdits({ document, status, remount }) {
       if (result.ok) await redraw(result.focus);
       return result;
     },
-    /** DF-51: one visual command from a visual menu; `focus` is where focus goes after the redraw. */
-    async visual(command, label, focus) {
-      if (!writer) return { ok: false };
-      const result = await writer.visual(command, label);
-      if (result.ok) await redraw(focus);
+    /**
+     * DF-52: a dropped or arrow-key bracket move, or DF-51: a visual menu pick, one Undo step named `label`.
+     * The page redraws from the writer's document either way, so a refused move
+     * puts the bracket back where it was saved.
+     */
+    async visual(rowId, command, label, focus) {
+      const result = await writer.visual(rowId, command, label, focus);
+      await redraw(focus);
       return result;
     },
     /** `steps` from the recent-actions menu undoes every action through that one. */

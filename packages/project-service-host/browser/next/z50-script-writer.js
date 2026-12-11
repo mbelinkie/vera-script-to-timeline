@@ -83,8 +83,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     writable: failure !== "conflict",
   });
   const changed = () => onChange(read());
-  const apply = async (current, command, expected = {}) => {
-    const response = await send("/authoring/command", "POST", { document: current, command, ...expected });
+  const apply = async (current, command, extra = {}) => {
+    const response = await send("/authoring/command", "POST", { document: current, command, ...extra });
     const result = await response.json();
     if (!response.ok || !result?.ok || result.document?.projectId !== projectId) throw new Error(result?.diagnostics?.[0]?.message);
     return result.document;
@@ -263,29 +263,33 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       });
     },
     /**
-     * DF-51: add, change type or delete a visual, as one Undo step named `label`. The
-     * host checks a visual command against its row's sequence version and a row
-     * command against the script's row-edit revision (classic applyBrowserCommand).
+     * One visual command as one Undo step named `label`: DF-52's bracket drag
+     * (set_visual_range) and DF-51's menus (change type, delete, add). The host
+     * checks a visual command against its row's sequence version and a row command
+     * (no blockId) against the script's row-edit revision (classic applyBrowserCommand).
      */
-    visual(command, label) {
+    visual(rowId, command, label, focus) {
       return run(async () => {
         group = null;
         refusal = "";
         if (failure === "conflict") return { ok: false, message: conflictSave };
-        const before = document;
-        const expected = command.blockId === undefined ? { expectedRowEditRevision: document.rowEditRevision ?? 0 }
-          : { expectedSequenceVersion: blockOf(command.blockId)?.primaryVisualSequence?.version };
+        const row = blockOf(rowId), rowCommand = command.blockId === undefined;
+        if (!row || (!rowCommand && (row.type !== "narration" || !Number.isSafeInteger(row.primaryVisualSequence?.version)))) {
+          return { ok: false, message: "This row changed before the edit was saved." };
+        }
         let next;
         try {
-          next = await apply(document, command, expected);
+          // As the classic editor sends it: the version the edit was made on.
+          next = await apply(document, command, rowCommand ? { expectedRowEditRevision: document.rowEditRevision ?? 0 }
+            : { expectedSequenceVersion: row.primaryVisualSequence.version });
         } catch (error) {
           refusal = error.message || "Edit could not be applied.";
           changed();
           return { ok: false, message: refusal };
         }
-        commit({ document: before, label }, next);
+        commit({ document, label, focus }, next);
         changed();
-        return { ok: true };
+        return { ok: true, focus };
       });
     },
     /** Undo the newest action, or (from the recent-actions menu) every action through the `steps`-th newest. */
