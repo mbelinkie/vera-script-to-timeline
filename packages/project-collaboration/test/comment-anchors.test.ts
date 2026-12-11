@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import type { CommentAnchorCaptureV2, CommentAnchorV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, deserializeCommentStateV2, type CommentAnchorCaptureV2, type CommentAnchorV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2 } from "@vera/contracts/v2";
 import { ProjectCommentService } from "@vera/project-documents";
 import { afterEach, expect, it, vi } from "vitest";
@@ -209,6 +209,133 @@ it("holds an exact word selection across offset shifts and Stash return, but nev
   await settle(connection);
   expect((await comments.getComments(h.projectId, h.viewer)).threads[0]?.attachment)
     .toMatchObject({ status: "attached", anchor });
+});
+
+it("keeps the original attachment during another row's pending edit", async () => {
+  const h = await harness(["hello blue world", "elsewhere"], { materializeDelayMs: 60_000 });
+  const { client, connection } = await connect(h, h.owner);
+  const comments = service(h);
+  const anchor = words(client, h.rowIds[0]!, "blue", "blue");
+  await comments.applyOperation(h.projectId, h.viewer, request(0, create(await capture(client, anchor))));
+  editRow(client, h.rowIds[1]!, text => text + " now");
+  await settle(connection);
+  expect(client.status?.materialization).toBe("pending");
+  expect((await comments.getComments(h.projectId, h.viewer)).threads[0]?.attachment)
+    .toMatchObject({ status: "attached", anchor });
+  await h.collaboration.flush(h.projectId);
+});
+
+it("captures a restored row while an unrelated edit still needs saving", async () => {
+  const h = await harness(["hello blue world", "elsewhere"], { materializeDelayMs: 60_000 });
+  const { client, connection } = await connect(h, h.owner);
+  const comments = service(h);
+  const anchor = words(client, h.rowIds[0]!, "blue", "blue");
+  await comments.applyOperation(h.projectId, h.viewer, request(0, create(await capture(client, anchor))));
+  const bundleId = randomUUID();
+  await h.documents.applyExtrasOperation(h.projectId, h.owner, {
+    expectedRevision: 0, clientMutationId: randomUUID(),
+    operation: { kind: "stash_rows", rowIds: [anchor.blockId], bundleId },
+  });
+  await h.collaboration.flush(h.projectId);
+  await settle(connection);
+  editRow(client, h.rowIds[1]!, text => text + " now");
+  await settle(connection);
+  expect(client.status?.materialization).toBe("pending");
+  await h.documents.applyExtrasOperation(h.projectId, h.owner, {
+    expectedRevision: 1, clientMutationId: randomUUID(), operation: {
+      kind: "restore_stash", bundleId,
+      destination: { sectionId: h.document.activeDraft.blocks[0]!.id, afterRowId: null, beforeRowId: h.rowIds[1]! },
+    },
+  });
+  await h.collaboration.flush(h.projectId);
+  await settle(connection);
+  expect(findDraftRowText(client.doc, h.rowIds[1]!)?.toJSON()).toBe("elsewhere now");
+  expect((await comments.getComments(h.projectId, h.viewer)).threads[0]?.attachment)
+    .toMatchObject({ status: "attached", anchor });
+});
+
+it.each(["immediate", "delayed", "typing", "50k"])("returns a real cut-word live comment through compact note placement (%s)", async (mode) => {
+  const delay = mode === "immediate" ? 0 : 60_000;
+  const h = await harness(["hello blue world"], { materializeDelayMs: delay });
+  const initial = await h.documents.getDocument(h.projectId, h.owner);
+  const originalRow = initial.document.activeDraft.blocks.find((item) => item.id === h.rowIds[0]) as NarrationBlockV2;
+  // The stock collaboration fixture has footage, so explicitly use a default
+  // camera row before connecting to exercise the compact-note branch.
+  originalRow.primaryVisualSequence!.slots = [{
+    id: randomUUID(), kind: "content", relation: { kind: "base" }, boundaryBefore: { kind: "row_start" },
+    payload: { kind: "on_camera", presenterChoiceId: null }, playoutPolicy: "match_structural_interval", version: 1,
+  }];
+  await h.documents.putDocument(h.projectId, h.owner, {
+    expectedRevision: initial.revision, clientMutationId: randomUUID(), document: initial.document,
+  });
+  if (mode === "50k") {
+    await connect(h, h.viewer);
+    // Pad the log with empty Yjs updates so the head stays byte-identical.
+    await h.db.query("INSERT INTO stt_live_updates(project_id,live_sequence,actor_id,origin,update_base64) " +
+      "SELECT project_id,n,actor_id,'client','AAA=' FROM stt_live_updates CROSS JOIN generate_series(2,50000) n " +
+      "WHERE project_id=$1 AND live_sequence=1", [h.projectId]);
+    await h.db.query("UPDATE stt_live_heads SET live_sequence=50000,materialized_sequence=50000 WHERE project_id=$1",
+      [h.projectId]);
+  }
+  const { client, connection } = await connect(h, h.owner);
+  const comments = service(h);
+  const rowId = h.rowIds[0]!;
+  const anchor = words(client, rowId, "blue", "blue");
+  const original = create(await capture(client, anchor));
+  await comments.applyOperation(h.projectId, h.viewer, request(0, original));
+  const basis = commentDocument(client.doc);
+  const row = basis.activeDraft.blocks.find((item) => item.id === rowId) as NarrationBlockV2;
+  const noteRowId = randomUUID();
+  const cut = applyRowEditV2(basis, basis.rowEditRevision ?? 0, {
+    kind: "stash_selected_words", rowId, bundleId: randomUUID(), stashRowId: noteRowId,
+    words: { startTokenId: anchor.startTokenId, endTokenId: anchor.endTokenId },
+  });
+  expect(cut.ok, JSON.stringify(cut.diagnostics)).toBe(true);
+  expect(cut.document.stashOutline).toContainEqual(expect.objectContaining({ rowId: noteRowId, kind: "note" }));
+  const queries = vi.spyOn(h.db, "query");
+  if (mode === "50k") expect(client.status?.liveSequence).toBe(50_000);
+  client.change((root) => { (root as unknown as { document: typeof basis }).document = cut.document; });
+  await settle(connection);
+  if (mode === "typing") {
+    editRow(client, rowId, text => text + " again");
+    await settle(connection);
+  }
+  await h.collaboration.flush(h.projectId);
+  await settle(connection);
+  const replay = queries.mock.calls.some(([sql]) => /FROM\s+stt_live_updates/i.test(sql));
+  queries.mockRestore();
+  expect(replay).toBe(false);
+  const parked = await comments.getComments(h.projectId, h.viewer);
+  expect(parked.threads[0]?.attachment.status).toBe("stale");
+  const readState = async () => deserializeCommentStateV2((await h.db.query<{ state_json: string }>(
+    "SELECT state_json FROM stt_comment_heads WHERE project_id=$1", [h.projectId])).rows[0]!.state_json);
+  expect((await readState()).threads[0]?.attachment.parkedStashRangeV1)
+    .toMatchObject({ rowId: noteRowId, raw: "blue" });
+  const sectionId = basis.activeDraft.blocks[0]!.id;
+  await h.documents.applyExtrasOperation(h.projectId, h.owner, {
+    expectedRevision: parked.documentRevision, clientMutationId: randomUUID(),
+    operation: { kind: "place_stash_rows", rowIds: [noteRowId], includeDescendants: false,
+      destination: { sectionId, afterRowId: row.id, beforeRowId: null } },
+  });
+  await h.collaboration.flush(h.projectId);
+  await settle(connection);
+  const returned = commentDocument(client.doc).activeDraft.blocks.find((item) =>
+    item.type === "narration" && item.stashOrigin?.sourceNoteRowId === noteRowId);
+  if (returned?.type !== "narration") throw new Error("Missing placed note");
+  const fresh = words(client, returned.id, "blue", "blue");
+  expect(fresh.startTokenId).not.toBe(anchor.startTokenId);
+  const view = await comments.getComments(h.projectId, h.viewer);
+  expect(view.threads[0]).toMatchObject({ id: original.threadId, attachment: { status: "attached", anchor: fresh } });
+  const state = await readState();
+  expect(state.history.at(-1)).toMatchObject({ kind: "complete_stash_return", threadId: original.threadId });
+  expect(state.threads[0]?.attachment.anchorCapture).toEqual(await capture(client, fresh));
+  const text = findDraftRowText(client.doc, returned.id)!;
+  client.doc.transact(() => { text.delete(1, 1); text.insert(1, "l"); });
+  await settle(connection);
+  await h.collaboration.flush(h.projectId);
+  await settle(connection);
+  expect((await comments.getComments(h.projectId, h.viewer)).threads[0]?.attachment.status).toBe("stale");
+  expect((await readState()).threads[0]?.attachment.anchorCapture).toEqual(state.threads[0]?.attachment.anchorCapture);
 });
 
 it("restores an anchor when accepted Undo removes an insertion and leaves the exact original identities", async () => {

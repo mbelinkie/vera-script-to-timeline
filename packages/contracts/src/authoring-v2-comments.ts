@@ -260,7 +260,11 @@ function followStashRange(before: ScriptDocumentV2, after: ScriptDocumentV2, sav
     owners[0]!.id === proof.rowId && exactWordEvidence(owners[0]!, saved)?.raw === proof.raw;
   const active = wordOwners(after.activeDraft.blocks, saved);
   const parked = wordOwners(stashRows(after), saved);
-  const continuous = !wordOwners(before.activeDraft.blocks, saved).length &&
+  const source = stashNote(before, proof.rowId);
+  const remaining = stashNote(after, proof.rowId);
+  const sameSource = source ? !!remaining && stashNoteContentStampV2(source) === stashNoteContentStampV2(remaining)
+    : !remaining;
+  const continuous = sameSource && !wordOwners(before.activeDraft.blocks, saved).length &&
     matches(wordOwners(stashRows(before), saved));
   if (continuous && !active.length && matches(parked)) return saved;
   delete saved.parkedStashRangeV1;

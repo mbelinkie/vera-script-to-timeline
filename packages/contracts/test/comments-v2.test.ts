@@ -275,11 +275,20 @@ describe("bounded sequential S03 comments", () => {
     expect(cut.document.stashOutline).toContainEqual({ rowId: id(501), kind: "note", sectionId: null, parentRowId: null });
     state = replace(state, "cut", cut.document);
     expect(state.threads[0]!.attachment.status).toBe("stale");
+    // Editing the rest of the note must break continuity even if "blue" keeps its ID.
+    const extended = structuredClone(cut.document);
+    const note = extended.stash![0]!.rows[0] as NarrationBlockV2;
+    note.text += " sky";
+    note.tokens.push({ ...note.tokens[0]!, id: id(502), value: "sky", startOffset: 5, endOffset: 8 });
+    const changed = replace(state, "extend-note", extended);
+    const reverted = replace(changed, "revert-note", cut.document);
     const copied = applyRowEditV2(cut.document, 1, {
       kind: "place_stash_rows", rowIds: [id(501)], includeDescendants: false,
       destination: { sectionId: null, afterRowId: second.id, beforeRowId: null },
     });
     expect(copied.ok, JSON.stringify(copied.diagnostics)).toBe(true);
+    expect(replace(reverted, "place-edited-note", copied.document, [id(501)]).threads[0]!.attachment.status)
+      .toBe("stale");
     const placed = copied.document.activeDraft.blocks.at(-1) as NarrationBlockV2;
     expect(placed.text).toBe("blue");
     expect(placed.tokens[0]!.id).not.toBe(id(102));
