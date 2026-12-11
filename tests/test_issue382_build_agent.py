@@ -15,6 +15,7 @@ from vera_timeline_agent.build_agent_service import (
     AgentTransportRefusal,
     LocalBuildAgentService,
     LoopbackBuildTransport,
+    project_bar_results,
 )
 from vera_timeline_agent.build_composition import (
     EffectState,
@@ -539,6 +540,19 @@ BAR_EVIDENCE: dict[str, Any] = {
         },
     ],
 }
+
+
+def test_bar_results_accept_verified_position_only_in_fit_evidence() -> None:
+    evidence = json.loads(json.dumps(BAR_EVIDENCE))
+    decision = evidence["events"][0]["decision"]
+    decision.update(pan=98.826, tilt=0.0)
+    with pytest.raises(AgentTransportRefusal, match="invalid verified bar decision"):
+        project_bar_results(evidence, JOB)
+    evidence["schemaVersion"] = "encoded-bars-evidence/v2"
+    assert project_bar_results(evidence, JOB) == project_bar_results(BAR_EVIDENCE, JOB)
+    decision["tilt"] = float("nan")
+    with pytest.raises(AgentTransportRefusal, match="invalid verified bar decision"):
+        project_bar_results(evidence, JOB)
 
 
 @pytest.mark.parametrize("enabled", [False, True])

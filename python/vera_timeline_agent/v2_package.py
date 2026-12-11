@@ -1258,14 +1258,23 @@ def _validate_manifest_semantics(
                         isinstance(motion, dict)
                         and motion.get("mode") == "native_dynamic_zoom"
                     )
-                    expected_bars_intent = {
+                    # Older packages conservatively kept every image. Accept
+                    # that exact skip, never an apply for an authored setting.
+                    legacy_skip = {
                         "mode": "keep",
-                        "reason": (
-                            "motion_route_unproven"
-                            if moving
-                            else "still_route_unproven"
-                        ),
+                        "reason": "motion_route_unproven"
+                        if moving
+                        else "still_route_unproven",
                     }
+                    if event.get("encodedBars") == legacy_skip:
+                        expected_bars_intent = legacy_skip
+                    elif "imageMotion" in payload or frozen_default is not None:
+                        expected_bars_intent = {
+                            "mode": "keep",
+                            "reason": "explicit_framing",
+                        }
+                    else:
+                        expected_bars_intent = {"mode": "detect_and_fill"}
                 elif picture_kind in {"capture", "graphic"}:
                     expected_bars_intent = {
                         "mode": "keep",
@@ -3604,7 +3613,9 @@ def _validate_delivery_view(
             )
         artifact_map[f"source:{source_id}"] = _InputArtifact(
             f"source:{source_id}",
-            Path("."),
+            artifacts[f"source:{source_id}"].origin
+            if source_id in motion_still_source_ids
+            else Path("."),
             package_source["path"],
             content_hash,
             package_source["kind"],
@@ -3817,8 +3828,15 @@ def _otio_transport_tracks(view: JsonObject) -> list[JsonObject]:
     kinds = {event["kind"] for event in view["events"]}
     ids = {track["id"] for track in tracks}
     padding: list[JsonObject] = []
+    # Studio imports lanes positionally. An image-motion build can have
+    # an empty A5 source-audio lane even with no music or audio events.
+    motion = any(
+        "imageMotion" in (event.get("pictureTreatment") or {})
+        for event in view["events"]
+    )
+    has_a5 = any(t["kind"] == "audio" and t["index"] == 5 for t in tracks)
     for event_kind, kind, prefix, target in (
-        ("music", "audio", "A", 5),
+        (None if motion and has_a5 else "music", "audio", "A", 5),
         (
             "row_audio",
             "audio",
@@ -3843,7 +3861,7 @@ def _otio_transport_tracks(view: JsonObject) -> list[JsonObject]:
             ),
         ),
     ):
-        if event_kind not in kinds:
+        if event_kind is not None and event_kind not in kinds:
             continue
         occupied = {
             track["index"] for track in [*tracks, *padding] if track["kind"] == kind
@@ -4052,6 +4070,48 @@ def _encoded_bars_color_range(
     return None
 
 
+def _bar_route(manifest: JsonObject) -> str:
+    """RK-49 uses a new 1080p Fit timeline and a primary picture lane."""
+    timeline = manifest["timeline"]
+    events = manifest["events"]
+    motion = any("imageMotion" in (e.get("pictureTreatment") or {}) for e in events)
+    if any(e["kind"] in {"music", "quote_box"} for e in events):
+        return "unproven"
+    if (timeline["width"], timeline["height"]) == (1920, 1080) and all(
+        e["kind"] == "narration"
+        or (e["kind"] == "primary_visual" and e.get("trackRole") == "primary_root")
+        for e in events
+    ):
+        rate = _fraction(timeline["frameRate"], "timeline frame rate", positive=True)
+        if motion and rate == Fraction(24000, 1001):
+            return "mixed"
+        if not motion and rate == 24:
+            return "direct"
+    return "unproven" if motion else "legacy"
+
+
+def _fit_video_decision(
+    size: tuple[int, int],
+    timeline: tuple[int, int],
+    rect: cropdetect.CropRect,
+    *,
+    mixed: bool,
+) -> JsonObject:
+    zoom, pan, tilt = cropdetect.fit_framing(size, timeline, rect)
+    width, height = size
+    same_aspect = width * timeline[1] == height * timeline[0]
+    centered = pan == tilt == 0
+    four_three = (
+        width * 3 == height * 4
+        and centered
+        and rect.width == width
+        and rect.height * 16 == width * 9
+    )
+    if (mixed and not centered) or not (same_aspect or (not mixed and four_three)):
+        return {"decision": "skip", "reason": "route_unproven"}
+    return {"decision": "apply", "zoom": zoom, "pan": pan, "tilt": tilt}
+
+
 def _still_bar_analysis(
     event: JsonObject,
     preparation: _Preparation,
@@ -4086,12 +4146,18 @@ def _still_bar_analysis(
     analysis = asdict(assessment)
     if assessment.active_rect is None:
         return analysis, {"decision": "skip", "reason": assessment.refusal_reason}
-    zoom, pan, tilt = cropdetect.fit_framing(
-        size, timeline_size, assessment.active_rect
-    )
+    rect = assessment.active_rect
+    if rect.width != size[0] or rect.y * 2 + rect.height != size[1]:
+        return analysis, {"decision": "skip", "reason": "still_geometry_unproven"}
+    # Dynamic Zoom compounds the Inspector scale. Its minimum is the
+    # centered start key, so divide before rounding the editable scale up.
+    start_scale = treatment["imageMotion"]["start"]["scale"]
+    zoom = cropdetect.round_zoom_up(size[1] / rect.height / start_scale)
+    if zoom <= 1:
+        return analysis, {"decision": "skip", "reason": "covered_by_motion"}
     if zoom > cropdetect.MAX_ZOOM:
         return analysis, {"decision": "skip", "reason": "zoom_exceeds_limit"}
-    return analysis, {"decision": "apply", "zoom": zoom, "pan": pan, "tilt": tilt}
+    return analysis, {"decision": "apply", "zoom": zoom, "pan": 0.0, "tilt": 0.0}
 
 
 def _make_encoded_bars_evidence(
@@ -4100,7 +4166,6 @@ def _make_encoded_bars_evidence(
     prepared: Mapping[str, _Preparation],
     artifacts: Mapping[str, _InputArtifact],
     *,
-    fit_geometry: bool = False,
     timing: _PackageSubtimings | None = None,
 ) -> JsonObject | None:
     """Analyze eligible clips once, before the view is frozen and Resolve runs."""
@@ -4118,14 +4183,8 @@ def _make_encoded_bars_evidence(
     )
     source_records = _unique_by_id(manifest.get("sources"), "source")
     manifest_events = cast(list[JsonObject], manifest["events"])
-    has_native_otio_route = any(
-        event.get("kind") == "music"
-        or (
-            isinstance(event.get("pictureTreatment"), dict)
-            and "imageMotion" in event["pictureTreatment"]
-        )
-        for event in manifest_events
-    )
+    route = _bar_route(manifest)
+    fit_geometry = route in {"direct", "mixed"}
     eligible_events = [
         event
         for event in manifest_events
@@ -4136,7 +4195,7 @@ def _make_encoded_bars_evidence(
     analyzer_tool = None
     analyzer_tool_hash: str | None = None
     analyzer_tool_available = False
-    if eligible_events and not has_native_otio_route:
+    if eligible_events and route != "unproven":
         try:
             from vera_timeline_agent.media_preparation import (
                 MediaPreparationError,
@@ -4191,13 +4250,14 @@ def _make_encoded_bars_evidence(
         if intent.get("mode") == "keep":
             decision = {"decision": "skip", "reason": intent["reason"]}
         elif (
-            fit_geometry and preparation.record["deliveredProbe"].get("kind") == "image"
+            route == "mixed"
+            and preparation.record["deliveredProbe"].get("kind") == "image"
         ):
             with _measure(timing, "still bar detection"):
                 analysis, decision = _still_bar_analysis(
                     event, preparation, source_artifact, timeline_size
                 )
-        elif has_native_otio_route:
+        elif route == "unproven":
             decision = {
                 "decision": "skip",
                 "reason": "native_otio_route_unproven",
@@ -4244,10 +4304,12 @@ def _make_encoded_bars_evidence(
                 elif detection.active_rect is not None and detection.zoom is not None:
                     decision = {"decision": "apply", "zoom": detection.zoom}
                     if fit_geometry:
-                        _, pan, tilt = cropdetect.fit_framing(
-                            detection.source_size, timeline_size, detection.active_rect
+                        decision = _fit_video_decision(
+                            detection.source_size,
+                            timeline_size,
+                            detection.active_rect,
+                            mixed=route == "mixed",
                         )
-                        decision.update(pan=pan, tilt=tilt)
                 else:
                     decision = {
                         "decision": "skip",
@@ -4345,6 +4407,9 @@ def _validate_encoded_bars_evidence(
     timeline_rate = _fraction(
         timeline.get("frameRate"), "timeline frame rate", positive=True
     )
+    route = _bar_route(manifest)
+    if fit_geometry and route not in {"direct", "mixed"}:
+        raise _error("bar-removal geometry has no measured delivery route")
     for event_id, event in expected_events.items():
         row = rows_by_id[event_id]
         if set(row) != {
@@ -4428,7 +4493,13 @@ def _validate_encoded_bars_evidence(
                     f"bar-removal evidence {event_id} ignores authored framing"
                 )
             continue
-        if fit_geometry and binding.record["deliveredProbe"].get("kind") == "image":
+        if (
+            route == "unproven" or (route == "mixed" and not fit_geometry)
+        ) and decision.get("decision") == "apply":
+            raise _error("unqualified native OTIO bar-removal decision")
+        if binding.record["deliveredProbe"].get("kind") == "image" and fit_geometry:
+            if route != "mixed":
+                raise _error("bar-removal image needs a measured mixed route")
             artifact = artifacts.get(f"source:{source_id}")
             if artifact is None or artifact.content_hash != row.get("deliveredHash"):
                 raise _error(
@@ -4479,6 +4550,7 @@ def _validate_encoded_bars_evidence(
             timeline_size,
             color_range,
             fit_geometry=fit_geometry,
+            mixed=route == "mixed",
         )
     return evidence
 
@@ -4494,6 +4566,7 @@ def _validate_encoded_bars_analysis(
     color_range: str | None,
     *,
     fit_geometry: bool = False,
+    mixed: bool = False,
 ) -> None:
     expected_keys = {
         "source_size",
@@ -4593,10 +4666,9 @@ def _validate_encoded_bars_analysis(
         )
         expected_decision: JsonObject = {"decision": "apply", "zoom": zoom}
         if fit_geometry and assessment.active_rect is not None:
-            _, pan, tilt = cropdetect.fit_framing(
-                source_dimensions, timeline_size, assessment.active_rect
+            expected_decision = _fit_video_decision(
+                source_dimensions, timeline_size, assessment.active_rect, mixed=mixed
             )
-            expected_decision.update(pan=pan, tilt=tilt)
         stride = max(1, round(float(rate) / cropdetect.SAMPLE_RATE_FPS))
         if (
             analysis.get("source_frame_count") != end - start

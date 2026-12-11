@@ -161,6 +161,7 @@ def test_threshold_hash_and_crop_to_fill_geometry_are_stable() -> None:
 @pytest.mark.parametrize(
     ("size", "rect", "expected"),
     [
+        ((320, 180), CropRect(0, 22, 320, 134), (1.3637, 0, 0)),
         ((320, 180), CropRect(0, 8, 320, 140), (1.2858, 0, -92.5776)),
         ((320, 180), CropRect(10, 0, 272, 180), (1.1765, 98.826, 0)),
         ((320, 240), CropRect(0, 30, 320, 180), (1.3334, 0, 0)),

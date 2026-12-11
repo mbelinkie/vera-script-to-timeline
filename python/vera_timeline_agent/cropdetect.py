@@ -1,4 +1,4 @@
-"""Read-only, whole-range detection of symmetric black bars in video clips."""
+"""Read-only, whole-range detection of encoded black bars in video clips."""
 
 from __future__ import annotations
 
@@ -827,7 +827,7 @@ def _zoom_for_bars(rect: CropRect, size: tuple[int, int]) -> float:
         dimension = width
         maximum_bar = max(rect.x, width - rect.right)
     raw_zoom = dimension / (dimension - 2 * maximum_bar)
-    return _round_zoom_up(raw_zoom)
+    return round_zoom_up(raw_zoom)
 
 
 def _zoom_for_samples(
@@ -846,10 +846,10 @@ def _zoom_for_samples(
             max(sample.active_rect.x, width - sample.active_rect.right)
             for sample in samples
         )
-    return _round_zoom_up(dimension / (dimension - 2 * maximum_bar))
+    return round_zoom_up(dimension / (dimension - 2 * maximum_bar))
 
 
-def _round_zoom_up(raw_zoom: float) -> float:
+def round_zoom_up(raw_zoom: float) -> float:
     factor = 10**ZOOM_DECIMAL_PLACES
     return float(math.ceil(raw_zoom * factor - 1e-12) / factor)
 
@@ -926,7 +926,14 @@ def fit_framing(
 ) -> tuple[float, float, float]:
     """Return uniform zoom, rightward and upward translation for a Fit canvas."""
     candidate = crop_to_fill_transform(source_size, timeline_size, active_rect)
-    zoom = _round_zoom_up(candidate.zoom)
+    # Within detector jitter, retain #600/#736's centered framing rather
+    # than translating the picture for a one-pixel center difference.
+    if (
+        source_size[0] * timeline_size[1] == source_size[1] * timeline_size[0]
+        and _geometry_refusal(active_rect, source_size) is None
+    ):
+        return _zoom_for_bars(active_rect, source_size), 0.0, 0.0
+    zoom = round_zoom_up(candidate.zoom)
     scale = candidate.output_scale * zoom / candidate.zoom
     pan = (source_size[0] / 2 - active_rect.x - active_rect.width / 2) * scale
     tilt = (active_rect.y + active_rect.height / 2 - source_size[1] / 2) * scale

@@ -135,6 +135,7 @@ class VerifiedPackageV2:
     view: dict[str, Any]
     attestation: dict[str, Any]
     prepared_motion_sources: frozenset[str] = frozenset()
+    fit_bars: bool = False
 
 
 def _digest(payload: bytes) -> str:
@@ -583,7 +584,14 @@ def load_verified_package_v2(path: Path, expected_sha256: str) -> VerifiedPackag
     )
     if _inventory(root) != inventory:
         raise WorkflowV2Error("package changed while it was being loaded")
-    return VerifiedPackageV2(root, manifest, view, attestation, prepared_motion_sources)
+    return VerifiedPackageV2(
+        root,
+        manifest,
+        view,
+        attestation,
+        prepared_motion_sources,
+        (bar_evidence or {}).get("schemaVersion") == "encoded-bars-evidence/v2",
+    )
 
 
 def _validate_receipt(
@@ -1416,8 +1424,15 @@ def _native_otio_transport_tracks(view: Mapping[str, Any]) -> list[dict[str, Any
     tracks = [dict(track) for track in view["tracks"]]
     ids = {track["id"] for track in tracks}
     kinds = {event.get("kind") for event in view["events"]}
+    # Studio imports lanes positionally. An image-motion build can have
+    # an empty A5 source-audio lane even with no music or audio events.
+    motion = any(
+        "imageMotion" in (event.get("pictureTreatment") or {})
+        for event in view["events"]
+    )
+    has_a5 = any(t["kind"] == "audio" and t["index"] == 5 for t in tracks)
     for event_kind, kind, prefix, target in (
-        ("music", "audio", "A", 5),
+        (None if motion and has_a5 else "music", "audio", "A", 5),
         (
             "row_audio",
             "audio",
@@ -1442,7 +1457,7 @@ def _native_otio_transport_tracks(view: Mapping[str, Any]) -> list[dict[str, Any
             ),
         ),
     ):
-        if event_kind not in kinds:
+        if event_kind is not None and event_kind not in kinds:
             continue
         occupied = {track["index"] for track in tracks if track["kind"] == kind}
         for index in range(1, target):
@@ -3012,7 +3027,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
             if item.SetProperty(property_name, value) is not True:
                 raise WorkflowV2Error(f"Resolve rejected bar-removal {property_name}")
         actual = item.GetProperties()
-        if not _framing_properties_match(actual, properties, bar_removal=True):
+        if not _properties_match(actual, properties):
             raise WorkflowV2Error("Resolve did not retain bar-removal framing")
         return properties
 
@@ -3169,9 +3184,7 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                 if not item.SetProperties(remaining_properties):
                     raise WorkflowV2Error("Resolve rejected v2 event properties")
             actual = item.GetProperties()
-            if not _framing_properties_match(
-                actual, expected_properties, bar_removal=bool(bar_properties)
-            ):
+            if not _properties_match(actual, expected_properties):
                 raise WorkflowV2Error("Resolve did not retain v2 event properties")
         event_id = cast(str, event["id"])
         self.expected_events[event_id] = event
@@ -3559,13 +3572,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                         expected_properties = self.expected_properties.get(event_id, {})
                         if expected_properties:
                             actual_properties = item.GetProperties()
-                            if not _framing_properties_match(
-                                actual_properties,
-                                expected_properties,
-                                bar_removal=(event.get("barRemoval") or {}).get(
-                                    "decision"
-                                )
-                                == "apply",
+                            if not _properties_match(
+                                actual_properties, expected_properties
                             ):
                                 discrepancies.append("event-properties")
                         expected_fades = getattr(self, "expected_fades", {}).get(
@@ -3733,19 +3741,10 @@ def _property_equal(actual: object, expected: object) -> bool:
     return actual == expected
 
 
-def _framing_properties_match(
-    actual: object, expected: Mapping[str, Any], *, bar_removal: bool
-) -> bool:
-    if not isinstance(actual, Mapping):
-        return False
-    for key, value in expected.items():
-        observed = actual.get(key)
-        if bar_removal and key in {"Pan", "Tilt"}:
-            if type(observed) not in (int, float) or not abs(observed - value) <= 0.001:
-                return False
-        elif not _property_equal(observed, value):
-            return False
-    return True
+def _properties_match(actual: object, expected: Mapping[str, Any]) -> bool:
+    return isinstance(actual, Mapping) and all(
+        _property_equal(actual.get(key), value) for key, value in expected.items()
+    )
 
 
 def _source_time_error_samples(
@@ -4620,8 +4619,22 @@ def run_workflow_delivery_v2(
             raise WorkflowV2Error("unsupported connected Resolve edition or build")
         bar_removal_runtime_reason: str | None = None
         if has_bar_removal_candidate:
-            if native_otio:
+            if native_otio and not (
+                package.fit_bars
+                and package.prepared_motion_sources
+                and fractional_rate
+                and not transition_plans
+                and (timeline["width"], timeline["height"]) == (1920, 1080)
+                and all(
+                    event["kind"] in {"primary_visual", "narration"}
+                    for event in view["events"]
+                )
+            ):
                 bar_removal_runtime_reason = "native_otio_route_unproven"
+            elif package.fit_bars and (
+                existing_project is not None or transition_plans
+            ):
+                bar_removal_runtime_reason = "route_unproven"
             elif connected_identity != ("21.2.0", "6"):
                 bar_removal_runtime_reason = "resolve_build_unproven"
             elif existing_project is not None:
