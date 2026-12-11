@@ -1694,6 +1694,42 @@ def test_duplicate_count_changed_explicit_choices_remain_independent(
     ] == ["needs_pickup", "needs_another_look", "temp_voice"]
 
 
+@pytest.mark.parametrize("old_count,new_count", [(2, 1), (1, 2)])
+def test_restoring_duplicate_count_requires_fresh_choices(
+    fake_media: tuple[Path, Path], old_count: int, new_count: int
+) -> None:
+    path, video = fake_media
+    original = _reanalyzed(_performance_fixture(), ["Start", *(["Word"] * old_count)])
+    changed = _reanalyzed(original, ["Start", *(["Word"] * new_count)])
+    path.write_text(json.dumps(original), encoding="utf-8")
+    for row in original["rows"]:
+        choose_approval(path, video, row["id"], "temp_voice", hash_video=lambda _: SHA)
+    path.write_text(json.dumps(changed), encoding="utf-8")
+    pickup = choose_approval(
+        path, video, "row-2", "needs_pickup", hash_video=lambda _: SHA
+    )
+    path.write_text(json.dumps(original), encoding="utf-8")
+    report = approved_performance(original, pickup, SHA)
+    assert [r["state"] for r in report["rows"]] == ["temp_voice"] + [
+        "needs_another_look"
+    ] * old_count
+    assert approval_blockers(report)
+    with pytest.raises(ApprovalError, match="no prior proven"):
+        undo_approval(path, video, "row-2", hash_video=lambda _: SHA)
+    chosen = pickup
+    for row in original["rows"][1:]:
+        assert approval_blockers(approved_performance(original, chosen, SHA))
+        chosen = choose_approval(
+            path, video, row["id"], "temp_voice", hash_video=lambda _: SHA
+        )
+    assert not approval_blockers(approved_performance(original, chosen, SHA))
+    assert chosen["history"][: len(pickup["history"])] == pickup["history"]
+    undone = undo_approval(path, video, "row-2", hash_video=lambda _: SHA)
+    report = approved_performance(original, undone, SHA)
+    assert report["rows"][1]["state"] == "needs_another_look"
+    assert approval_blockers(report)
+
+
 def test_reword_reapprove_then_undo_restores_stale_history(
     fake_media: tuple[Path, Path],
 ) -> None:

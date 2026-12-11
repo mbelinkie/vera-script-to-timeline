@@ -830,7 +830,7 @@ def validate_approvals(data: Any) -> Json:
                 ):
                     raise ApprovalError("invalid logical choose context")
                 context = passages[0]["rowContext"]
-                expected = _choice_key(context, replay, row_id, index)
+                expected = _choice_key(context, replay, row_id, history[: index - 1])
             else:
                 context = event["rowContext"]
                 if not isinstance(context, list):
@@ -850,7 +850,9 @@ def validate_approvals(data: Any) -> Json:
                     },
                     row_id,
                 )
-                expected = _project_context(context, replay).keys.get(row_id)
+                expected = _project_context(
+                    context, replay, history[: index - 1]
+                ).keys.get(row_id)
             if key != expected:
                 raise ApprovalError(
                     "logical event does not address the proven decision key"
@@ -1132,7 +1134,7 @@ def choose_approval(
         # Preserve all previous decisions/history on no-op, including their
         # original display basename and timestamps.
         context = row_context(takes)
-        key = _choice_key(context, doc["decisions"], row_id, doc["revision"] + 1)
+        key = _choice_key(context, doc["decisions"], row_id, doc["history"])
         if doc["decisions"].get(key) == decision:
             return _transaction_result(doc, context, row_id, row_result)
         if doc["source"] is None:
@@ -1158,7 +1160,9 @@ def undo_approval(
         sha = observed_video(video_path, hash_video)
         _source_for_change(takes, doc, video_path, sha)
         context = row_context(takes)
-        key = _project_context(context, doc["decisions"]).keys.get(row_id)
+        key = _project_context(context, doc["decisions"], doc["history"]).keys.get(
+            row_id
+        )
         if key is None:
             raise ApprovalError("no prior proven human change to undo for this row")
         pending: list[Json] = []
@@ -1185,7 +1189,7 @@ def _transaction_result(
 ) -> Json:
     if not row_result:
         return doc
-    key = _project_context(context, doc["decisions"]).keys.get(row_id)
+    key = _project_context(context, doc["decisions"], doc["history"]).keys.get(row_id)
     return {
         "revision": doc["revision"],
         "rowId": row_id,
@@ -1262,24 +1266,28 @@ def project_decisions(takes: Json, approvals: Json) -> DecisionProjection:
     """
     validate_takes(takes)
     validate_approvals(approvals)
-    return _project_context(row_context(takes), approvals["decisions"])
+    return _project_context(
+        row_context(takes), approvals["decisions"], approvals["history"]
+    )
 
 
 def _choice_key(
-    context: list[list[str]], decisions: Json, row_id: str, revision: int
+    context: list[list[str]], decisions: Json, row_id: str, history: list[Json]
 ) -> str:
-    projection = _project_context(context, decisions)
+    projection = _project_context(context, decisions, history)
     key = projection.keys.get(row_id) or projection.reapprove_keys.get(row_id)
     if key is not None:
         return key
     # A fresh key is also required for ambiguous claims, even when the
     # ordinal happens to be free: the explicit resolution must be distinguishable.
     if row_id in decisions or row_id in projection.review:
-        return f"choice-{revision}"
+        return f"choice-{len(history) + 1}"
     return row_id
 
 
-def _project_context(current: list[list[str]], decisions: Json) -> DecisionProjection:
+def _project_context(
+    current: list[list[str]], decisions: Json, history: list[Json]
+) -> DecisionProjection:
     current_scripts = dict(current)
     current_counts = Counter(passage_signature(script) for _, script in current)
     # Each decision can have its own frozen roster after explicit reapproval.
@@ -1427,6 +1435,37 @@ def _project_context(current: list[list[str]], decisions: Json) -> DecisionProje
                     # Equal-sized changed regions need review, but cannot
                     # identify which previous choice belonged to which row.
                     review_regions.update(new_ids)
+
+    if repeat_orphans:
+        # Returning to a previous count cannot revive choices predating an
+        # explicit decision at a different count. Undo restores the original
+        # choose revision, not the later timestamp of the undo itself.
+        revisions: dict[str, list[int]] = {}
+        for event in history:
+            event_key = (
+                event["decisionKey"] if "decisionKey" in event else event["rowId"]
+            )
+            stack = revisions.setdefault(event_key, [])
+            if event["operation"] == "choose":
+                stack.append(event["revision"])
+            else:
+                stack.pop()
+        changed_at: dict[tuple[str, ...], int] = {}
+        for key, signature in repeat_orphans.items():
+            changed_at[signature] = max(
+                changed_at.get(signature, 0), revisions[key][-1]
+            )
+        for ident, candidates in claims.items():
+            signature = passage_signature(current_scripts[ident])
+            if signature not in changed_at:
+                continue
+            claims[ident] = []
+            for key in candidates:
+                if revisions[key][-1] > changed_at[signature]:
+                    claims[ident].append(key)
+                else:
+                    orphan_kinds[key] = "ambiguous"
+                    repeat_orphans[key] = signature
 
     keys: dict[str, str] = {}
     review: dict[str, Json] = {}
