@@ -34,3 +34,11 @@
 [data-menu-pop][data-df-lift] [data-z51-unwired]:focus-visible::after {
   display: block;
 }
+
+/* A Footage or Still card says "Not available yet" while it is hovered or focused
+   (z31-footage.css, z32-cards.css). Its ⋯ is wired here, so the card's note gives
+   way while the ⋯ is hovered or focused: no note for a working control. */
+#z20-script [data-z31-footage][data-z31-unwired]:is(:hover, :focus-visible):has([data-vmore]:is(:hover, :focus-visible))::after,
+#z20-script [data-z32-kind]:has([data-vmore]:is(:hover, :focus-visible))::after {
+  display: none;
+}

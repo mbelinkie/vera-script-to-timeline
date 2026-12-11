@@ -148,12 +148,13 @@ export default {
     assert.deepEqual((await head()).document, original.document);
     assert.equal(await undoTitle(next), "Nothing to undo in this session");
 
-    // A pinned Research clip deletes, and Undo brings it back.
+    // A pinned Research clip deletes, and Undo brings it back. It was the row's last
+    // visual, so the model leaves Visual Undefined on its words (D100).
     const camera = cameraRow(original);
     const clip = camera.primaryVisualSequence.slots.find(slot => slot.payload?.researchClip);
     await next.locator(`#z20-script [data-rowid="${camera.id}"] [data-vmore="${clip.id}"]`).click();
     await act(next, () => next.locator(menu + ' [data-z51-action="delete"]').click());
-    assert.equal(await slotOf(camera.id, clip.id), undefined);
+    assert.equal((await slotOf(camera.id, clip.id))?.payload.kind ?? "undefined", "undefined");
     assert.equal(await undoTitle(next), "Undo Delete Footage (Cmd/Ctrl+Z)");
     await act(next, () => next.keyboard.press("ControlOrMeta+z"));
     assert.deepEqual((await head()).document, original.document);

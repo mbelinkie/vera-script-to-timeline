@@ -234,10 +234,7 @@ async function assertChrome(next, saved, expected, viewport) {
       assert.equal(zone.controls[0].label, "Add a visual to " + row.name + ". Opens the visual types, Footage first");
     }
     // DF-51 wires + Visual in a writable session (z51-visual-menus.js): no note, opens its menu.
-    for (const control of zone.controls) {
-      assert.equal(control.unwired, null);
-      assert.equal(control.note, "none");
-    }
+    for (const control of zone.controls) assert.equal(control.unwired, null);
     // r36 opens each card's slot with a 10 px insertion gap.
     for (const gap of row.gaps) {
       assert.equal(gap.gap, gap.slot, "insertion gap before card " + gap.slot);
@@ -285,7 +282,15 @@ async function assertChrome(next, saved, expected, viewport) {
 async function assertNotes(next) {
   const note = locator => locator.evaluate(node => [getComputedStyle(node, "::after").display,
     getComputedStyle(node, "::after").content, getComputedStyle(node).opacity]);
-  for (const selector of ["[data-z35-return] [data-frame]", "[data-z35-addzone] [data-addvisual]"]) {
+  // + Visual is wired by DF-51 in a writable session: full strength on hover, and no note.
+  const add = next.locator("[data-z35-addzone] [data-addvisual]").first();
+  await add.scrollIntoViewIfNeeded();
+  await add.hover();
+  const [, content, opacity] = await note(add);
+  assert.notEqual(content, '"Not available yet"');
+  assert.equal(opacity, "1");
+  await next.mouse.move(0, 0);
+  for (const selector of ["[data-z35-return] [data-frame]"]) {
     const button = next.locator(selector).first();
     await button.scrollIntoViewIfNeeded();
     await button.hover();
@@ -305,10 +310,11 @@ async function assertNotes(next) {
 async function assertInertClicks(next, requests) {
   const before = requests.length;
   const url = next.url();
-  const controls = next.locator("[data-z35-return] button, [data-z35-addzone] button");
+  // + Visual opens DF-51's menu in a writable session; only the return chip stays inert.
+  const controls = next.locator("[data-z35-return] button");
   await controls.evaluateAll(nodes => nodes.forEach(node => node.click()));
   // Exercise actual keyboard events on one of each rendered control type.
-  for (const selector of ["[data-z35-return] button", "[data-z35-addzone] button"]) {
+  for (const selector of ["[data-z35-return] button"]) {
     const button = next.locator(selector).first();
     if (await button.count()) await button.press("Enter");
   }

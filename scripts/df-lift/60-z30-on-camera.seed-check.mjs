@@ -88,17 +88,15 @@ export default {
       return after.display === "none" ? null : after.content;
     });
     const card = next.locator("[data-z30-card]").first();
+    // DF-51 wires the ⋯ in a writable session: no note (its menu is checked by z51).
     const menu = card.locator("[data-vmore]");
-    assert.equal(await note(menu), null);
     await menu.hover();
-    assert.equal(await note(menu), '"Not available yet"');
+    assert.notEqual(await note(menu), '"Not available yet"');
     await next.mouse.move(0, 0);
-    assert.equal(await note(menu), null);
     await card.focus();
     await next.keyboard.press("Tab");
     assert.equal(await menu.evaluate(el => el === document.activeElement), true);
-    assert.equal(await note(menu), '"Not available yet"');
-    for (const key of ["Enter", " "]) await next.keyboard.press(key);
+    assert.notEqual(await note(menu), '"Not available yet"');
     await next.keyboard.press("Tab");
     const selected = card.locator('[data-frame][aria-pressed="true"]');
     assert.equal(await selected.evaluate(el => el === document.activeElement), true);

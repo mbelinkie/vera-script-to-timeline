@@ -191,10 +191,12 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }
   const pointerdown = (event) => {
     if (open && !open.node.contains(event.target) && !open.trigger.button.contains(event.target)) close(false);
   };
-  // r36 menuKey: arrows, Home and End move between items; Escape closes back to the trigger.
+  // r36 menuKey: arrows, Home and End move between items; Escape closes back to the
+  // trigger. Tab leaves the menu and closes it, as a menu does (WAI-ARIA menu button).
   const keydown = (event) => {
     if (!open) return;
     if (event.key === "Escape") { event.preventDefault(); close(true); return; }
+    if (event.key === "Tab") { close(false); return; }
     if (!/^(ArrowDown|ArrowUp|Home|End)$/u.test(event.key)) return;
     const items = [...open.node.querySelectorAll("[role=menuitem]")];
     event.preventDefault();

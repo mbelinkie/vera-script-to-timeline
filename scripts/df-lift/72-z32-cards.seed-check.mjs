@@ -80,7 +80,8 @@ export default {
     await assertCards(next, expected, viewport);
     const before = requests.length;
     await next.locator(selector).evaluateAll(elements => {
-      for (const el of elements) for (const button of el.querySelectorAll("button")) button.click();
+      // The ⋯ opens DF-51's menu in a writable session (z51-visual-menus.js), so it is not clicked here.
+      for (const el of elements) for (const button of el.querySelectorAll("button:not([data-vmore])")) button.click();
     });
     await assertCards(next, expected, viewport);
     assert.equal(requests.length, before, "inert card actions make no requests");
