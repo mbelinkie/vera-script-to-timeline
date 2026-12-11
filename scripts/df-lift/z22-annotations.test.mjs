@@ -142,3 +142,33 @@ test("the start bracket of a visual that follows one of its type carries r36's 4
   assert.deepEqual(starts.map(node=>[node.dataset.z22Slot,node.dataset.z22Join]),[[root.id,undefined],[second.id,""]]);
   mounted.dispose();
 });
+
+test("saved UTF-16 offsets locate every word across leading gaps, directions and merged camera runs", async () => {
+  const { locateWord } = await import("../../packages/project-service-host/browser/next/narration-region.js");
+  const text = " 😀 Hi Hi [hold still] last";
+  const tokens = [...text.matchAll(/[a-z]+/giu)].map(({0:value,index},i) => ({
+    id:String(i), value, startOffset:index, endOffset:index+value.length, spoken:i!==2 && i!==3,
+  }));
+  const row = { type:"narration", id:"row", text, tokens };
+  const { narrationRuns } = await import("../../packages/project-service-host/browser/next/narration-data.js");
+  const runs = narrationRuns(row,new Set(["0","1"]));
+  const prose = createNarrationRow(dom,row,"1280x800",undefined,{runs});
+  assert.equal(prose.textContent,text);
+  assert.equal(prose.querySelectorAll("[data-w]").length,0);
+  const points = tokens.map(token=>locateWord(prose,token.id));
+  assert.equal(points[0].node,points[1].node);
+  assert.equal(points[2].node,points[3].node);
+  assert.deepEqual(points.map(({node,offset},i)=>node.textContent.slice(offset,offset+tokens[i].value.length)),
+    tokens.map(token=>token.value));
+  assert.equal(points[0].offset,4);
+});
+
+test("token identity, offsets and order must still agree with the rendered snapshot",()=>{
+  for (const corrupt of [tokens=>tokens.reverse(), tokens=>tokens.pop(), tokens=>tokens[0].startOffset++,
+    tokens=>tokens[1].id=tokens[0].id, tokens=>tokens[0].value="wrong"]) {
+    const {root,row,saved} = fixture();
+    corrupt(row.tokens);
+    assert.throws(()=>mountAnnotations(root,saved,"1280x800"),/saved token mismatch/);
+    assert.equal(root.querySelectorAll("[data-z22-cap]").length,0);
+  }
+});
