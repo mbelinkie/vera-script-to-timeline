@@ -50,18 +50,18 @@
   transform-origin: 33.9141px 6px;
 }
 [data-df-lift="z10-header-other-demoted"][data-df-variant="1280x800"] [data-df-node="0.5"] {
-  transform-origin: 78.3984px 0px;
+  transform-origin: 59.2109px 0px;
 }
-[data-df-lift="z10-header-other-demoted"][data-df-variant="1280x800"] [data-df-node="0.8"] {
+[data-df-lift="z10-header-other-demoted"][data-df-variant="1280x800"] [data-df-node="0.9"] {
   transform-origin: 65px 15px;
 }
-[data-df-lift="z10-header-other-demoted"][data-df-variant="1280x800"] [data-df-node="0.8.0"] {
+[data-df-lift="z10-header-other-demoted"][data-df-variant="1280x800"] [data-df-node="0.9.0"] {
   transform-origin: 59.5px 15px;
 }
-[data-df-lift="z10-header-other-demoted"][data-df-variant="1280x800"] [data-df-node="0.8.0.0.0"] {
+[data-df-lift="z10-header-other-demoted"][data-df-variant="1280x800"] [data-df-node="0.9.0.0.0"] {
   transform-origin: 6.03906px 5.25px;
 }
-[data-df-lift="z10-header-other-demoted"][data-df-variant="1280x800"] [data-df-node="0.8.0.1"] {
+[data-df-lift="z10-header-other-demoted"][data-df-variant="1280x800"] [data-df-node="0.9.0.1"] {
   transform-origin: 30.9844px 6.25px;
 }
 [data-df-lift="z10-header-other-demoted"][data-df-variant="1024x768"] [data-df-node="0.2"] {
@@ -109,14 +109,14 @@
   transform-origin: 7.52344px 4.5px;
 }
 [data-df-lift="z10-header-other-demoted"][data-df-variant="1024x768"] [data-df-node="0.5"] {
-  transform-origin: 45.2969px 0px;
+  transform-origin: 28.1094px 0px;
 }
-[data-df-lift="z10-header-other-demoted"][data-df-variant="1024x768"] [data-df-node="0.8"] {
+[data-df-lift="z10-header-other-demoted"][data-df-variant="1024x768"] [data-df-node="0.9"] {
   transform-origin: 31.0156px 15px;
 }
-[data-df-lift="z10-header-other-demoted"][data-df-variant="1024x768"] [data-df-node="0.8.0"] {
+[data-df-lift="z10-header-other-demoted"][data-df-variant="1024x768"] [data-df-node="0.9.0"] {
   transform-origin: 25.5156px 15px;
 }
-[data-df-lift="z10-header-other-demoted"][data-df-variant="1024x768"] [data-df-node="0.8.0.0.0"] {
+[data-df-lift="z10-header-other-demoted"][data-df-variant="1024x768"] [data-df-node="0.9.0.0.0"] {
   transform-origin: 6.03906px 5.25px;
 }

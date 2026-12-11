@@ -20,13 +20,20 @@ const fakeDocument = {
       querySelectorAll(selector) {
         return descendants(this).slice(1).filter(node => selector.split(",").some(part => {
           part = part.trim();
+          const valued = /^\[([\w-]+)="([^"]*)"\]$/u.exec(part);
+          if (valued) return node.getAttribute?.(valued[1]) === valued[2];
           if (part.startsWith("[")) return node.hasAttribute?.(part.slice(1, -1));
+          const not = /^(\w+):not\(\[([\w-]+)\]\)$/u.exec(part);
+          if (not) return node.tag === not[1] && !node.hasAttribute(not[2]);
           return node.tag === part;
         }));
       },
       querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
+      addEventListener() {},
     };
   },
+  addEventListener() {},
+  removeEventListener() {},
 };
 function descendants(node) {
   return [node, ...(node.children ?? []).flatMap(descendants)];
@@ -54,7 +61,7 @@ test("Z10 saved receipt never infers roles, presence or roster permission", () =
   assert.equal(headerStyleStates(receipt({ role: "producer" }))[0], headerTemplate(headerState(producer)));
 });
 
-test("Z10 r2 templates bind saved text, four roles and explicit synthetic states at both sizes", () => {
+test("Z10 r3 templates bind saved text, four roles and explicit synthetic states at both sizes", () => {
   const base = headerModel(receipt({ mode: "account", role: "editor" }));
   const cases = [
     ["authoring-editor", base],
@@ -102,8 +109,21 @@ test("Z10 r2 templates bind saved text, four roles and explicit synthetic states
       assert.equal(account.attrs.title, model.account);
       assert.equal(textOf(account), model.accountInitials + (viewport === "1280x800" ? model.account : "") + "▾");
       assert.ok(find(root, "data-vs-btn"));
+      // r3: Report a problem, icon only, directly left of the gear, and live.
+      const report = find(root, "data-report");
+      assert.equal(report.tag, "button");
+      assert.equal(report.attrs["aria-label"], "Report a problem");
+      assert.equal(report.attrs["aria-haspopup"], "dialog");
+      assert.equal(report.attrs["aria-expanded"], "false");
+      assert.equal(report.attrs["aria-disabled"], undefined);
+      assert.equal(textOf(report), "");
+      assert.equal(report.children[0].tag, "svg");
+      assert.equal(report.parent.attrs["data-popwrap"], "report");
+      const wraps = root.children.filter(node => node.attrs?.["data-popwrap"]).map(node => node.attrs["data-popwrap"]);
+      assert.deepEqual(wraps, ["report", "settings", "vs", "acct"]);
       assert.doesNotMatch(textOf(root), /Alex Rivera|Jonah edited|Harbor Lights Explainer|4 members|Timeline project|Script to Timeline|Members/);
       for (const control of root.querySelectorAll("a,button")) {
+        if (control === report) continue;
         assert.equal(control.attrs["aria-disabled"], "true");
         assert.equal(control.attrs["aria-controls"], undefined);
         assert.equal(control.attrs["aria-describedby"], undefined);
@@ -126,7 +146,8 @@ test("Z10 r2 templates bind saved text, four roles and explicit synthetic states
 });
 
 test("Z10 mount switches only its own row on viewport change and releases the listener", () => {
-  const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; } };
+  const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; },
+    querySelector(selector) { return this.children[0].querySelector(selector); } };
   let listener;
   const media = {
     matches: false,
@@ -144,7 +165,7 @@ test("Z10 mount switches only its own row on viewport change and releases the li
   assert.equal(listener, undefined);
 });
 
-test("Z10 measurement maps exact registered r2 states, not legacy or arbitrary variants", async () => {
+test("Z10 measurement maps exact registered r3 states, not legacy or arbitrary variants", async () => {
   const { headerFixtureFor, headerFixtureKeys, setupHeader, restoreHeader, stateHook } =
     await import("./z10-header.measure-state.mjs");
   const { loadFidelityInputs } = await import("../visual-fidelity.mjs");
