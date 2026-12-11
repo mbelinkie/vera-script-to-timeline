@@ -2,40 +2,198 @@
   "commands": [
     {
       "family": "z56-sort-head",
-      "args": ["--design", "s03-r36", "--state", "s03.sorting", "--rules", "2", "--selector", "[data-scroller] [data-ohead=\"n1\"]"],
+      "args": [
+        "--design",
+        "s03-r36",
+        "--state",
+        "s03.sorting",
+        "--rules",
+        "2",
+        "--selector",
+        "[data-scroller] [data-ohead=\"n1\"]"
+      ],
       "states": [
-        {"name": "open", "args": []},
-        {"name": "collapsed", "args": ["--setup", "[{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n1\\\"]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n2\\\"]\"}}]"]}
+        {
+          "name": "open",
+          "args": []
+        },
+        {
+          "name": "collapsed",
+          "args": [
+            "--setup",
+            "[{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n1\\\"]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n2\\\"]\"}}]"
+          ]
+        }
       ]
     },
     {
       "family": "z56-sort-row",
-      "args": ["--design", "s03-r36", "--state", "s03.sorting", "--rules", "2", "--stop-at", "[data-ovis] > div"],
+      "args": [
+        "--design",
+        "s03-r36",
+        "--state",
+        "s03.sorting",
+        "--rules",
+        "2",
+        "--stop-at",
+        "[data-ovis] > div"
+      ],
       "states": [
-        {"name": "split", "args": ["--selector", "[data-scroller] [data-orow=\"nrq30\"]", "--stop-at", "[data-open]", "--stop-at", "[data-close]"]},
-        {"name": "later", "args": ["--selector", "[data-scroller] [data-orow=\"s01\"]", "--stop-at", "[data-open]", "--stop-at", "[data-close]"]},
-        {"name": "footage", "args": ["--selector", "[data-scroller] [data-orow=\"k1\"]", "--stop-at", "[data-open]", "--stop-at", "[data-close]"]},
-        {"name": "once", "args": ["--selector", "[data-scroller] [data-orow=\"c1\"]", "--stop-at", "[data-oonce]", "--setup", "[{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n1\\\"]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n2\\\"]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n3\\\"]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n4\\\"]\"}}]"]},
-        {"name": "visual-only", "args": ["--selector", "[data-scroller] [data-orow=\"c2\"]", "--setup", "[{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n1\\\"]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n2\\\"]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n3\\\"]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n4\\\"]\"}}]"]}
+        {
+          "name": "split",
+          "args": [
+            "--selector",
+            "[data-scroller] [data-orow=\"nrq30\"]",
+            "--stop-at",
+            "[data-open]",
+            "--stop-at",
+            "[data-close]"
+          ]
+        },
+        {
+          "name": "later",
+          "args": [
+            "--selector",
+            "[data-scroller] [data-orow=\"s01\"]",
+            "--stop-at",
+            "[data-open]",
+            "--stop-at",
+            "[data-close]"
+          ]
+        },
+        {
+          "name": "footage",
+          "args": [
+            "--selector",
+            "[data-scroller] [data-orow=\"k1\"]",
+            "--stop-at",
+            "[data-open]",
+            "--stop-at",
+            "[data-close]"
+          ]
+        },
+        {
+          "name": "once",
+          "args": [
+            "--selector",
+            "[data-scroller] [data-orow=\"c1\"]",
+            "--stop-at",
+            "[data-oonce]",
+            "--setup",
+            "[{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n1\\\"]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n2\\\"]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n3\\\"]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n4\\\"]\"}}]"
+          ]
+        },
+        {
+          "name": "visual-only",
+          "args": [
+            "--selector",
+            "[data-scroller] [data-orow=\"c2\"]",
+            "--setup",
+            "[{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n1\\\"]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n2\\\"]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n3\\\"]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-scroller] [data-ocollapse=\\\"n4\\\"]\"}}]"
+          ]
+        }
       ]
     },
     {
       "family": "z56-sort-word",
-      "args": ["--design", "s03-r36", "--state", "s03.sorting", "--rules", "2"],
+      "args": [
+        "--design",
+        "s03-r36",
+        "--state",
+        "s03.sorting",
+        "--rules",
+        "2"
+      ],
       "states": [
-        {"name": "bold", "args": ["--selector", "[data-scroller] [data-orow=\"nrq30\"] [data-open] > span:first-child"]},
-        {"name": "plain", "args": ["--selector", "[data-scroller] [data-orow=\"s01\"] [data-open] > span:first-child"]}
+        {
+          "name": "bold",
+          "args": [
+            "--selector",
+            "[data-scroller] [data-orow=\"nrq30\"] [data-open] > span:first-child"
+          ]
+        },
+        {
+          "name": "plain",
+          "args": [
+            "--selector",
+            "[data-scroller] [data-orow=\"s01\"] [data-open] > span:first-child"
+          ]
+        }
       ]
     },
     {
       "family": "z56-sort-tile",
-      "args": ["--design", "s03-r36", "--state", "s03.sorting", "--rules", "2"],
+      "args": [
+        "--design",
+        "s03-r36",
+        "--state",
+        "s03.sorting",
+        "--rules",
+        "2"
+      ],
       "states": [
-        {"name": "on-camera", "args": ["--selector", "[data-scroller] [data-orow=\"nrq30\"] [data-ovis] > div:first-child > span"]},
-        {"name": "image", "args": ["--selector", "[data-scroller] [data-orow=\"s01\"] [data-ovis] > div:first-child > span"]},
-        {"name": "none", "args": ["--selector", "[data-scroller] [data-orow=\"s10\"] [data-ovis] > div:first-child > span"]},
-        {"name": "more", "args": ["--selector", "[data-scroller] [data-orow=\"s01\"] [data-ovis] > div:nth-child(2) > span"]}
+        {
+          "name": "on-camera",
+          "args": [
+            "--selector",
+            "[data-scroller] [data-orow=\"nrq30\"] [data-ovis] > div:first-child > span"
+          ]
+        },
+        {
+          "name": "image",
+          "args": [
+            "--selector",
+            "[data-scroller] [data-orow=\"s01\"] [data-ovis] > div:first-child > span"
+          ]
+        },
+        {
+          "name": "none",
+          "args": [
+            "--selector",
+            "[data-scroller] [data-orow=\"s10\"] [data-ovis] > div:first-child > span"
+          ]
+        },
+        {
+          "name": "more",
+          "args": [
+            "--selector",
+            "[data-scroller] [data-orow=\"s01\"] [data-ovis] > div:nth-child(2) > span"
+          ]
+        }
       ]
-    }
+    },
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.sorting",
+      "--selector",
+      "[data-scroller] > :nth-child(1) > :nth-child(1)",
+      "--name",
+      "z56-sort-tabpanel",
+      "--shell"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.sorting",
+      "--selector",
+      "[data-scroller] > :nth-child(1) > :nth-child(1) > :nth-child(1)",
+      "--name",
+      "z56-sort-page",
+      "--shell"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.sorting",
+      "--selector",
+      "[data-scroller] > :nth-child(1) > :nth-child(1) > :nth-child(1) > :nth-child(1)",
+      "--name",
+      "z56-sort-body",
+      "--shell"
+    ]
   ]
 }
