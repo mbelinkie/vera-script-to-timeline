@@ -4934,10 +4934,10 @@ describe("Quote box compiler bindings", () => {
       expect(compiled.report.status).toBe(mode === "ready" ? "ready" : "blocked");
       const event = compiled.manifest.events.find((item) => item.kind === "quote_box");
       expect(event).toMatchObject({ quoteBox: quote, trackId: "quote-graphics" });
-      if (mode !== "ready") expect(compiled.report.diagnostics).toEqual(expect.arrayContaining([
-        expect.objectContaining({ code: ["missing", "legacy-only"].includes(mode) ? "QUOTE_BOX_TEMPLATE_MISSING" : "QUOTE_BOX_TEMPLATE_MISMATCH",
-          entity: expect.objectContaining({ id: overlayId }) }),
-      ]));
+      if (mode !== "ready") {
+        const code = ["missing", "legacy-only"].includes(mode) ? "QUOTE_BOX_TEMPLATE_MISSING" : "QUOTE_BOX_TEMPLATE_MISMATCH";
+        expect(compiled.report.diagnostics.some(({ code: actual, entity }) => actual === code && entity?.id === overlayId)).toBe(true);
+      }
     },
   );
 

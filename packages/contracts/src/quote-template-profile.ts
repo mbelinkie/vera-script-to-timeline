@@ -94,7 +94,7 @@ export function projectQuoteBoxControls(use: QuoteBoxWords, fields: QuoteTemplat
       span.start < 0 || span.start >= span.end || span.end > Array.from(citation).length)) throw new Error("Quote italic span exceeds trimmed citation");
   const name = use.speakerName.trim();
   const title = use.speakerTitle.trim();
-  return Object.fromEntries([
+  return Object.fromEntries<string | number>([
     [fields.quote!, use.displayText], [fields.citation!, citation],
     [fields.italicStart!, span === null ? 0 : span.start + 1], [fields.italicEnd!, span === null ? 0 : span.end],
     ...(mode === "combined" ? [[fields.speaker!, name && title ? name + ", " + title : name || title] as const] :
