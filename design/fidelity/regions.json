@@ -3247,7 +3247,7 @@
     {
       "id": "s03.dfz-z34-overlay-open.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
@@ -3292,7 +3292,7 @@
     {
       "id": "s03.dfz-z34-overlay-close.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
@@ -3469,7 +3469,7 @@
     {
       "id": "s03.dfz-z34-overlay-open.thumbs-off",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
@@ -3535,7 +3535,7 @@
     {
       "id": "s03.dfz-z34-overlay-close.thumbs-off",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
