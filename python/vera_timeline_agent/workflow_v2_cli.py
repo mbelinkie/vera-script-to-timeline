@@ -76,6 +76,7 @@ def attest_package_v2(package_root: Path, output: Path) -> Path:
         Path("python/vera_timeline_agent/native_image_motion.py"),
         Path("python/vera_timeline_agent/presenter_still_crop.py"),
         Path("python/vera_timeline_agent/cropdetect.py"),
+        Path("python/vera_timeline_agent/still_cropdetect.py"),
         Path("python/vera_timeline_agent/source_audio_endpoint.py"),
         Path("python/vera_timeline_agent/workflow_v2.py"),
         Path("python/vera_timeline_agent/quote_box_native.py"),
