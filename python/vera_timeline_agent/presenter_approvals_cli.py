@@ -61,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
             }
         elif args.command == "choose":
             state: str = args.state.replace("-", "_")
-            document = choose_approval(
+            result = choose_approval(
                 args.takes,
                 args.video,
                 args.row,
@@ -70,19 +70,10 @@ def main(argv: list[str] | None = None) -> int:
                 alternates=args.alternate,
                 start_frame=args.start_frame,
                 end_frame=args.end_frame,
+                row_result=True,
             )
-            result = {
-                "revision": document["revision"],
-                "rowId": args.row,
-                "decision": document["decisions"][args.row],
-            }
         elif args.command == "undo":
-            document = undo_approval(args.takes, args.video, args.row)
-            result = {
-                "revision": document["revision"],
-                "rowId": args.row,
-                "decision": document["decisions"].get(args.row),
-            }
+            result = undo_approval(args.takes, args.video, args.row, row_result=True)
         else:
             takes = load_takes(args.takes)
             document = load_approvals(args.takes.with_name("approvals.json"))

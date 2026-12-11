@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from vera_timeline_agent.presenter_approvals import (
     load_approvals,
     load_takes,
     match_frozen_read,
+    project_decisions,
     row_context,
     source_identity,
     undo_approval,
@@ -30,6 +32,7 @@ from vera_timeline_agent.presenter_approvals import (
     write_performance_reports,
 )
 from vera_timeline_agent.presenter_approvals_cli import main as approval_main
+from vera_timeline_agent.recorded_conform import approval_blockers
 from vera_word_timing.artifacts import file_hash
 
 Json = dict[str, Any]
@@ -301,6 +304,117 @@ def test_frozen_read_matches_reanalysis_without_rebinding_ids_or_basename() -> N
     )
 
 
+@pytest.mark.parametrize(
+    ("old", "new", "same"),
+    [
+        ("Hello, WORLD!", "hello world", True),
+        ("(on) Hello world", "(VO) hello world.", True),
+        ("A  word", "a word", True),
+        ("Café", "Cafe\u0301", True),
+        ("we\u2019re", "we're", True),
+        ("re\u2011sign", "re-sign", True),
+        ("Hello - world", "hello world", True),
+        ("in 2020—and", "in 2020, and", True),
+        ("2020—2021", "2020 2021", False),
+        ("3.5", "35", False),
+        ("3.5", "3 5", False),
+        (".5", "5", False),
+        ("-.5", ".5", False),
+        ("- 5", "5", False),
+        ("5-", "5", False),
+        ("-5", "5", False),
+        ("+5", "5", False),
+        ("\u22125", "5", False),
+        ("1,000", "1000", False),
+        ("3\u20135", "3 5", False),
+        ("3 - 5", "3 5", False),
+        ("3:5", "3 5", False),
+        ("5%", "5", False),
+        ("$5", "5", False),
+        ("1/2", "1 2", False),
+        ("a b", "ab", False),
+        ("re-sign", "resign", False),
+        ("we're", "were", False),
+        ("a (different) word", "a word", False),
+        ("A & B", "A B", False),
+        ("A \u2212 B", "A B", False),
+    ],
+)
+def test_passage_signature(old: str, new: str, same: bool) -> None:
+    from vera_timeline_agent.presenter_approvals import passage_signature
+
+    assert (passage_signature(old) == passage_signature(new)) is same
+
+
+def test_occurrence_matching_counts_entire_roster() -> None:
+    from vera_timeline_agent.presenter_approvals import matched_context_rows
+
+    old = [["row-1", "Repeat"], ["row-2", "Different"], ["row-3", "repeat!"]]
+    current = [["row-1", "different"], ["row-2", "REPEAT"], ["row-3", "repeat"]]
+    assert matched_context_rows(old, current) == {
+        "row-1": "row-2",
+        "row-2": "row-1",
+        "row-3": "row-3",
+    }
+    assert matched_context_rows(old, current[:2]) == {"row-2": "row-1"}
+    assert matched_context_rows(old[:2], current) == {"row-2": "row-1"}
+    empty = [["row-1", "..."], ["row-2", "Different"]]
+    assert matched_context_rows(empty, empty) == {"row-1": "row-1", "row-2": "row-2"}
+    assert matched_context_rows(empty, [["row-1", "!"], empty[1]]) == {"row-2": "row-2"}
+    symbol_only = [["row-1", "$"], ["row-2", "Different"]]
+    assert matched_context_rows(
+        symbol_only, [["row-1", "Different"], ["row-2", "$"]]
+    ) == {"row-2": "row-1"}
+
+
+def test_frozen_read_follows_moved_passage_and_candidate() -> None:
+    data = _report()
+    frozen = _frozen(data)
+    rerun = copy.deepcopy(data)
+    other, moved = reversed(rerun["rows"])
+    other.update(id="row-1", number=1, row=1)
+    moved.update(id="row-2", number=2, row=2, script="THREE spoken words!")
+    moved["takes"][0].update(id="row-2-take-9", takes=["row-2-take-9"])
+    moved["suggested"]["takes"] = ["row-2-take-9"]
+    rerun["rows"] = [other, moved]
+    original = copy.deepcopy(frozen)
+    read, reason = match_frozen_read(rerun, frozen, SHA)
+    assert reason is None
+    assert read is not None and read["takes"] == ["row-2-take-9"]
+    assert frozen == original
+    moved["suggested"]["said"] = "Changed exact said"
+    assert match_frozen_read(rerun, frozen, SHA)[0] is None
+
+
+def test_frozen_read_refuses_changed_wording_numeric_and_occurrence_count() -> None:
+    data = _report()
+    frozen = _frozen(data)
+    rerun = copy.deepcopy(data)
+    rerun["rows"][0]["script"] = "Three different words"
+    assert match_frozen_read(rerun, frozen, SHA)[0] is None
+    rerun["rows"][0]["script"] = "Three spoken words!"
+    rerun["rows"][1]["script"] = "THREE spoken words"
+    assert match_frozen_read(rerun, frozen, SHA)[0] is None
+    duplicate_frozen = _frozen(rerun)
+    assert match_frozen_read(rerun, duplicate_frozen, SHA)[1] is None
+    assert match_frozen_read(data, duplicate_frozen, SHA)[0] is None
+    data["rows"][0]["script"] = "Value 3.5 today"
+    frozen = _frozen(data)
+    rerun = copy.deepcopy(data)
+    rerun["rows"][0]["script"] = "Value 35 today"
+    assert match_frozen_read(rerun, frozen, SHA)[0] is None
+
+
+def test_frozen_read_rejects_inconsistent_saved_occurrence_context() -> None:
+    data = _report()
+    frozen = _frozen(data)
+    frozen["rowNumber"] = 2
+    assert match_frozen_read(data, frozen, SHA)[0] is None
+    frozen = _frozen(data)
+    frozen["rowContext"][1][0] = "row-1"
+    assert match_frozen_read(data, frozen, SHA)[0] is None
+
+
 def test_frozen_cut_shift_words_context_and_ambiguous_read_fail_closed() -> None:
     data = _report()
     frozen = _frozen(data)
@@ -324,7 +438,7 @@ def test_frozen_cut_shift_words_context_and_ambiguous_read_fail_closed() -> None
     assert "changed words" in (match_frozen_read(changed, frozen, SHA)[1] or "")
     changed = copy.deepcopy(data)
     changed["rows"][1]["script"] = "Inserted words now"
-    assert "order or wording" in (match_frozen_read(changed, frozen, SHA)[1] or "")
+    assert match_frozen_read(changed, frozen, SHA)[1] is None
     changed = copy.deepcopy(data)
     changed["rows"][0]["script"], changed["rows"][1]["script"] = (
         changed["rows"][1]["script"],
@@ -979,6 +1093,7 @@ def test_stale_alternate_source_and_orphans_never_expose_build_ready_range(
             "previousState": "no_spoken_line",
             "reason": "approved script passage is missing from the current analysis",
             "savedScript": "Fifth sentence is silent",
+            "scriptChange": {"kind": "removed"},
         }
     ]
     assert "ORPHANED DECISION" in approved_performance_text(missing)
@@ -994,6 +1109,350 @@ def test_stale_alternate_source_and_orphans_never_expose_build_ready_range(
         "endFrame": 170,
     }
     assert "active" not in vanished_take
+
+
+def _reanalyzed(takes: Json, rows: list[Json | str]) -> Json:
+    """Simulate #45 regenerating positional IDs and candidate constituents."""
+    data = copy.deepcopy(takes)
+    data["rows"] = []
+    for ordinal, original in enumerate(rows, 1):
+        if isinstance(original, str):
+            row = copy.deepcopy(takes["rows"][-1])
+            row["script"] = original
+            row.update(takes=[], suggested=None, alternateReads=[])
+        else:
+            row = copy.deepcopy(original)
+        old = row["id"]
+        ident = f"row-{ordinal}"
+        row.update(id=ident, number=ordinal, row=ordinal)
+        for take in row["takes"]:
+            take["id"] = ident + take["id"][len(old) :]
+        for read in [*row["takes"], row["suggested"], *row["alternateReads"]]:
+            if read is not None:
+                read["takes"] = [ident + name[len(old) :] for name in read["takes"]]
+        data["rows"].append(row)
+    return validate_takes(data)
+
+
+def test_projection_move_all_states_punctuation_and_current_order_joins(
+    fake_media: tuple[Path, Path],
+) -> None:
+    takes_path, _, takes, approvals = _approved_fixture(fake_media)
+    original = takes_path.with_name("approvals.json").read_bytes()
+    a, b, c, d, e, f = takes["rows"]
+    punctuation = dict(c, script="THIRD sentence, for temporary voice!")
+    edited = _reanalyzed(takes, [b, a, e, d, punctuation, f])
+    # Also exercise punctuation on a stationary approved take.
+    edited["rows"][0]["script"] = "SECOND spoken passage!"
+    takes_path.write_text(json.dumps(edited), encoding="utf-8")
+    current_bytes = takes_path.read_bytes()
+    report = approved_performance(
+        load_takes(takes_path),
+        load_approvals(takes_path.with_name("approvals.json")),
+        SHA,
+    )
+    assert [r["state"] for r in report["rows"]] == [
+        "take",
+        "take",
+        "no_spoken_line",
+        "needs_pickup",
+        "temp_voice",
+        "undecided",
+    ]
+    assert project_decisions(edited, approvals).keys == {
+        "row-1": "row-2",
+        "row-2": "row-1",
+        "row-3": "row-5",
+        "row-4": "row-4",
+        "row-5": "row-3",
+    }
+    assert report["rows"][0]["active"]["startFrame"] == 130
+    assert report["rows"][0]["alternates"][0]["startFrame"] == 180
+    assert report["rows"][1]["active"]["startFrame"] == 70
+    assert report["rows"][0]["scriptChange"] == {
+        "kind": "moved",
+        "previousRowId": "row-2",
+        "previousRowNumber": 2,
+    }
+    assert report["rows"][4]["scriptChange"]["previousRowNumber"] == 3
+    assert report["possibleAbruptJoins"] == [
+        {
+            "fromRowId": "row-1",
+            "toRowId": "row-2",
+            "kind": "possible_abrupt_join",
+            "reason": "less than 10 frames clear of speech at a cut edge",
+        }
+    ]
+    assert report["orphanedDecisions"] == []
+    assert "MOVED from row 2" in approved_performance_text(report)
+    write_performance_reports(takes_path, report)
+    assert takes_path.read_bytes() == current_bytes
+    assert takes_path.with_name("approvals.json").read_bytes() == original
+
+
+def test_projection_reword_one_row_punctuation_another(
+    fake_media: tuple[Path, Path],
+) -> None:
+    _, _, takes, approvals = _approved_fixture(fake_media)
+    takes["rows"][0]["script"] = "Three spoken WORDS!"
+    takes["rows"][1]["script"] = "Completely different wording"
+    report = approved_performance(takes, approvals, SHA)
+    assert [r["state"] for r in report["rows"]] == [
+        "take",
+        "needs_another_look",
+        "temp_voice",
+        "needs_pickup",
+        "no_spoken_line",
+        "undecided",
+    ]
+    assert report["rows"][0]["scriptChange"] == {"kind": "formatting_only"}
+    stale = report["rows"][1]
+    assert stale["scriptChange"] == {"kind": "wording_changed"}
+    assert not {"active", "alternates", "savedApproval"} & stale.keys()
+    assert "WORDING CHANGED" in approved_performance_text(report)
+    assert report["possibleAbruptJoins"] == []
+    assert report["orphanedDecisions"][0]["scriptChange"]["kind"] == "wording_changed"
+
+
+@pytest.mark.parametrize("move_neighbor", [False, True])
+def test_reworded_region_requires_independent_choices(
+    fake_media: tuple[Path, Path], move_neighbor: bool
+) -> None:
+    path, video, takes, initial = _approved_fixture(fake_media)
+    a, _b, c, d, e, f = takes["rows"]
+    current = _reanalyzed(
+        takes,
+        [a, "Revised second passage", d, e, f, c]
+        if move_neighbor
+        else [a, "Revised second passage", "Revised third passage", d, e, f],
+    )
+    affected = ["row-2"] if move_neighbor else ["row-2", "row-3"]
+    path.write_text(json.dumps(current), encoding="utf-8")
+    report = approved_performance(current, initial, SHA)
+    for row_id in affected:
+        row = next(r for r in report["rows"] if r["rowId"] == row_id)
+        assert row["state"] == "needs_another_look"
+        assert not {"active", "alternates", "savedApproval"} & row.keys()
+    assert report["rows"][0]["state"] == "take"
+    assert report["rows"][2 if move_neighbor else 3]["state"] == "needs_pickup"
+    assert any("orphaned approval" in reason for reason in approval_blockers(report))
+    assert not set(affected) & project_decisions(current, initial).reapprove_keys.keys()
+    chosen = initial
+    for row_id in affected:
+        chosen = choose_approval(
+            path, video, row_id, "temp_voice", hash_video=lambda _: SHA
+        )
+    projection = project_decisions(current, chosen)
+    assert all(row_id in projection.keys for row_id in affected)
+    assert projection.orphans
+    assert all(
+        orphan["scriptChange"]["kind"] == "superseded" for orphan in projection.orphans
+    )
+    assert chosen["history"][: len(initial["history"])] == initial["history"]
+    assert not any(
+        "orphaned approval" in reason
+        for reason in approval_blockers(approved_performance(current, chosen, SHA))
+    )
+    undone = undo_approval(path, video, affected[-1], hash_video=lambda _: SHA)
+    projection = project_decisions(current, undone)
+    assert affected[-1] not in projection.keys
+    assert any(o["scriptChange"]["kind"] != "superseded" for o in projection.orphans)
+    assert any(
+        "orphaned approval" in reason
+        for reason in approval_blockers(approved_performance(current, undone, SHA))
+    )
+
+
+def test_projection_insert_and_middle_delete(
+    fake_media: tuple[Path, Path],
+) -> None:
+    _, _, takes, approvals = _approved_fixture(fake_media)
+    a, b, c, d, e, f = takes["rows"]
+    current = _reanalyzed(takes, ["New opening words", a, b, d, e, f])
+    report = approved_performance(current, approvals, SHA)
+    assert [r["state"] for r in report["rows"]] == [
+        "undecided",
+        "take",
+        "take",
+        "needs_pickup",
+        "no_spoken_line",
+        "undecided",
+    ]
+    assert report["rows"][0]["scriptChange"] == {"kind": "new"}
+    assert "NEEDS RECORDING" in approved_performance_text(report)
+    assert report["orphanedDecisions"] == [
+        {
+            "rowId": c["id"],
+            "state": "needs_another_look",
+            "previousState": "temp_voice",
+            "reason": "approved script passage is missing from the current analysis",
+            "scriptChange": {"kind": "removed"},
+            "savedScript": c["script"],
+        }
+    ]
+    assert c["script"] in approved_performance_text(report)
+
+
+@pytest.mark.parametrize("split", [True, False])
+def test_projection_split_or_merge_never_suggests_old_take(
+    fake_media: tuple[Path, Path],
+    split: bool,
+) -> None:
+    path, video, takes, approvals = _approved_fixture(fake_media)
+    a, b, c, d, e, f = takes["rows"]
+    rows = (
+        [a, "Second spoken", "passage", c, d, e, f]
+        if split
+        else ["Three spoken words Second spoken passage", c, d, e, f]
+    )
+    current = _reanalyzed(takes, rows)
+    report = approved_performance(current, approvals, SHA)
+    affected = report["rows"][1:3] if split else report["rows"][:1]
+    assert all(row["state"] == "undecided" for row in affected)
+    assert all(
+        not {"active", "alternates", "savedApproval"} & row.keys() for row in affected
+    )
+    assert [orphan["rowId"] for orphan in report["orphanedDecisions"]] == (
+        [b["id"]] if split else [a["id"], b["id"]]
+    )
+    assert all(
+        o["scriptChange"]["kind"] == "unproven" for o in report["orphanedDecisions"]
+    )
+    path.write_text(json.dumps(current), encoding="utf-8")
+    for row in affected:
+        approvals = choose_approval(
+            path, video, row["rowId"], "temp_voice", hash_video=lambda _: SHA
+        )
+    resolved = approved_performance(current, approvals, SHA)
+    assert all(
+        o["scriptChange"]["kind"] == "superseded" for o in resolved["orphanedDecisions"]
+    )
+    assert all(
+        resolved["rows"][r["rowNumber"] - 1]["state"] == "temp_voice" for r in affected
+    )
+    undone = undo_approval(path, video, affected[-1]["rowId"], hash_video=lambda _: SHA)
+    assert all(
+        o["scriptChange"]["kind"] == "unproven"
+        for o in approved_performance(current, undone, SHA)["orphanedDecisions"]
+    )
+
+
+@pytest.mark.parametrize("count", [1, 2, 3])
+def test_projection_repeat_count_includes_undecided_occurrences(
+    fake_media: tuple[Path, Path],
+    count: int,
+) -> None:
+    takes_path, video_path = fake_media
+    takes = _performance_fixture()
+    takes["rows"][5]["script"] = takes["rows"][2]["script"]
+    takes_path.write_text(json.dumps(takes), encoding="utf-8")
+    approvals = choose_approval(
+        takes_path,
+        video_path,
+        "row-3",
+        "temp_voice",
+        hash_video=lambda _: SHA,
+    )
+    a, b, c, d, e, f = takes["rows"]
+    current = _reanalyzed(takes, [a, b, d, *([c, f, c][:count]), e])
+    report = approved_performance(current, approvals, SHA)
+    repeated = report["rows"][3 : 3 + count]
+    if count == 2:
+        assert [r["state"] for r in repeated] == ["temp_voice", "undecided"]
+        assert report["orphanedDecisions"] == []
+    else:
+        assert all(r["state"] == "needs_another_look" for r in repeated)
+        assert all("occurrence count changed" in r["reason"] for r in repeated)
+        assert report["orphanedDecisions"][0]["scriptChange"]["kind"] == "ambiguous"
+        assert not project_decisions(current, approvals).keys
+
+
+def test_projection_conflicting_saved_contexts_never_selects_newest(
+    fake_media: tuple[Path, Path],
+) -> None:
+    takes_path, video_path = fake_media
+    takes = _performance_fixture()
+    takes_path.write_text(json.dumps(takes), encoding="utf-8")
+    approvals = choose_approval(
+        takes_path, video_path, "row-1", "take", take="60:120", hash_video=lambda _: SHA
+    )
+    a, b, c, d, e, f = takes["rows"]
+    current = _reanalyzed(takes, [b, a, c, d, e, f])
+    takes_path.write_text(json.dumps(current), encoding="utf-8")
+    # A pre-fix v1 sidecar could contain two individually valid decisions
+    # for the same logical passage under different positional storage keys.
+    decision = {
+        "state": "temp_voice",
+        "passage": {
+            "rowId": "row-2",
+            "rowNumber": 2,
+            "script": a["script"],
+            "rowContext": row_context(current),
+        },
+    }
+    approvals["revision"] += 1
+    approvals["decisions"]["row-2"] = decision
+    approvals["history"].append(
+        {
+            "revision": 2,
+            "at": approvals["history"][0]["at"],
+            "operation": "choose",
+            "rowId": "row-2",
+            "before": None,
+            "after": decision,
+        }
+    )
+    validate_approvals(approvals)
+    takes_path.with_name("approvals.json").write_text(
+        json.dumps(approvals), encoding="utf-8"
+    )
+    report = approved_performance(current, approvals, SHA)
+    assert report["rows"][1]["state"] == "needs_another_look"
+    assert "conflicting saved passage" in report["rows"][1]["reason"]
+    assert not project_decisions(current, approvals).keys
+    assert len(report["orphanedDecisions"]) == 2
+    assert "active" not in report["rows"][1]
+    with pytest.raises(ApprovalError, match="no prior proven"):
+        undo_approval(takes_path, video_path, "row-2", hash_video=lambda _: SHA)
+    resolved = choose_approval(
+        takes_path, video_path, "row-2", "needs_pickup", hash_video=lambda _: SHA
+    )
+    assert resolved["history"][:-1] == approvals["history"]
+    assert (
+        approved_performance(current, resolved, SHA)["rows"][1]["state"]
+        == "needs_pickup"
+    )
+    moved = _reanalyzed(current, [a, b, c, d, e, f])
+    assert (
+        approved_performance(moved, resolved, SHA)["rows"][0]["state"] == "needs_pickup"
+    )
+    restored = undo_approval(takes_path, video_path, "row-2", hash_video=lambda _: SHA)
+    assert restored["decisions"] == approvals["decisions"]
+    assert not project_decisions(current, restored).keys
+
+
+def test_projection_alternate_from_disagreeing_roster_is_not_build_ready(
+    fake_media: tuple[Path, Path],
+) -> None:
+    _, _, takes, approvals = _approved_fixture(fake_media)
+    decision = approvals["decisions"]["row-2"]
+    alternate = decision["alternates"][0]
+    alternate["script"] = takes["rows"][2]["script"]
+    alternate["rowContext"][1][1] = alternate["script"]
+    alternate["rowContext"][2][1] = takes["rows"][1]["script"]
+    next(event for event in approvals["history"] if event["rowId"] == "row-2")[
+        "after"
+    ] = copy.deepcopy(decision)
+    report = approved_performance(takes, approvals, SHA)
+    assert report["rows"][1]["state"] == "needs_another_look"
+    assert report["rows"][2]["state"] == "needs_another_look"
+    assert "identities disagree" in report["rows"][1]["reason"]
+    assert not {"active", "alternates"} & report["rows"][1].keys()
+    assert not {"row-2", "row-3"} & project_decisions(takes, approvals).keys.keys()
+    assert all(
+        o["scriptChange"]["kind"] == "ambiguous" for o in report["orphanedDecisions"]
+    )
+    assert report["possibleAbruptJoins"] == []
 
 
 def test_join_warning_uses_actual_approved_trim_and_not_jump_cut_preference(
@@ -1075,7 +1534,7 @@ def test_non_take_decision_is_not_retargeted_after_script_edit_and_legacy_is_sta
     report = approved_performance(edited, approvals, SHA)
     assert report["rows"][2]["state"] == "needs_another_look"
     assert report["rows"][2]["previousState"] == "temp_voice"
-    assert report["rows"][2]["reason"] == "script passage order or wording changed"
+    assert report["rows"][2]["reason"] == "script passage wording changed"
     assert "active" not in report["rows"][2]
     assert sidecar.read_bytes() == before
 
@@ -1150,3 +1609,154 @@ def test_atomic_write_failure_does_not_replace_valid_decision(
         choose_approval(takes_path, video_path, "row-1", "needs_pickup")
     assert path.read_bytes() == baseline
     assert list(takes_path.parent.glob(".approvals-*")) == []
+
+
+def test_choose_undo_after_swap_uses_logical_key(
+    fake_media: tuple[Path, Path],
+) -> None:
+    path, video, takes, initial = _approved_fixture(fake_media)
+    a, b, *rest = takes["rows"]
+    current = _reanalyzed(takes, [b, a, *rest])
+    path.write_text(json.dumps(current), encoding="utf-8")
+    chosen = choose_approval(
+        path, video, "row-1", "temp_voice", hash_video=lambda _: SHA
+    )
+    assert chosen["history"][:-1] == initial["history"]
+    assert chosen["decisions"]["row-1"] == initial["decisions"]["row-1"]
+    assert project_decisions(current, chosen).keys["row-1"] == "row-2"
+    assert chosen["decisions"]["row-2"]["state"] == "temp_voice"
+    raw = path.with_name("approvals.json").read_bytes()
+    assert (
+        choose_approval(path, video, "row-1", "temp_voice", hash_video=lambda _: SHA)
+        == chosen
+    )
+    assert path.with_name("approvals.json").read_bytes() == raw
+    undone = undo_approval(path, video, "row-1", hash_video=lambda _: SHA)
+    assert undone["decisions"] == initial["decisions"]
+    assert validate_approvals(undone) == undone
+    assert project_decisions(current, undone).keys["row-2"] == "row-1"
+
+
+def test_insert_collision_and_undo_only_explicit_choice(
+    fake_media: tuple[Path, Path],
+) -> None:
+    path, video, takes, initial = _approved_fixture(fake_media)
+    current = _reanalyzed(takes, ["New introduction", *takes["rows"]])
+    path.write_text(json.dumps(current), encoding="utf-8")
+    with pytest.raises(ApprovalError):
+        undo_approval(path, video, "row-1", hash_video=lambda _: SHA)
+    chosen = choose_approval(
+        path, video, "row-1", "needs_pickup", hash_video=lambda _: SHA
+    )
+    assert all(chosen["decisions"][k] == v for k, v in initial["decisions"].items())
+    key = project_decisions(current, chosen).keys["row-1"]
+    assert key != "row-1"
+    assert chosen["decisions"][key]["state"] == "needs_pickup"
+    undone = undo_approval(path, video, "row-1", hash_video=lambda _: SHA)
+    assert undone["decisions"] == initial["decisions"]
+    assert "row-1" not in project_decisions(current, undone).keys
+
+
+def test_duplicate_count_changed_explicit_choices_remain_independent(
+    fake_media: tuple[Path, Path],
+) -> None:
+    path, video = fake_media
+    takes = _performance_fixture()
+    a, _b, c, d, e, f = takes["rows"]
+    takes = _reanalyzed(takes, [a, c, c, d, e, f])
+    path.write_text(json.dumps(takes), encoding="utf-8")
+    original = choose_approval(
+        path, video, "row-2", "temp_voice", hash_video=lambda _: SHA
+    )
+    current = _reanalyzed(takes, [a, c, c, c, d, e, f])
+    path.write_text(json.dumps(current), encoding="utf-8")
+    with pytest.raises(ApprovalError):
+        undo_approval(path, video, "row-2", hash_video=lambda _: SHA)
+    chosen = choose_approval(
+        path, video, "row-2", "needs_pickup", hash_video=lambda _: SHA
+    )
+    assert chosen["decisions"]["row-2"] == original["decisions"]["row-2"]
+    assert [
+        r["state"] for r in approved_performance(current, chosen, SHA)["rows"][1:4]
+    ] == ["needs_pickup", "needs_another_look", "needs_another_look"]
+    chosen = choose_approval(
+        path, video, "row-3", "no_spoken_line", hash_video=lambda _: SHA
+    )
+    chosen = choose_approval(
+        path, video, "row-4", "temp_voice", hash_video=lambda _: SHA
+    )
+    projection = project_decisions(current, chosen)
+    assert len({projection.keys[r] for r in ("row-2", "row-3", "row-4")}) == 3
+    assert projection.orphans[0]["scriptChange"]["kind"] == "superseded"
+    undone = undo_approval(path, video, "row-3", hash_video=lambda _: SHA)
+    assert [
+        r["state"] for r in approved_performance(current, undone, SHA)["rows"][1:4]
+    ] == ["needs_pickup", "needs_another_look", "temp_voice"]
+
+
+def test_reword_reapprove_then_undo_restores_stale_history(
+    fake_media: tuple[Path, Path],
+) -> None:
+    path, video, takes, initial = _approved_fixture(fake_media)
+    edited = copy.deepcopy(takes)
+    edited["rows"][2]["script"] = "Entirely new narration"
+    path.write_text(json.dumps(edited), encoding="utf-8")
+    with pytest.raises(ApprovalError):
+        undo_approval(path, video, "row-3", hash_video=lambda _: SHA)
+    chosen = choose_approval(
+        path, video, "row-3", "needs_pickup", hash_video=lambda _: SHA
+    )
+    assert chosen["history"][-1]["before"] == initial["decisions"]["row-3"]
+    assert project_decisions(edited, chosen).keys["row-3"] == "row-3"
+    undone = undo_approval(path, video, "row-3", hash_video=lambda _: SHA)
+    assert undone["decisions"] == initial["decisions"]
+    assert (
+        approved_performance(edited, undone, SHA)["rows"][2]["state"]
+        == "needs_another_look"
+    )
+
+
+def test_logical_history_rejects_key_alias_downgrade_and_wrong_undo_context(
+    fake_media: tuple[Path, Path],
+) -> None:
+    path, video, takes, initial = _approved_fixture(fake_media)
+    a, b, *rest = takes["rows"]
+    current = _reanalyzed(takes, [b, a, *rest])
+    path.write_text(json.dumps(current), encoding="utf-8")
+    chosen = choose_approval(
+        path, video, "row-1", "temp_voice", hash_video=lambda _: SHA
+    )
+    assert chosen["schemaVersion"] == "presenter-approvals/2"
+    undone = undo_approval(path, video, "row-1", hash_video=lambda _: SHA)
+    assert undone["decisions"] == initial["decisions"]
+    mutations: tuple[Callable[[Json], object], ...] = (
+        lambda d: d.update(schemaVersion="presenter-approvals/1"),
+        lambda d: d["history"][-1].update(decisionKey="row-02"),
+        lambda d: d["history"][-1].update(rowId="row-2"),
+        lambda d: d["history"][-1].update(rowContext=row_context(takes)),
+        lambda d: d["history"][-1].pop("decisionKey"),
+    )
+    for mutate in mutations:
+        corrupt = copy.deepcopy(undone)
+        mutate(corrupt)
+        with pytest.raises(ApprovalError):
+            validate_approvals(corrupt)
+
+
+def test_cli_collision_reports_selected_current_row(
+    fake_media: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
+    path, video = fake_media
+    takes = _report()
+    choose_approval(path, video, "row-1", "temp_voice")
+    current = _reanalyzed(takes, ["New words", *takes["rows"]])
+    path.write_text(json.dumps(current), encoding="utf-8")
+    args = ["--takes", str(path), "--video", str(video), "--row", "row-1"]
+    assert approval_main(["choose", *args, "--state", "needs-pickup"]) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["rowId"] == "row-1"
+    assert result["decision"]["state"] == "needs_pickup"
+    assert approval_main(["undo", *args]) == 0
+    assert json.loads(capsys.readouterr().out)["decision"] is None
+    doc = load_approvals(path.with_name("approvals.json"))
+    assert doc["decisions"]["row-1"]["state"] == "temp_voice"
