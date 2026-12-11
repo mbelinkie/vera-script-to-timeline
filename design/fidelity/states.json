@@ -2550,6 +2550,58 @@
       ]
     },
     {
+      "id": "tl1104.authoring-not-available-tip",
+      "design": "tl1104-shell-r3",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "governing": "tl1104-shell-r3",
+      "screen": "TL1104 Header in Authoring",
+      "name": "Invited person hovers Authoring: Not available yet tooltip",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Header in Authoring",
+            "nth": 0
+          }
+        },
+        {
+          "action": "select",
+          "value": "authoring-not-available",
+          "target": {
+            "selector": "[data-hstate]"
+          }
+        },
+        {
+          "action": "hover",
+          "target": {
+            "selector": "[data-mode=\"authoring\"]"
+          }
+        }
+      ]
+    },
+    {
       "id": "tl1104.other-demoted",
       "design": "tl1104-shell-r3",
       "entry": "default",

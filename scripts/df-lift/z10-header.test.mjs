@@ -30,6 +30,7 @@ const fakeDocument = {
       },
       querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
       addEventListener() {},
+      removeEventListener() {},
     };
   },
   addEventListener() {},

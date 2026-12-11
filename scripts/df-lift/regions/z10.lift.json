@@ -27,6 +27,8 @@
         {"name": "failed", "args": ["--state","tl1104.report-failed"]},
         {"name": "offline", "args": ["--state","tl1104.report-offline"]}
       ]
-    }
+    },
+    ["--design","tl1104-shell-r3","--state","tl1104.gear-tooltip","--selector","[data-gear-tip]","--name","z10-gear-tip"],
+    ["--design","tl1104-shell-r3","--state","tl1104.authoring-not-available-tip","--selector","#na-tip","--name","z10-na-tip"]
   ]
 }

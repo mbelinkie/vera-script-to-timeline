@@ -4,6 +4,7 @@ import { regions } from "./regions-index.js";
 import { createRegionRuntime, loadStyles } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits } from "./z50-typing.js";
+import { headerHoldsFocus, releaseHeader } from "./z10-header.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
@@ -32,7 +33,9 @@ async function remount(scriptDocument, restore) {
   await runtime.mount({ ...project, pictures, requestHeaders });
   const next = document.getElementById("next-page-scroller");
   if (next) next.scrollTop = scrollTop;
-  restore();
+  // Someone writing a problem report keeps their place: the script's focus target
+  // (after an undo or a structural edit) never pulls focus out of the open panel.
+  if (!headerHoldsFocus(document)) restore();
 }
 
 async function start() {
@@ -73,6 +76,9 @@ async function start() {
     addEventListener("beforeunload", event => { if (edits.state() && edits.state().save !== "saved") event.preventDefault(); });
   } catch {
     try { runtime.dispose(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }
+    // A real teardown, not a remount: end Report a problem with the project.
+    const header = document.getElementById("next-z10-header");
+    if (header) releaseHeader(header);
     pictures?.dispose();
     pictures = undefined;
     requestHeaders = undefined;
