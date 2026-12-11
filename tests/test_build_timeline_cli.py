@@ -12,8 +12,13 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from issue177_package_fixture import make_package_case
-from vera_timeline_agent import build_timeline_cli, build_timeline_once, studio_spike
+from issue177_package_fixture import PackageCase, make_package_case
+from vera_timeline_agent import (
+    build_timeline_cli,
+    build_timeline_once,
+    quote_box_inputs,
+    studio_spike,
+)
 from vera_timeline_agent.build_compiler_bridge import BlockedBuildReport, BridgeOutput
 from vera_timeline_agent.build_jobs import (
     BuildJobError,
@@ -891,8 +896,11 @@ def test_timing_span_records_elapsed_on_success_and_failure() -> None:
     assert lines[-1] == "Resolve step + check: FAIL (2.00s)"
 
 
-def _package_inputs(tmp_path: Path, *, rate: str = "25fps") -> CompileResult:
-    case = make_package_case(tmp_path / "fixture", rate=rate)
+def _package_inputs(
+    tmp_path: Path, *, rate: str = "25fps", case: PackageCase | None = None
+) -> CompileResult:
+    if case is None:
+        case = make_package_case(tmp_path / "fixture", rate=rate)
     companions = tmp_path / "companions"
     companions.mkdir()
     preparation_file = companions / "preparation-paths.json"
@@ -1053,6 +1061,62 @@ def test_real_package_and_attestation_precede_external_preflight_and_native_buil
     assert (compiled2.output / "row-timeline-map.json").is_file()
     assert first.project_name != result2.project_name
     assert {key: created[key] for key in first_snapshot} == first_snapshot
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "research", [False, True], ids=["onscreen-placeholder", "research-need-to-find"]
+)
+def test_prepared_quote_placeholder_attests_before_resolve_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, research: bool
+) -> None:
+    from test_quote_box_package import _compile_intentional_quote_case
+
+    monkeypatch.setattr(
+        quote_box_inputs,
+        "verify_installed_quote_box_setting",
+        lambda path=None: tmp_path / "EV24 Quote Box.setting",
+    )
+    case = make_package_case(tmp_path / "fixture", scenario="quote-background")
+    result = _compile_intentional_quote_case(case, research=research)
+    compiled = _package_inputs(tmp_path, case=case)
+    report = result["report"]
+    assert len(report["diagnostics"]) == 3
+    assert {row["code"] for row in report["diagnostics"]} == {"VISUAL_UNDEFINED"}
+    assert [row["kind"] for row in report["recoveryActions"]] == ["repair_document"]
+    assert report["manualCompletionItems"] == []
+    connections: list[str] = []
+    stages: list[str] = []
+
+    def connect() -> object:
+        package = compiled.output / "package"
+        attestation = compiled.output / "v2-attestation.json"
+        verified = verify_v2_package(package)
+        assert verified.event_count == len(result["manifest"]["events"])
+        checked = load_verified_package_v2(
+            attestation, hash_file(attestation).removeprefix("sha256:")
+        )
+        assert checked.attestation["status"] == "ready_to_import"
+        assert checked.manifest == result["manifest"]
+        retained = package / "Builds" / verified.build_id / "build-report.json"
+        assert retained.read_bytes() == compiled.report.read_bytes()
+        assert stages[:2] == ["package", "attest"]
+        connections.append("verified")
+        raise NeedsAction("controlled connector: no Resolve")
+
+    def native_workflow(*args: Any, **kwargs: Any) -> Any:
+        pytest.fail("native workflow must not run")
+
+    monkeypatch.setattr(build_timeline_once, "_external_resolve", connect)
+    monkeypatch.setattr(
+        build_timeline_once, "run_workflow_delivery_v2", native_workflow
+    )
+    with pytest.raises(NeedsAction, match="controlled connector: no Resolve"):
+        deliver_compiled(
+            compiled,
+            timings=StageTimings(emit=lambda line: stages.append(line.split(":")[0])),
+        )
+    assert connections == ["verified"]
 
 
 def test_resolve_step_plus_check_includes_preflight_and_readback_not_packaging(

@@ -11,13 +11,22 @@ from uuid import uuid4
 
 import opentimelineio as otio  # type: ignore[import-untyped]
 import pytest
-from issue177_package_fixture import _refresh_document_closure, make_package_case
+from issue177_package_fixture import (
+    _refresh_document_closure,
+    _stable_id,
+    make_package_case,
+    set_quote_background_intentional,
+)
 from PIL import Image
 from vera_timeline_agent import quote_box_inputs
 from vera_timeline_agent.build_compiler_bridge import BlockedBuildReport, invoke_bridge
 from vera_timeline_agent.build_jobs import BuildJobError
+from vera_timeline_agent.narration.models import canonical_json_bytes
 from vera_timeline_agent.native_image_motion import native_still_stem
-from vera_timeline_agent.placeholder_slate import transparent_graphic_carrier
+from vera_timeline_agent.placeholder_slate import (
+    render_placeholder_slate,
+    transparent_graphic_carrier,
+)
 from vera_timeline_agent.quote_template_registry import (
     QuoteInstallIdentity,
     QuoteProbeEvidence,
@@ -32,6 +41,7 @@ from vera_timeline_agent.v2_package import (
     DELIVERY_VIEW_FILENAME,
     OTIO_FILENAME,
     V2PackageError,
+    _validate_report_semantics,
     verify_v2_package,
 )
 from vera_timeline_agent.workflow_v2_cli import attest_package_v2
@@ -39,6 +49,57 @@ from vera_timeline_agent.workflow_v2_cli import attest_package_v2
 QUOTE_BOX_SHA256 = (
     "sha256:b089282e6ccab68426eb5f0b39168cb11c051e6798cbe08230b41bf640ff3754"
 )
+
+
+@pytest.mark.parametrize("research", [False, True])
+def test_quote_slate_report_counts_exact_disposition(research: bool) -> None:
+    event: dict[str, Any] = {
+        "eventId": "slate",
+        "kind": "placeholder",
+        "trackId": "picture",
+        "recordRange": {"startFrame": 0, "endFrame": 48},
+        "provenance": {"sourceId": None},
+        "pictureTreatment": {
+            "kind": "slate",
+            "purpose": "unresolved" if research else "intentional",
+        },
+    }
+    manifest = {"events": [event], "preparationBindings": []}
+    result: dict[str, Any] = {
+        "eventId": "slate",
+        "kind": "placeholder",
+        "trackId": "picture",
+        "recordRange": event["recordRange"],
+        "sourceId": None,
+        "disposition": "placeholder" if research else "placed",
+    }
+    report: dict[str, Any] = {
+        "eventResults": [result],
+        "diagnostics": [],
+        "recoveryActions": [],
+        "mediaPreparation": {"status": "not_required", "requirements": []},
+        "summary": {
+            "eventCount": 1,
+            "placedCount": int(not research),
+            "placeholderCount": int(research),
+            "blockedCount": 0,
+            "diagnosticCount": 0,
+            "manualCompletionCount": 0,
+            "recoveryActionCount": 0,
+        },
+    }
+    validated = {"slate"} if research else set()
+    _validate_report_semantics(manifest, report, {}, set(), validated)
+    if research:
+        with pytest.raises(V2PackageError, match="lacks a validated Research quote"):
+            _validate_report_semantics(manifest, report, {}, set(), set())
+    result["disposition"] = "placed" if research else "placeholder"
+    with pytest.raises(V2PackageError, match="does not exactly cover event"):
+        _validate_report_semantics(manifest, report, {}, set(), validated)
+    result["disposition"] = "placeholder" if research else "placed"
+    report["summary"]["placeholderCount"] = int(not research)
+    with pytest.raises(V2PackageError, match="summary does not describe"):
+        _validate_report_semantics(manifest, report, {}, set(), validated)
 
 
 @pytest.fixture
@@ -75,6 +136,102 @@ def _compile_case(case: Any) -> dict[str, Any]:
     case.manifest_path.write_bytes(result["manifestJson"].encode("utf-8"))
     case.report_path.write_bytes(result["reportJson"].encode("utf-8"))
     return result
+
+
+def _compile_intentional_quote_case(
+    case: Any, *, research: bool = False
+) -> dict[str, Any]:
+    set_quote_background_intentional(case, research=research)
+    text = "Find a picture for this Research quote." if research else "Need to Find"
+    compiled = _compile_case(case)
+    manifest = compiled["manifest"]
+    (slate,) = [event for event in manifest["events"] if event["kind"] == "placeholder"]
+    assert slate["pictureTreatment"] == {
+        "kind": "slate",
+        "purpose": "unresolved" if research else "intentional",
+        "text": text,
+    }
+    path = case.document_path.parent / "need-to-find.png"
+    path.write_bytes(
+        render_placeholder_slate(
+            text,
+            manifest["timeline"]["width"],
+            manifest["timeline"]["height"],
+        )
+    )
+    case.media_paths[f"event:{slate['eventId']}"] = path
+    return compiled
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(
+    "research", [False, True], ids=["onscreen-placeholder", "research-need-to-find"]
+)
+def test_intentional_quote_background_packages_and_verifies(
+    quote_case: Any, research: bool
+) -> None:
+    compiled = _compile_intentional_quote_case(quote_case, research=research)
+    message = (
+        "Quote box background still needs a picture."
+        if research
+        else "Quote box background is an intentional Need to Find placeholder."
+    )
+    manifest, report = compiled["manifest"], compiled["report"]
+    quotes = [event for event in manifest["events"] if event["kind"] == "quote_box"]
+    assert len(quotes) == 3
+    assert len(report["diagnostics"]) == 3
+    assert all(
+        row["code"] == "VISUAL_UNDEFINED"
+        and row["severity"] == "warning"
+        and row["message"] == message
+        and row["recoveryActionKinds"] == ["repair_document"]
+        for row in report["diagnostics"]
+    )
+    assert report["recoveryActions"] == [
+        {
+            "kind": "repair_document",
+            "documentId": manifest["document"]["documentId"],
+            "entity": {
+                "kind": "document",
+                "id": manifest["document"]["documentId"],
+                "path": "document",
+            },
+            "instruction": "Repair the authored source and compile again.",
+        }
+    ]
+    assert report["manualCompletionItems"] == []
+    (slate,) = [event for event in manifest["events"] if event["kind"] == "placeholder"]
+    (slate_result,) = [
+        row for row in report["eventResults"] if row["eventId"] == slate["eventId"]
+    ]
+    assert slate_result["disposition"] == ("placeholder" if research else "placed")
+    assert report["summary"]["placeholderCount"] == int(research)
+    assert report["summary"]["placedCount"] == len(manifest["events"]) - int(research)
+    built = quote_case.build()
+    assert verify_v2_package(built.project_root).event_count == len(manifest["events"])
+    retained = (
+        built.project_root / BUILD_DIRECTORY / built.build_id / "build-report.json"
+    )
+    assert json.loads(retained.read_bytes()) == report
+
+
+@pytest.mark.slow
+def test_package_refuses_quote_warning_for_unowned_overlay(quote_case: Any) -> None:
+    compiled = _compile_intentional_quote_case(quote_case)
+    report = copy.deepcopy(compiled["report"])
+    warning = report["diagnostics"][0]
+    overlay_id = str(uuid4())
+    warning["entity"]["id"] = overlay_id
+    warning["id"] = _stable_id(
+        f"VISUAL_UNDEFINED:overlay_event:{overlay_id}:"
+        f"quoteBox/backgroundPayloadId:{warning['message']}"
+    )
+    report["diagnostics"].sort(
+        key=lambda row: (row["code"], row["entity"]["id"], row["id"])
+    )
+    quote_case.report_path.write_bytes(canonical_json_bytes(report))
+    with pytest.raises(V2PackageError, match="non-canonical quote background warning"):
+        quote_case.build()
 
 
 def test_adjacent_quote_rows_package_one_continuous_still(quote_case: Any) -> None:
@@ -542,3 +699,63 @@ def test_still_credit_compiles_packages_and_verifies_real_graphic(
         assert graphic.mode == "RGBA"
         assert graphic.getchannel("A").getextrema() == (0, 255)
     assert attest_package_v2(built.project_root, tmp_path / "attestation.json").exists()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("moved", [False, True], ids=["removed", "later-slot"])
+def test_quote_without_covering_research_background(
+    quote_case: Any, moved: bool
+) -> None:
+    case = quote_case
+    set_quote_background_intentional(case, research=True)
+    document, dependencies, manifest, report = [
+        json.loads(path.read_text())
+        for path in (
+            case.document_path,
+            case.dependencies_path,
+            case.manifest_path,
+            case.report_path,
+        )
+    ]
+    block = document["activeDraft"]["blocks"][0]
+    overlays = block["overlayEvents"]
+    slots = block["primaryVisualSequence"]["slots"]
+    if moved:
+        later = copy.deepcopy(slots[0])
+        later.update(
+            id=str(uuid4()),
+            relation={"kind": "sequential"},
+            boundaryBefore={
+                "kind": "spoken_word",
+                "anchor": overlays[1]["timing"]["start"]["anchor"],
+            },
+        )
+        slots.append(later)
+    slots[0]["payload"].update(
+        payloadId=str(uuid4()),
+        pictureKind="intentional_placeholder",
+        source={"kind": "intentional_placeholder", "text": "Opening"},
+    )
+    del overlays[1:]
+    _refresh_document_closure(document, dependencies, manifest, report)
+    case.document_path.write_bytes(canonical_json_bytes(document))
+    case.dependencies_path.write_bytes(canonical_json_bytes(dependencies))
+    result = _compile_case(case)
+    assert result["report"]["diagnostics"] == []
+    assert result["report"]["summary"]["placeholderCount"] == int(moved)
+    timeline = result["manifest"]["timeline"]
+    for event in result["manifest"]["events"]:
+        if event["kind"] == "placeholder":
+            path = case.document_path.parent / (event["eventId"] + ".png")
+            path.write_bytes(
+                render_placeholder_slate(
+                    event["pictureTreatment"]["text"],
+                    timeline["width"],
+                    timeline["height"],
+                )
+            )
+            case.media_paths["event:" + event["eventId"]] = path
+    built = case.build()
+    assert verify_v2_package(built.project_root).event_count == len(
+        result["manifest"]["events"]
+    )

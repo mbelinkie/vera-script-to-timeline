@@ -272,9 +272,11 @@ def _append_report_event(manifest: Json, report: Json, event: Json) -> None:
     manifest["events"].append(event)
     report["eventResults"].append(_report_event(event))
     report["summary"]["eventCount"] = len(manifest["events"])
-    report["summary"]["placedCount"] = len(report["eventResults"])
+    report["summary"]["placedCount"] = sum(
+        item["disposition"] == "placed" for item in report["eventResults"]
+    )
     report["summary"]["placeholderCount"] = sum(
-        item["kind"] == "placeholder" for item in manifest["events"]
+        item["disposition"] == "placeholder" for item in report["eventResults"]
     )
 
 
@@ -677,6 +679,68 @@ class PackageCase:
             media_paths=self.media_paths,
             preparation_paths=self.preparation_paths,
         )
+
+
+def set_quote_background_intentional(
+    case: PackageCase, *, research: bool = False
+) -> None:
+    """Replace the held image with its authored Need to Find card before compiling."""
+    document, dependencies, manifest, report = [
+        json.loads(path.read_text())
+        for path in (
+            case.document_path,
+            case.dependencies_path,
+            case.manifest_path,
+            case.report_path,
+        )
+    ]
+    block = document["activeDraft"]["blocks"][0]
+    payload = block["primaryVisualSequence"]["slots"][0]["payload"]
+    payload_id = payload["payloadId"]
+    if research:
+        payload.update(
+            pictureKind="unresolved_visual",
+            source={
+                "kind": "unresolved_visual",
+                "description": "Find a picture for this Research quote.",
+            },
+        )
+        for overlay in block["overlayEvents"]:
+            if overlay.get("quoteBox", {}).get("backgroundPayloadId") == payload_id:
+                overlay["quoteBox"].update(
+                    researchProjectId=_stable_id("research-project"),
+                    researchSourceId=_stable_id(f"research-source:{overlay['id']}"),
+                    researchQuoteUseId=_stable_id(f"research-use:{overlay['id']}"),
+                    researchQuoteVersion=1,
+                )
+    else:
+        payload.update(
+            pictureKind="intentional_placeholder",
+            source={"kind": "intentional_placeholder", "text": "Need to Find"},
+        )
+    (occurrence,) = [
+        row
+        for row in dependencies["occurrenceResolutions"]
+        if row["payloadId"] == payload_id
+    ]
+    requirement = occurrence["preparedMediaRequirementKey"]
+    dependencies["occurrenceResolutions"].remove(occurrence)
+    dependencies["preparedMedia"] = [
+        row
+        for row in dependencies["preparedMedia"]
+        if row["requirementKey"] != requirement
+    ]
+    case.preparation_paths.pop(requirement)
+    (source,) = [
+        row
+        for row in manifest["sources"]
+        if row.get("preparationRequirementKey") == requirement
+    ]
+    for prefix in ("source:", "original:"):
+        case.media_paths.pop(prefix + source["id"])
+    _refresh_document_closure(document, dependencies, manifest, report)
+    _write_json(case.document_path, document)
+    _write_json(case.dependencies_path, dependencies)
 
 
 def make_package_case(
