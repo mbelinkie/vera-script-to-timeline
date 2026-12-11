@@ -60,7 +60,7 @@ export async function handleLibraryBadgeCounts(
     // authorization and project selection bounded to the start/end of this
     // request, not every quote page in a potentially large catalog.
     const visibleIds = visible.map(({ id }) => id.toLowerCase()).sort();
-    const clips = footageCatalogCards(footageId, (await catalog.clips(footageId)).map(projectClip), uses);
+    const clips = footageCatalogCards(footageId, (await catalog.clips(footageId)).map(clip => projectClip(clip)), uses);
     if (clips === null) return unavailable();
     const quotes: ReturnType<typeof publicResearchQuote>[] = [];
     let offset = 0;
