@@ -28,10 +28,12 @@ const ACCEPTED = {
 const inputs = await loadFidelityInputs();
 const z32 = inputs.exceptions.exceptions.filter((exception) => exception.region.startsWith("s03.dfz-z32-"));
 
-test("the still card is locked; unpicked, hold and the Viewer state stay pending", () => {
+test("every z32 region stays pending", () => {
   const regions = inputs.regions.regions.filter((region) => region.id.startsWith("s03.dfz-z32-"));
   assert.deepEqual(Object.fromEntries(regions.map((region) => [region.id, region.status])), {
-    "s03.dfz-z32-still.default": "locked",
+    // Identical in the Linux container at 1280x800, but CI's runner shows 32 px and one
+    // structure difference there (on main too, 2026-12-11), so it cannot lock yet.
+    "s03.dfz-z32-still.default": "pending",
     // The app card is 36 px taller at 1024x768 (it keeps its focus look); a size difference
     // waits on the exact-size design check (#1449).
     "s03.dfz-z32-unpicked.default": "pending",
