@@ -56,7 +56,7 @@ export function settingsFor(projectId: string, id = randomUUID()) {
   };
 }
 
-export async function harness() {
+export async function harness(quoteTemplates?: ConstructorParameters<typeof ProjectDocumentService>[2]) {
   const db = new PGlite();
   await db.waitReady;
   await applyProjectAuthorizationMigration(db);
@@ -67,7 +67,7 @@ export async function harness() {
   await applyProjectSubtitleCopiesMigration(db);
   const pool: SqlPool = { connect: async () => db };
   const auth = new ProjectAuthorizationService(pool);
-  const service = new ProjectDocumentService(pool, auth);
+  const service = new ProjectDocumentService(pool, auth, quoteTemplates);
   const owner = await auth.resolveActor({ issuer: "https://trusted.suite.test", subject: "owner" });
   const editor = await auth.resolveActor({ issuer: "https://trusted.suite.test", subject: "editor" });
   const viewer = await auth.resolveActor({ issuer: "https://trusted.suite.test", subject: "viewer" });
