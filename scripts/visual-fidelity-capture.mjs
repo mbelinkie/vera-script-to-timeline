@@ -29,6 +29,7 @@ import {
   exceptionsFor,
   loadFidelityInputs,
   maskRectangles,
+  nextAppViewport,
   stageDesign,
   verifyReferences,
 } from "./visual-fidelity.mjs";
@@ -538,7 +539,9 @@ async function openApp(browser, appStorage, app, region, viewportName, plan) {
 export const NEXT_READY_TIMEOUT_MS = 90_000;
 
 async function openAppState(page, app, region, viewport, viewportName, plan) {
-  await page.setViewportSize({ width: viewport.width, height: viewport.height });
+  // /next/ has no window strip (Q2): it opens at the size of what is below r36's strip.
+  await page.setViewportSize(region.app.state === "next-project" ? nextAppViewport(viewportName) :
+    { width: viewport.width, height: viewport.height });
   await installClock(page);
   if (region.app.state === "new-project") {
     await page.goto(app.origin, { waitUntil: "load" });

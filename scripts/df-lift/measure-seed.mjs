@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { URL } from "node:url";
-import { REPOSITORY_ROOT, VIEWPORTS, designSideOf, stageDesign } from "../visual-fidelity.mjs";
+import { REPOSITORY_ROOT, designSideOf, nextAppViewport, stageDesign } from "../visual-fidelity.mjs";
 import { measureCapturedRegion, measurePairs, revealWhole, withMeasurementState } from "./measure-region.mjs";
 
 // /next/ sends only same-origin GETs, with one named exception (Producer, 2026-12-08,
@@ -155,7 +155,7 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
             const errors = [];
             next.on("pageerror", error => errors.push(error.message));
             try {
-              await next.setViewportSize(VIEWPORTS[viewport]);
+              await next.setViewportSize(nextAppViewport(viewport));
               const url = new URL("/next/", origin);
               url.searchParams.set("project", projectId);
               for (const [key, value] of Object.entries(plan.query ?? {})) url.searchParams.set(key, value);

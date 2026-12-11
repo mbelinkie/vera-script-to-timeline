@@ -1,0 +1,14 @@
+/* DF-13 (#1137): the frame without r36's window strip. The Producer dropped the strip (#692 F2,
+   Q2): a real browser tab has none, so the frame fills the window, and in a window the size of
+   what is below r36's strip (1280×770, 1024×738) every row inside has r36's height. The generated
+   foundation keeps the design's whole-window height (800 px / 768 px); this hand-written rule
+   follows it, so it wins at both sizes. */
+#next-frame {
+  height: 100vh;
+}
+
+/* The page's live status line only takes room while it has something to say (loading, a failed
+   read, a save message). Empty, its paragraph margins pushed the body row 32 px down. */
+#next-status:empty {
+  display: none;
+}

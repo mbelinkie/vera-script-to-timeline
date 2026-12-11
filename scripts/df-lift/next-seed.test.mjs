@@ -7,7 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { chromium } from "playwright";
 import { seedId } from "../seed-design-script.mjs";
-import { loadFidelityInputs, stageDesign,
+import { loadFidelityInputs, nextAppViewport, stageDesign,
   REPOSITORY_ROOT, VIEWPORTS } from "../visual-fidelity.mjs";
 import { LAUNCH_ARGS,
   startStaticServer, STAGING_ROOT } from "../visual-fidelity-capture.mjs";
@@ -182,6 +182,19 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
 
             await checks.run("afterLoad", { ...ctx, viewport, receipt, reload, size });
             assert.deepEqual(await next.locator(frame).boundingBox().then(({ width, height }) => ({ width, height })), size);
+            if (!reload) {
+              // Q2 (#692 F2): r36's 30 px window strip is dropped. In a window the size of what is
+              // below it, the frame fills the window, the empty status line takes no room, and the
+              // page scroller is r36's height (610.42 px / 580.42 px tall), not 2 px shorter.
+              const window = nextAppViewport(viewport);
+              await next.setViewportSize(window);
+              assert.deepEqual(await next.locator(frame).boundingBox().then(({ width, height }) => ({ width, height })), window);
+              assert.equal(await next.locator("#next-status").innerText(), "");
+              assert.equal((await next.locator("#next-status").boundingBox())?.height ?? 0, 0, "empty status takes no room");
+              const scrollerHeight = (await next.locator("#next-page-scroller").boundingBox()).height;
+              assert.equal(Math.round(scrollerHeight), viewport === "1280x800" ? 610 : 580, "page scroller is r36's height");
+              await next.setViewportSize(size);
+            }
             for (const suffix of ["", "/document"]) {
               assert.ok(responses.some((res) => res.url === origin + "/authoring/projects/" + projectId + suffix && res.status === 200),
                 "real project read response " + suffix);
