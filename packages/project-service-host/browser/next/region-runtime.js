@@ -7,7 +7,8 @@ export function orderedStyles(regions) {
     if (typeof region.id !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(region.id) || ids.has(region.id)
       || typeof region.mount !== "function"
       || (region.prepare !== undefined && typeof region.prepare !== "function")
-      || (region.read !== undefined && typeof region.read !== "function")) {
+      || (region.read !== undefined && typeof region.read !== "function")
+      || (region.release !== undefined && typeof region.release !== "function")) {
       throw new Error("Invalid or duplicate region: " + region.id);
     }
     ids.add(region.id);
@@ -80,7 +81,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
   const slots = new Map();
   const disposals = [];
   const resizes = [];
-  let mounted = false;
+  let mounted = false, closed = false;
   const resize = () => { for (const render of resizes) render(); };
   const ctx = {
     document, frame, compact, params, slots, edits,
@@ -143,6 +144,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
       return Promise.all(templates.map(template => loadStateStyles(document, template))).then(() => undefined);
     },
     mount(savedProject) {
+      if (closed) throw new Error("Regions are closed");
       if (mounted) throw new Error("Regions already mounted");
       ctx.savedProject = savedProject;
       compact.addEventListener("change", resize);
@@ -162,5 +164,17 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
       return Promise.allSettled(reads).then(() => undefined);
     },
     dispose,
+    // A real teardown (the page will not mount again), unlike a remount's dispose:
+    // clean up, then let each region release what it keeps across remounts.
+    close() {
+      if (closed) return;
+      closed = true;
+      const errors = [];
+      try { dispose(); } catch (error) { errors.push(error); }
+      for (const region of regions) {
+        try { region.release?.(ctx); } catch (error) { errors.push(error); }
+      }
+      if (errors.length) throw new AggregateError(errors, "Region release failed");
+    },
   };
 }
