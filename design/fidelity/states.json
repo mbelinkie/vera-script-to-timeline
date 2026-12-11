@@ -911,6 +911,193 @@
       ]
     },
     {
+      "id": "s03.comments.discussion",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Comment discussion open",
+      "governing": "s03-r29",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-cmt-view-btn]"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-cmt-item]",
+            "nth": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "s03.comments.reply",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Comment reply typed",
+      "governing": "s03-r29",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-cmt-view-btn]"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-cmt-item]",
+            "nth": 0
+          }
+        },
+        {
+          "action": "press",
+          "target": {
+            "selector": "[data-cmt-composer]"
+          },
+          "key": "Shift+A"
+        },
+        {
+          "action": "press",
+          "target": {
+            "selector": "[data-cmt-composer]"
+          },
+          "key": "g"
+        },
+        {
+          "action": "press",
+          "target": {
+            "selector": "[data-cmt-composer]"
+          },
+          "key": "r"
+        },
+        {
+          "action": "press",
+          "target": {
+            "selector": "[data-cmt-composer]"
+          },
+          "key": "e"
+        },
+        {
+          "action": "press",
+          "target": {
+            "selector": "[data-cmt-composer]"
+          },
+          "key": "e"
+        },
+        {
+          "action": "press",
+          "target": {
+            "selector": "[data-cmt-composer]"
+          },
+          "key": "d"
+        },
+        {
+          "action": "press",
+          "target": {
+            "selector": "[data-cmt-composer]"
+          },
+          "key": "."
+        }
+      ]
+    },
+    {
+      "id": "s03.comments.resolved",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Comment thread resolved",
+      "governing": "s03-r29",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-cmt-view-btn]"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-cmt-item]",
+            "nth": 0
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-cmt-resolve]"
+          }
+        }
+      ]
+    },
+    {
       "id": "s03.sorting",
       "design": "s03-r36",
       "entry": "default",

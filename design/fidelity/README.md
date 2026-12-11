@@ -56,6 +56,12 @@ The sources are kept in three ways:
   `~/.local/share/vera/design-archive/claude-design-export-2026-12-03.zip`.
   Research r14 is cited this way; it belongs in the Research repository.
 
+A zipped design can also carry **supplements**: committed files it loads at run
+time that its handoff zip left out. They are hash-locked like members and staged
+beside the design at `stageAs`, so the design's own import finds them; they can
+never replace a locked member. r36 has one: `S03 Comment Discussion r32`, the
+comment discussion view (`docs/prototypes/issue-59/r36/supplement`, #1165).
+
 Some locked files are Markdown under `docs/`: the two export `README.md` files,
 and `S03 spec.md` and `S03 design decisions.md` in `docs/prototypes/issue-125/r29/`.
 A change to any locked path always takes the full CI route, so `fidelity:verify`
