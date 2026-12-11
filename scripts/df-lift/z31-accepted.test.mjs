@@ -5,7 +5,7 @@
 // locking a z31 region fails here first.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { loadFidelityInputs } from "../visual-fidelity.mjs";
+import { exceptionsFor, loadFidelityInputs } from "../visual-fidelity.mjs";
 
 const APPROVAL = "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690";
 const NRQ30 = "s03.dfz-z31-nrq30.default";
@@ -32,7 +32,8 @@ const HEADLINE = { x: 128, y: 37, width: 116, height: 30 };
 const inside = (r, box) => r.x >= box.x && r.y >= box.y && r.x + r.width <= box.x + box.width && r.y + r.height <= box.y + box.height;
 
 const inputs = await loadFidelityInputs();
-const z31 = inputs.exceptions.exceptions.filter((exception) => exception.region.startsWith("s03.dfz-z31-"));
+const all = inputs.exceptions.exceptions.filter((exception) => exception.region.startsWith("s03.dfz-z31-"));
+const z31 = all.filter((entry) => !entry.id.startsWith("z31-size-"));
 
 test("every z31 region stays pending: no card is fully explained at both sizes", () => {
   const regions = inputs.regions.regions.filter((region) => region.id.startsWith("s03.dfz-z31-"));
@@ -60,4 +61,30 @@ test("the masks cover only the picture and the headline", () => {
   const byId = Object.fromEntries(z31.map((exception) => [exception.id, exception]));
   for (const r of byId["z31-footage-picture-real-1280"].pixels.rectangles) assert.ok(inside(r, PICTURE));
   for (const r of byId["z31-footage-title-real-1280"].pixels.rectangles) assert.ok(inside(r, HEADLINE));
+});
+
+// CI run 48770785934. The size alone never excuses a pixel or a structural difference.
+test("approved card heights are directional and scoped to the measured viewport", () => {
+  const pairs = [
+    ["fpr1.default", "1024x768", 226, 140, 233],
+    ["fpr2.default", "1024x768", 226, 163, 233],
+    ["fpr3.default", "1024x768", 226, 163, 233],
+    ["nrq30.default", "1024x768", 204, 143, 126],
+    ["fpr1.default", "1280x800", 297, 132, 248],
+    ["fpr2.default", "1280x800", 297, 155, 248],
+    ["fpr3.default", "1280x800", 297, 155, 248],
+  ];
+  assert.equal(all.length, z31.length + pairs.length);
+  for (const [card, viewport, width, design, app] of pairs) {
+    const id = "z31-size-" + card + "-" + viewport;
+    const entry = all.find((item) => item.id === id);
+    assert.ok(entry, id);
+    assert.equal(entry.region, "s03.dfz-z31-" + card);
+    assert.equal(entry.viewport, viewport);
+    assert.deepEqual(entry.approval, { by: "Producer", link: APPROVAL });
+    assert.equal(entry.pixels, undefined);
+    assert.equal(entry.structure, undefined);
+    const allowed = exceptionsFor(inputs.exceptions, entry.region, viewport);
+    assert.deepEqual(allowed.sizes, [{ design: [width, design], app: [width, app] }]);
+  }
 });

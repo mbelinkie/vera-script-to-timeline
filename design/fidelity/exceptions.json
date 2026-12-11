@@ -627,6 +627,90 @@
       }
     },
     {
+      "id": "z31-size-fpr1.default-1024x768",
+      "region": "s03.dfz-z31-fpr1.default",
+      "viewport": "1024x768",
+      "difference": "At 226 px wide, the design is 140 px high and the app is 233 px high.",
+      "reason": "Differences 3 and 4 in #1370. The full logged transcript takes more lines than the per-use excerpt.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [226, 140], "app": [226, 233] }
+    },
+    {
+      "id": "z31-size-fpr2.default-1024x768",
+      "region": "s03.dfz-z31-fpr2.default",
+      "viewport": "1024x768",
+      "difference": "At 226 px wide, the design is 163 px high and the app is 233 px high.",
+      "reason": "Differences 3 and 4 in #1370. The full logged transcript takes more lines than the per-use excerpt.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [226, 163], "app": [226, 233] }
+    },
+    {
+      "id": "z31-size-fpr3.default-1024x768",
+      "region": "s03.dfz-z31-fpr3.default",
+      "viewport": "1024x768",
+      "difference": "At 226 px wide, the design is 163 px high and the app is 233 px high.",
+      "reason": "Differences 3 and 4 in #1370. The full logged transcript takes more lines than the per-use excerpt.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [226, 163], "app": [226, 233] }
+    },
+    {
+      "id": "z31-size-nrq30.default-1024x768",
+      "region": "s03.dfz-z31-nrq30.default",
+      "viewport": "1024x768",
+      "difference": "At 204 px wide, the design is 143 px high and the app is 126 px high.",
+      "reason": "Difference 1 in #1370. The saved title wraps to one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [204, 143], "app": [204, 126] }
+    },
+    {
+      "id": "z31-size-fpr1.default-1280x800",
+      "region": "s03.dfz-z31-fpr1.default",
+      "viewport": "1280x800",
+      "difference": "At 297 px wide, the design is 132 px high and the app is 248 px high.",
+      "reason": "Differences 3 and 4 in #1370. The full logged transcript takes more lines than the per-use excerpt.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [297, 132], "app": [297, 248] }
+    },
+    {
+      "id": "z31-size-fpr2.default-1280x800",
+      "region": "s03.dfz-z31-fpr2.default",
+      "viewport": "1280x800",
+      "difference": "At 297 px wide, the design is 155 px high and the app is 248 px high.",
+      "reason": "Differences 3 and 4 in #1370. The full logged transcript takes more lines than the per-use excerpt.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [297, 155], "app": [297, 248] }
+    },
+    {
+      "id": "z31-size-fpr3.default-1280x800",
+      "region": "s03.dfz-z31-fpr3.default",
+      "viewport": "1280x800",
+      "difference": "At 297 px wide, the design is 155 px high and the app is 248 px high.",
+      "reason": "Differences 3 and 4 in #1370. The full logged transcript takes more lines than the per-use excerpt.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [297, 155], "app": [297, 248] }
+    },
+    {
       "id": "z31-footage-title-real-1280",
       "region": "s03.dfz-z31-nrq30.default",
       "viewport": "1280x800",
