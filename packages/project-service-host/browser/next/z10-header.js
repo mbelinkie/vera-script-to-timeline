@@ -162,11 +162,6 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
   return () => { media.removeEventListener("change", render); unwireTips(); report.detach(); host.replaceChildren(); };
 }
 
-/** True while focus is inside an open Report a problem panel (a remount must not take it). */
-export function headerHoldsFocus(document) {
-  return Boolean(document.activeElement?.closest?.('#next-z10-header [data-pop="report"]'));
-}
-
 /**
  * A real teardown (the page's load-error path), not a remount: end Report a problem
  * for this host, cancelling any send in flight and releasing its page listeners.

@@ -38,7 +38,7 @@ test("row 1 shows the gear tooltip and 'Not available yet' only on hover or focu
     await page.setContent("<!doctype html><div id=next-z10-header></div><p id=outside tabindex=0>outside</p>");
     await page.evaluate(async () => {
       const base = "/packages/project-service-host/browser/next/";
-      const { mountHeader, headerReport, releaseHeader, headerHoldsFocus } = await import(base + "z10-header.js");
+      const { mountHeader, headerReport, releaseHeader } = await import(base + "z10-header.js");
       const host = document.getElementById("next-z10-header");
       const media = { matches: false, addEventListener() {}, removeEventListener() {} };
       const receipt = { project: { title: "Saved title", projectId: "11111111-2222-4333-8444-555555555555" },
@@ -46,7 +46,7 @@ test("row 1 shows the gear tooltip and 'Not available yet' only on hover or focu
       window.cleanup = mountHeader(host, receipt, media);
       window.headerReport = () => headerReport(host);
       window.release = () => releaseHeader(host);
-      window.holds = () => headerHoldsFocus(document);
+      window.holds = () => Boolean(document.activeElement?.closest('[role="dialog"]'));
     });
     const tips = () => page.evaluate(() => [...document.querySelectorAll('[role="tooltip"]')].map(t => t.id + ":" + t.textContent));
     assert.deepEqual(await tips(), [], "nothing shows at rest");
@@ -96,7 +96,7 @@ test("row 1 shows the gear tooltip and 'Not available yet' only on hover or focu
     await page.locator("[data-report]").hover();
     assert.deepEqual(await tips(), ["report-tip:Report a problem"]);
 
-    // A remount's script focus target must not pull focus out of an open report panel.
+    // app.js keeps a remount's script focus out of an open dialog: the report panel is one.
     assert.equal(await page.evaluate(() => window.holds()), false);
     await page.locator("[data-report]").click();
     assert.equal(await page.evaluate(() => document.activeElement.matches("[data-report-text]")), true);

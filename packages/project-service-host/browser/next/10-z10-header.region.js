@@ -1,5 +1,5 @@
 import { mountHeaderShell } from "./header-shell.js";
-import { headerStyleStates, mountHeader } from "./z10-header.js";
+import { headerStyleStates, mountHeader, releaseHeader } from "./z10-header.js";
 
 export default {
   id: "z10-header",
@@ -25,4 +25,6 @@ export default {
     ctx.defer(() => host.replaceChildren());
     ctx.defer(mountHeader(host, ctx.savedProject, ctx.compact));
   },
+  // Report a problem outlives remounts; a real teardown ends it.
+  release(ctx) { releaseHeader(ctx.requireSlot("header")); },
 };
