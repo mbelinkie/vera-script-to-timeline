@@ -1273,7 +1273,8 @@ function fakeResearchCatalog() {
     transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false,
     // #919: a revised current range and a fuller transcript workspace than the cue-only default.
     selectionOverride: undefined as undefined | Partial<ReturnType<typeof researchCandidate>["selection"]>,
-    transcriptOverride: undefined as unknown, extraClips: [] as unknown[] };
+    transcriptOverride: undefined as unknown, extraClips: [] as unknown[],
+    clipExtras: {} as Record<string, unknown> };
   const request: typeof fetch = (input, init) => {
     const { pathname, searchParams } = new URL(input instanceof Request ? input.url : String(input));
     const bearer = (init?.headers as Record<string, string> | undefined)?.Authorization;
@@ -1385,7 +1386,7 @@ function fakeResearchCatalog() {
           ] },
       }));
     }
-    const clip = { ...candidate, hiddenBearer: RESEARCH_SECRET,
+    const clip = { ...candidate, ...state.clipExtras, hiddenBearer: RESEARCH_SECRET,
       video: { ...candidate.video, hiddenBearer: RESEARCH_SECRET },
       selection: { ...candidate.selection, hiddenBearer: RESEARCH_SECRET } };
     if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips`) return Promise.resolve(Response.json([clip, ...state.extraClips]));
@@ -1480,6 +1481,21 @@ describe("same-origin, independently authorized Research catalog", () => {
       call.bearer === `Bearer ${RESEARCH_SECRET}`)).toBe(true);
     expect(h.projects).not.toHaveBeenCalled();
     expect(JSON.stringify(clips)).not.toContain(RESEARCH_SECRET);
+  });
+
+  it("passes the clip's logged notes and labels (DF-41 card title and chips), bounded, and nothing else", async () => {
+    const h = await researchBrowserRequests();
+    h.fake.state.clipExtras = { notes: "  Harbor mouth, tide running out ", tags: ["Tide change", " Wide "] };
+    const [listed] = (await (await h.read(clipList)).json() as { clips: Array<Record<string, unknown>> }).clips;
+    expect(listed).toEqual({ ...researchCandidate(), notes: "Harbor mouth, tide running out", tags: ["Tide change", "Wide"] });
+    expect((await (await h.read(detail)).json() as { clip: unknown }).clip).toEqual(listed);
+    for (const clipExtras of [{ notes: 7, tags: "Tide change" }, { notes: "", tags: [] },
+      { notes: "x".repeat(501), tags: ["ok", 3] }, { notes: "\u0000", tags: Array.from({ length: 41 }, (_, i) => `t${i}`) },
+      { tags: ["x".repeat(81)] }]) {
+      h.fake.state.clipExtras = clipExtras;
+      const [clip] = (await (await h.read(clipList)).json() as { clips: unknown[] }).clips;
+      expect(clip).toEqual(researchCandidate());
+    }
   });
 
   it("accepts mixed-case UUIDs in read-only Research routes without bypassing membership", async () => {

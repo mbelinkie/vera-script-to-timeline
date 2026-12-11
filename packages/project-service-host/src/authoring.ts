@@ -742,6 +742,17 @@ function researchQuoteError(error: unknown): Response {
 }
 
 /** Project-scoped transcript DTO only: upstream extras never reach the browser. */
+// DF-41: the logged note (the Library card's title) and labels, bounded plain text only.
+const plainLabel = (value: unknown, max: number) => typeof value === "string" &&
+  value.trim().length > 0 && value.trim().length <= max && !/\p{Cc}/u.test(value) ? value.trim() : undefined;
+function clipNotesAndTags(candidate: object) {
+  const { notes, tags } = candidate as { notes?: unknown; tags?: unknown };
+  const note = plainLabel(notes, 500);
+  const labels = Array.isArray(tags) && tags.length > 0 && tags.length <= 40 ? tags.map((tag) => plainLabel(tag, 80)) : [];
+  return { ...(note === undefined ? {} : { notes: note }),
+    ...(labels.length && labels.every((tag) => tag !== undefined) ? { tags: labels } : {}) };
+}
+
 function publicResearchClip(candidate: Awaited<ReturnType<AuthoringResearchCatalog["clip"]>>) {
   const { id, projectId, catalogVideoId, version, createdBy, createdAt, updatedAt,
     englishText, originalText } = candidate;
@@ -761,6 +772,7 @@ function publicResearchClip(candidate: Awaited<ReturnType<AuthoringResearchCatal
       ...(lastTokenId === undefined ? {} : { lastTokenId }),
       transcriptStartMs, transcriptEndMs, exportStartMs, exportEndMs, text, timingPrecision },
     englishText, ...(originalText === undefined ? {} : { originalText }),
+    ...clipNotesAndTags(candidate),
   };
 }
 
