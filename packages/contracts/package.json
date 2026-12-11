@@ -18,6 +18,7 @@
     "./research-quote-citations": "./src/research-quote-citations.ts",
     "./research-revision-choice": "./src/research-revision-choice.ts",
     "./subtitle-copy": "./src/subtitle-copy.ts",
+    "./subtitle-captions": "./src/subtitle-captions.ts",
     "./selective-outbound": "./src/selective-outbound.ts",
     "./outbound-review-cards": "./src/outbound-review-cards.ts",
     "./selective-outbound-file-store": "./src/selective-outbound-file-store.ts",

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
+import { isViewerState } from "./measure-region.mjs";
 
 const note = (element) => element.evaluate((button) => {
   const after = getComputedStyle(button, "::after");
@@ -87,7 +88,16 @@ async function assertSavedBlocks(page, saved, viewport) {
 export default {
   id: "z20-rows",
   async setup({ inputs, region }) {
-    const z20Regions = inputs.regions.regions.filter((item) => item.id.startsWith("s03.dfz-z20-"));
+    const allZ20 = inputs.regions.regions.filter((item) => item.id.startsWith("s03.dfz-z20-"));
+    assert.deepEqual(allZ20.map((item) => item.id).sort(), ["s03.dfz-z20-row-frame.default",
+      "s03.dfz-z20-row-frame.role-viewer", "s03.dfz-z20-section.default", "s03.dfz-z20-section.role-viewer"]);
+    // The Viewer pair is measured only from a real Viewer session (isViewerState); this
+    // producer seed cannot reach it, so it stays pending and is not captured here.
+    for (const item of allZ20.filter((candidate) => candidate.state === "s03.role-viewer")) {
+      assert.equal(item.status, "pending");
+      assert.ok(isViewerState(item));
+    }
+    const z20Regions = allZ20.filter((item) => item.state === region.state);
     assert.deepEqual(z20Regions.map((item) => item.id).sort(),
       ["s03.dfz-z20-row-frame.default", "s03.dfz-z20-section.default"]);
     for (const item of z20Regions) {
