@@ -15,7 +15,11 @@ from .quote_box_native import (
     QuoteBoxNativeError,
     verify_installed_quote_box_setting,
 )
-from .quote_template_registry import QuoteRegistryError, QuoteTemplateRegistry
+from .quote_template_registry import (
+    QuoteRegistryError,
+    QuoteTemplateRegistry,
+    local_quote_template_registry,
+)
 
 
 def freeze_lower_third_inputs(
@@ -77,9 +81,8 @@ def freeze_quote_box_inputs(
     if pins:
         bindings = []
         for revision, setting in sorted(pins):
-            if registry is None:
-                continue
             try:
+                registry = registry or local_quote_template_registry()
                 record = registry.resolve_pin(document["projectId"], revision, setting)
             except QuoteRegistryError:
                 continue

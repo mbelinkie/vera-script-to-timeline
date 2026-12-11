@@ -12,6 +12,7 @@ from vera_timeline_agent.quote_template_registry import (
     QuoteRegistryError,
     QuoteTemplateRegistry,
     ev24_profile,
+    local_quote_template_registry,
     profile_digest,
     validate_profile,
 )
@@ -145,3 +146,82 @@ def test_declared_control_collision_and_missing_title(tmp_path: Path) -> None:
     del profile["fields"]["speakerTitle"]
     with pytest.raises(QuoteRegistryError, match="speakerTitle"):
         validate_profile(profile)
+
+
+def test_workstation_install_is_discoverable_and_freezes_exact_pin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vera_timeline_agent.quote_box_inputs import freeze_quote_box_inputs
+
+    _, _, profile, setting = fixture(tmp_path)
+    project = "10000000-0000-4000-8000-000000000001"
+    other_project = "10000000-0000-4000-8000-000000000002"
+    root = tmp_path / "workstation"
+    monkeypatch.setenv("VERA_QUOTE_TEMPLATE_ROOT", str(root))
+    registry = local_quote_template_registry()
+
+    def missing_title(data: bytes, candidate: Any) -> QuoteProbeEvidence:
+        evidence = proof(data, candidate)
+        return replace(
+            evidence,
+            verified_controls=tuple(
+                control for control in evidence.verified_controls if control != "Title"
+            ),
+        )
+
+    with pytest.raises(QuoteRegistryError, match="Title"):
+        registry.install_local(
+            project, "Second title", "1", profile, setting, missing_title
+        )
+    assert registry.choices(project) == []
+
+    record = registry.install_local(
+        project, "Second title", "1", profile, setting, proof
+    )
+    identity = record.identity
+    assert local_quote_template_registry().choices(project) == [
+        {
+            "projectId": project,
+            "projectRevisionId": identity.project_revision_id,
+            "displayName": "Second title",
+            "revisionLabel": "1",
+            "settingSha256": identity.setting_sha256,
+            "attribution": "separate",
+        }
+    ]
+    assert registry.choices(other_project) == []
+    project_revision = identity.project_revision_id
+    document = {
+        "projectId": project,
+        "activeDraft": {
+            "blocks": [
+                {
+                    "type": "narration",
+                    "state": "active",
+                    "overlayEvents": [
+                        {
+                            "quoteBox": {
+                                "templateProjectRevisionId": project_revision,
+                                "templateRevision": identity.setting_sha256,
+                            }
+                        }
+                    ],
+                }
+            ]
+        },
+    }
+    deps: dict[str, Any] = {
+        "tracks": [{"id": "picture", "kind": "video", "index": 1, "name": "Picture"}],
+        "roles": {
+            "overlayTrackIds": [],
+            "primaryRootTrackId": "picture",
+            "childTrackIds": [],
+        },
+    }
+    assert freeze_quote_box_inputs(document, deps)
+    assert deps["quoteBoxTemplateBindings"] == [record.frozen_binding()]
+
+    (root / f"{identity.project_revision_id}.json").unlink()
+    assert registry.choices(project) == []
+    assert freeze_quote_box_inputs(document, deps)
+    assert deps["quoteBoxTemplateBindings"] == []

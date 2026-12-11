@@ -30,6 +30,7 @@ from .quote_template_registry import (
     QuoteRegistryError,
     QuoteTemplateRegistry,
     ev24_profile,
+    local_quote_template_registry,
 )
 from .row_timeline_map import make_row_timeline_map, observe_item_details
 from .studio_spike import _project_settings, _still_source_frame_duration
@@ -628,10 +629,7 @@ def _admit_quote_templates(
                     ev24_profile(),
                 )
             else:
-                if registry is None:
-                    raise WorkflowV2Error(
-                        "private quote template registry is unavailable"
-                    )
+                registry = registry or local_quote_template_registry()
                 record = registry.resolve_pin(
                     package.quote_project_id, project_revision, revision
                 )

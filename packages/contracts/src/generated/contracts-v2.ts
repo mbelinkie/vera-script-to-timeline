@@ -2779,6 +2779,10 @@ export interface AuthoringProjectSettingsV2 {
         mode: "solid";
         color: string;
       };
+  /**
+   * Exact validated project template revision for new quote uses; absent means legacy EV24.
+   */
+  quoteTemplateProjectRevisionId?: string;
   framingProfile?: SettingsStillFramingProfileV2;
 }
 export interface PresenterStillReference2 {

@@ -590,7 +590,8 @@ describe("authenticated and bounded project-document API", () => {
     await auth.changeMembership(projectId, owner, viewer.principalId, "viewer");
     expect(await body(await api(request(list, "GET", "viewer")))).toEqual({ projectId, settings: null, choices: [choice] });
     const savedBefore = await service.getDocument(projectId, owner);
-    const settings = { ...settingsFor(projectId), quoteTemplateProjectRevisionId: choice.projectRevisionId };
+    const settings = { ...settingsFor(projectId), schemaVersion: "authoring-project-settings/v2" as const,
+      quoteTemplateProjectRevisionId: choice.projectRevisionId };
     const put = (subject: string, revision: number, data: unknown = settings) => api(request(route, "PUT", subject,
       { expectedSettingsRevision: revision, clientMutationId: randomUUID(), settings: data }));
     expect((await put("editor", 0)).status).toBe(403);
@@ -601,7 +602,7 @@ describe("authenticated and bounded project-document API", () => {
     choices = [choice];
     expect((await put("owner", 0)).status).toBe(200);
     expect((await put("owner", 0)).status).toBe(409);
-    expect((await put("owner", 0, { ...settings, id: randomUUID() })).status).toBe(409);
+    expect((await put("owner", 1, { ...settings, id: randomUUID() })).status).toBe(400);
     expect((await service.getSettings(projectId, owner)).settings).toEqual(settings);
     expect(await service.getDocument(projectId, owner)).toEqual(savedBefore);
     const row = savedBefore.document.activeDraft.blocks[0];
@@ -620,8 +621,8 @@ describe("authenticated and bounded project-document API", () => {
     const unavailable = await body(await api(request(list, "GET", "owner")));
     expect(unavailable.choices).toEqual([]);
     expect(unavailable.settings).toMatchObject({ settingsRevision: 1, settings });
-    const legacy = settingsFor(projectId, settings.id);
-    expect((await put("owner", 1, { ...legacy, version: 2 })).status).toBe(200);
+    const fallback = { ...settingsFor(projectId, settings.id), schemaVersion: settings.schemaVersion };
+    expect((await put("owner", 1, { ...fallback, version: 2 })).status).toBe(200);
     expect(await service.getDocument(projectId, owner)).toEqual(savedBefore);
   });
 

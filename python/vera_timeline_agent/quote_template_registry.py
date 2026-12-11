@@ -18,6 +18,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 from .quote_box_native import QUOTE_BOX_TEMPLATE_REVISION, InstalledQuoteTemplate
 
@@ -175,6 +176,8 @@ class QuoteInstallRecord:
     identity: QuoteInstallIdentity
     profile: dict[str, Any]
     evidence: QuoteProbeEvidence
+    display_name: str = ""
+    revision_label: str = ""
 
     def frozen_binding(self) -> dict[str, str]:
         identity = self.identity
@@ -307,6 +310,9 @@ class QuoteTemplateRegistry:
         identity: QuoteInstallIdentity,
         profile: dict[str, Any],
         probe: Probe,
+        *,
+        display_name: str = "",
+        revision_label: str = "",
     ) -> QuoteInstallRecord:
         self._check_authority(identity)
         path = self._record_path(identity)
@@ -323,7 +329,9 @@ class QuoteTemplateRegistry:
         data = self._setting(identity)
         # A native adapter receives only verified bytes, on a disposable target.
         evidence = probe(data, json.loads(json.dumps(profile)))
-        record = QuoteInstallRecord(identity, profile, evidence)
+        record = QuoteInstallRecord(
+            identity, profile, evidence, display_name, revision_label
+        )
         _validate_record(record)
         self._check_authority(identity)
         self._setting(identity)
@@ -396,8 +404,157 @@ class QuoteTemplateRegistry:
                         ),
                     }
                 ),
+                data.get("display_name", ""),
+                data.get("revision_label", ""),
             )
             _validate_record(record)
         except (KeyError, TypeError, ValueError, AttributeError) as error:
             raise QuoteRegistryError("Invalid private quote install receipt") from error
         return record
+
+
+def _project_uuid(project_id: str) -> bool:
+    try:
+        return str(UUID(project_id)) == project_id
+    except (ValueError, TypeError, AttributeError):
+        return False
+
+
+def _operator_identity(
+    project_id: str, profile: dict[str, Any], display_name: str, revision_label: str
+) -> QuoteInstallIdentity:
+    if not _project_uuid(project_id):
+        raise QuoteRegistryError("Expected an exact VERA project UUID")
+    for label in (display_name, revision_label):
+        if (
+            not isinstance(label, str)
+            or not 1 <= len(label) <= 100
+            or not label.isprintable()
+            or label != label.strip()
+        ):
+            raise QuoteRegistryError(
+                "Quote template name and revision must be printable text"
+            )
+    validate_profile(profile)
+    package_digest = profile_digest(
+        {
+            "displayName": display_name,
+            "revisionLabel": revision_label,
+            "profile": profile,
+        }
+    )
+    revision = _sha(f"{project_id}\0{package_digest}".encode())[7:31]
+    return QuoteInstallIdentity(
+        project_id,
+        f"revision_{revision}",
+        package_digest,
+        profile["settingSha256"],
+        profile_digest(profile),
+    )
+
+
+class LocalQuoteTemplateRegistry(QuoteTemplateRegistry):
+    """Operator-installed titles in the Mac user's private, shared registry.
+
+    Only a published probe receipt admits a title. Removing its receipt
+    withdraws it from new placements and subsequent native builds.
+    """
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(
+            root,
+            lambda identity: _project_uuid(identity.project_id),
+            self._installed_setting,
+        )
+
+    def _installed_setting(self, identity: QuoteInstallIdentity) -> Path:
+        return self._record_path(identity).with_suffix(".setting")
+
+    def install_local(
+        self,
+        project_id: str,
+        display_name: str,
+        revision_label: str,
+        profile: dict[str, Any],
+        setting_path: Path,
+        probe: Probe,
+    ) -> QuoteInstallRecord:
+        identity = _operator_identity(project_id, profile, display_name, revision_label)
+        data = _read_regular(setting_path)
+        if _sha(data) != identity.setting_sha256:
+            raise QuoteRegistryError("Quote setting SHA differs from its profile")
+        self._check_root(create=True)
+        installed = self._installed_setting(identity)
+        with tempfile.NamedTemporaryFile(dir=self._root, prefix=".setting-") as staged:
+            staged.write(data)
+            staged.flush()
+            os.fsync(staged.fileno())
+            try:
+                os.link(staged.name, installed)
+            except FileExistsError:
+                self._setting(identity)
+        return self.install(
+            identity,
+            profile,
+            probe,
+            display_name=display_name,
+            revision_label=revision_label,
+        )
+
+    def choices(self, project_id: str) -> list[dict[str, str]]:
+        if not _project_uuid(project_id):
+            raise QuoteRegistryError("Expected an exact VERA project UUID")
+        if not self._root.exists() and not self._root.is_symlink():
+            return []
+        self._check_root()
+        result: list[dict[str, str]] = []
+        for path in sorted(self._root.glob("revision_*.json")):
+            try:
+                record = self._read_record(path)
+                identity = record.identity
+                if identity.project_id != project_id or path != self._record_path(
+                    identity
+                ):
+                    continue
+                self._setting(identity)
+            except QuoteRegistryError:
+                continue
+            result.append(
+                {
+                    "projectId": project_id,
+                    "projectRevisionId": identity.project_revision_id,
+                    "displayName": record.display_name,
+                    "revisionLabel": record.revision_label,
+                    "settingSha256": identity.setting_sha256,
+                    "attribution": "combined"
+                    if "speaker" in record.profile["fields"]
+                    else "separate",
+                }
+            )
+        return result
+
+    @staticmethod
+    def _read_record(path: Path) -> QuoteInstallRecord:
+        record = QuoteTemplateRegistry._read_record(path)
+        if record.identity != _operator_identity(
+            record.identity.project_id,
+            record.profile,
+            record.display_name,
+            record.revision_label,
+        ):
+            raise QuoteRegistryError(
+                "Local quote install metadata differs from its immutable identity"
+            )
+        return record
+
+
+def local_quote_template_registry() -> LocalQuoteTemplateRegistry:
+    root = Path(
+        os.environ.get(
+            "VERA_QUOTE_TEMPLATE_ROOT",
+            str(Path.home() / ".local/share/vera/quote-templates"),
+        )
+    )
+    if not root.is_absolute():
+        raise QuoteRegistryError("Quote template registry path must be absolute")
+    return LocalQuoteTemplateRegistry(root)

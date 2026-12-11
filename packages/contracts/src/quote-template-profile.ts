@@ -147,7 +147,7 @@ export type QuoteTemplatePin = Pick<QuoteBoxV2, "templateRevision" | "templatePr
 /** Select only for a NEW quote. Never call this to refresh an existing occurrence. */
 export function selectNewQuoteTemplatePin(
   projectId: string,
-  settings: AuthoringProjectSettingsV1 | undefined,
+  settings: Pick<AuthoringProjectSettingsV1, "projectId" | "quoteTemplateProjectRevisionId"> | undefined,
   choices: readonly SelectableQuoteTemplate[],
 ): QuoteTemplatePin {
   if (settings && settings.projectId.toLowerCase() !== projectId.toLowerCase()) throw new Error("Quote template settings belong to another project");
