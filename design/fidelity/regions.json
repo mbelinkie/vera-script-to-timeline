@@ -46,9 +46,9 @@
       "id": "s03.header-row1.default",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r3",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r3",
         "entry": "default"
       },
       "state": "tl1104.authoring-editor",
@@ -153,9 +153,9 @@
       "id": "s03.header-row1.role-producer",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r3",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r3",
         "entry": "default"
       },
       "state": "tl1104.authoring-producer",
@@ -191,9 +191,9 @@
       "id": "s03.header-row1.role-viewer",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r3",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r3",
         "entry": "default"
       },
       "state": "tl1104.authoring-viewer",
@@ -249,9 +249,9 @@
       "id": "s03.header-row1.sync-offline",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r3",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r3",
         "entry": "default"
       },
       "state": "tl1104.signin-unavailable-in-app",
@@ -268,9 +268,9 @@
       "id": "s03.header-row1.sync-hold",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r3",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r3",
         "entry": "default"
       },
       "state": "tl1104.signin-reconnect-checking",
@@ -287,9 +287,9 @@
       "id": "s03.header-row1.presence-jonah",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r3",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r3",
         "entry": "default"
       },
       "state": "tl1104.authoring-producer",
@@ -306,9 +306,9 @@
       "id": "s03.header-row1.long-title",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r3",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r3",
         "entry": "default"
       },
       "state": "tl1104.authoring-long-name",
@@ -325,9 +325,9 @@
       "id": "s03.header-row1.made-viewer",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r3",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r3",
         "entry": "default"
       },
       "state": "tl1104.other-demoted",
@@ -2496,9 +2496,9 @@
       "id": "s03.dfz-z10.header-row1.default",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r3",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r3",
         "entry": "default"
       },
       "state": "tl1104.authoring-editor",
@@ -2520,9 +2520,9 @@
       "id": "s03.dfz-z10.header-row1.role-producer",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r3",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r3",
         "entry": "default"
       },
       "state": "tl1104.authoring-producer",
@@ -2544,9 +2544,9 @@
       "id": "s03.dfz-z10.header-row1.role-viewer",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r3",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r3",
         "entry": "default"
       },
       "state": "tl1104.authoring-viewer",
@@ -2568,9 +2568,9 @@
       "id": "s03.dfz-z10.header-row1.sync-offline",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r3",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r3",
         "entry": "default"
       },
       "state": "tl1104.signin-unavailable-in-app",
@@ -2592,9 +2592,9 @@
       "id": "s03.dfz-z10.header-row1.sync-hold",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r3",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r3",
         "entry": "default"
       },
       "state": "tl1104.signin-reconnect-checking",
@@ -2616,9 +2616,9 @@
       "id": "s03.dfz-z10.header-row1.presence-jonah",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r3",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r3",
         "entry": "default"
       },
       "state": "tl1104.authoring-producer",
@@ -2640,9 +2640,9 @@
       "id": "s03.dfz-z10.header-row1.long-title",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r3",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r3",
         "entry": "default"
       },
       "state": "tl1104.authoring-long-name",
@@ -2664,9 +2664,9 @@
       "id": "s03.dfz-z10.header-row1.made-viewer",
       "kind": "region",
       "status": "pending",
-      "authority": "tl1104-shell-r2",
+      "authority": "tl1104-shell-r3",
       "reference": {
-        "design": "tl1104-shell-r2",
+        "design": "tl1104-shell-r3",
         "entry": "default"
       },
       "state": "tl1104.other-demoted",
@@ -2683,6 +2683,150 @@
         "selector": "#next-z10-header [data-topline1]"
       },
       "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
+    },
+    {
+      "id": "s03.dfz-z10.report-tip.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.report-tooltip",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-report-tip]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-report-tip]"
+      },
+      "note": "DF-10 (#1138) Report a problem tooltip on the live seeded header."
+    },
+    {
+      "id": "s03.dfz-z10.report-panel.empty",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.report-empty",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-pop=\"report\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-pop=\"report\"]"
+      },
+      "note": "DF-10 (#1138) Report a problem panel on the live seeded header; the measurement opens it with the design's state data (typed text, send outcome, offline)."
+    },
+    {
+      "id": "s03.dfz-z10.report-panel.typing",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.report-typing",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-pop=\"report\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-pop=\"report\"]"
+      },
+      "note": "DF-10 (#1138) Report a problem panel on the live seeded header; the measurement opens it with the design's state data (typed text, send outcome, offline)."
+    },
+    {
+      "id": "s03.dfz-z10.report-panel.sent",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.report-sent",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-pop=\"report\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-pop=\"report\"]"
+      },
+      "note": "DF-10 (#1138) Report a problem panel on the live seeded header; the measurement opens it with the design's state data (typed text, send outcome, offline)."
+    },
+    {
+      "id": "s03.dfz-z10.report-panel.failed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.report-failed",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-pop=\"report\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-pop=\"report\"]"
+      },
+      "note": "DF-10 (#1138) Report a problem panel on the live seeded header; the measurement opens it with the design's state data (typed text, send outcome, offline)."
+    },
+    {
+      "id": "s03.dfz-z10.report-panel.offline",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.report-offline",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-pop=\"report\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-pop=\"report\"]"
+      },
+      "note": "DF-10 (#1138) Report a problem panel on the live seeded header; the measurement opens it with the design's state data (typed text, send outcome, offline)."
     },
     {
       "id": "s03.dfz-z20-section.default",
@@ -2783,7 +2927,7 @@
     {
       "id": "s03.dfz-footer.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r36",
       "reference": {
         "design": "s03-r36",

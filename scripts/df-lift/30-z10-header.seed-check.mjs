@@ -54,7 +54,7 @@ async function assertPresentation(header, viewport, expected) {
       (viewport === "1280x800" ? expected.presence.label : ""));
   }
   for (const selector of ["a[data-vera-home]", "a[data-mode=research]", "a[data-mode=authoring]",
-    "button[data-gear]", "button[data-vs-btn]", "button[data-acct-btn]"]) {
+    "button[data-report]", "button[data-gear]", "button[data-vs-btn]", "button[data-acct-btn]"]) {
     const control = header.locator(selector);
     assert.equal(await control.count(), 1, selector);
     assert.ok(await control.isVisible(), selector);
@@ -65,6 +65,8 @@ async function assertPresentation(header, viewport, expected) {
   assert.equal(await header.locator("[data-mode=authoring]").textContent(), "Authoring");
   assert.equal(await header.locator("[data-mode=authoring]").getAttribute("aria-current"), "page");
   assert.notEqual(await header.locator("[data-mode=research]").getAttribute("aria-current"), "page");
+  assert.equal(await header.locator("[data-report]").getAttribute("aria-label"), "Report a problem");
+  assert.equal(await header.locator("[data-report]").getAttribute("aria-disabled"), null);
   assert.equal(await header.locator("[data-gear]").getAttribute("aria-label"), "Project settings");
   assert.equal(await header.locator("[data-gear]").getAttribute("title"), "Project settings");
   const account = header.locator("[data-acct-btn]");
@@ -78,8 +80,9 @@ async function assertPresentation(header, viewport, expected) {
 
 async function assertInertControls(header) {
   assert.equal(await header.locator("a").count(), 3);
-  assert.equal(await header.locator("button").count(), 3);
-  for (const control of await header.locator("a,button").all()) {
+  assert.equal(await header.locator("button").count(), 4);
+  // Report a problem is live (#1138); every other control stays inert.
+  for (const control of await header.locator("a,button:not([data-report])").all()) {
     assert.equal(await control.getAttribute("aria-disabled"), "true");
     for (const attr of ["href", "aria-controls", "aria-describedby", "onclick"]) {
       assert.equal(await control.getAttribute(attr), null);
@@ -146,7 +149,7 @@ export default {
       assert.equal(headerRegion.design.selector, "[data-topline1]");
       assert.equal(headerRegion.app.selector, "#next-z10-header [data-topline1]");
       const entry = headerFixtureFor(headerRegion);
-      assert.ok(entry, "exact r2 region/state mapping");
+      assert.ok(entry, "exact r3 region/state mapping");
       const header = next.locator(headerRegion.app.selector);
       const expected = await setupHeader({ page: next, viewport, state });
       try {
