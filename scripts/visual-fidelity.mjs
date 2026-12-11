@@ -64,8 +64,26 @@ export function validateSourceLock(lock) {
   }
 }
 
-export function compareRgba(source, candidate) {
-  if (source.width !== candidate.width || source.height !== candidate.height) {
+/** The approved size difference that matches both measured sizes exactly, if any (#1449). */
+export function acceptedSize(sizes, design, app) {
+  return sizes.find((size) => size.design.width === design.width && size.design.height === design.height &&
+    size.app.width === app.width && size.app.height === app.height);
+}
+
+const inRectangles = (rectangles, x, y) =>
+  rectangles.some((r) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
+
+/**
+ * Exact RGB comparison. Different sizes fail ("sizes differ") unless an approved
+ * exception names both exact sizes (`sizes`, source = design, candidate = app).
+ * Then the images are compared top-left aligned over the larger box: the overlap
+ * exactly, and every pixel only one side has counts as changed unless one of the
+ * exception's `rectangles` covers it. No tolerance anywhere.
+ */
+export function compareRgba(source, candidate, { sizes = [], rectangles = [] } = {}) {
+  const size = source.width === candidate.width && source.height === candidate.height ?
+    undefined : acceptedSize(sizes, source, candidate);
+  if (!size && (source.width !== candidate.width || source.height !== candidate.height)) {
     return {
       geometryMatch: false,
       source: { width: source.width, height: source.height },
@@ -74,15 +92,24 @@ export function compareRgba(source, candidate) {
     };
   }
 
-  const pixels = source.width * source.height;
+  const width = Math.max(source.width, candidate.width);
+  const height = Math.max(source.height, candidate.height);
+  const pixels = width * height;
   let changedPixels = 0;
   let channelDelta = 0;
   let maxChannelDelta = 0;
   for (let pixel = 0; pixel < pixels; pixel += 1) {
+    const x = pixel % width;
+    const y = Math.floor(pixel / width);
+    if (x >= source.width || y >= source.height || x >= candidate.width || y >= candidate.height) {
+      if (!inRectangles(rectangles, x, y)) changedPixels += 1;
+      continue;
+    }
+    const sourceOffset = (y * source.width + x) * 4;
+    const candidateOffset = (y * candidate.width + x) * 4;
     let changed = false;
     for (let channel = 0; channel < 3; channel += 1) {
-      const offset = pixel * 4 + channel;
-      const delta = Math.abs(source.data[offset] - candidate.data[offset]);
+      const delta = Math.abs(source.data[sourceOffset + channel] - candidate.data[candidateOffset + channel]);
       channelDelta += delta;
       maxChannelDelta = Math.max(maxChannelDelta, delta);
       changed ||= delta !== 0;
@@ -93,8 +120,9 @@ export function compareRgba(source, candidate) {
   const round = (value) => Number(value.toFixed(6));
   return {
     geometryMatch: true,
-    width: source.width,
-    height: source.height,
+    ...(size ? { acceptedSize: size } : {}),
+    width,
+    height,
     pixels,
     changedPixels,
     changedPercent: round((changedPixels / pixels) * 100),
@@ -473,6 +501,11 @@ export function validateExceptions(list, map) {
     for (const property of exception.structure?.ignoreProperties ?? []) {
       invariant(typeof property === "string", `${label}: ignoreProperties must be strings`);
     }
+    if (exception.size !== undefined) {
+      const whole = (box) => Number.isSafeInteger(box?.width) && box.width > 0 && Number.isSafeInteger(box?.height) && box.height > 0;
+      invariant(exception.viewport !== undefined && whole(exception.size.design) && whole(exception.size.app),
+        `${label}: size needs a viewport and both sides' exact whole-pixel sizes`);
+    }
   }
   return list;
 }
@@ -483,6 +516,7 @@ export function exceptionsFor(list, regionId, viewport) {
   return {
     rectangles: matching.flatMap((exception) => exception.pixels?.rectangles ?? []),
     ignoreProperties: matching.flatMap((exception) => exception.structure?.ignoreProperties ?? []),
+    sizes: matching.flatMap((exception) => exception.size ? [exception.size] : []),
     ids: matching.map((exception) => exception.id),
   };
 }

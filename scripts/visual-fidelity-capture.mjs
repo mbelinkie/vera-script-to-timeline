@@ -655,10 +655,10 @@ export function evidenceImages(source, candidate) {
 }
 
 /** Compare two captures of the same region at all three levels. */
-function compareCaptures(left, right, { rectangles = [], ignoreProperties = [] } = {}) {
+function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], sizes = [] } = {}) {
   const leftPng = rectangles.length ? maskRectangles(left.base.png, rectangles) : left.base.png;
   const rightPng = rectangles.length ? maskRectangles(right.base.png, rectangles) : right.base.png;
-  const pixels = compareRgba(leftPng, rightPng);
+  const pixels = compareRgba(leftPng, rightPng, { sizes, rectangles });
   const structure = left.base.structure && right.base.structure ?
     compareStructure(left.base.structure, right.base.structure, { ignoreProperties }) :
     { match: false, differenceCount: 1, differences: [{ property: "region root", design: Boolean(left.base.structure), app: Boolean(right.base.structure) }] };
