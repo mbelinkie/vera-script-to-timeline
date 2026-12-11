@@ -4070,12 +4070,18 @@ def _encoded_bars_color_range(
     return None
 
 
-def _bar_route(manifest: JsonObject) -> str:
+def _bar_route(manifest: JsonObject, *, legacy_evidence: bool = False) -> str:
     """RK-49 uses a new 1080p Fit timeline and a primary picture lane."""
     timeline = manifest["timeline"]
     events = manifest["events"]
     motion = any("imageMotion" in (e.get("pictureTreatment") or {}) for e in events)
-    if any(e["kind"] in {"music", "quote_box"} for e in events):
+    if (motion and legacy_evidence) or any(e["kind"] == "music" for e in events):
+        return "unproven"
+    # v1 analyzed video alongside quote boxes. Keep those packages readable.
+    # The native runtime still refuses to apply their centered transforms.
+    if legacy_evidence:
+        return "legacy"
+    if any(e["kind"] == "quote_box" for e in events):
         return "unproven"
     if (timeline["width"], timeline["height"]) == (1920, 1080) and all(
         e["kind"] == "narration"
@@ -4407,7 +4413,7 @@ def _validate_encoded_bars_evidence(
     timeline_rate = _fraction(
         timeline.get("frameRate"), "timeline frame rate", positive=True
     )
-    route = _bar_route(manifest)
+    route = _bar_route(manifest, legacy_evidence=not fit_geometry)
     if fit_geometry and route not in {"direct", "mixed"}:
         raise _error("bar-removal geometry has no measured delivery route")
     for event_id, event in expected_events.items():
@@ -4493,9 +4499,7 @@ def _validate_encoded_bars_evidence(
                     f"bar-removal evidence {event_id} ignores authored framing"
                 )
             continue
-        if (
-            route == "unproven" or (route == "mixed" and not fit_geometry)
-        ) and decision.get("decision") == "apply":
+        if route == "unproven" and decision.get("decision") == "apply":
             raise _error("unqualified native OTIO bar-removal decision")
         if binding.record["deliveredProbe"].get("kind") == "image" and fit_geometry:
             if route != "mixed":

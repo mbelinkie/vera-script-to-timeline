@@ -135,7 +135,29 @@ class VerifiedPackageV2:
     view: dict[str, Any]
     attestation: dict[str, Any]
     prepared_motion_sources: frozenset[str] = frozenset()
-    fit_bars: bool = False
+    # None denotes v1. Only non-centered or mismatched v2 events need
+    # the new direct-placement restrictions on a mixed set of clips.
+    fit_only_bar_events: frozenset[str] | None = None
+
+
+def _fit_only_bar_events(evidence: Mapping[str, Any] | None) -> frozenset[str] | None:
+    if not evidence or evidence["schemaVersion"] != "encoded-bars-evidence/v2":
+        return None
+    extended = set()
+    for row in evidence["events"]:
+        decision = row["decision"]
+        if decision["decision"] != "apply":
+            continue
+        size = (row.get("analysis") or {}).get("source_size")
+        width, height = row["timelineSize"]
+        if (
+            decision["pan"]
+            or decision["tilt"]
+            or not size
+            or size[0] * height != size[1] * width
+        ):
+            extended.add(row["eventId"])
+    return frozenset(extended)
 
 
 def _digest(payload: bytes) -> str:
@@ -590,7 +612,7 @@ def load_verified_package_v2(path: Path, expected_sha256: str) -> VerifiedPackag
         view,
         attestation,
         prepared_motion_sources,
-        (bar_evidence or {}).get("schemaVersion") == "encoded-bars-evidence/v2",
+        _fit_only_bar_events(bar_evidence),
     )
 
 
@@ -4431,12 +4453,12 @@ def run_workflow_delivery_v2(
         bar_removal_opt_in = (
             manifest.get("authoringDefaults", {}).get("hideEncodedBars") is True
         )
-        has_bar_removal_candidate = any(
-            isinstance(event, Mapping)
-            and isinstance(event.get("barRemoval"), Mapping)
-            and event["barRemoval"].get("decision") == "apply"
-            for event in view.get("events", [])
-        )
+        bar_candidates = {
+            event["id"]
+            for event in view["events"]
+            if (event.get("barRemoval") or {}).get("decision") == "apply"
+        }
+        has_bar_removal_candidate = bool(bar_candidates)
         result.update(
             {
                 "buildId": attestation["buildId"],
@@ -4618,9 +4640,14 @@ def run_workflow_delivery_v2(
         ):
             raise WorkflowV2Error("unsupported connected Resolve edition or build")
         bar_removal_runtime_reason: str | None = None
+        restricted_events = (
+            package.fit_only_bar_events or frozenset()
+            if existing_project is not None or transition_plans
+            else frozenset()
+        )
         if has_bar_removal_candidate:
             if native_otio and not (
-                package.fit_bars
+                package.fit_only_bar_events is not None
                 and package.prepared_motion_sources
                 and fractional_rate
                 and not transition_plans
@@ -4631,9 +4658,7 @@ def run_workflow_delivery_v2(
                 )
             ):
                 bar_removal_runtime_reason = "native_otio_route_unproven"
-            elif package.fit_bars and (
-                existing_project is not None or transition_plans
-            ):
+            elif bar_candidates <= restricted_events:
                 bar_removal_runtime_reason = "route_unproven"
             elif connected_identity != ("21.2.0", "6"):
                 bar_removal_runtime_reason = "resolve_build_unproven"
@@ -4845,11 +4870,12 @@ def run_workflow_delivery_v2(
                 runtime_events.append(event)
                 continue
             effective = dict(removal)
-            if removal.get("decision") == "apply" and not bar_removal_allowed:
+            if removal.get("decision") == "apply" and (
+                not bar_removal_allowed or event["id"] in restricted_events
+            ):
                 effective = {
                     "decision": "skip",
-                    "reason": bar_removal_runtime_reason
-                    or "native_transform_unavailable",
+                    "reason": bar_removal_runtime_reason or "route_unproven",
                     "detectionHash": removal["detectionHash"],
                 }
             runtime_event = dict(event)

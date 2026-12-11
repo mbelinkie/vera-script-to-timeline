@@ -100,6 +100,17 @@ def test_native_motion_keeps_sparse_source_audio_on_a5_without_music() -> None:
     assert len(view["tracks"]) == 2
 
 
+def test_v1_quote_box_video_keeps_legacy_verification_only() -> None:
+    manifest: dict[str, Any] = {
+        "timeline": {},
+        "events": [{"kind": "primary_visual"}, {"kind": "quote_box"}],
+    }
+    assert v2_package._bar_route(manifest, legacy_evidence=True) == "legacy"
+    assert v2_package._bar_route(manifest) == "unproven"
+    manifest["events"].append({"kind": "music"})
+    assert v2_package._bar_route(manifest, legacy_evidence=True) == "unproven"
+
+
 def test_mixed_bar_route_needs_the_measured_rate_and_picture_lane() -> None:
     event: dict[str, Any] = {"kind": "primary_visual", "trackRole": "primary_root"}
     timeline = {

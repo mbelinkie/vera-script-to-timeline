@@ -5,7 +5,7 @@ import json
 import uuid
 from collections.abc import Callable
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from fractions import Fraction
 from pathlib import Path
@@ -993,6 +993,60 @@ def test_existing_workflow_never_creates_project_or_changes_its_settings(
     assert "existing_preflight" in adapter.calls
     assert adapter.calls.index("existing_preflight") < adapter.calls.index("create_bin")
     assert adapter.calls.index("save_close_reopen") < adapter.calls.index("verify")
+
+
+def test_existing_fit_project_keeps_centered_video_alongside_new_cases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attestation, digest, _ = _make_package(
+        tmp_path, frame_rate=(24, 1), visual_event_count=3
+    )
+    package = workflow_v2.load_verified_package_v2(attestation, digest)
+    rows = []
+    for event, size, pan in zip(
+        package.view["events"],
+        ([320, 180], [320, 180], [320, 240]),
+        (0, 98.826, 0),
+        strict=True,
+    ):
+        decision = {"decision": "apply", "zoom": 1.25, "pan": pan, "tilt": 0}
+        event["barRemoval"] = {**decision, "detectionHash": "test"}
+        rows.append(
+            {
+                "eventId": event["id"],
+                "timelineSize": [1920, 1080],
+                "analysis": {"source_size": size},
+                "decision": decision,
+            }
+        )
+    evidence = {"schemaVersion": "encoded-bars-evidence/v2", "events": rows}
+    package = replace(
+        package, fit_only_bar_events=workflow_v2._fit_only_bar_events(evidence)
+    )
+    monkeypatch.setattr(workflow_v2, "load_verified_package_v2", lambda *_: package)
+
+    class FitAdapter(_FakeAdapter):
+        def connected_facts(self) -> Any:
+            return _Connected(version="21.2.0", build="6")
+
+        def preflight_existing_project(self, *_: Any) -> None:
+            self.project = SimpleNamespace(GetSetting=lambda key: "scaleToFit")
+
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        digest,
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="Local",
+        existing_project="Review Project",
+        adapter_factory=lambda _: FitAdapter(),
+    )
+    assert result["status"] == "verified"
+    assert result["barRemovalProjectScaling"] == "scaleToFit"
+    assert [
+        row.get("reason", row["decision"]) for row in result["barRemovalOutcomes"]
+    ] == ["applied", "route_unproven", "route_unproven"]
 
 
 def test_existing_native_whole_otio_refuses_before_adapter_or_write(

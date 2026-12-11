@@ -1579,6 +1579,10 @@ RGB PNG with centered horizontal bars, matching aspect and implicit motion.
 Preserve explicit project and occurrence settings. Skip other geometries,
 unmeasured native routes (including music and quote boxes), unsupported
 Studio builds, or unverified project scaling with the recorded reason.
+Existing projects and transitions retain #600 centered video eligibility
+after the Fit check. Skip new offset and aspect corrections there per item.
+Historical v1 quote-box packages still verify, with automatic reframing
+disabled at native import.
 
 **#594 standalone source audio delta:** Studio **21.2.0 build 6**,
 Local scripting, Intel Mac. The regular Prep Media and build commands delivered
