@@ -61,6 +61,14 @@ it("opens a saved discussion, keeps a draft, and posts a real reply at both size
         "Do we have a shot of this?", "Not yet.", "Post", "Resolve", "⌘↵ posts · Esc closes and keeps your draft"]);
       // r36 cmOpenD: the composer takes focus.
       expect(await page.evaluate(() => document.activeElement?.hasAttribute("data-cmt-composer"))).toBe(true);
+      if (process.env.Z58_SHOTS) {
+        await mkdir(process.env.Z58_SHOTS, { recursive: true });
+        for (const size of [{ width: 1024, height: 768 }, { width: 1280, height: 800 }]) {
+          await page.setViewportSize(size);
+          await expect.poll(() => panel.locator("[data-z58-discussion]").getAttribute("data-df-variant")).toBe(size.width + "x" + size.height);
+          await panel.locator("[data-z58-discussion]").screenshot({ path: `${process.env.Z58_SHOTS}/open-${size.width}x${size.height}.png` });
+        }
+      }
       const composer = discussion.locator("[data-cmt-composer]");
       expect(await composer.getAttribute("placeholder")).toBe("Reply…");
       expect(await discussion.locator("[data-cmt-post]").getAttribute("aria-disabled")).toBe("true");
@@ -81,7 +89,7 @@ it("opens a saved discussion, keeps a draft, and posts a real reply at both size
         if (process.env.Z58_SHOTS) {
           await mkdir(process.env.Z58_SHOTS, { recursive: true });
           await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-          await panel.screenshot({ path: `${process.env.Z58_SHOTS}/reply-${variant}.png` });
+          await panel.locator("[data-z58-discussion]").screenshot({ path: `${process.env.Z58_SHOTS}/reply-${variant}.png` });
         }
       }
       await page.setViewportSize({ width: 1280, height: 800 });
@@ -125,7 +133,7 @@ it("opens a saved discussion, keeps a draft, and posts a real reply at both size
           await page.setViewportSize(size);
           await expect.poll(() => panel.locator("[data-z58-discussion]").getAttribute("data-df-variant")).toBe(size.width + "x" + size.height);
           await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-          await panel.screenshot({ path: `${process.env.Z58_SHOTS}/resolved-${size.width}x${size.height}.png` });
+          await panel.locator("[data-z58-discussion]").screenshot({ path: `${process.env.Z58_SHOTS}/resolved-${size.width}x${size.height}.png` });
         }
       }
       expect(errors).toEqual([]);
