@@ -2992,7 +2992,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
-      "note": "Full representative saved prose, including camera/cutaway/return. Draft only; independent seeded /next/ comparison uses the matching read-only query variant."
+      "note": "Full representative saved prose, including camera/cutaway/return. Pending: per-word [data-w] elements shift glyphs and the element count (#1473), the visible estimated-start bracket changes the 1024x768 height (DF-22 difference 2, recording waits on #1449), and saved spacing is kept (pre-wrap), a named difference for the Producer (#1142)."
     },
     {
       "id": "s03.dfz-z21-prose.text-small",
@@ -3016,7 +3016,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
-      "note": "Full representative saved prose, including camera/cutaway/return. Draft only; independent seeded /next/ comparison uses the matching read-only query variant."
+      "note": "Full representative saved prose, including camera/cutaway/return. Pending: per-word [data-w] elements shift glyphs and the element count (#1473), the visible estimated-start bracket changes the 1024x768 height (DF-22 difference 2, recording waits on #1449), and saved spacing is kept (pre-wrap), a named difference for the Producer (#1142)."
     },
     {
       "id": "s03.dfz-z21-prose.thumbs-off",
@@ -3040,7 +3040,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
-      "note": "Full representative saved prose, including camera/cutaway/return. Draft only; independent seeded /next/ comparison uses the matching read-only query variant."
+      "note": "Full representative saved prose, including camera/cutaway/return. Pending: per-word [data-w] elements shift glyphs and the element count (#1473), the visible estimated-start bracket changes the 1024x768 height (DF-22 difference 2, recording waits on #1449), and saved spacing is kept (pre-wrap), a named difference for the Producer (#1142)."
     },
     {
       "id": "s03.dfz-z35-return.default",
