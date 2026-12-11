@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
+import { URL } from "node:url";
 import { stateHook } from "./z32-cards.measure-state.mjs";
 import { selectPairs, resolveState } from "./measure-region.mjs";
 
