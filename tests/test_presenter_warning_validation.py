@@ -301,3 +301,273 @@ def test_named_transition_cut_passes_report_admission() -> None:
     report["diagnostics"][0]["evidence"] = {}
     with pytest.raises(OutputConsistencyError, match="non-canonical transition"):
         validate_temporary_presenter_report(document, manifest, report)
+
+
+def _intentional_quote_case() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """Synthetic validator specimen; the real compiler/package test is separate."""
+    from vera_timeline_agent.presenter_warning_validation import _stable_compiler_id
+
+    document, manifest, report = _empty_case()
+    quote = {"backgroundPayloadId": "picture"}
+    payload = {
+        "kind": "visual",
+        "payloadId": "picture",
+        "pictureKind": "intentional_placeholder",
+        "source": {"kind": "intentional_placeholder", "text": "Need to Find"},
+    }
+    document["activeDraft"]["blocks"] = [
+        {
+            "type": "narration",
+            "state": "active",
+            "id": "row",
+            "primaryVisualSequence": {
+                "id": "sequence",
+                "slots": [
+                    {"id": "slot", "kind": "content", "payload": payload},
+                ],
+            },
+            "overlayEvents": [
+                {"id": "quote", "payload": {"payloadId": "graphic"}, "quoteBox": quote},
+            ],
+        }
+    ]
+    manifest["tracks"] = [
+        {"id": "root", "kind": "video", "index": 1},
+        {"id": "graphics", "kind": "video", "index": 4},
+    ]
+    manifest["roles"] = {"overlayTrackIds": ["graphics"]}
+    manifest["events"] = [
+        {
+            "eventId": "slate",
+            "kind": "placeholder",
+            "trackId": "root",
+            "recordRange": {"startFrame": 0, "endFrame": 48},
+            "provenance": {
+                "blockId": "row",
+                "sequenceId": "sequence",
+                "slotId": "slot",
+                "overlayEventId": None,
+                "payloadId": "picture",
+            },
+            "pictureTreatment": {
+                "kind": "slate",
+                "purpose": "intentional",
+                "text": "Need to Find",
+            },
+        },
+        {
+            "eventId": "quote-event",
+            "kind": "quote_box",
+            "trackId": "graphics",
+            "trackRole": "overlay",
+            "recordRange": {"startFrame": 12, "endFrame": 36},
+            "provenance": {"blockId": "row", "overlayEventId": "quote"},
+            "quoteBox": deepcopy(quote),
+        },
+    ]
+    message = "Quote box background is an intentional Need to Find placeholder."
+    path = "quoteBox/backgroundPayloadId"
+    report["diagnostics"] = [
+        {
+            "id": _stable_compiler_id(
+                f"VISUAL_UNDEFINED:overlay_event:quote:{path}:{message}"
+            ),
+            "code": "VISUAL_UNDEFINED",
+            "severity": "warning",
+            "message": message,
+            "entity": {"kind": "overlay_event", "id": "quote", "path": path},
+            "evidence": {"kind": "details", "message": message},
+            "recoveryActionKinds": ["repair_document"],
+        }
+    ]
+    report["recoveryActions"] = [
+        {
+            "kind": "repair_document",
+            "documentId": "doc",
+            "entity": {"kind": "document", "id": "doc", "path": "document"},
+            "instruction": "Repair the authored source and compile again.",
+        }
+    ]
+    return document, manifest, report
+
+
+def test_intentional_quote_warning_is_canonical() -> None:
+    assert validate_temporary_presenter_report(*_intentional_quote_case()) == set()
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    [
+        "stashed",
+        "no_link",
+        "source_kind",
+        "duplicate_payload",
+        "quote_owner",
+        "quote_missing",
+        "quote_duplicate",
+        "quote_link",
+        "quote_track",
+        "slate_owner",
+        "slate_missing",
+        "slate_payload",
+        "slate_short",
+        "slate_track",
+        "slate_purpose",
+        "slate_text",
+        "slate_bound",
+        "warning_id",
+        "warning_entity",
+        "warning_message",
+        "warning_severity",
+        "warning_evidence",
+        "warning_action",
+        "warning_missing",
+        "warning_duplicate",
+        "recovery_missing",
+        "recovery_wrong",
+        "recovery_duplicate",
+    ],
+)
+def test_intentional_quote_warning_refuses_mutations(mutation: str) -> None:
+    document, manifest, report = _intentional_quote_case()
+    row = document["activeDraft"]["blocks"][0]
+    slot = row["primaryVisualSequence"]["slots"][0]
+    overlay = row["overlayEvents"][0]
+    slate, quote = manifest["events"]
+    warning = report["diagnostics"][0]
+    if mutation == "stashed":
+        row["state"] = "stashed"
+    elif mutation == "no_link":
+        overlay["quoteBox"]["backgroundPayloadId"] = "unrelated"
+    elif mutation == "source_kind":
+        slot["payload"]["source"]["kind"] = "unresolved_visual"
+    elif mutation == "duplicate_payload":
+        row["primaryVisualSequence"]["slots"].append(deepcopy(slot))
+    elif mutation == "quote_owner":
+        quote["provenance"]["blockId"] = "unrelated"
+    elif mutation == "quote_missing":
+        manifest["events"].remove(quote)
+    elif mutation == "quote_duplicate":
+        manifest["events"].append({**quote, "eventId": "second-quote"})
+    elif mutation == "quote_link":
+        quote["quoteBox"]["backgroundPayloadId"] = "unrelated"
+    elif mutation == "quote_track":
+        quote["trackId"] = "root"
+    elif mutation == "slate_owner":
+        slate["provenance"]["slotId"] = "unrelated"
+    elif mutation == "slate_missing":
+        manifest["events"].remove(slate)
+    elif mutation == "slate_payload":
+        slate["provenance"]["payloadId"] = "unrelated"
+    elif mutation == "slate_short":
+        slate["recordRange"]["endFrame"] = 35
+    elif mutation == "slate_track":
+        slate["trackId"] = "graphics"
+    elif mutation == "slate_purpose":
+        slate["pictureTreatment"]["purpose"] = "unresolved"
+    elif mutation == "slate_text":
+        slate["pictureTreatment"]["text"] = "Other slate"
+    elif mutation == "slate_bound":
+        slate["provenance"]["sourceId"] = "unrelated"
+    elif mutation == "warning_id":
+        warning["id"] = "unrelated"
+    elif mutation == "warning_entity":
+        warning["entity"]["id"] = "unrelated"
+    elif mutation == "warning_message":
+        warning["message"] = "Unrelated warning"
+    elif mutation == "warning_severity":
+        warning["severity"] = "blocking"
+    elif mutation == "warning_evidence":
+        warning["evidence"]["message"] = "Unrelated warning"
+    elif mutation == "warning_action":
+        warning["recoveryActionKinds"] = ["none"]
+    elif mutation == "warning_missing":
+        report["diagnostics"] = []
+    elif mutation == "warning_duplicate":
+        report["diagnostics"].append(deepcopy(warning))
+    elif mutation == "recovery_missing":
+        report["recoveryActions"] = []
+    elif mutation == "recovery_wrong":
+        report["recoveryActions"][0]["documentId"] = "unrelated"
+    elif mutation == "recovery_duplicate":
+        report["recoveryActions"].append(deepcopy(report["recoveryActions"][0]))
+    else:
+        pytest.fail(f"unhandled mutation {mutation}")
+    with pytest.raises(OutputConsistencyError):
+        validate_temporary_presenter_report(document, manifest, report)
+
+
+@pytest.mark.parametrize("additional", [False, True])
+def test_intentional_quote_background_visual_only_owner(additional: bool) -> None:
+    document, manifest, report = _intentional_quote_case()
+    row = document["activeDraft"]["blocks"][0]
+    payload = row["primaryVisualSequence"]["slots"].pop()["payload"]
+    standalone = {"type": "visual_only", "id": "standalone", "payload": payload}
+    if additional:
+        standalone["payload"] = {**payload, "payloadId": "other-picture"}
+        standalone["additionalVisuals"] = [{"payload": payload}]
+    document["activeDraft"]["blocks"].insert(0, standalone)
+    manifest["events"][0]["provenance"].update(
+        blockId="standalone", sequenceId=None, slotId=None
+    )
+    assert validate_temporary_presenter_report(document, manifest, report) == set()
+    manifest["events"][0]["provenance"]["blockId"] = "row"
+    with pytest.raises(OutputConsistencyError, match="authored covering slate"):
+        validate_temporary_presenter_report(document, manifest, report)
+
+
+def test_research_quote_noncovering_intentional_slate_has_no_warning() -> None:
+    document, manifest, report = _intentional_quote_case()
+    overlay = document["activeDraft"]["blocks"][0]["overlayEvents"][0]
+    overlay["quoteBox"]["researchQuoteUseId"] = "research-use"
+    manifest["events"][1]["quoteBox"]["researchQuoteUseId"] = "research-use"
+    manifest["events"][0]["recordRange"]["endFrame"] = 10
+    with pytest.raises(OutputConsistencyError, match="non-canonical quote"):
+        validate_temporary_presenter_report(document, manifest, report)
+    report["diagnostics"] = []
+    report["recoveryActions"] = []
+    assert validate_temporary_presenter_report(document, manifest, report) == set()
+    manifest["events"].pop(0)
+    with pytest.raises(OutputConsistencyError, match="no compiled background event"):
+        validate_temporary_presenter_report(document, manifest, report)
+
+
+def test_intentional_quote_mixed_recovery_keeps_compiler_order() -> None:
+    document, manifest, report = _intentional_quote_case()
+    presenter_doc, presenter_manifest, presenter_report = _golden_case(
+        "issue_173", "presenter-still-fallback"
+    )
+    music_doc, _, music_report = _music_warning_case()
+    document["activeDraft"]["blocks"].extend(presenter_doc["activeDraft"]["blocks"])
+    document["rowAudioSpans"] = music_doc["rowAudioSpans"]
+    manifest["events"].extend(presenter_manifest["events"])
+    manifest["document"] = presenter_manifest["document"]
+    transition = json.loads(
+        (FIXTURES / "issue_88" / "two-row-short-handles.golden.json").read_text()
+    )
+    manifest["transitions"] = transition["transitions"]
+    report["diagnostics"] = (
+        music_report["diagnostics"]
+        + transition["shortHandleWarnings"]
+        + presenter_report["diagnostics"]
+        + report["diagnostics"]
+    )
+    repair = report["recoveryActions"][0]
+    repair["documentId"] = repair["entity"]["id"] = manifest["document"]["documentId"]
+    report["recoveryActions"] = (
+        music_report["recoveryActions"] + presenter_report["recoveryActions"] + [repair]
+    )
+    report["manualCompletionItems"] = presenter_report["manualCompletionItems"]
+    presenter_ids = {
+        event["eventId"]
+        for event in presenter_manifest["events"]
+        if event["kind"] == "placeholder"
+    }
+    assert (
+        validate_temporary_presenter_report(document, manifest, report) == presenter_ids
+    )
+    report["recoveryActions"][-2:] = reversed(report["recoveryActions"][-2:])
+    with pytest.raises(
+        OutputConsistencyError, match="recovery action is not canonical"
+    ):
+        validate_temporary_presenter_report(document, manifest, report)

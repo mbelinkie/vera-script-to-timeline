@@ -679,6 +679,49 @@ class PackageCase:
         )
 
 
+def set_quote_background_intentional(case: PackageCase) -> None:
+    """Replace the held image with its authored Need to Find card before compiling."""
+    document, dependencies, manifest, report = [
+        json.loads(path.read_text())
+        for path in (
+            case.document_path,
+            case.dependencies_path,
+            case.manifest_path,
+            case.report_path,
+        )
+    ]
+    block = document["activeDraft"]["blocks"][0]
+    payload = block["primaryVisualSequence"]["slots"][0]["payload"]
+    payload_id = payload["payloadId"]
+    payload.update(
+        pictureKind="intentional_placeholder",
+        source={"kind": "intentional_placeholder", "text": "Need to Find"},
+    )
+    (occurrence,) = [
+        row
+        for row in dependencies["occurrenceResolutions"]
+        if row["payloadId"] == payload_id
+    ]
+    requirement = occurrence["preparedMediaRequirementKey"]
+    dependencies["occurrenceResolutions"].remove(occurrence)
+    dependencies["preparedMedia"] = [
+        row
+        for row in dependencies["preparedMedia"]
+        if row["requirementKey"] != requirement
+    ]
+    case.preparation_paths.pop(requirement)
+    (source,) = [
+        row
+        for row in manifest["sources"]
+        if row.get("preparationRequirementKey") == requirement
+    ]
+    for prefix in ("source:", "original:"):
+        case.media_paths.pop(prefix + source["id"])
+    _refresh_document_closure(document, dependencies, manifest, report)
+    _write_json(case.document_path, document)
+    _write_json(case.dependencies_path, dependencies)
+
+
 def make_package_case(
     tmp_path: Path,
     *,

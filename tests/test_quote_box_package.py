@@ -11,13 +11,22 @@ from uuid import uuid4
 
 import opentimelineio as otio  # type: ignore[import-untyped]
 import pytest
-from issue177_package_fixture import _refresh_document_closure, make_package_case
+from issue177_package_fixture import (
+    _refresh_document_closure,
+    _stable_id,
+    make_package_case,
+    set_quote_background_intentional,
+)
 from PIL import Image
 from vera_timeline_agent import quote_box_inputs
 from vera_timeline_agent.build_compiler_bridge import BlockedBuildReport, invoke_bridge
 from vera_timeline_agent.build_jobs import BuildJobError
+from vera_timeline_agent.narration.models import canonical_json_bytes
 from vera_timeline_agent.native_image_motion import native_still_stem
-from vera_timeline_agent.placeholder_slate import transparent_graphic_carrier
+from vera_timeline_agent.placeholder_slate import (
+    render_placeholder_slate,
+    transparent_graphic_carrier,
+)
 from vera_timeline_agent.quote_template_registry import (
     QuoteInstallIdentity,
     QuoteProbeEvidence,
@@ -75,6 +84,83 @@ def _compile_case(case: Any) -> dict[str, Any]:
     case.manifest_path.write_bytes(result["manifestJson"].encode("utf-8"))
     case.report_path.write_bytes(result["reportJson"].encode("utf-8"))
     return result
+
+
+def _compile_intentional_quote_case(case: Any) -> dict[str, Any]:
+    set_quote_background_intentional(case)
+    compiled = _compile_case(case)
+    manifest = compiled["manifest"]
+    (slate,) = [event for event in manifest["events"] if event["kind"] == "placeholder"]
+    assert slate["pictureTreatment"] == {
+        "kind": "slate",
+        "purpose": "intentional",
+        "text": "Need to Find",
+    }
+    path = case.document_path.parent / "need-to-find.png"
+    path.write_bytes(
+        render_placeholder_slate(
+            "Need to Find",
+            manifest["timeline"]["width"],
+            manifest["timeline"]["height"],
+        )
+    )
+    case.media_paths[f"event:{slate['eventId']}"] = path
+    return compiled
+
+
+@pytest.mark.slow
+def test_intentional_quote_background_packages_and_verifies(quote_case: Any) -> None:
+    compiled = _compile_intentional_quote_case(quote_case)
+    manifest, report = compiled["manifest"], compiled["report"]
+    quotes = [event for event in manifest["events"] if event["kind"] == "quote_box"]
+    assert len(quotes) == 3
+    assert len(report["diagnostics"]) == 3
+    assert all(
+        row["code"] == "VISUAL_UNDEFINED"
+        and row["severity"] == "warning"
+        and row["message"]
+        == "Quote box background is an intentional Need to Find placeholder."
+        and row["recoveryActionKinds"] == ["repair_document"]
+        for row in report["diagnostics"]
+    )
+    assert report["recoveryActions"] == [
+        {
+            "kind": "repair_document",
+            "documentId": manifest["document"]["documentId"],
+            "entity": {
+                "kind": "document",
+                "id": manifest["document"]["documentId"],
+                "path": "document",
+            },
+            "instruction": "Repair the authored source and compile again.",
+        }
+    ]
+    assert report["manualCompletionItems"] == []
+    built = quote_case.build()
+    assert verify_v2_package(built.project_root).event_count == len(manifest["events"])
+    retained = (
+        built.project_root / BUILD_DIRECTORY / built.build_id / "build-report.json"
+    )
+    assert json.loads(retained.read_bytes()) == report
+
+
+@pytest.mark.slow
+def test_package_refuses_quote_warning_for_unowned_overlay(quote_case: Any) -> None:
+    compiled = _compile_intentional_quote_case(quote_case)
+    report = copy.deepcopy(compiled["report"])
+    warning = report["diagnostics"][0]
+    overlay_id = str(uuid4())
+    warning["entity"]["id"] = overlay_id
+    warning["id"] = _stable_id(
+        f"VISUAL_UNDEFINED:overlay_event:{overlay_id}:"
+        f"quoteBox/backgroundPayloadId:{warning['message']}"
+    )
+    report["diagnostics"].sort(
+        key=lambda row: (row["code"], row["entity"]["id"], row["id"])
+    )
+    quote_case.report_path.write_bytes(canonical_json_bytes(report))
+    with pytest.raises(V2PackageError, match="non-canonical quote background warning"):
+        quote_case.build()
 
 
 def test_adjacent_quote_rows_package_one_continuous_still(quote_case: Any) -> None:
