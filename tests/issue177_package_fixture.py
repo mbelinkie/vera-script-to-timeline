@@ -272,9 +272,11 @@ def _append_report_event(manifest: Json, report: Json, event: Json) -> None:
     manifest["events"].append(event)
     report["eventResults"].append(_report_event(event))
     report["summary"]["eventCount"] = len(manifest["events"])
-    report["summary"]["placedCount"] = len(report["eventResults"])
+    report["summary"]["placedCount"] = sum(
+        item["disposition"] == "placed" for item in report["eventResults"]
+    )
     report["summary"]["placeholderCount"] = sum(
-        item["kind"] == "placeholder" for item in manifest["events"]
+        item["disposition"] == "placeholder" for item in report["eventResults"]
     )
 
 
