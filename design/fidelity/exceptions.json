@@ -868,6 +868,198 @@
       }
     },
     {
+      "id": "z41-size-footage-multiple-labels.default-1024x768",
+      "region": "s03.dfz-z41-footage-multiple-labels.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 190 px high and the app is 175 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 190], "app": [271, 175] }
+    },
+    {
+      "id": "z41-size-footage-unlabeled-plain.default-1024x768",
+      "region": "s03.dfz-z41-footage-unlabeled-plain.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 247 px high and the app is 232 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 247], "app": [271, 232] }
+    },
+    {
+      "id": "z41-size-footage-unlabeled.default-1024x768",
+      "region": "s03.dfz-z41-footage-unlabeled.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 181 px high and the app is 166 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 181], "app": [271, 166] }
+    },
+    {
+      "id": "z41-size-footage-unused.default-1024x768",
+      "region": "s03.dfz-z41-footage-unused.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 207 px high and the app is 192 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 207], "app": [271, 192] }
+    },
+    {
+      "id": "z41-size-footage-unused.library-footage-1024x768",
+      "region": "s03.dfz-z41-footage-unused.library-footage",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 207 px high and the app is 192 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 207], "app": [271, 192] }
+    },
+    {
+      "id": "z41-size-footage-used-multiple.default-1024x768",
+      "region": "s03.dfz-z41-footage-used-multiple.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 231 px high and the app is 216 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 231], "app": [271, 216] }
+    },
+    {
+      "id": "z41-size-footage-used-multiple.library-footage-1024x768",
+      "region": "s03.dfz-z41-footage-used-multiple.library-footage",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 231 px high and the app is 216 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 231], "app": [271, 216] }
+    },
+    {
+      "id": "z41-size-footage-used-single-plain.default-1024x768",
+      "region": "s03.dfz-z41-footage-used-single-plain.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 231 px high and the app is 216 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 231], "app": [271, 216] }
+    },
+    {
+      "id": "z41-size-footage-used-single.default-1024x768",
+      "region": "s03.dfz-z41-footage-used-single.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 231 px high and the app is 216 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 231], "app": [271, 216] }
+    },
+    {
+      "id": "z41-size-footage-multiple-labels.default-1280x800",
+      "region": "s03.dfz-z41-footage-multiple-labels.default",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 190 px high and the app is 175 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 190], "app": [311, 175] }
+    },
+    {
+      "id": "z41-size-footage-unlabeled-plain.default-1280x800",
+      "region": "s03.dfz-z41-footage-unlabeled-plain.default",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 214 px high and the app is 199 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 214], "app": [311, 199] }
+    },
+    {
+      "id": "z41-size-footage-unlabeled.default-1280x800",
+      "region": "s03.dfz-z41-footage-unlabeled.default",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 164 px high and the app is 149 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 164], "app": [311, 149] }
+    },
+    {
+      "id": "z41-size-footage-unused.default-1280x800",
+      "region": "s03.dfz-z41-footage-unused.default",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 174 px high and the app is 159 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 174], "app": [311, 159] }
+    },
+    {
+      "id": "z41-size-footage-unused.library-footage-1280x800",
+      "region": "s03.dfz-z41-footage-unused.library-footage",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 174 px high and the app is 159 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 174], "app": [311, 159] }
+    },
+    {
+      "id": "z41-size-footage-used-single-plain.default-1280x800",
+      "region": "s03.dfz-z41-footage-used-single-plain.default",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 189 px high and the app is 174 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 189], "app": [311, 174] }
+    },
+    {
+      "id": "z41-size-footage-used-single.default-1280x800",
+      "region": "s03.dfz-z41-footage-used-single.default",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 172 px high and the app is 157 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 172], "app": [311, 157] }
+    },
+    {
       "id": "z41-e1-no-picture-multiple-labels.default",
       "region": "s03.dfz-z41-footage-multiple-labels.default",
       "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
