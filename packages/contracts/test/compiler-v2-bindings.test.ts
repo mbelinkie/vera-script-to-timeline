@@ -47,6 +47,18 @@ describe("P4 additive narration and picture evidence", () => {
     expect(validateTreatment({ kind: "still_frame", pictureKind: "image", framingPolicy: "contain", inventedDuration: 100 })).toBe(false);
   });
 
+  it("allows only a strict solid background on contained source stills", () => {
+    const still = { kind: "still_frame", pictureKind: "image", framingPolicy: "contain" };
+    const background = { mode: "solid", color: "#336699" };
+    expect(validateTreatment({ ...still, background })).toBe(true);
+    for (const framingPolicy of ["cover", "native"]) {
+      expect(validateTreatment({ ...still, framingPolicy, background })).toBe(false);
+    }
+    for (const invalid of [{ mode: "black" }, { mode: "solid" }, { ...background, color: "#ABCDEF" }, { ...background, width: 1920 }]) {
+      expect(validateTreatment({ ...still, background: invalid })).toBe(false);
+    }
+  });
+
   it("retains exact marker text with its supporting-item identity", () => {
     const marker = { supportingItemId: audio.narrationAssetId, text: "  Editor note — café.  " };
     expect(validateMarker(marker)).toBe(true);

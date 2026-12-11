@@ -1519,6 +1519,48 @@
         }
       }
     },
+    "SolidStillBackgroundV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "color"
+      ],
+      "properties": {
+        "mode": {
+          "const": "solid"
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9a-f]{6}$"
+        }
+      }
+    },
+    "PreparedStillBackgroundV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "color",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "mode": {
+          "const": "solid"
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9a-f]{6}$"
+        },
+        "width": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "height": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      }
+    },
     "PreparedMediaBindingV1": {
       "type": "object",
       "additionalProperties": false,
@@ -1589,6 +1631,9 @@
         },
         "derivation": {
           "$ref": "#/$defs/PreparationDerivationV1"
+        },
+        "stillBackground": {
+          "$ref": "#/$defs/PreparedStillBackgroundV1"
         }
       },
       "allOf": [
@@ -1634,6 +1679,28 @@
                 "derivation"
               ]
             }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "stillBackground": true
+            },
+            "required": [
+              "stillBackground"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "const": "derived_cfr"
+              }
+            },
+            "required": [
+              "mode"
+            ]
           }
         }
       ]
