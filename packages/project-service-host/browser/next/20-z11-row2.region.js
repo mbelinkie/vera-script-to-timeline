@@ -3,6 +3,7 @@ import { row2Counts, row2Selected, tabAddress } from "./z11-row2-data.js";
 import { authorizedQuoteCatalog } from "./z42-catalog.js";
 import { decorateUndo } from "./z50-typing.js";
 import { mountUndoMenu } from "./z50-undo-menu.js";
+import { decorateSortRows, sortingAddress } from "./z56-sorting.js";
 
 const selected = ctx => row2Selected(ctx.savedProject.headerContext?.role, ctx.params.get("z11-state"));
 
@@ -26,11 +27,18 @@ export default {
     // DF-50: a writable session's Undo is wired (title, enabled state, click).
     const edits = ctx.edits?.writable ? ctx.edits : null;
     const menu = edits ? mountUndoMenu(host, edits, ctx.compact) : null;
+    // DF-56: Sort rows opens the Sorting list for an Editor or Producer.
+    const sorts = ["producer", "editor"].includes(saved.headerContext?.role);
     const row = mountRow2(host, selected(ctx), row2Counts(saved), ctx.compact,
       tab => view.location.assign(tabAddress(view.location.href, tab)),
-      edits ? root => { decorateUndo(root, edits); menu.decorate(); } : undefined);
+      root => { if (edits) { decorateUndo(root, edits); menu.decorate(); } if (sorts) decorateSortRows(root); });
     const controller = new AbortController();
     ctx.defer(() => { controller.abort(); menu?.stop(); row.stop(); });
+    const sort = event => {
+      if (event.target.closest?.("[data-otosort][data-z56-sort]")) view.location.assign(sortingAddress(view.location.href));
+    };
+    host.addEventListener("click", sort);
+    ctx.defer(() => host.removeEventListener("click", sort));
     if (edits) {
       ctx.defer(edits.subscribe(() => row.decorate()));
       const undo = event => { if (event.target.closest?.("[data-undo]")) void edits.undo("button"); };

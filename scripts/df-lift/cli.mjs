@@ -6,6 +6,7 @@ import { capture } from "./capture.mjs";
 import { auditSnapshots } from "./normalize.mjs";
 import { emitFrame, emitStructure, emitTemplate } from "./emit.mjs";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
+import { driftError } from "./drift-detail.mjs";
 
 const { values } = parseArgs({ options: {
   design: { type: "string" }, entry: { type: "string", default: "default" },
@@ -31,7 +32,8 @@ const snapshots = await capture({ ...values, allRows, frame, shell, stopAt, ...(
 const output = path.join(REPOSITORY_ROOT, "packages/project-service-host/browser/next");
 const write = async (file, contents) => {
   if (values.check) {
-    if (await readFile(file, "utf8") !== contents) throw Error("Generated output drift: " + file);
+    const old = await readFile(file, "utf8").catch(() => undefined);
+    if (old !== contents) throw driftError(file, old, contents);
   } else await writeFile(file, contents);
 };
 if (allRows) {
