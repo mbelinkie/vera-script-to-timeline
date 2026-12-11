@@ -6,6 +6,7 @@ import {
   deserializeAuthoringDocumentV2,
   serializeAuthoringDocumentV2,
 } from "@vera/contracts/authoring-v2";
+import type { QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
 import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import settingsSchema from "../../../contracts/authoring-project-settings-v1.schema.json" with { type: "json" };
 
@@ -336,4 +337,32 @@ export function mergedSettings(
     throw new ProjectDocumentInputError("Expected merged v2 settings.");
   }
   return { ...checked, settings: checked.settings };
+}
+
+/** A retained overlay/stash occurrence can be edited, not retargeted to a new
+ * template. Historical restoration has its own verified snapshot path. */
+export function assertFrozenQuotePinsOnPut(previous: ScriptDocumentV2, next: ScriptDocumentV2): void {
+  function pins(document: ScriptDocumentV2): Map<string, QuoteTemplatePin | null> {
+    const result = new Map<string, QuoteTemplatePin | null>();
+    const pin = (quote: QuoteTemplatePin): QuoteTemplatePin => ({
+      templateRevision: quote.templateRevision,
+      ...(quote.templateProjectRevisionId === undefined ? {} : { templateProjectRevisionId: quote.templateProjectRevisionId }),
+    });
+    for (const row of [...document.activeDraft.blocks, ...(document.stash ?? []).flatMap((bundle) => bundle.rows)]) {
+      if (row.type !== "narration") continue;
+      for (const overlay of row.overlayEvents) {
+        result.set("overlay:" + overlay.id, overlay.quoteBox ? pin(overlay.quoteBox) : null);
+      }
+    }
+    for (const item of document.stashResearchItems ?? []) {
+      result.set("stash:" + item.id, item.kind === "quote" ? pin(item.quote) : null);
+    }
+    return result;
+  }
+  const after = pins(next);
+  for (const [id, before] of pins(previous)) {
+    if (before && after.has(id) && fingerprint(before) !== fingerprint(after.get(id))) {
+      throw new ProjectDocumentError("version_conflict", 409, { operationCode: "QUOTE_TEMPLATE_PIN_IMMUTABLE" });
+    }
+  }
 }

@@ -11,6 +11,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { applyRowEditV2, projectPrimarySequenceV2, snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
 import { matchingResearchCutTranscript, ResearchReadError, type ResearchAudioChoice, type ResearchAudioRole } from "@vera/contracts/research-clip-client";
 import { resolveMediaRequirementsV2, sourceDurationV2 } from "@vera/contracts/compiler-core-v2";
+import type { SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import { compileTimelineV2 } from "@vera/contracts/compiler-core-v2";
 import { exportPrompter } from "@vera/contracts/prompter-export";
@@ -628,12 +629,14 @@ describe("browser authoring over the local project service", () => {
   let host: QaRunningServer | undefined;
   let config: QaConfig;
   let authoringToken: string;
+  const quoteTemplateChoices = new Map<string, SelectableQuoteTemplate[]>();
 
   async function startHost(): Promise<void> {
     database = new PGlite({ dataDir: databaseDirectory });
     await database.waitReady;
     const pool = pglitePool(database);
     host = await startQaServer(config, { createPool: () => pool, migrate: migratePGlite,
+      quoteTemplates: { listSelectableQuoteTemplates: (_actor, projectId) => ({ ok: true, value: quoteTemplateChoices.get(projectId) ?? [] }) },
       ...(researchMedia ? { researchMedia } : {}),
       researchCatalog: {
         projects: () => Promise.resolve(researchVisible ? researchProjects : []),
@@ -973,6 +976,48 @@ describe("browser authoring over the local project service", () => {
       await page.goto(scriptUrl);
       await page.locator("#script-rows").waitFor({ state: "visible" });
       expect(await page.title()).toBe(`${title} · VERA Authoring`);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it("#647 chooses a validated quote default, reloads it and refuses stale settings", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    try {
+      const projectId = await createProject(page, origin, "Quote template fixture");
+      const choice: SelectableQuoteTemplate = { projectId, projectRevisionId: "revision_" + "d".repeat(24),
+        settingSha256: "sha256:" + "a".repeat(64), displayName: "Separate quote", revisionLabel: "r2", attribution: "separate" };
+      quoteTemplateChoices.set(projectId, [choice]);
+      const before = await appRequest(page, `/authoring/projects/${projectId}/document`);
+      await page.locator("#open-quote-template").click();
+      const select = page.locator("#quote-template-choice");
+      await expect.poll(() => select.inputValue()).toBe("");
+      await select.selectOption(choice.projectRevisionId);
+      await page.locator("#quote-template-save").click();
+      await expect.poll(() => page.locator("#quote-template-status").innerText()).toContain("Saved");
+      await page.locator("#quote-template-close").click();
+      await page.locator("#open-quote-template").click();
+      await expect.poll(() => select.inputValue()).toBe(choice.projectRevisionId);
+      expect(await select.locator("option:checked").innerText()).toContain("separate attribution");
+      const path = `/authoring/projects/${projectId}/settings`;
+      const settingsView = (await appRequest(page, path)).body as { settingsRevision: number; settings: Record<string, unknown> };
+      expect((await appRequest(page, path, "PUT", {
+        expectedSettingsRevision: settingsView.settingsRevision, clientMutationId: randomUUID(), settings: { ...settingsView.settings, hideEncodedBars: true },
+      })).status).toBe(200);
+      await select.selectOption("");
+      await page.locator("#quote-template-save").click();
+      await expect.poll(() => page.locator("#quote-template-status").innerText()).toContain("Project settings changed");
+      await page.locator("#quote-template-close").click();
+      await page.locator("#open-quote-template").click();
+      await expect.poll(() => select.inputValue()).toBe(choice.projectRevisionId);
+      await select.selectOption("");
+      await page.locator("#quote-template-save").click();
+      await expect.poll(() => page.locator("#quote-template-status").innerText()).toContain("Saved");
+      const saved = (await appRequest(page, path)).body as { settings: Record<string, unknown> };
+      expect(saved.settings.hideEncodedBars).toBe(true);
+      expect(saved.settings).not.toHaveProperty("quoteTemplateProjectRevisionId");
+      expect(await appRequest(page, `/authoring/projects/${projectId}/document`)).toEqual(before);
     } finally {
       await page.close();
     }

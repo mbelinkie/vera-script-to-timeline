@@ -479,13 +479,20 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           ...(Object.hasOwn(data, "writeSessionId") ? { writeSessionId: data.writeSessionId as string } : {}),
         }, savedHeadCheck(deps.savedHeadGuard, extras[1]!, data.expectedRevision as number, data.liveHead)));
       }
-      const project = /^\/v1\/projects\/([^/]+)(?:\/(document|settings))?$/u.exec(path);
+      const project = /^\/v1\/projects\/([^/]+)(?:\/(document|settings|quote-template-options))?$/u.exec(path);
       if (!project) return response(404, { error: "not_found" });
       const id = project[1]!;
       const resource = project[2];
       if (request.method === "GET") {
         if (resource === "document") return response(200, await deps.documents.getDocument(id, principal));
-        if (resource === "settings") return response(200, await deps.documents.getSettings(id, principal));
+        if (resource === "settings") {
+          queryFields(url, []);
+          return response(200, await deps.documents.getSettings(id, principal));
+        }
+        if (resource === "quote-template-options") {
+          queryFields(url, []);
+          return response(200, await deps.documents.getQuoteTemplateOptions(id, principal));
+        }
         if (!resource) return response(200, { project: await deps.documents.getProject(id, principal) });
       }
       if (request.method === "PATCH" && !resource) {
@@ -521,6 +528,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }));
       }
       if (request.method === "PUT" && resource === "settings") {
+        queryFields(url, []);
         const body = fields(await jsonBody(request),
           ["expectedSettingsRevision", "clientMutationId", "settings"],
           ["expectedSettingsRevision", "clientMutationId", "settings"]);

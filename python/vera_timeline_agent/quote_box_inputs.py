@@ -15,6 +15,11 @@ from .quote_box_native import (
     QuoteBoxNativeError,
     verify_installed_quote_box_setting,
 )
+from .quote_template_registry import (
+    QuoteRegistryError,
+    QuoteTemplateRegistry,
+    local_quote_template_registry,
+)
 
 
 def freeze_lower_third_inputs(
@@ -42,18 +47,47 @@ def _uses_graphic(document: dict[str, Any], key: str) -> bool:
 
 
 def freeze_quote_box_inputs(
-    document: dict[str, Any], dependencies: dict[str, Any]
+    document: dict[str, Any],
+    dependencies: dict[str, Any],
+    *,
+    registry: QuoteTemplateRegistry | None = None,
 ) -> bool:
-    """Update an in-memory dependency copy only for a document using quote boxes."""
-    if not _uses_graphic(document, "quoteBox"):
+    """Replace caller-supplied proofs with verified, exact per-template bindings."""
+    quotes = [
+        event["quoteBox"]
+        for block in document.get("activeDraft", {}).get("blocks", [])
+        if block.get("type") == "narration" and block.get("state") == "active"
+        for event in block.get("overlayEvents", [])
+        if "quoteBox" in event
+    ]
+    if not quotes:
         return False
 
-    try:
-        verify_installed_quote_box_setting()
-    except QuoteBoxNativeError:
-        dependencies["quoteBoxTemplateRevision"] = None
-    else:
-        dependencies["quoteBoxTemplateRevision"] = QUOTE_BOX_TEMPLATE_REVISION
+    dependencies.pop("quoteBoxTemplateBindings", None)
+    dependencies["quoteBoxTemplateRevision"] = None
+    if any("templateProjectRevisionId" not in quote for quote in quotes):
+        try:
+            verify_installed_quote_box_setting()
+        except QuoteBoxNativeError:
+            pass
+        else:
+            dependencies["quoteBoxTemplateRevision"] = QUOTE_BOX_TEMPLATE_REVISION
+
+    pins = {
+        (quote["templateProjectRevisionId"], quote["templateRevision"])
+        for quote in quotes
+        if "templateProjectRevisionId" in quote
+    }
+    if pins:
+        bindings = []
+        for revision, setting in sorted(pins):
+            try:
+                registry = registry or local_quote_template_registry()
+                record = registry.resolve_pin(document["projectId"], revision, setting)
+            except QuoteRegistryError:
+                continue
+            bindings.append(record.frozen_binding())
+        dependencies["quoteBoxTemplateBindings"] = bindings
 
     return _ensure_graphics_track(dependencies, "Quote Boxes")
 
