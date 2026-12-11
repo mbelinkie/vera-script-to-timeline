@@ -483,6 +483,7 @@ def test_intentional_quote_warning_refuses_mutations(mutation: str) -> None:
         warning["recoveryActionKinds"] = ["none"]
     elif mutation == "warning_missing":
         report["diagnostics"] = []
+        report["recoveryActions"] = []
     elif mutation == "warning_duplicate":
         report["diagnostics"].append(deepcopy(warning))
     elif mutation == "recovery_missing":
