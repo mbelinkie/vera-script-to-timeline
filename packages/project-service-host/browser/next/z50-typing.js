@@ -116,6 +116,13 @@ export function createEdits({ document, status, remount }) {
       if (result.ok) await redraw(result.focus);
       return result;
     },
+    /** A whole-row action (DF-57): redraw every region, then focus `after`. */
+    async action(command, label, { undoFocus = null, after = null } = {}) {
+      if (!writer) return { ok: false };
+      const result = await writer.action(command, label, undoFocus);
+      if (result.ok) await redraw(after);
+      return result;
+    },
     /**
      * DF-52: a dropped or arrow-key bracket move, one Undo step named `label`.
      * The page redraws from the writer's document either way, so a refused move

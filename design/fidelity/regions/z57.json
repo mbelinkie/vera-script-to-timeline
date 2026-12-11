@@ -1,0 +1,65 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "kind": "region",
+      "status": "locked",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z57-row-menu.open",
+      "design": {
+        "selector": "[data-cmt-rm], [data-frame=\"1\"]:not(:has([data-cmt-rm]))",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 \u00d7 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-rowmenu=\"nrq30\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Enter"
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-page-scroller [data-cmt-rm]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#z20-script [data-rowmenu=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Enter"
+          }
+        ]
+      },
+      "note": "The first row's \u22ef open: Stash (wired to stash_rows), audio, Delete row and Select range; focus on Stash as r36 puts it."
+    }
+  ]
+}
