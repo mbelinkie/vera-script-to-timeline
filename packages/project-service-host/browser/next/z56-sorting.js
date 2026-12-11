@@ -235,14 +235,21 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
     inert(body);
   };
   // r36 measures its text column, then fits every row's words into it.
-  render();
-  width = body.querySelector("[data-otext]")?.clientWidth ?? 0;
-  render();
+  const fit = () => {
+    render();
+    if (width !== null) return;
+    const measured = body.querySelector("[data-otext]")?.clientWidth;
+    if (measured > 0) {
+      width = measured;
+      render();
+    }
+  };
+  fit();
   const toggle = event => {
     const key = event.target.closest?.("[data-ocollapse]")?.getAttribute("data-ocollapse");
     if (!key) return;
     if (collapsed.has(key)) collapsed.delete(key); else collapsed.add(key);
-    render();
+    fit();
     body.querySelector(`[data-ocollapse="${CSS.escape(key)}"]`)?.focus();
   };
   body.addEventListener("click", toggle);
