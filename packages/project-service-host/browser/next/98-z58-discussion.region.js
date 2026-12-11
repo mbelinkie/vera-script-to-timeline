@@ -44,7 +44,7 @@ function mountDiscussion(ctx) {
     clear();
     const view = openId && discussionView(saved.commentDiscussions.view, saved.head, openId);
     if (!view) { openId = null; return; }
-    node = renderDiscussion(document, ctx.viewport(), view, drafts.get(openId) ?? "");
+    node = renderDiscussion(document, ctx.viewport(), view, drafts.get(openId)?.text ?? "");
     node.setAttribute("data-z58-discussion", "");
     // The discussion takes the list's place under the title row (r36 `cmVDisc`).
     list()?.setAttribute("data-z58-hidden", "");
@@ -67,11 +67,13 @@ function mountDiscussion(ctx) {
   };
   const post = async () => {
     const id = openId;
-    if (sending || !id || !(drafts.get(id) ?? "").trim()) return;
+    const draft = drafts.get(id);
+    if (sending || !id || !draft?.text.trim()) return;
     sending = true;
     try {
-      const result = await postReply(saved, id, drafts.get(id));
-      if (result.posted) drafts.delete(id);
+      const result = await postReply(saved, id, draft.text);
+      // An input event creates a new draft, even if the author retypes the same text.
+      if (result.posted && drafts.get(id) === draft) drafts.delete(id);
       if (result.view) {
         saved.commentDiscussions = result.discussions;
         saved.commentPanelView = result.panelView;
@@ -95,8 +97,8 @@ function mountDiscussion(ctx) {
   };
   const input = event => {
     if (control(event.target) !== "data-cmt-composer") return;
-    const had = !!(drafts.get(openId) ?? "").trim();
-    drafts.set(openId, event.target.value);
+    const had = !!(drafts.get(openId)?.text ?? "").trim();
+    drafts.set(openId, { text: event.target.value });
     // Post turns gold and Discard draft appears once there is something to post.
     if (had !== !!event.target.value.trim()) redraw("data-cmt-composer");
   };
