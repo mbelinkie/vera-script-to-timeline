@@ -211,7 +211,51 @@ it("holds an exact word selection across offset shifts and Stash return, but nev
     .toMatchObject({ status: "attached", anchor });
 });
 
-it.each([0, 60_000])("returns a real cut-word live comment through compact note placement (delay %i)", async (delay) => {
+it("keeps the original attachment during another row's pending edit", async () => {
+  const h = await harness(["hello blue world", "elsewhere"], { materializeDelayMs: 60_000 });
+  const { client, connection } = await connect(h, h.owner);
+  const comments = service(h);
+  const anchor = words(client, h.rowIds[0]!, "blue", "blue");
+  await comments.applyOperation(h.projectId, h.viewer, request(0, create(await capture(client, anchor))));
+  editRow(client, h.rowIds[1]!, text => text + " now");
+  await settle(connection);
+  expect(client.status?.materialization).toBe("pending");
+  expect((await comments.getComments(h.projectId, h.viewer)).threads[0]?.attachment)
+    .toMatchObject({ status: "attached", anchor });
+  await h.collaboration.flush(h.projectId);
+});
+
+it("captures a restored row while an unrelated edit still needs saving", async () => {
+  const h = await harness(["hello blue world", "elsewhere"], { materializeDelayMs: 60_000 });
+  const { client, connection } = await connect(h, h.owner);
+  const comments = service(h);
+  const anchor = words(client, h.rowIds[0]!, "blue", "blue");
+  await comments.applyOperation(h.projectId, h.viewer, request(0, create(await capture(client, anchor))));
+  const bundleId = randomUUID();
+  await h.documents.applyExtrasOperation(h.projectId, h.owner, {
+    expectedRevision: 0, clientMutationId: randomUUID(),
+    operation: { kind: "stash_rows", rowIds: [anchor.blockId], bundleId },
+  });
+  await h.collaboration.flush(h.projectId);
+  await settle(connection);
+  editRow(client, h.rowIds[1]!, text => text + " now");
+  await settle(connection);
+  expect(client.status?.materialization).toBe("pending");
+  await h.documents.applyExtrasOperation(h.projectId, h.owner, {
+    expectedRevision: 1, clientMutationId: randomUUID(), operation: {
+      kind: "restore_stash", bundleId,
+      destination: { sectionId: h.document.activeDraft.blocks[0]!.id, afterRowId: null, beforeRowId: h.rowIds[1]! },
+    },
+  });
+  await h.collaboration.flush(h.projectId);
+  await settle(connection);
+  expect(findDraftRowText(client.doc, h.rowIds[1]!)?.toJSON()).toBe("elsewhere now");
+  expect((await comments.getComments(h.projectId, h.viewer)).threads[0]?.attachment)
+    .toMatchObject({ status: "attached", anchor });
+});
+
+it.each(["immediate", "delayed", "typing", "50k"])("returns a real cut-word live comment through compact note placement (%s)", async (mode) => {
+  const delay = mode === "immediate" ? 0 : 60_000;
   const h = await harness(["hello blue world"], { materializeDelayMs: delay });
   const initial = await h.documents.getDocument(h.projectId, h.owner);
   const originalRow = initial.document.activeDraft.blocks.find((item) => item.id === h.rowIds[0]) as NarrationBlockV2;
@@ -224,6 +268,15 @@ it.each([0, 60_000])("returns a real cut-word live comment through compact note 
   await h.documents.putDocument(h.projectId, h.owner, {
     expectedRevision: initial.revision, clientMutationId: randomUUID(), document: initial.document,
   });
+  if (mode === "50k") {
+    await connect(h, h.viewer);
+    // Pad the log with empty Yjs updates so the head stays byte-identical.
+    await h.db.query("INSERT INTO stt_live_updates(project_id,live_sequence,actor_id,origin,update_base64) " +
+      "SELECT project_id,n,actor_id,'client','AAA=' FROM stt_live_updates CROSS JOIN generate_series(2,50000) n " +
+      "WHERE project_id=$1 AND live_sequence=1", [h.projectId]);
+    await h.db.query("UPDATE stt_live_heads SET live_sequence=50000,materialized_sequence=50000 WHERE project_id=$1",
+      [h.projectId]);
+  }
   const { client, connection } = await connect(h, h.owner);
   const comments = service(h);
   const rowId = h.rowIds[0]!;
@@ -239,10 +292,19 @@ it.each([0, 60_000])("returns a real cut-word live comment through compact note 
   });
   expect(cut.ok, JSON.stringify(cut.diagnostics)).toBe(true);
   expect(cut.document.stashOutline).toContainEqual(expect.objectContaining({ rowId: noteRowId, kind: "note" }));
+  const queries = vi.spyOn(h.db, "query");
+  if (mode === "50k") expect(client.status?.liveSequence).toBe(50_000);
   client.change((root) => { (root as unknown as { document: typeof basis }).document = cut.document; });
   await settle(connection);
+  if (mode === "typing") {
+    editRow(client, rowId, text => text + " again");
+    await settle(connection);
+  }
   await h.collaboration.flush(h.projectId);
   await settle(connection);
+  const replay = queries.mock.calls.some(([sql]) => /FROM\s+stt_live_updates/i.test(sql));
+  queries.mockRestore();
+  expect(replay).toBe(false);
   const parked = await comments.getComments(h.projectId, h.viewer);
   expect(parked.threads[0]?.attachment.status).toBe("stale");
   const readState = async () => deserializeCommentStateV2((await h.db.query<{ state_json: string }>(
