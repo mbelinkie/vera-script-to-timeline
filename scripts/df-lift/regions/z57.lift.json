@@ -1,6 +1,6 @@
 {
   "commands": [
-    ["--design","s03-r36","--state","s03.default","--selector","[data-cmt-rm]","--name","z57-row-menu","--rules","2","--shell","--setup","[{\"action\":\"click\",\"target\":{\"selector\":\"[data-rowmenu=\\\"s01\\\"]\"}}]"],
-    ["--design","s03-r36","--state","s03.default","--selector","[data-cmt-rm-item=\"delete\"]","--name","z57-row-item","--rules","2","--setup","[{\"action\":\"click\",\"target\":{\"selector\":\"[data-rowmenu=\\\"s01\\\"]\"}}]"]
+    ["--design","s03-r36","--state","s03.default","--selector","[data-cmt-rm]","--name","z57-row-menu","--rules","2","--shell","--setup","[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-rowmenu=\\\"nrq30\\\"]\"}},{\"action\":\"press\",\"key\":\"Enter\"}]"],
+    ["--design","s03-r36","--state","s03.default","--selector","[data-cmt-rm-item=\"delete\"]","--name","z57-row-item","--rules","2","--setup","[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-rowmenu=\\\"nrq30\\\"]\"}},{\"action\":\"press\",\"key\":\"Enter\"}]"]
   ]
 }
