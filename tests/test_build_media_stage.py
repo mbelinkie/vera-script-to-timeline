@@ -360,6 +360,9 @@ def test_solid_preflight_conflicts_and_independent_sources(
     }
     with pytest.raises(NeedsAction, match="supported local image"):
         preflight(needs, deps, [(filled, source)])
+    filled.pop("stillIntent")
+    with pytest.raises(BuildJobError, match="missing or invalid compiler still intent"):
+        preflight(needs, deps, [(whole, source), (filled, other)])
     deps["authoringDefaults"]["imageBackground"] = {"mode": "black"}
     assert preflight(needs, deps, [(whole, source), (filled, source)]) == {}
 

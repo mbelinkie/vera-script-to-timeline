@@ -99,6 +99,17 @@ def _solid_contain(
     return canvas
 
 
+def _still_preparation_key(
+    inputs: Json, *, reuse_original: bool, background: PreparedStillBackgroundV1 | None
+) -> str:
+    """Finalize the versioned receipt inputs before hashing the preparation."""
+    if not reuse_original:
+        inputs["normalizerVersion"] = PILLOW_VERSION
+    if background is not None:
+        inputs["stillBackground"] = background
+    return identity_hash(inputs)
+
+
 def _still_probe(codec: str, width: int, height: int) -> Json:
     return {
         "kind": "image",
@@ -462,11 +473,9 @@ def prepare_still_media(
         "stillInterpretation": interpretation,
         "authorizationReference": authorization.reference,
     }
-    if not reuse_original:
-        inputs["normalizerVersion"] = PILLOW_VERSION
-    if still_background is not None:
-        inputs["stillBackground"] = still_background
-    key = identity_hash(inputs)
+    key = _still_preparation_key(
+        inputs, reuse_original=reuse_original, background=still_background
+    )
     geometry = preparation_geometry(
         source_rate=target,
         target_rate=target,
@@ -763,10 +772,15 @@ def planned_still_backgrounds(
 
     for item in needs["requirements"]:
         intent = item.get("stillIntent", {})
+        if not isinstance(intent, dict) or (
+            id(item) in supported
+            and intent.get("framingPolicy") not in {"contain", "cover", "native"}
+        ):
+            raise BuildJobError("missing or invalid compiler still intent")
         background = intent.get("background")
         solid = intent.get("framingPolicy") == "contain"
         if solid:
-            if background != frozen:
+            if set(intent) != {"framingPolicy", "background"} or background != frozen:
                 raise BuildJobError(
                     "compiler still intent differs from frozen background"
                 )
@@ -784,7 +798,10 @@ def planned_still_backgrounds(
             )
             _validate_still_background(canvas)
             backgrounds[item["payloadId"]] = canvas
-        elif background is not None:
+        elif intent and (
+            set(intent) != {"framingPolicy"}
+            or intent.get("framingPolicy") not in {"cover", "native"}
+        ):
             raise BuildJobError("unexpected background on non-contained still")
         key = item.get("requirementKey")
         if key is not None:
