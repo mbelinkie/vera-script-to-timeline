@@ -44,7 +44,7 @@ export async function captureViewport(
   adapter?: CapturePageAdapter,
 ) {
   const started = performance.now();
-  const deadline = profile.stability.hardDeadlineMilliseconds;
+  const deadline = attemptDeadline(profile, adapter);
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<never>((_resolve, reject) => {
@@ -66,6 +66,10 @@ export async function captureViewport(
   }
 }
 
+function attemptDeadline(profile: CaptureProfileV1, adapter?: CapturePageAdapter): number {
+  return adapter?.attemptMilliseconds ?? profile.stability.hardDeadlineMilliseconds;
+}
+
 function attemptDeadlineExceeded(): CaptureDenied {
   return new CaptureDenied("attempt_deadline", "The capture exceeded its hard deadline.", "response");
 }
@@ -79,7 +83,7 @@ async function captureWithinDeadline(
   started: number,
   adapter?: CapturePageAdapter,
 ) {
-  const deadline = profile.stability.hardDeadlineMilliseconds;
+  const deadline = attemptDeadline(profile, adapter);
   const elapsed = () => Math.round(performance.now() - started);
   const guard = new PublicEgressGuard(resolver, transport, {
     maxDnsAnswers: profile.limits.dnsAnswers,

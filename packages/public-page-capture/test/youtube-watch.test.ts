@@ -1,4 +1,7 @@
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 
 import type { Request } from "playwright";
@@ -6,6 +9,7 @@ import { expect, it, vi } from "vitest";
 
 import { NodePinnedTransport, PublicEgressGuard } from "../src/policy.js";
 import { youTubeWatchAdapter, youTubeWatchReadAdmission } from "../src/youtube-watch.js";
+import { nextLiveCheckDirectory } from "./support/youtube-watch-check.js";
 
 const videoId = "fixture0123";
 const readUrl = "https://www.youtube.com/youtubei/v1/next?prettyPrint=false";
@@ -207,6 +211,11 @@ function fetchSized(
   return { response, limits };
 }
 
+it("allows the whole capture 64 MiB and 60 seconds", () => {
+  expect(youTubeWatchAdapter(videoId, () => undefined))
+    .toMatchObject({ maxTotalBytes: 64 * MiB, attemptMilliseconds: 60_000 });
+});
+
 it.each([8 * MiB + 1, 16 * MiB])("allows YouTube's own script at %i bytes", async (bytes) => {
   const { response, limits } = fetchSized(bytes);
   expect((await response).body.byteLength).toBe(bytes);
@@ -245,4 +254,23 @@ it("drops back to 8 MiB when the script redirects somewhere else", async () => {
   });
   await expect(response).rejects.toMatchObject({ code: "response_too_large" });
   expect(limits).toEqual([16 * MiB, 8 * MiB]);
+});
+
+it("numbers live checks from 2 to 6 and then refuses", () => {
+  const root = mkdtempSync(join(tmpdir(), "vera-1032-runs-"));
+  try {
+    // The first run's evidence does not count against the five.
+    mkdirSync(join(root, "live-check"));
+    for (const run of [2, 3, 4, 5, 6]) {
+      const directory = nextLiveCheckDirectory(root);
+      expect(directory).toBe(join(root, `live-check-${run}`));
+      mkdirSync(directory);
+    }
+    expect(() => nextLiveCheckDirectory(root)).toThrow("No approved live checks remain");
+    // Removing an earlier folder does not allow another run.
+    rmSync(join(root, "live-check-3"), { recursive: true });
+    expect(() => nextLiveCheckDirectory(root)).toThrow("No approved live checks remain");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

@@ -1114,6 +1114,10 @@ export interface CapturePageAdapter {
   ) => { readonly url: string; readonly body: Buffer } | { readonly refused: string };
   /** Another size limit for this response. Absent or undefined keeps the profile's. */
   readonly maxResponseBytes?: (request: Request, url: URL) => number | undefined;
+  /** Another download limit for the whole capture. Absent keeps the profile's. */
+  readonly maxTotalBytes?: number;
+  /** Another attempt deadline, applied by whoever times the capture. */
+  readonly attemptMilliseconds?: number;
   readonly onRequest?: (entry: CaptureRequestLogEntry) => void;
   readonly onFailure?: (page: Page) => Promise<void>;
 }
@@ -1486,7 +1490,7 @@ export class PublicPageBrowserCapture {
       counters.frameRequests > limits.frameRequests ||
       counters.subresourceRequests > limits.subresourceRequests ||
       counters.totalRequests > limits.totalRequests ||
-      counters.totalBytes > limits.totalBytes
+      counters.totalBytes > (this.adapter?.maxTotalBytes ?? limits.totalBytes)
     ) {
       throw new CaptureDenied(
         "resource_limit",

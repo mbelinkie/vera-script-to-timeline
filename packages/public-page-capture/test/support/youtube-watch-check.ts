@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
@@ -25,6 +26,21 @@ interface NetworkLogEntry {
   status: number | null;
   bytes: number | null;
   error: string | null;
+}
+
+/**
+ * The folder for the next approved live run. The Producer approved five after the
+ * first (#1032): live-check-2 to live-check-6. It is one past the highest that
+ * exists, so removing an earlier folder does not allow another run.
+ */
+export function nextLiveCheckDirectory(root: string): string {
+  const folder = (run: number) => join(root, `live-check-${run}`);
+  let next = 7;
+  while (next > 2 && !existsSync(folder(next - 1))) next -= 1;
+  if (next > 6) {
+    throw new Error(`No approved live checks remain: ${folder(6)} exists.`);
+  }
+  return folder(next);
 }
 
 /** What was on the page, so a failed run still says how far it got. */

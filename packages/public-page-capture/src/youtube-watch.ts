@@ -18,10 +18,14 @@ const READ_URL = `https://${READ_HOST}${READ_PATH}?prettyPrint=false`;
 const MAX_READ_REQUESTS = 8;
 const MAX_READ_BODY_BYTES = 64 * 1024;
 /*
+ * Larger limits for this capture only (Producer decisions on #1032, 2026-12-10).
  * YouTube's main page script is over the profile's 8 MiB response limit, and the
- * page's metadata is never built without it (Producer decision on #1032, 2026-12-10).
+ * page's metadata is never built without it. Loading the whole app also needs
+ * more than the profile's 32 MiB in all and 30 seconds per attempt.
  */
 const MAX_SCRIPT_BYTES = 16 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 64 * 1024 * 1024;
+const ATTEMPT_MILLISECONDS = 60_000;
 
 function isWatchPage(url: URL, videoId: string): boolean {
   return url.origin === `https://${READ_HOST}` && url.pathname === "/watch" &&
@@ -95,6 +99,8 @@ export function youTubeWatchAdapter(
   return {
     admitPost: youTubeWatchReadAdmission(videoId),
     maxResponseBytes: youTubeWatchResponseLimit,
+    maxTotalBytes: MAX_TOTAL_BYTES,
+    attemptMilliseconds: ATTEMPT_MILLISECONDS,
     prepareViewport: async (page) => onBounds(await prepareYouTubeWatchPage(page, videoId)),
   };
 }

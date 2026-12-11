@@ -1,6 +1,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { PNG } from "pngjs";
 import { expect, it } from "vitest";
@@ -326,3 +327,36 @@ it("keeps the same script at 8 MiB in a capture without the adapter", async () =
     .toMatchObject({ maxBytes: 8 * MiB });
   expect(receipt.warnings).toContain("blocked_subresource");
 }, 35_000);
+
+it.each([
+  ["allows 35 MiB in all with the adapter", 5, 7 * MiB, true, "captured"],
+  ["stops 35 MiB in all without the adapter", 5, 7 * MiB, false, "resource_limit"],
+  ["stops above 64 MiB in all with the adapter", 4, 16 * MiB, true, "resource_limit"],
+])("%s", async (_name, count, size, withAdapter, expected) => {
+  const { transport } = await siteWithScripts(Object.fromEntries(
+    Array.from({ length: count }, (_, index) => [`/s/part${index}.js`, size]),
+  ));
+  const outcome = await captureViewport(url, TALL_CAPTURE_PROFILE, resolver, transport,
+    withAdapter ? youTubeWatchAdapter(videoId, () => undefined) : undefined,
+  ).then(() => "captured", (error: { code?: string }) => error.code);
+  expect(outcome).toBe(expected);
+}, 60_000);
+
+it("gives an attempt more than 30 seconds only with the adapter", async () => {
+  const { transport } = await fixtureSite();
+  const slow: PinnedTransport = {
+    request: async (request) => {
+      if (request.url.pathname === "/watch") {
+        await delay(31_000, undefined, request.signal ? { signal: request.signal } : {});
+      }
+      return await transport.request(request);
+    },
+  };
+  const [watch, plain] = await Promise.allSettled([
+    captureViewport(url, TALL_CAPTURE_PROFILE, resolver, slow,
+      youTubeWatchAdapter(videoId, () => undefined)),
+    captureViewport(url, TALL_CAPTURE_PROFILE, resolver, slow),
+  ]);
+  expect(watch.status).toBe("fulfilled");
+  expect(plain).toMatchObject({ status: "rejected", reason: { code: "attempt_deadline" } });
+}, 75_000);
