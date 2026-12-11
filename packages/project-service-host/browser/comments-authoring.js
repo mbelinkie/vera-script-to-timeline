@@ -4,6 +4,10 @@ import { cardCommentCount, mountCommentsPanel, scriptCommentLabel } from "./comm
 import { commentDOMRange, commentSelectionIn } from "./narration-editor.js";
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// A new saved document revision changes the capture/CAS basis, not the
+// visible discussion controls when every other view field is unchanged.
+const sameDiscussionView = (a, b) => !!a && !!b &&
+  same({ ...a, documentRevision: 0 }, { ...b, documentRevision: 0 });
 const keyOf = intent => intent.kind === "create" ? JSON.stringify(["create", intent.anchor]) :
   JSON.stringify([intent.kind, intent.threadId]);
 
@@ -148,6 +152,7 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     });
     drafts.set(key, entry);
     entry.basis = composerContext();
+    entry.directory = directory;
     entry.controller.setContext(entry.basis);
     return entry;
   }
@@ -176,12 +181,13 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     pendingRefresh = true;
     queueMicrotask(() => { pendingRefresh = false; publish(); });
   }
-  function syncComposers() {
+  function syncComposers(preserveRevision = false) {
     const next = composerContext();
     for (const entry of drafts.values()) {
       if (!same(entry.basis, next) || entry.directory !== directory) {
         const quiet = entry.directory === directory && entry.basis &&
-          same({ ...entry.basis, liveSequence: 0 }, { ...next, liveSequence: 0 });
+          same({ ...entry.basis, liveSequence: 0, view: null }, { ...next, liveSequence: 0, view: null }) &&
+          (same(entry.basis.view, next.view) || (preserveRevision && sameDiscussionView(entry.basis.view, next.view)));
         entry.basis = next; entry.directory = directory; entry.controller.setContext(next, { quiet: !!quiet });
       }
     }
@@ -229,7 +235,18 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
       if (epoch !== requestEpoch || !context.canComment) return;
       if (fresh.projectId !== projectId || fresh.commentRevision < (view?.commentRevision ?? -1) ||
           fresh.documentRevision < (view?.documentRevision ?? -1)) return;
-      if (failure || !same(view, fresh)) { view = fresh; failure = false; publish(); }
+      if (failure || !same(view, fresh)) {
+        const revisionOnly = !failure && sameDiscussionView(view, fresh) &&
+          !pendingOpen && activeActions.size === 0 && panel.creatingAnchor();
+        view = fresh; failure = false;
+        if (revisionOnly) {
+          // Keep the actual create controls mounted while adopting the fresh
+          // basis. Submission still checks the captured revision and sequence.
+          syncComposers(true);
+          panel.update({ view }, { preserveCreate: true });
+          paint();
+        } else publish();
+      }
       // Labels are not presently available from the trusted identity store.
       // Use the authorized member code, never a guessed person or role.
       if (!sidebar.hidden) {
