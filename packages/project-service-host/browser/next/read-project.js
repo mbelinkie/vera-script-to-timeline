@@ -7,13 +7,17 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
     throw new Error("Invalid project link.");
   }
   const headers = { "X-VERA-Authoring": "1" };
-  const get = async (path) => {
+  const get = async (path, options = {}) => {
     if (typeof path !== "string" || !path.startsWith("/authoring/")) {
       throw new Error("Expected an authoring read path.");
     }
+    const timeoutMs = options?.timeoutMs ?? 12_000;
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) {
+      throw new Error("Invalid authoring read timeout.");
+    }
     return request(path, {
       method: "GET", headers: { ...headers }, credentials: "same-origin", cache: "no-store",
-      redirect: "error", signal: AbortSignal.timeout(12_000),
+      redirect: "error", signal: AbortSignal.timeout(timeoutMs),
     });
   };
   const account = await get("/authoring/account");

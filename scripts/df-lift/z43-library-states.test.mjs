@@ -134,20 +134,25 @@ test("ordered Library region reads share one catalog and respect actual sidebar 
   ({ result, calls } = await read(empty, { regions: [footageDescriptor] }));
   assert.equal(Object.hasOwn(result, "libraryStatus"), false);
   assert.ok(!calls.some(([path]) => path.includes("/quotes")), "no status read without its owner");
+  // Hidden tabs (#1394): an editor on Stash or Comments does not request the full catalog;
+  // Z11's count-only read supplies the badge. A viewer has no such tabs, so the Library is
+  // what is showing and it reads the catalog once, in order.
   for (const selected of ["stash", "comments"]) {
-    for (const role of ["editor", "viewer"]) {
-      ({ result, calls } = await read(empty, { selected, role }));
-      const paths = calls.map(([path]) => path).filter(path => path.includes("/research/"));
-      if (role === "viewer") {
-        assert.deepEqual(paths, [research, research + "/" + r + "/clips", research + "/" + r + "/quotes"]);
-        assert.equal(result.libraryStatus, "empty");
-      } else {
-        assert.deepEqual(paths, [research, research + "/" + r + "/clips"]);
-        assert.equal(result.libraryFootage.status, "available");
-        assert.equal(Object.hasOwn(result, "libraryStatus"), false);
-      }
-    }
+    ({ result, calls } = await read(empty, { selected, role: "editor" }));
+    assert.deepEqual(calls.map(([path]) => path).filter(path => path.includes("/research/")), [],
+      "a hidden Library reads no Research catalog");
+    assert.equal(Object.hasOwn(result, "libraryFootage"), false);
+    assert.equal(Object.hasOwn(result, "libraryStatus"), false);
+    ({ result, calls } = await read(empty, { selected, role: "viewer" }));
+    assert.deepEqual(calls.map(([path]) => path).filter(path => path.includes("/research/")),
+      [research, research + "/" + r + "/clips", research + "/" + r + "/quotes"]);
+    assert.equal(result.libraryStatus, "empty");
   }
+  // A visible Library (default tab) still reads the full catalog once, in order.
+  ({ result, calls } = await read(empty, { selected: null }));
+  assert.deepEqual(calls.map(([path]) => path).filter(path => path.includes("/research/")),
+    [research, research + "/" + r + "/clips", research + "/" + r + "/quotes"]);
+  assert.equal(result.libraryStatus, "empty");
   let release, started;
   const clipStarted = new Promise(resolve => { started = resolve; });
   const clipReply = new Promise(resolve => { release = resolve; });

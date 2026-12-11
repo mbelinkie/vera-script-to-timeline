@@ -31,6 +31,7 @@ import {
 import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
+import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
 import { resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
 import { handleResearchMedia, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
@@ -109,6 +110,7 @@ const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/docu
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
 const EXTRAS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/extras-operations$/u;
 const RESEARCH = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?)?$/iu;
+const LIBRARY_COUNTS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/library-counts$/iu;
 const RESEARCH_CLIP_PICTURE = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/picture$/iu;
 const RESEARCH_STILLS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/stills(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/thumbnail)?$/iu;
 const RESEARCH_QUOTES = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/quotes(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/thumbnail)?$/iu;
@@ -773,7 +775,7 @@ function clipNotesAndTags(candidate: object) {
     ...(labels.length && labels.every((tag) => tag !== undefined) ? { tags: labels } : {}) };
 }
 
-function publicResearchClip(candidate: ResearchCatalogClip, names: ReadonlyMap<string, string>) {
+function publicResearchClip(candidate: ResearchCatalogClip, names: ReadonlyMap<string, string> = new Map()) {
   const { id, projectId, catalogVideoId, version, createdBy, createdAt, updatedAt,
     englishText, originalText } = candidate;
   const createdByName = createdBy === undefined ? undefined : boundedResearchMemberName(names.get(createdBy.toLowerCase()));
@@ -967,11 +969,12 @@ export function createAuthoringHandler(
     const audioRoute = RESEARCH_AUDIO.exec(path);
     const quotePictureRoute = RESEARCH_QUOTE_PICTURE.exec(path);
     const clipPictureRoute = RESEARCH_CLIP_PICTURE.exec(path);
-    const researchRoute = clipPictureRoute ?? stillRoute ?? quoteRoute ?? musicRoute ?? audioRoute ?? quotePictureRoute ?? RESEARCH.exec(path);
+    const libraryCountsRoute = LIBRARY_COUNTS.exec(path);
+    const researchRoute = clipPictureRoute ?? stillRoute ?? quoteRoute ?? musicRoute ?? audioRoute ?? quotePictureRoute ?? libraryCountsRoute ?? RESEARCH.exec(path);
     const researchNumber = clipPictureRoute ? researchReadNumber(url.searchParams, true)
       : stillRoute || quoteRoute || musicRoute || audioRoute
-      ? researchReadNumber(url.searchParams, Boolean(stillRoute?.[3] || quoteRoute?.[3] || audioRoute?.[3]))
-      : null;
+        ? researchReadNumber(url.searchParams, Boolean(stillRoute?.[3] || quoteRoute?.[3] || audioRoute?.[3]))
+        : null;
     const musicWarnings = MUSIC_WARNINGS.test(path);
     const prompterRoute = PROMPTER_EXPORT.exec(path);
     const isPrompterExport = !!prompterRoute && request.method === "POST";
@@ -1393,6 +1396,8 @@ export function createAuthoringHandler(
         }
         return researchResponse(503, { error: "timeline_authorization_unavailable" });
       }
+      if (libraryCountsRoute) return handleLibraryBadgeCounts(request, timelineProjectId, research, readSavedHead,
+        authorization, publicResearchClip);
       try {
         // Independently recheck Research visibility on EVERY catalog/clip read;
         // neither a UUID supplied by the browser nor a previous list is proof.

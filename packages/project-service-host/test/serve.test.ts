@@ -16,7 +16,7 @@ import scriptDocumentSchema from "../../../contracts/script-document-v2.schema.j
 import { singleTable, tableDocument, tableIds, tableRows, tokenId, wordAnchor } from "../../contracts/test/table-fixtures.js";
 import { checkTable } from "../browser/table-paste.js";
 import type { TableLimits } from "../browser/table-paste.js";
-import { applyRowEditV2, projectPrimarySequenceV2, validateScriptDocumentV2, transitionUseSnapshotsV2, snapshotResearchCandidateV2, type TableHighlightCommandV2, type TransitionMenuCommandV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, createResearchClipOccurrenceV2, projectPrimarySequenceV2, validateScriptDocumentV2, transitionUseSnapshotsV2, snapshotResearchCandidateV2, type TableHighlightCommandV2, type TransitionMenuCommandV2 } from "@vera/contracts/authoring-v2";
 import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
 import { createResearchClient, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
 import { ProjectAuthError } from "@vera/project-authorization";
@@ -1245,6 +1245,7 @@ afterEach(async () => {
 
 const TIMELINE_PROJECT = researchId(900080);
 const RESEARCH_PROJECT = researchId(710002);
+const OTHER_RESEARCH_PROJECT = researchId(710099);
 const RESEARCH_CLIP = researchId(710001);
 const RESEARCH_STILL = researchId(710003);
 const LEGACY_STILL = researchId(710004);
@@ -1268,13 +1269,14 @@ function fakeResearchCatalog() {
   const calls: Array<{ pathname: string; method: string | undefined;
     redirect: RequestRedirect | undefined; bearer: string | undefined }> = [];
   const state = { visible: true, failStatus: 0, offline: false, stillVersion: 3, quoteVersion: 7,
+    extraVisibleProjects: [] as Array<{ id: string; name: string }>,
     quoteDisplayText: "This is the spoken quotation.", quoteImage: "none",
     stillProject: RESEARCH_PROJECT, missingStill: false, corruptThumbnail: false, oversizedStill: false,
     transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false,
     // #919: a revised current range and a fuller transcript workspace than the cue-only default.
     selectionOverride: undefined as undefined | Partial<ReturnType<typeof researchCandidate>["selection"]>,
     transcriptOverride: undefined as unknown, extraClips: [] as unknown[], members: [] as unknown, membersStatus: 0, membersOffline: false, membersMalformedJson: false,
-    clipStatus: 0, clipWithoutCreator: false, clipExtras: {} as Record<string, unknown> };
+    clipStatus: 0, clipWithoutCreator: false, clipExtras: {} as Record<string, unknown>, clipIncluded: true, quoteTotal: 1 };
   const request: typeof fetch = (input, init) => {
     const { pathname, searchParams } = new URL(input instanceof Request ? input.url : String(input));
     const bearer = (init?.headers as Record<string, string> | undefined)?.Authorization;
@@ -1287,6 +1289,7 @@ function fakeResearchCatalog() {
     }));
     if (pathname === "/api/projects") return Promise.resolve(Response.json(state.visible ? [
       { id: RESEARCH_PROJECT, name: "Field research", hiddenBearer: RESEARCH_SECRET },
+      ...state.extraVisibleProjects,
     ] : []));
     const project = `/api/projects/${RESEARCH_PROJECT}`;
     if (pathname === `${project}/members`) {
@@ -1324,7 +1327,11 @@ function fakeResearchCatalog() {
     if (pathname === `${project}/audio/${RESEARCH_AUDIO_SOURCE}/playback`) return Promise.resolve(
       new Response(audioBytes, { headers: { "Content-Type": "audio/wav" } }));
     if (pathname === `${project}/items` && searchParams.get("kind") === "quote") {
-      return Promise.resolve(Response.json([quote]));
+      const offset = Number(searchParams.get("offset") ?? 0);
+      const limit = Number(searchParams.get("limit") ?? 21);
+      const all = Array.from({ length: state.quoteTotal }, (_, i) => i === 0 ? quote :
+        { ...quote, id: researchId(711000 + i) });
+      return Promise.resolve(Response.json(all.slice(offset, offset + limit)));
     }
     if (pathname === `${project}/items/${RESEARCH_QUOTE}`) {
       if (init?.method === "PATCH") {
@@ -1399,7 +1406,9 @@ function fakeResearchCatalog() {
     const clip = { ...candidate, ...state.clipExtras, createdByName: RESEARCH_SECRET, hiddenBearer: RESEARCH_SECRET,
       video: { ...candidate.video, hiddenBearer: RESEARCH_SECRET },
       selection: { ...candidate.selection, hiddenBearer: RESEARCH_SECRET } };
-    if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips`) return Promise.resolve(Response.json([clip, ...state.extraClips]));
+    if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips`) return Promise.resolve(Response.json([
+      ...(state.clipIncluded ? [clip] : []), ...state.extraClips,
+    ]));
     if (pathname === `/api/projects/${RESEARCH_PROJECT}/clips/${RESEARCH_CLIP}`) return Promise.resolve(Response.json(clip));
     if (pathname.startsWith(`${project}/clips/`)) return Promise.resolve(new Response(null, { status: 404 }));
     return Promise.resolve(Response.json({ error: "unexpected_research_path" }, { status: 500 }));
@@ -1416,7 +1425,7 @@ function fakeResearchCatalog() {
 }
 
 async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "http://127.0.0.1:38429",
-  omitMembers = false) {
+  omitMembers = false, separateSavedHead = false) {
   const fake = fakeResearchCatalog();
   const authorizeTimelineProject = vi.fn((id: string, action: "view_document" | "edit_document" = "view_document") =>
     id === TIMELINE_PROJECT && (action === "view_document" || action === "edit_document")
@@ -1425,12 +1434,14 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
     Promise.resolve(new URL(request.url).pathname === `/v1/projects/${TIMELINE_PROJECT}/quote-template-options`
       ? Response.json({ projectId: TIMELINE_PROJECT, settings: null, choices: [] })
       : Response.json({ error: "unexpected_project_route" }, { status: 500 })));
+  const readSavedHead = vi.fn<(request: Request) => Promise<Response>>(() =>
+    Promise.resolve(Response.json({ error: "unexpected_saved_head" }, { status: 500 })));
   // Keep the shared fake for tests that replace methods during a request.
   const catalog: AuthoringResearchCatalog = omitMembers ? { ...fake.catalog } : fake.catalog;
   if (omitMembers) delete catalog.members;
   const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, {
     catalog, authorizeTimelineProject,
-  }, false, authorizeTimelineProject, media);
+  }, false, authorizeTimelineProject, media, undefined, undefined, separateSavedHead ? readSavedHead : undefined);
   const browser = async (path: string, opts: {
     method?: "GET" | "POST" | "PUT" | "DELETE"; session?: string; launch?: string;
     origin?: string; site?: string; marker?: string; body?: unknown; signal?: AbortSignal;
@@ -1450,8 +1461,200 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
   const { sessionProof } = await session.json() as { sessionProof: string };
   const read = (path: string, opts: Parameters<typeof browser>[1] = {}) =>
     browser(path, { session: sessionProof, ...opts });
-  return { browser, read, sessionProof, fake, authorizeTimelineProject, projects, host };
+  return { browser, read, sessionProof, fake, authorizeTimelineProject, projects, readSavedHead, host };
 }
+
+describe("Library badge counts", () => {
+  const path = `research/${TIMELINE_PROJECT}/library-counts`;
+  const catalog = `research/${TIMELINE_PROJECT}/projects/${RESEARCH_PROJECT}`;
+  async function setupCounts() {
+    const h = await researchBrowserRequests(undefined, undefined, false, true);
+    const { doc } = researchStashFixture(false);
+    doc.projectId = TIMELINE_PROJECT;
+    doc.activeDraft.blocks = [researchOccurrence(880098, false)];
+    h.fake.state.extraVisibleProjects = [{ id: OTHER_RESEARCH_PROJECT, name: "Other field" }];
+    const saved = checkedDocument(doc, TIMELINE_PROJECT);
+    const head = { projectId: TIMELINE_PROJECT, revision: 7, digest: saved.digest, document: saved.document };
+    h.readSavedHead.mockImplementation(() => Promise.resolve(Response.json(head)));
+    return { h, head };
+  }
+
+  it("returns only the exact catalog cardinalities, including unplaced clips and later quote pages", async () => {
+    const { h, head } = await setupCounts();
+    h.fake.state.extraClips = [{ ...researchCandidate(), id: researchId(711900) }];
+    h.fake.state.quoteTotal = 21;
+    const before = structuredClone(head);
+    const result = await h.read(path);
+    expect(result.status).toBe(200);
+    expect(result.headers.get("cache-control")).toBe("no-store");
+    const body: unknown = await result.json();
+    expect(body).toEqual({ quotes: 21, clips: 2 });
+    // Measure count-route work before issuing the independent parity reads.
+    expect(h.projects).not.toHaveBeenCalled();
+    expect(h.readSavedHead).toHaveBeenCalledTimes(2);
+    expect(h.readSavedHead.mock.calls.every(([request]) => request.method === "GET" &&
+      new URL(request.url).pathname === `/v1/projects/${TIMELINE_PROJECT}/document`)).toBe(true);
+    expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(2);
+    expect(h.fake.calls.filter(({ pathname }) => pathname === "/api/projects")).toHaveLength(2);
+    const { clips } = await (await h.read(`${catalog}/clips`)).json() as { clips: unknown[] };
+    const first = await (await h.read(`${catalog}/quotes?offset=0`)).json() as { quotes: unknown[]; nextOffset: number };
+    expect(first.nextOffset).toBe(20);
+    const last = await (await h.read(`${catalog}/quotes?offset=${first.nextOffset}`)).json() as { quotes: unknown[]; nextOffset: null };
+    expect(last.nextOffset).toBeNull();
+    expect(body).toEqual({ quotes: first.quotes.length + last.quotes.length, clips: clips.length });
+    expect(head).toEqual(before);
+    expect(h.projects).not.toHaveBeenCalled();
+    expect(h.fake.calls.every(call => call.method === "GET")).toBe(true);
+  });
+
+  it("distinguishes a known empty catalog from an unavailable catalog", async () => {
+    const { h } = await setupCounts();
+    h.fake.state.clipIncluded = false;
+    h.fake.state.quoteTotal = 0;
+    const empty = await h.read(path);
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toEqual({ quotes: 0, clips: 0 });
+    h.fake.state.visible = false;
+    const unavailable = await h.read(path);
+    expect(unavailable.ok).toBe(false);
+    expect(await unavailable.json()).toEqual({ error: "library_counts_unavailable" });
+  });
+
+  it("uses the existing saved-project refusal and same-origin read contract", async () => {
+    const { h } = await setupCounts();
+    const foreign = researchId(900081);
+    const denied = await h.read(`research/${foreign}/library-counts`);
+    const old = await h.read(`research/${foreign}/projects/${RESEARCH_PROJECT}/clips`);
+    expect(denied.status).toBe(old.status);
+    expect(await denied.json()).toEqual(await old.json());
+    for (const result of [
+      await h.browser(path), await h.read(path, { site: "cross-site" }),
+      await h.read(path, { method: "POST" }), await h.read(`${path}?offset=0`),
+    ]) expect(result.ok).toBe(false);
+    expect(h.fake.calls).toHaveLength(0);
+    expect(h.readSavedHead).not.toHaveBeenCalled();
+  });
+
+  it("does not publish partial counts from an invalid catalog or an invalid later page", async () => {
+    const { h } = await setupCounts();
+    h.fake.state.extraClips = [{ ...researchCandidate(), id: RESEARCH_CLIP.toUpperCase() }];
+    expect((await h.read(path)).ok).toBe(false);
+    h.fake.state.extraClips = [];
+    const quotes = h.fake.catalog.quotes.bind(h.fake.catalog);
+    h.fake.catalog.quotes = async (id, offset) => {
+      const result = await quotes(id, 0);
+      return { ...result, nextOffset: offset === 0 ? 1 : null };
+    };
+    const duplicate = await h.read(path);
+    expect(duplicate.ok).toBe(false);
+    expect(await duplicate.json()).toEqual({ error: "library_counts_unavailable" });
+    h.fake.catalog.quotes = async (id) => ({ ...await quotes(id, 0), nextOffset: 0 });
+    expect((await h.read(path)).ok).toBe(false);
+  });
+
+  it("refuses unusable saved heads and redacts an upstream failure", async () => {
+    const { h, head } = await setupCounts();
+    for (const invalid of [
+      { ...head, projectId: researchId(900081) },
+      { ...head, document: { ...head.document, projectId: researchId(900081) } },
+      { ...head, revision: -1 }, { ...head, digest: "not-a-digest" },
+    ]) {
+      h.readSavedHead.mockImplementation(() => Promise.resolve(Response.json(invalid)));
+      const refused = await h.read(path);
+      expect(refused.ok).toBe(false);
+      expect(await refused.json()).toEqual({ error: "library_counts_unavailable" });
+    }
+    expect(h.fake.calls).toHaveLength(0);
+    h.readSavedHead.mockImplementation(() => Promise.resolve(Response.json(head)));
+    h.fake.state.offline = true;
+    const unavailable = await h.read(path);
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.json()).toEqual({ error: "library_counts_unavailable" });
+  });
+
+  it("preserves account mode's unavailable catalog without granting local Research access", async () => {
+    const origin = "http://127.0.0.1:38429";
+    const projects = vi.fn(() => Promise.resolve(Response.json({})));
+    const host = createAuthoringHandler(origin, "synthetic-account", projects, undefined, true);
+    const read = async (route: string) => (await host.handle(new Request(`${origin}/authoring/${route}`, {
+      headers: { "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", Origin: origin },
+    })))!;
+    const counts = await read(path);
+    const clips = await read(`${catalog}/clips`);
+    expect(counts.status).toBe(clips.status);
+    expect(await counts.json()).toEqual(await clips.json());
+    expect(projects).not.toHaveBeenCalled();
+  });
+
+  it("ignores unrelated Stash saves but refuses a changed selection or lost access during the catalog read", async () => {
+    const { h, head } = await setupCounts();
+    const quotes = h.fake.catalog.quotes.bind(h.fake.catalog);
+    let afterRead = () => {
+      head.revision++;
+      head.digest = `sha256:${"b".repeat(64)}`;
+      const stashRow = head.document.stash?.[0]?.rows[0];
+      if (stashRow?.type !== "narration") throw new Error("Expected a Stash narration row");
+      stashRow.notes = [...(stashRow.notes ?? []), "An unrelated Stash note edit"];
+      h.fake.state.extraVisibleProjects.push({ id: researchId(710100), name: "New field" });
+    };
+    h.fake.catalog.quotes = async (...args) => {
+      const page = await quotes(...args);
+      afterRead();
+      return page;
+    };
+    const unrelated = await h.read(path);
+    expect(unrelated.status).toBe(200);
+    expect(await unrelated.json()).toEqual({ quotes: 1, clips: 1 });
+    expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(2);
+    expect(h.fake.calls.filter(({ pathname }) => pathname === "/api/projects")).toHaveLength(2);
+
+    const beforeSelectionChange = structuredClone(head);
+    h.fake.state.extraVisibleProjects = [{ id: OTHER_RESEARCH_PROJECT, name: "Other field" }];
+    h.authorizeTimelineProject.mockClear();
+    h.fake.calls.length = 0;
+    afterRead = () => {
+      head.revision++;
+      head.digest = `sha256:${"c".repeat(64)}`;
+      head.document.activeDraft.blocks = [createResearchClipOccurrenceV2({
+        rowId: researchId(880999), payloadId: researchId(881000), orderKey: "changed-project",
+        candidate: { ...researchCandidate(), projectId: OTHER_RESEARCH_PROJECT },
+      })];
+    };
+    const stale = await h.read(path);
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toEqual({ error: "library_counts_stale" });
+    expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(2);
+    expect(h.fake.calls.filter(({ pathname }) => pathname === "/api/projects")).toHaveLength(2);
+
+    h.authorizeTimelineProject.mockClear();
+    h.fake.calls.length = 0;
+    // Restore the original valid selection so the next independent requests
+    // reach the catalog instead of attempting to read the other project's fixture.
+    Object.assign(head, beforeSelectionChange);
+    afterRead = () => { h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403)); };
+    const denied = await h.read(path);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: "action_not_allowed" });
+
+    h.authorizeTimelineProject.mockClear();
+    h.fake.calls.length = 0;
+    afterRead = () => { h.fake.state.visible = false; };
+    const revoked = await h.read(path);
+    expect(revoked.status).toBe(403);
+    expect(await revoked.json()).toEqual({ error: "research_project_forbidden" });
+    expect(h.projects).not.toHaveBeenCalled();
+  });
+
+  it("propagates an aborted hidden count read instead of publishing an unavailable badge", async () => {
+    const { h } = await setupCounts();
+    const controller = new AbortController();
+    h.fake.catalog.projects = () => {
+      controller.abort();
+      return Promise.reject(new DOMException("Aborted", "AbortError"));
+    };
+    await expect(h.read(path, { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
+  });
+});
 
 describe("same-origin, independently authorized Research catalog", () => {
   it("allows just the isolated no-cookie frame, retaining same-origin API and no-referrer policy", async () => {
@@ -3901,6 +4104,10 @@ exec ${quote(cut.config.python)} "$@"
       expect(counted.status).toBe(200);
       expect(await counted.json()).toMatchObject({ basis: { revision: f.head.revision, digest: f.head.digest } });
       expect(h.query.mock.calls.some(([sql]) => /stt_documents|document_json/u.test(sql))).toBe(true);
+      expect(flush).not.toHaveBeenCalled();
+      const badge = await fetch(`${origin}/authoring/research/${TIMELINE_PROJECT}/library-counts`, { headers: session });
+      expect(badge.status).toBe(200);
+      expect(await badge.json()).toEqual({ quotes: 1, clips: 1 });
       expect(flush).not.toHaveBeenCalled();
       // Control: an ordinary document read through the same server flushes the pending edit.
       await fetch(`${origin}/authoring/projects/${TIMELINE_PROJECT}/document`, { headers: session });

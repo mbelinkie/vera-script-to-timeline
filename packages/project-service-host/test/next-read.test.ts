@@ -214,6 +214,34 @@ it("provides a separate verified GET capability without adding it to the saved r
   }
 });
 
+it("allows the count-only catalog read a bounded longer timeout without changing the core default", async () => {
+  const projectId = randomUUID();
+  const projectPath = "/authoring/projects/" + projectId;
+  const head = { projectId, revision: 0, digest: "sha256:" + "a".repeat(64),
+    document: { projectId, schemaVersion: "script-document/v2", activeDraft: { blocks: [], supportingItems: [] } } };
+  const request = vi.fn<typeof fetch>((path) => {
+    if (typeof path !== "string") throw new Error("Expected a relative URL string");
+    if (path === "/authoring/account") return Promise.resolve(Response.json({ mode: "local" }, { status: 404 }));
+    if (path === projectPath) return Promise.resolve(Response.json({ project: { projectId, title: "Synthetic" } }));
+    if (path === projectPath + "/document") return Promise.resolve(Response.json(head));
+    if (path === `/authoring/research/${projectId}/library-counts`) return Promise.resolve(Response.json({ quotes: 0, clips: 0 }));
+    throw new Error("Unexpected GET: " + path);
+  });
+  const timeout = vi.spyOn(AbortSignal, "timeout");
+  try {
+    const { get } = await readProjectSession(projectId, "a".repeat(64), request);
+    await get(`/authoring/research/${projectId}/library-counts`, { timeoutMs: 60_000 });
+    expect(timeout).toHaveBeenCalledWith(12_000);
+    expect(timeout).toHaveBeenCalledWith(60_000);
+    expect(request.mock.calls.at(-1)?.[1]).toMatchObject({
+      method: "GET", cache: "no-store", redirect: "error",
+    });
+    expect(request.mock.calls.at(-1)?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    await expect(get(`/authoring/research/${projectId}/library-counts`, { timeoutMs: 60_001 }))
+      .rejects.toThrow("Invalid authoring read timeout");
+  } finally { timeout.mockRestore(); }
+});
+
 it("keeps the core reader free of region-specific options and region modules (#1337)", async () => {
   const source = await readFile(new URL("../browser/next/read-project.js", import.meta.url), "utf8");
   const declaration = await readFile(new URL("../browser/next/read-project.d.ts", import.meta.url), "utf8");

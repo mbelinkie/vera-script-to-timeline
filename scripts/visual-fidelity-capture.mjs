@@ -531,11 +531,10 @@ async function openApp(browser, appStorage, app, region, viewportName, plan) {
   return { context, page, log };
 }
 
-// #1384: /next/ publishes ready only after Z41, Z42 and Z43 run their Research reads one after
-// another, each with a 12 s timeout (read-project.js, z42-catalog.js). Under concurrent captures a
-// healthy page took ~17 s locally and longer on CI, so a 30 s wait failed locked regions. Wait past
-// the app's own chained timeouts; a page that is still not ready still fails the capture.
-export const NEXT_READY_TIMEOUT_MS = 90_000;
+// #1384, #1394: /next/ waits for the visible Library's chained Research reads or, on
+// hidden tabs, up to four 12 s session stages followed by a 60 s badge read.
+// Allow another 12 s for mounting. The wait ends as soon as the frame is ready.
+export const NEXT_READY_TIMEOUT_MS = 120_000;
 
 async function openAppState(page, app, region, viewport, viewportName, plan) {
   await page.setViewportSize({ width: viewport.width, height: viewport.height });

@@ -38,6 +38,17 @@ export function libraryCount(footage, quotes) {
   return { quotes: quotes.cards.length, clips: footage.cards.length };
 }
 
+// Hidden Library surfaces receive only this validated count projection. Keep
+// the full-catalog path above as the sole source whenever the panel is visible.
+export function libraryBadgeCount(counts) {
+  if (!counts || typeof counts !== "object" || Array.isArray(counts) ||
+      Object.keys(counts).length !== 2 || !Object.hasOwn(counts, "quotes") || !Object.hasOwn(counts, "clips") ||
+      !Number.isSafeInteger(counts.quotes) || counts.quotes < 0 ||
+      !Number.isSafeInteger(counts.clips) || counts.clips < 0 ||
+      !Number.isSafeInteger(counts.quotes + counts.clips)) return null;
+  return { quotes: counts.quotes, clips: counts.clips };
+}
+
 // The Comments panel's "Active" group, as r36 counts it; null when unread.
 export function activeCommentCount(panelView) {
   const count = panelView?.groups?.find?.((group) => group.key === "active")?.count;
@@ -46,9 +57,10 @@ export function activeCommentCount(panelView) {
 
 // Counts the row shows. `null` is unknown, never guessed.
 // Show contributions has no read route yet (#356), so its count stays unknown.
-export function row2Counts(savedProject, quotes = null) {
+export function row2Counts(savedProject, quotes = null, hiddenLibraryCounts = undefined) {
   return {
-    library: libraryCount(savedProject?.libraryFootage, quotes),
+    library: hiddenLibraryCounts === undefined ? libraryCount(savedProject?.libraryFootage, quotes) :
+      libraryBadgeCount(hiddenLibraryCounts),
     stash: savedStashCount(savedProject?.head?.document),
     comments: activeCommentCount(savedProject?.commentPanelView),
     contributions: null,
