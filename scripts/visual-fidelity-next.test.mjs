@@ -71,7 +71,14 @@ test("the /next/ ready wait outlasts the app's three chained 12 s Research reads
   const appReadTimeoutMs = 12_000;
   for (const file of ["read-project.js", "z42-catalog.js"]) {
     const source = await readFile(path.join(import.meta.dirname, "../packages/project-service-host/browser/next", file), "utf8");
-    assert.match(source, /AbortSignal\.timeout\(12_000\)/u, `${file} still times out a read at 12 s`);
+    if (file === "read-project.js") {
+      // #1394: the shared read closure takes an optional per-call timeout; the default stays 12 s
+      // and only the count-only badge read may raise it, capped at 60 s.
+      assert.match(source, /options\?\.timeoutMs \?\? 12_000/u, `${file} defaults a read to 12 s`);
+      assert.match(source, /AbortSignal\.timeout\(timeoutMs\)/u, `${file} still bounds every read`);
+    } else {
+      assert.match(source, /AbortSignal\.timeout\(12_000\)/u, `${file} still times out a read at 12 s`);
+    }
   }
   assert.ok(NEXT_READY_TIMEOUT_MS > 3 * appReadTimeoutMs, "ready wait exceeds the chained read timeouts");
   assert.ok(Number.isFinite(NEXT_READY_TIMEOUT_MS), "a page that never becomes ready still fails");
