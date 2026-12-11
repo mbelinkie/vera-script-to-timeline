@@ -9,6 +9,13 @@ The fixture used one generated PNG with colored markers and silent WAVs. The age
 | Wide | 0.55, 0.425 | [0, 96) | 1.20 | −115.2 | −97.2 | Fit |
 | Tight | 0.40, 0.70 | [96, 192) | 2.40 | 460.8 | 518.4 | Fit |
 
-The reopened item properties above matched the authored transforms. Resolve’s Color-page clip thumbnails returned the source coordinates, so this check leaves output centering and the pixel units and direction of the position controls for visual confirmation. The generated PNG uses a yellow cross for Wide at 00:00:01:00 and a cyan cross for Tight at 00:00:05:00. Each corresponding cross should land at the Edit viewer’s frame center.
+The reopened item properties above matched the authored transforms. Resolve Studio 21.2.1 build 7 then reopened the same project for two Edit-page single-frame previews.
+
+| Crop | Timecode | Source marker | Measured marker center | Offset from frame center |
+| --- | --- | --- | --- | --- |
+| Wide | 00:00:01:00 | Yellow cross | (961, 541) | (+1 px, +1 px) |
+| Tight | 00:00:05:00 | Cyan cross | (961, 541) | (+1 px, +1 px) |
+
+The frame center was (960, 540). Measurements used the midpoint of each colored marker’s bounding box in the 1920×1080 preview. Both passed the two-pixel tolerance.
 
 Tested code was `eee41539` on PR #1397. Before that change the genuine compiler inputs reached packaging and failed with “compiler hash input is not a schema-supported safe integer.” Two added fractional-coordinate cases also reproduced it. The fix uses the existing JavaScript-number normalization for the schema’s bounded crop coordinates. The compiler package passed verification with both crops after the fix. All 21 focused hash, crop, and workflow tests passed.
