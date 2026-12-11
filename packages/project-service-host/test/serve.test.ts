@@ -1653,6 +1653,13 @@ describe("same-origin, independently authorized Research catalog", () => {
     expect((await h.read(clipList)).status).toBe(403);
     expect(h.fake.calls).toHaveLength(0);
     expect(h.projects).not.toHaveBeenCalled();
+    // Roster names are read only after authorization: a denied list or detail never touches members.
+    h.fake.state.members = [member(researchCandidate().createdBy!, "Dana Pell")];
+    h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    expect((await h.read(clipList)).status).toBe(403);
+    h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    expect((await h.read(detail)).status).toBe(403);
+    expect(h.fake.calls.some((call) => call.pathname === memberPath)).toBe(false);
   });
 
   it("rechecks Research visibility for every clip request and refuses foreign project ids", async () => {
