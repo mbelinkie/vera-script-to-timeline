@@ -175,7 +175,8 @@ export default {
           await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
           await assertLive(context, ranges);
           for (const region of regions) {
-            assert.equal(region.status, "pending");
+            // DF-34 lock (#1149): Text small waits on the script zoom (and an exact-size check, #1449).
+            assert.equal(region.status, state === "text-small" ? "pending" : "locked");
             assert.equal(await next.locator(region.app.selector).count(), 1);
             await z34Plan(region).verify({ page: next, viewport });
           }
