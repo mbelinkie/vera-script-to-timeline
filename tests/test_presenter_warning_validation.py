@@ -395,6 +395,61 @@ def test_intentional_quote_warning_is_canonical() -> None:
     assert validate_temporary_presenter_report(*_intentional_quote_case()) == set()
 
 
+def _research_quote_case() -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+    from vera_timeline_agent.presenter_warning_validation import _stable_compiler_id
+
+    document, manifest, report = _intentional_quote_case()
+    row = document["activeDraft"]["blocks"][0]
+    payload = row["primaryVisualSequence"]["slots"][0]["payload"]
+    description = "Find a picture for this Research quote."
+    payload.update(
+        pictureKind="unresolved_visual",
+        source={"kind": "unresolved_visual", "description": description},
+    )
+    row["overlayEvents"][0]["quoteBox"]["researchQuoteUseId"] = "research-use"
+    manifest["events"][1]["quoteBox"]["researchQuoteUseId"] = "research-use"
+    manifest["events"][0]["pictureTreatment"].update(
+        purpose="unresolved", text=description
+    )
+    warning = report["diagnostics"][0]
+    message = "Quote box background still needs a picture."
+    warning.update(
+        message=message,
+        evidence={"kind": "details", "message": message},
+        id=_stable_compiler_id(
+            f"VISUAL_UNDEFINED:overlay_event:quote:quoteBox/backgroundPayloadId:{message}"
+        ),
+    )
+    return document, manifest, report
+
+
+def test_research_quote_need_to_find_warning_is_canonical() -> None:
+    assert validate_temporary_presenter_report(*_research_quote_case()) == set()
+
+
+@pytest.mark.parametrize(
+    "difference", ["no_research_use", "wrong_purpose", "wrong_text", "no_warning"]
+)
+def test_research_quote_need_to_find_requires_matching_evidence(
+    difference: str,
+) -> None:
+    document, manifest, report = _research_quote_case()
+    if difference == "no_research_use":
+        del document["activeDraft"]["blocks"][0]["overlayEvents"][0]["quoteBox"][
+            "researchQuoteUseId"
+        ]
+        del manifest["events"][1]["quoteBox"]["researchQuoteUseId"]
+    elif difference == "wrong_purpose":
+        manifest["events"][0]["pictureTreatment"]["purpose"] = "intentional"
+    elif difference == "wrong_text":
+        manifest["events"][0]["pictureTreatment"]["text"] = "Other slate"
+    else:
+        report["diagnostics"] = []
+        report["recoveryActions"] = []
+    with pytest.raises(OutputConsistencyError):
+        validate_temporary_presenter_report(document, manifest, report)
+
+
 @pytest.mark.parametrize(
     "mutation",
     [

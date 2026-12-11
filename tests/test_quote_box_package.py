@@ -86,20 +86,23 @@ def _compile_case(case: Any) -> dict[str, Any]:
     return result
 
 
-def _compile_intentional_quote_case(case: Any) -> dict[str, Any]:
-    set_quote_background_intentional(case)
+def _compile_intentional_quote_case(
+    case: Any, *, research: bool = False
+) -> dict[str, Any]:
+    set_quote_background_intentional(case, research=research)
+    text = "Find a picture for this Research quote." if research else "Need to Find"
     compiled = _compile_case(case)
     manifest = compiled["manifest"]
     (slate,) = [event for event in manifest["events"] if event["kind"] == "placeholder"]
     assert slate["pictureTreatment"] == {
         "kind": "slate",
-        "purpose": "intentional",
-        "text": "Need to Find",
+        "purpose": "unresolved" if research else "intentional",
+        "text": text,
     }
     path = case.document_path.parent / "need-to-find.png"
     path.write_bytes(
         render_placeholder_slate(
-            "Need to Find",
+            text,
             manifest["timeline"]["width"],
             manifest["timeline"]["height"],
         )
@@ -109,8 +112,18 @@ def _compile_intentional_quote_case(case: Any) -> dict[str, Any]:
 
 
 @pytest.mark.slow
-def test_intentional_quote_background_packages_and_verifies(quote_case: Any) -> None:
-    compiled = _compile_intentional_quote_case(quote_case)
+@pytest.mark.parametrize(
+    "research", [False, True], ids=["onscreen-placeholder", "research-need-to-find"]
+)
+def test_intentional_quote_background_packages_and_verifies(
+    quote_case: Any, research: bool
+) -> None:
+    compiled = _compile_intentional_quote_case(quote_case, research=research)
+    message = (
+        "Quote box background still needs a picture."
+        if research
+        else "Quote box background is an intentional Need to Find placeholder."
+    )
     manifest, report = compiled["manifest"], compiled["report"]
     quotes = [event for event in manifest["events"] if event["kind"] == "quote_box"]
     assert len(quotes) == 3
@@ -118,8 +131,7 @@ def test_intentional_quote_background_packages_and_verifies(quote_case: Any) -> 
     assert all(
         row["code"] == "VISUAL_UNDEFINED"
         and row["severity"] == "warning"
-        and row["message"]
-        == "Quote box background is an intentional Need to Find placeholder."
+        and row["message"] == message
         and row["recoveryActionKinds"] == ["repair_document"]
         for row in report["diagnostics"]
     )

@@ -679,7 +679,9 @@ class PackageCase:
         )
 
 
-def set_quote_background_intentional(case: PackageCase) -> None:
+def set_quote_background_intentional(
+    case: PackageCase, *, research: bool = False
+) -> None:
     """Replace the held image with its authored Need to Find card before compiling."""
     document, dependencies, manifest, report = [
         json.loads(path.read_text())
@@ -693,10 +695,27 @@ def set_quote_background_intentional(case: PackageCase) -> None:
     block = document["activeDraft"]["blocks"][0]
     payload = block["primaryVisualSequence"]["slots"][0]["payload"]
     payload_id = payload["payloadId"]
-    payload.update(
-        pictureKind="intentional_placeholder",
-        source={"kind": "intentional_placeholder", "text": "Need to Find"},
-    )
+    if research:
+        payload.update(
+            pictureKind="unresolved_visual",
+            source={
+                "kind": "unresolved_visual",
+                "description": "Find a picture for this Research quote.",
+            },
+        )
+        for overlay in block["overlayEvents"]:
+            if overlay.get("quoteBox", {}).get("backgroundPayloadId") == payload_id:
+                overlay["quoteBox"].update(
+                    researchProjectId=_stable_id("research-project"),
+                    researchSourceId=_stable_id(f"research-source:{overlay['id']}"),
+                    researchQuoteUseId=_stable_id(f"research-use:{overlay['id']}"),
+                    researchQuoteVersion=1,
+                )
+    else:
+        payload.update(
+            pictureKind="intentional_placeholder",
+            source={"kind": "intentional_placeholder", "text": "Need to Find"},
+        )
     (occurrence,) = [
         row
         for row in dependencies["occurrenceResolutions"]

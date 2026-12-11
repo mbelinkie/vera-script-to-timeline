@@ -220,12 +220,20 @@ def _expected_quote_background_warnings(
             continue
         payload, owner = background
         source = payload.get("source", {})
-        if source.get("kind") != "intentional_placeholder":
+        source_kind = source.get("kind")
+        # Research's actual Need to Find card differs from Onscreen Placeholder.
+        # Match the compiler's linked-Research-only unresolved slate exception.
+        research_placeholder = source_kind == "unresolved_visual" and bool(
+            quote.get("researchQuoteUseId")
+        )
+        if source_kind != "intentional_placeholder" and not research_placeholder:
             continue
+        slate_purpose = "unresolved" if research_placeholder else "intentional"
+        slate_text = source.get("description" if research_placeholder else "text")
         _require(
-            payload.get("pictureKind") == "intentional_placeholder"
+            payload.get("pictureKind") == source_kind
             and background_id != overlay["payload"]["payloadId"],
-            "quote background is not an independent intentional visual payload",
+            "quote background is not an independent placeholder visual payload",
         )
         matches = [
             event
@@ -318,12 +326,12 @@ def _expected_quote_background_warnings(
                     "audio",
                 )
             )
-            and type(source.get("text")) is str
+            and type(slate_text) is str
             and picture.get("pictureTreatment")
             == {
                 "kind": "slate",
-                "purpose": "intentional",
-                "text": source["text"],
+                "purpose": slate_purpose,
+                "text": slate_text,
             }
             and track.get("kind") == "video"
             and type(track.get("index")) is int
@@ -332,7 +340,11 @@ def _expected_quote_background_warnings(
         )
         path = "quoteBox/backgroundPayloadId"
         code = "VISUAL_UNDEFINED"
-        message = _QUOTE_BACKGROUND_MESSAGE
+        message = (
+            "Quote box background still needs a picture."
+            if research_placeholder
+            else _QUOTE_BACKGROUND_MESSAGE
+        )
         expected[overlay_id] = {
             "id": _stable_compiler_id(
                 f"{code}:overlay_event:{overlay_id}:{path}:{message}"

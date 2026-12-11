@@ -1064,8 +1064,11 @@ def test_real_package_and_attestation_precede_external_preflight_and_native_buil
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize(
+    "research", [False, True], ids=["onscreen-placeholder", "research-need-to-find"]
+)
 def test_prepared_quote_placeholder_attests_before_resolve_connection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, research: bool
 ) -> None:
     from test_quote_box_package import _compile_intentional_quote_case
 
@@ -1075,7 +1078,7 @@ def test_prepared_quote_placeholder_attests_before_resolve_connection(
         lambda path=None: tmp_path / "EV24 Quote Box.setting",
     )
     case = make_package_case(tmp_path / "fixture", scenario="quote-background")
-    result = _compile_intentional_quote_case(case)
+    result = _compile_intentional_quote_case(case, research=research)
     compiled = _package_inputs(tmp_path, case=case)
     report = result["report"]
     assert len(report["diagnostics"]) == 3
