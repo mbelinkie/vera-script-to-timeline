@@ -25,6 +25,7 @@ from vera_timeline_agent.research_cut_binding import (
     bind_narrated_research_cut,
     bind_research_cut,
     copy_cut,
+    cut_commits_transcript_clock,
     cut_identity,
     read_cached_cut_clock,
     research_clip_folder,
@@ -64,6 +65,49 @@ def _cut(path: Path) -> Path:
         json.dumps({**cut_identity(SNAPSHOT), "artifacts": artifacts})
     )
     return path
+
+
+@pytest.mark.parametrize(
+    ("tail", "expected"),
+    [
+        (b"", False),
+        (b"ordinary legacy media" * 5, False),
+        (
+            (56).to_bytes(4, "big")
+            + b"uuid"
+            + bytes.fromhex("8a4266a98b524776bd451c894db33d53")
+            + bytes(32),
+            True,
+        ),
+        (
+            (56).to_bytes(4, "big")
+            + b"uuid"
+            + bytes.fromhex("c30e9fa558be458a9873487a4c1824c6")
+            + bytes(32),
+            True,
+        ),
+        (
+            bytes(8) + bytes.fromhex("8a4266a98b524776bd451c894db33d53") + bytes(32),
+            True,
+        ),
+    ],
+    ids=["empty", "legacy", "transcript", "offset-only", "invalid-header"],
+)
+def test_cut_clock_marker_presence(tmp_path: Path, tail: bytes, expected: bool) -> None:
+    video = tmp_path / "cut.mp4"
+    video.write_bytes(tail)
+    assert cut_commits_transcript_clock(video) is expected
+
+
+def test_cut_clock_marker_read_failure_is_not_absence(tmp_path: Path) -> None:
+    video = tmp_path / "cut.mp4"
+    with pytest.raises(OSError):
+        cut_commits_transcript_clock(video)
+    target = tmp_path / "target.mp4"
+    target.write_bytes(b"legacy")
+    video.symlink_to(target)
+    with pytest.raises(OSError):
+        cut_commits_transcript_clock(video)
 
 
 IDENTITY: Json = {
