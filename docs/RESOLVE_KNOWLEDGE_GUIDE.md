@@ -1518,6 +1518,38 @@ ambiguous and explicitly framed controls all kept 1.0 zoom and zero pan/tilt.
 Reuse is limited to centered bars on video through the measured clip
 placement route with matching source and timeline aspect.
 
+**#635 direct framing measurements.** Studio **21.2.0 build 6**, Local
+scripting on the Intel Mac, new 1920×1080 project at 24 fps, project
+`scaleToFit`, item Scaling 0. Use `scripts/issue600_native_prepare.py` with
+`--framing-matrix direct --controls --frame-rate 24 --hide-encoded-bars`.
+The normal build reopened nine generated 72-frame H.264 clips. It applied
+the two #600 centered zooms and left the three new cases neutral. For the
+latter, an exact-target calibration set equal Inspector Zoom X/Y and the
+positions below, then saved, closed and reopened the disposable project.
+
+| Source and encoded bars | Reopened zoom | Pan | Tilt |
+| --- | ---: | ---: | ---: |
+| 320×180, top 8 and bottom 32 | 1.2858 | 0 | −92.5776 |
+| 320×180, left 10 and right 38 | 1.1765 | 98.826 | 0 |
+| 320×240, top and bottom 30, active 320×180 | 1.3334 | 0 | 0 |
+
+Current-frame stills at offsets 0, 36 and 71 showed picture at all four
+edges after reopening. Before calibration the first two clips had black
+edges on the affected axis and the 4:3 clip had black edges on both axes.
+The near-black, changing, ambiguous and explicit contain controls retained
+1.0 zoom and zero position throughout. Their respective build reasons were
+`insufficient_evidence`, `changing`, `invalid_geometry` and
+`framing_ambiguous`. These measurements establish native geometry only.
+Automatic placement of the three new cases still needs a normal build check.
+
+The generated mixed fixture (`--framing-matrix mixed --frame-rate 24000/1001
+--hide-encoded-bars`) used two centered videos and three 1600×900 RGB PNGs
+with 100-pixel top and bottom bars. The stills used default Dynamic Zoom,
+explicit contain with motion off, and explicitly authored motion. Studio
+reported an uncertain native OTIO import before verified delivery. The
+partial target was retained. Mixed video, still transforms, motion retention
+and the corresponding opt-out build remain unverified.
+
 **#594 standalone source audio delta:** Studio **21.2.0 build 6**,
 Local scripting, Intel Mac. The regular Prep Media and build commands delivered
 a 1920×1080, 816-frame timeline at 24000/1001 in a new disposable project,
