@@ -103,6 +103,12 @@
         }
       ]
     },
+    "quoteBoxTemplateBindings": {
+      "description": "Verified registered quote templates frozen by the trusted build host. Missing bindings never fall back to the scalar legacy EV24 pin.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": { "$ref": "#/$defs/QuoteBoxTemplateBindingV2" }
+    },
     "narrationBoundaryEvidence": {
       "type": "array",
       "items": {
@@ -228,6 +234,19 @@
     },
     "ContentHash": {
       "$ref": "script-document-v2.schema.json#/$defs/ContentHash"
+    },
+    "QuoteBoxTemplateBindingV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["projectId", "projectRevisionId", "settingSha256", "packageDigest", "profileDigest", "receiptDigest"],
+      "properties": {
+        "projectId": { "$ref": "#/$defs/EntityId" },
+        "projectRevisionId": { "type": "string", "pattern": "^revision_[a-f0-9]{24}$" },
+        "settingSha256": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+        "packageDigest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+        "profileDigest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+        "receiptDigest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" }
+      }
     },
     "RationalTime": {
       "description": "A reduced signed fraction of seconds. Reduction is checked by the compiler; this schema validates its safe-integer wire shape.",
@@ -405,6 +424,96 @@
         }
       }
     },
+    "SettingsImageBackgroundV2": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode"
+          ],
+          "properties": {
+            "mode": {
+              "const": "black"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode"
+          ],
+          "properties": {
+            "mode": {
+              "const": "blurred_copy"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "color"
+          ],
+          "properties": {
+            "mode": {
+              "const": "solid"
+            },
+            "color": {
+              "type": "string",
+              "pattern": "^#[0-9a-f]{6}$"
+            }
+          }
+        }
+      ]
+    },
+    "CompilerStillCropV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "zoomPercent",
+        "centerX",
+        "centerY"
+      ],
+      "properties": {
+        "zoomPercent": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 300
+        },
+        "centerX": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "centerY": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        }
+      }
+    },
+    "PresenterFramingV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "wide",
+        "tight"
+      ],
+      "properties": {
+        "stillContentHash": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "wide": {
+          "$ref": "#/$defs/CompilerStillCropV2"
+        },
+        "tight": {
+          "$ref": "#/$defs/CompilerStillCropV2"
+        }
+      }
+    },
     "AuthoringDefaultsV2": {
       "type": "object",
       "additionalProperties": false,
@@ -438,6 +547,12 @@
         "hideEncodedBars": {
           "type": "boolean",
           "description": "Frozen opt-in to detect stable baked-in bars on eligible video clips; absent means off."
+        },
+        "imageBackground": {
+          "$ref": "#/$defs/SettingsImageBackgroundV2"
+        },
+        "presenterFraming": {
+          "$ref": "#/$defs/PresenterFramingV2"
         },
         "sourceAudioLevelPolicy": {
           "type": "object",

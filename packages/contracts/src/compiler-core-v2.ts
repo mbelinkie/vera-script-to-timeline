@@ -699,13 +699,26 @@ function quoteBoxTemplateDiagnostics(document: ScriptDocumentV2, dependencies: C
     : []);
   if (!quoteBoxes.length) return [];
   const diagnostics: BuildDiagnosticV2[] = [];
-  if (dependencies.quoteBoxTemplateRevision === undefined || dependencies.quoteBoxTemplateRevision === null) {
-    diagnostics.push(diagnostic("QUOTE_BOX_TEMPLATE_MISSING", "The installed EV24 Quote Box .setting was not frozen for this build; install or verify the pinned template before compiling.", entity("build", dependencies.build.buildId, "quoteBoxTemplateRevision"), undefined, ["manual_review"]));
-  } else if (dependencies.quoteBoxTemplateRevision !== EV24_QUOTE_BOX_TEMPLATE_REVISION) {
-    diagnostics.push(diagnostic("QUOTE_BOX_TEMPLATE_MISMATCH", "The frozen EV24 Quote Box .setting hash does not match the pinned template revision.", entity("build", dependencies.build.buildId, "quoteBoxTemplateRevision"), undefined, ["manual_review"]));
-  }
-  for (const { overlay, quoteBox } of quoteBoxes) if (quoteBox.templateRevision !== EV24_QUOTE_BOX_TEMPLATE_REVISION) {
-    diagnostics.push(diagnostic("QUOTE_BOX_TEMPLATE_MISMATCH", `Quote box ${overlay.id} requests template revision ${quoteBox.templateRevision}, not the pinned EV24 Quote Box revision.`, entity("overlay_event", overlay.id, "quoteBox/templateRevision"), undefined, ["repair_document"]));
+  for (const { overlay, quoteBox } of quoteBoxes) {
+    const target = entity("overlay_event", overlay.id, "quoteBox/templateRevision");
+    if (quoteBox.templateProjectRevisionId !== undefined) {
+      const bindings = (dependencies.quoteBoxTemplateBindings ?? []).filter(
+        (binding) => binding.projectRevisionId === quoteBox.templateProjectRevisionId);
+      const binding = bindings[0];
+      if (!binding) {
+        diagnostics.push(diagnostic("QUOTE_BOX_TEMPLATE_MISSING", `Quote box ${overlay.id} has no verified frozen template for project revision ${quoteBox.templateProjectRevisionId}.`, target, undefined, ["manual_review"]));
+      } else if (bindings.length !== 1 || binding.projectId !== document.projectId || binding.settingSha256 !== quoteBox.templateRevision) {
+        diagnostics.push(diagnostic("QUOTE_BOX_TEMPLATE_MISMATCH", `Quote box ${overlay.id} has an ambiguous or mismatched frozen project template revision.`, target, undefined, ["manual_review"]));
+      }
+      continue;
+    }
+    if (quoteBox.templateRevision !== EV24_QUOTE_BOX_TEMPLATE_REVISION) {
+      diagnostics.push(diagnostic("QUOTE_BOX_TEMPLATE_MISMATCH", `Quote box ${overlay.id} requests a nonlegacy template without an exact project revision.`, target, undefined, ["repair_document"]));
+    } else if (dependencies.quoteBoxTemplateRevision == null) {
+      diagnostics.push(diagnostic("QUOTE_BOX_TEMPLATE_MISSING", "The installed EV24 Quote Box .setting was not frozen for this build; install or verify the pinned template before compiling.", target, undefined, ["manual_review"]));
+    } else if (dependencies.quoteBoxTemplateRevision !== EV24_QUOTE_BOX_TEMPLATE_REVISION) {
+      diagnostics.push(diagnostic("QUOTE_BOX_TEMPLATE_MISMATCH", "The frozen EV24 Quote Box .setting hash does not match the pinned template revision.", target, undefined, ["manual_review"]));
+    }
   }
   return diagnostics;
 }
@@ -1666,7 +1679,12 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
           ));
         } else {
           presenterChoice = "temporary_still";
-          emittedEvent = { eventId, kind: "placeholder", trackId: structuralTrack, trackRole: structuralRole, recordRange: range, provenance: common, sourceRange: null, sourceTimeMapping: null, preparationBindingHash: null, audio: null, pictureTreatment: { kind: "still", reference: still!, composition: { framingPolicy: "contain", horizontalAlignment: "center", verticalAlignment: "center", backgroundColor: "#000000", motionPreset: "none" } } };
+          const profile = dependencies.authoringDefaults.presenterFraming;
+          const framing = payload.framing ?? "wide";
+          const presenterCrop = profile && (!profile.stillContentHash || profile.stillContentHash === still?.contentHash)
+            ? { framing, ...profile[framing] }
+            : undefined;
+          emittedEvent = { eventId, kind: "placeholder", trackId: structuralTrack, trackRole: structuralRole, recordRange: range, provenance: common, sourceRange: null, sourceTimeMapping: null, preparationBindingHash: null, audio: null, pictureTreatment: { kind: "still", reference: still!, composition: { framingPolicy: "contain", horizontalAlignment: "center", verticalAlignment: "center", backgroundColor: "#000000", motionPreset: "none", ...(presenterCrop ? { presenterCrop } : {}) } } };
           diagnostics.push(diagnostic("TEMPORARY_PRESENTER_STILL", "On Camera uses the effective temporary presenter still.", entity("slot", slot.id, "presenterStill"), undefined, ["REPLACE_TEMPORARY_PRESENTER"], "warning"));
         }
       } else if (payload.kind === "undefined" || payload.kind === "visual" && (payload.pictureKind === "intentional_placeholder" || payload.pictureKind === "unresolved_visual")) {

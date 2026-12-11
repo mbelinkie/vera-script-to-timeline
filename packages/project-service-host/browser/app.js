@@ -18,6 +18,7 @@ import { sortingConflict } from "./sorting-rebase.js";
 import { mountAuthoringComments } from "./comments-authoring.js";
 import { mountHistoryPanel } from "./history-panel.js";
 import { mountHistoryCompare } from "./history-compare.js";
+import { mountHistoryRestore } from "./history-restore.js";
 import { mountClipBreaker } from "./clip-breaker.js";
 
 const element = (id) => document.getElementById(id);
@@ -107,6 +108,7 @@ let sortingTrial = null;
 let stashPanel;
 let comments;
 let historyControls;
+let historyRestore;
 let historyContext;
 let historyDenied = false;
 let stashScriptDrag = null;
@@ -274,6 +276,7 @@ let projectLifetime;
 let liveAuthoring;
 let collaborationPanel;
 let liveSavedHead;
+let observedRestoreRevision;
 let applyingLiveChange = false;
 let liveReadReady = false;
 
@@ -303,6 +306,7 @@ function closeLiveAuthoring() {
   cancelScheduledRender();
   liveAuthoring?.close();
   liveAuthoring = liveSavedHead = undefined;
+  observedRestoreRevision = undefined;
   liveReadReady = false;
 }
 
@@ -415,6 +419,13 @@ function observeLiveAuthoring(binding) {
     liveSavedHead = { projectId: binding.projectId, revision: status.documentRevision,
       digest: status.documentDigest, liveSequence: status.liveSequence,
       materialization: status.materialization, buildable: status.buildable };
+  }
+  if (live.acknowledged && status?.restoreRevision !== observedRestoreRevision) {
+    observedRestoreRevision = status?.restoreRevision;
+    typingGroup = null;
+    researchPanel?.update();
+    researchStillPanel?.update();
+    void refreshMusicWarnings();
   }
   if (status?.materialization === "current" && typeof status.documentDigest === "string" && liveHeadReady() && !live.hasUnsyncedChanges && live.documentReady && live.document) {
     captureClipBreakerSaved(live.document, status.documentRevision, status.documentDigest);
@@ -554,6 +565,93 @@ class ApiError extends Error {
     this.body = body;
   }
 }
+
+const quoteTemplateDialog = element("quote-template-dialog");
+const quoteTemplateChoice = element("quote-template-choice");
+const quoteTemplateSave = element("quote-template-save");
+const quoteTemplateStatus = element("quote-template-status");
+let quoteTemplateBasis;
+let quoteTemplateGeneration = 0;
+const canManageQuoteTemplate = () => !accountPanel.accountMode() || accountRole === "producer" && canEditAccount();
+
+function quoteTemplateEditable() {
+  return quoteTemplateBasis && quoteTemplateBasis.projectId === activeProjectId && canManageQuoteTemplate();
+}
+
+async function openQuoteTemplate() {
+  const projectId = activeProjectId;
+  if (!projectId || opening) return;
+  const generation = ++quoteTemplateGeneration;
+  quoteTemplateBasis = undefined;
+  quoteTemplateChoice.disabled = quoteTemplateSave.disabled = true;
+  quoteTemplateChoice.replaceChildren();
+  quoteTemplateStatus.textContent = "Loading project templates…";
+  if (!quoteTemplateDialog.open) quoteTemplateDialog.showModal();
+  try {
+    const result = await api(`/${projectId}/quote-template-options`);
+    if (generation !== quoteTemplateGeneration || projectId !== activeProjectId || !quoteTemplateDialog.open) return;
+    if (result.projectId !== projectId) throw new Error("Wrong project");
+    const selected = result.settings?.settings.quoteTemplateProjectRevisionId ?? "";
+    quoteTemplateChoice.append(new Option("EV24 Quote Box (default)", ""));
+    for (const choice of result.choices) {
+      quoteTemplateChoice.append(new Option(`${choice.displayName} · ${choice.revisionLabel} (${choice.attribution} attribution)`, choice.projectRevisionId));
+    }
+    const unavailable = selected && !result.choices.some((choice) => choice.projectRevisionId === selected);
+    if (unavailable) {
+      const option = new Option("Saved template unavailable — choose a replacement", selected);
+      option.disabled = true;
+      quoteTemplateChoice.append(option);
+    }
+    quoteTemplateChoice.value = selected;
+    quoteTemplateBasis = { ...result, selected };
+    quoteTemplateChoice.disabled = !quoteTemplateEditable();
+    quoteTemplateStatus.textContent = unavailable ? "The saved template is unavailable. New quotes cannot use it." :
+      canManageQuoteTemplate() ? "" : "Only a Producer can change this project default.";
+  } catch {
+    if (generation === quoteTemplateGeneration && quoteTemplateDialog.open) quoteTemplateStatus.textContent = "Could not load project quote templates.";
+  }
+}
+
+element("open-quote-template").addEventListener("click", () => void openQuoteTemplate());
+element("quote-template-close").addEventListener("click", () => quoteTemplateDialog.close());
+quoteTemplateDialog.addEventListener("close", () => {
+  ++quoteTemplateGeneration;
+  quoteTemplateBasis = undefined;
+});
+quoteTemplateChoice.addEventListener("change", () => {
+  quoteTemplateSave.disabled = !quoteTemplateEditable() || quoteTemplateChoice.value === quoteTemplateBasis.selected;
+});
+quoteTemplateSave.addEventListener("click", async () => {
+  if (!quoteTemplateEditable()) return;
+  const basis = quoteTemplateBasis;
+  const generation = quoteTemplateGeneration;
+  const selected = quoteTemplateChoice.value;
+  if (selected === basis.selected || selected && !basis.choices.some((choice) => choice.projectRevisionId === selected)) return;
+  quoteTemplateChoice.disabled = quoteTemplateSave.disabled = true;
+  const settings = basis.settings ? { ...basis.settings.settings, version: basis.settings.settings.version + 1 } : {
+    schemaVersion: "authoring-project-settings/v1", id: crypto.randomUUID(), projectId: basis.projectId,
+    version: 1, settingsHash: "",
+  };
+  if (selected) settings.quoteTemplateProjectRevisionId = selected;
+  else delete settings.quoteTemplateProjectRevisionId;
+  delete settings.settingsHash;
+  try {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(settings)));
+    settings.settingsHash = "sha256:" + Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (generation !== quoteTemplateGeneration || !quoteTemplateEditable()) return;
+    await api(`/${basis.projectId}/settings`, "PUT", {
+      expectedSettingsRevision: basis.settings?.settingsRevision ?? 0, clientMutationId: crypto.randomUUID(), settings,
+    });
+    if (generation !== quoteTemplateGeneration || basis.projectId !== activeProjectId || !quoteTemplateDialog.open) return;
+    await openQuoteTemplate();
+    if (quoteTemplateBasis?.selected === selected) quoteTemplateStatus.textContent = "Saved. Existing quotes are unchanged.";
+  } catch (error) {
+    if (generation !== quoteTemplateGeneration || !quoteTemplateDialog.open) return;
+    quoteTemplateBasis = undefined;
+    quoteTemplateStatus.textContent = error.status === 409 ? "Project settings changed. Close and reopen to reload before saving." :
+      "Could not save this template. Close and reopen to check availability.";
+  }
+});
 
 const savedDigestPattern = /^sha256:[0-9a-f]{64}$/u;
 
@@ -733,6 +831,7 @@ function readProjectId(text) {
 }
 
 async function showScript(projectId) {
+  if (quoteTemplateDialog.open) quoteTemplateDialog.close();
   selectedDropDrag?.reset();
   await connecting;
   if (liveAuthoring && composingRows.size) {
@@ -3820,7 +3919,7 @@ function lockExtrasEditor(locked) {
 }
 
 element("project-home").addEventListener("click", (event) => {
-  if (pendingExtras) event.preventDefault();
+  if (pendingExtras || historyRestore?.busy) event.preventDefault();
 });
 
 export function queueExtrasOperation(resolve, label) {
@@ -4006,7 +4105,7 @@ function rebaseNarrationEdit(row, command, basis, authoredEdit) {
 function queueCommand(command, label, options = {}) {
   if (!canEditAccount() || liveAuthoring && !liveReadReady) return Promise.resolve(false);
   if (sortingTrial) return options.selectedStashDrop ? Promise.resolve(false) : queueSortingCommand(command, label, options);
-  if (pendingExtras || options.structural && composingRows.size) return Promise.resolve(false);
+  if (pendingExtras || historyRestore?.busy || options.structural && composingRows.size) return Promise.resolve(false);
   if (extrasFailure && !extrasFailure.action) extrasFailure = undefined;
   const generation = accountGeneration;
   const inputAt = performance.now();
@@ -4376,7 +4475,7 @@ function updateUndo() {
 }
 
 function runLiveHistory(direction) {
-  if (!liveAuthoring || !liveReadReady || !canEditAccount() || pendingExtras || sortingTrial ||
+  if (!liveAuthoring || !liveReadReady || !canEditAccount() || pendingExtras || historyRestore?.busy || sortingTrial ||
       prompterDialog.open || composingRows.size || editRefused || conflicted) return;
   const action = liveAuthoring.history(direction).at(-1);
   if (!action) return;
@@ -4399,7 +4498,7 @@ function runLiveHistory(direction) {
 
 function undo() {
   if (!canEditAccount()) return;
-  if (pendingExtras || sortingTrial || prompterDialog.open || composingRows.size) return;
+  if (pendingExtras || historyRestore?.busy || sortingTrial || prompterDialog.open || composingRows.size) return;
   if (liveAuthoring) { runLiveHistory("undo"); return; }
   const entry = undoStack.at(-1);
   if (entry?.durable) {
@@ -4469,7 +4568,7 @@ function undo() {
 element("undo").addEventListener("click", undo);
 document.addEventListener("keydown", (event) => {
   // Modal controls own keys while the editor behind them is inactive.
-  if (document.querySelector("dialog[open]") || pendingExtras) return;
+  if (document.querySelector("dialog[open]") || pendingExtras || historyRestore?.busy) return;
   // Sidebar inputs own native text undo, never script or Sorting history.
   if (event.target?.closest?.("#comments-sidebar, #history-sidebar")) return;
   // Unsaved Wall of Text typing belongs to the textarea's native undo/redo,
@@ -4558,7 +4657,7 @@ function showOpenError(error) {
 }
 
 async function openScript(projectId) {
-  if (pendingExtras || sortingTrial?.acceptance) return;
+  if (pendingExtras || historyRestore?.busy || sortingTrial?.acceptance) return;
   if (opening && (!accountPanel.accountMode() || !openRequest || openRequest.projectId === projectId)) return;
   occurrenceFootage?.close(false);
   opening = true;
@@ -4996,7 +5095,8 @@ function historyCapabilities() {
       scriptDocument?.projectId !== activeProjectId || accountHold || accountEnded) return [];
   const role = accountPanel.accountMode() ? accountRole : "producer";
   if (!["producer", "editor", "viewer"].includes(role)) return [];
-  return ["view_history", ...(role !== "viewer" ? ["edit_document", "create_checkpoint"] : []),
+  return ["view_history", ...(role !== "viewer" ? ["create_checkpoint",
+    ...(accountPanel.accountMode() ? ["edit_document"] : [])] : []),
     ...(role === "producer" ? ["approve_checkpoint"] : [])];
 }
 function closeHistory(returnFocus = true) {
@@ -5009,6 +5109,7 @@ function closeHistory(returnFocus = true) {
 }
 function syncHistory() {
   if (!historyControls) return;
+  historyRestore?.sync();
   const capabilities = historyCapabilities();
   const toggle = element("open-history");
   toggle.hidden = !capabilities.includes("view_history");
@@ -5065,7 +5166,29 @@ historyControls = mountHistoryPanel({
     mount.querySelector("select")?.focus();
     return child;
   },
-  // #792 supplies the guarded Restore callback.
+  onRestore: selection => { void historyRestore.restore(selection); },
+});
+const restoreStatus = document.createElement("div");
+element("history-panel").insertBefore(restoreStatus, element("history-panel").children[1]);
+historyRestore = mountHistoryRestore({
+  root: restoreStatus,
+  getIdentity: () => accountPanel.accountMode() && !historyDenied && canEditAccount() &&
+    liveAuthoring && accountWriteSession && !accountHold && !accountEnded
+    ? activeProjectId + ":" + accountGeneration + ":" + accountWriteSession : null,
+  getHead: () => {
+    if (!prompterReady() || prompterDialog.open || !accountWriteSession || !liveAuthoring ||
+        liveAuthoring.read().hasUnsyncedChanges || liveAuthoring.read().failure) return null;
+    const { head, pending, refused } = acknowledgedSavedHead();
+    return head && !pending && !refused ? head : null;
+  },
+  request: (id, checkpoint, input) => historyRequest(id, "checkpoints/" + checkpoint + "/restore", "POST", input),
+  onBusy: busy => {
+    commandsPending += busy ? 1 : -1;
+    lockExtrasEditor(busy || Boolean(pendingExtras));
+    setSaveStatus();
+    if (!busy && renderRequested) scheduleRender();
+  },
+  onSettled: () => { void historyControls.refresh(); },
 });
 element("open-history").addEventListener("click", () => {
   if (!element("history-sidebar").hidden) { closeHistory(); return; }

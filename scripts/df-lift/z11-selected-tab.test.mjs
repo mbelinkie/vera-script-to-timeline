@@ -1,0 +1,20 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { test } from "node:test";
+
+const dir = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
+const selected = { background: "rgb(46, 39, 23)", border: "rgb(244, 225, 185)" };
+const blocks = css => [...css.matchAll(/([^{}]+)\{([^}]*)\}/gu)].map(([, selector, body]) => ({ selector: selector.trim(), body }));
+
+// Capture must not record a tab while the pointer rests on it after its setup click (#1425).
+test("Z11 selected Stash and Comments tabs keep the selected Library tab background, not the hover one", async () => {
+  for (const name of ["default", "stash", "comments"]) {
+    const css = await readFile(new URL(`z11-row2-${name}.generated.css`, dir), "utf8");
+    const tabs = blocks(css).filter(({ body }) => body.includes(`border-top-color: ${selected.border}`) && /background-color:/u.test(body));
+    assert.ok(tabs.length >= 2, name + " has a selected tab at both sizes");
+    for (const { selector, body } of tabs) {
+      assert.match(body, /background-color: rgb\(46, 39, 23\);/u, name + " " + selector);
+      assert.doesNotMatch(body, /rgb\(35, 40, 51\)/u, name + " " + selector + " holds the hover background");
+    }
+  }
+});
