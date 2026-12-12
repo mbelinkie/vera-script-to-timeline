@@ -101,7 +101,7 @@ export function planScript(seed) {
   return rows;
 }
 
-class AppSession {
+export class AppSession {
   constructor(page, origin) {
     this.page = page;
     this.origin = origin;
@@ -745,7 +745,7 @@ async function writeTimedEvents(writer, seed, research, people, clock, rowsByKey
   return made;
 }
 
-async function startHost(env = {}) {
+export async function startHost(env = {}) {
   // The people's bearers come back through a private 0600 file, never through stdout.
   const secrets = env.VERA_FIDELITY_PEOPLE ? await mkdtemp(path.join(os.tmpdir(), "vera-df03-people-")) : null;
   if (secrets) env = { ...env, VERA_FIDELITY_PEOPLE_FILE: path.join(secrets, "people.json") };

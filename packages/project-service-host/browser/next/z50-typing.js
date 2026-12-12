@@ -2,7 +2,7 @@
 // The browser edits the focused narration natively; each input becomes one
 // `edit_narration_text` through the writer's queue. The other regions are not
 // touched while a row has focus. When focus leaves the script's text, or on
-// Undo, the page remounts every region from the writer's document.
+// Undo outside the mounted text snapshot, redraw from the writer’s document.
 import { pasteBlocks, undoTitle } from "./z50-script-writer.js";
 
 export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text";
@@ -69,7 +69,9 @@ export function createEdits({ document, status, remount }) {
     if (state) status.textContent = state.message;
     for (const listener of listeners) listener(state);
   };
+  let restoreTyping;
   const redraw = (focus) => {
+    restoreTyping = undefined;
     remounting = remounting.catch(() => undefined).then(() => remount(writer.read().document, () => {
       if (focus?.rowId !== undefined) {
         const prose = document.querySelector(`[data-prose="${CSS.escape(focus.rowId)}"]`);
@@ -81,6 +83,7 @@ export function createEdits({ document, status, remount }) {
     return remounting;
   };
   const edits = {
+    onTypingUndo(restore) { restoreTyping = restore; },
     attach(next) { writer = next; notify(); },
     get writable() { return !!writer && writer.read().writable; },
     state: () => writer?.read(),
@@ -131,6 +134,10 @@ export function createEdits({ document, status, remount }) {
       if (!writer || writer.read().undo.length < steps) return;
       const result = await writer.undo(steps);
       if (result.ok) {
+        if (from === "keyboard" && typedSinceMount && restoreTyping?.(result)) {
+          typedSinceMount = false;
+          return;
+        }
         await redraw(from === "keyboard" ? result.focus
           : { selector: "#next-z11-row2 " + (from === "menu" ? "[data-undomenu]" : "[data-undo]") });
       }
@@ -160,6 +167,24 @@ export function decorateUndo(root, edits) {
 export function mountTyping(root, edits, footer) {
   const document = root.ownerDocument;
   const typed = new Map();
+  // Native edits leave every other region showing the mounted snapshot.
+  // Only reverse text mutations when Undo returns that very object, with
+  // one dirty row and its original DOM structure. Keep live anchor nodes.
+  const mounted = edits.state().document;
+  let snapshot;
+  edits.onTypingUndo(({ document: target, focus }) => {
+    if (!snapshot || target !== mounted || typed.size !== 1 || composing) return false;
+    const { prose, tree, texts } = snapshot;
+    const id = prose.getAttribute("data-prose");
+    if (id !== focus?.rowId || document.activeElement !== prose ||
+        typed.get(id) !== prose.textContent || !texts.every(([node]) => prose.contains(node))) return false;
+    for (const [node, value] of texts) if (node.data !== value) node.data = value;
+    if (!prose.isEqualNode(tree)) return false;
+    typed.clear();
+    snapshot = undefined;
+    placeCaret(prose, focus.offset);
+    return true;
+  });
   let composing = false;
   const note = document.createElement("span");
   note.className = "z50-foot-note";
@@ -195,6 +220,12 @@ export function mountTyping(root, edits, footer) {
   const beforeinput = (event) => {
     const prose = editableProse(event.target);
     if (!prose) return;
+    if (!typed.size && !composing) {
+      const walker = document.createTreeWalker(prose, 4 /* SHOW_TEXT */);
+      const texts = [];
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) texts.push([node, node.data]);
+      snapshot = { prose, tree: prose.cloneNode(true), texts };
+    }
     const type = event.inputType;
     if (type === "historyUndo" || type === "historyRedo" || type.startsWith("format")) {
       event.preventDefault();
@@ -261,6 +292,7 @@ export function mountTyping(root, edits, footer) {
   const listeners = { beforeinput, input, compositionstart, compositionend, keydown, pointerdown, focusin, focusout };
   for (const [name, listener] of Object.entries(listeners)) root.addEventListener(name, listener);
   return () => {
+    edits.onTypingUndo(undefined);
     for (const [name, listener] of Object.entries(listeners)) root.removeEventListener(name, listener);
     note.remove();
   };
