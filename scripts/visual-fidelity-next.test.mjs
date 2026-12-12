@@ -16,15 +16,17 @@ const seeded = { origin: "http://127.0.0.1:41234", projectId: "c7120289-0914-5a1
 const fakePage = (state) => ({ context: () => ({ storageState: async () => state }) });
 
 test("seeds once and keeps the seeded host open until the gate stops it", async () => {
+  const account = { origin: "http://127.0.0.1:41235", storageState: { cookies: [] } };
   const events = [];
   const seedRun = async (afterSeed) => {
     events.push("seeding");
-    await afterSeed({ ...seeded, page: fakePage({ origins: [{ origin: seeded.origin, localStorage: [] }] }) });
+    await afterSeed({ ...seeded, account, page: fakePage({ origins: [{ origin: seeded.origin, localStorage: [] }] }) });
     events.push("host closed");
     return { projectId: seeded.projectId };
   };
   const app = await startSeededApp(seedRun);
   assert.equal(app.origin, seeded.origin);
+  assert.deepEqual(app.account, account);
   assert.equal(app.projectId, seeded.projectId);
   assert.equal(app.revision, 119);
   assert.deepEqual(app.storageState, { origins: [{ origin: seeded.origin, localStorage: [] }] });

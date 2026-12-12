@@ -197,10 +197,41 @@ async function main(): Promise<void> {
     await chmod(peopleFile, 0o600);
   }
 
+  // Use the same saved data and owner, with a separate browser gateway. Only
+  // the original host migrates and closes the shared database.
+  const accountFile = process.env.VERA_FIDELITY_ACCOUNT_FILE;
+  let accountHost: Awaited<ReturnType<typeof startQaServer>> | undefined;
+  if (accountFile) {
+    const port = await unusedLoopbackPort();
+    const cookie = randomBytes(32).toString("hex");
+    const authorization = `Bearer ${authoringToken}`;
+    const session = { authorization, sessionId: cookie, csrfToken: randomBytes(32).toString("hex") };
+    let active = true;
+    accountHost = await startQaServer({ ...config, port }, {
+      createPool: () => ({ ...pool, close: async () => {} }),
+      migrate: () => Promise.resolve([]),
+      ...(researchMedia ? { researchMedia } : {}),
+      accountMode: {
+        identity: { authenticate: request => {
+          if (request.headers.get("authorization") !== authorization) return Promise.reject(new Error("unverified"));
+          return Promise.resolve({ issuer, subject: "fidelity-gate-owner" });
+        } },
+        sessions: {
+          session: request => Promise.resolve(active && request.headers.get("cookie") === "qa_account=" + cookie ? session : null),
+          signIn: () => Promise.resolve(new Response(null, { status: 403 })),
+          signOut: () => { active = false; return Promise.resolve(Response.json({ signedOut: true })); },
+        },
+      },
+    });
+    await writeFile(accountFile, JSON.stringify({ origin: `http://127.0.0.1:${port}`, cookie }),
+      { mode: 0o600, flag: "wx" });
+  }
+
   let stopping = false;
   const stop = async (): Promise<void> => {
     if (stopping) return;
     stopping = true;
+    await accountHost?.stop();
     await host.stop();
     await rm(directory, { recursive: true, force: true });
     process.exit(0);
