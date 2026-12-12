@@ -71,7 +71,8 @@ export function mountBracketDrag(root, saved, edits, size) {
     const spoken = row.tokens.filter(token => token.spoken !== false);
     const index = new Map(spoken.map((token, i) => [token.id, i]));
     const splits = [];
-    disposers.push(() => { while (splits.length) splits.pop()(); });
+    const restoreRuns = () => { while (splits.length) splits.pop()(); };
+    disposers.push(restoreRuns);
     const word = i => wordElement(prose, spoken[i].id, splits);
     const slots = new Map((row.primaryVisualSequence?.slots ?? []).map(slot => [slot.id, slot]));
     for (const bracket of brackets) {
@@ -137,6 +138,7 @@ export function mountBracketDrag(root, saved, edits, size) {
         const preview = (next) => {
           drag.next = next;
           unwash();
+          restoreRuns();
           place(caps.start, "start", word(next.startIndex));
           place(caps.end, "end", word(next.endIndexExclusive - 1));
           paint();
@@ -175,6 +177,7 @@ export function mountBracketDrag(root, saved, edits, size) {
           if (current.next !== current.from) {
             // Nothing saved: the brackets go back to the saved words.
             unwash();
+            restoreRuns();
             place(caps.start, "start", word(bracket.startTokenIndex));
             place(caps.end, "end", word(bracket.endTokenIndexExclusive - 1));
           }
