@@ -97,11 +97,19 @@ function compare(a, b) {
   return a.miss - b.miss || a.cost - b.cost;
 }
 
-export function solve(page, cues, overrides = [], previous) {
+export function solve(page, cues, overrides, previous) {
+  overrides ??= previous?.overrides ?? [];
   const { width, height, duration } = page;
   const revision = JSON.stringify([page, cues]);
   const review = !!previous && previous.revision !== revision;
-  if (!cues.length) return { mode: "centered-zoom", revision, review, conflicts: overrides };
+  if (!cues.length)
+    return {
+      mode: "centered-zoom",
+      revision,
+      overrides,
+      review: review || !!overrides.length,
+      conflicts: overrides,
+    };
   if (![width, height, duration].every((x) => Number.isFinite(x) && x > 0))
     throw new RangeError("Invalid page");
   for (const { id, group, box, start, end } of cues) {
@@ -161,10 +169,13 @@ export function solve(page, cues, overrides = [], previous) {
   const all = fit(page, cues, true);
   const options = [all, fit(page, cues), ...edits.map((e) => e.crop)];
   let geometry = false;
+  let overlap = 0;
   for (const time of times) {
     const active = cues.filter((c) => c.start <= time && c.end >= time);
     if (!active.length) continue;
     const tight = fit(page, active);
+    if (active.length > 1 && active.some((c) => fit(page, [c])[2] + eps < tight[2]))
+      overlap = Math.max(overlap, tight[2]);
     if (!inside(tight)) geometry = true;
     options.push(tight, fit(page, active, true));
     for (const fraction of [0.25, 0.5, 0.75]) options.push(mix(tight, all, fraction));
@@ -176,10 +187,18 @@ export function solve(page, cues, overrides = [], previous) {
   if (!best) {
     warnings.push(
       geometry
-        ? "Simultaneous regions exceed the page’s 16:9 crop. Coverage requires padding."
-        : "Speed, acceleration and hold limits prevent an in-page move. Coverage requires padding.",
+        ? "Visible content exceeds the page’s 16:9 crop. Coverage requires padding."
+        : "No tested in-page move meets speed, acceleration and hold limits. Preview uses padding.",
     );
     best = search(page, cues, edits, times, candidates);
+  }
+  // No move can fit between two endpoint holds. Preserve compatible
+  // overrides, otherwise show maximum context for changing regions.
+  const rushed =
+    duration <= 2 * hold &&
+    cues.some((c) => !same(c.box, cues[0].box) && (c.start !== cues[0].start || c.end !== cues[0].end));
+  if (rushed && best.miss === edits.length) {
+    best = { keys: [{ time: 0, crop: all }], crop: all };
   }
   const parts = [];
   for (let state = best; state; state = state.prev) parts.push(state.keys);
@@ -192,29 +211,31 @@ export function solve(page, cues, overrides = [], previous) {
       ),
   );
   if (conflicts.length) warnings.push("Review manual crops that could not be retained.");
-  const limited = cues.find((c) => sample({ keys }, (c.start + c.end) / 2)[2] > fit(page, [c])[2] + eps);
-  if (limited) {
-    const mid = (limited.start + limited.end) / 2;
+  if (overlap)
+    warnings.push("Shared coverage requires a 16:9 view at least " + Math.ceil(overlap) + " px wide.");
+  const limited = cues.find((c) => {
+    const mid = (c.start + c.end) / 2;
     const shared = fit(
       page,
-      cues.filter((c) => c.start <= mid && mid <= c.end),
-    )[2];
+      cues.filter((other) => other.start <= mid && mid <= other.end),
+    );
+    return sample({ keys }, mid)[2] > shared[2] + eps;
+  });
+  if (rushed) {
+    warnings.push("Too little time for a 0.25 s hold before and after movement.");
+  } else if (limited) {
     warnings.push(
-      duration < 2 * hold
-        ? "Too little time for a 0.25 s hold before and after movement."
-        : shared > fit(page, [limited])[2] + eps
-          ? "Overlap requires a crop at least " +
-            Math.ceil(shared) +
-            " px wide for " +
-            limited.group +
-            "."
-          : "Motion budget (1 page width/s, 2 widths/s² and 0.25 s holds) favors a wider view for " +
-            limited.group +
-            ".",
+      (overrides.length > conflicts.length
+        ? "Manual framing"
+        : "Motion budget (1 page width/s, 2 widths/s² and 0.25 s holds)") +
+        " keeps a wider view for " +
+        limited.group +
+        ".",
     );
   }
   return {
     mode: "follow",
+    overrides,
     revision,
     review: review || !!conflicts.length,
     keys,
@@ -222,4 +243,37 @@ export function solve(page, cues, overrides = [], previous) {
     warnings,
     conflicts,
   };
+}
+
+// Synthetic fade edges, relative to placement start. Each group starts dark.
+// Reject ambiguous overlapping instructions for the same group.
+export function follow(page, regions, events, overrides, previous) {
+  const cues = [],
+    bright = new Map(),
+    available = new Map();
+  let last = 0;
+  for (const event of events) {
+    const { id, group, direction, time, fade } = event;
+    if (
+      !id ||
+      !Object.hasOwn(regions, group) ||
+      ![time, fade].every(Number.isFinite) ||
+      time < last ||
+      time >= page.duration ||
+      fade < 0 ||
+      time < (available.get(group) ?? 0)
+    )
+      throw new RangeError("Invalid or unordered fade");
+    last = time;
+    available.set(group, time + fade);
+    if (direction === "in" && !bright.has(group)) {
+      const cue = { id, group, start: time, end: page.duration, box: regions[group] };
+      bright.set(group, cue);
+      cues.push(cue);
+    } else if (direction === "out" && bright.has(group)) {
+      bright.get(group).end = Math.min(page.duration, time + fade);
+      bright.delete(group);
+    } else throw new RangeError("Ambiguous fade direction");
+  }
+  return solve({ ...page, events }, cues, overrides, previous);
 }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { solve, sample } from "./framing.mjs";
+import { solve, sample, follow } from "./framing.mjs";
 
 const page = { width: 1600, height: 900, duration: 16 };
 const cue = (group, start, end, box) => ({ id: "cue-" + group, group, start, end, box });
@@ -91,6 +91,18 @@ test("seeded coverage and motion properties", () => {
       if (!distance) return;
       assert.ok(s - stopped >= 0.25 - 1e-8);
       stopped = time;
+      // Check the actual sampler independently of the analytic bound.
+      const dt = (time - s) / 20;
+      for (let j = 1; j < 20; j++) {
+        const t = s + j * dt;
+        const before = sample(plan, t - dt),
+          now = sample(plan, t),
+          after = sample(plan, t + dt);
+        const speed = Math.hypot(...now.map((v, k) => v - before[k])) / (p.width * dt);
+        const acceleration =
+          Math.hypot(...now.map((v, k) => after[k] - 2 * v + before[k])) / (p.width * dt * dt);
+        assert.ok(speed <= 1 + 1e-7 && acceleration <= 2 + 1e-7);
+      }
       assert.ok((1.5 * distance) / (time - s) <= 1 + 1e-8);
       assert.ok((6 * distance) / (time - s) ** 2 <= 2 + 1e-8);
     });
@@ -110,4 +122,32 @@ test("invalid geometry and ambiguous identities never silently bind", () => {
   const override = { id: left.id, group: left.group, crop: a };
   assert.deepEqual(solve(page, [left, left], [override]).conflicts, [override]);
   assert.deepEqual(solve(page, [], [override]).conflicts, [override]);
+});
+
+test("ordered fade edges retain both regions and retime by cue identity", () => {
+  const regions = { A: left.box, B: right.box };
+  const events = [
+    { id: "onA", group: "A", direction: "in", time: 0, fade: 1 },
+    { id: "outA", group: "A", direction: "out", time: 7, fade: 2 },
+    { id: "onB", group: "B", direction: "in", time: 7, fade: 1 },
+  ];
+  const edit = { id: "onA", group: "A", crop: [400, 225, 800] };
+  const plan = follow(page, regions, events, [edit]);
+  for (const t of [7, 7.25, 8, 8.99, 9]) assert.deepEqual(sample(plan, t), wide);
+  assert.deepEqual(sample(plan, 4.5), edit.crop);
+  assert.ok(plan.warnings.some((w) => w.includes("1600")));
+  events[1].fade = 1;
+  const retimed = follow(page, regions, events, undefined, plan);
+  assert.equal(retimed.review, true);
+  assert.deepEqual(sample(retimed, 4), edit.crop);
+  assert.throws(() => follow(page, regions, events.toReversed()), RangeError);
+});
+
+test("a rushed change uses the widest in-page crop and a pacing warning", () => {
+  const rushed = solve({ ...page, duration: 0.4 }, [
+    { ...left, end: 0.2 },
+    { ...right, start: 0.2, end: 0.4, box: [600, 100, 800, 200] },
+  ]);
+  assert.deepEqual(crops(rushed), [wide]);
+  assert.match(rushed.warnings.join(), /hold/);
 });
