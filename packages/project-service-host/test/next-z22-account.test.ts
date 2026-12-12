@@ -49,9 +49,13 @@ it("renders persisted authorized Viewer text highlights at both sizes without wr
         expect(await prose.textContent()).toBe(row.text);
         expect(await prose.evaluate(async (paragraph, tokens) => {
           const modulePath = "/next/narration-region.js";
-          const { locateWord } = await import(modulePath);
+          const { locateWord } = await import(modulePath) as {
+            locateWord(element: Element, id: string): { node: Text; offset: number } | null;
+          };
           return tokens.map(({ id, value }) => {
-            const { node, offset } = locateWord(paragraph, id);
+            const point = locateWord(paragraph, id);
+            if (!point) throw new Error("Missing saved word");
+            const { node, offset } = point;
             return node.data.slice(offset, offset + value.length);
           });
         }, row.tokens)).toEqual(row.tokens.map(token => token.value));
