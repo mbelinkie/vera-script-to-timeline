@@ -100,10 +100,17 @@ def _runs(rows: Iterable[str], order: Sequence[str]) -> list[list[str]]:
 # Script side: what the script changed since the last agreed version
 
 
+def _is_bed(event: Mapping[str, Any]) -> bool:
+    return bool(
+        event["kind"] == "music"
+        or (event["kind"] == "resolve_clip" and event["trackRole"] == "music")
+    )
+
+
 def _events_by_row(manifest: Mapping[str, Any]) -> dict[str, list[Json]]:
     out: dict[str, list[Json]] = {}
     for event in manifest["events"]:
-        if event["kind"] not in {"music", "script_marker"}:
+        if event["kind"] != "script_marker" and not _is_bed(event):
             out.setdefault(event["provenance"].get("blockId"), []).append(event)
     return out
 
@@ -119,8 +126,9 @@ def _row_shape(events: Sequence[Mapping[str, Any]]) -> dict[str, tuple[Any, ...]
             e["trackId"],
             e["recordRange"]["startFrame"] - start,
             e["recordRange"]["endFrame"] - e["recordRange"]["startFrame"],
-            e["sourceRange"]["startFrame"],
-            e["sourceRange"]["endFrame"],
+            (e["sourceRange"] or {}).get("startFrame"),
+            (e["sourceRange"] or {}).get("endFrame"),
+            e.get("resolveClip"),
             e["provenance"]["deliveredSourceHash"],
             repr(e.get("pictureTreatment")),
         )
@@ -134,7 +142,10 @@ def _music_shape(
     """T6: a music bed is described by its rows, offset, gain and length rule."""
     out: dict[str, tuple[Any, ...]] = {}
     for e in manifest["events"]:
-        if e["kind"] != "music":
+        if not _is_bed(e):
+            continue
+        if e["kind"] == "resolve_clip":
+            out[e["eventId"]] = (e["provenance"]["blockId"], e["resolveClip"])
             continue
         music = e["music"]
         start, end = e["recordRange"]["startFrame"], e["recordRange"]["endFrame"]
@@ -246,10 +257,7 @@ def _script_rows(changes: Mapping[str, Any]) -> dict[str, set[str]]:
 
 def _kinds(manifest: Mapping[str, Any]) -> dict[str, str]:
     return {
-        e["eventId"]: "music"
-        if e["kind"] == "resolve_clip" and e["trackRole"] == "music"
-        else e["kind"]
-        for e in manifest["events"]
+        e["eventId"]: "music" if _is_bed(e) else e["kind"] for e in manifest["events"]
     }
 
 

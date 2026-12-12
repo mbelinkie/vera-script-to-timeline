@@ -18,6 +18,7 @@ from test_inbound_decisions import example
 from vera_timeline_agent.inbound_write import reconcile_script
 from vera_timeline_agent.observe_timeline_cli import _item_change
 from vera_timeline_agent.review_target_rules import inbound_review
+from vera_timeline_agent.row_timeline_map import make_row_timeline_map
 
 Json = dict[str, Any]
 ROOT = Path(__file__).parent.parent
@@ -32,17 +33,14 @@ def digest(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
 
-def prepare(case: Json, script: bytes) -> Json:
+def prepare(case: Json, side: str) -> Json:
     frozen: Json = json.loads(GOLDEN.read_text())
     doc, deps = frozen["document"], frozen["dependencies"]
     deps["occurrenceResolutions"] = []
     deps["preparedMedia"] = []
-    deps["tracks"].extend(
-        dict(id=f"{kind}{n}", name=f"{kind}{n}", kind=kind, index=n)
-        for kind, n in [("video", 2), ("video", 3), ("audio", 5)]
-    )
+    deps["tracks"].append(dict(id="music", name="Music", kind="audio", index=5))
     template = deps["narrationTimingMaps"].pop()
-    blocks = json.loads(script)["activeDraft"]["blocks"]
+    blocks = deepcopy(case[side]["activeDraft"]["blocks"])
     sources = {r["rowId"]: r for r in case["baselineMap"]["rows"]}
     texts = []
     for i, b in enumerate(blocks):
@@ -111,7 +109,45 @@ def prepare(case: Json, script: bytes) -> Json:
     return frozen
 
 
-def compare(case: Json, history: Json, manifest: Json) -> None:
+def expand(case: Json, history: Json) -> tuple[Json, Json]:
+    """Expand the two scripts BEFORE answering. Keep the original observations."""
+    frozen = prepare(case, "currentDocument")
+    base = prepare(case, "baselineDocument")
+    case["currentDocument"] = frozen["document"]
+    case["baselineDocument"] = base["document"]
+    for side in ("currentManifest", "baselineManifest"):
+        for event in case[side]["events"]:
+            prov = event["provenance"]
+            if prov.get("blockId"):
+                prov["blockId"] = uid(prov["blockId"])
+    for side in ("baselineMap", "observation"):
+        for row in case[side]["rows"]:
+            if row.get("rowId"):
+                row["rowId"] = uid(row["rowId"])
+    if "deferred" in history:
+        history["deferred"] = list(map(uid, history["deferred"]))
+    return frozen["dependencies"], base["dependencies"]
+
+
+def bind(script: bytes, sources: tuple[Json, Json]) -> Json:
+    # Rebind the audio for the chosen text, without modifying the output script.
+    doc = json.loads(script)
+    deps = deepcopy(sources[0])
+    rows = [b for b in doc["activeDraft"]["blocks"] if b["type"] == "narration"]
+    maps = {
+        (m["blockId"], m["textHash"]): m
+        for src in sources
+        for m in src["narrationTimingMaps"]
+    }
+    deps["narrationTimingMaps"] = [maps[b["id"], digest(b["text"])] for b in rows]
+    deps["document"].update(
+        contentHash=doc["liveContentHash"],
+        textHash=digest("\n".join(b["text"] for b in rows)),
+    )
+    return {"document": doc, "dependencies": deps}
+
+
+def compare(case: Json, history: Json, manifest: Json, document: Json) -> None:
     base = {
         i["resolveItemId"]: i for r in case["baselineMap"]["rows"] for i in r["items"]
     }
@@ -127,7 +163,13 @@ def compare(case: Json, history: Json, manifest: Json) -> None:
             if key in history.get("framing", {}):
                 item["framing"] = history["framing"][key]["after"]
             expected.append(item)
-    actual = []
+    events = []
+    placed = []
+    # The framing fixture supplies symbolic policies. The native v2 map
+    # expects numeric Inspector values, so compare those policies separately.
+    policies = {}
+    tracks = {t["id"]: t for t in manifest["tracks"]}
+
     for e in manifest["events"]:
         if e["kind"] == "script_marker":
             continue
@@ -136,7 +178,7 @@ def compare(case: Json, history: Json, manifest: Json) -> None:
             clip = next(
                 i
                 for r in case["baselineMap"]["rows"]
-                if uid(r["rowId"]) == e["provenance"]["blockId"]
+                if r["rowId"] == e["provenance"]["blockId"]
                 for i in r["items"]
                 if i["trackKind"] == "audio" and i["trackIndex"] == 1
             )
@@ -147,20 +189,67 @@ def compare(case: Json, history: Json, manifest: Json) -> None:
                 sourceStartFrame=e["sourceRange"]["startFrame"],
                 sourceEndFrame=e["sourceRange"]["endFrame"],
             )
-        actual.append(dict(item, startFrame=start, durationFrames=end - start))
+        event_id = e["eventId"]
+        track = tracks[e["trackId"]]
+        events.append(
+            dict(
+                id=event_id,
+                trackId=track["id"],
+                v2Event=e,
+                recordRange=dict(startFrame=start, durationFrames=end - start),
+            )
+        )
+        policies[event_id] = item.pop("framing", None)
+        placed.append(
+            dict(
+                item,
+                eventId=event_id,
+                resolveItemId="new-" + event_id,
+                trackId=track["id"],
+                trackKind=track["kind"],
+                trackIndex=track["index"],
+                startFrame=start,
+                durationFrames=end - start,
+            )
+        )
+    saved = make_row_timeline_map(
+        manifest,
+        {"tracks": list(tracks.values()), "events": events},
+        placed,
+        project_name="Harbor",
+        resolve_project_id="project",
+        timeline_name="New build",
+        timeline_id="timeline",
+        version=2,
+    )
+    actual = [item for row in saved["rows"] for item in row["items"]]
 
     def order(item: Json) -> tuple[Any, ...]:
         return item["trackKind"], item["trackIndex"], item["startFrame"], item["name"]
 
+    changes = {}
     for want, got in zip(
         sorted(expected, key=order), sorted(actual, key=order), strict=True
     ):
-        assert want.get("framing") == got.get("framing")
-        before = dict(want, eventId=want.get("eventId", "added"), framing={})
-        assert _item_change(before, dict(got, framing={}))["status"] == ["unchanged"], (
-            want,
-            got,
+        assert want.get("framing") == policies[got["eventId"]]
+        delta = _item_change(got, dict(want, framing={}))
+        assert delta["status"] == ["unchanged"], (want, got)
+        changes[got["eventId"]] = delta
+    rows = [
+        dict(rowId=r["rowId"], items=[changes[i["eventId"]] for i in r["items"]])
+        for r in saved["rows"]
+    ]
+    second_review = inbound_review(
+        dict(
+            baselineManifest=manifest,
+            currentManifest=manifest,
+            baselineDocument=document,
+            currentDocument=document,
+            baselineMap=saved,
+            observation={"rows": rows},
         )
+    )
+    assert second_review["cards"] == []
 
 
 @pytest.mark.slow
@@ -204,6 +293,7 @@ def test_round_trip() -> None:
             clip["status"].append("trimmed")
             for field in ("durationFrames", "sourceEndFrame"):
                 clip["changes"][field] = {"before": 300, "after": 290}
+        sources = expand(case, history)
         original = json.dumps(case["currentDocument"], indent=3).encode() + b"\n"
         cards = inbound_review(case, history)["cards"]
         reviewed = case
@@ -222,6 +312,23 @@ def test_round_trip() -> None:
                 assert script == reconcile_script(
                     original, case, dict(reversed(answers.items())), history
                 )
+                for first, second in (("r6", "r7"), ("r7", "r6")):
+                    partial = reconcile_script(
+                        original,
+                        case,
+                        {uid(first): choice, uid(second): "Defer"},
+                        history,
+                    )
+                    remaining = dict(case, currentDocument=json.loads(partial))
+                    assert (
+                        reconcile_script(
+                            partial,
+                            remaining,
+                            {uid(first): "Keep current script", uid(second): choice},
+                            history,
+                        )
+                        == script
+                    )
             if name.startswith("C17"):
                 side = (
                     "currentDocument"
@@ -234,7 +341,7 @@ def test_round_trip() -> None:
                         next(
                             b["text"]
                             for b in doc["activeDraft"]["blocks"]
-                            if b["id"] == "r15"
+                            if b["id"] == uid("r15")
                         )
                     )
 
@@ -243,7 +350,7 @@ def test_round_trip() -> None:
                 cut = next(
                     b["resolveCut"]
                     for b in json.loads(script)["activeDraft"]["blocks"]
-                    if "resolveCut" in b
+                    if b["id"] == uid("r8" if name == "I02" else "r17")
                 )
                 if name == "I02":
                     assert len([i for i in cut["clips"] if i.get("dormant")]) == 4
@@ -257,11 +364,11 @@ def test_round_trip() -> None:
                     row["items"] = [
                         i for i in row["items"] if "added" not in i["status"]
                     ]
-                    if row["rowId"] in ("r9", "r10"):
+                    if row["rowId"] in (uid("r9"), uid("r10")):
                         for i in row["items"]:
                             i.pop("changes", None)
-            inputs.append(prepare(case, script))
-            checks.append((name, case, history))
+            inputs.append(bind(script, sources))
+            checks.append((name, case, history, choice, inputs[-1]["document"]))
     result = subprocess.run(
         [
             "node_modules/.bin/tsx",
@@ -281,10 +388,27 @@ for(const {document,dependencies} of JSON.parse(readFileSync(0,'utf8'))){
         check=True,
         cwd=ROOT,
     )
-    for (name, case, history), line in zip(
+    for (name, case, history, choice, document), line in zip(
         checks, result.stdout.splitlines(), strict=True
     ):
         manifest = json.loads(line)
         assert isinstance(manifest, dict), (name, str(manifest)[:600])
         assert not manifest["diagnostics"]
-        compare(case, history, manifest)
+        side = (
+            "currentDocument"
+            if choice == "Combine both changes"
+            else "baselineDocument"
+        )
+        if name.startswith("C17") or name == "CR-I":
+            text = next(
+                b["text"]
+                for b in case[side]["activeDraft"]["blocks"]
+                if b["id"] == uid("r15")
+            )
+            audio = next(
+                e
+                for e in manifest["events"]
+                if e["provenance"]["blockId"] == uid("r15") and e["kind"] == "narration"
+            )
+            assert audio["provenance"]["sourceId"] == uid("r15" + text)
+        compare(case, history, manifest, document)
