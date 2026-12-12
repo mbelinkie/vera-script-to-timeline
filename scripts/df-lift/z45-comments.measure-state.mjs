@@ -6,8 +6,12 @@ export const stateHook = {
     if (region.id === list) return {
       signedIn: true, query: { "z11-state": "comments" }, label: "saved project comments list",
       async verify({ page }) {
-        if (!await page.locator("[data-z45-comments-panel] [data-cmt-item]").count()) {
-          throw new Error("The seeded Comments list needs saved threads");
+        // The approved difference covers text and width of these leaves.
+        // Verify the complete saved count on each, including below the fold.
+        const expected = [2, 3, 2, 1, 1, 1, 1, 2].map(n => n === 1 ? "1 comment" : n + " comments");
+        const counts = await page.locator("[data-z45-comments-panel] [data-cmt-item] > span:nth-child(3)").allTextContents();
+        if (counts.length !== expected.length || counts.some((value, i) => value !== expected[i])) {
+          throw new Error("wrong seeded state: saved comment counts differ from the design");
         }
       },
     };
