@@ -147,7 +147,7 @@ def bind(script: bytes, sources: tuple[Json, Json]) -> Json:
     return {"document": doc, "dependencies": deps}
 
 
-def compare(case: Json, history: Json, manifest: Json) -> None:
+def compare(case: Json, history: Json, manifest: Json, document: Json) -> None:
     base = {
         i["resolveItemId"]: i for r in case["baselineMap"]["rows"] for i in r["items"]
     }
@@ -227,15 +227,29 @@ def compare(case: Json, history: Json, manifest: Json) -> None:
     def order(item: Json) -> tuple[Any, ...]:
         return item["trackKind"], item["trackIndex"], item["startFrame"], item["name"]
 
+    changes = {}
     for want, got in zip(
         sorted(expected, key=order), sorted(actual, key=order), strict=True
     ):
         assert want.get("framing") == policies[got["eventId"]]
-        before = dict(want, eventId=want.get("eventId", "added"), framing={})
-        assert _item_change(before, dict(got, framing={}))["status"] == ["unchanged"], (
-            want,
-            got,
+        delta = _item_change(got, dict(want, framing={}))
+        assert delta["status"] == ["unchanged"], (want, got)
+        changes[got["eventId"]] = delta
+    rows = [
+        dict(rowId=r["rowId"], items=[changes[i["eventId"]] for i in r["items"]])
+        for r in saved["rows"]
+    ]
+    second_review = inbound_review(
+        dict(
+            baselineManifest=manifest,
+            currentManifest=manifest,
+            baselineDocument=document,
+            currentDocument=document,
+            baselineMap=saved,
+            observation={"rows": rows},
         )
+    )
+    assert second_review["cards"] == []
 
 
 @pytest.mark.slow
@@ -354,7 +368,7 @@ def test_round_trip() -> None:
                         for i in row["items"]:
                             i.pop("changes", None)
             inputs.append(bind(script, sources))
-            checks.append((name, case, history, choice))
+            checks.append((name, case, history, choice, inputs[-1]["document"]))
     result = subprocess.run(
         [
             "node_modules/.bin/tsx",
@@ -374,7 +388,7 @@ for(const {document,dependencies} of JSON.parse(readFileSync(0,'utf8'))){
         check=True,
         cwd=ROOT,
     )
-    for (name, case, history, choice), line in zip(
+    for (name, case, history, choice, document), line in zip(
         checks, result.stdout.splitlines(), strict=True
     ):
         manifest = json.loads(line)
@@ -397,4 +411,4 @@ for(const {document,dependencies} of JSON.parse(readFileSync(0,'utf8'))){
                 if e["provenance"]["blockId"] == uid("r15") and e["kind"] == "narration"
             )
             assert audio["provenance"]["sourceId"] == uid("r15" + text)
-        compare(case, history, manifest)
+        compare(case, history, manifest, document)
