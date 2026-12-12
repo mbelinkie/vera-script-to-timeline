@@ -1,3 +1,4 @@
+import { wordElement } from "./narration-region.js";
 import { fullCardTarget, insertRightChrome } from "./z20-card-order.js";
 import { z20Blocks } from "./z20-model.js";
 import { savedConnectors } from "./z34-connector-data.js";
@@ -14,7 +15,6 @@ const exact = (nodes, attr, value) => {
   const matches = [...nodes].filter(node => node.getAttribute(attr) === value);
   return matches.length === 1 ? matches[0] : null;
 };
-const byAttr = (root, attr, value) => exact(root.querySelectorAll("[" + attr + "]"), attr, value);
 const child = (root, attr, value) => exact(root.children, attr, value);
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
@@ -33,7 +33,7 @@ export function overlayCapLabel(rowName, ordinal, edge, word) {
 // Use the full row and direct right-cell identity. Nested card controls and
 // foreign/duplicate occurrence ids are not endpoints. A first full card is
 // the target of the aggregate bracket, not a compact return chip.
-export function connectorTargets(root, range) {
+export function connectorTargets(root, range, undo) {
   const block = child(root, "data-z20-block", range.rowId);
   if (!block || block.getAttribute("data-rowband") !== range.rowId ||
       block.getAttribute("data-z20-row-kind") !== "narration") return null;
@@ -41,7 +41,8 @@ export function connectorTargets(root, range) {
   if (left?.getAttribute("data-leftcell") !== range.rowId || right?.getAttribute("data-rowid") !== range.rowId) return null;
   const prose = child(left, "data-prose", range.rowId);
   if (!prose) return null;
-  const first = byAttr(prose, "data-w", range.startTokenId), last = byAttr(prose, "data-w", range.lastTokenId);
+  const first = wordElement(prose, range.startTokenId, undo);
+  const last = wordElement(prose, range.lastTokenId, undo);
   if (!first || !last) return null;
   const card = fullCardTarget(right, range.occurrenceId, range.payloadId, range.start);
   // r36 measures from the element with id cap-<slot>: the range's first open
@@ -146,7 +147,7 @@ function placeCaps(root, ranges, templates, names, viewport) {
   };
   for (const range of ranges) {
     if (range.kind !== "overlay") continue;
-    const targets = connectorTargets(root, range);
+    const targets = connectorTargets(root, range, undo);
     if (!targets) continue;
     for (const [index, edge] of ["open", "close"].entries()) {
       const word = index ? targets.last : targets.first;
@@ -218,7 +219,7 @@ export function mountConnectors(root, saved, viewport, role) {
     for (const node of caps.owned) node.setAttribute("data-df-variant", size);
     const rows = new Map();
     for (const range of ranges) {
-      const targets = connectorTargets(root, range);
+      const targets = connectorTargets(root, range, caps.undo);
       if (!targets?.card || !targets.anchor || !ALIGNED.has(targets.card.getAttribute("data-next-card-owner"))) continue;
       const slot = zoneAbove(targets.card) ?? targets.card;
       const spacer = root.ownerDocument.createElement("div");
