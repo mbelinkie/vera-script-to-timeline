@@ -343,12 +343,6 @@ async function writePlacementLayer(writer, seed, script, research, skip = () => 
         const added = writer.blocks().find((block) => block.type === "visual_only" && !rowsByKey.has(`id:${block.id}`) &&
           ![...rowsByKey.values()].includes(block.id));
         invariant(added, `footage row ${entry.key} was not added`);
-        // A logged video's title is its source filename. Preserve the design's
-        // distinct placement name for the card and any thread pointing to it.
-        if (visual.title && added.payload.displayName !== visual.title) {
-          await writer.command({ kind: "rename_visual_placement", rowId: added.id,
-            payloadId: added.payload.payloadId, name: visual.title });
-        }
         rowsByKey.set(entry.key, added.id);
         placed.clips += 1;
       } else {
@@ -887,6 +881,17 @@ export async function main(argv, { afterSeed } = {}) {
       }
       if (work) {
         placements.footage = await bindFootage(writer, library, standinDirectory, mediaEnv.VERA_RESEARCH_EXPORT_ROOT);
+        // Binding turns a Research placeholder into a renamable clip. Save
+        // the placement's design title separately from its source filename.
+        for (const row of seed.script.rows) {
+          const visual = row.visuals[0];
+          if (row.words || visual?.kind !== "clip" || !visual.title) continue;
+          const added = writer.row(placements.rows[row.id]);
+          if (added.payload.displayName !== visual.title) {
+            await writer.command({ kind: "rename_visual_placement", rowId: added.id,
+              payloadId: added.payload.payloadId, name: visual.title });
+          }
+        }
         // Real Research imports music only from a public URL; the stand-in serves its own files.
         if (research) placements.music = await writeMusicLayer(writer, seed, new ResearchApi(researchUrl), library.projectId, placements.rows);
       }
