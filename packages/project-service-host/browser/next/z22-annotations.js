@@ -1,3 +1,4 @@
+import { verifyWords, wordElement } from "./narration-region.js";
 import { visualOrdinals } from "./z20-card-order.js";
 import { bracketEndpoints, commentRanges, joinedBracketSlots } from "./z22-data.js";
 import { z20Blocks } from "./z20-model.js";
@@ -75,12 +76,8 @@ export function mountAnnotations(root, saved, size) {
       if (row.type !== "narration" || row.plainDirection) continue;
       const prose = proseById.get(row.id);
       if (!prose || prose.textContent !== row.text) throw new Error("Z22 saved prose mismatch");
-      const words = [...prose.querySelectorAll("[data-w]")];
-      if (words.length !== row.tokens.length || words.some((word, i) =>
-        word.dataset.w !== row.tokens[i].id || word.textContent !== row.tokens[i].value)) {
-        throw new Error("Z22 saved token mismatch");
-      }
-      const byId = new Map(words.map(word => [word.dataset.w, word]));
+      verifyWords(prose,row);
+      const byId = new Map();
       const values = new Map(row.tokens.map(token => [token.id, token.value]));
       const brackets = bracketEndpoints(row);
       const joined = joinedBracketSlots(row);
@@ -88,6 +85,11 @@ export function mountAnnotations(root, saved, size) {
       if (!brackets.length && !ranges.length) continue;
       prose.setAttribute("data-z22-row", "");
       undo.push(() => prose.removeAttribute("data-z22-row"));
+      const ids = new Set(brackets.flatMap(b => [b.startTokenId,b.lastTokenId]));
+      for (const token of row.tokens) {
+        if (ranges.some(r => token.startOffset >= r.start && token.endOffset <= r.end)) ids.add(token.id);
+      }
+      for (const id of ids) byId.set(id,wordElement(prose,id,undo));
       // Wrap the existing complete runs (including literal intervening spaces).
       // Never replace their saved text nodes, IDs, or camera/direction styles.
       const runs = [...prose.children].flatMap(chunk =>
