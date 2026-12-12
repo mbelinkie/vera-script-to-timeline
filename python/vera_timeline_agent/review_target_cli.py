@@ -1,7 +1,6 @@
 """Run the #137 review examples through the target review rules (TL#1403).
 
-``review_target_rules`` is a prototype of the rules VERA would need to give the
-hand-decided #137 design. This runner applies it to every fixture in
+This runner applies the inbound review and outbound prototype to fixtures in
 ``tests/data/review_scenarios`` and compares the cards it makes with
 ``design.json``. "Same" means the target rules give the design's cards;
 "Differs" lists each difference, which is either a rule still to write or a
@@ -21,7 +20,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from .review_target_rules import inbound_cards, outbound_cards
+from .review_target_rules import inbound_review, outbound_cards
 
 DEFAULT_ROOT = (
     Path(__file__).resolve().parents[2] / "tests" / "data" / "review_scenarios"
@@ -148,7 +147,7 @@ def run(root: Path) -> list[Json]:
         entry: Json = {"id": eid, "story": design["story"]}
         ran = False
         if "inbound" in design and (folder / "inbound.json").exists():
-            cards = inbound_cards(_load(folder / "inbound.json"), future)
+            cards = inbound_review(_load(folder / "inbound.json"), future)["cards"]
             entry["inbound"] = {
                 "notes": judge_inbound(design["inbound"], cards),
                 "cards": cards,

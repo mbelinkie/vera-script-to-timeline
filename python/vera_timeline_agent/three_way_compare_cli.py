@@ -17,6 +17,7 @@ from .build_compiler_bridge import BridgeOutput, invoke_bridge
 from .build_jobs import BuildJobError, NeedsAction
 from .build_stage_receipt import canonical_json
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
+from .review_target_rules import inbound_review
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
 from .three_way_compare import compare_three_way_rows
 from .timeline_baseline import load_baseline, read_record
@@ -118,6 +119,7 @@ def compare_offline(
     dependencies: Path,
     *,
     bridge: Bridge = invoke_bridge,
+    inbound: bool = False,
 ) -> dict[str, Any]:
     """Classify without acquiring any native lock or contacting Resolve."""
     root = _regular_absolute(baseline_output, "verified build output", directory=True)
@@ -203,9 +205,21 @@ def compare_offline(
     ):
         raise ValueError("compiler JSON bytes differ from the returned objects")
     _assert_current_compiler(current, prepared, manifest, report)
-    return compare_three_way_rows(
+    comparison = compare_three_way_rows(
         baseline_manifest, saved, baseline_document, manifest, current, observed
     )
+    if inbound:
+        comparison["inboundReview"] = inbound_review(
+            {
+                "baselineManifest": baseline_manifest,
+                "baselineMap": saved,
+                "baselineDocument": baseline_document,
+                "currentManifest": manifest,
+                "currentDocument": current,
+                "observation": observed,
+            }
+        )
+    return comparison
 
 
 def example_comparison() -> dict[str, Any]:
@@ -244,6 +258,11 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="show fabricated SDK-free sample (no verified package)",
     )
+    command.add_argument(
+        "--inbound",
+        action="store_true",
+        help="include inbound review cards and offline clip IDs",
+    )
     return command
 
 
@@ -251,15 +270,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     command = parser()
     args = command.parse_args(argv)
     inputs = (args.baseline_output, args.observation, args.script, args.dependencies)
-    if (args.example and any(value is not None for value in inputs)) or (
-        not args.example and any(value is None for value in inputs)
-    ):
+    if (
+        args.example and (args.inbound or any(value is not None for value in inputs))
+    ) or (not args.example and any(value is None for value in inputs)):
         command.error("use --example alone or supply all four offline file options")
     try:
         output = (
             example_comparison()
             if args.example
-            else compare_offline(*(cast(Path, path) for path in inputs))
+            else compare_offline(
+                *(cast(Path, path) for path in inputs), inbound=args.inbound
+            )
         )
         sys.stdout.buffer.write(canonical_json(output))
     except (

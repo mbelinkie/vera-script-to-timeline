@@ -306,3 +306,28 @@ def test_spanning_music_does_not_assign_a_deleted_rows_replacement() -> None:
     assert cli._row_for_addition(addition, rows, current, kinds) is None
     current["b-video"] = {"startFrame": 24, "durationFrames": 24}
     assert cli._row_for_addition(addition, rows, current, kinds) == "b"
+
+
+def test_framing_survives_map_and_offline_is_separate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(Clip, "GetProperty", lambda self: {"ZoomX": 1.0}, raising=False)
+    output, resolve, _, video, _ = _baseline(tmp_path, monkeypatch)
+    monkeypatch.setattr(video, "GetProperty", lambda: {"ZoomX": 1.25})
+    monkeypatch.setattr(
+        video,
+        "GetClipProperty",
+        lambda key: str(tmp_path / "missing.mov"),
+        raising=False,
+    )
+    report = cli.observe_output(output, resolve_factory=lambda: resolve)
+    change = report["rows"][0]["items"][1]
+    assert change["offline"] and "removed" not in change["status"]
+    assert change["changes"]["framing"] == {
+        "before": {"ZoomX": 1.0},
+        "after": {"ZoomX": 1.25},
+    }
+    assert report["differenceCount"] == 1
+    assert readback.readback_output(output, resolve_factory=lambda: resolve).startswith(
+        "PASS"
+    )

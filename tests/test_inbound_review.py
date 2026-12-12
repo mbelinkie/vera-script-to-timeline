@@ -12,7 +12,10 @@ from vera_timeline_agent.row_timeline_map import observe_item_details
 
 
 def case(name: str) -> dict[str, Any]:
-    return json.loads((DEFAULT_ROOT / name / "inbound.json").read_text())
+    data: dict[str, Any] = json.loads(
+        (DEFAULT_ROOT / name / "inbound.json").read_text()
+    )
+    return data
 
 
 def test_minimum_against_all_subsets() -> None:
@@ -43,19 +46,23 @@ def test_move_into_gap_and_duplicate_media() -> None:
     data = case("C04")
     rows = data["observation"]["rows"]
     gap = rows.pop()["items"][0]
-    base = next(r for r in data["baselineMap"]["rows"] if r["rowId"] == "r8")
-    row = next(r for r in rows if r["rowId"] == "r8")
+    for shifted in rows:
+        for clip in shifted["items"]:
+            if "moved" in clip["status"]:
+                clip["changes"]["startFrame"]["after"] += 24
+    base = next(r for r in data["baselineMap"]["rows"] if r["rowId"] == "r9")
+    row = next(r for r in rows if r["rowId"] == "r9")
     for item, saved in zip(row["items"], base["items"], strict=True):
         item["changes"]["startFrame"]["after"] = (
             gap["startFrame"] + saved["startFrame"] - base["startFrame"]
         )
     cards = inbound_review(data)["cards"]
-    assert [c["rows"] for c in cards] == [["r8"]]
+    assert [c["rows"] for c in cards] == [["r9"]]
     copy = dict(
-        gap, mediaId=base["items"][0]["mediaId"], startFrame=0, durationFrames=40
+        gap, mediaId=base["items"][1]["mediaId"], startFrame=0, durationFrames=40
     )
-    rows.append({"rowId": "r1", "items": [copy]})
-    assert [c["rows"] for c in inbound_review(data)["cards"]] == [["r8"], ["r1"]]
+    rows[0]["items"].append(copy)
+    assert [c["rows"] for c in inbound_review(data)["cards"]] == [["r9"], ["r1"]]
 
 
 def test_heading_unites_both_edited_rows() -> None:
@@ -96,3 +103,53 @@ def test_native_reframe_and_offline_without_removal() -> None:
     assert result["cards"][0]["kinds"] == ["row-edited"]
     rows[0]["items"][1] = _item_change(before, before)
     assert [c["rows"] for c in inbound_review(data)["cards"]] == [["r4b"]]
+
+
+def test_swapped_passages_with_trim_are_one_decision() -> None:
+    data = case("C06")
+    row = next(r for r in data["observation"]["rows"] if r["rowId"] == "r12")
+    clip = row["items"][1]
+    clip["status"].append("trimmed")
+    clip["changes"]["durationFrames"] = {"before": 300, "after": 290}
+    (card,) = inbound_review(data)["cards"]
+    assert card["rows"] == ["r11", "r12", "r13"]
+
+
+def test_two_clips_in_a_gap_have_distinct_row_ids() -> None:
+    data = case("C04")
+    gap = data["observation"]["rows"][-1]["items"]
+    gap[0]["durationFrames"] = 138
+    gap.insert(0, dict(gap[0], resolveItemId="copy", startFrame=1338))
+    cards = inbound_review(data)["cards"]
+    assert [c["rows"] for c in cards] == [["r4b"], ["r4c"]]
+
+
+def test_visual_inside_section_merges_at_first_row() -> None:
+    data = case("I01")
+    rows = data["observation"]["rows"]
+    rows[-1]["items"][0]["startFrame"] -= 300
+    (card,) = inbound_review(data)["cards"]
+    assert card["rows"] == ["r8"]
+    assert "merge" in card["kinds"] and not card["blocked"]
+
+
+def test_leftward_cutaway_is_not_a_passage_move() -> None:
+    data = case("C18")
+    row = next(r for r in data["observation"]["rows"] if r["rowId"] == "r6")
+    row["items"][-1]["changes"]["startFrame"]["after"] = 1150
+    (card,) = inbound_review(data)["cards"]
+    assert card["rows"] == ["r6"] and card["kinds"] == ["row-edited"]
+
+
+def test_crossing_stays_in_timeline_order_when_only_second_row_edited() -> None:
+    data = case("I01")
+    rows = data["observation"]["rows"]
+    first = next(r for r in rows if r["rowId"] == "r9")["items"][1]
+    first.pop("changes")
+    first["status"] = ["unchanged"]
+    second = next(r for r in rows if r["rowId"] == "r10")["items"][0]
+    second.update(
+        status=["trimmed"], changes={"durationFrames": {"before": 300, "after": 299}}
+    )
+    (card,) = inbound_review(data)["cards"]
+    assert card["rows"] == ["r9", "r10"] and card["blocked"]
