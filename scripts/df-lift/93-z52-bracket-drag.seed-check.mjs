@@ -1,4 +1,4 @@
-/* global document, getComputedStyle */
+/* global NodeFilter, document, getComputedStyle */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { bracketEndpoints } from "../../packages/project-service-host/browser/next/z22-data.js";
