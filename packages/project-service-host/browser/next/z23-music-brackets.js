@@ -1,3 +1,4 @@
+import { wordElement } from "./narration-region.js";
 import { z20Blocks } from "./z20-model.js";
 import { bedDuration, rowLabel, savedMusicBrackets, spineGeometry } from "./z23-music-model.js";
 import * as spineTemplate from "./z23-spine.generated.js";
@@ -41,10 +42,11 @@ export function mountMusicBrackets(root, saved, size) {
   const names = new Map(z20Blocks(savedDocument).map(block => [block.id, { name: block.name, text: texts.get(block.id) }]));
   const tokens = new Map((savedDocument.activeDraft?.blocks ?? []).flatMap(row =>
     (row?.tokens ?? []).map(token => [token.id, token.value])));
-  const owned = [], placed = [];
+  const owned = [], placed = [], undo = [];
   const dispose = () => {
     observer?.disconnect();
     while (owned.length) owned.pop().remove();
+    while (undo.length) undo.pop()();
     placed.length = 0;
   };
   let observer = null;
@@ -63,10 +65,10 @@ export function mountMusicBrackets(root, saved, size) {
   };
   const word = (rowId, tokenId) => {
     const prose = [...leftOf(rowId).children].find(child => child.getAttribute("data-prose") === rowId);
-    const found = prose ? [...prose.querySelectorAll("[data-w]")].filter(node => node.dataset.w === tokenId) : [];
-    if (found.length !== 1) throw new Error("Z23 missing saved word: " + tokenId);
+    const found = wordElement(prose, tokenId, undo);
+    if (!found) throw new Error("Z23 missing saved word: " + tokenId);
     // Keep annotation wrappers and caps (Z22) next to their own word; the bed's caps go outside them.
-    return found[0].parentElement?.hasAttribute("data-z22-highlight") ? found[0].parentElement : found[0];
+    return found.parentElement?.hasAttribute("data-z22-highlight") ? found.parentElement : found;
   };
   try {
     const lanes = new Map();
