@@ -311,6 +311,7 @@ it("#995 a view refresh keeps the active composer attached and preserves equival
     await page.evaluate(view => (window as unknown as Harness).panel.update({ view }), refreshed);
     const composer = await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => {
       const h = window as unknown as Harness;
+      const root = document.querySelector("#root")!;
       const original = h.composerTextarea;
       const current = document.querySelector("#root .comments-panel__composer textarea");
       h.composerObserver?.disconnect();
