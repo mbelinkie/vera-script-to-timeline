@@ -114,7 +114,7 @@ export default {
       const {mountAnnotations} = await import("/next/z22-annotations.js");
       const {mountNarration} = await import("/next/narration-mounts.js");
       const {narrationTemplate} = await import("/next/narration-region.js");
-      const saved = (await import("/next/app.js")).currentProject();
+      const saved = structuredClone((await import("/next/app.js")).currentProject());
       const root = document.querySelector("#z20-script").cloneNode(true);
       root.querySelectorAll("[data-prose]").forEach(p=>p.remove());
       const narration = mountNarration(root,saved.head.document,size,narrationTemplate(new URLSearchParams()));
