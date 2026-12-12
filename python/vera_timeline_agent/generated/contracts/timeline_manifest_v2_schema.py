@@ -62,6 +62,7 @@ class StillFramePictureTreatmentV2(TypedDict):
     pictureKind: Literal["image", "capture", "graphic"]
     framingPolicy: Literal["contain", "cover", "native"]
     imageMotion: NotRequired[script_document_v2_schema.ImageMotionV1]
+    background: NotRequired[compiler_dependencies_v2_schema.SolidStillBackgroundV1]
 
 
 class SlatePictureTreatmentV2(TypedDict):
