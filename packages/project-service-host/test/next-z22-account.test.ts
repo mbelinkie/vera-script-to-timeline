@@ -50,7 +50,7 @@ it("renders persisted authorized Viewer text highlights at both sizes without wr
         expect(await prose.evaluate(async (paragraph, tokens) => {
           const modulePath = "/next/narration-region.js";
           const { locateWord } = await import(modulePath) as {
-            locateWord(element: Element, id: string): { node: Text; offset: number } | null;
+            locateWord: (element: Element, id: string) => { node: Text; offset: number } | null;
           };
           return tokens.map(({ id, value }) => {
             const point = locateWord(paragraph, id);
