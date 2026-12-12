@@ -107,6 +107,8 @@ export default {
     assert.equal(await wash.count(), 0);
 
     // Drag start and move: the bracket follows the word under the pointer; nothing is saved yet.
+    const paragraph = next.locator(`[data-prose="${row.id}"]`);
+    const beforeDrag = await paragraph.locator("span").count();
     const startAt = await center(next.locator(cap));
     await next.mouse.move(...startAt);
     await next.mouse.down();
@@ -119,6 +121,7 @@ export default {
     await next.mouse.up();
     assert.equal(await startWord(next, cap), spoken[bracket.startTokenIndex].id);
     assert.deepEqual((await fixture(page, `/authoring/projects/${copyId}/document`)).document, original.document);
+    assert.equal(await paragraph.locator("span").count(), beforeDrag, "Escape restores merged runs");
     assert.equal(await undoTitle(next), "Nothing to undo in this session");
 
     // Drop: one saved set_visual_range, one Undo step.
