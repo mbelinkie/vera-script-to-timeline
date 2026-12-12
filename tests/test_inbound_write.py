@@ -32,7 +32,7 @@ def digest(text: str) -> str:
     return "sha256:" + hashlib.sha256(text.encode()).hexdigest()
 
 
-def prepare(case: Json, script: bytes) -> Json:
+def prepare(case: Json, side: str) -> Json:
     frozen: Json = json.loads(GOLDEN.read_text())
     doc, deps = frozen["document"], frozen["dependencies"]
     deps["occurrenceResolutions"] = []
@@ -42,7 +42,7 @@ def prepare(case: Json, script: bytes) -> Json:
         for kind, n in [("video", 2), ("video", 3), ("audio", 5)]
     )
     template = deps["narrationTimingMaps"].pop()
-    blocks = json.loads(script)["activeDraft"]["blocks"]
+    blocks = deepcopy(case[side]["activeDraft"]["blocks"])
     sources = {r["rowId"]: r for r in case["baselineMap"]["rows"]}
     texts = []
     for i, b in enumerate(blocks):
@@ -111,6 +111,44 @@ def prepare(case: Json, script: bytes) -> Json:
     return frozen
 
 
+def expand(case: Json, history: Json) -> tuple[Json, Json]:
+    """Expand the two scripts BEFORE answering. Keep the original observations."""
+    frozen = prepare(case, "currentDocument")
+    base = prepare(case, "baselineDocument")
+    case["currentDocument"] = frozen["document"]
+    case["baselineDocument"] = base["document"]
+    for side in ("currentManifest", "baselineManifest"):
+        for event in case[side]["events"]:
+            prov = event["provenance"]
+            if prov.get("blockId"):
+                prov["blockId"] = uid(prov["blockId"])
+    for side in ("baselineMap", "observation"):
+        for row in case[side]["rows"]:
+            if row.get("rowId"):
+                row["rowId"] = uid(row["rowId"])
+    if "deferred" in history:
+        history["deferred"] = list(map(uid, history["deferred"]))
+    return frozen["dependencies"], base["dependencies"]
+
+
+def bind(script: bytes, sources: tuple[Json, Json]) -> Json:
+    # Rebind the audio for the chosen text, without modifying the output script.
+    doc = json.loads(script)
+    deps = deepcopy(sources[0])
+    rows = [b for b in doc["activeDraft"]["blocks"] if b["type"] == "narration"]
+    maps = {
+        (m["blockId"], m["textHash"]): m
+        for src in sources
+        for m in src["narrationTimingMaps"]
+    }
+    deps["narrationTimingMaps"] = [maps[b["id"], digest(b["text"])] for b in rows]
+    deps["document"].update(
+        contentHash=doc["liveContentHash"],
+        textHash=digest("\n".join(b["text"] for b in rows)),
+    )
+    return {"document": doc, "dependencies": deps}
+
+
 def compare(case: Json, history: Json, manifest: Json) -> None:
     base = {
         i["resolveItemId"]: i for r in case["baselineMap"]["rows"] for i in r["items"]
@@ -136,7 +174,7 @@ def compare(case: Json, history: Json, manifest: Json) -> None:
             clip = next(
                 i
                 for r in case["baselineMap"]["rows"]
-                if uid(r["rowId"]) == e["provenance"]["blockId"]
+                if r["rowId"] == e["provenance"]["blockId"]
                 for i in r["items"]
                 if i["trackKind"] == "audio" and i["trackIndex"] == 1
             )
@@ -204,6 +242,7 @@ def test_round_trip() -> None:
             clip["status"].append("trimmed")
             for field in ("durationFrames", "sourceEndFrame"):
                 clip["changes"][field] = {"before": 300, "after": 290}
+        sources = expand(case, history)
         original = json.dumps(case["currentDocument"], indent=3).encode() + b"\n"
         cards = inbound_review(case, history)["cards"]
         reviewed = case
@@ -234,7 +273,7 @@ def test_round_trip() -> None:
                         next(
                             b["text"]
                             for b in doc["activeDraft"]["blocks"]
-                            if b["id"] == "r15"
+                            if b["id"] == uid("r15")
                         )
                     )
 
@@ -243,7 +282,7 @@ def test_round_trip() -> None:
                 cut = next(
                     b["resolveCut"]
                     for b in json.loads(script)["activeDraft"]["blocks"]
-                    if "resolveCut" in b
+                    if b["id"] == uid("r8" if name == "I02" else "r17")
                 )
                 if name == "I02":
                     assert len([i for i in cut["clips"] if i.get("dormant")]) == 4
@@ -257,11 +296,11 @@ def test_round_trip() -> None:
                     row["items"] = [
                         i for i in row["items"] if "added" not in i["status"]
                     ]
-                    if row["rowId"] in ("r9", "r10"):
+                    if row["rowId"] in (uid("r9"), uid("r10")):
                         for i in row["items"]:
                             i.pop("changes", None)
-            inputs.append(prepare(case, script))
-            checks.append((name, case, history))
+            inputs.append(bind(script, sources))
+            checks.append((name, case, history, choice))
     result = subprocess.run(
         [
             "node_modules/.bin/tsx",
@@ -281,10 +320,27 @@ for(const {document,dependencies} of JSON.parse(readFileSync(0,'utf8'))){
         check=True,
         cwd=ROOT,
     )
-    for (name, case, history), line in zip(
+    for (name, case, history, choice), line in zip(
         checks, result.stdout.splitlines(), strict=True
     ):
         manifest = json.loads(line)
         assert isinstance(manifest, dict), (name, str(manifest)[:600])
         assert not manifest["diagnostics"]
+        side = (
+            "currentDocument"
+            if choice == "Combine both changes"
+            else "baselineDocument"
+        )
+        if name.startswith("C17") or name == "CR-I":
+            text = next(
+                b["text"]
+                for b in case[side]["activeDraft"]["blocks"]
+                if b["id"] == uid("r15")
+            )
+            audio = next(
+                e
+                for e in manifest["events"]
+                if e["provenance"]["blockId"] == uid("r15") and e["kind"] == "narration"
+            )
+            assert audio["provenance"]["sourceId"] == uid("r15" + text)
         compare(case, history, manifest)

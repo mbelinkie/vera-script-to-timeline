@@ -27,3 +27,33 @@ one card per edit, no downstream ripple cards and the zoom before/after.
 Repeat with the disposable source temporarily unavailable. Check that the
 clip stays present and its UID appears in the offline list. Restore the
 source. No render or audio comparison is needed.
+
+## Reconcile a frozen script (#1431)
+
+Use the same four offline inputs and add `--inbound --answers "$ANSWERS"`.
+The answers file is a JSON object. Each key is the **first** row ID of a
+decidable card. Each value must be one of its displayed choices. For example,
+C07 has a single answer `{"r5":"Accept Resolve"}`. Omit blocked cards.
+An incomplete review returns decisions and `canReconcile: false`.
+
+Add `--reconciled-script "$NEW_SCRIPT"` to write a new file after all
+decidable cards are answered. The output path must be unused. Keep and Defer
+alone copy the exact input bytes. This command does not edit a live room.
+Prepare fresh dependencies against the saved result before compiling.
+
+An accepted row's optional `resolveCut` stores frame offsets relative to
+the row, source bounds, track coordinates, framing and project-local media
+IDs. Its pictures supersede the authoring sequence during compilation.
+Covered alternatives stay on their lower tracks with `dormant` set. A
+fulfilled request keeps the physical underlay but sets `fulfilsRequest`.
+Combine uses the current narration tokens and audio timing. Accept uses
+the baseline words when both sides edited the row.
+
+The compiler emits `resolve_clip` events marked for manual completion.
+These IDs are not portable source files. Native delivery needs a binding
+from the saved Resolve project to Media Pool items before placing them.
+On a disposable timeline, check media identity, source out points, inspector
+framing and covered track order after save, close and reopen. No render is
+needed. The offline tests compare compiler events with the observed edit,
+excluding unanswered blocked changes and checking refreshed narration
+identity separately for Combine.

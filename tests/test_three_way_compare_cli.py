@@ -340,3 +340,30 @@ def test_invalid_cli_args_or_missing_inputs_exit_two(
     with pytest.raises(SystemExit) as error:
         cli.main(["--example", "--script", str(case["script"])])
     assert error.value.code == 2
+
+
+def test_reconcile_to_new_script(case: dict[str, Any], tmp_path: Path) -> None:
+    observation = case["observation"]
+    row = observation["rows"][0]
+    item = row["items"][0]
+    item.update(
+        status=["trimmed"], changes={"durationFrames": {"before": 100, "after": 90}}
+    )
+    observation["differenceCount"] = 1
+    case["observation_path"].write_text(json.dumps(observation))
+    target = tmp_path / "next.json"
+    kwargs = dict(
+        baseline_output=case["output"],
+        observation=case["observation_path"],
+        script=case["script"],
+        dependencies=case["dependencies"],
+        bridge=_bridge(case),
+        inbound=True,
+        answers={row["rowId"]: "Keep current script"},
+        reconciled_script=target,
+    )
+    result = cli.compare_offline(**kwargs)
+    assert result["inboundReview"]["canReconcile"]
+    assert target.read_bytes() == case["script"].read_bytes()
+    with pytest.raises(FileExistsError):
+        cli.compare_offline(**kwargs)

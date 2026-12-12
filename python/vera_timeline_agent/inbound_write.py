@@ -8,6 +8,7 @@ from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
 from .review_target_rules import _kinds, inbound_review, resolve_changes
+from .v2_package import _compiler_hash
 
 Json = dict[str, Any]
 
@@ -187,6 +188,9 @@ def reconcile_script(
     if structural:
         for index, block in enumerate(blocks):
             block["orderKey"] = f"a{index:08d}"
+    if "liveContentHash" in document:
+        del document["liveContentHash"]
+        document["liveContentHash"] = _compiler_hash(document)
     return (
         json.dumps(document, sort_keys=True, ensure_ascii=False, indent=2).encode()
         + b"\n"

@@ -16,6 +16,7 @@ from typing import Any, Literal, cast
 from .build_compiler_bridge import BridgeOutput, invoke_bridge
 from .build_jobs import BuildJobError, NeedsAction
 from .build_stage_receipt import canonical_json
+from .inbound_write import reconcile_script
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .review_target_rules import inbound_review
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
@@ -120,6 +121,8 @@ def compare_offline(
     *,
     bridge: Bridge = invoke_bridge,
     inbound: bool = False,
+    answers: Mapping[str, str] | None = None,
+    reconciled_script: Path | None = None,
 ) -> dict[str, Any]:
     """Classify without acquiring any native lock or contacting Resolve."""
     root = _regular_absolute(baseline_output, "verified build output", directory=True)
@@ -209,16 +212,19 @@ def compare_offline(
         baseline_manifest, saved, baseline_document, manifest, current, observed
     )
     if inbound:
-        comparison["inboundReview"] = inbound_review(
-            {
-                "baselineManifest": baseline_manifest,
-                "baselineMap": saved,
-                "baselineDocument": baseline_document,
-                "currentManifest": manifest,
-                "currentDocument": current,
-                "observation": observed,
-            }
-        )
+        case = {
+            "baselineManifest": baseline_manifest,
+            "baselineMap": saved,
+            "baselineDocument": baseline_document,
+            "currentManifest": manifest,
+            "currentDocument": current,
+            "observation": observed,
+        }
+        comparison["inboundReview"] = inbound_review(case, answers=answers)
+        if reconciled_script is not None:
+            replacement = reconcile_script(current_bytes, case, answers or {})
+            with reconciled_script.open("xb") as target:
+                target.write(replacement)
     return comparison
 
 
@@ -263,12 +269,28 @@ def parser() -> argparse.ArgumentParser:
         action="store_true",
         help="include inbound review cards and offline clip IDs",
     )
+    command.add_argument(
+        "--answers",
+        type=Path,
+        help="JSON object keyed by first row of each inbound card",
+    )
+    command.add_argument(
+        "--reconciled-script",
+        type=Path,
+        help="write a new script after all decidable cards are answered",
+    )
     return command
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     command = parser()
     args = command.parse_args(argv)
+    if (args.answers and not args.inbound) or (
+        args.reconciled_script and not args.answers
+    ):
+        command.error(
+            "--answers requires --inbound and --reconciled-script requires --answers"
+        )
     inputs = (args.baseline_output, args.observation, args.script, args.dependencies)
     if (
         args.example and (args.inbound or any(value is not None for value in inputs))
@@ -279,7 +301,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             example_comparison()
             if args.example
             else compare_offline(
-                *(cast(Path, path) for path in inputs), inbound=args.inbound
+                *(cast(Path, path) for path in inputs),
+                inbound=args.inbound,
+                answers=_json_file(args.answers, "answers") if args.answers else None,
+                reconciled_script=args.reconciled_script,
             )
         )
         sys.stdout.buffer.write(canonical_json(output))
