@@ -1,13 +1,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
+import { test } from "vitest";
+import type { ScriptDocumentV2, CompilerDependenciesV2 } from "../src/generated/contracts-v2.js";
 import { compileTimelineV2 } from "../src/compiler-core-v2.js";
 
 test("an accepted clip keeps independent source and record cuts", () => {
-  const input = JSON.parse(readFileSync(new URL("../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8"));
+  const input = JSON.parse(readFileSync(new URL("../../../tests/data/authoring_v2/issue_173/compiler/flat.input.golden.json", import.meta.url), "utf8")) as { document: ScriptDocumentV2; dependencies: CompilerDependenciesV2 };
   input.dependencies.occurrenceResolutions = [];
   input.dependencies.preparedMedia = [];
   const block = input.document.activeDraft.blocks[0];
+  assert.ok(block?.type === "narration");
   block.resolveCut = {
     narrationFrames: 88,
     clips: [{
