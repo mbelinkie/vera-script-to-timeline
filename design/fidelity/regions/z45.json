@@ -4,7 +4,7 @@
     {
       "id": "s03.dfz-z45-comments.comments",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {"design": "s03-r36", "entry": "default"},
       "state": "s03.comments",
