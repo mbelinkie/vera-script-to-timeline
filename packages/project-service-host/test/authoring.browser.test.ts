@@ -2725,22 +2725,32 @@ describe("browser authoring over the local project service", () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
     const projectId = await createProject(page, origin, "Range badge");
-    await saveDocumentFixture(page, projectId, editableDocumentFixture(projectId, "alpha beta").document);
+    const model = editableDocumentFixture(projectId, "alpha beta").document;
+    const first = researchOccurrence(920100);
+    const second = researchOccurrence(920200);
+    second.visualOnlyTiming.selectedSourceRange = { startFrame: 64, durationFrames: 20 };
+    model.activeDraft = { blocks: [first, second], supportingItems: [] };
+    await saveDocumentFixture(page, projectId, model);
+    let version = loggedClip.version;
+    await page.route("**/projects/*/clips", async route => {
+      await route.fulfill({ json: { clips: [{ ...loggedClip, version: ++version }] } });
+    });
     await page.goto(`${origin}/?project=${projectId}`);
     const saved = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body;
     const before = await saved();
     let requests = 0;
     let release!: () => void;
     const delay = new Promise<void>(resolve => { release = resolve; });
-    const use = { rowId: randomUUID(), placementId: randomUUID() };
+    const use = { rowId: second.id, placementId: second.id };
     await page.route("**/authoring/research-footage-overlap", async route => {
       const n = ++requests;
       const input = route.request().postDataJSON() as Record<string, unknown>;
+      const clipVersion = version;
       if (n === 1) await delay;
       await route.fulfill({ json: {
         timelineProjectId: projectId, researchProjectId: loggedClip.projectId,
         basis: { revision: input.expectedRevision, digest: input.expectedDigest, rowEditRevision: input.expectedRowEditRevision },
-        candidates: [{ clipId: loggedClip.id, clipVersion: loggedClip.version,
+        candidates: [{ clipId: loggedClip.id, clipVersion,
           script: { count: n === 2 ? null : n === 3 ? 0 : 1, confirmedUses: n === 3 ? [] : [use] },
           stash: { count: 1, confirmedUses: [use] } }],
       } });
@@ -2762,9 +2772,15 @@ describe("browser authoring over the local project service", () => {
     await close();
     await open();
     await expect.poll(() => badge.textContent()).toBe("Unused");
+    await close();
+    await open();
+    await page.getByLabel("Show used").check();
+    await expect.poll(() => badge.textContent()).toBe("Used 1×");
+    await page.getByRole("button", { name: "Jump to use 1" }).click();
+    await expect.poll(() => page.locator(`[data-row-id="${second.id}"]:focus`).count()).toBe(1);
     expect(await saved()).toEqual(before);
     await page.close();
-  });
+  }, 20_000);
 
   it("shows r29 Footage project/search/usage, does not mutate on cancel, and saves one exact gap placement", async () => {
     const origin = `http://127.0.0.1:${config.port}`;

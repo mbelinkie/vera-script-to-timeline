@@ -17,7 +17,7 @@ export function filterResearchLibraryItems(clips, quotes, usage, filters = {}, s
   const key = (type, project, item) => JSON.stringify([type, String(project).toLowerCase(), String(item).toLowerCase()]);
   const useCounts = new Map(usage.map((entry) => [
     key(entry.kind ?? "footage", entry.researchProjectId, entry.itemId ?? entry.clipId ?? entry.quoteId),
-    entry.scriptCount ?? entry.count ?? 0,
+    entry.scriptCount === null ? null : entry.scriptCount ?? entry.count ?? 0,
   ]));
   const clipsEnabled = kind === "all" || kind === "footage";
   const quotesEnabled = kind === "all" || kind === "quotes";
@@ -40,7 +40,7 @@ export function filterResearchLibraryItems(clips, quotes, usage, filters = {}, s
     const topics = (item.topics ?? []).map((value) => String(value).toLocaleLowerCase("en-US"));
     return { ...entry, project, id, title, parts, loggerId, topics,
       createdAt: Date.parse(item.createdAt ?? "") || 0,
-      usage: useCounts.get(key(entry.kind, project, id)) ?? 0 };
+      usage: useCounts.has(key(entry.kind, project, id)) ? useCounts.get(key(entry.kind, project, id)) : 0 };
   });
   const words = [...new Set(seed.match(/[\p{L}\p{N}]+/gu) ?? [])];
   const relevance = (row) => words.reduce((score, word) => score +
