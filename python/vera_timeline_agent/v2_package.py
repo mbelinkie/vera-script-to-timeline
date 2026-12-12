@@ -726,8 +726,9 @@ def _validate_inputs(
     if manifest.get("authoringDefaults") != dependencies.get("authoringDefaults"):
         raise _error("manifest authoring defaults differ from compiler dependencies")
 
+    research_slate_events: set[str] = set()
     temporary_presenter_events = _validate_temporary_presenter_report(
-        document, manifest, report
+        document, manifest, report, research_slate_events=research_slate_events
     )
     readiness = cast(JsonObject, report.get("readiness"))
     if (
@@ -745,7 +746,11 @@ def _validate_inputs(
     except TransitionRefusal as error:
         raise _error(f"signed picture transition refused: {error}") from error
     _validate_report_semantics(
-        manifest, report, dependencies, temporary_presenter_events
+        manifest,
+        report,
+        dependencies,
+        temporary_presenter_events,
+        research_slate_events,
     )
     _validate_citation_rows(document, dependencies, manifest, report)
 
@@ -849,11 +854,17 @@ def _expected_citation_result(item: JsonObject) -> JsonObject:
 
 
 def _validate_temporary_presenter_report(
-    document: JsonObject, manifest: JsonObject, report: JsonObject
+    document: JsonObject,
+    manifest: JsonObject,
+    report: JsonObject,
+    *,
+    research_slate_events: set[str],
 ) -> set[str]:
     """Translate the shared stdlib warning check into a package refusal."""
     try:
-        return validate_temporary_presenter_report(document, manifest, report)
+        return validate_temporary_presenter_report(
+            document, manifest, report, research_slate_events=research_slate_events
+        )
     except OutputConsistencyError as error:
         raise _error(str(error)) from error
 
@@ -2106,6 +2117,7 @@ def _validate_report_semantics(
     report: JsonObject,
     dependencies: JsonObject,
     temporary_presenter_events: set[str],
+    research_slate_events: set[str],
 ) -> None:
     events = _unique_by_id(manifest.get("events"), "manifest event", "eventId")
     results = _unique_by_id(report.get("eventResults"), "report event", "eventId")
@@ -2119,13 +2131,28 @@ def _validate_report_semantics(
         result = results[event_id]
         provenance = cast(JsonObject, event["provenance"])
         temporary_presenter = event_id in temporary_presenter_events
+        research_slate = event_id in research_slate_events
+        treatment = event.get("pictureTreatment") or {}
+        if (
+            event["kind"] == "placeholder"
+            and treatment.get("kind") == "slate"
+            and treatment.get("purpose") != "intentional"
+            and not research_slate
+        ):
+            raise _error("unresolved slate lacks a validated Research quote background")
+        expected_disposition = (
+            "manual_completion"
+            if temporary_presenter
+            else "placeholder"
+            if research_slate
+            else "placed"
+        )
         if (
             result.get("kind") != event.get("kind")
             or result.get("trackId") != event.get("trackId")
             or result.get("recordRange") != event.get("recordRange")
             or result.get("sourceId") != provenance.get("sourceId")
-            or result.get("disposition")
-            != ("manual_completion" if temporary_presenter else "placed")
+            or result.get("disposition") != expected_disposition
             or (
                 temporary_presenter
                 and result.get("message") != _TEMPORARY_PRESENTER_EVENT_MESSAGE
@@ -2171,13 +2198,17 @@ def _validate_report_semantics(
     summary = cast(JsonObject, report.get("summary"))
     if (
         summary.get("eventCount") != len(events)
-        or summary.get("placedCount") != len(events) - manual_completion_count
+        or summary.get("placedCount")
+        != len(events) - manual_completion_count - len(research_slate_events)
+        or summary.get("placeholderCount") != len(research_slate_events)
         or summary.get("blockedCount") != 0
         or summary.get("diagnosticCount") != len(diagnostics)
         or summary.get("manualCompletionCount") != manual_completion_count
         or summary.get("recoveryActionCount") != len(report["recoveryActions"])
     ):
-        raise _error("build report summary does not describe every event as placed")
+        raise _error(
+            "build report summary does not describe the exact event dispositions"
+        )
 
 
 @dataclass(frozen=True)
