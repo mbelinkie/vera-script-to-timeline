@@ -2761,8 +2761,9 @@ describe("browser authoring over the local project service", () => {
     await open();
     await expect.poll(() => requests).toBe(1);
     await close();
+    const next = page.waitForResponse(response => response.url().endsWith("/research-footage-overlap"));
     await open();
-    await expect.poll(() => requests).toBe(2);
+    await (await next).finished();
     const late = page.waitForResponse(response => response.url().endsWith("/research-footage-overlap"));
     release();
     await (await late).finished();
