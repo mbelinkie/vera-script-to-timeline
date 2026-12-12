@@ -153,6 +153,7 @@ def _run(case: dict[str, Any], *, bridge: cli.Bridge | None = None) -> dict[str,
         case["script"],
         case["dependencies"],
         bridge=bridge or _bridge(case),
+        inbound=True,
     )
 
 
@@ -160,6 +161,7 @@ def test_attested_synthetic_build_compares_without_resolve(
     case: dict[str, Any],
 ) -> None:
     first = _run(case)
+    assert first["inboundReview"] == {"cards": [], "offline": []}
     assert first == _run(case)
     assert first["baseline"]["timelineId"] == "synthetic-original-timeline"
     assert first["rows"]

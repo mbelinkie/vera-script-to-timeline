@@ -1,0 +1,155 @@
+"""#1430: native item identities, passage minimality and inbound card grouping."""
+
+import json
+from itertools import combinations, permutations
+from typing import Any
+
+import pytest
+from vera_timeline_agent.observe_timeline_cli import _item_change
+from vera_timeline_agent.review_target_cli import DEFAULT_ROOT
+from vera_timeline_agent.review_target_rules import _stable_order, inbound_review
+from vera_timeline_agent.row_timeline_map import observe_item_details
+
+
+def case(name: str) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads(
+        (DEFAULT_ROOT / name / "inbound.json").read_text()
+    )
+    return data
+
+
+def test_minimum_against_all_subsets() -> None:
+    rows = list("abcdef")
+    for order in permutations(rows):
+        moved = _stable_order(rows, order)
+        kept = [r for r in order if r not in moved]
+        assert kept == sorted(kept)
+        assert not any(list(s) == sorted(s) for s in combinations(order, len(kept) + 1))
+    assert _stable_order(rows, list("cdefab")) == {"a", "b"}
+    assert _stable_order(rows, list("defabc")) == {"a", "b", "c"}
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("C06", [["r11", "r12", "r13"]]),
+        ("C07", [["r5"]]),
+        ("C13", [["r6"], ["r7"]]),
+        ("C04", [["r4b"]]),
+    ],
+)
+def test_passage_trim_trade_and_gap(name: str, expected: list[list[str]]) -> None:
+    assert [c["rows"] for c in inbound_review(case(name))["cards"]] == expected
+
+
+def test_move_into_gap_and_duplicate_media() -> None:
+    data = case("C04")
+    rows = data["observation"]["rows"]
+    gap = rows.pop()["items"][0]
+    for shifted in rows:
+        for clip in shifted["items"]:
+            if "moved" in clip["status"]:
+                clip["changes"]["startFrame"]["after"] += 24
+    base = next(r for r in data["baselineMap"]["rows"] if r["rowId"] == "r9")
+    row = next(r for r in rows if r["rowId"] == "r9")
+    for item, saved in zip(row["items"], base["items"], strict=True):
+        item["changes"]["startFrame"]["after"] = (
+            gap["startFrame"] + saved["startFrame"] - base["startFrame"]
+        )
+    cards = inbound_review(data)["cards"]
+    assert [c["rows"] for c in cards] == [["r9"]]
+    copy = dict(
+        gap, mediaId=base["items"][1]["mediaId"], startFrame=0, durationFrames=40
+    )
+    rows[0]["items"].append(copy)
+    assert [c["rows"] for c in inbound_review(data)["cards"]] == [["r9"], ["r1"]]
+
+
+def test_heading_unites_both_edited_rows() -> None:
+    data = case("I01")
+    rows = data["observation"]["rows"]
+    item = next(r for r in rows if r["rowId"] == "r10")["items"][0]
+    item.update(
+        status=["trimmed"], changes={"durationFrames": {"before": 300, "after": 299}}
+    )
+    (card,) = inbound_review(data)["cards"]
+    assert card["blocked"] and card["rows"] == ["r9", "r10"]
+
+
+def test_native_reframe_and_offline_without_removal() -> None:
+    class Clip:
+        zoom = 1.0
+
+        def GetProperty(self) -> dict[str, float]:
+            return {"ZoomX": self.zoom}
+
+        def GetMediaPoolItem(self) -> "Clip":
+            return self
+
+        def GetClipProperty(self, key: str) -> str:
+            return "/missing/vera-test.mov" if key == "File Path" else ""
+
+    data = case("C04")
+    rows = data["observation"]["rows"]
+    saved = data["baselineMap"]["rows"][0]["items"][1]
+    clip = Clip()
+    before = {**saved, **observe_item_details(clip)}
+    clip.zoom = 1.5
+    after = {**saved, **observe_item_details(clip)}
+    rows[0]["items"][1] = _item_change(before, after)
+    result = inbound_review(data)
+    assert result["offline"] == [saved["resolveItemId"]]
+    assert result["cards"][0]["rows"] == ["r1"]
+    assert result["cards"][0]["kinds"] == ["row-edited"]
+    rows[0]["items"][1] = _item_change(before, before)
+    assert [c["rows"] for c in inbound_review(data)["cards"]] == [["r4b"]]
+
+
+def test_swapped_passages_with_trim_are_one_decision() -> None:
+    data = case("C06")
+    row = next(r for r in data["observation"]["rows"] if r["rowId"] == "r12")
+    clip = row["items"][1]
+    clip["status"].append("trimmed")
+    clip["changes"]["durationFrames"] = {"before": 300, "after": 290}
+    (card,) = inbound_review(data)["cards"]
+    assert card["rows"] == ["r11", "r12", "r13"]
+
+
+def test_two_clips_in_a_gap_have_distinct_row_ids() -> None:
+    data = case("C04")
+    gap = data["observation"]["rows"][-1]["items"]
+    gap[0]["durationFrames"] = 138
+    gap.insert(0, dict(gap[0], resolveItemId="copy", startFrame=1338))
+    cards = inbound_review(data)["cards"]
+    assert [c["rows"] for c in cards] == [["r4b"], ["r4c"]]
+
+
+def test_visual_inside_section_merges_at_first_row() -> None:
+    data = case("I01")
+    rows = data["observation"]["rows"]
+    rows[-1]["items"][0]["startFrame"] -= 300
+    (card,) = inbound_review(data)["cards"]
+    assert card["rows"] == ["r8"]
+    assert "merge" in card["kinds"] and not card["blocked"]
+
+
+def test_leftward_cutaway_is_not_a_passage_move() -> None:
+    data = case("C18")
+    row = next(r for r in data["observation"]["rows"] if r["rowId"] == "r6")
+    row["items"][-1]["changes"]["startFrame"]["after"] = 1150
+    (card,) = inbound_review(data)["cards"]
+    assert card["rows"] == ["r6"] and card["kinds"] == ["row-edited"]
+
+
+def test_crossing_stays_in_timeline_order_when_only_second_row_edited() -> None:
+    data = case("I01")
+    rows = data["observation"]["rows"]
+    first = next(r for r in rows if r["rowId"] == "r9")["items"][1]
+    first.pop("changes")
+    first["status"] = ["unchanged"]
+    second = next(r for r in rows if r["rowId"] == "r10")["items"][0]
+    second.update(
+        status=["trimmed"], changes={"durationFrames": {"before": 300, "after": 299}}
+    )
+    (card,) = inbound_review(data)["cards"]
+    assert card["rows"] == ["r9", "r10"] and card["blocked"]

@@ -1,22 +1,13 @@
-"""Target review rules: what VERA would need to reproduce the #137 design (TL#1403).
+"""Inbound Resolve review and #137 design comparisons.
 
-This is a prototype of rules VERA does not have yet. Nothing in VERA calls it.
-It works backwards from the hand-decided #137 review design: each rule below is
-the smallest one that makes the design's cards come out of the
-``tests/data/review_scenarios`` fixtures, and the runner
-(``review_scenarios_cli --rules target``) shows where one consistent rule can't
-give the design's answer. Those places are design questions, not code bugs.
-
-The rule ids (T1, T2 ...) match the TL#1403 target-rules write-up.
-
-Inputs per example are the #102 three-way fixture (baseline and current script,
-the saved row map and the #101 read-back) plus an optional ``future.json``:
-facts a later read-back or review history would supply (framing, offline
-media, earlier Defers, a newer script version).
+Production callers supply verified #102 inputs. The scenario runner also
+exercises outbound prototypes and can supply review history and future facts.
+Rule numbers refer to docs/investigations/issue-1403/target-rules.md.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
@@ -58,12 +49,17 @@ def _section_of(document: Mapping[str, Any]) -> dict[str, str | None]:
 def _stable_order(before: Sequence[str], after: Sequence[str]) -> set[str]:
     """T4: the rows that moved, as the fewest rows that explain the new order.
 
-    Rows kept in place form the longest run that is still in the old order.
+    Every unmoved subset must increase in old index. Conversely keep any
+    increasing subsequence and insert the other rows around it in target
+    order. Thus n minus the longest subsequence length is both necessary
+    and sufficient. Each optimum ending at i extends one earlier optimum
+    or starts at i. Ignore insertions and deletions even in tie-breaking.
     On a tie, the rows that went later are the ones that moved (an editor picks
     a passage up and drops it further on).
     """
-    common = [r for r in after if r in set(before)]
-    old_index = {r: i for i, r in enumerate(before)}
+    shared = set(before).intersection(after)
+    common = [r for r in after if r in shared]
+    old_index = {r: i for i, r in enumerate(r for r in before if r in shared)}
     new_index = {r: i for i, r in enumerate(common)}
     # best[i] = (length, earlier-or-same rows kept, previous index)
     best: list[tuple[int, int, int]] = []
@@ -107,8 +103,8 @@ def _runs(rows: Iterable[str], order: Sequence[str]) -> list[list[str]]:
 def _events_by_row(manifest: Mapping[str, Any]) -> dict[str, list[Json]]:
     out: dict[str, list[Json]] = {}
     for event in manifest["events"]:
-        if event["kind"] != "music":
-            out.setdefault(event["provenance"]["blockId"], []).append(event)
+        if event["kind"] not in {"music", "script_marker"}:
+            out.setdefault(event["provenance"].get("blockId"), []).append(event)
     return out
 
 
@@ -275,7 +271,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
     def now(item_id: str) -> tuple[int, int] | None:
         _, base = base_items[item_id]
         seen = observed.get(item_id, {})
-        if "removed" in seen.get("status", []):
+        if "removed" in seen.get("status", []) and not seen.get("offline"):
             return None
         changes = seen.get("changes", {})
         start = changes.get("startFrame", {}).get("after", base["startFrame"])
@@ -307,13 +303,18 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         if clips and not alive:
             removed_rows.append(row["rowId"])
             continue
+        # A cutaway can extend past either edge without moving its row.
+        # Use the common displacement, preferring narration on ties.
+        alive.sort(key=lambda pair: pair[0]["trackKind"] != "audio")
+        deltas = Counter(p[0] - i["startFrame"] for i, p in alive)
         if alive:
+            slide = deltas.most_common(1)[0][0]
+            anchors = [p for i, p in alive if p[0] - i["startFrame"] == slide]
             spans[row["rowId"]] = (
-                min(p[0] for _, p in alive),
-                max(p[0] + p[1] for _, p in alive),
+                min(p[0] for p in anchors),
+                max(p[0] + p[1] for p in anchors),
             )
         # T1: a row whose clips all slid by the same amount is not a change.
-        deltas = {p[0] - i["startFrame"] for i, p in alive}
         touched = {
             i["eventId"]
             for i, p in placed
@@ -324,7 +325,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         }
         if len(deltas) > 1:
             touched |= {
-                i["eventId"] for i, p in alive if p[0] - i["startFrame"] != min(deltas)
+                i["eventId"] for i, p in alive if p[0] - i["startFrame"] != slide
             }
         if touched:
             edited[row["rowId"]] = touched or {f"{row['rowId']}:row"}
@@ -358,6 +359,8 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         for item in row["items"]:
             if "added" not in item["status"]:
                 continue
+            if item.get("startFrame") is None or item.get("durationFrames") is None:
+                raise ValueError("Cannot place added clip without readable timing")
             start, end = item["startFrame"], item["startFrame"] + item["durationFrames"]
             covered = [
                 r for r in now_order if spans[r][0] < end and start < spans[r][1]
@@ -366,10 +369,10 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
             if is_music(item):
                 entry["kind"] = "music"
                 entry["owner"] = covered[0] if covered else row["rowId"]
-            elif row["rowId"] is not None:
+            elif len(covered) == 1 or (item.get("trackKind") != "video" and covered):
                 entry["kind"] = "inside"
-                entry["owner"] = row["rowId"]
-                entry.update(_cover(item, row["rowId"], saved, spans, kinds, fixture))
+                entry["owner"] = covered[0]
+                entry.update(_cover(item, covered[0], saved, spans, kinds, fixture))
             elif not covered:
                 before = [r for r in now_order if spans[r][1] <= start]
                 entry["kind"] = "new-row"
@@ -382,14 +385,31 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
                 entry["owner"] = covered[0]
             added.append(entry)
 
-    for item_id, change in future.get("framing", {}).items():
+    # Track enumeration is not chronological. Reserve existing IDs too.
+    occupied = set(order)
+    added.sort(key=lambda e: (e["item"]["startFrame"], e["item"]["resolveItemId"]))
+    for entry in added:
+        if entry["kind"] != "new-row":
+            continue
+        stem = entry["owner"][:-1]
+        suffix = 2
+        while entry["owner"] in occupied:
+            suffix += 1
+            number, letters = suffix, ""
+            while number:
+                number, digit = divmod(number - 1, 26)
+                letters = chr(ord("a") + digit) + letters
+            entry["owner"] = stem + letters
+        occupied.add(entry["owner"])
+
+    for item_id in future.get("framing", {}):
         owner, item = base_items[item_id]
         edited.setdefault(owner, set()).add(item["eventId"])
-        _ = change
 
     return {
         "order": order,
         "removed": removed_rows,
+        "nowOrder": now_order,
         "moved": sorted(moved, key=now_order.index),
         "edited": edited,
         "music": music,
@@ -454,17 +474,34 @@ def _merge_cards(cards: list[Json]) -> list[Json]:
     """T13: changes that touch the same row are one card."""
     merged: list[Json] = []
     for card in cards:
-        for other in merged:
-            if set(card["rows"]) & set(other["rows"]):
-                other["rows"] += [r for r in card["rows"] if r not in other["rows"]]
-                other["kinds"] = sorted(set(other["kinds"]) | set(card["kinds"]))
-                for key in ("blockedReason", "dormant", "fulfils"):
-                    if card.get(key):
-                        other[key] = card[key]
-                break
-        else:
+        # Existing groups are disjoint. One new visual can join several.
+        matches = [m for m in merged if set(card["rows"]).intersection(m["rows"])]
+        if not matches:
             merged.append(card)
+            continue
+        first = matches[0]
+        for other in [*matches[1:], card]:
+            first["rows"].extend(r for r in other["rows"] if r not in first["rows"])
+            first["kinds"] = sorted(set(first["kinds"]) | set(other["kinds"]))
+            for key in ("blockedReason", "dormant", "fulfils"):
+                if other.get(key):
+                    first[key] = other[key]
+        for absorbed in matches[1:]:
+            merged.remove(absorbed)
     return merged
+
+
+def inbound_review(
+    case: Mapping[str, Any], history: Mapping[str, Any] | None = None
+) -> Json:
+    """Report offline native identities independently of editorial decisions."""
+    offline = sorted(
+        item["resolveItemId"]
+        for row in case["observation"]["rows"]
+        for item in row["items"]
+        if item.get("offline")
+    )
+    return {"cards": inbound_cards(case, history or {}), "offline": offline}
 
 
 def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list[Json]:
@@ -475,15 +512,25 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
     raw: list[Json] = []
     for run in _runs(resolve["removed"], order):
         raw.append(_card("inbound", run, kinds=["rows-removed"]))
-    for run in _runs(resolve["moved"], order):
-        raw.append(_card("inbound", run, kinds=["rows-moved"]))
+    # A passage must remain contiguous and in order at its destination.
+    original = {row: i for i, row in enumerate(order)}
+    for run in _runs(resolve["moved"], resolve["nowOrder"]):
+        previous: str | None = None
+        for row in run:
+            if previous is None or original[row] != original[previous] + 1:
+                raw.append(_card("inbound", [row], kinds=["rows-moved"]))
+            else:
+                raw[-1]["rows"].append(row)
+            previous = row
     for row in order:
         if row in resolve["edited"] and row not in resolve["moved"]:
             raw.append(_card("inbound", [row], kinds=["row-edited"]))
     for owner in sorted(set(resolve["music"].values()), key=order.index):
         raw.append(_card("inbound", [owner], kinds=["music"]))
     for entry in resolve["added"]:
-        if entry["kind"] == "crosses-heading":
+        if entry["kind"] == "merge":
+            raw.append(_card("inbound", entry["covers"], kinds=["merge"]))
+        elif entry["kind"] == "crosses-heading":
             raw.append(
                 _card(
                     "inbound",
@@ -522,6 +569,10 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
         else:
             card.update(state="resolve_changed", blocked=False, choices=DECIDE)
         card["carriedOver"] = bool(deferred & set(rows))
+        if card["blocked"]:
+            rows.sort(key=resolve["nowOrder"].index)
+        elif "merge" in card["kinds"]:
+            card["rows"] = [min(rows, key=resolve["nowOrder"].index)]
     return cards
 
 

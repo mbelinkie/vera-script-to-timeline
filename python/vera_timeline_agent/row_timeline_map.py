@@ -7,7 +7,9 @@ its own; it refuses to serialize incomplete or contradictory observations.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any, cast
 
 SCHEMA_VERSION = "vera-row-timeline-map/v1"
@@ -21,6 +23,52 @@ def _optional_get(value: Any, method_name: str) -> Any:
         return getter() if callable(getter) else None
     except Exception:
         return None
+
+
+_FRAMING = frozenset(
+    {
+        "Pan",
+        "Tilt",
+        "ZoomX",
+        "ZoomY",
+        "RotationAngle",
+        "AnchorPointX",
+        "AnchorPointY",
+        "Pitch",
+        "Yaw",
+        "FlipX",
+        "FlipY",
+        "CropLeft",
+        "CropRight",
+        "CropTop",
+        "CropBottom",
+        "CropSoftness",
+    }
+)
+
+
+def _framing(properties: Any) -> dict[str, float | bool]:
+    if not isinstance(properties, Mapping):
+        return {}
+    return {
+        key: value
+        for key, value in properties.items()
+        if key in _FRAMING and isinstance(value, (int, float)) and math.isfinite(value)
+    }
+
+
+def _missing_source(media: Any) -> bool:
+    """Only report missing local files. Unknown availability is not removal."""
+    try:
+        path = media.GetClipProperty("File Path")
+        if not isinstance(path, str) or not path.startswith("/") or "%" in path:
+            return False
+        Path(path).stat()
+    except FileNotFoundError:
+        return True
+    except Exception:
+        pass
+    return False
 
 
 def observe_item_details(item: Any) -> dict[str, Any]:
@@ -44,7 +92,10 @@ def observe_item_details(item: Any) -> dict[str, Any]:
         and source_end < source_start
     ):
         source_start = source_end = None
+    framing = _framing(_optional_get(item, "GetProperty"))
     return {
+        **({"framing": framing} if framing else {}),
+        **({"offline": True} if _missing_source(media_pool_item) else {}),
         "name": name,
         "mediaId": media_id,
         "sourceStartFrame": source_start,
@@ -85,6 +136,11 @@ def _details(item: Mapping[str, Any]) -> dict[str, Any]:
     start, end = details["sourceStartFrame"], details["sourceEndFrame"]
     if start is not None and end is not None and end < start:
         raise ValueError("invalid reopened item source range")
+    if "framing" in item:
+        framing = _framing(item["framing"])
+        if not framing or framing != item["framing"]:
+            raise ValueError("invalid reopened item framing")
+        details["framing"] = framing
     return details
 
 
@@ -339,7 +395,13 @@ def _project_v2_map_to_v1(saved_map: Mapping[str, Any]) -> dict[str, Any]:
         row["items"] = []
         for item_value in cast(Sequence[Mapping[str, Any]], row_value["items"]):
             item = dict(item_value)
-            for key in ("name", "mediaId", "sourceStartFrame", "sourceEndFrame"):
+            for key in (
+                "name",
+                "mediaId",
+                "sourceStartFrame",
+                "sourceEndFrame",
+                "framing",
+            ):
                 item.pop(key, None)
             row["items"].append(item)
         projected["rows"].append(row)
