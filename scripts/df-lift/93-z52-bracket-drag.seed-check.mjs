@@ -1,4 +1,4 @@
-/* global document, getComputedStyle */
+/* global NodeFilter, document, getComputedStyle */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { bracketEndpoints } from "../../packages/project-service-host/browser/next/z22-data.js";
@@ -77,7 +77,21 @@ export default {
     assert.ok(row, "the seed has a still bracket over three words");
     const spoken = row.tokens.filter(token => token.spoken !== false);
     const cap = `[data-prose="${row.id}"] [data-z22-cap="start"][data-z22-slot="${bracket.slotId}"]`;
-    const word = i => next.locator(`[data-prose="${row.id}"] [data-w="${spoken[i].id}"]`);
+    const wordCenter = i => next.locator(`[data-prose="${row.id}"]`).evaluate((prose,token) => {
+      const walker = document.createTreeWalker(prose,NodeFilter.SHOW_TEXT);
+      let start = token.startOffset;
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (start >= node.length) { start -= node.length; continue; }
+        const range = document.createRange();
+        range.setStart(node,start);
+        range.setEnd(node,start+token.value.length);
+        if (range.toString() !== token.value) throw new Error("wrong drag target");
+        const box = range.getClientRects()[0];
+        return [box.x+box.width/2, box.y+box.height/2];
+      }
+      throw new Error("no drag target");
+    }, spoken[i]);
     const wash = next.locator(`[data-z52-wash="${bracket.slotId}"]`);
     await next.setViewportSize({ width: 1280, height: 800 });
     await next.goto(origin + "/next/?project=" + copyId);
@@ -93,10 +107,12 @@ export default {
     assert.equal(await wash.count(), 0);
 
     // Drag start and move: the bracket follows the word under the pointer; nothing is saved yet.
+    const paragraph = next.locator(`[data-prose="${row.id}"]`);
+    const beforeDrag = await paragraph.locator("span").count();
     const startAt = await center(next.locator(cap));
     await next.mouse.move(...startAt);
     await next.mouse.down();
-    await next.mouse.move(...await center(word(bracket.startTokenIndex + 1)), { steps: 4 });
+    await next.mouse.move(...await wordCenter(bracket.startTokenIndex + 1), { steps: 4 });
     const index = id => spoken.findIndex(token => token.id === id);
     assert.equal(index(await startWord(next, cap)), bracket.startTokenIndex + 1, JSON.stringify(bracket));
     assert.equal(await wash.count(), 1);
@@ -105,13 +121,14 @@ export default {
     await next.mouse.up();
     assert.equal(await startWord(next, cap), spoken[bracket.startTokenIndex].id);
     assert.deepEqual((await fixture(page, `/authoring/projects/${copyId}/document`)).document, original.document);
+    assert.equal(await paragraph.locator("span").count(), beforeDrag, "Escape restores merged runs");
     assert.equal(await undoTitle(next), "Nothing to undo in this session");
 
     // Drop: one saved set_visual_range, one Undo step.
     await saved(next, async () => {
       await next.mouse.move(...await center(next.locator(cap)));
       await next.mouse.down();
-      await next.mouse.move(...await center(word(bracket.startTokenIndex + 2)), { steps: 4 });
+      await next.mouse.move(...await wordCenter(bracket.startTokenIndex + 2), { steps: 4 });
       await next.mouse.up();
     });
     let head = await fixture(page, `/authoring/projects/${copyId}/document`);
