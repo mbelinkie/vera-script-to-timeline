@@ -343,6 +343,12 @@ async function writePlacementLayer(writer, seed, script, research, skip = () => 
         const added = writer.blocks().find((block) => block.type === "visual_only" && !rowsByKey.has(`id:${block.id}`) &&
           ![...rowsByKey.values()].includes(block.id));
         invariant(added, `footage row ${entry.key} was not added`);
+        // A logged video's title is its source filename. Preserve the design's
+        // distinct placement name for the card and any thread pointing to it.
+        if (visual.title && added.payload.displayName !== visual.title) {
+          await writer.command({ kind: "rename_visual_placement", rowId: added.id,
+            payloadId: added.payload.payloadId, name: visual.title });
+        }
         rowsByKey.set(entry.key, added.id);
         placed.clips += 1;
       } else {
