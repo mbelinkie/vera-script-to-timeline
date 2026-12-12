@@ -209,6 +209,11 @@ jobs:
         # Viewport-independent, so it runs once, in the first 1280x800 shard.
         if: ${{ matrix.viewport == '1280x800' && matrix.shard == 1 }}
         run: npm run fidelity:seed
+      - name: Long-script input, Undo, scroll and paint budgets (DF-80)
+        if: ${{ matrix.viewport == '1280x800' && matrix.shard == 1 }}
+        run: |
+          node --test scripts/long-script.test.mjs
+          node scripts/long-script.mjs
       - name: Summary
         if: ${{ always() }}
         run: |
