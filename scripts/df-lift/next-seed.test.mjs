@@ -132,8 +132,12 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         const anonymous = await browser.newPage();
         try {
           await anonymous.goto(account.origin + "/next/?project=" + projectId);
-          const response = await fixtureRequest(anonymous, "/authoring/projects/" + projectId + "/comments");
-          assert.equal(response.status, 401);
+          const status = await anonymous.evaluate(async id => {
+            const response = await globalThis.fetch("/authoring/projects/" + id + "/comments",
+              { headers: { "X-VERA-Authoring": "1" } });
+            return response.status;
+          }, projectId);
+          assert.equal(status, 401);
         } finally { await anonymous.close(); }
       } finally { await signedIn.close(); }
       // Transfer only this test browser's synthetic local enrollment, never a real credential.
