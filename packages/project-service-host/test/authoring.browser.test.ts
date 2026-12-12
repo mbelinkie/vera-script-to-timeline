@@ -2721,6 +2721,51 @@ describe("browser authoring over the local project service", () => {
     } finally { researchVisible = true; await page.close(); }
   });
 
+  it("ignores delayed overlap after reopening and suppresses partial jumps", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const projectId = await createProject(page, origin, "Range badge");
+    await saveDocumentFixture(page, projectId, editableDocumentFixture(projectId, "alpha beta").document);
+    await page.goto(`${origin}/?project=${projectId}`);
+    const saved = async () => (await appRequest(page, `/authoring/projects/${projectId}/document`)).body;
+    const before = await saved();
+    let requests = 0;
+    let release!: () => void;
+    const delay = new Promise<void>(resolve => { release = resolve; });
+    const use = { rowId: randomUUID(), placementId: randomUUID() };
+    await page.route("**/authoring/research-footage-overlap", async route => {
+      const n = ++requests;
+      const input = route.request().postDataJSON() as Record<string, unknown>;
+      if (n === 1) await delay;
+      await route.fulfill({ json: {
+        timelineProjectId: projectId, researchProjectId: loggedClip.projectId,
+        basis: { revision: input.expectedRevision, digest: input.expectedDigest, rowEditRevision: input.expectedRowEditRevision },
+        candidates: [{ clipId: loggedClip.id, clipVersion: loggedClip.version,
+          script: { count: n === 2 ? null : n === 3 ? 0 : 1, confirmedUses: n === 3 ? [] : [use] },
+          stash: { count: 1, confirmedUses: [use] } }],
+      } });
+    });
+    const open = () => page.getByRole("button", { name: "Library", exact: true }).click();
+    const close = () => page.getByRole("button", { name: "Close Library" }).click();
+    const badge = page.locator(".footage-item__usage").first();
+    await open();
+    await expect.poll(() => requests).toBe(1);
+    await close();
+    await open();
+    await expect.poll(() => requests).toBe(2);
+    const late = page.waitForResponse(response => response.url().endsWith("/research-footage-overlap"));
+    release();
+    await (await late).finished();
+    await page.getByRole("searchbox", { name: "Search Library" }).fill("Frozen research source");
+    await expect.poll(() => badge.textContent()).toBe("Usage unknown");
+    expect(await page.locator(".footage-item__jump").count()).toBe(0);
+    await close();
+    await open();
+    await expect.poll(() => badge.textContent()).toBe("Unused");
+    expect(await saved()).toEqual(before);
+    await page.close();
+  });
+
   it("shows r29 Footage project/search/usage, does not mutate on cancel, and saves one exact gap placement", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
