@@ -492,7 +492,9 @@ def _merge_cards(cards: list[Json]) -> list[Json]:
 
 
 def inbound_review(
-    case: Mapping[str, Any], history: Mapping[str, Any] | None = None
+    case: Mapping[str, Any],
+    history: Mapping[str, Any] | None = None,
+    answers: Mapping[str, str] | None = None,
 ) -> Json:
     """Report offline native identities independently of editorial decisions."""
     offline = sorted(
@@ -501,7 +503,26 @@ def inbound_review(
         for item in row["items"]
         if item.get("offline")
     )
-    return {"cards": inbound_cards(case, history or {}), "offline": offline}
+    cards = inbound_cards(case, history or {})
+    pending = dict(answers or {})
+    decisions = []
+    for card in cards:
+        # The first row identifies the entire decision, including passage moves.
+        key = card["rows"][0]
+        if card["blocked"]:
+            card["decision"] = None
+            continue
+        if key in pending and pending[key] not in card["choices"]:
+            raise ValueError(f"Invalid choice for {key}")
+        card["decision"] = pending.pop(key, "Undecided")
+        decisions.append(card["decision"])
+    if pending:
+        raise ValueError(f"No decidable card for {sorted(pending)}")
+    return {
+        "cards": cards,
+        "offline": offline,
+        "canReconcile": bool(decisions) and "Undecided" not in decisions,
+    }
 
 
 def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list[Json]:
