@@ -344,6 +344,7 @@
         },
         "kind": {
           "enum": [
+            "resolve_clip",
             "narration",
             "primary_visual",
             "overlay_visual",

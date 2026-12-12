@@ -2530,6 +2530,38 @@
         }
       ]
     },
+    "ResolveCutV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clips"],
+      "properties": {
+        "narrationFrames": { "type": "integer", "minimum": 1 },
+        "clips": { "type": "array", "items": { "$ref": "#/$defs/ResolveClipV2" } },
+        "fulfilsRequest": { "type": "boolean" }
+      }
+    },
+    "ResolveClipV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["trackKind", "trackIndex", "offset", "durationFrames", "mediaId"],
+      "properties": {
+        "trackKind": { "enum": ["audio", "video"] },
+        "trackIndex": { "type": "integer", "minimum": 1 },
+        "offset": { "type": "integer" },
+        "durationFrames": { "type": "integer", "minimum": 1 },
+        "sourceStartFrame": { "type": "integer", "minimum": 0 },
+        "sourceEndFrame": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string" },
+        "mediaId": { "type": "string", "minLength": 1 },
+        "dormant": { "type": "boolean" },
+        "framing": {
+          "anyOf": [
+            { "type": "string" },
+            { "type": "object", "additionalProperties": { "anyOf": [{ "type": "number" }, { "type": "boolean" }] } }
+          ]
+        }
+      }
+    },
     "NarrationBlockV2": {
       "type": "object",
       "additionalProperties": false,
@@ -2546,6 +2578,7 @@
         "version"
       ],
       "properties": {
+        "resolveCut": { "$ref": "#/$defs/ResolveCutV2" },
         "type": {
           "const": "narration"
         },
@@ -3118,6 +3151,7 @@
         "version"
       ],
       "properties": {
+        "resolveCut": { "$ref": "#/$defs/ResolveCutV2" },
         "type": {
           "const": "visual_only"
         },
