@@ -18,6 +18,7 @@ from test_inbound_decisions import example
 from vera_timeline_agent.inbound_write import reconcile_script
 from vera_timeline_agent.observe_timeline_cli import _item_change
 from vera_timeline_agent.review_target_rules import inbound_review
+from vera_timeline_agent.row_timeline_map import make_row_timeline_map
 
 Json = dict[str, Any]
 ROOT = Path(__file__).parent.parent
@@ -37,10 +38,7 @@ def prepare(case: Json, side: str) -> Json:
     doc, deps = frozen["document"], frozen["dependencies"]
     deps["occurrenceResolutions"] = []
     deps["preparedMedia"] = []
-    deps["tracks"].extend(
-        dict(id=f"{kind}{n}", name=f"{kind}{n}", kind=kind, index=n)
-        for kind, n in [("video", 2), ("video", 3), ("audio", 5)]
-    )
+    deps["tracks"].append(dict(id="music", name="Music", kind="audio", index=5))
     template = deps["narrationTimingMaps"].pop()
     blocks = deepcopy(case[side]["activeDraft"]["blocks"])
     sources = {r["rowId"]: r for r in case["baselineMap"]["rows"]}
@@ -165,7 +163,13 @@ def compare(case: Json, history: Json, manifest: Json) -> None:
             if key in history.get("framing", {}):
                 item["framing"] = history["framing"][key]["after"]
             expected.append(item)
-    actual = []
+    events = []
+    placed = []
+    # The framing fixture supplies symbolic policies. The native v2 map
+    # expects numeric Inspector values, so compare those policies separately.
+    policies = {}
+    tracks = {t["id"]: t for t in manifest["tracks"]}
+
     for e in manifest["events"]:
         if e["kind"] == "script_marker":
             continue
@@ -185,7 +189,40 @@ def compare(case: Json, history: Json, manifest: Json) -> None:
                 sourceStartFrame=e["sourceRange"]["startFrame"],
                 sourceEndFrame=e["sourceRange"]["endFrame"],
             )
-        actual.append(dict(item, startFrame=start, durationFrames=end - start))
+        event_id = e["eventId"]
+        track = tracks[e["trackId"]]
+        events.append(
+            dict(
+                id=event_id,
+                trackId=track["id"],
+                v2Event=e,
+                recordRange=dict(startFrame=start, durationFrames=end - start),
+            )
+        )
+        policies[event_id] = item.pop("framing", None)
+        placed.append(
+            dict(
+                item,
+                eventId=event_id,
+                resolveItemId="new-" + event_id,
+                trackId=track["id"],
+                trackKind=track["kind"],
+                trackIndex=track["index"],
+                startFrame=start,
+                durationFrames=end - start,
+            )
+        )
+    saved = make_row_timeline_map(
+        manifest,
+        {"tracks": list(tracks.values()), "events": events},
+        placed,
+        project_name="Harbor",
+        resolve_project_id="project",
+        timeline_name="New build",
+        timeline_id="timeline",
+        version=2,
+    )
+    actual = [item for row in saved["rows"] for item in row["items"]]
 
     def order(item: Json) -> tuple[Any, ...]:
         return item["trackKind"], item["trackIndex"], item["startFrame"], item["name"]
@@ -193,7 +230,7 @@ def compare(case: Json, history: Json, manifest: Json) -> None:
     for want, got in zip(
         sorted(expected, key=order), sorted(actual, key=order), strict=True
     ):
-        assert want.get("framing") == got.get("framing")
+        assert want.get("framing") == policies[got["eventId"]]
         before = dict(want, eventId=want.get("eventId", "added"), framing={})
         assert _item_change(before, dict(got, framing={}))["status"] == ["unchanged"], (
             want,
@@ -261,6 +298,23 @@ def test_round_trip() -> None:
                 assert script == reconcile_script(
                     original, case, dict(reversed(answers.items())), history
                 )
+                for first, second in (("r6", "r7"), ("r7", "r6")):
+                    partial = reconcile_script(
+                        original,
+                        case,
+                        {uid(first): choice, uid(second): "Defer"},
+                        history,
+                    )
+                    remaining = dict(case, currentDocument=json.loads(partial))
+                    assert (
+                        reconcile_script(
+                            partial,
+                            remaining,
+                            {uid(first): "Keep current script", uid(second): choice},
+                            history,
+                        )
+                        == script
+                    )
             if name.startswith("C17"):
                 side = (
                     "currentDocument"
