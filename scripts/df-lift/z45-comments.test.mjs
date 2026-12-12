@@ -163,3 +163,15 @@ test("only the thread list needs the signed-in measurement browser", async () =>
   assert.equal(stateHook.plan(list).signedIn, true);
   assert.ok(!stateHook.plan({ id: "s03.dfz-z45-comments.header" }).signedIn);
 });
+
+test("count-only approval cannot hide wrong, missing or extra metadata", async () => {
+  const { stateHook } = await import("./z45-comments.measure-state.mjs");
+  const plan = stateHook.plan({ id: "s03.dfz-z45-comments.comments" });
+  const expected = [2,3,2,1,1,1,1,2].map(n => n === 1 ? "1 comment" : n + " comments");
+  const check = values => plan.verify({ page: { locator: () => ({ allTextContents: async () => values }) } });
+  await check(expected);
+  for (const values of [[], expected.slice(1), [...expected, "1 comment"],
+    expected.with(0, "3 comments"), expected.with(7, "2 comments · last @someone")]) {
+    await assert.rejects(check(values));
+  }
+});
