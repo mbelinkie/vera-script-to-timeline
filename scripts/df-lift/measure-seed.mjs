@@ -132,7 +132,7 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
   const { chromium } = await import("playwright");
   const { LAUNCH_ARGS, startStaticServer, STAGING_ROOT } = await import("../visual-fidelity-capture.mjs");
   let run;
-  await withSeed(async ({ page, origin, projectId, saved, readSaved }) => {
+  await withSeed(async ({ page, origin, projectId, saved, readSaved, account }) => {
     assert.equal(saved.document.title, "Harbor Lights Explainer");
     const staged = new Map();
     for (const { region } of pairs) {
@@ -150,13 +150,17 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
         try {
           const role = await sessionRole(context, origin, projectId, saved);
           run = await measurePairs(pairs, hooks, async ({ region, viewport }, plan) => {
-            const next = await context.newPage();
-            const { requests } = recordNextRequests(next, origin);
+            const captureOrigin = plan.signedIn ? account.origin : origin;
+            const next = plan.signedIn
+              ? await browser.newPage({ storageState: account.storageState, deviceScaleFactor: 1,
+                locale: "en-US", timezoneId: "America/New_York", reducedMotion: "reduce" })
+              : await context.newPage();
+            const { requests } = recordNextRequests(next, captureOrigin);
             const errors = [];
             next.on("pageerror", error => errors.push(error.message));
             try {
               await next.setViewportSize(VIEWPORTS[viewport]);
-              const url = new URL("/next/", origin);
+              const url = new URL("/next/", captureOrigin);
               url.searchParams.set("project", projectId);
               for (const [key, value] of Object.entries(plan.query ?? {})) url.searchParams.set(key, value);
               await next.goto(url.href);
@@ -164,7 +168,7 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
               const result = await withMeasurementState(plan, { page: next, viewport }, () =>
                 measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
               await assertReceipt(next, projectId, saved);
-              assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin),
+              assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === captureOrigin),
                 "next loads only same-origin GETs");
               assert.deepEqual(errors, []);
               return result;
