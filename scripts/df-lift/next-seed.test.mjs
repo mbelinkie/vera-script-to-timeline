@@ -103,7 +103,7 @@ async function actualFonts(page) {
 test("real seeded Harbor Lights loads read-only in next at both locked sizes", { timeout: 3_600_000 }, async () => {
   const evidence = path.join(REPOSITORY_ROOT, "out", "df-lift", "next-seeded");
   await mkdir(evidence, { recursive: true });
-  const report = await withSeed(async ({ page, origin, projectId, saved, report, readSaved }) => {
+  const report = await withSeed(async ({ page, origin, projectId, saved, report, readSaved, account }) => {
     assert.equal(saved.document.title, "Harbor Lights Explainer");
     assertCutaway(saved, report);
     assert.equal(report.allRows.nrq30, seedId("row", "nrq30"));
@@ -122,6 +122,20 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
     const server = await startStaticServer(REPOSITORY_ROOT);
     const browser = await chromium.launch({ args: LAUNCH_ARGS });
     try {
+      assert.ok(account, "the seed supplies a synthetic account for signed-in captures");
+      const signedIn = await browser.newContext({ storageState: account.storageState });
+      try {
+        const comments = await signedIn.newPage();
+        await comments.goto(account.origin + "/next/?project=" + projectId + "&z11-state=comments");
+        await comments.locator('#next-frame[data-state="ready"]').waitFor();
+        assert.ok(await comments.locator("[data-z45-comments-panel] [data-cmt-item]").count() > 0);
+        const anonymous = await browser.newPage();
+        try {
+          await anonymous.goto(account.origin + "/next/?project=" + projectId);
+          const response = await fixtureRequest(anonymous, "/authoring/projects/" + projectId + "/comments");
+          assert.equal(response.status, 401);
+        } finally { await anonymous.close(); }
+      } finally { await signedIn.close(); }
       // Transfer only this test browser's synthetic local enrollment, never a real credential.
       const context = await enrolledContext(browser, page);
       try {
