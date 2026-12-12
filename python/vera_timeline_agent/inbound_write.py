@@ -7,7 +7,7 @@ from fractions import Fraction
 from typing import Any
 from uuid import NAMESPACE_URL, uuid5
 
-from .review_target_rules import inbound_review, resolve_changes
+from .review_target_rules import _kinds, inbound_review, resolve_changes
 
 Json = dict[str, Any]
 
@@ -120,7 +120,7 @@ def reconcile_script(
     seen = {
         i["resolveItemId"]: i for r in case["observation"]["rows"] for i in r["items"]
     }
-    kinds = {e["eventId"]: e["kind"] for e in case["baselineManifest"]["events"]}
+    kinds = _kinds(case["baselineManifest"])
     changes = resolve_changes(case, history)
     starts = changes["starts"]
     structural = False
@@ -141,7 +141,7 @@ def reconcile_script(
             if "rows-removed" in card["kinds"]:
                 continue
             _insert(blocks, passage, starts[keys[0]], starts)
-        elif set(card["kinds"]) - {"row-edited", "inside", "merge"}:
+        elif set(card["kinds"]) - {"row-edited", "inside", "merge", "music"}:
             raise ValueError("Unsupported inbound change")
         for key in card["rows"]:
             index = next(i for i, b in enumerate(blocks) if b["id"] == key)
@@ -150,6 +150,21 @@ def reconcile_script(
             ):
                 blocks[index] = deepcopy(baseline[key])
             block = blocks[index]
+            # A native bed supersedes its old authored span. Remove that
+            # binding too, otherwise the compiler would play both.
+            if "rowAudioSpans" in document:
+                replaced = {
+                    e["music"]["spanId"]
+                    for e in case["baselineManifest"]["events"]
+                    if e["kind"] == "music"
+                    and e["provenance"]["blockId"] == key
+                    and "music" in e
+                }
+                document["rowAudioSpans"] = [
+                    span
+                    for span in document["rowAudioSpans"]
+                    if span["id"] not in replaced
+                ]
             block["resolveCut"] = _cut(
                 saved[key], changes["starts"][key], seen, history, kinds
             )
