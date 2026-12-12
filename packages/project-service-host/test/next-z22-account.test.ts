@@ -47,16 +47,16 @@ it("renders persisted authorized Viewer text highlights at both sizes without wr
         await highlight.first().waitFor();
         await expect.poll(() => highlight.first().getAttribute("data-df-variant")).toBe(variant);
         expect(await prose.textContent()).toBe(row.text);
-        expect(await prose.evaluate(async (paragraph, tokens) => {
-          const modulePath = "/next/narration-region.js";
-          const { locateWord } = await import(modulePath) as {
-            locateWord: (element: Element, id: string) => { node: Text; offset: number } | null;
-          };
-          return tokens.map(({ id, value }) => {
-            const point = locateWord(paragraph, id);
-            if (!point) throw new Error("Missing saved word");
-            const { node, offset } = point;
-            return node.data.slice(offset, offset + value.length);
+        expect(await prose.evaluate((paragraph, tokens) => {
+          const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+          let start = 0;
+          let node = walker.nextNode();
+          return tokens.map(token => {
+            while (node && start + (node.textContent ?? "").length <= token.startOffset) {
+              start += (node.textContent ?? "").length;
+              node = walker.nextNode();
+            }
+            return node?.textContent?.slice(token.startOffset - start, token.endOffset - start);
           });
         }, row.tokens)).toEqual(row.tokens.map(token => token.value));
         expect((await highlight.allTextContents()).join("")).toBe(row.text.slice(first.startOffset, last.endOffset));
