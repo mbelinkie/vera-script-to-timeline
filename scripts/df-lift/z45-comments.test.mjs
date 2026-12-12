@@ -1,3 +1,4 @@
+/* global structuredClone, Response, URLSearchParams */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { commentPanelView, firstLast } from "../../packages/project-service-host/browser/next/z45-comments-model.js";
@@ -153,4 +154,12 @@ test("Z45 GET projection is explicit, authorized, same-revision and distinct fro
       }
     }
   }
+});
+
+test("only the thread list needs the signed-in measurement browser", async () => {
+  const { stateHook } = await import("./z45-comments.measure-state.mjs");
+  const list = { id: "s03.dfz-z45-comments.comments" };
+  assert.ok(stateHook.matches(list));
+  assert.equal(stateHook.plan(list).signedIn, true);
+  assert.ok(!stateHook.plan({ id: "s03.dfz-z45-comments.header" }).signedIn);
 });
