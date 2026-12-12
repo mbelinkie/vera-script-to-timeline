@@ -120,11 +120,11 @@ it("credits recreated brackets to the restoring editor when both original words 
   expect(credits).toEqual(["C", "C"]);
 });
 
-it("ends a spacing claim when its words cease to be adjacent", () => {
+it.each([" ", "  "])("ends a spacing claim when its words cease to be adjacent (%j)", (spacing) => {
   const row = ["go", "now"].map(value => ({ value, id: value, owner: "base" }));
-  const wide = snapshot(row, "  ");
+  const wide = snapshot(row, spacing);
   const split = snapshot([row[0]!, { id: "x", value: "right", owner: "B" }, row[1]!]);
-  const result = project([edit(1, "A", snapshot(row), wide, "document"), edit(2, "B", wide, split, "live", 1),
+  const result = project([edit(1, "A", snapshot(row, spacing === " " ? "  " : " "), wide, "document"), edit(2, "B", wide, split, "live", 1),
     edit(3, "C", split, wide, "live", 1)], wide);
   expect(result.visibleReferences.flatMap(ref => ref.parts.filter(p => p.state === "current").map(() => ref.actorId)))
     .toEqual(["C"]);

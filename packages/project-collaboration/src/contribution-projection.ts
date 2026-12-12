@@ -237,6 +237,7 @@ interface WorkPart {
   view: ContributionPart;
   /** A removed word consumes a former attribution for the same token. */
   historical: boolean;
+  ordinaryJoin?: true;
   /** The word occurrence this part inserted (or, when historical, ended). */
   occ?: Occurrence;
   /** A gap part: the occurrences on each side (null at an edge) and the token IDs they carry in the edit's text. */
@@ -330,7 +331,7 @@ interface Unit {
   parts: WorkPart[];
 }
 
-interface Gap { ends: { left: GapEnd | null; right: GapEnd | null }; value: string }
+interface Gap { ordinaryJoin?: true; ends: { left: GapEnd | null; right: GapEnd | null }; value: string }
 /** The text between adjacent occurrences, keyed by them (`^` and `$` at the edges). */
 function gapsOf(text: ContributionText, occurrenceOf: (token: Token) => Occurrence): Map<string, Gap> {
   const gaps = new Map<string, Gap>();
@@ -348,7 +349,7 @@ function gapsOf(text: ContributionText, occurrenceOf: (token: Token) => Occurren
 /** One gap per changed spacing or punctuation run whose two bounding occurrences survive the edit. */
 function changedGaps(before: ContributionText | null, after: ContributionText | null,
   trace: { before: Map<Token, Occurrence>; after: Map<Token, Occurrence> }): Gap[] {
-  if (!before || !after || before.value === after.value) return [];
+  if (!before || !after || before.value === after.value || (!before.tokens.length && after.tokens.length)) return [];
   const old = gapsOf(before, token => trace.before.get(token)!);
   const survived = new Set(trace.before.values());
   return [...gapsOf(after, token => trace.after.get(token)!)].filter(([key, gap]) => {
@@ -356,7 +357,8 @@ function changedGaps(before: ContributionText | null, after: ContributionText | 
     if (prior) return prior.value !== gap.value;
     // Rejoining separated words can recreate an authored gap. An ordinary
     // separator created by deletion alone is not a separate text contribution.
-    return (gap.value.trim() !== "" || gap.value.length > 1) && (!gap.ends.left || survived.has(gap.ends.left.occ)) &&
+    if (gap.value === " " || !gap.value) gap.ordinaryJoin = true;
+    return (!gap.ends.left || survived.has(gap.ends.left.occ)) &&
       (!gap.ends.right || survived.has(gap.ends.right.occ));
   }).map(([, gap]) => gap);
 }
@@ -444,6 +446,7 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
         for (const gap of changedGaps(evidence.beforeText, evidence.afterText, trace)) {
           add("field:" + field, "unknown", null, false, undefined, gap.ends);
           const part = parts.at(-1)!;
+          if (gap.ordinaryJoin) part.ordinaryJoin = true;
           part.finalize = () => {
             for (const end of [gap.ends.left, gap.ends.right]) if (end) end.tokenId = end.occ.tokenId;
             const found = gapState(gap, current, state);
@@ -479,7 +482,7 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
     // Resolved after every record is seen. The word is credited only while the
     // current text holds its active ID with the same word.
     part.finalize = () => {
-      if (diff.ambiguous?.has(token)) return;
+      if (diff.ambiguous?.has(token) && state !== "overwritten") return;
       const candidate = currentTokens.get(occ?.tokenId ?? token.id);
       const actual = !occ?.rekeyed && candidate !== undefined && currentText != null && evidence.afterText !== null &&
         tokenValue(currentText, candidate) === tokenValue(evidence.afterText, token) ? candidate : undefined;
@@ -569,6 +572,22 @@ function collectUnits(records: readonly ContributionRecord[], current: ReadonlyM
     units.set(id, unit);
   }
   for (const unit of units.values()) for (const part of unit.parts) part.finalize?.();
+  // An ordinary join matters only if it competes with an earlier spacing
+  // claim. Otherwise a deletion would also look like a new text edit.
+  if (![...units.values()].some(unit => unit.parts.some(part => part.ordinaryJoin))) return [...units.values()];
+  const written = new Map<string, WorkPart[]>();
+  const gapKey = (part: WorkPart) => JSON.stringify([part.target, part.gap!.left?.tokenId, part.gap!.right?.tokenId]);
+  for (const unit of units.values()) for (const part of unit.parts) {
+    if (!part.gap || part.ordinaryJoin) continue;
+    const key = gapKey(part);
+    const list = written.get(key) ?? [];
+    list.push(part);
+    written.set(key, list);
+  }
+  for (const unit of units.values()) {
+    unit.parts = unit.parts.filter(part => !part.ordinaryJoin ||
+      written.get(gapKey(part))?.some(write => !before(part.record, write.record)));
+  }
   return [...units.values()];
 }
 
