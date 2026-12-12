@@ -749,6 +749,7 @@ async function startHost(env = {}) {
   // The people's bearers come back through a private 0600 file, never through stdout.
   const secrets = env.VERA_FIDELITY_PEOPLE ? await mkdtemp(path.join(os.tmpdir(), "vera-df03-people-")) : null;
   if (secrets) env = { ...env, VERA_FIDELITY_PEOPLE_FILE: path.join(secrets, "people.json") };
+  if (secrets) env.VERA_FIDELITY_ACCOUNT_FILE = path.join(secrets, "account.json");
   const child = spawn(process.execPath, ["--import", "tsx", "packages/project-service-host/test/fidelity-app-host.ts"], {
     cwd: ROOT, stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, ...env },
   });
@@ -761,6 +762,7 @@ async function startHost(env = {}) {
   });
   let people;
   if (secrets) {
+    ready.account = JSON.parse(await readFile(env.VERA_FIDELITY_ACCOUNT_FILE, "utf8"));
     people = JSON.parse(await readFile(env.VERA_FIDELITY_PEOPLE_FILE, "utf8"));
     await rm(secrets, { recursive: true, force: true });
   }
@@ -939,7 +941,16 @@ export async function main(argv, { afterSeed } = {}) {
     const inventoryOut = option(argv, "--inventory");
     if (inventoryOut) await writeFile(inventoryOut, `${inventoryMarkdown(lines)}\n`);
     report.inventory = lines;
-    if (afterSeed) await afterSeed({ page, origin, projectId, saved: savedBack, report,
+    let account;
+    if (afterSeed && host?.account) {
+      const context = await browser.newContext();
+      try {
+        await context.addCookies([{ name: "qa_account", value: host.account.cookie,
+          url: host.account.origin, httpOnly: true, sameSite: "Strict" }]);
+        account = { origin: host.account.origin, storageState: await context.storageState() };
+      } finally { await context.close(); }
+    }
+    if (afterSeed) await afterSeed({ page, origin, projectId, saved: savedBack, report, account,
       readSaved: () => session.request(`/authoring/projects/${projectId}/document`) });
     const documentOut = option(argv, "--document");
     if (documentOut) await writeFile(documentOut, `${JSON.stringify(savedBack.document, null, 2)}\n`);
