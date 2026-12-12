@@ -106,3 +106,26 @@ it("benchmarks five 2k-word pastes with a fresh current snapshot per projection"
   console.info("2k paste median (ms)", samples[2]);
   expect(samples[2]).toBeLessThan(1000);
 });
+
+it("credits recreated brackets to the restoring editor when both original words survived", () => {
+  const row = ["go", "now"].map(value => ({ value, id: value, owner: "base" }));
+  const plain = snapshot(row);
+  const bracketed = snapshot(row, " [");
+  bracketed.value += "]";
+  const split = snapshot(["go", "right", "now", "away"].map(value => ({ value, id: value, owner: "B" })));
+  const result = project([edit(1, "A", plain, bracketed, "live"), edit(2, "B", bracketed, split, "live"),
+    edit(3, "C", split, bracketed, "live")], bracketed);
+  const credits = result.visibleReferences.flatMap(ref => ref.parts
+    .filter(part => part.state === "current" && part.part === "field:text").map(() => ref.actorId));
+  expect(credits).toEqual(["C", "C"]);
+});
+
+it("ends a spacing claim when its words cease to be adjacent", () => {
+  const row = ["go", "now"].map(value => ({ value, id: value, owner: "base" }));
+  const wide = snapshot(row, "  ");
+  const split = snapshot([row[0]!, { id: "x", value: "right", owner: "B" }, row[1]!]);
+  const result = project([edit(1, "A", snapshot(row), wide, "document"), edit(2, "B", wide, split, "live", 1),
+    edit(3, "C", split, wide, "live", 1)], wide);
+  expect(result.visibleReferences.flatMap(ref => ref.parts.filter(p => p.state === "current").map(() => ref.actorId)))
+    .toEqual(["C"]);
+});
