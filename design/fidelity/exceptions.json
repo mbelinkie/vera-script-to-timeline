@@ -3190,6 +3190,142 @@
           }
         ]
       }
+    },
+    {
+      "id": "z45-count-only-1280",
+      "region": "s03.dfz-z45-comments.comments",
+      "viewport": "1280x800",
+      "difference": "The eight thread metadata lines show the count alone. Only the visible author and time suffix pixels are masked.",
+      "reason": "Saved comments have no author display name or timestamp. PR #1377 item 2. The capture checks every count and the gate compares every accessible label.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1156#issuecomment-7573108897"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "aside>div:1>div:0>button:1>span:2>span:0 text",
+          "aside>div:1>div:0>button:1>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:2>span:2>span:0 text",
+          "aside>div:1>div:0>button:2>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:3>span:2>span:0 text",
+          "aside>div:1>div:0>button:3>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:4>span:2>span:0 text",
+          "aside>div:1>div:0>button:4>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:5>span:2>span:0 text",
+          "aside>div:1>div:0>button:5>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:6>span:2>span:0 text",
+          "aside>div:1>div:0>button:6>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:7>span:2>span:0 text",
+          "aside>div:1>div:0>button:7>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:8>span:2>span:0 text",
+          "aside>div:1>div:0>button:8>span:2>span:0 box.width"
+        ]
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 91,
+            "y": 147,
+            "width": 124,
+            "height": 12
+          },
+          {
+            "x": 91,
+            "y": 236,
+            "width": 120,
+            "height": 12
+          },
+          {
+            "x": 91,
+            "y": 325,
+            "width": 118,
+            "height": 12
+          },
+          {
+            "x": 83,
+            "y": 414,
+            "width": 122,
+            "height": 11
+          },
+          {
+            "x": 83,
+            "y": 486,
+            "width": 122,
+            "height": 11
+          },
+          {
+            "x": 83,
+            "y": 573,
+            "width": 121,
+            "height": 12
+          }
+        ]
+      }
+    },
+    {
+      "id": "z45-count-only-1024",
+      "region": "s03.dfz-z45-comments.comments",
+      "viewport": "1024x768",
+      "difference": "The eight thread metadata lines show the count alone. Only the visible author and time suffix pixels are masked.",
+      "reason": "Saved comments have no author display name or timestamp. PR #1377 item 2. The capture checks every count and the gate compares every accessible label.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1156#issuecomment-7573108897"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "aside>div:1>div:0>button:1>span:2>span:0 text",
+          "aside>div:1>div:0>button:1>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:2>span:2>span:0 text",
+          "aside>div:1>div:0>button:2>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:3>span:2>span:0 text",
+          "aside>div:1>div:0>button:3>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:4>span:2>span:0 text",
+          "aside>div:1>div:0>button:4>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:5>span:2>span:0 text",
+          "aside>div:1>div:0>button:5>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:6>span:2>span:0 text",
+          "aside>div:1>div:0>button:6>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:7>span:2>span:0 text",
+          "aside>div:1>div:0>button:7>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:8>span:2>span:0 text",
+          "aside>div:1>div:0>button:8>span:2>span:0 box.width"
+        ]
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 91,
+            "y": 147,
+            "width": 124,
+            "height": 12
+          },
+          {
+            "x": 91,
+            "y": 236,
+            "width": 120,
+            "height": 12
+          },
+          {
+            "x": 91,
+            "y": 325,
+            "width": 118,
+            "height": 12
+          },
+          {
+            "x": 83,
+            "y": 414,
+            "width": 122,
+            "height": 11
+          },
+          {
+            "x": 83,
+            "y": 503,
+            "width": 122,
+            "height": 11
+          }
+        ]
+      }
     }
   ]
 }
