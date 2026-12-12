@@ -178,6 +178,13 @@ def test_round_trip() -> None:
         "C06-trim",
         "C07",
         "C08",
+        "C09",
+        "C10",
+        "C12",
+        "C14",
+        "I02",
+        "I03",
+        "CR-I",
         "C11",
         "C13",
         "C17a",
@@ -195,8 +202,14 @@ def test_round_trip() -> None:
                 clip["changes"][field] = {"before": 300, "after": 290}
         original = json.dumps(case["currentDocument"], indent=3).encode() + b"\n"
         cards = inbound_review(case, history)["cards"]
-        for choice in cards[0]["choices"]:
-            answers = {c["rows"][0]: choice for c in cards}
+        reviewed = case
+        for choice in max((c["choices"] for c in cards), key=len):
+            case = reviewed
+            answers = {
+                c["rows"][0]: choice if choice in c["choices"] else "Accept Resolve"
+                for c in cards
+                if not c["blocked"]
+            }
             script = reconcile_script(original, case, answers, history)
             if choice in ("Keep current script", "Defer"):
                 assert script == original
@@ -222,6 +235,27 @@ def test_round_trip() -> None:
                     )
 
                 assert words(json.loads(script)) == words(case[side])
+            if name in ("I02", "I03"):
+                cut = next(
+                    b["resolveCut"]
+                    for b in json.loads(script)["activeDraft"]["blocks"]
+                    if "resolveCut" in b
+                )
+                if name == "I02":
+                    assert len([i for i in cut["clips"] if i.get("dormant")]) == 4
+                else:
+                    assert cut["fulfilsRequest"] and not any(
+                        i.get("dormant") for i in cut["clips"]
+                    )
+            if name == "CR-I":
+                case = deepcopy(case)
+                for row in case["observation"]["rows"]:
+                    row["items"] = [
+                        i for i in row["items"] if "added" not in i["status"]
+                    ]
+                    if row["rowId"] in ("r9", "r10"):
+                        for i in row["items"]:
+                            i.pop("changes", None)
             inputs.append(prepare(case, script))
             checks.append((name, case, history))
     result = subprocess.run(
