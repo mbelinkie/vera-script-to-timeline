@@ -167,8 +167,8 @@ export async function startSeededApp(seedRun) {
   const held = new Promise((resolve) => { release = resolve; });
   let opened;
   const ready = new Promise((resolve, reject) => { opened = { resolve, reject }; });
-  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved }) => {
-    opened.resolve({ origin, projectId, revision: saved.revision, storageState: await page.context().storageState() });
+  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account }) => {
+    opened.resolve({ origin, projectId, account, revision: saved.revision, storageState: await page.context().storageState() });
     await held;
   })).then(() => opened.reject(new Error("the seed finished without opening the project")),
     (error) => opened.reject(error));
@@ -518,6 +518,11 @@ export async function captureState(page, screenSelector, regions) {
 
 async function openApp(browser, appStorage, app, region, viewportName, plan) {
   const viewport = VIEWPORTS[viewportName];
+  if (plan?.signedIn) {
+    if (!app.account) throw new Error("signed-in capture needs the seeded account");
+    appStorage = app.account.storageState;
+    app = { ...app, origin: app.account.origin };
+  }
   const context = await newAppPageContext(browser, appStorage);
   const page = await context.newPage();
   const log = { errors: [], blocked: new Set(), unmapped: new Set() };
