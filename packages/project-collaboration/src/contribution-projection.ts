@@ -174,7 +174,7 @@ function changedTokens(before: ContributionText | null, after: ContributionText 
   }
   const old = before?.tokens ?? [];
   const next = after?.tokens ?? [];
-  if (!before || !after) return { pairs: [], removed: old, added: next };
+  if (!before || !after || !old.length || !next.length) return { pairs: [], removed: old, added: next };
   const nextById = new Map(next.map(token => [token.id, token]));
   const pairs: TokenDiff["pairs"] = [];
   const unchangedOld = new Set<Token>(), unchangedNext = new Set<Token>();
@@ -405,9 +405,10 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
   const location = present ? current.location : null;
   const historicalLocation = evidence.before;
   const parts: WorkPart[] = [];
+  const op = operation(record);
   function add(part: string, state: PartState, interval: ContributionPart["interval"] = null, historical = false,
     occ?: Occurrence, gap?: WorkPart["gap"], verified = false) {
-    parts.push({ record, target, historical, verified, op: operation(record), ...occ === undefined ? {} : { occ }, ...gap === undefined ? {} : { gap },
+    parts.push({ record, target, historical, verified, op, ...occ === undefined ? {} : { occ }, ...gap === undefined ? {} : { gap },
       key: JSON.stringify(gap ? [target, "gap", gap.left?.occ.id ?? "^", gap.right?.occ.id ?? "$"] :
         occ ? [target, "occ", occ.id] : [target, part]),
       view: { semanticId: record.semanticId, collection, part, state, location: historical ? historicalLocation : state === "current" ? location : null, interval } });
@@ -602,6 +603,9 @@ function groupBy<T>(items: readonly T[], key: (item: T) => string): Map<string, 
 
 /** Only evidence-proven order (see `before`) makes a later writer; unordered claims stay unknown. */
 function resolveLatest(units: Unit[]): void {
+  // One atomic edit has no competing writer. Its finalizers already checked
+  // every interval against the cutoff, so no succession indexes are needed.
+  if (units.length === 1 && units[0]!.records.length === 1) return;
   const byTarget = new Map<string, WorkPart[]>();
   for (const unit of units) for (const part of unit.parts) {
     const list = byTarget.get(part.target) ?? [];
