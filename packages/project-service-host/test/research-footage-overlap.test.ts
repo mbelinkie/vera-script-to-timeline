@@ -208,3 +208,47 @@ describe("overlap read gates with bounded evidence", () => {
     expect(catalog.matchedCutTranscript).toHaveBeenCalledTimes(1);
   });
 });
+
+it("matches a frame-by-frame oracle across random trims, millisecond revisions and source rates", async () => {
+  const { deriveResearchClipOverlapUsageV2, listSavedResearchClipOccurrencesV2, savedResearchTrimEvidenceKeyV2 } =
+    await import("@vera/contracts/authoring-v2");
+  let seed = 687;
+  const random = (limit: number) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return Math.floor(seed * limit / 2 ** 32);
+  };
+  for (let trial = 0; trial < 1000; trial++) {
+    const fps = [24000, 30000, 60000, 1000 * (1 + random(120))][random(4)]!;
+    const ticks = fps % 1000 === 0 && trial % 2 ? 1000 : 1001;
+    const start = 1 + random(60), length = 1 + random(30);
+    const placement = row(919100, start, length);
+    placement.frameBinding!.loggedEndFrame = 100;
+    const doc = fixture([placement]);
+    const occurrence = listSavedResearchClipOccurrencesV2(doc).find(o => o.surface === "script")!;
+    const interval = trimIntervalFromCutClock({
+      firstFrame: { numerator: 0, denominator: 1 }, frameDuration: { numerator: ticks, denominator: fps }, frameCount: 100,
+    }, { numerator: 0, denominator: 1 }, { startFrame: start, durationFrames: length })!;
+    const left = random(Math.ceil(100000 * ticks / fps)), right = left + 1 + random(500);
+    // Enumerate each occupied source frame in integer ticks, independently of the interval helper.
+    let hit = false;
+    for (let frame = start; frame < start + length; frame++) {
+      if (frame * ticks * 1000 < right * fps && (frame + 1) * ticks * 1000 > left * fps) hit = true;
+    }
+    const evidence = new Map([[savedResearchTrimEvidenceKeyV2(doc, occurrence), interval]]);
+    expect(deriveResearchClipOverlapUsageV2(doc, entry(left, right).candidate, evidence).script.count,
+      JSON.stringify({ trial, fps, ticks, start, length, left, right })).toBe(Number(hit));
+  }
+});
+
+it.each([24000, 30000])("counts exactly one verified frame at %i/1001 fps but not a touching edge", async fps => {
+  // At 0.8 s + (fps / 1000) frames the source clock reads exactly 1.801 s.
+  const start = fps / 1000;
+  const placement = row(919100, start, 1);
+  const cut = verified();
+  placement.frameBinding!.loggedEndFrame = cut.binding.loggedEndFrame = 60;
+  cut.transcriptClock = { ...clock, frameCount: 60, frameDuration: { numerator: 1001, denominator: fps } };
+  worker.mockResolvedValue(bytes(cut));
+  const results = await calculate(fixture([placement]), access().research, config,
+    [entry(1700, 1801), entry(1801, 1900), entry(1900, 2000)]);
+  expect(results.map(result => result.script.count)).toEqual([0, 1, 0]);
+});
