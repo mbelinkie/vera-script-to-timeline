@@ -3513,6 +3513,50 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     };
     return { h, f, read, candidateOf };
   }
+  const noticePath = "research-clip-prior-use";
+  const notice = { timelineProjectId: TIMELINE_PROJECT, researchProjectId: RESEARCH_PROJECT, clipId: RESEARCH_CLIP };
+  const post = { method: "POST" as const, body: notice };
+
+  it("returns only prior-use eligibility even for disjoint revisions and parked pins", async () => {
+    for (const full of [0, 1]) {
+      const { h, candidateOf } = await overlapSetup({ full });
+      h.fake.state.selectionOverride = range(4500, 4600);
+      expect((await candidateOf()).entry.script.count).toBe(0);
+      const response = await h.read(noticePath, post);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.json()).toEqual({ priorUse: full ? "confirmed" : "none" });
+      expect(h.projects.mock.calls.every(([req]) => req.method === "GET")).toBe(true);
+    }
+  });
+
+  it("requires the authoring session and checks project access before reading private data", async () => {
+    const { h } = await overlapSetup();
+    expect((await h.browser(noticePath, post)).status).toBe(401);
+    expect((await h.read(noticePath, { ...post, site: "cross-site" })).status).toBe(403);
+    const denied = await h.read(noticePath, { ...post, body: { ...notice, timelineProjectId: randomUUID() } });
+    expect(await denied.json()).toEqual({ priorUse: "indeterminate" });
+    expect(h.projects).not.toHaveBeenCalled();
+    expect(h.fake.calls).toEqual([]);
+  });
+
+  it.each(["revoked", "hidden", "offline", "clip", "head", "wrong project", "lost visibility"])(
+    "keeps prior use indeterminate for %s", async failure => {
+      const { h, f } = await overlapSetup();
+      if (failure === "revoked") h.authorizeTimelineProject.mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+      if (failure === "hidden") h.fake.state.visible = false;
+      if (failure === "lost visibility") h.projects.mockImplementationOnce(() => {
+        h.fake.state.visible = false;
+        return Promise.resolve(Response.json(f.head));
+      });
+      if (failure === "offline") h.fake.state.offline = true;
+      if (failure === "clip") h.fake.state.clipStatus = 403;
+      if (failure === "head") h.projects.mockResolvedValueOnce(new Response(null, { status: 503 }));
+      if (failure === "wrong project") h.projects.mockResolvedValueOnce(Response.json({ ...f.head, projectId: randomUUID() }));
+      expect(await (await h.read(noticePath, post)).json()).toEqual({ priorUse: "indeterminate" });
+    });
+
 
   const clock: Omit<ResearchCutTranscriptClock, "mediaSha256"> = {
     schemaVersion: 1, transcriptVersionId: researchId(919901),
