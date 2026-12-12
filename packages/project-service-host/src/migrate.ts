@@ -35,7 +35,7 @@ import {
 
 import {
   applyProjectCollaborationMigration,
-  PROJECT_COLLABORATION_MIGRATION,
+  DOCUMENT_BASIS_MIGRATION, DOCUMENT_BASIS_DIGEST, PROJECT_COLLABORATION_MIGRATION,
   PROJECT_COLLABORATION_MIGRATION_DIGEST,
 } from "@vera/project-collaboration";
 
@@ -97,6 +97,7 @@ export const EXPECTED_MIGRATIONS = [
   { name: LATEST_MUSIC_WARNINGS_MIGRATION, version: 1, checksum: LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST },
   { name: BUILD_BAR_RESULTS_MIGRATION, version: 1, checksum: BUILD_BAR_RESULTS_MIGRATION_DIGEST },
   { name: PROJECT_COLLABORATION_MIGRATION, version: 1, checksum: PROJECT_COLLABORATION_MIGRATION_DIGEST },
+  { name: DOCUMENT_BASIS_MIGRATION, version: 1, checksum: DOCUMENT_BASIS_DIGEST },
 ] as const;
 
 export interface QaMigrationReceipt {

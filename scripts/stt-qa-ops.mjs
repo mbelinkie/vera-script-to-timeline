@@ -36,6 +36,7 @@ const migrationFiles = [
   ["stt_project_builds_003_latest_music_warnings", 1, "packages/project-builds/migrations/003_latest_music_warnings.sql"],
   ["stt_project_builds_004_build_bar_results", 1, "packages/project-builds/migrations/004_build_bar_results.sql"],
   ["stt_project_collaboration_001", 1, "packages/project-collaboration/migrations/001_stt_live_collaboration.sql"],
+  ["stt_project_collaboration_002", 1, "packages/project-collaboration/migrations/002_document_basis.sql"],
 ].map(([name, version, file]) => ({ name, version, sql: readFileSync(join(root, file)) }));
 const sqlNames = (kind) => migrationFiles.flatMap(({ sql }) =>
   [...sql.toString("utf8").matchAll(new RegExp(`^\\s*CREATE (?:OR REPLACE )?${kind} (?:IF NOT EXISTS )?([a-z_][a-z0-9_]*)`, "gimu"))]

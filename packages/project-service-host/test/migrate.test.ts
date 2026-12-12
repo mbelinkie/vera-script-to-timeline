@@ -26,7 +26,7 @@ vi.mock("@vera/project-collaboration", async (importOriginal) => ({
 }));
 
 import { MIGRATION_DIGEST, MIGRATION_NAME, type SqlClient, type SqlPool } from "@vera/project-authorization";
-import { PROJECT_COLLABORATION_MIGRATION, PROJECT_COLLABORATION_MIGRATION_DIGEST } from "@vera/project-collaboration";
+import { DOCUMENT_BASIS_MIGRATION, DOCUMENT_BASIS_DIGEST, PROJECT_COLLABORATION_MIGRATION, PROJECT_COLLABORATION_MIGRATION_DIGEST } from "@vera/project-collaboration";
 import { PROJECT_DOCUMENTS_MIGRATION, PROJECT_DOCUMENTS_MIGRATION_DIGEST,
   PROJECT_COMMENTS_MIGRATION, PROJECT_COMMENTS_MIGRATION_DIGEST } from "@vera/project-documents";
 import { PROJECT_HISTORY_MIGRATION, PROJECT_HISTORY_MIGRATION_DIGEST,
@@ -60,6 +60,7 @@ const receipts = [
   { name: LATEST_MUSIC_WARNINGS_MIGRATION, version: 1, checksum: LATEST_MUSIC_WARNINGS_MIGRATION_DIGEST },
   { name: BUILD_BAR_RESULTS_MIGRATION, version: 1, checksum: BUILD_BAR_RESULTS_MIGRATION_DIGEST },
   { name: PROJECT_COLLABORATION_MIGRATION, version: 1, checksum: PROJECT_COLLABORATION_MIGRATION_DIGEST },
+  { name: DOCUMENT_BASIS_MIGRATION, version: 1, checksum: DOCUMENT_BASIS_DIGEST },
 ];
 
 function harness(args: { user?: typeof user; tables?: { schema_name: string; table_name: string }[];

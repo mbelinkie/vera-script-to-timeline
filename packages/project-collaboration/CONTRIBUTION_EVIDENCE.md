@@ -34,13 +34,25 @@ time, origin, and semantic identity. Stream order is live, document, then
 comment. Within a stream the persisted sequence controls the order, with a
 deterministic ordinal for multiple facts from the same operation. The ordinal
 counts facts. The stream and position identify the operation. There is no
-total ordering across streams. The one partial-order rule is live to document:
-a direct-save document record carries `liveBasis`, the live head of the
+total ordering across streams. The live-to-document rule uses a materialization link.
+A direct-save document record carries `liveBasis`, the live head of the
 revision it was saved from (set only when positive and within the live
 cutoff, and only when a materialization link proves that stamp), so every
 live operation at or below it precedes that record. An unverified stamp is
-not order evidence. The
-reverse direction is not provable from stored rows and stays unordered.
+not order evidence.
+
+In the other direction a client update carries the saved revision the server
+had incorporated at acceptance (`documentBasis`). A fold records the revision
+it applied. Neither value claims what the client saw. Legacy rows stay null.
+For offline rollback stop writers, restore the previous application and run
+`002_document_basis.down.sql` before restart. This loses ordering metadata
+but leaves historical update bytes intact. Reapplying never backfills it.
+
+A system record can link token IDs across a server fold only when the full
+word survived in the same Y.Text retained span. Live lineage consumes it at
+the fold. Saved lineage also requires an exact match of both snapshots at
+that revision. These links grant no user counts. A repeated word with several
+possible destinations gets no highlight without evidence of its identity.
 
 Count user-origin facts. Live text evidence includes the before and after text
 with token IDs and UTF-16 offsets for each version. Stash moves retain the row

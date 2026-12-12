@@ -9,7 +9,7 @@ import { fingerprint, MAX_COMMENT_OPERATIONS, ProjectDocumentError, requireUuid,
 import * as Y from "yjs";
 
 import { documentContributionFacts, EvidenceLimitError, type ContributionFact } from "./contribution-evidence-normalize.js";
-import { readRoot } from "./tree.js";
+import { findDraftRowText, readRoot } from "./tree.js";
 
 export type {
   ContributionChangeKind, ContributionEvidence, ContributionLocation, ContributionTargetKind, ContributionText,
@@ -36,6 +36,8 @@ export interface ContributionRecord extends ContributionFact {
    * made from. Every live operation at or below it precedes this record.
    */
   liveBasis?: number;
+  /** Saved revision incorporated at acceptance or folded by this server update. */
+  documentBasis?: number;
 }
 export interface ContributionGap {
   stream: ContributionStream;
@@ -80,6 +82,7 @@ interface PageData {
 }
 
 interface LiveRow {
+  document_basis: string | null;
   position: string;
   actor_id: string;
   occurred_at: Date | string;
@@ -147,7 +150,7 @@ function gap(page: PageData, stream: ContributionStream, position: number, reaso
 function appendFacts(
   page: PageData, records: ContributionRecord[], stream: ContributionStream, position: number,
   row: { actor_id: string; occurred_at: Date | string }, origin: ContributionRecord["origin"],
-  facts: ContributionFact[], liveBasis?: number,
+  facts: ContributionFact[], liveBasis?: number, documentBasis?: number,
 ): void {
   // One source operation is atomic across pages, even if it has many targets.
   const bytes = Buffer.byteLength(JSON.stringify(facts), "utf8");
@@ -157,9 +160,12 @@ function appendFacts(
   }
   const occurredAt = new Date(row.occurred_at).toISOString();
   page.verified ||= origin !== "unknown";
+  const offset = records.at(-1)?.sourceCursor;
+  const first = offset?.stream === stream && offset.position === position ? offset.ordinal + 1 : 0;
   for (const [ordinal, fact] of facts.entries()) {
     records.push({ ...fact, actorId: origin === "user" ? row.actor_id : null, origin, occurredAt,
-      sourceCursor: { stream, position, ordinal }, ...liveBasis === undefined ? {} : { liveBasis } });
+      sourceCursor: { stream, position, ordinal: first + ordinal }, ...liveBasis === undefined ? {} : { liveBasis },
+      ...documentBasis === undefined ? {} : { documentBasis } });
   }
 }
 
@@ -211,6 +217,70 @@ function applyLive(doc: Y.Doc, row: LiveRow): void {
   }
 }
 
+// Only retained UTF-16 spans in the very same Y.Text can prove a rekey.
+// Capture deltas during replay rather than pairing equal words by position.
+function observeFold(doc: Y.Doc, before: ScriptDocumentV2) {
+  const rows = new Map(before.activeDraft.blocks.map(row => [row.id, row]));
+  const stop: (() => void)[] = [];
+  const spans = new Map<string, { start: number; end: number; shift: number }[]>();
+  for (const row of rows.values()) {
+    if (row.type !== "narration") continue;
+    const text = findDraftRowText(doc, row.id);
+    if (!text || text.toJSON() !== row.text) continue;
+    const runs = [{ start: 0, end: text.length, shift: 0 }];
+    spans.set(row.id, runs);
+    const observe = (event: Y.YTextEvent) => {
+      runs.length = 0;
+      let start = 0, shift = 0;
+      for (const op of event.delta) {
+        if (op.retain) {
+          runs.push({ start, end: start + op.retain, shift });
+          start += op.retain;
+        } else if (op.delete) {
+          start += op.delete; shift -= op.delete;
+        } else if (typeof op.insert === "string") shift += op.insert.length;
+        else { runs.length = 0; return; }
+      }
+      runs.push({ start, end: row.text.length, shift });
+    };
+    text.observe(observe);
+    stop.push(() => {
+      text.unobserve(observe);
+      if (findDraftRowText(doc, row.id) !== text) spans.delete(row.id);
+    });
+  }
+  return { detach: () => stop.forEach(fn => fn()), facts(after: ScriptDocumentV2) {
+    const result: ContributionFact[] = [];
+    for (const [index, row] of after.activeDraft.blocks.entries()) {
+      const prior = rows.get(row.id), runs = spans.get(row.id);
+      if (!runs || prior?.type !== "narration" || row.type !== "narration") continue;
+      const oldIds = new Set(prior.tokens.map(t => t.id)), newIds = new Set(row.tokens.map(t => t.id));
+      if (oldIds.size !== prior.tokens.length || newIds.size !== row.tokens.length) continue;
+      const byStart = new Map(row.tokens.map(t => [t.startOffset, t]));
+      const rekeys: [string, string][] = [];
+      let i = 0;
+      for (const token of prior.tokens) {
+        while (runs[i] && runs[i]!.end <= token.startOffset) i++;
+        const run = runs[i];
+        if (!run || token.startOffset < run.start || token.endOffset > run.end) continue;
+        const next = byStart.get(token.startOffset + run.shift);
+        if (next && !oldIds.has(next.id) && next.endOffset === token.endOffset + run.shift &&
+            prior.text.slice(token.startOffset, token.endOffset) === row.text.slice(next.startOffset, next.endOffset)) {
+          rekeys.push([token.id, next.id]);
+        }
+      }
+      if (!rekeys.length) continue;
+      const location = { surface: "script" as const, collection: "row", parentId: null, sectionId: null, index };
+      const snapshot = (value: typeof row) => ({ value: value.text,
+        tokens: value.tokens.map(({ id, startOffset, endOffset }) => ({ id, startOffset, endOffset })) });
+      result.push({ semanticId: row.id, targetKind: "script", changeKind: "modified", evidence: {
+        kind: "entity", fields: [], before: location, after: location, beforeContentId: null, afterContentId: null,
+        beforeText: snapshot(prior), afterText: snapshot(row), rekeys } });
+    }
+    return result;
+  } };
+}
+
 function hasPending(doc: Y.Doc): boolean {
   return doc.store.pendingStructs !== null || doc.store.pendingDs !== null;
 }
@@ -240,9 +310,9 @@ async function documentRow(db: SqlClient, projectId: string, lower: number, uppe
 
 async function liveRows(db: SqlClient, projectId: string, lower: number, upper: number, limit: number, budget: number) {
   return (await db.query<LiveRow>(
-    "WITH bounded AS (SELECT live_sequence,actor_id,created_at,origin,update_base64,octet_length(update_base64) AS bytes " +
+    "WITH bounded AS (SELECT live_sequence,document_basis,actor_id,created_at,origin,update_base64,octet_length(update_base64) AS bytes " +
     "FROM stt_live_updates WHERE project_id=$1 AND live_sequence>$2 AND live_sequence<=$3 ORDER BY live_sequence LIMIT $4) " +
-    "SELECT live_sequence::text AS position,actor_id,created_at AS occurred_at,origin," +
+    "SELECT live_sequence::text AS position,document_basis::text,actor_id,created_at AS occurred_at,origin," +
     " CASE WHEN bytes<=$5 AND sum(bytes) OVER (ORDER BY live_sequence)<=$6 THEN update_base64 END AS payload," +
     " bytes>$5 AS limited FROM bounded ORDER BY live_sequence",
     [projectId, lower, upper, limit, maxRowBytes, budget],
@@ -385,7 +455,7 @@ export class ContributionEvidenceReader {
   }
 
   private async readLive(
-    db: SqlClient, projectId: string, documentId: string, page: PageData, upper: number, limit: number,
+    db: SqlClient, projectId: string, documentId: string, page: PageData, upper: number, documentUpper: number, limit: number,
     records: ContributionRecord[],
   ): Promise<number> {
     const doc = new Y.Doc();
@@ -425,7 +495,8 @@ export class ContributionEvidenceReader {
           return position - start;
         }
         const pendingBefore = hasPending(doc);
-        applyLive(doc, row);
+        const fold = row.origin === "document_save" && before ? observeFold(doc, before) : null;
+        try { applyLive(doc, row); } finally { fold?.detach(); }
         const after = liveDocument(doc, projectId, documentId);
         const previous = before;
         before = after;
@@ -443,8 +514,15 @@ export class ContributionEvidenceReader {
         try {
           const facts = documentContributionFacts(previous!, after);
           if (row.origin === "client") {
-            appendFacts(page, records, "live", position, row, "user", facts);
+            const saved = row.document_basis === null ? 0 : number(row.document_basis);
+            appendFacts(page, records, "live", position, row, "user", facts, undefined,
+              saved > 0 && saved <= documentUpper ? saved : undefined);
             continue;
+          }
+          const links = fold?.facts(after) ?? [];
+          const revision = row.document_basis === null ? 0 : number(row.document_basis);
+          if (links.length && revision > 0 && revision <= documentUpper) {
+            appendFacts(page, records, "live", position, row, "system", links, undefined, revision);
           }
           if (!facts.length) {
             page.verified = true;
@@ -630,7 +708,7 @@ export class ContributionEvidenceReader {
       const records: ContributionRecord[] = [];
       let remaining = limit;
       if (page.position.live < upper.live) {
-        remaining -= await this.readLive(db, projectId, documentId, page, upper.live, remaining, records);
+        remaining -= await this.readLive(db, projectId, documentId, page, upper.live, upper.document, remaining, records);
       }
       if (remaining > 0 && page.position.document < upper.document) {
         remaining -= await this.readDocuments(db, projectId, documentId, page, upper.document, upper.live, remaining, records);
