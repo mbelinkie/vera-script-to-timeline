@@ -410,6 +410,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         "order": order,
         "removed": removed_rows,
         "nowOrder": now_order,
+        "starts": {key: span[0] for key, span in spans.items()},
         "moved": sorted(moved, key=now_order.index),
         "edited": edited,
         "music": music,

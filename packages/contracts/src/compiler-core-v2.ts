@@ -2031,6 +2031,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
   }
   const expectedPayloadIds = new Set<string>();
   for (const block of document.activeDraft.blocks) {
+    if ("resolveCut" in block && block.resolveCut) continue;
     if (block.type === "visual_only") for (const visual of [block, ...block.additionalVisuals ?? []]) {
       if (wallCountdownPlanning && visual.payload.pictureKind === "wall_of_text") continue;
       if (visual.payload.source.kind !== "intentional_placeholder" && visual.payload.source.kind !== "unresolved_visual") expectedPayloadIds.add(visual.payload.payloadId);
