@@ -245,7 +245,12 @@ def _script_rows(changes: Mapping[str, Any]) -> dict[str, set[str]]:
 
 
 def _kinds(manifest: Mapping[str, Any]) -> dict[str, str]:
-    return {e["eventId"]: e["kind"] for e in manifest["events"]}
+    return {
+        e["eventId"]: "music"
+        if e["kind"] == "resolve_clip" and e["trackRole"] == "music"
+        else e["kind"]
+        for e in manifest["events"]
+    }
 
 
 def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Json:
