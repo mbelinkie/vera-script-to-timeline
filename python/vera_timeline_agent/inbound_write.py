@@ -141,7 +141,7 @@ def reconcile_script(
             if "rows-removed" in card["kinds"]:
                 continue
             _insert(blocks, passage, starts[keys[0]], starts)
-        elif card["kinds"] != ["row-edited"]:
+        elif set(card["kinds"]) - {"row-edited", "inside", "merge"}:
             raise ValueError("Unsupported inbound change")
         for key in card["rows"]:
             index = next(i for i, b in enumerate(blocks) if b["id"] == key)
@@ -153,6 +153,22 @@ def reconcile_script(
             block["resolveCut"] = _cut(
                 saved[key], changes["starts"][key], seen, history, kinds
             )
+            cut = block["resolveCut"]
+            for entry in changes["added"]:
+                if entry["owner"] != key:
+                    continue
+                top = entry["item"]
+                if entry.get("dormant"):
+                    for clip in cut["clips"]:
+                        if (
+                            clip["trackKind"] == "video"
+                            and clip["trackIndex"] < top["trackIndex"]
+                        ):
+                            clip["dormant"] = True
+                if entry.get("fulfils"):
+                    # Preserve the physical underlay while closing the request.
+                    cut["fulfilsRequest"] = True
+                cut["clips"].append(_clip(top, starts[key]))
     if structural:
         for index, block in enumerate(blocks):
             block["orderKey"] = f"a{index:08d}"
