@@ -129,6 +129,10 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         await comments.goto(account.origin + "/next/?project=" + projectId + "&z11-state=comments");
         await comments.locator('#next-frame[data-state="ready"]').waitFor();
         assert.ok(await comments.locator("[data-z45-comments-panel] [data-cmt-item]").count() > 0);
+        const items = comments.locator("[data-z45-comments-panel] [data-cmt-item]");
+        for (const title of ["Harbor caretaker", "Workshop recording"]) {
+          assert.equal(await items.filter({ hasText: "Visual · " + title }).count(), 1);
+        }
         const anonymous = await browser.newPage();
         try {
           await anonymous.goto(account.origin + "/next/?project=" + projectId);
