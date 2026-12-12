@@ -3,7 +3,9 @@
 import json
 from collections.abc import Mapping
 from copy import deepcopy
+from fractions import Fraction
 from typing import Any
+from uuid import NAMESPACE_URL, uuid5
 
 from .review_target_rules import inbound_review, resolve_changes
 
@@ -49,6 +51,51 @@ def _cut(saved: Json, start: int, seen: Json, history: Json, kinds: Json) -> Jso
     return cut
 
 
+def _insert(blocks: list[Json], passage: list[Json], start: int, starts: Json) -> None:
+    prior = [
+        i for i, b in enumerate(blocks) if b["id"] in starts and starts[b["id"]] < start
+    ]
+    index = (
+        max(prior) + 1
+        if prior
+        else next((i for i, b in enumerate(blocks) if b["id"] in starts), len(blocks))
+    )
+    blocks[index:index] = passage
+
+
+def _wordless(case: Json, entry: Json) -> Json:
+    item = entry["item"]
+    # The abbreviated harbour fixtures use a 24 fps spine.
+    rate = (
+        case["baselineManifest"]
+        .get("timeline", {})
+        .get("frameRate", {"numerator": 24, "denominator": 1})
+    )
+    duration = Fraction(item["durationFrames"] * rate["denominator"], rate["numerator"])
+    identity = f"{case['currentDocument']['id']}:{item['resolveItemId']}"
+    return {
+        "type": "visual_only",
+        "id": str(uuid5(NAMESPACE_URL, identity)),
+        "version": 1,
+        "payload": {
+            "kind": "visual",
+            "payloadId": str(uuid5(NAMESPACE_URL, identity + ":payload")),
+            "pictureKind": "intentional_placeholder",
+            "source": {
+                "kind": "intentional_placeholder",
+                "text": item.get("name") or "Resolve clip",
+            },
+            "audioPolicy": "mute",
+            "framingPolicy": "contain",
+        },
+        "visualOnlyTiming": {
+            "kind": "visual_only",
+            "durationOverrideMs": int(duration * 1000),
+        },
+        "resolveCut": {"clips": [_clip(item, item["startFrame"])]},
+    }
+
+
 def reconcile_script(
     original: bytes, case: Json, answers: Mapping[str, str], history: Json | None = None
 ) -> bytes:
@@ -75,8 +122,26 @@ def reconcile_script(
     }
     kinds = {e["eventId"]: e["kind"] for e in case["baselineManifest"]["events"]}
     changes = resolve_changes(case, history)
+    starts = changes["starts"]
+    structural = False
     for card in writes:
-        if card["kinds"] != ["row-edited"]:
+        keys = card["rows"]
+        if card["kinds"] == ["new-row"]:
+            entry = next(e for e in changes["added"] if e["owner"] == keys[0])
+            block = _wordless(case, entry)
+            start = entry["item"]["startFrame"]
+            _insert(blocks, [block], start, starts)
+            starts[block["id"]] = start
+            structural = True
+            continue
+        if card["kinds"] in (["rows-removed"], ["rows-moved"]):
+            passage = [b for b in blocks if b["id"] in keys]
+            blocks[:] = [b for b in blocks if b["id"] not in keys]
+            structural = True
+            if "rows-removed" in card["kinds"]:
+                continue
+            _insert(blocks, passage, starts[keys[0]], starts)
+        elif card["kinds"] != ["row-edited"]:
             raise ValueError("Unsupported inbound change")
         for key in card["rows"]:
             index = next(i for i, b in enumerate(blocks) if b["id"] == key)
@@ -88,6 +153,9 @@ def reconcile_script(
             block["resolveCut"] = _cut(
                 saved[key], changes["starts"][key], seen, history, kinds
             )
+    if structural:
+        for index, block in enumerate(blocks):
+            block["orderKey"] = f"a{index:08d}"
     return (
         json.dumps(document, sort_keys=True, ensure_ascii=False, indent=2).encode()
         + b"\n"
