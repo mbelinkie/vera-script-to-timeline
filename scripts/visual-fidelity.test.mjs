@@ -220,7 +220,7 @@ test("every exception needs the Producer's recorded approval, linked", () => {
     /exception x1 \(region s03\.row\): viewport "1280x80" is not an allowed size \(1280x800, 1024x768\)/);
   assert.throws(() => validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, viewport: "" }] }, map), /not an allowed size/);
   assert.deepEqual(exceptionsFor({ exceptions: [exception] }, "s03.row", "1280x800"),
-    { rectangles: [{ x: 1, y: 2, width: 3, height: 4 }], ignoreProperties: [], ids: ["x1"], limits: [] });
+    { rectangles: [{ x: 1, y: 2, width: 3, height: 4 }], ignoreProperties: [], sizes: [], ids: ["x1"], limits: [] });
   const limited = { ...exception, pixels: { ...exception.pixels, limit: { changedPixels: 21, maxChannelDelta: 9 } } };
   assert.doesNotThrow(() => validateExceptions({ schemaVersion: 1, exceptions: [limited] }, map));
   assert.deepEqual(exceptionsFor({ exceptions: [limited] }, "s03.row", "1280x800").limits,
@@ -242,6 +242,75 @@ test("a masked difference with an accepted limit is still measured inside its re
   assert.equal(checkMaskLimits(left, right, [{ ...corner, maxChannelDelta: 8 }])[0].pass, false, "one level too far fails");
   assert.equal(checkMaskLimits(left, right, [{ ...corner, rectangles: [{ x: 0, y: 0, width: 3, height: 1 }] }])[0].pass, false);
   assert.deepEqual(checkMaskLimits(left, { ...right, width: 2 }, [corner]), [], "a size difference is reported elsewhere");
+});
+
+test("an approved exact size lets a size difference compare; any other size still fails (#1449)", () => {
+  const map = { regions: [{ id: "card" }] };
+  const size = { design: { width: 300, height: 120 }, app: { width: 300, height: 135 } };
+  const exception = {
+    id: "meta-line", region: "card", viewport: "1280x800", difference: "15 px meta line", reason: "Producer-approved E2",
+    approval: { by: "Producer", link: "https://github.com/mbelinkie/vera-script-to-timeline/issues/1449#issuecomment-1" },
+    size,
+  };
+  const list = { schemaVersion: 1, exceptions: [exception] };
+  assert.doesNotThrow(() => validateExceptions(list, map));
+  assert.throws(() => validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, viewport: undefined }] }, map), /size needs a viewport/);
+  assert.throws(() => validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, size: { ...size, app: { width: 300, height: 13.5 } } }] }, map),
+    /exact whole-pixel sizes/);
+  const allowed = exceptionsFor(list, "card", "1280x800");
+  assert.deepEqual(allowed.sizes, [size]);
+  assert.deepEqual(exceptionsFor(list, "card", "1024x768").sizes, [], "a size applies only at its viewport");
+
+  const flat = (width, height) => ({ width, height, data: new Uint8Array(width * height * 4).fill(255) });
+  const design = flat(300, 120);
+  const strip = { x: 0, y: 120, width: 300, height: 15 };
+
+  // Exact sizes and a masked strip: everything else matches, so it can lock.
+  const accepted = compareRgba(design, flat(300, 135), { sizes: allowed.sizes, rectangles: [strip] });
+  assert.equal(accepted.geometryMatch, true);
+  assert.deepEqual(accepted.acceptedSize, size);
+  assert.equal(accepted.pixelIdentical, true);
+
+  // Exact sizes, strip not masked: every strip pixel counts as a difference.
+  const unmasked = compareRgba(design, flat(300, 135), { sizes: allowed.sizes });
+  assert.equal(unmasked.changedPixels, 300 * 15);
+  assert.equal(unmasked.pixelIdentical, false);
+
+  // The overlap is still compared exactly.
+  const changedApp = flat(300, 135);
+  changedApp.data[0] = 254;
+  assert.equal(compareRgba(design, changedApp, { sizes: allowed.sizes, rectangles: [strip] }).changedPixels, 1);
+
+  // Any other size fails as "sizes differ", even with the exception.
+  const wrong = compareRgba(design, flat(300, 136), { sizes: allowed.sizes, rectangles: [strip] });
+  assert.equal(wrong.geometryMatch, false);
+  assert.equal(wrong.pixelIdentical, false);
+  // Sides swapped do not match either: the design side is the first image.
+  assert.equal(compareRgba(flat(300, 135), design, { sizes: allowed.sizes, rectangles: [strip] }).geometryMatch, false);
+
+  // Narrower and taller: both one-sided strips need masks; the corner neither side has is skipped.
+  const corner = { design: { width: 300, height: 120 }, app: { width: 285, height: 135 } };
+  const strips = [{ x: 285, y: 0, width: 15, height: 120 }, { x: 0, y: 120, width: 285, height: 15 }];
+  assert.equal(compareRgba(design, flat(285, 135), { sizes: [corner], rectangles: strips }).pixelIdentical, true);
+  assert.equal(compareRgba(design, flat(285, 135), { sizes: [corner], rectangles: strips.slice(1) }).changedPixels, 15 * 120);
+
+  // A pixel limit on an approved size stays measured: the overlap exactly, a one-sided pixel at 255.
+  const limit = { id: "l", rectangles: [{ x: 0, y: 119, width: 1, height: 2 }], changedPixels: 1, maxChannelDelta: 9 };
+  const tinted = flat(300, 135);
+  tinted.data[119 * 300 * 4] = 246;
+  assert.deepEqual(checkMaskLimits(design, tinted, [limit], { acceptedSize: size }).map((r) => [r.changedPixels, r.maxChannelDelta, r.pass]),
+    [[2, 255, false]], "the limit is not skipped because the sizes differ");
+  assert.equal(checkMaskLimits(design, tinted, [{ ...limit, rectangles: [{ x: 0, y: 119, width: 1, height: 1 }] }], { acceptedSize: size })[0].pass, true);
+  assert.deepEqual(checkMaskLimits(design, tinted, [limit]), [], "no accepted size: reported as a size difference, as before");
+
+  // No size exception: a size difference fails exactly as before.
+  assert.deepEqual(compareRgba(design, flat(300, 135), { rectangles: [strip] }), compareRgba(design, flat(300, 135)));
+  assert.deepEqual(compareRgba(design, flat(300, 135)), {
+    geometryMatch: false,
+    source: { width: 300, height: 120 },
+    candidate: { width: 300, height: 135 },
+    pixelIdentical: false,
+  });
 });
 
 test("only locked regions and an unrepeatable design block a merge", () => {

@@ -658,11 +658,11 @@ export function evidenceImages(source, candidate) {
 }
 
 /** Compare two captures of the same region at all three levels. */
-function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], limits = [] } = {}) {
-  const maskLimits = checkMaskLimits(left.base.png, right.base.png, limits);
+export function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], sizes = [], limits = [] } = {}) {
   const leftPng = rectangles.length ? maskRectangles(left.base.png, rectangles) : left.base.png;
   const rightPng = rectangles.length ? maskRectangles(right.base.png, rectangles) : right.base.png;
-  const pixels = compareRgba(leftPng, rightPng);
+  const pixels = compareRgba(leftPng, rightPng, { sizes, rectangles });
+  const maskLimits = checkMaskLimits(left.base.png, right.base.png, limits, { acceptedSize: pixels.acceptedSize });
   const structure = left.base.structure && right.base.structure ?
     compareStructure(left.base.structure, right.base.structure, { ignoreProperties }) :
     { match: false, differenceCount: 1, differences: [{ property: "region root", design: Boolean(left.base.structure), app: Boolean(right.base.structure) }] };
@@ -687,6 +687,7 @@ function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], 
   const stable = left.base.stable && right.base.stable;
   const pass = stable && pixels.pixelIdentical && structure.match && routes.every((route) => route.pass) &&
     maskLimits.every((limit) => limit.pass);
+  // Cut (#1450): the evidence shows every one-sided strip, as on main, even for an accepted size pair.
   return { pass, stable, pixels, structure, routes, maskLimits, images: evidenceImages(leftPng, rightPng) };
 }
 
