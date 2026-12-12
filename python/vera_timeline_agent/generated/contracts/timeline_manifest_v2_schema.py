@@ -254,8 +254,10 @@ type ManifestSourceV2 = (
 
 
 class TimelineEventV2(TypedDict):
+    resolveClip: NotRequired[script_document_v2_schema.ResolveClipV2]
     eventId: compiler_dependencies_v2_schema.EntityId
     kind: Literal[
+        "resolve_clip",
         "narration",
         "primary_visual",
         "overlay_visual",

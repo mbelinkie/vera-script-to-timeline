@@ -174,6 +174,7 @@ class ManifestReferenceV2(TypedDict):
 class EventResultV2(TypedDict):
     eventId: EntityId
     kind: Literal[
+        "resolve_clip",
         "narration",
         "primary_visual",
         "overlay_visual",

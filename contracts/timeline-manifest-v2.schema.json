@@ -577,11 +577,13 @@
         "audio"
       ],
       "properties": {
+        "resolveClip": { "$ref": "script-document-v2.schema.json#/$defs/ResolveClipV2" },
         "eventId": {
           "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId"
         },
         "kind": {
           "enum": [
+            "resolve_clip",
             "narration",
             "primary_visual",
             "overlay_visual",

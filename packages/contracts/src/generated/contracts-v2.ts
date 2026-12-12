@@ -7,6 +7,7 @@
 export type NarrationBlockV2 = {
   [k: string]: unknown;
 } & {
+  resolveCut?: ResolveCutV2;
   type: "narration";
   id: string;
   orderKey: string;
@@ -165,6 +166,7 @@ export type TimedPlacement = (
 export type VisualOnlyBlockV2 = {
   [k: string]: unknown;
 } & {
+  resolveCut?: ResolveCutV2;
   type: "visual_only";
   id: string;
   orderKey: string;
@@ -498,8 +500,10 @@ export type GraphicProvenanceDerivation = {
 export type TimelineEventV2 = {
   [k: string]: unknown;
 } & {
+  resolveClip?: ResolveClipV2;
   eventId: string;
   kind:
+    | "resolve_clip"
     | "narration"
     | "primary_visual"
     | "overlay_visual"
@@ -909,6 +913,27 @@ export interface SectionBlock {
   orderKey: string;
   title: string;
   version: number;
+}
+export interface ResolveCutV2 {
+  narrationFrames?: number;
+  clips: ResolveClipV2[];
+  fulfilsRequest?: boolean;
+}
+export interface ResolveClipV2 {
+  trackKind: "audio" | "video";
+  trackIndex: number;
+  offset: number;
+  durationFrames: number;
+  sourceStartFrame?: number;
+  sourceEndFrame?: number;
+  name?: string;
+  mediaId: string;
+  dormant?: boolean;
+  framing?:
+    | string
+    | {
+        [k: string]: number | boolean;
+      };
 }
 /**
  * Stable text-token identity plus UTF-16 offsets into NarrationBlockV2.text. Omitted spoken means spoken; false marks a nonspoken token in a recognized paired direction or a whole-row plain direction.
@@ -2591,6 +2616,7 @@ export interface BuildSummaryV2 {
 export interface EventResultV2 {
   eventId: string;
   kind:
+    | "resolve_clip"
     | "narration"
     | "primary_visual"
     | "overlay_visual"
