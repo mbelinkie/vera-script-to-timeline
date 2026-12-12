@@ -172,6 +172,11 @@ def test_round_trip() -> None:
         "C02",
         "C03a",
         "C03b",
+        "C04",
+        "C05",
+        "C06",
+        "C06-trim",
+        "C07",
         "C08",
         "C11",
         "C13",
@@ -180,7 +185,14 @@ def test_round_trip() -> None:
         "C18",
         "I08",
     ]:
-        case, history = example(name)
+        case, history = example(name.split("-trim")[0])
+        if name == "C06-trim":
+            clip = next(r for r in case["observation"]["rows"] if r["rowId"] == "r12")[
+                "items"
+            ][1]
+            clip["status"].append("trimmed")
+            for field in ("durationFrames", "sourceEndFrame"):
+                clip["changes"][field] = {"before": 300, "after": 290}
         original = json.dumps(case["currentDocument"], indent=3).encode() + b"\n"
         cards = inbound_review(case, history)["cards"]
         for choice in cards[0]["choices"]:
