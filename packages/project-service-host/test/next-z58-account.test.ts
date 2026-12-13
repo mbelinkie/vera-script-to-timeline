@@ -120,6 +120,30 @@ it("opens a saved discussion, keeps a draft, and posts a real reply at both size
       // The list under it is the saved one again.
       await panel.locator("[data-cmt-close]").click();
       await expect.poll(() => item.innerText()).toBe(["Words in “" + row.text + "”", "“" + token.value + "”", "3 comments"].join("\n"));
+      // A reply in flight must not clear a newer draft in the same discussion.
+      await item.click();
+      const expectedMessages = ["Do we have a shot of this?", "Not yet.", "Agreed."];
+      for (const [sent, draft] of [["Second reply", "New unsent draft"], ["Third reply", "Third reply"]] as const) {
+        await composer.fill(sent);
+        let release!: () => void;
+        const blocked = new Promise<void>(resolve => { release = resolve; });
+        await page.route("**/comments/operations", async route => {
+          await blocked;
+          await route.continue();
+        }, { times: 1 });
+        try {
+          await Promise.all([page.waitForRequest("**/comments/operations"), composer.press("Control+Enter")]);
+          // A newly typed draft can have exactly the same text as the submitted one.
+          await composer.fill("Editing the next reply");
+          await composer.fill(draft);
+        } finally { release(); }
+        expectedMessages.push(sent);
+        await expect.poll(() => lines(discussion.locator("[data-cmt-msgs]")))
+          .toEqual(expectedMessages);
+        expect(await composer.inputValue()).toBe(draft);
+        expect(await discussion.locator("[data-cmt-post]").getAttribute("aria-disabled")).toBe("false");
+      }
+      await panel.locator("[data-cmt-close]").click();
       // A resolved thread shows its status and the order it was resolved in.
       await panel.locator('[data-cmt-grp="res"]').click();
       await panel.locator(`[data-cmt-item="${done}"]`).click();
