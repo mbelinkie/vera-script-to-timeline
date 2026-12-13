@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   evaluateYouTubeCamera as sample,
+  evaluateYouTubePresentation as shot,
   type CameraEvaluationInput,
+  type EvaluationInput,
+  type HighlightBox,
   type ResolvedFrame,
+  type ResolvedHighlight,
 } from "../src/youtube-presentation-evaluator.js";
 
 const range = (startSeconds: number, endSeconds: number) => ({ startSeconds, endSeconds });
@@ -149,5 +153,196 @@ describe("YouTube source-clock camera evaluation", () => {
     expect(() => sample({ use, frames: [{ ...a, id: " " }] }, 4)).toThrow(/duplicate\/empty frame ID/);
     expect(() => sample({ use, frames: [{ ...a, outgoing: "unknown" as ResolvedFrame["outgoing"] }] }, 4))
       .toThrow(/invalid outgoing type/);
+  });
+});
+
+const box = (id: string): HighlightBox => ({ id, x: 100, y: 200, width: 80, height: 40 });
+const group = (id: string, onSeconds: number, offSeconds?: number): ResolvedHighlight => ({
+  id, onSeconds, ...(offSeconds === undefined ? {} : { offSeconds }),
+  fadeInSeconds: 1, fadeOutSeconds: 1, boxes: [box(id + "-box")],
+});
+
+function presentation(): EvaluationInput {
+  return {
+    ...fixture(),
+    groups: [
+      group("G1", 2, 6),
+      { ...group("G2", 4, 4.5), boxes: [box("G2-a"), box("G2-b")] },
+      group("G3", 9),
+    ],
+  };
+}
+
+describe("YouTube independent source-clock highlights", () => {
+  it("uses exact named onsets, reached opacity, and one maximum dim with independent boxes", () => {
+    const input = presentation();
+    const opacities = (t: number) => shot(input, t).groups.map((g) => g.opacity);
+    expect(opacities(2)).toEqual([0, 0, 0]);
+    expect(opacities(2.25)).toEqual([.25, 0, 0]);
+    expect(shot(input, 2.25).dimOpacity).toBeCloseTo(.1375);
+    expect(shot(input, 2.25).groups[0]?.boxes[0]?.strength).toBe(1);
+    expect(opacities(3)).toEqual([1, 0, 0]);
+    expect(opacities(4)).toEqual([1, 0, 0]);
+    const overlapping = shot(input, 4.25);
+    expect(overlapping.dimOpacity).toBe(.55);
+    expect(overlapping.groups.map((g) => g.opacity)).toEqual([1, .25, 0]);
+    expect(overlapping.groups.map((g) => g.boxes.map((b) => b.strength)))
+      .toEqual([[1], [.25, .25], [0]]);
+    expect(opacities(4.5)).toEqual([1, .5, 0]);
+    expect(opacities(4.75)).toEqual([1, .375, 0]);
+    expect(opacities(5.5)).toEqual([1, 0, 0]);
+    expect(opacities(6)).toEqual([1, 0, 0]);
+    expect(opacities(6.5)).toEqual([.5, 0, 0]);
+    expect(shot(input, 7).dimOpacity).toBe(0);
+    expect(opacities(9)).toEqual([0, 0, 0]);
+    expect(opacities(10)).toEqual([0, 0, 1]);
+    expect(opacities(15)).toEqual([0, 0, 1]);
+  });
+
+  it("normalizes two unequal partial groups without summing dim or dividing by zero", () => {
+    const input = { use: range(0, 5), frames: [], groups: [group("a", 1), group("b", 1.25)] };
+    const at = shot(input, 1.5);
+    expect(at.crop).toEqual(top);
+    expect(at.dimOpacity).toBeCloseTo(.275);
+    expect(at.groups.map((g) => g.opacity)).toEqual([.5, .25]);
+    expect(at.groups.map((g) => g.boxes[0]?.strength)).toEqual([1, .5]);
+    const dark = shot(input, 0);
+    expect(dark.dimOpacity).toBe(0);
+    expect(dark.groups.map((g) => g.boxes[0]?.strength)).toEqual([0, 0]);
+  });
+
+  it("uses default fades, accepts min/max and fractional durations, and hits exact decimal endpoints", () => {
+    const base = { use: range(0, 10), frames: [] };
+    const defaults = { ...base, groups: [{ id: "a", onSeconds: 1, offSeconds: 2, boxes: [box("a")] }] };
+    const opacity = (input: EvaluationInput, t: number) => shot(input, t).groups[0]?.opacity;
+    expect(opacity(defaults, 1)).toBe(0);
+    expect(opacity(defaults, 1.15)).toBeCloseTo(.5);
+    expect(opacity(defaults, 1 + .3)).toBe(1);
+    expect(opacity(defaults, 2)).toBe(1);
+    expect(opacity(defaults, 2.15)).toBeCloseTo(.5);
+    expect(opacity(defaults, 2 + .3)).toBe(0);
+    const bounds = { ...base, groups: [{ ...group("a", 1, 2), fadeInSeconds: .1, fadeOutSeconds: 2 }] };
+    expect(opacity(bounds, 1.05)).toBeCloseTo(.5);
+    expect(opacity(bounds, 1.1)).toBe(1);
+    expect(opacity(bounds, 3)).toBe(.5);
+    expect(opacity(bounds, 4)).toBe(0);
+    const fractional = { ...base, groups: [{ ...group("a", 1), fadeInSeconds: .25 }] };
+    expect(opacity(fractional, 1.125)).toBe(.5);
+  });
+
+  it("keeps zero-onset-span highlights inactive and retains their IDs", () => {
+    const input = { use: range(0, 5), frames: [], groups: [group("a", 1, 1)] };
+    expect(shot(input, 1.5).groups[0]).toEqual({
+      id: "a", status: "inactive", visible: null, opacity: 0,
+      boxes: [{ ...box("a-box"), strength: 0 }],
+    });
+  });
+
+  it("classifies support independently of instantaneous opacity and preserves attained fade at In", () => {
+    const input = presentation();
+    const trimmed = shot({ ...input, use: range(4.25, 6.5) }, 4.25);
+    expect(trimmed.frames.map((f) => [f.id, f.status])).toEqual([
+      ["A", "inactive"], ["B", "clipped"], ["C", "inactive"], ["D", "inactive"], ["E", "inactive"],
+    ]);
+    expect(trimmed.frames[1]?.visible).toEqual(range(4.25, 5));
+    expect(trimmed.groups.map((g) => [g.id, g.status, g.visible])).toEqual([
+      ["G1", "clipped", range(4.25, 6.5)],
+      ["G2", "clipped", range(4.25, 5.5)],
+      ["G3", "inactive", null],
+    ]);
+    expect(trimmed.groups.map((g) => g.opacity)).toEqual([1, .25, 0]);
+    expect(shot({ ...input, use: range(4.75, 5.25) }, 4.75).groups[1]?.opacity).toBe(.375);
+    expect(shot({ ...input, use: range(6.5, 7) }, 6.5).groups[0]?.opacity).toBe(.5);
+    expect(shot({ ...input, use: range(3.5, 4) }, 3.5).groups[0]?.opacity).toBe(1);
+    expect(shot({ ...input, use: range(7, 9) }, 9).groups.map((g) => g.status))
+      .toEqual(["inactive", "inactive", "inactive"]);
+    expect(shot({ ...input, use: range(2, 7) }, 2).groups[0]).toMatchObject({
+      status: "active", visible: range(2, 7), opacity: 0,
+    });
+    expect(shot({ ...input, use: range(8, 10) }, 10).groups[2]).toMatchObject({
+      status: "active", visible: range(9, 10), opacity: 1,
+    });
+    expect(shot({ ...input, use: range(11, 12) }, 12).groups[2]).toMatchObject({
+      status: "clipped", visible: range(11, 12), opacity: 1,
+    });
+  });
+
+  it("restores five frames and three groups across repeated move, fade, hold and all-excluded trims", () => {
+    const raw = presentation();
+    const snapshot = structuredClone(raw);
+    const input = Object.freeze({
+      use: Object.freeze(raw.use),
+      frames: Object.freeze(raw.frames.map((f) => Object.freeze({
+        ...f, hold: Object.freeze(f.hold), crop: Object.freeze(f.crop),
+      }))),
+      groups: Object.freeze(raw.groups.map((g) => Object.freeze({
+        ...g, boxes: Object.freeze(g.boxes.map((b) => Object.freeze(b))),
+      }))),
+    });
+    const original = [3, 4.25, 6.5, 11, 15].map((t) => shot(input, t));
+    for (const [use, t] of [
+      [range(3, 4.5), 3], [range(1.5, 3), 3], [range(4.25, 6.5), 4.25],
+      [range(6.5, 7), 6.5], [range(10.5, 11.5), 11], [range(0, .5), .25],
+    ] as const) {
+      shot({ ...input, use }, t);
+      expect([3, 4.25, 6.5, 11, 15].map((time) => shot(input, time))).toEqual(original);
+    }
+    const absent = shot({ ...input, use: range(0, .5) }, .25);
+    expect(absent.crop).toEqual(top);
+    expect(absent.frames.every((f) => f.status === "inactive")).toBe(true);
+    expect(absent.groups.every((g) => g.status === "inactive" && g.opacity === 0 &&
+      g.boxes.every((b) => b.strength === 0))).toBe(true);
+    expect(absent.dimOpacity).toBe(0);
+    const at = shot(input, 4.25);
+    expect(at.groups[0]?.boxes[0]).not.toBe(input.groups[0]?.boxes[0]);
+    expect(at.groups[0]?.boxes).not.toBe(input.groups[0]?.boxes);
+    expect(at.groups[0]?.visible).not.toBe(shot(input, 4.25).groups[0]?.visible);
+    expect(raw).toEqual(snapshot);
+    expect(input).toEqual(snapshot);
+    expect(shot({ ...input, groups: [] }, 4.25)).toEqual({
+      ...sample(input, 4.25), dimOpacity: 0, groups: [],
+    });
+    expect(shot({ use: range(0, 1), frames: [], groups: [] }, 0)).toEqual({
+      crop: top, frames: [], dimOpacity: 0, groups: [],
+    });
+  });
+
+  it.each([-1, NaN, Infinity])("rejects invalid highlight onset %s even outside trim", (onSeconds) => {
+    expect(() => shot({ ...presentation(), groups: [{ ...group("a", 1), onSeconds }] }, 0))
+      .toThrow(/invalid highlight start/);
+  });
+
+  it.each([0, NaN, Infinity])("rejects invalid fade-out onset %s", (offSeconds) => {
+    expect(() => shot({ ...presentation(), groups: [group("a", 1, offSeconds)] }, 0))
+      .toThrow(/invalid fade-out onset/);
+  });
+
+  it.each([0, .099, 2.001, NaN, Infinity])("rejects invalid fade duration %s in either direction", (duration) => {
+    for (const fades of [{ fadeInSeconds: duration }, { fadeOutSeconds: duration }]) {
+      expect(() => shot({ ...presentation(), groups: [{ ...group("a", 1), ...fades }] }, 0))
+        .toThrow(/invalid fade/);
+    }
+  });
+
+  it.each([
+    { x: -1 }, { y: -1 }, { x: 1201 }, { y: 2841 }, { width: 0 }, { height: -1 },
+    { width: NaN }, { height: Infinity },
+  ])("rejects invalid box geometry %j", (geometry) => {
+    expect(() => shot({ ...presentation(), groups: [{ ...group("a", 1), boxes: [{ ...box("b"), ...geometry }] }] }, 0))
+      .toThrow(/invalid highlight box/);
+  });
+
+  it("validates stable group and placement-local box IDs, nonempty groups and page edges", () => {
+    const input = presentation();
+    const a = group("a", 1);
+    const b = group("b", 2);
+    expect(() => shot({ ...input, groups: [a, { ...b, id: "a" }] }, 0)).toThrow(/group ID/);
+    expect(() => shot({ ...input, groups: [{ ...a, id: " " }] }, 0)).toThrow(/group ID/);
+    expect(() => shot({ ...input, groups: [a, { ...b, boxes: a.boxes }] }, 0)).toThrow(/box ID/);
+    expect(() => shot({ ...input, groups: [{ ...a, boxes: [box(" ")] }] }, 0)).toThrow(/box ID/);
+    expect(() => shot({ ...input, groups: [{ ...a, boxes: [] }] }, 0)).toThrow(/empty highlight group/);
+    const edge = { id: "edge", x: 1200, y: 2840, width: 80, height: 40 };
+    expect(shot({ ...input, groups: [{ ...a, boxes: [edge] }] }, 2).groups[0]?.boxes)
+      .toEqual([{ ...edge, strength: 1 }]);
   });
 });

@@ -1,5 +1,8 @@
 export const PAGE_WIDTH = 1280;
 export const PAGE_HEIGHT = 2880;
+export const DEFAULT_FADE_SECONDS = 0.3;
+export const DIM_OPACITY = 0.55;
+export const FEATHER_PAGE_UNITS = 5;
 
 /** All times are absolute source seconds, not elapsed or project time. */
 export type SourceRange = Readonly<{ startSeconds: number; endSeconds: number }>;
@@ -40,6 +43,14 @@ export type CameraSample = {
   crop: CameraCrop;
   frames: TrimProjection[];
 };
+export type HighlightSample = TrimProjection & {
+  opacity: number;
+  boxes: (HighlightBox & { strength: number })[];
+};
+export type ShotSample = CameraSample & {
+  dimOpacity: number;
+  groups: HighlightSample[];
+};
 
 const finite = (...values: number[]): boolean => values.every(Number.isFinite);
 
@@ -59,6 +70,30 @@ function validRect(x: number, y: number, w: number, h: number): boolean {
 
 function uniqueIds(ids: readonly string[]): boolean {
   return ids.every((id) => id.trim().length > 0) && new Set(ids).size === ids.length;
+}
+
+function validFade(seconds: number): boolean {
+  return Number.isFinite(seconds) && seconds >= 0.1 && seconds <= 2;
+}
+
+function validateGroups(groups: readonly ResolvedHighlight[]): void {
+  requireValid(uniqueIds(groups.map((group) => group.id)), "duplicate/empty group ID");
+  requireValid(uniqueIds(groups.flatMap((group) => group.boxes.map((box) => box.id))),
+    "duplicate/empty box ID");
+  for (const group of groups) {
+    const rise = group.fadeInSeconds ?? DEFAULT_FADE_SECONDS;
+    const fall = group.fadeOutSeconds ?? DEFAULT_FADE_SECONDS;
+    requireValid(finite(group.onSeconds) && group.onSeconds >= 0, "invalid highlight start: " + group.id);
+    requireValid(validFade(rise) && validFade(fall), "invalid fade: " + group.id);
+    if (group.offSeconds !== undefined) {
+      requireValid(finite(group.offSeconds, group.offSeconds + fall) &&
+        group.offSeconds >= group.onSeconds, "invalid fade-out onset: " + group.id);
+    }
+    requireValid(group.boxes.length > 0, "empty highlight group: " + group.id);
+    for (const box of group.boxes) {
+      requireValid(validRect(box.x, box.y, box.width, box.height), "invalid highlight box: " + box.id);
+    }
+  }
 }
 
 // Only a positive intersection is visible. Infinity represents no authored end.
@@ -137,4 +172,44 @@ export function evaluateYouTubeCamera(input: CameraEvaluationInput, sourceSecond
   const ordered = validateAndOrderFrames(input.frames);
   const frames = ordered.map((frame) => project(frame.id, frame.hold.startSeconds, frame.hold.endSeconds, use));
   return { crop: cameraAt(ordered, frames, sourceSeconds), frames };
+}
+
+function opacityAt(group: ResolvedHighlight, t: number): number {
+  const { onSeconds: on, offSeconds: off } = group;
+  const rise = group.fadeInSeconds ?? DEFAULT_FADE_SECONDS;
+  const fall = group.fadeOutSeconds ?? DEFAULT_FADE_SECONDS;
+  const rising = (at: number): number =>
+    at <= on ? 0 : at >= on + rise ? 1 : (at - on) / rise;
+  if (off === undefined || t < off) return rising(t);
+  if (t >= off + fall) return 0;
+  // An early fade-out starts from the level already attained, not full light.
+  return rising(off) * Math.max(0, 1 - (t - off) / fall);
+}
+
+/**
+ * Evaluate camera and independent highlights on the original source clock.
+ * Trim only changes visibility/status; it never restarts a fade or edits anchors.
+ * The single dim layer and relative box strengths are renderer-independent.
+ */
+export function evaluateYouTubePresentation(input: EvaluationInput, sourceSeconds: number): ShotSample {
+  const camera = evaluateYouTubeCamera(input, sourceSeconds);
+  validateGroups(input.groups);
+  const values = input.groups.map((group) => {
+    // A simultaneous On/Off never lights; treat its support as empty.
+    const end = group.offSeconds === undefined ? Infinity :
+      group.offSeconds === group.onSeconds ? group.onSeconds :
+        group.offSeconds + (group.fadeOutSeconds ?? DEFAULT_FADE_SECONDS);
+    const trim = project(group.id, group.onSeconds, end, input.use);
+    return { group, trim, opacity: trim.status === "inactive" ? 0 : opacityAt(group, sourceSeconds) };
+  });
+  const max = values.reduce((strongest, value) => Math.max(strongest, value.opacity), 0);
+  return {
+    ...camera,
+    dimOpacity: DIM_OPACITY * max,
+    groups: values.map(({ group, trim, opacity }) => ({
+      ...trim,
+      opacity,
+      boxes: group.boxes.map((box) => ({ ...box, strength: max === 0 ? 0 : opacity / max })),
+    })),
+  };
 }
