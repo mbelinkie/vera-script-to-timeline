@@ -627,6 +627,90 @@
       }
     },
     {
+      "id": "z31-size-fpr1.default-1024x768",
+      "region": "s03.dfz-z31-fpr1.default",
+      "viewport": "1024x768",
+      "difference": "At 226 px wide, the design is 140 px high and the app is 233 px high.",
+      "reason": "Differences 3 and 4 in #1370. The full logged transcript takes more lines than the per-use excerpt.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [226, 140], "app": [226, 233] }
+    },
+    {
+      "id": "z31-size-fpr2.default-1024x768",
+      "region": "s03.dfz-z31-fpr2.default",
+      "viewport": "1024x768",
+      "difference": "At 226 px wide, the design is 163 px high and the app is 233 px high.",
+      "reason": "Differences 3 and 4 in #1370. The full logged transcript takes more lines than the per-use excerpt.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [226, 163], "app": [226, 233] }
+    },
+    {
+      "id": "z31-size-fpr3.default-1024x768",
+      "region": "s03.dfz-z31-fpr3.default",
+      "viewport": "1024x768",
+      "difference": "At 226 px wide, the design is 163 px high and the app is 233 px high.",
+      "reason": "Differences 3 and 4 in #1370. The full logged transcript takes more lines than the per-use excerpt.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [226, 163], "app": [226, 233] }
+    },
+    {
+      "id": "z31-size-nrq30.default-1024x768",
+      "region": "s03.dfz-z31-nrq30.default",
+      "viewport": "1024x768",
+      "difference": "At 204 px wide, the design is 143 px high and the app is 126 px high.",
+      "reason": "Difference 1 in #1370. The saved title wraps to one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [204, 143], "app": [204, 126] }
+    },
+    {
+      "id": "z31-size-fpr1.default-1280x800",
+      "region": "s03.dfz-z31-fpr1.default",
+      "viewport": "1280x800",
+      "difference": "At 297 px wide, the design is 132 px high and the app is 248 px high.",
+      "reason": "Differences 3 and 4 in #1370. The full logged transcript takes more lines than the per-use excerpt.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [297, 132], "app": [297, 248] }
+    },
+    {
+      "id": "z31-size-fpr2.default-1280x800",
+      "region": "s03.dfz-z31-fpr2.default",
+      "viewport": "1280x800",
+      "difference": "At 297 px wide, the design is 155 px high and the app is 248 px high.",
+      "reason": "Differences 3 and 4 in #1370. The full logged transcript takes more lines than the per-use excerpt.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [297, 155], "app": [297, 248] }
+    },
+    {
+      "id": "z31-size-fpr3.default-1280x800",
+      "region": "s03.dfz-z31-fpr3.default",
+      "viewport": "1280x800",
+      "difference": "At 297 px wide, the design is 155 px high and the app is 248 px high.",
+      "reason": "Differences 3 and 4 in #1370. The full logged transcript takes more lines than the per-use excerpt.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [297, 155], "app": [297, 248] }
+    },
+    {
       "id": "z31-footage-title-real-1280",
       "region": "s03.dfz-z31-nrq30.default",
       "viewport": "1280x800",
@@ -866,6 +950,198 @@
           }
         ]
       }
+    },
+    {
+      "id": "z41-size-footage-multiple-labels.default-1024x768",
+      "region": "s03.dfz-z41-footage-multiple-labels.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 190 px high and the app is 175 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 190], "app": [271, 175] }
+    },
+    {
+      "id": "z41-size-footage-unlabeled-plain.default-1024x768",
+      "region": "s03.dfz-z41-footage-unlabeled-plain.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 247 px high and the app is 232 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 247], "app": [271, 232] }
+    },
+    {
+      "id": "z41-size-footage-unlabeled.default-1024x768",
+      "region": "s03.dfz-z41-footage-unlabeled.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 181 px high and the app is 166 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 181], "app": [271, 166] }
+    },
+    {
+      "id": "z41-size-footage-unused.default-1024x768",
+      "region": "s03.dfz-z41-footage-unused.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 207 px high and the app is 192 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 207], "app": [271, 192] }
+    },
+    {
+      "id": "z41-size-footage-unused.library-footage-1024x768",
+      "region": "s03.dfz-z41-footage-unused.library-footage",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 207 px high and the app is 192 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 207], "app": [271, 192] }
+    },
+    {
+      "id": "z41-size-footage-used-multiple.default-1024x768",
+      "region": "s03.dfz-z41-footage-used-multiple.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 231 px high and the app is 216 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 231], "app": [271, 216] }
+    },
+    {
+      "id": "z41-size-footage-used-multiple.library-footage-1024x768",
+      "region": "s03.dfz-z41-footage-used-multiple.library-footage",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 231 px high and the app is 216 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 231], "app": [271, 216] }
+    },
+    {
+      "id": "z41-size-footage-used-single-plain.default-1024x768",
+      "region": "s03.dfz-z41-footage-used-single-plain.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 231 px high and the app is 216 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 231], "app": [271, 216] }
+    },
+    {
+      "id": "z41-size-footage-used-single.default-1024x768",
+      "region": "s03.dfz-z41-footage-used-single.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 231 px high and the app is 216 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 231], "app": [271, 216] }
+    },
+    {
+      "id": "z41-size-footage-multiple-labels.default-1280x800",
+      "region": "s03.dfz-z41-footage-multiple-labels.default",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 190 px high and the app is 175 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 190], "app": [311, 175] }
+    },
+    {
+      "id": "z41-size-footage-unlabeled-plain.default-1280x800",
+      "region": "s03.dfz-z41-footage-unlabeled-plain.default",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 214 px high and the app is 199 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 214], "app": [311, 199] }
+    },
+    {
+      "id": "z41-size-footage-unlabeled.default-1280x800",
+      "region": "s03.dfz-z41-footage-unlabeled.default",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 164 px high and the app is 149 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 164], "app": [311, 149] }
+    },
+    {
+      "id": "z41-size-footage-unused.default-1280x800",
+      "region": "s03.dfz-z41-footage-unused.default",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 174 px high and the app is 159 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 174], "app": [311, 159] }
+    },
+    {
+      "id": "z41-size-footage-unused.library-footage-1280x800",
+      "region": "s03.dfz-z41-footage-unused.library-footage",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 174 px high and the app is 159 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 174], "app": [311, 159] }
+    },
+    {
+      "id": "z41-size-footage-used-single-plain.default-1280x800",
+      "region": "s03.dfz-z41-footage-used-single-plain.default",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 189 px high and the app is 174 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 189], "app": [311, 174] }
+    },
+    {
+      "id": "z41-size-footage-used-single.default-1280x800",
+      "region": "s03.dfz-z41-footage-used-single.default",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 172 px high and the app is 157 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 172], "app": [311, 157] }
     },
     {
       "id": "z41-e1-no-picture-multiple-labels.default",
@@ -3188,6 +3464,82 @@
             "width": 8,
             "height": 8
           }
+        ]
+      }
+    },
+    {
+      "id": "z32-glyph-still-1280x800",
+      "region": "s03.dfz-z32-still.default",
+      "viewport": "1280x800",
+      "difference": "Header numeral width 6.61 px in r36 and 6.63 px on the CI runner, with 32 raster pixels.",
+      "reason": "Producer accepted this glyph as part of z32-card-subpixel on 2026-12-11.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1463#issuecomment-7621356476"
+      },
+      "structure": {
+        "exactWidth": {
+          "path": "div>div:0>span:0>span:0",
+          "design": 6.61,
+          "app": 6.63
+        }
+      },
+      "pixels": {
+        "rectangles": [
+          {"x": 21, "y": 13, "width": 3, "height": 1},
+          {"x": 20, "y": 14, "width": 2, "height": 1},
+          {"x": 23, "y": 14, "width": 1, "height": 1},
+          {"x": 19, "y": 15, "width": 3, "height": 1},
+          {"x": 23, "y": 15, "width": 1, "height": 1},
+          {"x": 19, "y": 16, "width": 3, "height": 1},
+          {"x": 23, "y": 16, "width": 1, "height": 1},
+          {"x": 21, "y": 17, "width": 1, "height": 1},
+          {"x": 23, "y": 17, "width": 1, "height": 1},
+          {"x": 21, "y": 18, "width": 1, "height": 1},
+          {"x": 23, "y": 18, "width": 1, "height": 1},
+          {"x": 21, "y": 19, "width": 1, "height": 1},
+          {"x": 23, "y": 19, "width": 1, "height": 1},
+          {"x": 19, "y": 20, "width": 3, "height": 1},
+          {"x": 23, "y": 20, "width": 3, "height": 1},
+          {"x": 20, "y": 21, "width": 6, "height": 1}
+        ]
+      }
+    },
+    {
+      "id": "z32-glyph-still-1024x768",
+      "region": "s03.dfz-z32-still.default",
+      "viewport": "1024x768",
+      "difference": "Header numeral width 6.61 px in r36 and 6.63 px on the CI runner, with 32 raster pixels.",
+      "reason": "Producer accepted this glyph as part of z32-card-subpixel on 2026-12-11.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1463#issuecomment-7621356476"
+      },
+      "structure": {
+        "exactWidth": {
+          "path": "div>div:0>span:0>span:0",
+          "design": 6.61,
+          "app": 6.63
+        }
+      },
+      "pixels": {
+        "rectangles": [
+          {"x": 21, "y": 13, "width": 3, "height": 1},
+          {"x": 20, "y": 14, "width": 2, "height": 1},
+          {"x": 23, "y": 14, "width": 1, "height": 1},
+          {"x": 19, "y": 15, "width": 3, "height": 1},
+          {"x": 23, "y": 15, "width": 1, "height": 1},
+          {"x": 19, "y": 16, "width": 3, "height": 1},
+          {"x": 23, "y": 16, "width": 1, "height": 1},
+          {"x": 21, "y": 17, "width": 1, "height": 1},
+          {"x": 23, "y": 17, "width": 1, "height": 1},
+          {"x": 21, "y": 18, "width": 1, "height": 1},
+          {"x": 23, "y": 18, "width": 1, "height": 1},
+          {"x": 21, "y": 19, "width": 1, "height": 1},
+          {"x": 23, "y": 19, "width": 1, "height": 1},
+          {"x": 19, "y": 20, "width": 3, "height": 1},
+          {"x": 23, "y": 20, "width": 3, "height": 1},
+          {"x": 20, "y": 21, "width": 6, "height": 1}
         ]
       }
     },

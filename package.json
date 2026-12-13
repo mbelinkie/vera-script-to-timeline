@@ -26,6 +26,7 @@
     "fidelity:seed": "node --test --test-concurrency=1 scripts/design-seed-app.test.mjs scripts/df-lift/next-seed.test.mjs",
     "prep": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/prep-board.mjs",
     "review": "bash scripts/review.sh",
+    "review:carry": "node scripts/review-carry.mjs",
     "cleanup": "node scripts/cleanup-worktrees.mjs",
     "test:progress": "node --test scripts/project-progress*.test.mjs",
     "test:conductor-sessions": "node --test tools/vera-conductor-session-safety/session-guard.test.mjs",
@@ -58,7 +59,7 @@
     "validate": "npm run check:contracts-generated && npm run check:typescript && npm run check:python",
     "test:python:fast": "uv run --frozen pytest -m \"(not slow) or fast\" -n 8 --dist=worksteal",
     "validate:fast": "npm exec --yes --package=\"node@$(cat .nvmrc)\" -- node scripts/validate-fast.mjs",
-    "test:ci": "node --test scripts/ci-docs-only.test.mjs scripts/ci-workspace-coverage.test.mjs scripts/df-draft-guard.test.mjs scripts/visual-fidelity-selfrender.test.mjs"
+    "test:ci": "node --test scripts/review-carry.test.mjs scripts/ci-docs-only.test.mjs scripts/ci-workspace-coverage.test.mjs scripts/df-draft-guard.test.mjs scripts/visual-fidelity-selfrender.test.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
