@@ -15,7 +15,7 @@ import { mountStashPanel } from "./stash-panel.js";
 import { cueExcerpt } from "./footage-trim-timing.js";
 import { captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlacement, selectedSpokenWords } from "./visual-selection.js";
 import { sortingConflict } from "./sorting-rebase.js";
-import { mountAuthoringComments } from "./comments-authoring.js";
+import { discussionBlockElement, mountAuthoringComments } from "./comments-authoring.js";
 import { mountHistoryPanel } from "./history-panel.js";
 import { mountHistoryCompare } from "./history-compare.js";
 import { mountHistoryRestore } from "./history-restore.js";
@@ -5013,9 +5013,8 @@ function navigationBlocked() {
     accountHold || commandsPending || sortingTrial.pending || sortingTrial.busy || composingRows.size ||
     sortingActionAwaitingFocus === sortingTrial);
 }
-function scrollToDiscussionTarget(anchor) {
-  const rowId = anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId;
-  const row = [...element("script-rows").querySelectorAll("[data-row-id]")].find(el => el.dataset.rowId === rowId);
+function scrollToDiscussionTarget(anchor, block) {
+  const row = discussionBlockElement(element("script-rows"), block);
   const card = anchor.kind === "card" && [...(row?.querySelectorAll(".visual-card") ?? [])]
     .find(el => (el.dataset.slotId || el.dataset.payloadId) === anchor.cardId);
   const target = card || row;
@@ -5030,13 +5029,16 @@ function flushNavigation() {
   const { anchor, threadId } = pendingNavigation;
   pendingNavigation = null;
   if (!comments?.canNavigate(threadId, anchor)) return;
-  if (sortingTrial && !sortingTrial.preview) {
-    const rowId = anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId;
+  const blockId = anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId;
+  const block = editorDocument()?.activeDraft.blocks.find(item => item.id === blockId);
+  if (!block || !discussionBlockElement(element("script-rows"), block)) return;
+  // Section headings are always visible in Sorting and have no row expansion state.
+  if (sortingTrial && !sortingTrial.preview && block.type !== "section") {
     sortingTrial.expanded.clear();
-    sortingTrial.expanded.add(rowId);
+    sortingTrial.expanded.add(block.id);
     renderEditor();
   }
-  scrollToDiscussionTarget(anchor);
+  scrollToDiscussionTarget(anchor, block);
 }
 comments = mountAuthoringComments({
   sidebar: element("comments-sidebar"), root: element("comments-panel"), toggle: element("open-comments"),
@@ -5066,7 +5068,9 @@ comments = mountAuthoringComments({
     // only targets still identical to the synchronized document are eligible.
     const row = basis.activeDraft.blocks.find(item => item.id === anchor.blockId);
     const saved = scriptDocument.activeDraft.blocks.find(item => item.id === anchor.blockId);
-    if (!row || !saved || JSON.stringify(row) !== JSON.stringify(saved)) return null;
+    // Persisted and live-tree rows can have different object key ordering.
+    // Compare all JSON values (including ordered tokens), not their encoding.
+    if (!row || !saved || !binding.sameCommentRow(row, saved)) return null;
     return binding.captureCommentAnchor(scriptDocument, anchor);
   },
   focusTarget(anchor, threadId) {

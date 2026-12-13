@@ -38,7 +38,7 @@ async function verify(next, saved, viewport, expected) {
       wordWrap: adjacent ? getComputedStyle(adjacent).textWrapMode : null,
       identity: node.dataset.z22Token, variant: node.dataset.dfVariant,
       width: rect.width, height: rect.height, glyph: getComputedStyle(node, "::after").content,
-      tag: node.tagName, pointer: getComputedStyle(node).pointerEvents,
+      tag: node.tagName, pointer: getComputedStyle(node).pointerEvents, drag: node.dataset.z52Drag !== undefined,
     };
   }));
   assert.deepEqual(order(actual.map(({row,slot,token,edge,ordinal}) => ({row,slot,token,edge,ordinal}))), order([...expected]));
@@ -59,7 +59,8 @@ async function verify(next, saved, viewport, expected) {
     }
     assert.equal(cap.variant, viewport);
     assert.equal(cap.tag, "SPAN");
-    assert.equal(cap.pointer, "none");
+    // An inert mark, unless DF-52 made it a drag control in a writable session.
+    assert.equal(cap.pointer, cap.drag ? "auto" : "none");
     assert.ok(cap.width > 0 && cap.height > 0);
     assert.equal(cap.glyph, JSON.stringify(cap.edge === "start" ? "⟦"+cap.ordinal : cap.ordinal+"⟧"));
   }

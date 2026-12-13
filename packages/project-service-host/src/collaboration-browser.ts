@@ -2,7 +2,7 @@
 import { findDraftRowText, type BrowserAccess, type CollaborationClient, type RetainedRestoreDraft,
   type RestoreDraftStore } from "@vera/project-collaboration/client";
 
-export { CollaborationClient, captureLiveCommentAnchor, connectBrowserCollaboration,
+export { CollaborationClient, captureLiveCommentAnchor, connectBrowserCollaboration, sameJson,
   CLOSE_ACCESS_REMOVED, CLOSE_ACCOUNT_SESSION_ENDED, CLOSE_MEMBERSHIP_CHANGED } from "@vera/project-collaboration/client";
 export { applyRowEditV2 } from "@vera/contracts/authoring-v2-rows";
 
