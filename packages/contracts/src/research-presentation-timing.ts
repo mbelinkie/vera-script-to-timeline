@@ -1,4 +1,4 @@
-import type { ResearchWordEvidence } from "./research-clip-client.js";
+import type { ResearchSourceTrackRole, ResearchWordEvidence } from "./research-clip-client.js";
 
 /** Reduced rational seconds on the wire; signed values are allowed for offsets/onsets. */
 export interface PresentationTime { numerator: number; denominator: number }
@@ -27,6 +27,15 @@ export interface ResearchPresentationTimeBase {
   duration: PresentationTime;
   holds: PresentationWordHold[];
 }
+
+/** Ephemeral saved-occurrence description; never a persisted presentation or compiler input by itself. */
+export type ResearchPresentationTiming =
+  | { status: "unavailable"; reason: "unbound_range" | "missing_clock" | "missing_offset" | "unmatched_transcript" | "invalid_range" }
+  | { status: "cue_only" }
+  | ({ sourceTrackRole: ResearchSourceTrackRole; sourceBasis: ResearchPresentationTimeBase } & (
+    | { status: "word" }
+    | { status: "needs_choice"; reason: "narrated_placement" | "source_audio_not_full" | "independent_playout_duration" | "distinct_original_track" }
+  ));
 
 type Q = readonly [bigint, bigint];
 const zero: Q = [0n, 1n];

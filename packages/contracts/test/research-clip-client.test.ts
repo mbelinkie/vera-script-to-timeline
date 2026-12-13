@@ -486,6 +486,7 @@ describe("digest-bound Research cut transcript", () => {
         { startFrame: 0, activeStartFrame: 1, endFrame: 3, text: "First" },
         { startFrame: 12, activeStartFrame: 13, endFrame: 15, text: "Second" },
       ],
+      sourceTrackRole: "english_only",
       wordEvidence: {
         transcriptVersionId: version, trackId: clock.trackId, trackVersion: clock.trackVersion,
         firstFrame: clock.firstFrame, frameDuration: clock.frameDuration, frameCount: clock.frameCount,
@@ -550,7 +551,7 @@ describe("digest-bound Research cut transcript", () => {
     const other = workspace().english;
     other.track.id = researchId(999);
     expect(matchingResearchCutTranscript({ ...original, english: other, original: original.english }, pin, clock))
-      .toEqual(matchingResearchCutTranscript(original, pin, clock));
+      .toEqual({ ...matchingResearchCutTranscript(original, pin, clock), sourceTrackRole: "original" });
     expect(matchingResearchCutTranscript({ ...original, english: other }, pin, clock)).toBeNull();
     expect(matchingResearchCutTranscript({ ...original, transcriptVersionId: researchId(998) }, pin, clock))
       .toBeNull();

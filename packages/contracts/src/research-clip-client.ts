@@ -859,9 +859,11 @@ export interface ResearchWordEvidence {
   words: ResearchAcousticWord[];
 }
 
+export type ResearchSourceTrackRole = "original" | "english_only" | "english_with_distinct_original";
+
 export type ResearchCutTranscript =
   | { precision: "cue"; entries: ResearchTimedText[] }
-  | { precision: "word"; entries: ResearchTimedText[]; wordEvidence: ResearchWordEvidence };
+  | { precision: "word"; entries: ResearchTimedText[]; wordEvidence: ResearchWordEvidence; sourceTrackRole: ResearchSourceTrackRole };
 
 /** Use source milliseconds only after matching them to this exact verified cut. */
 export function matchingResearchCutTranscript(
@@ -962,7 +964,10 @@ export function matchingResearchCutTranscript(
   }
   if ((selection.firstTokenId && !seenTokens.has(selection.firstTokenId)) ||
       (selection.lastTokenId && !seenTokens.has(selection.lastTokenId))) return null;
-  return { precision: "word", entries: words, wordEvidence: {
+  const originalTrack = object(value.original) && object(value.original.track) ? value.original.track : null;
+  const sourceTrackRole = originalTrack?.id === selection.trackId ? "original"
+    : originalTrack ? "english_with_distinct_original" : "english_only";
+  return { precision: "word", entries: words, sourceTrackRole, wordEvidence: {
     transcriptVersionId: clock.transcriptVersionId, trackId: clock.trackId, trackVersion: clock.trackVersion,
     firstFrame: { ...clock.firstFrame }, frameDuration: { ...clock.frameDuration }, frameCount: clock.frameCount,
     words: acousticWords,

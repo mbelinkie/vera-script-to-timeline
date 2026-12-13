@@ -25,7 +25,7 @@ from .research_cut_binding import (
     find_cached_research_cut,
     read_cached_cut_clock,
     research_clip_folder,
-    verified_transcript_clock,
+    verified_presentation_clock,
     verify_cut,
 )
 from .research_music import locate_research_music, prepare_clip_audio, prepare_selection
@@ -81,16 +81,16 @@ def resolve(
     source, media, descriptor = bind_research_cut(row, cut, tools)
     tools.check_cancel()
     if request["action"] == "resolve":
+        timing = {}
+        if request.get("includeTranscriptClock"):
+            clock, offset = verified_presentation_clock(cut, pin, media)
+            timing = {"transcriptClock": clock, "audioStartOffset": offset}
         result = json.dumps(
             {
                 "binding": row["frameBinding"],
                 "sourceFrameMap": descriptor["sourceFrameMap"],
                 "descriptor": descriptor,
-                **(
-                    {"transcriptClock": verified_transcript_clock(cut, pin, media)}
-                    if request.get("includeTranscriptClock")
-                    else {}
-                ),
+                **timing,
             }
         )
         tools.check_cancel()
