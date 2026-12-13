@@ -567,6 +567,12 @@ describe("digest-bound Research cut transcript", () => {
       invalid.english.tokens[1]!.id = id;
       expect(matchingResearchCutTranscript(invalid, pin, clock)).toBeNull();
     }
+    // Membership alone is not proof of a stable segment identity.
+    const blankSegment = workspace();
+    blankSegment.english.segments[0]!.id = " ";
+    blankSegment.english.tokens[0]!.segmentId = " ";
+    expect(matchingResearchCutTranscript(blankSegment, { ...pin,
+      loggedSelection: { ...pin.loggedSelection, firstSegmentId: " " } }, clock)).toBeNull();
     const derived = workspace();
     Object.assign(derived.english.tokens[0]!, { endTiming: "derived" });
     expect(matchingResearchCutTranscript(derived, pin, clock)?.precision).toBe("cue");

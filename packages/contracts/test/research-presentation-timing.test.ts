@@ -73,7 +73,7 @@ describe("Research presentation exact time base", () => {
     for (const invalid of [
       { ...evidence, frameDuration: t(0) }, { ...evidence, trackVersion: 0 },
       { ...evidence, words: [] }, { ...evidence, words: [...evidence.words].reverse() },
-      { ...evidence, words: [evidence.words[0]!, evidence.words[0]!] },
+      { ...evidence, words: [evidence.words[0]!, { ...evidence.words[1]!, tokenId: evidence.words[0]!.tokenId }] },
       { ...evidence, words: [{ ...evidence.words[0]!, tokenId: "" }] },
       { ...evidence, words: [{ ...evidence.words[0]!, startMs: 0, endMs: 1000 }] },
     ]) expect(() => presentationTimeBase(invalid, t(0), range)).toThrow(RangeError);
