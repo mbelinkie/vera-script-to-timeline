@@ -3805,7 +3805,10 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     const first = await post();
     expect(first.status).toBe(200);
     expect(first.headers.get("cache-control")).toBe("no-store");
-    const result = await first.json();
+    const result = await first.json() as {
+      transcriptTiming: { precision: unknown; entries: unknown };
+      presentationTiming: unknown;
+    };
     expect(result).toMatchObject({ bound: true, savedRange: { startFrame: 1, durationFrames: 2 },
       transcriptTiming: { precision: "word" } });
     expect(Object.keys(result.transcriptTiming).sort()).toEqual(["entries", "precision"]);
