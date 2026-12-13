@@ -1,0 +1,180 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildGeometry, clampSource, overlaps, playbackRange, stepWord, timeDisplay, timeToX,
+  validateTimeline, validateTimelineState, wordAction, wordAt, wordSeek, xToTime,
+} from "../browser/next/youtube-timeline-model.js";
+
+const input = {
+  footage: { startSeconds: 10, endSeconds: 15 },
+  use: { startSeconds: 11.1, endSeconds: 14.6 },
+  words: [
+    { id: "a", text: "repeat", startSeconds: 10.5, endSeconds: 11.4 },
+    { id: "b", text: "repeat", startSeconds: 11.4, endSeconds: 11.9 },
+    { id: "c", text: "extraordinary", startSeconds: 12, endSeconds: 14 },
+    { id: "d", text: "end", startSeconds: 14, endSeconds: 15 },
+  ],
+  holds: [{ id: "hold-b", startSeconds: 11.4, endSeconds: 11.9 }],
+  highlights: [
+    { id: "h1", startSeconds: 11.4, endSeconds: 13 },
+    { id: "h2", startSeconds: 12, endSeconds: 15 },
+  ],
+};
+
+describe("YouTube word timeline", () => {
+  it("keeps true word IDs and uses half-open source spans including silence", () => {
+    const m = validateTimeline(input)!;
+    expect(m).not.toBeNull();
+    expect(wordAt(m.words, 11, m.use)).toBeNull();
+    expect(wordAt(m.words, 11.1, m.use)?.id).toBe("a");
+    expect(wordAt(m.words, 11.4, m.use)?.id).toBe("b");
+    expect(wordAt(m.words, 11.95, m.use)).toBeNull();
+    expect(wordAt(m.words, 12, m.use)?.id).toBe("c");
+    expect(wordAt(m.words, 14.599, m.use)?.id).toBe("d");
+    expect(wordAt(m.words, 14.6, m.use)).toBeNull();
+    expect(wordAt(m.words, NaN, m.use)).toBeNull();
+    expect(wordSeek(m, "a")).toBe(11.1);
+    expect(wordSeek(m, "b")).toBe(11.4);
+    expect(wordSeek(m, "repeat")).toBeNull();
+    expect(wordAction(m, "a", "highlight", true)).toBe(false);
+    expect(wordAction(m, "b", "camera", true)).toBe(false);
+    expect(wordAction(m, "b", "highlight", true)).toBe(true);
+    expect(wordAction(m, "c", "camera", true)).toBe(true);
+    expect(wordAction(m, "d", "camera", true)).toBe(true);
+    expect(wordAction(m, "c", "camera", false)).toBe(false);
+    expect(wordAction(m, "unknown", "highlight", true)).toBe(false);
+  });
+
+  it("checks the original whole word against retained holds and rechecks stale IDs", () => {
+    const m = validateTimeline({ ...input, holds: [{ id: "after-out", startSeconds: 14.7, endSeconds: 15 }] })!;
+    expect(wordAction(m, "d", "camera", true)).toBe(false);
+    expect(wordAction(m, "d", "highlight", true)).toBe(true);
+    const trimmed = validateTimeline({ ...m, use: { startSeconds: 11.4, endSeconds: 14 } })!;
+    expect(wordSeek(trimmed, "a")).toBeNull();
+    expect(wordSeek(trimmed, "d")).toBeNull();
+    expect(wordAction(trimmed, "d", "highlight", true)).toBe(false);
+    expect(wordAction(trimmed, "b", "camera", true)).toBe(true);
+    expect(overlaps(input.words[0]!, input.words[1]!)).toBe(false);
+    expect(overlaps(input.highlights[0]!, input.highlights[1]!)).toBe(true);
+    const touching = validateTimeline({ ...input, holds: [
+      { id: "one", startSeconds: 10, endSeconds: 11.4 },
+      { id: "two", startSeconds: 11.9, endSeconds: 12 },
+    ] })!;
+    expect(wordAction(touching, "b", "camera", true)).toBe(true);
+  });
+
+  it("bounds transport, steps by actual word identity and resumes at In after Out", () => {
+    const m = validateTimeline(input)!;
+    expect(clampSource(m.use, -100)).toBe(11.1);
+    expect(clampSource(m.use, 100)).toBe(14.6);
+    expect(clampSource(m.use, Infinity)).toBeNull();
+    expect(stepWord(m, 11.1, -1)).toBe(11.1);
+    expect(stepWord(m, 11.1, 1)).toBe(11.4);
+    expect(stepWord(m, 11.95, 1)).toBe(12);
+    expect(stepWord(m, 11.95, -1)).toBe(11.4);
+    expect(stepWord(m, 14.6, 1)).toBe(14);
+    expect(stepWord(m, 14.6, -1)).toBe(14);
+    expect(stepWord(m, NaN, 1)).toBeNull();
+    expect(playbackRange(m, 13.123456)).toEqual({ startSeconds: 13.123456, endSeconds: 14.6 });
+    expect(playbackRange(m, 14.6)).toEqual({ startSeconds: 11.1, endSeconds: 14.6 });
+    expect(playbackRange(m, -1)).toEqual({ startSeconds: 11.1, endSeconds: 14.6 });
+    expect(timeDisplay(m.use, 15)).toEqual({ elapsed: "3.5", duration: "3.5", source: "14.6" });
+    expect(timeDisplay(m.use, NaN)).toBeNull();
+    const one = validateTimeline({ ...input, use: { startSeconds: 12.5, endSeconds: 13 } })!;
+    expect(stepWord(one, 12.9, -1)).toBe(12.5);
+    expect(stepWord(one, 12.5, 1)).toBe(12.5);
+    expect(wordAction(one, "c", "highlight", true)).toBe(false);
+    expect(playbackRange(one, 13)).toEqual({ startSeconds: 12.5, endSeconds: 13 });
+    const full = validateTimeline({ ...input, use: input.footage })!;
+    expect(wordAt(full.words, 10, full.use)).toBeNull();
+    expect(stepWord(full, 10, -1)).toBe(10);
+    expect(stepWord(full, 10, 1)).toBe(10.5);
+    expect(playbackRange(full, 14.9)?.endSeconds).toBe(15);
+    expect(wordAt(full.words, 15, full.use)).toBeNull();
+  });
+
+  it("does not invent word or clock evidence when unavailable", () => {
+    const empty = validateTimeline({ ...input, words: [] })!;
+    expect(empty).not.toBeNull();
+    expect(wordAction(empty, "a", "camera", true)).toBe(false);
+    expect(stepWord(empty, 12, 1)).toBeNull();
+    expect(playbackRange(empty, 12)).toBeNull();
+    const silence = validateTimeline({ ...input, use: { startSeconds: 11.91, endSeconds: 11.99 } })!;
+    expect(playbackRange(silence, 11.91)).toBeNull();
+    expect(stepWord(silence, 11.91, 1)).toBeNull();
+    const state = { ...input, sourceTimeSeconds: null, playing: false, clockAvailable: false };
+    expect(validateTimelineState(state)?.editable).toBe(false);
+    expect(validateTimelineState({ ...state, editable: "true" })?.editable).toBe(false);
+    expect(validateTimelineState({ ...state, clockAvailable: true })).toBeNull();
+    expect(validateTimelineState({ ...state, playing: true })).toBeNull();
+    expect(validateTimelineState({ ...state, sourceTimeSeconds: NaN })).toBeNull();
+    expect(validateTimelineState({ ...state, sourceTimeSeconds: 16, clockAvailable: true, editable: true })?.editable).toBe(true);
+  });
+
+  it("shares a reversible map for words, gaps, trim marks, lane spans and playhead", () => {
+    const m = validateTimeline(input)!;
+    const g = buildGeometry(m, w => w.text.length * 9 + 16)!;
+    expect(g.pieces).toHaveLength(6);
+    for (const t of [10, 10.25, 10.5, 11.1, 11.4, 11.9, 11.95, 12, 12.53, 14, 14.6, 15]) {
+      expect(xToTime(g, timeToX(g, t)!)).toBeCloseTo(t, 10);
+    }
+    expect(timeToX(g, 10)).toBe(0);
+    expect(timeToX(g, 15)).toBe(g.width);
+    expect(xToTime(g, -1)).toBe(10);
+    expect(xToTime(g, g.width + 1)).toBe(15);
+    expect(timeToX(g, NaN)).toBeNull();
+    expect(xToTime(g, Infinity)).toBeNull();
+    expect(buildGeometry(m, () => 0)).toBeNull();
+    expect(buildGeometry(m, () => NaN)).toBeNull();
+    expect(buildGeometry(m, () => Number.MAX_VALUE)).toBeNull();
+    expect(buildGeometry(m, () => 10, -1)).toBeNull();
+    expect(buildGeometry(validateTimeline({ ...input, words: [] }), () => 10)?.width).toBe(16);
+  });
+
+  it("preserves monotonic geometry and input for long repeated irregular text", () => {
+    let t = 0;
+    const words = Array.from({ length: 140 }, (_, i) => {
+      const startSeconds = t + (i % 3) * 0.03;
+      t = startSeconds + 0.05 + (i % 7) * 0.09;
+      return Object.freeze({ id: String(i), text: i % 7 ? "word" : "long".repeat(50), startSeconds, endSeconds: t });
+    });
+    const original = Object.freeze({ footage: Object.freeze({ startSeconds: 0, endSeconds: t }),
+      use: Object.freeze({ startSeconds: 0.01, endSeconds: t - 0.01 }), words: Object.freeze(words),
+      holds: Object.freeze([]) });
+    const m = validateTimeline(original)!;
+    const g = buildGeometry(m, w => w.text.length * 8 + 12)!;
+    let prior = -1;
+    for (let i = 0; i <= 1000; i++) {
+      const time = t * i / 1000;
+      const x = timeToX(g, time)!;
+      expect(x).toBeGreaterThan(prior);
+      expect(xToTime(g, x)).toBeCloseTo(time, 9);
+      prior = x;
+    }
+    expect(m.words).toEqual(original.words);
+    expect(wordAt(m.words, words[99]!.startSeconds, m.use)?.id).toBe("99");
+  });
+
+  it("rejects malformed timing and lane items instead of silently repairing evidence", () => {
+    const first = input.words[0]!;
+    const invalid = [
+      null, { ...input, footage: { startSeconds: -1, endSeconds: 15 } },
+      { ...input, use: { startSeconds: 9, endSeconds: 14 } },
+      { ...input, use: { startSeconds: 14, endSeconds: 14 } },
+      { ...input, words: [first, { ...input.words[1]!, id: first.id }, ...input.words.slice(2)] },
+      { ...input, words: [first, { ...input.words[1]!, startSeconds: 11.3 }, ...input.words.slice(2)] },
+      { ...input, words: [input.words[1], first, ...input.words.slice(2)] },
+      { ...input, words: [{ ...first, text: " " }, ...input.words.slice(1)] },
+      { ...input, words: [{ ...first, startSeconds: NaN }, ...input.words.slice(1)] },
+      { ...input, words: [{ ...first, endSeconds: first.startSeconds }, ...input.words.slice(1)] },
+      { ...input, words: input.words.slice(0, -1) },
+      { ...input, holds: null },
+      { ...input, holds: [{ id: "bad", startSeconds: NaN, endSeconds: 14 }] },
+      { ...input, holds: [input.holds[0], input.holds[0]] },
+      { ...input, holds: [...input.holds, { id: "collision", startSeconds: 11.8, endSeconds: 12 }] },
+      { ...input, highlights: [{ id: "bad", startSeconds: 10, endSeconds: 16 }] },
+      { ...input, highlights: [input.highlights[0], input.highlights[0]] },
+    ];
+    for (const item of invalid) expect(validateTimeline(item)).toBeNull();
+    expect(wordAction(null, "b", "camera", true)).toBe(false);
+  });
+});
