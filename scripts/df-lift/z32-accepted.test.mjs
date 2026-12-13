@@ -28,11 +28,13 @@ const ACCEPTED = {
 const inputs = await loadFidelityInputs();
 const z32 = inputs.exceptions.exceptions.filter((exception) => exception.region.startsWith("s03.dfz-z32-"));
 
-test("only the default still and unpicked cards lock at both sizes", () => {
+test("only the default still card locks at both sizes", () => {
   const regions = inputs.regions.regions.filter((region) => region.id.startsWith("s03.dfz-z32-"));
   assert.deepEqual(Object.fromEntries(regions.map((region) => [region.id, region.status])), {
     "s03.dfz-z32-still.default": "locked",
-    "s03.dfz-z32-unpicked.default": "locked",
+    // At 1024x768 the app's unpicked card still differs by 3,446 px and 33 structure
+    // differences beyond the glyph (CI run 48901268723), so it stays pending (#1463 cut).
+    "s03.dfz-z32-unpicked.default": "pending",
     // The seed saves c2 as a narration row, so the Hold card is not drawn.
     "s03.dfz-z32-hold.default": "pending",
     // The df-lift Viewer state hook is not built yet.
@@ -60,10 +62,9 @@ const path = "div>div:0>span:0>span:0";
 const glyph = (width, location = path) => ({ path: location, tag: "span", text: "1", box: { width } });
 
 test("#1463: only the header glyph may measure 6.61 in design and 6.63 in the app", () => {
-  assert.equal(z32.length, 6);
+  assert.equal(z32.length, 4);
   for (const [index, kind, viewport, x, y] of [
     [2, "still", "1280x800", 19, 13], [3, "still", "1024x768", 19, 13],
-    [4, "unpicked", "1280x800", 18, 14], [5, "unpicked", "1024x768", 18, 13],
   ]) {
     const region = "s03.dfz-z32-" + kind + ".default";
     const entry = z32[index];

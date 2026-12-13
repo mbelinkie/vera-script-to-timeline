@@ -9,13 +9,13 @@ const regions = JSON.parse(readFileSync(new URL("../../design/fidelity/regions.j
 const owned = regions.filter(stateHook.matches);
 test("Z32 measures actual whole roots in both sizes; viewer state explicitly unreachable", () => {
   assert.equal(owned.length,4);
-  // #1463 locks the two default cards; the measure tool only re-measures pending regions.
+  // #1463 locks the default still card; the measure tool only re-measures pending regions.
   const locked=owned.filter(r=>r.status==="locked").map(r=>r.id).sort();
-  assert.deepEqual(locked,["s03.dfz-z32-still.default","s03.dfz-z32-unpicked.default"]);
+  assert.deepEqual(locked,["s03.dfz-z32-still.default"]);
   const pending=owned.filter(r=>r.status==="pending");
-  assert.equal(pending.length,2);
+  assert.equal(pending.length,3);
   const pairs=selectPairs(pending,{"1280x800":{},"1024x768":{}},{regions:pending.map(r=>r.id)});
-  assert.equal(pairs.length,4);
+  assert.equal(pairs.length,6);
   assert.throws(()=>selectPairs(owned,{"1280x800":{}},{regions:locked}),/not a pending unique next-project region/);
   for(const region of owned) {
     assert.match(region.design.selector,/^\[data-slot="[^"]+"\]$/);
