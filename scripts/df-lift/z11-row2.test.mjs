@@ -296,6 +296,9 @@ test("Z11 hidden mount consumes the count projection without fetching quotes and
   assert.equal(marker(root, "data-foot-btn").attrs["aria-label"], "Library, empty. Opens the library panel.");
   assert.equal(content(marker(root, "data-fpcount")), "0");
   assert.ok(marker(root, "data-undo"), "the row's Undo control remains mounted");
+  // DF-56: a Producer's Sort rows is wired, not marked unwired.
+  assert.equal(marker(root, "data-otosort").attrs["data-z56-sort"], "");
+  assert.equal(marker(root, "data-otosort").attrs["data-z11-unwired"], undefined);
   for (const dispose of cleanup) dispose();
   assert.equal(host.children.length, 0);
   assert.equal(clickListeners.size, 0);
