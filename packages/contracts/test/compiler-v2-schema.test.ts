@@ -612,6 +612,22 @@ describe("v2 compiler, timeline, and build report contracts", () => {
     };
     expectValid(validateDependencies, derivedPreparation);
 
+    const stillBackground = { mode: "solid", color: "#336699", width: 1920, height: 1080 };
+    derivedBinding.stillBackground = stillBackground;
+    expectValid(validateDependencies, derivedPreparation);
+    for (const invalid of [
+      { ...stillBackground, width: 0 }, { ...stillBackground, height: 1.5 },
+      { ...stillBackground, color: "#ABCDEF" }, { ...stillBackground, extra: true },
+      { mode: "solid", color: "#336699" },
+    ]) {
+      derivedBinding.stillBackground = invalid;
+      expect(validateDependencies(derivedPreparation)).toBe(false);
+    }
+    delete derivedBinding.stillBackground;
+    const reusedStill = structuredClone(dependencies);
+    reusedStill.preparedMedia[0]!.stillBackground = stillBackground;
+    expect(validateDependencies(reusedStill)).toBe(false);
+
     for (const precision of [
       "audible_word_marks",
       "next_word_derived",
