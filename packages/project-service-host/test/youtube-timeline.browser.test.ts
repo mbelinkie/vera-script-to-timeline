@@ -2,10 +2,11 @@ import { readFile } from "node:fs/promises";
 import { chromium, type Page } from "playwright";
 import { expect, it } from "vitest";
 import type { TimelineState } from "../browser/next/youtube-timeline-model.js";
-import type { YoutubeTimelineController } from "../browser/next/youtube-timeline.js";
+import type { mountYoutubeTimeline, YoutubeTimelineController } from "../browser/next/youtube-timeline.js";
 
 declare global {
   interface Window {
+    mountYoutubeTimeline: typeof mountYoutubeTimeline;
     timeline: YoutubeTimelineController;
     timelineState: TimelineState;
     timelineEvents: unknown[][];
@@ -40,22 +41,24 @@ async function mount(page: Page, state: TimelineState) {
   await page.route("https://timeline.test/**", async route => {
     const name = new URL(route.request().url()).pathname.slice(1);
     if (name === "") {
-      await route.fulfill({ contentType: "text/html", body: '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/youtube-timeline.css"><main id="root" style="width: 75%; margin: 16px auto"></main><button id="outside">Outside</button>' });
+      await route.fulfill({ contentType: "text/html", body: '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/youtube-timeline.css"><main id="root" style="width: 75%; margin: 16px auto"></main><button id="outside">Outside</button><script type="module" src="/test-entry.js"></script>' });
+    } else if (name === "test-entry.js") {
+      // Run the native browser import outside Vitest's transformed page.evaluate callback.
+      await route.fulfill({ contentType: "text/javascript", body: 'import { mountYoutubeTimeline } from "/youtube-timeline.js"; window.mountYoutubeTimeline = mountYoutubeTimeline;' });
     } else if (assets.has(name)) {
       await route.fulfill({ contentType: name.endsWith(".css") ? "text/css" : "text/javascript", body: assets.get(name)! });
     } else await route.abort();
   });
   await page.goto("https://timeline.test/");
-  await page.evaluate(async initial => {
-    const url = "/youtube-timeline.js";
-    const { mountYoutubeTimeline } = await import(url) as typeof import("../browser/next/youtube-timeline.js");
+  await page.waitForFunction(() => typeof window.mountYoutubeTimeline === "function");
+  await page.evaluate(initial => {
     window.timelineState = initial;
     window.timelineEvents = [];
     window.setTimeline = patch => {
       window.timelineState = { ...window.timelineState, ...patch };
       window.timeline.update(window.timelineState);
     };
-    window.timeline = mountYoutubeTimeline(document.querySelector<HTMLElement>("#root")!, initial, {
+    window.timeline = window.mountYoutubeTimeline(document.querySelector<HTMLElement>("#root")!, initial, {
       onSeek: time => { window.timelineEvents.push(["seek", time]); window.setTimeline({ sourceTimeSeconds: time }); },
       onPlay: (start, end) => { window.timelineEvents.push(["play", start, end]); window.setTimeline({ sourceTimeSeconds: start, playing: true }); },
       onPause: () => { window.timelineEvents.push(["pause"]); },
