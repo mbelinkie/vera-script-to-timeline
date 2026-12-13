@@ -23,6 +23,7 @@ class Node {
   }
   get attributes() { return [...this.attrs].map(([name,value]) => ({name,value})); }
   get textContent() { return this.text ?? this.nodes.map(node=>node.textContent).join(""); }
+  set textContent(value) { this.text = value; }
   setAttribute(name,value) { this.attrs.set(name,value); }
   removeAttribute(name) { this.attrs.delete(name); }
   remove() {
@@ -172,4 +173,33 @@ test("token identity, offsets and order must still agree with the rendered snaps
     assert.throws(()=>mountAnnotations(root,saved,"1280x800"),/saved token mismatch/);
     assert.equal(root.querySelectorAll("[data-z22-cap]").length,0);
   }
+});
+
+test("typing in a run keeps the words before and after the typed stretch reachable by offset", async () => {
+  const { locateWord, wordElement } = await import("../../packages/project-service-host/browser/next/narration-region.js");
+  const { narrationRuns } = await import("../../packages/project-service-host/browser/next/narration-data.js");
+  const text = " 😀 Hi there Hi [hold still] last";
+  const tokens = [...text.matchAll(/[a-z]+/giu)].map(({0:value,index},i) => ({
+    id:String(i), value, startOffset:index, endOffset:index+value.length, spoken:i!==3 && i!==4,
+  }));
+  const row = { type:"narration", id:"row", text, tokens };
+  const prose = createNarrationRow(dom,row,"1280x800",undefined,{runs:narrationRuns(row,new Set(["0","1","2"]))});
+  const run = locateWord(prose,"0").node;
+  assert.equal(run,locateWord(prose,"2").node);
+  assert.notEqual(run,locateWord(prose,"5").node);
+  // DF-50 edits the text node in place and redraws only when focus leaves:
+  // "there" becomes "thexyzre".
+  const at = run.textContent.indexOf("there") + 3;
+  run.text = run.textContent.slice(0,at) + "xyz" + run.textContent.slice(at);
+  const shown = prose.textContent;
+  assert.equal(locateWord(prose,"1"),null);
+  assert.equal(wordElement(prose,"1",[]),null);
+  const undo = [];
+  assert.equal(wordElement(prose,"0",undo)?.textContent,"Hi");
+  assert.equal(wordElement(prose,"2",undo)?.textContent,"Hi");
+  assert.equal(wordElement(prose,"5",undo)?.textContent,"last");
+  assert.equal(prose.textContent,shown);
+  while (undo.length) undo.pop()();
+  assert.equal(prose.textContent,shown);
+  assert.equal(locateWord(prose,"2").node,run);
 });

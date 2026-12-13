@@ -156,6 +156,54 @@ export default {
     assert.deepEqual(head.document, original.document);
     assert.equal(await undoTitle(next), "Nothing to undo in this session");
     assert.equal(await startWord(next, cap), spoken[bracket.startTokenIndex].id);
+
+    // Typed but not yet redrawn (DF-50 redraws when focus leaves the script): a drag
+    // still lands on the word under the pointer, also past the typed letters in the same run.
+    const typedAfter = spoken[bracket.startTokenIndex + 1];
+    await paragraph.evaluate((prose,token) => {
+      const walker = document.createTreeWalker(prose,NodeFilter.SHOW_TEXT);
+      let at = token.endOffset;
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (at > node.length) { at -= node.length; continue; }
+        prose.focus();
+        document.getSelection().collapse(node,at);
+        return;
+      }
+      throw new Error("no caret target");
+    }, typedAfter);
+    await next.keyboard.type("zq");
+    const typed = await paragraph.textContent();
+    assert.ok(typed.includes(typedAfter.value + "zq"), typed);
+    const shifted = await paragraph.evaluate((prose,value) => {
+      const walker = document.createTreeWalker(prose,NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode, at = node.data.indexOf(value + "zq");
+        if (at < 0) continue;
+        // The next word after the typed letters and the space.
+        const rest = node.data.slice(at + value.length + 2), skip = rest.length - rest.trimStart().length;
+        const word = /^\S+/u.exec(rest.trimStart());
+        if (!word) break;
+        const range = document.createRange();
+        range.setStart(node,at + value.length + 2 + skip);
+        range.setEnd(node,at + value.length + 2 + skip + word[0].length);
+        const box = range.getClientRects()[0];
+        return [box.x+box.width/2, box.y+box.height/2];
+      }
+      return null;
+    }, typedAfter.value);
+    await next.mouse.move(...await center(next.locator(cap)));
+    await next.mouse.down();
+    await next.mouse.move(...await wordCenter(bracket.startTokenIndex + 1), { steps: 4 });
+    assert.equal(index(await startWord(next, cap)), bracket.startTokenIndex + 1, "drag after typing");
+    if (shifted) {
+      await next.mouse.move(...shifted, { steps: 4 });
+      assert.equal(index(await startWord(next, cap)), bracket.startTokenIndex + 2, "drag past typed letters");
+    }
+    await next.keyboard.press("Escape");
+    await next.mouse.up();
+    assert.equal(await startWord(next, cap), spoken[bracket.startTokenIndex].id);
+    assert.equal(await paragraph.textContent(), typed, "Escape keeps the typed letters");
     await next.goto(origin + "/next/?project=" + seed.document.projectId);
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
   },
