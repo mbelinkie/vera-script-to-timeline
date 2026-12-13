@@ -153,7 +153,8 @@ export function wordElement(prose,id,undo) {
   undo?.push(() => {
     parts[0].wrapper.before(old.wrapper);
     for (const part of parts) part.wrapper.remove();
-    pieces.splice(i,parts.length,old);
+    // Another owner may have split earlier pieces since; find ours by identity.
+    pieces.splice(pieces.indexOf(parts[0]),parts.length,old);
   });
   return word.leaf;
 }
