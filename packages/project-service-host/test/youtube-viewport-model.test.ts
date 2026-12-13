@@ -105,11 +105,15 @@ describe("YouTube source viewport coordinates", () => {
       expect(unproject(t, { x: 1, y: 1 })).toBeNull();
       expect(clampView(t, page, bounds)).toBeNull();
     }
+    expect(validTransform({ scale: 1, tx: Infinity, ty: 0 })).toBe(false);
     const t = fitHorizontal(page, bounds)!;
     expect(project(t, { x: NaN, y: 1 })).toBeNull();
     expect(unproject(t, null)).toBeNull();
+    expect(unproject(t, { x: "1" as unknown as number, y: 2 })).toBeNull();
     expect(project({ scale: 4, tx: 0, ty: 0 }, { x: Number.MAX_VALUE, y: 0 })).toBeNull();
     expect(clientPoint({ x: 1, y: 2 }, { left: Infinity, top: 0 })).toBeNull();
+    // Runtime callers must not coerce malformed client-rect values into coordinates.
+    expect(clientPoint({ x: 1, y: 2 }, { left: "0" as unknown as number, top: 0 })).toBeNull();
     expect(anchorAt(null, { x: 1, y: 1 }, 1, page, bounds)).toBeNull();
     expect(zoomAt(t, { x: 1, y: 1 }, -1, page, bounds)).toBeNull();
     expect(panBy(t, { x: Infinity, y: 0 }, page, bounds)).toBeNull();
