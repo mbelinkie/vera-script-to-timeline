@@ -194,6 +194,27 @@ export function compareStructure(design, app, { ignoreProperties = [], limit = 4
 // ---------------------------------------------------------------------------
 // Locked references
 
+/**
+ * A supplement is a committed file a zipped design loads at run time but its
+ * handoff zip left out (r36 imports `S03 Comment Discussion r32`, #1165). It is
+ * hash-locked like a member and staged at `stageAs`, beside the design, so the
+ * design's own import finds it. It never replaces a locked member.
+ */
+export function validateSupplements(design) {
+  const supplements = design.supplements;
+  if (supplements === undefined) return;
+  invariant(design.source?.kind === "repo-zip", `${design.id}: only a zipped design can carry supplements`);
+  invariant(supplements.kind === "repo-files" && isSafeArchivePath(supplements.root ?? ""), `${design.id}: supplements need a safe repo-files root`);
+  invariant(Object.keys(supplements.files ?? {}).length > 0, `${design.id}: supplements list no files`);
+  const members = design.source.members ?? {};
+  for (const [name, entry] of Object.entries(supplements.files)) {
+    invariant(isSafeArchivePath(name), `${design.id}: unsafe supplement ${name}`);
+    validateHashEntry(`${design.id} supplement ${name}`, entry);
+    invariant(typeof entry.stageAs === "string" && isSafeArchivePath(entry.stageAs), `${design.id}: unsafe stageAs for ${name}`);
+    invariant(!Object.hasOwn(members, entry.stageAs), `${design.id}: supplement ${name} would replace ${entry.stageAs}, already a locked file`);
+  }
+}
+
 export function validateReferences(references) {
   invariant(references?.schemaVersion === 1, "references.json must have schemaVersion 1");
   validateHashEntry("archive", references.archive);
@@ -242,6 +263,7 @@ export function validateReferences(references) {
       default:
         throw new Error(`${design.id}: unknown source kind ${source?.kind}`);
     }
+    validateSupplements(design);
     for (const [name, entry] of Object.entries(design.entries ?? {})) {
       const files = source.files ?? source.members ?? {};
       invariant(Object.hasOwn(files, entry), `${design.id}: entry ${name} is not a locked file`);
@@ -346,9 +368,9 @@ export async function verifyReferences(references, { root = REPOSITORY_ROOT, arc
       skipped.push(`${design.id}: ${source.kind}${source.note ? ` (${source.note})` : ""}`);
       continue;
     }
-    for (const [kind, files] of [["companion", design.companions?.files ?? {}]]) {
-      for (const [name, entry] of Object.entries(files)) {
-        await checkFile(problems, `${design.id} ${kind} ${name}`, path.join(root, design.companions.root, name), entry);
+    for (const [kind, group] of [["companion", design.companions], ["supplement", design.supplements]]) {
+      for (const [name, entry] of Object.entries(group?.files ?? {})) {
+        await checkFile(problems, `${design.id} ${kind} ${name}`, path.join(root, group.root, name), entry);
       }
     }
     checked.push(design.id);
@@ -383,6 +405,11 @@ export async function stageDesign(design, { root = REPOSITORY_ROOT, stagingRoot 
     const bytes = await readZipMember(zipPath, name, expected.size);
     invariant(sha256Buffer(bytes) === expected.sha256, `${design.id} ${name}: SHA-256 drift while staging`);
     await writeLockedFile(path.join(target, name), bytes);
+  }
+  for (const [name, expected] of Object.entries(design.supplements?.files ?? {})) {
+    const bytes = await readFile(path.join(root, design.supplements.root, name));
+    invariant(bytes.length === expected.size && sha256Buffer(bytes) === expected.sha256, `${design.id} supplement ${name}: SHA-256 drift while staging`);
+    await writeLockedFile(path.join(target, expected.stageAs), bytes);
   }
   return target;
 }

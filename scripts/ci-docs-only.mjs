@@ -78,6 +78,7 @@ export function lockedFidelityPaths(cwd, treeSha) {
     if (typeof design?.source?.path === "string") locked.add(design.source.path);
     addFiles(design?.source);
     addFiles(design?.companions);
+    addFiles(design?.supplements);
   }
   return locked;
 }

@@ -7,8 +7,9 @@ import { instantiate as list } from "./z45-comments-list.generated.js";
 const ITEM = "0.0.2";
 const EMPTY = "No active discussions. Select words in a row, open a visual, or hover a row or the gap between rows to start one.";
 
-// Opening a discussion and closing the sidebar are not built yet: those
-// controls look as designed and say "Not available yet" on hover or focus.
+// Closing the sidebar, and opening a discussion that DF-58 (Z58) cannot show
+// yet, are not built: those controls look as designed and say "Not available
+// yet" on hover or focus.
 function unwired(button) {
   button.setAttribute("data-z45-unwired", "");
 }
@@ -33,8 +34,9 @@ function item(document, viewport, thread) {
   return button;
 }
 
-/** `expanded` holds the keys of the collapsible groups the reader has opened. */
-export function renderComments(document, viewport, view, expanded = new Set()) {
+/** `expanded` holds the keys of the collapsible groups the reader has opened;
+ * `openable` the threads whose discussion Z58 opens. */
+export function renderComments(document, viewport, view, expanded = new Set(), openable = new Set()) {
   const title = header(document, viewport, {
     "0.0.0.0:text": "Comments", "0.1:data-cmt-side-close": "1",
     "0.1:aria-label": "Close the sidebar. Drafts are kept.", "0.1.0:text": "✕",
@@ -71,7 +73,9 @@ export function renderComments(document, viewport, view, expanded = new Set()) {
     }
   }
   for (const el of [title, content]) {
-    for (const button of el.querySelectorAll("button")) if (!button.hasAttribute("data-cmt-grp")) unwired(button);
+    for (const button of el.querySelectorAll("button")) {
+      if (!button.hasAttribute("data-cmt-grp") && !openable.has(button.getAttribute("data-cmt-item"))) unwired(button);
+    }
   }
   return [title, content];
 }
