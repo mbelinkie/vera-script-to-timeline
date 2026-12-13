@@ -83,8 +83,8 @@ def resolve(
     if request["action"] == "resolve":
         timing = {}
         if request.get("includeTranscriptClock"):
-            clock, offset = verified_presentation_clock(cut, pin, media)
-            timing = {"transcriptClock": clock, "audioStartOffset": offset}
+            clock, verified_offset = verified_presentation_clock(cut, pin, media)
+            timing = {"transcriptClock": clock, "audioStartOffset": verified_offset}
         result = json.dumps(
             {
                 "binding": row["frameBinding"],
