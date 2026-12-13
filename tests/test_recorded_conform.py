@@ -272,6 +272,82 @@ def sample() -> dict[str, Any]:
     )
 
 
+def edited_sample(
+    data: dict[str, Any], roster: list[tuple[int, str]]
+) -> dict[str, Any]:
+    """Synthetic fresh analysis and V2 preparation, retaining original approvals.
+
+    The original source cut, said words and acoustic marks belong to the old
+    passage; regenerated positional IDs belong to the current roster. Changed
+    wording in this fixture is on the temp-voice passage (no recorded read).
+    """
+    data = copy.deepcopy(data)
+    takes, evidence = data["takes"], data["evidence"]
+    doc, deps = data["document"], data["dependencies"]
+    old_rows, old_evidence = takes["rows"], evidence["rows"]
+    old_blocks = doc["activeDraft"]["blocks"]
+    old_maps, old_descriptors = (
+        deps["narrationTimingMaps"],
+        deps["occurrenceResolutions"],
+    )
+    rows, marks, blocks, maps, descriptors = [], [], [], [], []
+    for ordinal, (old_ordinal, text) in enumerate(roster, 1):
+        index = old_ordinal - 1
+        row, sidecar = old_rows[index], old_evidence[index]
+        block, mapping = old_blocks[index], old_maps[index]
+        ident = f"row-{ordinal}"
+        take_id = f"{ident}-take-1"
+        row.update(id=ident, number=ordinal, row=ordinal, script=text)
+        sidecar.update(rowId=ident, script=text)
+        if row["suggested"] is not None:
+            row["suggested"]["takes"] = [take_id]
+            row["takes"][0].update(id=take_id, takes=[take_id])
+            sidecar["fullReads"][0]["takes"] = [take_id]
+        # This fixture uses three ASCII words; punctuation is outside the
+        # frozen word ranges, as it would be in freshly tokenized V2 text.
+        words = text.rstrip("!?.").split()
+        sidecar["scriptWords"] = [word.casefold() for word in words]
+        if block["text"] != text:
+            block["version"] += 1
+        block["text"] = text
+        cursor = 0
+        for token, timed, word in zip(
+            block["tokens"], mapping["tokens"], words, strict=True
+        ):
+            start = text.index(word, cursor)
+            end = start + len(word)
+            token.update(value=word, startOffset=start, endOffset=end)
+            timed.update(quotedText=word, startOffset=start, endOffset=end)
+            cursor = end
+        mapping.update(blockRevision=block["version"], textHash=_digest(text))
+        rows.append(row)
+        marks.append(sidecar)
+        blocks.append(block)
+        maps.append(mapping)
+        descriptors.append(old_descriptors[index])
+    takes["rows"], evidence["rows"] = rows, marks
+    doc["activeDraft"]["blocks"] = blocks
+    deps["narrationTimingMaps"], deps["occurrenceResolutions"] = maps, descriptors
+    text = "\n".join(text for _, text in roster)
+    script = text + "\n"
+    data.update(sourceScript=script.encode(), analyzedText=script)
+    digest = hashlib.sha256(script.encode()).hexdigest()
+    evidence["sourceScript"].update(sha256=digest, textSha256=digest)
+    doc["liveHeadSequence"] += 1
+    doc["liveContentHash"] = _digest(json.dumps(doc["activeDraft"], sort_keys=True))
+    metadata = deps["document"]
+    metadata.update(
+        liveHeadSequence=doc["liveHeadSequence"],
+        contentHash=doc["liveContentHash"],
+        textHash=_digest(text),
+        revision=metadata["revision"] + 1,
+    )
+    return data
+
+
+EDITED_ROSTER = [(3, "Third recorded words!"), (2, WORDS[1]), (1, WORDS[0])]
+
+
 def _snapshot(data: dict[str, Any]) -> dict[str, Any]:
     return conform_snapshot(
         data["takes"],
@@ -424,4 +500,98 @@ def test_frozen_token_offsets_must_quote_the_actual_word() -> None:
     data = sample()
     data["document"]["activeDraft"]["blocks"][0]["tokens"][0]["startOffset"] = 1
     with pytest.raises(ConformRefused, match="frozen token"):
+        _snapshot(data)
+
+
+def test_moved_punctuated_passages_use_original_approved_cut_and_current_tokens() -> (
+    None
+):
+    original = sample()
+    data = edited_sample(original, EDITED_ROSTER)
+    approval_bytes = canonical_json(data["approvals"])
+    snapshot = _snapshot(data)
+    rows = snapshot["rows"]
+    assert [row["rowId"] for row in rows] == ["row-1", "row-2", "row-3"]
+    assert [row["script"] for row in rows] == [text for _, text in EDITED_ROSTER]
+    assert [row["state"] for row in rows] == ["take", "temp_voice", "take"]
+    assert rows[0]["effectiveCut"] == {"startFrame": 180, "endFrame": 270}
+    assert rows[2]["effectiveCut"] == {"startFrame": 60, "endFrame": 120}
+    assert rows[0]["wordTiming"][0]["sourceWordIndex"] == 20
+    assert rows[2]["wordTiming"][0]["sourceWordIndex"] == 10
+    assert [row["blockId"] for row in rows] == [
+        b["id"] for b in data["document"]["activeDraft"]["blocks"]
+    ]
+    assert rows[0]["wordTiming"][0]["tokenId"] == rows[0]["frozenTokens"][0]["id"]
+    assert (
+        canonical_json(data["approvals"])
+        == approval_bytes
+        == canonical_json(original["approvals"])
+    )
+
+
+def test_confirmed_middle_deletion_does_not_insert_timing_row() -> None:
+    data = edited_sample(sample(), [(1, WORDS[0]), (3, WORDS[2])])
+    rows = _snapshot(data)["rows"]
+    assert [row["rowId"] for row in rows] == ["row-1", "row-2"]
+    assert [row["script"] for row in rows] == [WORDS[0], WORDS[2]]
+    assert rows[1]["effectiveCut"] == {"startFrame": 180, "endFrame": 270}
+    assert rows[1]["wordTiming"][0]["sourceWordIndex"] == 20
+
+
+def test_changed_current_wording_refuses_even_with_fresh_prepared_inputs() -> None:
+    data = edited_sample(
+        sample(), [(1, WORDS[0]), (2, "Other different passage"), (3, WORDS[2])]
+    )
+    with pytest.raises(ConformRefused, match="row-2: needs_another_look"):
+        _snapshot(data)
+
+
+@pytest.mark.parametrize(
+    "kind", ["ambiguous", "unproven", "wording_changed", "unknown"]
+)
+def test_unresolved_orphans_still_block_even_with_resolved_current_rows(
+    kind: str,
+) -> None:
+    report = {
+        "schemaVersion": "approved-performance/1",
+        "rows": [{"rowId": "row-1", "rowNumber": 1, "state": "temp_voice"}],
+        "orphanedDecisions": [{"rowId": "row-2", "scriptChange": {"kind": kind}}],
+    }
+    assert approval_blockers(report) == ["row-2: orphaned approval cannot be built"]
+
+
+@pytest.mark.parametrize("kind", ["removed", "superseded"])
+def test_historical_orphans_do_not_hide_current_unresolved_rows(kind: str) -> None:
+    report = {
+        "schemaVersion": "approved-performance/1",
+        "rows": [{"rowId": "row-1", "rowNumber": 1, "state": "undecided"}],
+        "orphanedDecisions": [{"rowId": "row-2", "scriptChange": {"kind": kind}}],
+    }
+    assert approval_blockers(report) == ["row-1: undecided: requires a human choice"]
+
+
+@pytest.mark.parametrize(
+    "corruption, reason",
+    [
+        ("old_script", "script changed"),
+        ("old_read", "missing or ambiguous approved word evidence"),
+        ("old_dependency", "old V2 timing identity"),
+    ],
+)
+def test_edited_roster_does_not_relax_evidence_guards(
+    corruption: str, reason: str
+) -> None:
+    old = sample()
+    data = edited_sample(old, EDITED_ROSTER)
+    if corruption == "old_script":
+        data["evidence"]["sourceScript"] = old["evidence"]["sourceScript"]
+    elif corruption == "old_read":
+        data["evidence"]["rows"][0]["fullReads"] = old["evidence"]["rows"][0][
+            "fullReads"
+        ]
+    else:
+        data["dependencies"]["narrationTimingMaps"][0] = old["dependencies"][
+            "narrationTimingMaps"
+        ][2]
+    with pytest.raises(ConformRefused, match=reason):
         _snapshot(data)

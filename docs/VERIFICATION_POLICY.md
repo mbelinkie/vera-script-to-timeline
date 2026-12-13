@@ -11,6 +11,9 @@ The working rules live in [AGENTS.md](../AGENTS.md) (simplified on 2026-11-04,
   required check is `TypeScript and Python`.
 - **Review:** one `npm run review` for code over ~50 lines or touching risky
   areas; fix real findings; no review loops.
+  CI carries a PASS when the PR's own change stays identical and every
+  catch-up merge of `main` matches Git's clean automatic merge. Conflicts
+  require fresh review. Run manually with `npm run review:carry -- <pr>`.
 - **Merge:** auto-merge when the required check passes. If `main` goes red,
   fix forward first.
 - **Evidence:** the PR (diff, short description, CI result), plus one comment

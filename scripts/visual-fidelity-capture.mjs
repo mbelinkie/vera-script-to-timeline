@@ -531,11 +531,10 @@ async function openApp(browser, appStorage, app, region, viewportName, plan) {
   return { context, page, log };
 }
 
-// #1384: /next/ publishes ready only after Z41, Z42 and Z43 run their Research reads one after
-// another, each with a 12 s timeout (read-project.js, z42-catalog.js). Under concurrent captures a
-// healthy page took ~17 s locally and longer on CI, so a 30 s wait failed locked regions. Wait past
-// the app's own chained timeouts; a page that is still not ready still fails the capture.
-export const NEXT_READY_TIMEOUT_MS = 90_000;
+// #1384, #1394: /next/ waits for the visible Library's chained Research reads or, on
+// hidden tabs, up to four 12 s session stages followed by a 60 s badge read.
+// Allow another 12 s for mounting. The wait ends as soon as the frame is ready.
+export const NEXT_READY_TIMEOUT_MS = 120_000;
 
 async function openAppState(page, app, region, viewport, viewportName, plan) {
   await page.setViewportSize({ width: viewport.width, height: viewport.height });
@@ -658,13 +657,13 @@ export function evidenceImages(source, candidate) {
 }
 
 /** Compare two captures of the same region at all three levels. */
-function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], limits = [] } = {}) {
-  const maskLimits = checkMaskLimits(left.base.png, right.base.png, limits);
+export function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], sizes = [], exactWidths = [], limits = [] } = {}) {
   const leftPng = rectangles.length ? maskRectangles(left.base.png, rectangles) : left.base.png;
   const rightPng = rectangles.length ? maskRectangles(right.base.png, rectangles) : right.base.png;
-  const pixels = compareRgba(leftPng, rightPng);
+  const pixels = compareRgba(leftPng, rightPng, { sizes, rectangles });
+  const maskLimits = checkMaskLimits(left.base.png, right.base.png, limits, { acceptedSize: pixels.acceptedSize });
   const structure = left.base.structure && right.base.structure ?
-    compareStructure(left.base.structure, right.base.structure, { ignoreProperties }) :
+    compareStructure(left.base.structure, right.base.structure, { ignoreProperties, exactWidths }) :
     { match: false, differenceCount: 1, differences: [{ property: "region root", design: Boolean(left.base.structure), app: Boolean(right.base.structure) }] };
   const routes = (left.routes ?? []).map((route, index) => {
     const other = right.routes?.[index];
@@ -687,6 +686,7 @@ function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], 
   const stable = left.base.stable && right.base.stable;
   const pass = stable && pixels.pixelIdentical && structure.match && routes.every((route) => route.pass) &&
     maskLimits.every((limit) => limit.pass);
+  // Cut (#1450): the evidence shows every one-sided strip, as on main, even for an accepted size pair.
   return { pass, stable, pixels, structure, routes, maskLimits, images: evidenceImages(leftPng, rightPng) };
 }
 

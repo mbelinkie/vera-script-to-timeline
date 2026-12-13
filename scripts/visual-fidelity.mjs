@@ -64,8 +64,36 @@ export function validateSourceLock(lock) {
   }
 }
 
-export function compareRgba(source, candidate) {
-  if (source.width !== candidate.width || source.height !== candidate.height) {
+function sizeBox(box) {
+  if (!Array.isArray(box)) return box;
+  return box.length === 2 ? { width: box[0], height: box[1] } : undefined;
+}
+
+/** The approved size difference that matches both measured sizes exactly, if any (#1449). */
+export function acceptedSize(sizes, design, app) {
+  return sizes.find((size) => {
+    const left = sizeBox(size.design);
+    const right = sizeBox(size.app);
+    return left?.width === design.width && left.height === design.height &&
+      right?.width === app.width && right.height === app.height;
+  });
+}
+
+export const inRectangles = (rectangles, x, y) =>
+  rectangles.some((r) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
+
+/**
+ * Exact RGB comparison. Different sizes fail ("sizes differ") unless an approved
+ * exception names both exact sizes (`sizes`, source = design, candidate = app).
+ * Then the images are compared top-left aligned over the larger box: the overlap
+ * exactly, and every pixel only one side has counts as changed unless one of the
+ * exception's `rectangles` covers it. A corner neither side has (narrower and
+ * taller) has nothing to compare and is skipped. No tolerance anywhere.
+ */
+export function compareRgba(source, candidate, { sizes = [], rectangles = [] } = {}) {
+  const size = source.width === candidate.width && source.height === candidate.height ?
+    undefined : acceptedSize(sizes, source, candidate);
+  if (!size && (source.width !== candidate.width || source.height !== candidate.height)) {
     return {
       geometryMatch: false,
       source: { width: source.width, height: source.height },
@@ -74,15 +102,26 @@ export function compareRgba(source, candidate) {
     };
   }
 
-  const pixels = source.width * source.height;
+  const width = Math.max(source.width, candidate.width);
+  const height = Math.max(source.height, candidate.height);
+  const pixels = width * height;
   let changedPixels = 0;
   let channelDelta = 0;
   let maxChannelDelta = 0;
   for (let pixel = 0; pixel < pixels; pixel += 1) {
+    const x = pixel % width;
+    const y = Math.floor(pixel / width);
+    const inSource = x < source.width && y < source.height;
+    const inCandidate = x < candidate.width && y < candidate.height;
+    if (!inSource || !inCandidate) {
+      if ((inSource || inCandidate) && !inRectangles(rectangles, x, y)) changedPixels += 1;
+      continue;
+    }
+    const sourceOffset = (y * source.width + x) * 4;
+    const candidateOffset = (y * candidate.width + x) * 4;
     let changed = false;
     for (let channel = 0; channel < 3; channel += 1) {
-      const offset = pixel * 4 + channel;
-      const delta = Math.abs(source.data[offset] - candidate.data[offset]);
+      const delta = Math.abs(source.data[sourceOffset + channel] - candidate.data[candidateOffset + channel]);
       channelDelta += delta;
       maxChannelDelta = Math.max(maxChannelDelta, delta);
       changed ||= delta !== 0;
@@ -93,8 +132,9 @@ export function compareRgba(source, candidate) {
   const round = (value) => Number(value.toFixed(6));
   return {
     geometryMatch: true,
-    width: source.width,
-    height: source.height,
+    ...(size ? { acceptedSize: size } : {}),
+    width,
+    height,
     pixels,
     changedPixels,
     changedPercent: round((changedPixels / pixels) * 100),
@@ -122,23 +162,34 @@ export function maskRectangles(image, rectangles) {
  * 21 pixels, each off by at most 9/255") stays measured: inside that
  * exception's own rectangles, at most `changedPixels` pixels may differ, none
  * by more than `maxChannelDelta` in any colour channel. Checked on the
- * unmasked captures, so the mask never hides more than was accepted.
+ * unmasked captures, so the mask never hides more than was accepted. With an
+ * approved exact size (#1449) the overlap is measured the same way, and a pixel
+ * only one side has counts as changed by 255.
  */
-export function checkMaskLimits(source, candidate, limits) {
-  if (source.width !== candidate.width || source.height !== candidate.height) return [];
+export function checkMaskLimits(source, candidate, limits, { acceptedSize } = {}) {
+  if (!acceptedSize && (source.width !== candidate.width || source.height !== candidate.height)) return [];
+  const width = Math.max(source.width, candidate.width);
+  const height = Math.max(source.height, candidate.height);
   return limits.map(({ id, rectangles, changedPixels: allowedPixels, maxChannelDelta: allowedDelta }) => {
     const counted = new Set();
     let maxChannelDelta = 0;
-    for (const { x, y, width, height } of rectangles) {
-      for (let row = Math.max(0, y); row < Math.min(source.height, y + height); row += 1) {
-        for (let column = Math.max(0, x); column < Math.min(source.width, x + width); column += 1) {
-          const pixel = row * source.width + column;
-          let delta = 0;
-          for (let channel = 0; channel < 3; channel += 1) {
-            delta = Math.max(delta, Math.abs(source.data[pixel * 4 + channel] - candidate.data[pixel * 4 + channel]));
+    for (const { x, y, width: boxWidth, height: boxHeight } of rectangles) {
+      for (let row = Math.max(0, y); row < Math.min(height, y + boxHeight); row += 1) {
+        for (let column = Math.max(0, x); column < Math.min(width, x + boxWidth); column += 1) {
+          const inSource = column < source.width && row < source.height;
+          const inCandidate = column < candidate.width && row < candidate.height;
+          if (!inSource && !inCandidate) continue;
+          let delta = 255;
+          if (inSource && inCandidate) {
+            const sourceOffset = (row * source.width + column) * 4;
+            const candidateOffset = (row * candidate.width + column) * 4;
+            delta = 0;
+            for (let channel = 0; channel < 3; channel += 1) {
+              delta = Math.max(delta, Math.abs(source.data[sourceOffset + channel] - candidate.data[candidateOffset + channel]));
+            }
           }
           if (delta === 0) continue;
-          counted.add(pixel);
+          counted.add(row * width + column);
           maxChannelDelta = Math.max(maxChannelDelta, delta);
         }
       }
@@ -156,7 +207,7 @@ export function checkMaskLimits(source, candidate, limits) {
  * by its design path ("div>span:0 text"), so an accepted difference on one
  * element never hides the same property on the others.
  */
-export function compareStructure(design, app, { ignoreProperties = [], limit = 40 } = {}) {
+export function compareStructure(design, app, { ignoreProperties = [], exactWidths = [], limit = 40 } = {}) {
   const ignored = new Set(ignoreProperties);
   const differences = [];
   let count = 0;
@@ -184,6 +235,8 @@ export function compareStructure(design, app, { ignoreProperties = [], limit = 4
         if (skip(property)) continue;
         const designValue = left[group]?.[key];
         const appValue = right[group]?.[key];
+        if (property === "box.width" && left.path === right.path && exactWidths.some((width) =>
+          width.path === left.path && width.design === designValue && width.app === appValue)) continue;
         if (designValue !== appValue) note({ index, path: left.path, property, design: designValue, app: appValue });
       }
     }
@@ -193,6 +246,27 @@ export function compareStructure(design, app, { ignoreProperties = [], limit = 4
 
 // ---------------------------------------------------------------------------
 // Locked references
+
+/**
+ * A supplement is a committed file a zipped design loads at run time but its
+ * handoff zip left out (r36 imports `S03 Comment Discussion r32`, #1165). It is
+ * hash-locked like a member and staged at `stageAs`, beside the design, so the
+ * design's own import finds it. It never replaces a locked member.
+ */
+export function validateSupplements(design) {
+  const supplements = design.supplements;
+  if (supplements === undefined) return;
+  invariant(design.source?.kind === "repo-zip", `${design.id}: only a zipped design can carry supplements`);
+  invariant(supplements.kind === "repo-files" && isSafeArchivePath(supplements.root ?? ""), `${design.id}: supplements need a safe repo-files root`);
+  invariant(Object.keys(supplements.files ?? {}).length > 0, `${design.id}: supplements list no files`);
+  const members = design.source.members ?? {};
+  for (const [name, entry] of Object.entries(supplements.files)) {
+    invariant(isSafeArchivePath(name), `${design.id}: unsafe supplement ${name}`);
+    validateHashEntry(`${design.id} supplement ${name}`, entry);
+    invariant(typeof entry.stageAs === "string" && isSafeArchivePath(entry.stageAs), `${design.id}: unsafe stageAs for ${name}`);
+    invariant(!Object.hasOwn(members, entry.stageAs), `${design.id}: supplement ${name} would replace ${entry.stageAs}, already a locked file`);
+  }
+}
 
 export function validateReferences(references) {
   invariant(references?.schemaVersion === 1, "references.json must have schemaVersion 1");
@@ -242,6 +316,7 @@ export function validateReferences(references) {
       default:
         throw new Error(`${design.id}: unknown source kind ${source?.kind}`);
     }
+    validateSupplements(design);
     for (const [name, entry] of Object.entries(design.entries ?? {})) {
       const files = source.files ?? source.members ?? {};
       invariant(Object.hasOwn(files, entry), `${design.id}: entry ${name} is not a locked file`);
@@ -346,9 +421,9 @@ export async function verifyReferences(references, { root = REPOSITORY_ROOT, arc
       skipped.push(`${design.id}: ${source.kind}${source.note ? ` (${source.note})` : ""}`);
       continue;
     }
-    for (const [kind, files] of [["companion", design.companions?.files ?? {}]]) {
-      for (const [name, entry] of Object.entries(files)) {
-        await checkFile(problems, `${design.id} ${kind} ${name}`, path.join(root, design.companions.root, name), entry);
+    for (const [kind, group] of [["companion", design.companions], ["supplement", design.supplements]]) {
+      for (const [name, entry] of Object.entries(group?.files ?? {})) {
+        await checkFile(problems, `${design.id} ${kind} ${name}`, path.join(root, group.root, name), entry);
       }
     }
     checked.push(design.id);
@@ -383,6 +458,11 @@ export async function stageDesign(design, { root = REPOSITORY_ROOT, stagingRoot 
     const bytes = await readZipMember(zipPath, name, expected.size);
     invariant(sha256Buffer(bytes) === expected.sha256, `${design.id} ${name}: SHA-256 drift while staging`);
     await writeLockedFile(path.join(target, name), bytes);
+  }
+  for (const [name, expected] of Object.entries(design.supplements?.files ?? {})) {
+    const bytes = await readFile(path.join(root, design.supplements.root, name));
+    invariant(bytes.length === expected.size && sha256Buffer(bytes) === expected.sha256, `${design.id} supplement ${name}: SHA-256 drift while staging`);
+    await writeLockedFile(path.join(target, expected.stageAs), bytes);
   }
   return target;
 }
@@ -509,8 +589,19 @@ export function validateExceptions(list, map) {
       `${label}: a pixel limit needs whole changedPixels and maxChannelDelta (0-255)`);
       invariant((exception.pixels.rectangles ?? []).length > 0, `${label}: a pixel limit needs rectangles to apply to`);
     }
+    const width = exception.structure?.exactWidth;
+    if (width !== undefined) {
+      invariant(exception.viewport && typeof width?.path === "string" && width.path.length > 0 &&
+        [width.design, width.app].every((value) => Number.isFinite(value) && value > 0),
+      `${label}: exactWidth needs a viewport, element path and two positive widths`);
+    }
     for (const property of exception.structure?.ignoreProperties ?? []) {
       invariant(typeof property === "string", `${label}: ignoreProperties must be strings`);
+    }
+    if (exception.size !== undefined) {
+      const whole = (box) => Number.isSafeInteger(box?.width) && box.width > 0 && Number.isSafeInteger(box?.height) && box.height > 0;
+      invariant(exception.viewport !== undefined && whole(sizeBox(exception.size?.design)) && whole(sizeBox(exception.size?.app)),
+        `${label}: size needs a viewport and both sides' exact whole-pixel sizes`);
     }
   }
   return list;
@@ -519,9 +610,12 @@ export function validateExceptions(list, map) {
 export function exceptionsFor(list, regionId, viewport) {
   const matching = list.exceptions.filter((exception) => exception.region === regionId &&
     (!exception.viewport || exception.viewport === viewport));
+  const exactWidths = matching.flatMap((entry) => entry.structure?.exactWidth ?? []);
   return {
+    ...(exactWidths.length ? { exactWidths } : {}),
     rectangles: matching.flatMap((exception) => exception.pixels?.rectangles ?? []),
     ignoreProperties: matching.flatMap((exception) => exception.structure?.ignoreProperties ?? []),
+    sizes: matching.flatMap((exception) => exception.size ? [exception.size] : []),
     ids: matching.map((exception) => exception.id),
     limits: matching.filter((exception) => exception.pixels?.limit).map((exception) => ({
       id: exception.id, rectangles: exception.pixels.rectangles, ...exception.pixels.limit,

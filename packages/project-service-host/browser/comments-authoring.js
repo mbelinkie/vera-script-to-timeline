@@ -85,7 +85,7 @@ export function mountAuthoringComments({ sidebar, root, toggle, closeButton, fee
     },
     renderActions(parent, threadId) {
       const action = activeActions.get(threadId);
-      if (action) parent.append(action.root);
+      if (action && action.root.parentNode !== parent) parent.append(action.root);
     },
     actionPending: threadId => activeActions.has(threadId),
     hasReplyDraft: threadId => {

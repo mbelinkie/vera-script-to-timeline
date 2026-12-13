@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from test_recorded_conform import sample
+from test_recorded_conform import EDITED_ROSTER, WORDS, edited_sample, sample
 from vera_timeline_agent.recorded_conform import ConformRefused
 from vera_timeline_agent.recorded_conform_cli import build_preview
 from vera_timeline_agent.recorded_word_evidence import canonical_json
@@ -276,3 +276,51 @@ def test_real_v2_compiler_accepts_valid_preview_narration_without_resolve(
     assert [r["newDurationFrames"] for r in result["rows"]] == [48, 96, 72]
     assert (output / "NOT_DELIVERABLE.txt").exists()
     assert (output / "snapshot.json").exists()
+
+
+def _write_edited_inputs(paths: dict[str, Path], data: dict[str, Any]) -> None:
+    paths["takes"].write_bytes(canonical_json(data["takes"]))
+    paths["take_script"].write_bytes(data["sourceScript"])
+    (paths["takes"].parent / "take-word-marks.json").write_bytes(
+        canonical_json(data["evidence"])
+    )
+    paths["script"].write_bytes(canonical_json(data["document"]))
+    (paths["prepared"] / "compiler-dependencies.json").write_bytes(
+        canonical_json(data["dependencies"])
+    )
+
+
+def test_edited_script_preview_preserves_approvals_and_uses_current_order(
+    tmp_path: Path,
+) -> None:
+    paths, original = _case(tmp_path)
+    approvals_path = paths["takes"].parent / "approvals.json"
+    before = approvals_path.read_bytes()
+    data = edited_sample(original, EDITED_ROSTER)
+    _write_edited_inputs(paths, data)
+    output = paths["output_root"] / "moved"
+    _invoke(paths, output, _needs_source_short)
+    rows = json.loads((output / "snapshot.json").read_bytes())["rows"]
+    assert [row["script"] for row in rows] == [text for _, text in EDITED_ROSTER]
+    assert [rows[i]["effectiveCut"]["startFrame"] for i in (0, 2)] == [180, 60]
+    assert approvals_path.read_bytes() == before
+
+
+def test_edited_script_preview_refuses_changed_wording_and_stale_evidence(
+    tmp_path: Path,
+) -> None:
+    paths, original = _case(tmp_path)
+    changed = edited_sample(
+        original, [(1, WORDS[0]), (2, "Other different passage"), (3, WORDS[2])]
+    )
+    _write_edited_inputs(paths, changed)
+    output = paths["output_root"] / "refused"
+    with pytest.raises(ConformRefused, match="row-2: needs_another_look"):
+        _invoke(paths, output, _needs_source_short)
+    assert not output.exists()
+    moved = edited_sample(original, EDITED_ROSTER)
+    moved["evidence"]["sourceScript"] = original["evidence"]["sourceScript"]
+    _write_edited_inputs(paths, moved)
+    with pytest.raises(ConformRefused, match="script changed"):
+        _invoke(paths, output, _needs_source_short)
+    assert not output.exists()

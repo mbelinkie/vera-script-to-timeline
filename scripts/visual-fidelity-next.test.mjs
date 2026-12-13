@@ -9,7 +9,8 @@ import { test } from "node:test";
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
 import { setImmediate as tick } from "node:timers/promises";
-import { LAUNCH_ARGS, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
+import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS } from "../packages/project-service-host/browser/next/z11-library-counts.js";
+import { LAUNCH_ARGS, compareCaptures, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
 import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
 
 const seeded = { origin: "http://127.0.0.1:41234", projectId: "c7120289-0914-5a17-a07c-00c5e7ce3dff", saved: { revision: 119 } };
@@ -67,13 +68,25 @@ test("a /next/ state comes from the df-lift state hooks, and an unreachable one 
   assert.equal(declared.reason, "The seeded project always has Stash items.");
 });
 
-test("the /next/ ready wait outlasts the app's three chained 12 s Research reads (#1384)", async () => {
+test("the /next/ ready wait covers visible Library reads and hidden badge reads (#1384, #1394)", async () => {
   const appReadTimeoutMs = 12_000;
   for (const file of ["read-project.js", "z42-catalog.js"]) {
     const source = await readFile(path.join(import.meta.dirname, "../packages/project-service-host/browser/next", file), "utf8");
-    assert.match(source, /AbortSignal\.timeout\(12_000\)/u, `${file} still times out a read at 12 s`);
+    if (file === "read-project.js") {
+      // #1394: the shared read closure takes an optional per-call timeout; the default stays 12 s
+      // and only the count-only badge read may raise it, capped at 60 s.
+      assert.match(source, /options\?\.timeoutMs \?\? 12_000/u, `${file} defaults a read to 12 s`);
+      assert.match(source, /AbortSignal\.timeout\(timeoutMs\)/u, `${file} still bounds every read`);
+    } else {
+      assert.match(source, /AbortSignal\.timeout\(12_000\)/u, `${file} still times out a read at 12 s`);
+    }
   }
   assert.ok(NEXT_READY_TIMEOUT_MS > 3 * appReadTimeoutMs, "ready wait exceeds the chained read timeouts");
+  // Account, parallel metadata/document, access, then the Producer-only roster.
+  for (const [role, stages] of [["Editor", 3], ["Producer", 4]]) {
+    const hiddenLibraryMs = stages * appReadTimeoutMs + LIBRARY_BADGE_COUNTS_TIMEOUT_MS;
+    assert.ok(NEXT_READY_TIMEOUT_MS > hiddenLibraryMs, `${role} needs more than ${hiddenLibraryMs} ms for capture`);
+  }
   assert.ok(Number.isFinite(NEXT_READY_TIMEOUT_MS), "a page that never becomes ready still fails");
 });
 
@@ -322,4 +335,21 @@ test("concurrent app pages keep their own clocks", async () => {
     server.closeAllConnections();
     server.close();
   }
+});
+
+test("a capture comparison uses the exception's approved size; the diff image still shows the strip (#1449)", () => {
+  const flat = (width, height) => ({ width, height, data: new Uint8Array(width * height * 4).fill(255) });
+  const capture = (png) => ({ base: { png, structure: [], stable: true }, routes: [] });
+  const size = { design: { width: 4, height: 2 }, app: { width: 4, height: 3 } };
+  const strip = { x: 0, y: 2, width: 4, height: 1 };
+  const design = capture(flat(4, 2));
+  const app = capture(flat(4, 3));
+  const accepted = compareCaptures(design, app, { sizes: [size], rectangles: [strip] });
+  assert.equal(accepted.pass, true);
+  assert.deepEqual(accepted.pixels.acceptedSize, size);
+  assert.deepEqual([...accepted.images.diff.data.subarray(8 * 4, 9 * 4)], [55, 114, 220, 255], "an accepted strip is still shown in the diff image (cut, #1450)");
+  assert.equal(compareCaptures(design, app, { rectangles: [strip] }).pixels.geometryMatch, false, "no size exception: still a size difference");
+  const wrong = compareCaptures(design, capture(flat(4, 4)), { sizes: [size], rectangles: [strip] });
+  assert.equal(wrong.pass, false, "any other size fails");
+  assert.deepEqual([...wrong.images.diff.data.subarray(8 * 4, 9 * 4)], [55, 114, 220, 255], "a rejected size still shows its extra rows");
 });

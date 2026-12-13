@@ -10,6 +10,7 @@ import { parseArgs } from "node:util";
 import { capture } from "./capture.mjs";
 import { emitFamily } from "./emit.mjs";
 import { familyMembers } from "./regenerate.mjs";
+import { driftError } from "./drift-detail.mjs";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 
 const output = path.join(REPOSITORY_ROOT, "packages/project-service-host/browser/next");
@@ -43,10 +44,9 @@ export async function emitFromSpec(spec) {
 }
 
 export async function writeFamily(family, { check = false } = {}) {
-  const drift = file => Error("Generated output drift: " + file);
   const put = async (name, contents) => {
     const file = path.join(output, name);
-    if (check) { if (await read(file) !== contents) throw drift(file); } else await writeFile(file, contents);
+    if (check) { const old = await read(file); if (old !== contents) throw driftError(file, old, contents); } else await writeFile(file, contents);
   };
   await put(family.base.file, family.base.css);
   for (const member of family.members) {
@@ -54,7 +54,7 @@ export async function writeFamily(family, { check = false } = {}) {
     if (member.css !== null) await put(member.cssFile, member.css);
     else {
       const file = path.join(output, member.cssFile);
-      if (check) { if (await read(file) !== undefined) throw drift(file); } else await unlink(file).catch(error => { if (error.code !== "ENOENT") throw error; });
+      if (check) { const old = await read(file); if (old !== undefined) throw driftError(file, old, undefined); } else await unlink(file).catch(error => { if (error.code !== "ENOENT") throw error; });
     }
   }
 }
