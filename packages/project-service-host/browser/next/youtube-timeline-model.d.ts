@@ -69,3 +69,9 @@ export function buildGeometry(model: TimelineModel | null, widthForWord: (word: 
   gapWidth?: number): TimelineGeometry | null;
 export function timeToX(geometry: TimelineGeometry | null, time: number): number | null;
 export function xToTime(geometry: TimelineGeometry | null, x: number): number | null;
+/** Display-only clipped spans; original lane item remains unchanged. */
+export function layoutLane(items: readonly TimelineLaneItem[], use: SourceSpan):
+  { item: TimelineLaneItem; startSeconds: number; endSeconds: number; row: number }[];
+/** Latch resets only on an observed paused state, never on a noisy clock tick. */
+export function endStopTransition(latched: boolean, state: ValidatedTimelineState | null):
+  { latched: boolean; pause: boolean };

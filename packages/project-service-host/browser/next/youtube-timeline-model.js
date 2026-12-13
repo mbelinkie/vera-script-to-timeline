@@ -166,3 +166,29 @@ function map(geometry, value, from0, from1, to0, to1) {
 
 export const timeToX = (geometry, time) => map(geometry, time, "t0", "t1", "x0", "x1");
 export const xToTime = (geometry, x) => map(geometry, x, "x0", "x1", "t0", "t1");
+
+// Clip retained lane spans for display only. Pack overlaps into separate rows
+// without changing the original IDs or spans (touching intervals share a row).
+export function layoutLane(items, use) {
+  const ends = [];
+  return items.filter(item => overlaps(item, use))
+    .map(item => ({ item, startSeconds: Math.max(item.startSeconds, use.startSeconds),
+      endSeconds: Math.min(item.endSeconds, use.endSeconds) }))
+    .sort((a, b) => a.startSeconds - b.startSeconds || a.endSeconds - b.endSeconds)
+    .map(span => {
+      let row = ends.findIndex(end => end <= span.startSeconds);
+      if (row === -1) row = ends.length;
+      ends[row] = span.endSeconds;
+      return { ...span, row };
+    });
+}
+
+// An observed playing session emits at most one stop. Invalid snapshots do not
+// reset the latch; only a confirmed paused state permits a new session.
+export function endStopTransition(latched, state) {
+  if (!state) return { latched, pause: false };
+  if (!state.playing) return { latched: false, pause: false };
+  const range = state.clockAvailable && playbackRange(state, state.sourceTimeSeconds);
+  const pause = !latched && !!range && state.sourceTimeSeconds >= range.endSeconds;
+  return { latched: latched || pause, pause };
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildGeometry, clampSource, overlaps, playbackRange, stepWord, timeDisplay, timeToX,
+  buildGeometry, clampSource, overlaps, layoutLane, endStopTransition, playbackRange, stepWord, timeDisplay, timeToX,
   validateTimeline, validateTimelineState, wordAction, wordAt, wordSeek, xToTime,
 } from "../browser/next/youtube-timeline-model.js";
 
@@ -152,6 +152,39 @@ describe("YouTube word timeline", () => {
     }
     expect(m.words).toEqual(original.words);
     expect(wordAt(m.words, words[99]!.startSeconds, m.use)?.id).toBe("99");
+  });
+
+  it("packs overlapping display spans while preserving retained lane anchors", () => {
+    const m = validateTimeline(input)!;
+    const items = Object.freeze([
+      Object.freeze({ id: "overlap", startSeconds: 12, endSeconds: 15 }),
+      Object.freeze({ id: "first", startSeconds: 10, endSeconds: 12.5 }),
+      Object.freeze({ id: "touch", startSeconds: 12.5, endSeconds: 13 }),
+      Object.freeze({ id: "excluded", startSeconds: 10, endSeconds: 11.1 }),
+    ]);
+    const packed = layoutLane(items, m.use);
+    expect(packed.map(({ item, row, startSeconds, endSeconds }) =>
+      [item.id, row, startSeconds, endSeconds])).toEqual([
+      ["first", 0, 11.1, 12.5], ["overlap", 1, 12, 14.6], ["touch", 0, 12.5, 13],
+    ]);
+    expect(packed[0]?.item).toBe(items[1]);
+    expect(items[0]?.endSeconds).toBe(15);
+    expect(layoutLane([], m.use)).toEqual([]);
+  });
+
+  it("requests a stop once per observed playing session, including overshoot", () => {
+    const at = (sourceTimeSeconds: number, playing = true) =>
+      validateTimelineState({ ...input, sourceTimeSeconds, playing, clockAvailable: true });
+    expect(endStopTransition(false, at(14.599))).toEqual({ latched: false, pause: false });
+    expect(endStopTransition(false, at(14.6))).toEqual({ latched: true, pause: true });
+    expect(endStopTransition(true, at(15))).toEqual({ latched: true, pause: false });
+    expect(endStopTransition(true, at(12))).toEqual({ latched: true, pause: false });
+    expect(endStopTransition(true, null)).toEqual({ latched: true, pause: false });
+    expect(endStopTransition(true, at(14.6, false))).toEqual({ latched: false, pause: false });
+    expect(endStopTransition(false, at(15))).toEqual({ latched: true, pause: true });
+    const empty = validateTimelineState({ ...input, words: [], sourceTimeSeconds: 15,
+      playing: true, clockAvailable: true });
+    expect(endStopTransition(false, empty)).toEqual({ latched: false, pause: false });
   });
 
   it("rejects malformed timing and lane items instead of silently repairing evidence", () => {
