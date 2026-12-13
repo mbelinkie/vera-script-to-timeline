@@ -41,6 +41,7 @@ describe("YouTube word timeline", () => {
     expect(wordAction(m, "c", "camera", true)).toBe(true);
     expect(wordAction(m, "d", "camera", true)).toBe(true);
     expect(wordAction(m, "c", "camera", false)).toBe(false);
+    expect(wordAction(m, "c", "other" as "camera", true)).toBe(false);
     expect(wordAction(m, "unknown", "highlight", true)).toBe(false);
   });
 
@@ -106,6 +107,10 @@ describe("YouTube word timeline", () => {
     expect(validateTimelineState({ ...state, editable: "true" })?.editable).toBe(false);
     expect(validateTimelineState({ ...state, clockAvailable: true })).toBeNull();
     expect(validateTimelineState({ ...state, playing: true })).toBeNull();
+    expect(validateTimelineState({ ...state, playing: "false" })).toBeNull();
+    expect(validateTimelineState({ ...state, clockAvailable: "false" })).toBeNull();
+    expect(validateTimelineState({ ...state, selected: { kind: "other", id: "h1" } })).toBeNull();
+    expect(validateTimelineState({ ...state, selected: { kind: "highlight", id: "" } })).toBeNull();
     expect(validateTimelineState({ ...state, sourceTimeSeconds: NaN })).toBeNull();
     expect(validateTimelineState({ ...state, sourceTimeSeconds: 16, clockAvailable: true, editable: true })?.editable).toBe(true);
   });
@@ -197,6 +202,9 @@ describe("YouTube word timeline", () => {
       { ...input, words: [first, { ...input.words[1]!, startSeconds: 11.3 }, ...input.words.slice(2)] },
       { ...input, words: [input.words[1], first, ...input.words.slice(2)] },
       { ...input, words: [{ ...first, text: " " }, ...input.words.slice(1)] },
+      { ...input, words: [{ ...first, id: "" }, ...input.words.slice(1)] },
+      { ...input, words: [{ ...first, startSeconds: 9 }, ...input.words.slice(1)] },
+      { ...input, holds: [{ ...input.holds[0], label: "" }] },
       { ...input, words: [{ ...first, startSeconds: NaN }, ...input.words.slice(1)] },
       { ...input, words: [{ ...first, endSeconds: first.startSeconds }, ...input.words.slice(1)] },
       { ...input, words: input.words.slice(0, -1) },
