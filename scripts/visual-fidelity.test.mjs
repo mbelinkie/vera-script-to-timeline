@@ -15,6 +15,8 @@ import {
   exceptionsFor,
   loadFidelityInputs,
   maskRectangles,
+  stageDesign,
+  validateSupplements,
   validateArchiveEntries,
   validateExceptions,
   validateRegionMap,
@@ -152,6 +154,51 @@ test("the hash check fails on a tampered design file", async (t) => {
 
   await rm(main);
   assert.match((await verifyReferences(only, { root })).problems.join("\n"), /table-card Main\.dc\.html: missing/);
+});
+
+test("r36 stages its comment discussion supplement where its dc-import resolves it, hash-checked (#1165)", async (t) => {
+  const { references } = await loadFidelityInputs();
+  const r36 = references.designs.find((design) => design.id === "s03-r36");
+  const supplement = r36.supplements;
+  assert.equal(supplement.kind, "repo-files");
+  assert.equal(supplement.root, "docs/prototypes/issue-59/r36/supplement");
+  const file = supplement.files["S03 Comment Discussion r32.dc.html"];
+  assert.equal(file.sha256, "d1c0ccc1faa8da805ecae3ef331cbb34e88d5b61d34c0faf3896468ed31ed45c");
+  assert.equal(file.stageAs, "issue-59-r36-handoff/source/S03 Comment Discussion r32.dc.html");
+  // The design file that imports it is still the locked zip member.
+  assert.ok(Object.hasOwn(r36.source.members, "issue-59-r36-handoff/source/S03 Integrated Authoring r36.dc.html"));
+
+  const stagingRoot = await mkdtemp(path.join(os.tmpdir(), "vera-fidelity-stage-"));
+  t.after(() => rm(stagingRoot, { recursive: true, force: true }));
+  const staged = await stageDesign(r36, { stagingRoot });
+  const bytes = await readFile(path.join(staged, file.stageAs));
+  const committed = await readFile(path.join(REPOSITORY_ROOT, supplement.root, "S03 Comment Discussion r32.dc.html"));
+  assert.ok(bytes.equals(committed));
+
+  // A tampered supplement is refused while staging.
+  const root = await mkdtemp(path.join(os.tmpdir(), "vera-fidelity-supp-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, path.dirname(r36.source.path)), { recursive: true });
+  await writeFile(path.join(root, r36.source.path), await readFile(path.join(REPOSITORY_ROOT, r36.source.path)));
+  await mkdir(path.join(root, supplement.root), { recursive: true });
+  const tampered = new Uint8Array(committed);
+  tampered[tampered.length - 2] ^= 1;
+  await writeFile(path.join(root, supplement.root, "S03 Comment Discussion r32.dc.html"), tampered);
+  await assert.rejects(stageDesign(r36, { root, stagingRoot: path.join(stagingRoot, "t") }), /SHA-256 drift while staging/);
+  const verified = await verifyReferences({ ...references, designs: [{ ...r36, carries: [] }] }, { root });
+  assert.match(verified.problems.join("\n"), /s03-r36 supplement S03 Comment Discussion r32\.dc\.html: SHA-256 drift/);
+});
+
+test("a supplement may not stage over a locked member or outside the design", () => {
+  const references = JSON.parse(JSON.stringify(fixtureReferences()));
+  references.designs[1].source = { kind: "repo-zip", path: "z.zip", size: 1, sha256: "c".repeat(64), members: { "a.dc.html": { size: 1, sha256: "a".repeat(64) } } };
+  const base = { kind: "repo-files", root: "s", files: { "b.dc.html": { size: 1, sha256: "b".repeat(64), stageAs: "b.dc.html" } } };
+  references.designs[1].supplements = base;
+  assert.doesNotThrow(() => validateSupplements(references.designs[1]));
+  references.designs[1].supplements = { ...base, files: { "b.dc.html": { ...base.files["b.dc.html"], stageAs: "a.dc.html" } } };
+  assert.throws(() => validateSupplements(references.designs[1]), /already a locked file/);
+  references.designs[1].supplements = { ...base, files: { "b.dc.html": { ...base.files["b.dc.html"], stageAs: "../b.dc.html" } } };
+  assert.throws(() => validateSupplements(references.designs[1]), /unsafe/);
 });
 
 function fixtureReferences() {
