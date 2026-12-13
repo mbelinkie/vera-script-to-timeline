@@ -1,0 +1,159 @@
+/* global document */
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+
+const frame = "#next-frame";
+
+// Fixture creation and readback go through the enrolled seed page, never /next/.
+async function fixture(page, pathname, method = "GET", body) {
+  const result = await page.evaluate(async ({ pathname, method, body }) => {
+    const headers = { "X-VERA-Authoring": "1",
+      "X-VERA-Session": globalThis.localStorage.getItem("vera.authoring.sessionProof") ?? "" };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const response = await globalThis.fetch(pathname, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: response.status, body: await response.json() };
+  }, { pathname, method, body });
+  assert.ok(result.status >= 200 && result.status < 300, method + " " + pathname + ": " + result.status + " " + JSON.stringify(result.body));
+  return result.body;
+}
+
+const menuItems = next => next.locator("#next-page-scroller [data-cmt-rm] [data-cmt-rm-item]").evaluateAll(items =>
+  items.map(item => [item.getAttribute("data-cmt-rm-item"), item.children[0].textContent, item.children[1].textContent,
+    item.hasAttribute("data-z57-unwired")]));
+const focused = next => next.evaluate(() => document.activeElement?.getAttribute("data-cmt-rm-item") ??
+  document.activeElement?.id ?? document.activeElement?.getAttribute("data-undo"));
+// Settled: the writer is idle on a saved revision newer than `from`.
+async function savedAfter(next, from) {
+  await next.waitForFunction(from => {
+    const state = globalThis.z57Edits();
+    return state.message || state.save === "saved" && state.revision > from;
+  }, from, { timeout: 15_000 });
+  assert.equal(await next.evaluate(() => globalThis.z57Edits().message), "");
+}
+
+export default {
+  id: "z57-stash-actions",
+  async afterLoad({ next }) {
+    // The seeded session is an enrolled local Producer: every row's ⋯ is wired, none is open.
+    assert.equal(await next.locator("#z20-script [data-rowmenu][data-z20-unwired]").count(), 0);
+    assert.ok(await next.locator('#z20-script [data-rowmenu][aria-expanded="false"]').count() > 0);
+    assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
+  },
+  // Stashing writes, so it runs on a copy of the seeded script; the seed itself stays unchanged.
+  async afterStates({ next, page, origin, saved: seed }) {
+    const copyId = randomUUID();
+    const copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
+    copy.id = randomUUID();
+    await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
+      clientRequestId: randomUUID(), document: copy });
+    const original = await fixture(page, `/authoring/projects/${copyId}/document`);
+    const row = original.document.activeDraft.blocks.find(block => block.type === "narration" && !block.plainDirection && block.text.length > 20);
+    await next.setViewportSize({ width: 1280, height: 800 });
+    await next.goto(origin + "/next/?project=" + copyId + "&z11-state=stash");
+    await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+    await next.evaluate(async () => { globalThis.z57Edits = (await import("/next/app.js")).currentEdits; });
+    const button = next.locator(`#z20-script [data-rowmenu="${row.id}"]`);
+    const rowMenuId = "rm-" + row.id.replace(/[^A-Za-z0-9_-]/gu, "_");
+
+    // The ⋯ opens r36's menu: Stash first and focused; the rest not wired yet.
+    await button.focus();
+    await next.keyboard.press("Enter");
+    assert.equal(await button.getAttribute("aria-expanded"), "true");
+    assert.deepEqual(await menuItems(next), [
+      ["stash", "Stash", "Leaves the script and build. Returns as a row (edited).", false],
+      ["music", "Add audio bed starting in this row", "", true],
+      ["delete", "Delete row", "Asks first.", true],
+      ["range", "Select range", "This row starts the range; the next row you choose in this section ends it.", true],
+    ]);
+    assert.equal(await focused(next), "stash");
+    await next.keyboard.press("ArrowUp");
+    assert.equal(await focused(next), "range");
+    await next.keyboard.press("ArrowDown");
+    assert.equal(await focused(next), "stash");
+
+    // An unwired action does nothing; Escape closes and puts focus back on the ⋯.
+    await next.locator('[data-cmt-rm-item="delete"]').click();
+    assert.equal(await next.locator("[data-cmt-rm]").count(), 1);
+    await next.keyboard.press("Escape");
+    assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
+    assert.equal(await button.getAttribute("aria-expanded"), "false");
+    assert.equal(await focused(next), rowMenuId);
+
+    // Leaving the menu for editable prose must release the arrow keys.
+    const prose = next.locator(`[data-prose="${row.id}"]`);
+    await button.click();
+    await prose.focus();
+    await next.keyboard.press("ArrowDown");
+    assert.ok(await prose.evaluate(element => element === document.activeElement));
+    assert.equal(await button.getAttribute("aria-expanded"), "false");
+
+    // Clicking the trigger a second time closes the menu without reopening it.
+    await button.click();
+    await button.click();
+    assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
+
+    // A press outside closes it too.
+    await button.click();
+    assert.equal(await next.locator("[data-cmt-rm]").count(), 1);
+    await next.mouse.click(600, 120);
+    assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
+
+    // Stash: the row leaves the script for Stash, saved as one Undo step.
+    const from = await next.evaluate(() => globalThis.z57Edits().revision);
+    await button.click();
+    await next.locator('[data-cmt-rm-item="stash"]').click();
+    await savedAfter(next, from);
+    const head = await fixture(page, `/authoring/projects/${copyId}/document`);
+    assert.ok(!head.document.activeDraft.blocks.some(block => block.id === row.id));
+    assert.ok(head.document.stash.some(bundle => bundle.rows.some(saved => saved.id === row.id)));
+    await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).waitFor({ state: "detached" });
+    await next.locator(`[data-df-family="z44-stash"] [data-sitem="${row.id}"]`).waitFor();
+    const title = await next.locator("#next-z11-row2 [data-undo]").getAttribute("title");
+    assert.match(title, /^Undo Stash “.+” \(Cmd\/Ctrl\+Z\)$/u);
+    await next.waitForFunction(() => document.activeElement?.hasAttribute("data-undo"));
+
+    // Undo puts it back exactly, with focus on its ⋯ again.
+    await next.keyboard.press("ControlOrMeta+z");
+    await savedAfter(next, head.revision);
+    const restored = await fixture(page, `/authoring/projects/${copyId}/document`);
+    assert.deepEqual(restored.document, original.document);
+    await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).waitFor();
+    await next.waitForFunction(id => document.activeElement?.id === id, rowMenuId);
+
+    // Crossing the compact breakpoint rebuilds the page scroller; every ⋯ still opens its menu there.
+    await next.setViewportSize({ width: 1024, height: 768 });
+    await next.locator('#z20-script [data-df-variant="1024x768"]').first().waitFor();
+    await button.click();
+    assert.equal(await next.locator("#next-page-scroller [data-cmt-rm]").count(), 1);
+    assert.equal(await focused(next), "stash");
+    await next.keyboard.press("Escape");
+    // A menu open while the viewport changes closes rather than being left behind.
+    await button.click();
+    await next.setViewportSize({ width: 1280, height: 800 });
+    await next.locator('#z20-script [data-df-variant="1280x800"]').first().waitFor();
+    assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
+    assert.equal(await button.getAttribute("aria-expanded"), "false");
+
+    // Typing, then clicking a ⋯: leaving the prose redraws the page under the press,
+    // and the menu still opens on the redrawn ⋯ with Stash focused.
+    const typed = await next.evaluate(() => globalThis.z57Edits().revision);
+    await prose.focus();
+    await prose.evaluate(element => {
+      const range = element.ownerDocument.createRange();
+      range.selectNodeContents(element);
+      range.collapse(false);
+      element.ownerDocument.getSelection().removeAllRanges();
+      element.ownerDocument.getSelection().addRange(range);
+    });
+    await next.keyboard.type(" ahoy");
+    await savedAfter(next, typed);
+    await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).click();
+    await next.locator("#next-page-scroller [data-cmt-rm]").waitFor({ timeout: 5_000 });
+    await next.waitForFunction(() => document.activeElement?.getAttribute("data-cmt-rm-item") === "stash");
+    assert.equal(await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).getAttribute("aria-expanded"), "true");
+    await next.keyboard.press("Escape");
+
+    await next.goto(origin + "/next/?project=" + seed.document.projectId);
+    await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+  },
+};

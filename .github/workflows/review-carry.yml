@@ -1,0 +1,48 @@
+# Carry a review PASS over a catch-up merge of main (Producer, 2026-12-11,
+# #1456). The rule and its limits are in scripts/review-carry.mjs. Run it by
+# hand (Actions tab, or `npm run review:carry -- <pr>`) when the PASS landed
+# after the merge was pushed.
+name: Review carry-over
+
+on:
+  pull_request:
+    types: [synchronize]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Pull request number
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: review-carry-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  carry:
+    name: Carry review over a main merge
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      # Main's copy of the script, never the PR's: the token can post the
+      # required review status. The script fetches the PR head itself.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Carry the PASS if only main was merged in
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR: ${{ github.event.pull_request.number || inputs.pr }}
+        run: |
+          if [ ! -f scripts/review-carry.mjs ]; then
+            echo "main has no review carry-over script yet"; exit 0
+          fi
+          node scripts/review-carry.mjs "$PR"
