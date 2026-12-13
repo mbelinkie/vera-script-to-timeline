@@ -12,7 +12,7 @@ from time import monotonic
 from typing import Any
 
 from .build_compiler_bridge import invoke_bridge
-from .build_jobs import BuildJobError, publish_immutable_output
+from .build_jobs import BuildJobError, NeedsAction, publish_immutable_output
 from .build_stage_receipt import canonical_json, hash_file
 from .build_timeline_once import _companion
 from .media_preparation import MediaPreparationError, MediaTools
@@ -30,6 +30,7 @@ from .prep_media_inputs import (
     prepare_cut_inputs,
     prepare_still_inputs,
     read_json_object,
+    refuse_blurred_background,
 )
 from .prep_media_research_still import (
     KeptStillReader,
@@ -355,6 +356,7 @@ def prepare_project(
     dependencies = read_json_object(dependency_path)
     if dependencies.get("schemaVersion") != "compiler-dependencies/v2":
         raise ValueError("Prep Media requires v2 compiler settings")
+    refuse_blurred_background(dependencies)
     if speech_cuts and dependencies["compiler"]["version"] == "compiler/v2":
         dependencies["compiler"]["version"] = "compiler/v2-speech-cuts"
     # Builds frozen here retain readable citation text in their report. Builds
@@ -425,7 +427,16 @@ def prepare_project(
     root.mkdir(exist_ok=True)
     key = identity_hash(
         {
-            "version": 4 if _narrated_research_occurrences(raw_document) else 3,
+            "version": (
+                5
+                if dependencies.get("authoringDefaults", {})
+                .get("imageBackground", {})
+                .get("mode")
+                == "solid"
+                else 4
+                if _narrated_research_occurrences(raw_document)
+                else 3
+            ),
             "document": raw_document,
             "dependencies": dependencies,
             "preparations": preparations,
@@ -737,6 +748,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     except (
         BuildJobError,
+        NeedsAction,
         OSError,
         KeyError,
         ValueError,

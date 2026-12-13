@@ -56,6 +56,12 @@ The sources are kept in three ways:
   `~/.local/share/vera/design-archive/claude-design-export-2026-12-03.zip`.
   Research r14 is cited this way; it belongs in the Research repository.
 
+A zipped design can also carry **supplements**: committed files it loads at run
+time that its handoff zip left out. They are hash-locked like members and staged
+beside the design at `stageAs`, so the design's own import finds them; they can
+never replace a locked member. r36 has one: `S03 Comment Discussion r32`, the
+comment discussion view (`docs/prototypes/issue-59/r36/supplement`, #1165).
+
 Some locked files are Markdown under `docs/`: the two export `README.md` files,
 and `S03 spec.md` and `S03 design decisions.md` in `docs/prototypes/issue-125/r29/`.
 A change to any locked path always takes the full CI route, so `fidelity:verify`
@@ -138,6 +144,20 @@ An exception (`exceptions.json`):
 ```
 
 There are no tolerances. An exception's rectangles are the only masks.
+
+An approved size difference (#1449) adds, with a `viewport`,
+`"size": { "design": { "width": 300, "height": 120 }, "app": { "width": 300, "height": 135 } }`.
+The equivalent compact form is `"size": { "design": [300, 120], "app": [300, 135] }`.
+Each pair is exactly two positive integers in width, height order. The region
+and viewport must both match. A size grants no pixel mask on its own.
+Only when the design and app captures measure exactly these sizes are they
+compared: top-left aligned over the larger box, the overlap exactly, and every
+pixel only one side has counts as changed unless the exception's rectangles
+cover it. Any other size, or no such exception, still fails as a size difference.
+A corner outside both captures contributes no changes to the verdict.
+A pixel `limit` on the same region is still measured over the overlap, and a
+pixel only one side has counts as changed by 255.
+
 For a single measured glyph width (#1463), `structure.exactWidth` requires a
 viewport, a `path` common to both elements and exact numeric `design` and `app`
 widths. Only that ordered pair of `box.width` values may differ. Text, other
