@@ -3846,17 +3846,17 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     expect(await (await post()).json()).toMatchObject({ transcriptTiming: null,
       presentationTiming: { status: "unavailable", reason: "unmatched_transcript" } });
     workspace.transcriptVersionId = clock.transcriptVersionId;
-    h.fake.state.visible = false;
+    h.fake.state.clipStatus = 403;
     expect((await post()).status).toBe(403);
-    h.fake.state.visible = true;
+    h.fake.state.clipStatus = 0;
     const confirm = h.fake.catalog.matchedCutTranscript.bind(h.fake.catalog);
     h.fake.catalog.matchedCutTranscript = async (...args) => {
       const verified = await confirm(...args);
-      h.fake.state.visible = false;
+      h.fake.state.clipStatus = 403;
       return verified;
     };
     expect((await post()).status).toBe(403);
-    h.fake.state.visible = true;
+    h.fake.state.clipStatus = 0;
     h.fake.catalog.matchedCutTranscript = confirm;
     h.projects.mockResolvedValueOnce(Response.json(f.head))
       .mockResolvedValueOnce(Response.json({ ...f.head, revision: 8 }));
