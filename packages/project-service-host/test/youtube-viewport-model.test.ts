@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   anchorAt, center, clampView, clientPoint, fitHorizontal, fitRects, panBy, project,
   rectCenter, rectOnPage, rectUnion, revealRect, resizeView, safeBounds, unproject,
-  validPage, validRect, validTransform, zoomAt,
+  validPage, validRect, validTransform, zoomAt, wheelPixels, pinchMetrics,
 } from "../browser/next/youtube-viewport-model.js";
 import type { Bounds, Point, Rect, Transform } from "../browser/next/youtube-viewport-model.js";
 
@@ -167,5 +167,34 @@ describe("YouTube source viewport framing", () => {
     const narrow = fitRects(frames, page, collapsed)!;
     expect(narrow.scale).toBe(.15);
     expect(clampView(narrow, page, collapsed)).toEqual(narrow);
+  });
+});
+
+describe("YouTube source viewport gesture helpers", () => {
+  it("converts pixel, line, page, diagonal and shifted wheel input", () => {
+    expect(wheelPixels(12, -30, 0, false, 500)).toEqual({ x: 12, y: -30 });
+    expect(wheelPixels(0, 3, 1, true, 500)).toEqual({ x: 48, y: 0 });
+    expect(wheelPixels(2, -1, 2, false, 500)).toEqual({ x: 1000, y: -500 });
+    expect(wheelPixels(5, 0, 0, true, 500)).toEqual({ x: 5, y: 0 });
+    expect(wheelPixels(0, 1, 3, false, 500)).toBeNull();
+    expect(wheelPixels(0, NaN, 0, false, 500)).toBeNull();
+    expect(wheelPixels(0, 1, 0, false, 0)).toBeNull();
+    expect(wheelPixels(0, Number.MAX_VALUE, 2, false, 500)).toBeNull();
+  });
+
+  it("anchors moving two-touch centroid and rejects degenerate touch pairs", () => {
+    const a = Object.freeze({ x: 300, y: 200 });
+    const b = Object.freeze({ x: 380, y: 260 });
+    const start = pinchMetrics(a, b)!;
+    expect(start).toEqual({ midpoint: { x: 340, y: 230 }, distance: 100 });
+    const t = anchorAt({ x: 600, y: 1700 }, start.midpoint, 2, page, bounds)!;
+    const next = pinchMetrics({ x: 320, y: 160 }, { x: 480, y: 280 })!;
+    const anchor = unproject(t, start.midpoint)!;
+    const z = anchorAt(anchor, next.midpoint, t.scale * next.distance / start.distance, page, bounds)!;
+    expect(z.scale).toBe(4);
+    nearPoint(project(z, anchor)!, next.midpoint);
+    expect(pinchMetrics(a, a)).toBeNull();
+    expect(pinchMetrics(a, null)).toBeNull();
+    expect(pinchMetrics(a, { x: Infinity, y: 0 })).toBeNull();
   });
 });

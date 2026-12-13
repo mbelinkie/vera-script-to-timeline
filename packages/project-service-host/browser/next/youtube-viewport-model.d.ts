@@ -27,3 +27,6 @@ export function fitHorizontal(page: Page, b: Bounds | null): Transform | null;
 export function rectUnion(rects: readonly Rect[]): Rect | null;
 export function fitRects(rects: readonly Rect[], page: Page, b: Bounds | null, padding?: number): Transform | null;
 export function revealRect(t: Transform, r: Rect, page: Page, b: Bounds | null, padding?: number): Transform | null;
+export function wheelPixels(dx: number, dy: number, mode: number, shift: boolean,
+  viewportHeight: number): Point | null;
+export function pinchMetrics(a: Point | null, b: Point | null): { midpoint: Point; distance: number } | null;

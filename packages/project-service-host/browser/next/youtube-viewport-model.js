@@ -158,3 +158,18 @@ export function revealRect(t, r, page, b, padding = 20) {
   const dy = tl.y < inner.top ? inner.top - tl.y : br.y > inner.bottom ? inner.bottom - br.y : 0;
   return panBy(t, { x: dx, y: dy }, page, b);
 }
+
+// Wheel delta modes are CSS pixels, lines, or pages. Shift converts a
+// vertical-only wheel to horizontal without double-counting native deltaX.
+export function wheelPixels(dx, dy, mode, shift, viewportHeight) {
+  if (!finite(dx, dy, viewportHeight) || viewportHeight <= 0 || ![0, 1, 2].includes(mode)) return null;
+  const factor = mode === 1 ? 16 : mode === 2 ? viewportHeight : 1;
+  return shift && dx === 0 ? point(dy * factor, 0) : point(dx * factor, dy * factor);
+}
+
+export function pinchMetrics(a, b) {
+  if (!validPoint(a) || !validPoint(b)) return null;
+  const midpoint = point(a.x / 2 + b.x / 2, a.y / 2 + b.y / 2);
+  const distance = Math.hypot(b.x - a.x, b.y - a.y);
+  return midpoint && finite(distance) && distance > 0 ? { midpoint, distance } : null;
+}
