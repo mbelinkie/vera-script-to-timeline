@@ -1,3 +1,4 @@
+/* global structuredClone, Response, URLSearchParams */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { commentPanelView, firstLast } from "../../packages/project-service-host/browser/next/z45-comments-model.js";
@@ -152,5 +153,25 @@ test("Z45 GET projection is explicit, authorized, same-revision and distinct fro
         assert.doesNotMatch(JSON.stringify(result), /Saved message|private-replay/);
       }
     }
+  }
+});
+
+test("only the thread list needs the signed-in measurement browser", async () => {
+  const { stateHook } = await import("./z45-comments.measure-state.mjs");
+  const list = { id: "s03.dfz-z45-comments.comments" };
+  assert.ok(stateHook.matches(list));
+  assert.equal(stateHook.plan(list).signedIn, true);
+  assert.ok(!stateHook.plan({ id: "s03.dfz-z45-comments.header" }).signedIn);
+});
+
+test("count-only approval cannot hide wrong, missing or extra metadata", async () => {
+  const { stateHook } = await import("./z45-comments.measure-state.mjs");
+  const plan = stateHook.plan({ id: "s03.dfz-z45-comments.comments" });
+  const expected = [2,3,2,1,1,1,1,2].map(n => n === 1 ? "1 comment" : n + " comments");
+  const check = values => plan.verify({ page: { locator: () => ({ allTextContents: async () => values }) } });
+  await check(expected);
+  for (const values of [[], expected.slice(1), [...expected, "1 comment"],
+    expected.with(0, "3 comments"), expected.with(7, "2 comments · last @someone")]) {
+    await assert.rejects(check(values));
   }
 });

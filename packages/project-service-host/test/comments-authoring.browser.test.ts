@@ -663,6 +663,73 @@ it("#1070 F2: a peer card discussion requires explicit draft transfer and a sepa
   });
 }, 180_000);
 
+it("#995 a peer reply refresh keeps the active composer attached and Post reply focused", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const editor = await open("editor");
+    const viewer = await open("viewer");
+    await commentOnCard(editor.page, ids[0]!);
+    await post(editor.page, "Initial peer-refresh discussion");
+    const threadId = (await view(h, projectId)).threads[0]!.id;
+
+    await openList(viewer.page);
+    const viewerThread = panel(viewer.page).locator('[data-comment-thread="' + threadId + '"]');
+    await expect.poll(() => viewerThread.count(), wait).toBe(1);
+    await viewerThread.click();
+    const replyBody = "Keep this reply draft during the peer refresh";
+    await panel(viewer.page).getByRole("textbox").fill(replyBody);
+    const postReply = panel(viewer.page).getByRole("button", { name: "Post reply", exact: true });
+    await postReply.focus();
+    expect(await postReply.evaluate(el => el === document.activeElement)).toBe(true);
+    await viewer.page.evaluate(() => {
+      const root = document.querySelector("#comments-panel")!;
+      const state = window as unknown as {
+        composerHost: HTMLElement;
+        composerTextarea: HTMLTextAreaElement;
+        composerRemoved: boolean;
+        composerObserver: MutationObserver;
+      };
+      state.composerHost = root.querySelector(".comments-panel__composer")!;
+      state.composerTextarea = state.composerHost.querySelector("textarea")!;
+      state.composerRemoved = false;
+      state.composerObserver = new MutationObserver(records => {
+        for (const record of records) for (const removed of record.removedNodes) {
+          if (removed === state.composerHost || removed.contains(state.composerHost)) state.composerRemoved = true;
+        }
+      });
+      state.composerObserver.observe(root, { childList: true, subtree: true });
+    });
+
+    await openList(editor.page);
+    await panel(editor.page).locator('[data-comment-thread="' + threadId + '"]').click();
+    await post(editor.page, "Peer reply arrived", true);
+    await expect.poll(() => panel(viewer.page).locator(".comments-panel__messages").innerText(), wait)
+      .toContain("Peer reply arrived");
+
+    const state = await viewer.page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => {
+      const root = document.querySelector("#comments-panel")!;
+      const h = window as unknown as {
+        composerHost: HTMLElement; composerTextarea: HTMLTextAreaElement;
+        composerRemoved: boolean; composerObserver: MutationObserver;
+      };
+      const post = [...root.querySelectorAll("button")].find(button => button.textContent === "Post reply");
+      h.composerObserver.disconnect();
+      resolve({
+        removed: h.composerRemoved,
+        hostConnected: h.composerHost.isConnected,
+        textareaConnected: h.composerTextarea.isConnected,
+        sameTextarea: root.querySelector(".comments-panel__composer textarea") === h.composerTextarea,
+        postReplyFocused: document.activeElement === post,
+        draft: h.composerTextarea.value,
+      });
+    })));
+    expect(state).toEqual({
+      removed: false, hostConnected: true, textareaConnected: true, sameTextarea: true,
+      postReplyFocused: true, draft: replyBody,
+    });
+    expect([...editor.errors, ...viewer.errors]).toEqual([]);
+  });
+}, 180_000);
+
 it("#786 review: Undo keys typed into a comment reply never undo a Sorting move", async () => {
   await withReview(async (_h, { ids }, open) => {
     const { page, errors } = await open("editor");
