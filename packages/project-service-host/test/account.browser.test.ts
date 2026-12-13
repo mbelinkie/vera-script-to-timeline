@@ -138,12 +138,13 @@ it("Chromium: account roles, Producer management, demotion/discard/promotion wit
     const accessHeld = new Promise<void>(resolve => { releaseAccess = resolve; });
     const accessStarted = new Promise<void>(resolve => { accessArrived = resolve; });
     let delayAccess = true;
+    let freshAccessReads = 0;
     await editor.route(accessPath, async route => {
       if (delayAccess) {
         delayAccess = false;
         accessArrived();
         await accessHeld;
-      }
+      } else { freshAccessReads++; }
       await route.continue();
     });
     try {
@@ -151,7 +152,16 @@ it("Chromium: account roles, Producer management, demotion/discard/promotion wit
       await visible(editor, "#account-notice");
       await accessStarted;
       expect(JSON.stringify((await h.documents.getDocument(h.projectId, h.actors.owner!)).document)).not.toContain("OLD LEASE TEXT");
-      await editor.getByRole("button", { name: "Discard unsaved edits" }).click();
+      const readsBeforeDiscard = freshAccessReads;
+      const freshAccess = editor.waitForResponse(response =>
+        response.url().endsWith(`/authoring/projects/${h.projectId}/access`) &&
+        response.request().method() === "GET" && response.status() === 200, { timeout: 15_000 });
+      await Promise.all([freshAccess, editor.getByRole("button", { name: "Discard unsaved edits" }).click()]);
+      // F4: recovery must finish while the pre-discard read is still held.
+      expect(freshAccessReads).toBeGreaterThan(readsBeforeDiscard);
+      await editor.locator("#account-notice").waitFor({ state: "hidden", timeout: 15_000 });
+      await visible(editor, '[data-narration-editor]');
+      expect(await editor.locator("#script-rows").innerText()).not.toContain("OLD LEASE TEXT");
     } finally {
       releaseAccess();
       // Drain in-flight handlers before the page can reload or close.
