@@ -33,10 +33,11 @@ export function sortingAddress(href) {
 
 /** Row 2's Sort rows, wired: it opens the Sorting list. Re-applied after every row 2 render. */
 export function decorateSortRows(root) {
-  const button = root.querySelector("[data-otosort]");
-  if (!button) return;
-  button.removeAttribute("data-z11-unwired");
-  button.setAttribute("data-z56-sort", "");
+  // `root` is row 2's host; the rendered row is its child.
+  for (const button of [...root.children].flatMap(row => [...row.querySelectorAll("[data-otosort]")])) {
+    button.removeAttribute("data-z11-unwired");
+    button.setAttribute("data-z56-sort", "");
+  }
 }
 
 const markers = ["data-orow", "data-ogutter", "data-oselmark", "data-ohandle", "data-oslot", "data-obody", "data-otext",
