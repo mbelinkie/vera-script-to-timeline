@@ -157,6 +157,12 @@ cover it. Any other size, or no such exception, still fails as a size difference
 A corner outside both captures contributes no changes to the verdict.
 A pixel `limit` on the same region is still measured over the overlap, and a
 pixel only one side has counts as changed by 255.
+
+For a single measured glyph width (#1463), `structure.exactWidth` requires a
+viewport, a `path` common to both elements and exact numeric `design` and `app`
+widths. Only that ordered pair of `box.width` values may differ. Text, other
+properties and pixels are checked separately.
+
 An `ignoreProperties` entry is region-wide (`"text"`) or names one element by
 its path in the design's structure (`"div>div:3>button:1 aria.aria-label"`);
 prefer the scoped form, so the same property on other elements is still

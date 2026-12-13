@@ -657,13 +657,13 @@ export function evidenceImages(source, candidate) {
 }
 
 /** Compare two captures of the same region at all three levels. */
-export function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], sizes = [], limits = [] } = {}) {
+export function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], sizes = [], exactWidths = [], limits = [] } = {}) {
   const leftPng = rectangles.length ? maskRectangles(left.base.png, rectangles) : left.base.png;
   const rightPng = rectangles.length ? maskRectangles(right.base.png, rectangles) : right.base.png;
   const pixels = compareRgba(leftPng, rightPng, { sizes, rectangles });
   const maskLimits = checkMaskLimits(left.base.png, right.base.png, limits, { acceptedSize: pixels.acceptedSize });
   const structure = left.base.structure && right.base.structure ?
-    compareStructure(left.base.structure, right.base.structure, { ignoreProperties }) :
+    compareStructure(left.base.structure, right.base.structure, { ignoreProperties, exactWidths }) :
     { match: false, differenceCount: 1, differences: [{ property: "region root", design: Boolean(left.base.structure), app: Boolean(right.base.structure) }] };
   const routes = (left.routes ?? []).map((route, index) => {
     const other = right.routes?.[index];
