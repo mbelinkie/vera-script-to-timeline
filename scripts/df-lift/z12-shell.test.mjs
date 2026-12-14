@@ -23,7 +23,7 @@ const receipt = (document) => ({ project: { projectId: "synthetic-project", titl
 const draftDom = {
   createTextNode: (text) => ({ text }),
   createElementNS: (namespace, tag) => ({
-    namespace, tag, attrs: {}, children: [],
+    namespace, tag, attrs: {}, children: [], style: {},
     setAttribute(key, value) { this.attrs[key] = value; },
     querySelector(selector) { return descendants(this).find((item) => selector === "[data-r34rt]" && item.attrs?.["data-r34rt"] !== undefined); },
     set id(value) { this.attrs.id = value; },
@@ -144,5 +144,24 @@ test("body row is the locked flex parent with an empty splitter and side panel s
     assert.equal(panel.attrs["data-cmt-sidebar"], "1");
     for (const item of [row, splitter, panel]) assert.deepEqual(item.children, []);
     assert.doesNotMatch(JSON.stringify([row, splitter, panel]), /Library|cmt-sidebar"[^,]*sidebar/);
+  }
+});
+
+test("text=small zooms only the document body in both lifted viewport variants", () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    for (const document of [savedDocument, emptyDocument]) {
+      for (const [query, expected] of [
+        [undefined, undefined], ["", undefined], ["text=normal", undefined],
+        ["text=Small", undefined], ["text=smaller", undefined], ["thumbs=0", undefined],
+        ["text=small", "0.8"], ["thumbs=0&text=small", "0.8"],
+      ]) {
+        const params = query === undefined ? undefined : new URLSearchParams(query);
+        const { root, rowMount } = createPageScroller(draftDom, viewport, receipt(document), params);
+        assert.equal(rowMount.style.zoom, expected, `${viewport}: ${query}`);
+        assert.equal(rowMount.attrs["data-df-variant"], viewport);
+        assert.deepEqual(descendants(root).filter(node => node.style.zoom !== undefined),
+          expected === undefined ? [] : [rowMount]);
+      }
+    }
   }
 });
