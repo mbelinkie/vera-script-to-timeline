@@ -190,3 +190,34 @@ test("pre-reads settle in descriptor order before state styles and mount", async
   assert.deepEqual(saved, {count: 7});
   assert.equal(readScope.size, 0, "raw shared reads are discarded before mount");
 });
+
+test("page readiness waits for a held hidden Library count pre-read before mounting", async () => {
+  const env = fixture(), saved = {}, events = [];
+  let release;
+  const countRegion = {
+    ...descriptor("count", 10, () => { events.push("mount"); }),
+    async read() {
+      events.push("count request");
+      await new Promise(resolve => { release = resolve; });
+      saved.libraryBadgeCounts = { quotes: 0, clips: 0 };
+      events.push("count ready");
+    },
+  };
+  const runtime = createRegionRuntime(env, [countRegion]);
+  runtime.prepare();
+  let ready = false;
+  const startup = (async () => {
+    await runtime.readRegions(saved, async () => Response.json({ quotes: 0, clips: 0 }));
+    await runtime.loadStateStyles(saved);
+    await runtime.mount(saved);
+    ready = true;
+  })();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ready, false);
+  assert.deepEqual(events, ["count request"]);
+  release();
+  await startup;
+  assert.equal(ready, true);
+  assert.deepEqual(events, ["count request", "count ready", "mount"]);
+  assert.deepEqual(saved.libraryBadgeCounts, { quotes: 0, clips: 0 });
+});

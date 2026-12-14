@@ -15,6 +15,8 @@ import {
   exceptionsFor,
   loadFidelityInputs,
   maskRectangles,
+  stageDesign,
+  validateSupplements,
   validateArchiveEntries,
   validateExceptions,
   validateRegionMap,
@@ -154,6 +156,51 @@ test("the hash check fails on a tampered design file", async (t) => {
   assert.match((await verifyReferences(only, { root })).problems.join("\n"), /table-card Main\.dc\.html: missing/);
 });
 
+test("r36 stages its comment discussion supplement where its dc-import resolves it, hash-checked (#1165)", async (t) => {
+  const { references } = await loadFidelityInputs();
+  const r36 = references.designs.find((design) => design.id === "s03-r36");
+  const supplement = r36.supplements;
+  assert.equal(supplement.kind, "repo-files");
+  assert.equal(supplement.root, "docs/prototypes/issue-59/r36/supplement");
+  const file = supplement.files["S03 Comment Discussion r32.dc.html"];
+  assert.equal(file.sha256, "d1c0ccc1faa8da805ecae3ef331cbb34e88d5b61d34c0faf3896468ed31ed45c");
+  assert.equal(file.stageAs, "issue-59-r36-handoff/source/S03 Comment Discussion r32.dc.html");
+  // The design file that imports it is still the locked zip member.
+  assert.ok(Object.hasOwn(r36.source.members, "issue-59-r36-handoff/source/S03 Integrated Authoring r36.dc.html"));
+
+  const stagingRoot = await mkdtemp(path.join(os.tmpdir(), "vera-fidelity-stage-"));
+  t.after(() => rm(stagingRoot, { recursive: true, force: true }));
+  const staged = await stageDesign(r36, { stagingRoot });
+  const bytes = await readFile(path.join(staged, file.stageAs));
+  const committed = await readFile(path.join(REPOSITORY_ROOT, supplement.root, "S03 Comment Discussion r32.dc.html"));
+  assert.ok(bytes.equals(committed));
+
+  // A tampered supplement is refused while staging.
+  const root = await mkdtemp(path.join(os.tmpdir(), "vera-fidelity-supp-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, path.dirname(r36.source.path)), { recursive: true });
+  await writeFile(path.join(root, r36.source.path), await readFile(path.join(REPOSITORY_ROOT, r36.source.path)));
+  await mkdir(path.join(root, supplement.root), { recursive: true });
+  const tampered = new Uint8Array(committed);
+  tampered[tampered.length - 2] ^= 1;
+  await writeFile(path.join(root, supplement.root, "S03 Comment Discussion r32.dc.html"), tampered);
+  await assert.rejects(stageDesign(r36, { root, stagingRoot: path.join(stagingRoot, "t") }), /SHA-256 drift while staging/);
+  const verified = await verifyReferences({ ...references, designs: [{ ...r36, carries: [] }] }, { root });
+  assert.match(verified.problems.join("\n"), /s03-r36 supplement S03 Comment Discussion r32\.dc\.html: SHA-256 drift/);
+});
+
+test("a supplement may not stage over a locked member or outside the design", () => {
+  const references = JSON.parse(JSON.stringify(fixtureReferences()));
+  references.designs[1].source = { kind: "repo-zip", path: "z.zip", size: 1, sha256: "c".repeat(64), members: { "a.dc.html": { size: 1, sha256: "a".repeat(64) } } };
+  const base = { kind: "repo-files", root: "s", files: { "b.dc.html": { size: 1, sha256: "b".repeat(64), stageAs: "b.dc.html" } } };
+  references.designs[1].supplements = base;
+  assert.doesNotThrow(() => validateSupplements(references.designs[1]));
+  references.designs[1].supplements = { ...base, files: { "b.dc.html": { ...base.files["b.dc.html"], stageAs: "a.dc.html" } } };
+  assert.throws(() => validateSupplements(references.designs[1]), /already a locked file/);
+  references.designs[1].supplements = { ...base, files: { "b.dc.html": { ...base.files["b.dc.html"], stageAs: "../b.dc.html" } } };
+  assert.throws(() => validateSupplements(references.designs[1]), /unsafe/);
+});
+
 function fixtureReferences() {
   const accepted = { by: "Producer", on: "2026-12-04", link: "https://github.com/mbelinkie/vera-script-to-timeline/issues/1" };
   const source = { kind: "repo-files", root: "x", files: { "a.dc.html": { size: 1, sha256: "a".repeat(64) } } };
@@ -220,7 +267,7 @@ test("every exception needs the Producer's recorded approval, linked", () => {
     /exception x1 \(region s03\.row\): viewport "1280x80" is not an allowed size \(1280x800, 1024x768\)/);
   assert.throws(() => validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, viewport: "" }] }, map), /not an allowed size/);
   assert.deepEqual(exceptionsFor({ exceptions: [exception] }, "s03.row", "1280x800"),
-    { rectangles: [{ x: 1, y: 2, width: 3, height: 4 }], ignoreProperties: [], ids: ["x1"], limits: [] });
+    { rectangles: [{ x: 1, y: 2, width: 3, height: 4 }], ignoreProperties: [], sizes: [], ids: ["x1"], limits: [] });
   const limited = { ...exception, pixels: { ...exception.pixels, limit: { changedPixels: 21, maxChannelDelta: 9 } } };
   assert.doesNotThrow(() => validateExceptions({ schemaVersion: 1, exceptions: [limited] }, map));
   assert.deepEqual(exceptionsFor({ exceptions: [limited] }, "s03.row", "1280x800").limits,
@@ -242,6 +289,75 @@ test("a masked difference with an accepted limit is still measured inside its re
   assert.equal(checkMaskLimits(left, right, [{ ...corner, maxChannelDelta: 8 }])[0].pass, false, "one level too far fails");
   assert.equal(checkMaskLimits(left, right, [{ ...corner, rectangles: [{ x: 0, y: 0, width: 3, height: 1 }] }])[0].pass, false);
   assert.deepEqual(checkMaskLimits(left, { ...right, width: 2 }, [corner]), [], "a size difference is reported elsewhere");
+});
+
+test("an approved exact size lets a size difference compare; any other size still fails (#1449)", () => {
+  const map = { regions: [{ id: "card" }] };
+  const size = { design: { width: 300, height: 120 }, app: { width: 300, height: 135 } };
+  const exception = {
+    id: "meta-line", region: "card", viewport: "1280x800", difference: "15 px meta line", reason: "Producer-approved E2",
+    approval: { by: "Producer", link: "https://github.com/mbelinkie/vera-script-to-timeline/issues/1449#issuecomment-1" },
+    size,
+  };
+  const list = { schemaVersion: 1, exceptions: [exception] };
+  assert.doesNotThrow(() => validateExceptions(list, map));
+  assert.throws(() => validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, viewport: undefined }] }, map), /size needs a viewport/);
+  assert.throws(() => validateExceptions({ schemaVersion: 1, exceptions: [{ ...exception, size: { ...size, app: { width: 300, height: 13.5 } } }] }, map),
+    /exact whole-pixel sizes/);
+  const allowed = exceptionsFor(list, "card", "1280x800");
+  assert.deepEqual(allowed.sizes, [size]);
+  assert.deepEqual(exceptionsFor(list, "card", "1024x768").sizes, [], "a size applies only at its viewport");
+
+  const flat = (width, height) => ({ width, height, data: new Uint8Array(width * height * 4).fill(255) });
+  const design = flat(300, 120);
+  const strip = { x: 0, y: 120, width: 300, height: 15 };
+
+  // Exact sizes and a masked strip: everything else matches, so it can lock.
+  const accepted = compareRgba(design, flat(300, 135), { sizes: allowed.sizes, rectangles: [strip] });
+  assert.equal(accepted.geometryMatch, true);
+  assert.deepEqual(accepted.acceptedSize, size);
+  assert.equal(accepted.pixelIdentical, true);
+
+  // Exact sizes, strip not masked: every strip pixel counts as a difference.
+  const unmasked = compareRgba(design, flat(300, 135), { sizes: allowed.sizes });
+  assert.equal(unmasked.changedPixels, 300 * 15);
+  assert.equal(unmasked.pixelIdentical, false);
+
+  // The overlap is still compared exactly.
+  const changedApp = flat(300, 135);
+  changedApp.data[0] = 254;
+  assert.equal(compareRgba(design, changedApp, { sizes: allowed.sizes, rectangles: [strip] }).changedPixels, 1);
+
+  // Any other size fails as "sizes differ", even with the exception.
+  const wrong = compareRgba(design, flat(300, 136), { sizes: allowed.sizes, rectangles: [strip] });
+  assert.equal(wrong.geometryMatch, false);
+  assert.equal(wrong.pixelIdentical, false);
+  // Sides swapped do not match either: the design side is the first image.
+  assert.equal(compareRgba(flat(300, 135), design, { sizes: allowed.sizes, rectangles: [strip] }).geometryMatch, false);
+
+  // Narrower and taller: both one-sided strips need masks; the corner neither side has is skipped.
+  const corner = { design: { width: 300, height: 120 }, app: { width: 285, height: 135 } };
+  const strips = [{ x: 285, y: 0, width: 15, height: 120 }, { x: 0, y: 120, width: 285, height: 15 }];
+  assert.equal(compareRgba(design, flat(285, 135), { sizes: [corner], rectangles: strips }).pixelIdentical, true);
+  assert.equal(compareRgba(design, flat(285, 135), { sizes: [corner], rectangles: strips.slice(1) }).changedPixels, 15 * 120);
+
+  // A pixel limit on an approved size stays measured: the overlap exactly, a one-sided pixel at 255.
+  const limit = { id: "l", rectangles: [{ x: 0, y: 119, width: 1, height: 2 }], changedPixels: 1, maxChannelDelta: 9 };
+  const tinted = flat(300, 135);
+  tinted.data[119 * 300 * 4] = 246;
+  assert.deepEqual(checkMaskLimits(design, tinted, [limit], { acceptedSize: size }).map((r) => [r.changedPixels, r.maxChannelDelta, r.pass]),
+    [[2, 255, false]], "the limit is not skipped because the sizes differ");
+  assert.equal(checkMaskLimits(design, tinted, [{ ...limit, rectangles: [{ x: 0, y: 119, width: 1, height: 1 }] }], { acceptedSize: size })[0].pass, true);
+  assert.deepEqual(checkMaskLimits(design, tinted, [limit]), [], "no accepted size: reported as a size difference, as before");
+
+  // No size exception: a size difference fails exactly as before.
+  assert.deepEqual(compareRgba(design, flat(300, 135), { rectangles: [strip] }), compareRgba(design, flat(300, 135)));
+  assert.deepEqual(compareRgba(design, flat(300, 135)), {
+    geometryMatch: false,
+    source: { width: 300, height: 120 },
+    candidate: { width: 300, height: 135 },
+    pixelIdentical: false,
+  });
 });
 
 test("only locked regions and an unrepeatable design block a merge", () => {
@@ -438,5 +554,37 @@ test('"+ Visual" is governed by S03 r36 on the C0 sheet', async (t) => {
   const html = await readFile(path.join(directory, "c0/index.html"), "utf8");
   for (const state of plusVisual) {
     assert.match(html, new RegExp(`<article id="${state.id.replaceAll(".", "\\.")}"><h3>[^<]+</h3><p class="meta">Governed by <a href="[^"]+">S03 Integrated Authoring r36 \\(S07-S11\\)</a>`));
+  }
+});
+
+test("#1449: a compact size and its strip mask belong to one region at one viewport", () => {
+  const map = { regions: [{ id: "card" }, { id: "other" }] };
+  const size = { design: [3, 2], app: [3, 3] };
+  const strip = { x: 0, y: 2, width: 3, height: 1 };
+  const entry = {
+    id: "meta", region: "card", viewport: "1280x800", difference: "one extra row", reason: "meta line",
+    approval: { by: "Producer", link: "https://github.com/mbelinkie/vera-script-to-timeline/issues/1449#issuecomment-1" },
+    size, pixels: { rectangles: [strip] },
+  };
+  const list = (change) => validateExceptions({ schemaVersion: 1, exceptions: [{ ...entry, ...change }] }, map);
+  const flat = (width, height) => ({ width, height, data: new Uint8Array(width * height * 4) });
+  const compare = (change, left = size.design, right = size.app) =>
+    compareRgba(flat(...left), flat(...right), exceptionsFor(list(change), "card", "1280x800"));
+  assert.equal(compare({}).pixelIdentical, true);
+  for (const change of [{ region: "other" }, { viewport: "1024x768" }, { size: undefined }]) {
+    assert.equal(compare(change).geometryMatch, false);
+  }
+  for (const delta of [-1, 1]) {
+    for (const index of [0, 1]) {
+      const offset = (box) => box.with(index, box[index] + delta);
+      // Keep a real mismatch even when moving a height would make the two captures equal.
+      assert.equal(compare({ size: { ...size, design: offset(size.design) } }).geometryMatch, false);
+      assert.equal(compare({ size: { ...size, app: offset(size.app) } }).geometryMatch, false);
+    }
+  }
+  assert.equal(compare({ pixels: undefined }).changedPixels, 3);
+  assert.equal(compare({ pixels: { rectangles: [{ ...strip, width: 2 }] } }).changedPixels, 1);
+  for (const app of [[3], [3, 3, 0], [3, 0], [3, 3.1], ["3", 3]]) {
+    assert.throws(() => list({ size: { ...size, app } }), /whole-pixel/);
   }
 });
