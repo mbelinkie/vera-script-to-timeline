@@ -21,3 +21,30 @@ export function resolveHighlightAppearance(value?: HighlightAppearance): Highlig
   }
   return { dimPercent: value.dimPercent, featherPageUnits: value.featherPageUnits };
 }
+
+/**
+ * Explicit appearance for new raster consumers, not the historical article
+ * alpha8.v1 matte. Use the actual image content width (not container width)
+ * and the logical width represented by it: YouTube camera crop width, or
+ * article capture width in normalized page units (full page = 1280).
+ * Apply this transform exactly once; sigma is not padding or blur radius.
+ * dimOpacity is the maximum layer opacity, before any cue/group fade.
+ */
+export function highlightRasterAppearance(
+  appearance: HighlightAppearance | undefined,
+  rasterWidth: number,
+  representedPageWidth: number,
+): Readonly<{ dimOpacity: number; featherSigmaPx: number }> {
+  if (!Number.isFinite(rasterWidth) || rasterWidth <= 0 ||
+      !Number.isFinite(representedPageWidth) || representedPageWidth <= 0) {
+    throw new RangeError("Invalid highlight raster scale.");
+  }
+  const resolved = resolveHighlightAppearance(appearance);
+  const scale = rasterWidth / representedPageWidth;
+  const featherSigmaPx = resolved.featherPageUnits * scale;
+  if (!Number.isFinite(scale) || scale <= 0 || !Number.isFinite(featherSigmaPx) ||
+      (resolved.featherPageUnits > 0 && featherSigmaPx === 0)) {
+    throw new RangeError("Invalid highlight raster scale.");
+  }
+  return { dimOpacity: resolved.dimPercent / 100, featherSigmaPx };
+}
