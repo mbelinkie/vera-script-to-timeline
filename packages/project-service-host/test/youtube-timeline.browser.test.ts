@@ -93,6 +93,14 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
       expect(await word(0).isDisabled()).toBe(true);
       expect(await word(0).evaluate(n => getComputedStyle(n).textDecorationLine)).toBe("line-through");
       expect(await word(2).evaluate(n => getComputedStyle(n).fontSize)).toBe("13.5px");
+      const background = () => word(3).evaluate(n => getComputedStyle(n).backgroundColor);
+      const resting = await background();
+      await word(3).hover();
+      expect(await background()).not.toBe(resting);
+      await page.mouse.move(0, 0);
+      expect(await background()).toBe(resting);
+      expect(await word(2).getAttribute("aria-current")).toBe("true");
+      expect(await events()).toEqual([]);
       const alignment = await section.evaluate(n => {
         const rect = (selector: string) => n.querySelector(selector)!.getBoundingClientRect();
         return {
