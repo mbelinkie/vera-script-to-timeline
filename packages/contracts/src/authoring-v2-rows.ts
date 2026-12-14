@@ -1354,6 +1354,7 @@ function mirroredAttachmentPayload(noteId: string, clip: VisualOnlyBlockV2, slot
     ...(clip.payload.displayName !== undefined ? { displayName: clip.payload.displayName } : {}),
     ...(clip.researchClip ? { researchClip: structuredClone(clip.researchClip) } : {}),
     ...(clip.frameBinding ? { frameBinding: structuredClone(clip.frameBinding) } : {}),
+    ...(clip.payload.youtubePresentation ? { youtubePresentation: structuredClone(clip.payload.youtubePresentation) } : {}),
     ...(selected ? { selectedSourceRange: structuredClone(selected) } : {}),
   };
 }

@@ -7,7 +7,7 @@ import {
   serializeAuthoringDocumentV2,
 } from "@vera/contracts/authoring-v2";
 import type { QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
-import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ScriptDocumentV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 import settingsSchema from "../../../contracts/authoring-project-settings-v1.schema.json" with { type: "json" };
 
 import settingsV2Schema from "../../../contracts/authoring-project-settings-v2.schema.json" with { type: "json" };
@@ -363,6 +363,72 @@ export function assertFrozenQuotePinsOnPut(previous: ScriptDocumentV2, next: Scr
   for (const [id, before] of pins(previous)) {
     if (before && after.has(id) && fingerprint(before) !== fingerprint(after.get(id))) {
       throw new ProjectDocumentError("version_conflict", 409, { operationCode: "QUOTE_TEMPLATE_PIN_IMMUTABLE" });
+    }
+  }
+}
+
+/** Include active, parked and cleared visual payloads. */
+function presentationOwners(document: ScriptDocumentV2) {
+  const owners = new Map<string, { state?: YouTubePresentationV2; source: unknown }>();
+  const walk = (value: unknown, parent?: Record<string, unknown>): void => {
+    if (Array.isArray(value)) { for (const item of value) walk(item, parent); return; }
+    if (!value || typeof value !== "object") return;
+    const node = value as Record<string, unknown>;
+    if (typeof node.payloadId === "string" && typeof node.pictureKind === "string") {
+      const state = node.youtubePresentation as YouTubePresentationV2 | undefined;
+      const source = node.researchClip ?? parent?.researchClip ?? null;
+      const id = node.payloadId.toLowerCase();
+      const owner = { ...(state ? { state } : {}), source };
+      const existing = owners.get(id);
+      if (existing && (existing.state || state) && fingerprint(existing) !== fingerprint(owner)) {
+        throw new ProjectDocumentError("version_conflict", 409, { operationCode: "YOUTUBE_PRESENTATION_PIN_IMMUTABLE" });
+      }
+      owners.set(id, owner);
+    }
+    for (const child of Object.values(node)) walk(child, node);
+  };
+  walk(document.activeDraft.blocks);
+  walk(document.stash ?? []);
+  return owners;
+}
+
+/** Copying verified state may rekey authored IDs but cannot invent content. */
+function presentationCopyFingerprint(state: YouTubePresentationV2, source: unknown): string {
+  const { frames, groups, ...rest } = state;
+  return fingerprint({ source, ...rest,
+    frames: frames.map(({ id: _id, ...frame }) => frame),
+    groups: groups.map(({ id: _id, boxes, ...group }) => ({
+      ...group, boxes: boxes.map(({ id: _boxId, ...box }) => box),
+    })),
+  });
+}
+
+export function assertNoNewYouTubePresentations(document: ScriptDocumentV2): void {
+  if ([...presentationOwners(document).values()].some(owner => owner.state)) {
+    throw new ProjectDocumentError("version_conflict", 409, { operationCode: "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED" });
+  }
+}
+
+/** Ordinary PUT/live ingress can move, trim and copy verified presentation state.
+ * Neither is a trusted source of new authored data. */
+export function assertFrozenYouTubePresentationsOnPut(previous: ScriptDocumentV2, next: ScriptDocumentV2): void {
+  const before = presentationOwners(previous);
+  const after = presentationOwners(next);
+  const copies = new Set([...before.values()].flatMap(owner => owner.state ?
+    [presentationCopyFingerprint(owner.state, owner.source)] : []));
+  const refuse = (operationCode: string): never => {
+    throw new ProjectDocumentError("version_conflict", 409, { operationCode });
+  };
+  for (const [id, owner] of after) {
+    const old = before.get(id);
+    if (old?.state) {
+      if (!owner.state) throw new ProjectDocumentError("version_conflict", 409, { operationCode: "YOUTUBE_PRESENTATION_PIN_IMMUTABLE" });
+      if (fingerprint(old.state.capture) !== fingerprint(owner.state.capture) ||
+          fingerprint(old.state.template) !== fingerprint(owner.state.template) ||
+          fingerprint(old.source) !== fingerprint(owner.source)) refuse("YOUTUBE_PRESENTATION_PIN_IMMUTABLE");
+      if (fingerprint(old.state) !== fingerprint(owner.state)) refuse("YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED");
+    } else if (owner.state && (old || !copies.has(presentationCopyFingerprint(owner.state, owner.source)))) {
+      refuse("YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED");
     }
   }
 }

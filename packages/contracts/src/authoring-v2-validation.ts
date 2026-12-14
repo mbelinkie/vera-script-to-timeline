@@ -465,6 +465,7 @@ function validateDocumentV2(
         payload.pictureKind !== clip.payload.pictureKind ||
         !sameAuthoringJsonV2(payload.researchClip, clip.researchClip) ||
         !sameAuthoringJsonV2(payload.frameBinding, clip.frameBinding) ||
+        !sameAuthoringJsonV2(payload.youtubePresentation, clip.payload.youtubePresentation) ||
         !sameAuthoringJsonV2(payload.selectedSourceRange, selected) ||
         !sameAuthoringJsonV2(payload.sourceUsage, selected ? { sourceInFrame: selected.startFrame } : null)) {
         reportClip("Active attached footage must have an exact mirror of its owning clip; no alternate media or stale range may be substituted.", `${path}/primaryVisualSequence`, clip.id);
