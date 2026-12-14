@@ -35,6 +35,14 @@ export function libraryStatus({ footage, quotes, pictureStatus = null } = {}) {
   return null;
 }
 
+/** Independent Z42 reads may disagree with the earlier Z43 evidence.
+ * Never hide the live Library until its settled lists also confirm empty. */
+export function confirmedEmptyLibrary(status, quoteList, footageList) {
+  return status === "empty" && quoteList?.getAttribute("data-z42-state") === "available" &&
+    Boolean(footageList) && !quoteList.querySelector("[data-z42-card]") &&
+    !footageList.querySelector("[data-z41-card]");
+}
+
 /** Uses readProject's authorized GET closure; never writes or retries. */
 export async function readLibraryStatus(get, timelineId, footage) {
   if (!validId(timelineId) || footage?.status !== "available" || !validId(footage.projectId)) return null;

@@ -1,3 +1,4 @@
+import { confirmedEmptyLibrary } from "./z43-library-state-data.js";
 import { instantiate as emptyTemplate } from "./z43-empty.generated.js";
 import { instantiate as mediaTemplate } from "./z43-media.generated.js";
 
@@ -35,11 +36,20 @@ export function renderLibraryStatus(document, viewport, status) {
 export function mountLibraryStatus(ctx) {
   const status = ctx.savedProject?.libraryStatus;
   if (status !== "empty" && status !== "media") return;
-  const library = ctx.slots.get("libraryQuotes")?.parentNode;
+  const quoteList = ctx.slots.get("libraryQuotes");
+  const footageList = ctx.slots.get("libraryFootage");
+  const library = quoteList?.parentNode;
   if (!library || library.getAttribute?.("data-fpanel") !== "1") return;
-  let node;
+  let node, observer;
   function render() {
-    const next = renderLibraryStatus(ctx.document, ctx.viewport(), status);
+    if (status === "empty" && !confirmedEmptyLibrary(status, quoteList, footageList)) {
+      node?.remove();
+      node = undefined;
+      return;
+    }
+    const viewport = ctx.viewport();
+    if (node?.parentNode === library && node.getAttribute("data-df-variant") === viewport) return;
+    const next = renderLibraryStatus(ctx.document, viewport, status);
     if (node && node.parentNode === library) node.replaceWith(next);
     else {
       node?.remove();
@@ -48,9 +58,16 @@ export function mountLibraryStatus(ctx) {
     node = next;
   }
   ctx.defer(() => {
+    observer?.disconnect();
     node?.remove();
     node = undefined;
   });
   render();
   ctx.onResize(render);
+  const Observer = ctx.document.defaultView?.MutationObserver;
+  if (status === "empty" && Observer && footageList) {
+    observer = new Observer(render);
+    observer.observe(quoteList, { childList: true, attributes: true, attributeFilter: ["data-z42-state"] });
+    observer.observe(footageList, { childList: true });
+  }
 }

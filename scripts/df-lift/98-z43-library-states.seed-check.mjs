@@ -73,7 +73,7 @@ export default {
     assert.ok(report.research?.projectId, "seed has a Research Library");
     const regions = inputs.regions.regions.filter(region => region.id.includes("dfz-z43-"));
     assert.deepEqual(regions.map(region => region.state).sort(), ["s03.library-empty", "s03.library-unavailable"]);
-    assert.ok(regions.every(region => ["pending", "locked"].includes(region.status) && !region.app.unreachable));
+    assert.ok(regions.every(region => region.status === "pending" && !region.app.unreachable));
     return { researchProjectId: report.research.projectId };
   },
   async afterLoad({ next, receipt, saved, responses, origin, projectId }, state) {

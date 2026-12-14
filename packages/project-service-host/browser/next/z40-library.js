@@ -5,6 +5,7 @@ import * as controlsFootage from "./z40-library-controls-footage.generated.js";
 import * as controlsQuotes from "./z40-library-controls-quotes.generated.js";
 import * as quotes from "./z40-library-quotes-list.generated.js";
 import * as footage from "./z40-library-footage-list.generated.js";
+import { confirmedEmptyLibrary } from "./z43-library-state-data.js";
 import { row2Selected } from "./z11-row2-data.js";
 import { COUNT_UNAVAILABLE, renderLibraryControls, renderLibraryHeader, renderLibraryList } from "./z40-library-controls.js";
 import { initialFilters, KINDS, planLibrary, radioKey, SORT_KEY, SORTS, USES } from "./z40-library-filter.js";
@@ -77,7 +78,7 @@ export function mountLibrary(ctx) {
     // Z43 supplies positive evidence of a wholly empty authorized catalog.
     // Retain the real list slots and hide only their chrome; a search with
     // zero matches or an unread catalog is not a Library-wide empty state.
-    const empty = ctx.savedProject?.libraryStatus === "empty";
+    const empty = confirmedEmptyLibrary(ctx.savedProject?.libraryStatus, quoteList, footageList);
     toggle(filterBlock, empty);
     toggle(footageList, empty);
     toggle(quoteList, empty || !plan.quotesListOn);

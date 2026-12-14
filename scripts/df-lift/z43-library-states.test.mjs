@@ -35,7 +35,7 @@ class Element {
   constructor(tag) { this.tag = tag; this.attrs = {}; this.children = []; this.parentNode = null; this.ownerDocument = fakeDocument; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return Object.hasOwn(this.attrs, k) ? this.attrs[k] : null; }
-  querySelector(tag) { return walk(this).slice(1).find(n => n.tag === tag) ?? null; }
+  querySelector(tag) { return walk(this).slice(1).find(n => tag.startsWith("[") ? Object.hasOwn(n.attrs ?? {}, tag.slice(1, -1)) : n.tag === tag) ?? null; }
   #adopt(child) { child.remove?.(); child.parentNode = this; return child; }
   append(...nodes) { for (const n of nodes) this.children.push(this.#adopt(n)); }
   prepend(...nodes) { this.children.unshift(...nodes.map(n => this.#adopt(n))); }
@@ -185,7 +185,7 @@ test("Z43 manifest registers two real read-variant plans, never access-denied", 
   assert.ok(!JSON.stringify(manifest).includes("denied"));
   for (const [index, region] of manifest.regions.entries()) {
     const name = region.id.split(".").at(-1);
-    assert.ok(["pending", "locked"].includes(region.status));
+    assert.equal(region.status, "pending", "lock only after approved Mac evidence");
     assert.equal(region.state, states[name].state);
     assert.deepEqual(region.viewports, viewports);
     assert.deepEqual(region.design, { selector: '[data-fpanel] [data-q30state="' + name + '"]' });
@@ -225,32 +225,53 @@ test("renderer binds every lifted slot with the locked copy at both sizes; the b
 
 test("mount leads the Z40 Library interior, follows resize, cleans up, and needs real evidence", () => {
   const run = (libraryStatus, withLibrary = true) => {
-    const interior = new Element("div"), list = new Element("div"), filters = new Element("div");
+    const interior = new Element("div"), list = new Element("div"), filters = new Element("div"), footageList = new Element("div");
     interior.setAttribute("data-fpanel", "1");
-    interior.append(filters, list);
+    list.setAttribute("data-z42-state", "available");
+    interior.append(filters, list, footageList);
     let viewport = "1280x800";
-    const cleanup = [], resize = [];
-    mountLibraryStatus({ document: fakeDocument, viewport: () => viewport, savedProject: { libraryStatus },
-      slots: new Map(withLibrary ? [["libraryQuotes", list]] : []), defer: fn => cleanup.push(fn), onResize: fn => resize.push(fn) });
-    return { interior, list, filters, cleanup, resize, setViewport: v => { viewport = v; } };
+    const cleanup = [], resize = [], observers = [];
+    const document = { ...fakeDocument, defaultView: { MutationObserver: class {
+      constructor(fn) { this.fn = fn; observers.push(this); }
+      observe() {}
+      disconnect() { this.disconnected = true; }
+    } } };
+    mountLibraryStatus({ document, viewport: () => viewport, savedProject: { libraryStatus },
+      slots: new Map(withLibrary ? [["libraryQuotes", list], ["libraryFootage", footageList]] : []), defer: fn => cleanup.push(fn), onResize: fn => resize.push(fn) });
+    return { interior, list, filters, footageList, cleanup, resize, observers, setViewport: v => { viewport = v; } };
   };
   for (const status of ["empty", "media"]) {
-    const { interior, list, filters, cleanup, resize, setViewport } = run(status);
+    const { interior, list, filters, footageList, cleanup, resize, observers, setViewport } = run(status);
     assert.equal(interior.children[0].attrs["data-z43-status"], status);
-    assert.deepEqual(interior.children.slice(1), [filters, list]);
+    assert.deepEqual(interior.children.slice(1), [filters, list, footageList]);
     setViewport("1024x768");
     resize.forEach(fn => fn());
-    assert.equal(interior.children.length, 3);
+    assert.equal(interior.children.length, 4);
     assert.equal(interior.children[0].attrs["data-df-variant"], "1024x768");
+    if (status === "empty") {
+      const card = new Element("article");
+      card.setAttribute("data-z42-card", "new-quote");
+      list.append(card);
+      observers.forEach(observer => observer.fn());
+      assert.deepEqual(interior.children, [filters, list, footageList]);
+      card.remove();
+      list.setAttribute("data-z42-state", "unavailable");
+      observers.forEach(observer => observer.fn());
+      assert.deepEqual(interior.children, [filters, list, footageList]);
+      list.setAttribute("data-z42-state", "available");
+      observers.forEach(observer => observer.fn());
+      assert.equal(interior.children[0].attrs["data-z43-status"], "empty");
+    }
     cleanup.forEach(fn => fn());
-    assert.deepEqual(interior.children, [filters, list]);
+    assert.ok(observers.every(observer => observer.disconnected));
+    assert.deepEqual(interior.children, [filters, list, footageList]);
   }
   for (const status of [null, undefined, "denied"]) {
     const { interior, resize } = run(status);
-    assert.equal(interior.children.length, 2);
+    assert.equal(interior.children.length, 3);
     assert.equal(resize.length, 0);
   }
-  assert.equal(run("empty", false).interior.children.length, 2, "no Library frame, no card");
+  assert.equal(run("empty", false).interior.children.length, 3, "no Library frame, no card");
   assert.equal(descriptor.id, "z43-library-states");
   assert.equal(descriptor.styleOrder, 143);
   assert.deepEqual(descriptor.styles, ["z43-empty.generated.css", "z43-media.generated.css"]);

@@ -209,6 +209,7 @@ test("only proven Library-wide empty hides filter chrome and both retained slots
     mountLibrary({ document, slots, savedProject: { libraryStatus: status, headerContext: { role: "producer" } },
       viewport: () => viewport, requireSlot: name => slots.get(name), defer() {}, onResize: fn => resize.push(fn) });
     const footage = slots.get("libraryFootage"), quote = slots.get("libraryQuotes");
+    quote.setAttribute("data-z42-state", "available");
     for (const size of ["1280x800", "1024x768", "1280x800"]) {
       viewport = size;
       resize.forEach(fn => fn());
@@ -219,6 +220,18 @@ test("only proven Library-wide empty hides filter chrome and both retained slots
       assert.equal(filters.parentElement.hasAttribute("data-z40-hidden"), status === "empty");
       assert.equal(footage.hasAttribute("data-z40-hidden"), status === "empty");
       if (status === "empty") assert.equal(quote.hasAttribute("data-z40-hidden"), true);
+    }
+    if (status === "empty") {
+      const card = document.createElementNS("", "article");
+      card.setAttribute("data-z42-card", "new-quote");
+      quote.append(card);
+      resize.forEach(fn => fn());
+      assert.equal(quote.hasAttribute("data-z40-hidden"), false);
+      assert.equal(panel.querySelector("[data-fp-count]").parentElement.hasAttribute("data-z40-hidden"), false);
+      card.remove();
+      quote.setAttribute("data-z42-state", "unavailable");
+      resize.forEach(fn => fn());
+      assert.equal(footage.hasAttribute("data-z40-hidden"), false);
     }
   }
 });
