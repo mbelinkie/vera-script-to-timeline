@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
 import { serializeAuthoringDocumentV2, validateScriptDocumentV2, type RowEditResultV2 } from "@vera/contracts/authoring-v2";
-import type { RowGapV2, ScriptDocumentV2, SupportingItemV2 } from "@vera/contracts/v2";
+import type { RowGapV2, ScriptDocumentV2, SupportingItemV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 
 type DraftBlock = ScriptDocumentV2["activeDraft"]["blocks"][number];
 type SavedRow = Exclude<DraftBlock, { type: "section" }>;
@@ -18,7 +18,7 @@ export type ExtrasDuplicateCommand = {
 const UUID = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu;
 const fatal = new Set([
   "SCHEMA_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID",
-  "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE",
+  "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "YOUTUBE_PRESENTATION_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE",
 ]);
 
 function refusal(document: ScriptDocumentV2, code: string, message: string): RowEditResultV2 {
@@ -54,8 +54,10 @@ function inventory(rows: SavedRow[], items: SupportingItemV2[]): Ref[] {
   const own = (obj: { id: string }, key: "id" = "id") => {
     refs.push({ id: obj[key], assign: (value) => { obj[key] = value; } });
   };
-  const payload = (obj: { payloadId: string }) => {
+  const payload = (obj: { payloadId: string; youtubePresentation?: YouTubePresentationV2 }) => {
     refs.push({ id: obj.payloadId, assign: (value) => { obj.payloadId = value; } });
+    obj.youtubePresentation?.frames.forEach(frame => own(frame));
+    obj.youtubePresentation?.groups.forEach(group => { own(group); group.boxes.forEach(box => own(box)); });
   };
   const visit = (row: SavedRow): void => {
     own(row);

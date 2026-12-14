@@ -2907,3 +2907,31 @@ describe("#802 saved non-Music audio edits", () => {
     expect(session.document.activeDraft).toEqual(initial.activeDraft);
   });
 });
+
+describe("YouTube presentation copy lifecycle", () => {
+  it("rekeys only owned presentation entities while retaining source pins and word identities", async () => {
+    const { researchStashFixture, researchId } = await import("./issue-367-fixture.js");
+    const { copyStashNoteAsSpokenV2 } = await import("../src/authoring-v2-stash-checklist.js");
+    const { note, clip } = researchStashFixture();
+    const word = { ref: { transcriptVersionId: "transcript", trackId: researchId(710005), trackVersion: 4,
+      tokenId: note.tokens[0]!.id }, text: "Look", ordinal: 0 };
+    clip.payload.youtubePresentation = {
+      enabled: false, capture: { captureId: researchId(971001), revisionId: researchId(971002), rasterDigest: "sha256:" + "a".repeat(64) },
+      template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: "sha256:" + "a".repeat(64) },
+      frames: [{ id: researchId(971003), first: word, last: word, crop: { x: 0, y: 0, width: 640 }, outgoing: "cut" }],
+      groups: [{ id: researchId(971004), on: word, fadeInSeconds: .3, fadeOutSeconds: .3,
+        boxes: [{ id: researchId(971005), x: 0, y: 0, width: 20, height: 30 }] }],
+    };
+    const old = structuredClone(clip.payload.youtubePresentation);
+    const copied = copyStashNoteAsSpokenV2(note, "presentation-copy");
+    const state = copied.attachedFootage!.clip.payload.youtubePresentation!;
+    expect(state.frames[0]!.id).not.toBe(old.frames[0]!.id);
+    expect(state.groups[0]!.id).not.toBe(old.groups[0]!.id);
+    expect(state.groups[0]!.boxes[0]!.id).not.toBe(old.groups[0]!.boxes[0]!.id);
+    expect(state.frames[0]!.first).toEqual(word);
+    expect(state.capture).toEqual(old.capture);
+    expect(state.template).toEqual(old.template);
+    state.frames[0]!.crop.x = 90;
+    expect(clip.payload.youtubePresentation).toEqual(old);
+  });
+});

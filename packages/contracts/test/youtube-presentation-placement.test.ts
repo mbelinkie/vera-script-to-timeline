@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { adaptYouTubePresentationV2, lookupWord, resolveYouTubePresentationV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
-import type { YouTubePresentationV2 } from "../src/generated/contracts-v2.js";
+import { applyRowEditV2, createRowEditSessionV2, findYouTubePresentationOwnerV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2, adaptYouTubePresentationV2, lookupWord, resolveYouTubePresentationV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
+import type { ScriptDocumentV2, YouTubePresentationV2 } from "../src/generated/contracts-v2.js";
 import type { ResearchWordEvidence } from "../src/research-clip-client.js";
 import { presentationTimeBase, type ResearchPresentationTiming } from "../src/research-presentation-timing.js";
 import { evaluateYouTubePresentation } from "../src/youtube-presentation-evaluator.js";
@@ -282,5 +282,92 @@ describe("exact source presentation resolver", () => {
     expect(ready(s).groups[0]!.status).toBe("inactive");
     delete s.groups[0]!.off;
     expect(ready(s).input.groups[0]).not.toHaveProperty("offSeconds");
+  });
+});
+
+function gesture(doc: ScriptDocumentV2, rowId: string, payloadId: string,
+  edit: YouTubePresentationCommandV2["edit"]): YouTubePresentationCommandV2 {
+  const owner = findYouTubePresentationOwnerV2(doc, rowId, payloadId)!;
+  return { kind: "edit_youtube_presentation", rowId, payloadId, expectedRowVersion: owner.row.version,
+    expectedSequenceVersion: owner.sequence?.version ?? null, expectedSlotVersion: owner.slot?.version ?? null, edit };
+}
+function proof(doc: ScriptDocumentV2, cmd: YouTubePresentationCommandV2): TrustedYouTubePresentationV2 {
+  const owner = findYouTubePresentationOwnerV2(doc, cmd.rowId, cmd.payloadId)!;
+  const range = owner.selectedSourceRange!;
+  const { capture, template } = authored();
+  return { documentId: doc.id, rowEditRevision: doc.rowEditRevision ?? 0, rowId: cmd.rowId, payloadId: cmd.payloadId,
+    rowVersion: cmd.expectedRowVersion, sequenceVersion: cmd.expectedSequenceVersion, slotVersion: cmd.expectedSlotVersion,
+    researchClip: structuredClone(owner.researchClip!), frameBinding: structuredClone(owner.frameBinding!),
+    selectedSourceRange: structuredClone(range), capture, template, timing: timing(range.startFrame, range.durationFrames) };
+}
+const applyGesture = (doc: ScriptDocumentV2, cmd: YouTubePresentationCommandV2, trusted?: TrustedYouTubePresentationV2) =>
+  applyRowEditV2(doc, doc.rowEditRevision ?? 0, cmd, undefined, undefined, [], undefined, undefined, undefined, trusted);
+
+describe("atomic presentation gestures", () => {
+  it("enables three independent placements, edits one gesture each and preserves disabled state on reload", () => {
+    const { doc } = researchStashFixture();
+    const rows = [researchOccurrence(950100), researchOccurrence(950200), researchOccurrence(950300)];
+    doc.activeDraft.blocks = rows;
+    const session = createRowEditSessionV2(doc);
+    for (const [index, row] of rows.entries()) {
+      const enable = gesture(session.document, row.id, row.payload.payloadId, { kind: "set_enabled", enabled: true });
+      expect(session.apply(enable, session.revision, undefined, proof(session.document, enable)).ok).toBe(true);
+      const { frames, groups } = authored(960000 + index * 10);
+      frames[0]!.crop.x = index * 30;
+      const edit = gesture(session.document, row.id, row.payload.payloadId, { kind: "set_authored", frames, groups });
+      const prior = session.document;
+      expect(session.apply(edit, session.revision, undefined, proof(prior, edit)).ok).toBe(true);
+      expect(session.undoDepth).toBe(index * 2 + 2);
+      const after = session.document;
+      expect(session.undo().ok).toBe(true);
+      expect(session.document.activeDraft).toEqual(prior.activeDraft);
+      expect(session.redo().ok).toBe(true);
+      expect(session.document.activeDraft).toEqual(after.activeDraft);
+    }
+    const second = rows[1]!;
+    const before = session.document;
+    const disable = gesture(before, second.id, second.payload.payloadId, { kind: "set_enabled", enabled: false });
+    expect(session.apply(disable).ok).toBe(true);
+    const owner = findYouTubePresentationOwnerV2(session.document, second.id, second.payload.payloadId)!;
+    expect(owner.payload.youtubePresentation).toEqual({
+      ...findYouTubePresentationOwnerV2(before, second.id, second.payload.payloadId)!.payload.youtubePresentation, enabled: false });
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(session.document))).toEqual({ ok: true, document: session.document });
+  });
+  it("refuses stale occurrence, wrong evidence, wrong pin and malformed or unresolved candidates without history", () => {
+    const { doc, row } = fixture();
+    const { frames, groups } = authored();
+    frames[0]!.crop.x = 10;
+    const cmd = gesture(doc, row.id, row.payload.payloadId, { kind: "set_authored", frames, groups });
+    const trusted = proof(doc, cmd);
+    const before = structuredClone(doc);
+    for (const [command, evidence] of [
+      [cmd, undefined],
+      [{ ...cmd, expectedRowVersion: cmd.expectedRowVersion + 1 }, trusted],
+      [cmd, { ...trusted, rowEditRevision: 1 }],
+      [cmd, { ...trusted, selectedSourceRange: { startFrame: 25, durationFrames: 35 } }],
+      [cmd, { ...trusted, capture: { ...trusted.capture, revisionId: researchId(999999) } }],
+      [cmd, { ...trusted, timing: { status: "cue_only" } }],
+      [{ ...cmd, edit: { kind: "set_authored", frames: [{ ...frames[0]!, crop: { x: 1200, y: 0, width: 640 } }], groups } }, trusted],
+      [{ ...cmd, edit: { kind: "set_authored", frames: [{ ...frames[0]!, last: { ...word(1), ref: { ...word(1).ref, tokenId: "missing" } } }], groups } }, trusted],
+    ] as [YouTubePresentationCommandV2, TrustedYouTubePresentationV2 | undefined][]) {
+      const result = applyGesture(doc, command, evidence);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(false);
+      expect(result.document).toBe(doc);
+      expect(doc).toEqual(before);
+    }
+    expect(validYouTubePresentationCommandV2({ ...cmd, timing: trusted.timing })).toBe(false);
+    const session = createRowEditSessionV2(doc);
+    expect(session.apply(cmd).ok).toBe(false);
+    expect(session.undoDepth).toBe(0);
+  });
+  it("retains presentation through trim and restore, without changing the authored IDs or anchors", () => {
+    const { doc, row, state } = fixture();
+    const trimmed = applyRowEditV2(doc, 0, { kind: "trim_research_clip", clipRowId: row.id, edge: "range", startFrame: 36, endFrame: 60 });
+    expect(trimmed.ok).toBe(true);
+    const restored = applyRowEditV2(trimmed.document, 1, { kind: "trim_research_clip", clipRowId: row.id, edge: "range", startFrame: 24, endFrame: 60 });
+    expect(restored.ok).toBe(true);
+    const owner = findYouTubePresentationOwnerV2(restored.document, row.id, row.payload.payloadId)!;
+    expect(owner.payload.youtubePresentation).toEqual(state);
+    expect(owner.selectedSourceRange).toEqual(row.visualOnlyTiming.selectedSourceRange);
   });
 });
