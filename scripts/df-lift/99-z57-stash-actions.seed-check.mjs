@@ -10,7 +10,7 @@ async function fixture(page, pathname, method = "GET", body) {
     const headers = { "X-VERA-Authoring": "1",
       "X-VERA-Session": globalThis.localStorage.getItem("vera.authoring.sessionProof") ?? "" };
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    const response = await globalThis.fetch(pathname, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    const response = await globalThis.fetch(pathname, { method, headers, cache: "no-store", body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: response.status, body: await response.json() };
   }, { pathname, method, body });
   assert.ok(result.status >= 200 && result.status < 300, method + " " + pathname + ": " + result.status + " " + JSON.stringify(result.body));
@@ -214,17 +214,30 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
 
     // A fresh saved return must survive reload (Undo history is session-local).
     const preReturn = await fixture(page, `/authoring/projects/${copyId}/document`);
+    const beforeBlocks = preReturn.document.activeDraft.blocks;
+    const sourceIndex = beforeBlocks.findIndex(block => block.id === row.id);
+    assert.ok(sourceIndex >= 0, "typed row is still in the saved Draft before Stash");
+    assert.equal(beforeBlocks[sourceIndex].text, row.text + " ahoy", "all queued typing reached the saved GET");
+    assert.equal(preReturn.revision, await next.evaluate(() => globalThis.z57Edits().revision), "saved GET matches the settled writer revision");
+    const sourceSection = beforeBlocks.slice(0, sourceIndex).findLast(block => block.type === "section")?.id ?? null;
+    const originalGap = { sectionId: sourceSection,
+      afterRowId: beforeBlocks[sourceIndex - 1]?.type === "section" ? null : beforeBlocks[sourceIndex - 1]?.id ?? null,
+      beforeRowId: beforeBlocks[sourceIndex + 1]?.type === "section" ? null : beforeBlocks[sourceIndex + 1]?.id ?? null };
     await button.click();
     await next.locator('[data-cmt-rm-item="stash"]').click();
     await savedAfter(next, preReturn.revision);
     const savedStash = await fixture(page, `/authoring/projects/${copyId}/document`);
+    assert.equal(savedStash.revision, preReturn.revision + 1, "second Stash has its own saved revision");
+    assert.ok(!savedStash.document.activeDraft.blocks.some(block => block.id === row.id), "second Stash removed the typed row from saved Draft");
     const bundle = savedStash.document.stash.find(item => item.rows.some(saved => saved.id === row.id));
-    assert.ok(bundle?.originalGap);
+    assert.ok(bundle, "second Stash saved the typed row in a bundle");
+    assert.deepEqual(bundle.originalGap, originalGap, "bundle records the real source gap");
+    assert.equal(bundle.rows.find(saved => saved.id === row.id).text, beforeBlocks[sourceIndex].text);
     await trigger.waitFor();
     await openChooser("place");
     const gaps = await dialog.locator("[data-gap]").evaluateAll(nodes =>
       nodes.map(node => JSON.parse(node.getAttribute("data-gap"))));
-    const selectedIndex = gaps.findIndex(([sectionId]) => sectionId !== bundle.originalGap.sectionId);
+    const selectedIndex = gaps.findIndex(([sectionId]) => sectionId !== sourceSection);
     assert.ok(selectedIndex >= 0, "fixture supplies a different destination section");
     await dialog.locator("[data-gap]").nth(selectedIndex).locator("input").check();
     const [sectionId, afterRowId, beforeRowId] = gaps[selectedIndex];
@@ -238,8 +251,8 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     assert.equal(blocks[index].text, preReturn.document.activeDraft.blocks.find(block => block.id === row.id).text);
     const heading = blocks.slice(0, index).findLast(block => block.type === "section");
     assert.equal(heading?.id ?? null, sectionId);
-    if (afterRowId !== null) assert.equal(blocks[index - 1]?.id, afterRowId);
-    if (beforeRowId !== null) assert.equal(blocks[index + 1]?.id, beforeRowId);
+    assert.equal(blocks[index - 1]?.type === "section" ? null : blocks[index - 1]?.id ?? null, afterRowId);
+    assert.equal(blocks[index + 1]?.type === "section" ? null : blocks[index + 1]?.id ?? null, beforeRowId);
     assert.ok(!returned.document.stash.some(item => item.rows.some(saved => saved.id === row.id)));
     await next.reload();
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });

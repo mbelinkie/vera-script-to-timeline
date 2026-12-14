@@ -70,6 +70,45 @@ test("an edit runs through /authoring/command, then the save queue PUTs the next
   assert.equal(w.read().save, "saved");
 });
 
+test("saved status never appears between a completed PUT and a queued command", async () => {
+  const fake = host();
+  let release, started;
+  const hold = new Promise(resolve => { release = resolve; });
+  const secondStarted = new Promise(resolve => { started = resolve; });
+  const changes = [];
+  const w = createScriptWriter({ projectId,
+    head: { document: doc(row("r1", "first")), revision: 4, digest: placementDigest(4) },
+    headers: {}, newId: (() => { let n = 0; return () => "queued-" + ++n; })(),
+    onChange: state => changes.push(state.save),
+    request: async (path, init) => {
+      if (path === "/authoring/command" && JSON.parse(init.body).command.insertedText === "y") {
+        started();
+        await hold;
+      }
+      return fake.request(path, init);
+    },
+  });
+  const first = w.edit("r1", "first", "firstx");
+  const second = w.edit("r1", "firstx", "firstxy");
+  try {
+    assert.equal(w.read().save, "saving", "queued input is already unsaved");
+    await first;
+    await secondStarted;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(w.read().revision, 5, "the first PUT has completed");
+    assert.equal(w.read().save, "saving", "the second command is still outstanding");
+    assert.ok(!changes.includes("saved"), "no false saved notification between commands");
+  } finally {
+    release();
+    await Promise.allSettled([first, second]);
+    await w.settled();
+  }
+  assert.equal(w.read().revision, 6);
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "firstxy");
+  assert.equal(w.read().save, "saved");
+  assert.equal(changes.at(-1), "saved");
+});
+
 test("consecutive typing in one row is one Undo step; a pause, another row or a delete starts a new one", async () => {
   const { w, tick } = writer();
   await w.edit("r1", "The harbor light", "The harbor lightx", { typing: true });

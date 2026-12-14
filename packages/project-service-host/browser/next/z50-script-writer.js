@@ -71,7 +71,7 @@ function gapBeside(blocks, rowId, after) {
 export function createScriptWriter({ projectId, head, headers, request = fetch, onChange = () => {},
   now = () => Date.now(), newId = () => crypto.randomUUID() }) {
   let document = head.document, revision = head.revision, digest = head.digest;
-  let queue = Promise.resolve(), pending;
+  let queue = Promise.resolve(), pending, queued = 0;
   let saving = null, dirty = false, failure = null, refusal = "";
   let group = null, placementPending = false;
   const undo = [], redo = [];
@@ -84,7 +84,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const blockedMessage = () => failure === "uncertain" ? uncertainPlacement : conflictSave;
   const read = () => ({
     document, revision, digest, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
-    save: failure ?? (saving || dirty || pending || placementPending ? "saving" : "saved"),
+    save: failure ?? (queued || saving || dirty || pending || placementPending ? "saving" : "saved"),
     message: blocked() ? blockedMessage() : failure === "failed" ? failedSave : refusal,
     writable: !blocked(),
   });
@@ -147,8 +147,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   }
 
   const run = (task) => {
-    const result = queue.then(task);
+    // A command can still be applying after the preceding PUT finishes.
+    // Do not announce a saved revision until the entire command queue drains.
+    queued += 1;
+    const result = queue.then(task).finally(() => {
+      queued -= 1;
+      changed();
+    });
     queue = result.catch(() => undefined);
+    changed();
     return result;
   };
 
