@@ -1,0 +1,28 @@
+name: tmp-1158-perf
+on:
+  push:
+    branches: [claude/1158-visuals-menus]
+    paths: [.github/workflows/tmp-1158-perf.yml]
+permissions:
+  contents: read
+jobs:
+  perf:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          chromium: "true"
+      - name: DF-80 first paint with and without the z51 region, alternating
+        run: |
+          R=packages/project-service-host/browser/next/97-z51-visual-menus.region.js
+          cp $R /tmp/z51.region.js
+          for i in 1 2 3; do
+            cp /tmp/z51.region.js $R
+            echo "::group::with z51 ($i)"; node scripts/long-script.mjs 2>&1 | grep -E "^(300|600) |first:" || true; echo "::endgroup::"
+            rm $R
+            echo "::group::without z51 ($i)"; node scripts/long-script.mjs 2>&1 | grep -E "^(300|600) |first:" || true; echo "::endgroup::"
+          done
