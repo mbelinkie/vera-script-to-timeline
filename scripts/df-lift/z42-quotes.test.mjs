@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { readdir, readFile } from "node:fs/promises";
 import { selectQuoteProject, projectQuoteCards, quoteUses, citationParts } from "../../packages/project-service-host/browser/next/z42-quote-model.js";
 import { readQuoteCatalog, authorizedQuoteCatalog } from "../../packages/project-service-host/browser/next/z42-catalog.js";
-import { renderQuoteCard, mountLibraryQuotes, quoteTemplates } from "../../packages/project-service-host/browser/next/z42-quotes.js";
+import { renderQuoteCard, mountLibraryQuotes, quoteTemplates, quoteTemplate } from "../../packages/project-service-host/browser/next/z42-quotes.js";
 import region from "../../packages/project-service-host/browser/next/99-z42-quotes.region.js";
 import seed from "./99-z42-quotes.seed-check.mjs";
 import { stateHook } from "./z42-quotes.measure-state.mjs";
@@ -194,7 +194,14 @@ test("versioned pictures use the authorized transport, reject invalid media and 
 });
 
 class Node {
-  constructor(tag, value = "") { this.tag = tag; this.value = value; this.attrs = {}; this.children = []; }
+  constructor(tag, value = "") { this.tag = tag; this.value = value; this.attrs = {}; this.children = []; this.listeners = new Map(); }
+  addEventListener(k, fn) { this.listeners.set(k, fn); }
+  fire(k, key) {
+    const event = { key, prevented: false, stopped: false,
+      preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+    this.listeners.get(k)?.(event);
+    return event;
+  }
   setAttribute(k,v) { this.attrs[k] = v; }
   removeAttribute(k) { delete this.attrs[k]; }
   getAttribute(k) { return this.attrs[k] ?? null; }
@@ -210,32 +217,74 @@ const dom = { createElementNS: (_, tag) => new Node(tag), createTextNode: value 
 const cards = projectQuoteCards([quote, { ...quote, itemId: second }], doc, p);
 const catalog = { status: "available", projectId: p, cards };
 
-test("both real lifted shapes bind literal text and disable all controls at both sizes", () => {
+test("all real lifted shapes preserve text and inert focusable controls at both sizes", () => {
   for (const template of quoteTemplates) assert.deepEqual(template.variants["1280x800"].tree, template.variants["1024x768"].tree);
   for (const viewport of ["1280x800", "1024x768"]) for (const card of cards) {
     const node = renderQuoteCard(dom, viewport, card);
     assert.equal(node.getAttribute("data-z42-card"), card.itemId);
     assert.equal(node.querySelector("[data-q30excerpt]").textContent, quote.displayText);
     assert.equal(node.querySelector("[data-q30cite]").textContent, quote.citationText);
-    assert.equal(node.getAttribute("data-z42-picture"), "not-loaded");
+    assert.equal(node.getAttribute("data-z42-picture"), "unavailable");
     assert.equal(node.querySelectorAll("button").length, card.useCount + 1);
     for (const button of node.querySelectorAll("button")) {
-      assert.equal(button.getAttribute("disabled"), "");
+      assert.equal(button.getAttribute("disabled"), null);
+      assert.equal(button.getAttribute("data-z42-unwired"), "");
+      for (const [event, key] of [["click"], ["keydown", "Enter"], ["keydown", " "]]) {
+        const result = button.fire(event, key);
+        assert.ok(result.prevented && result.stopped);
+      }
+      assert.equal(button.fire("keydown", "Tab").prevented, false);
       assert.equal(button.getAttribute("aria-disabled"), "true");
       assert.equal(button.getAttribute("draggable"), "false");
     }
+    assert.ok(node.fire("dragstart").prevented);
     assert.equal(node.querySelector("[src]"), null);
     assert.equal(node.querySelector("[href]"), null);
     assert.equal(node.querySelector("b"), null);
   }
 });
 
-function fixture() {
+test("real family selection, metadata, Unicode italic citation and distinct media cues", () => {
+  const variants = [
+    ["article", "available", false, 0, "article"],
+    ["article", "available", true, 0, "article-shared"],
+    ["article", "available", false, 1, "article-used"],
+    ["article", "available", true, 2, "article-shared-used"],
+    ["article", "unavailable", false, 0, "article-unavailable"],
+    ["book", "available", false, 0, "book"],
+    ["book", "unavailable", false, 0, "book-unavailable"],
+    ["interview", "missing", false, 0, "interview"],
+    ["book", "missing", false, 2, "article-used"],
+    ["interview", "available", false, 0, "article"],
+    ["unknown", "unavailable", false, 0, "article-unavailable"],
+  ];
+  for (const viewport of ["1280x800", "1024x768"]) for (const [kind, picture, shared, useCount, expected] of variants) {
+    const card = { ...cards[0], presentationKind: kind, useCount,
+      citation: "A😀 Book. End", citationParts: { before: "A", italic: "😀 Book", after: ". End" },
+      loggedAt: "2026-11-19T12:00:00Z", loggerName: "Real logger" };
+    const image = picture === "available" ? new Node("img") : undefined;
+    const node = renderQuoteCard(dom, viewport, card, { picture, shared, image });
+    assert.equal(quoteTemplate(card, picture, shared).name, "z42-quote-" + expected);
+    assert.equal(node.getAttribute("data-df-lift"), "z42-quote-" + expected);
+    assert.equal(node.querySelector("[data-q30cite]").textContent, card.citation);
+    assert.equal(node.querySelector("i").textContent, "😀 Book");
+    assert.match(node.textContent, /Logged by Real logger · 19 Nov/u);
+    assert.equal(node.getAttribute("data-z42-picture"), picture);
+    assert.equal(node.querySelector("img"), image ?? null);
+    assert.equal(node.querySelector("[data-q30pictext]").textContent,
+      picture === "available" ? shared ? "Picture · same article source" : "Picture" :
+        picture === "missing" ? "No picture available" : "Picture unavailable");
+    assert.equal(node.querySelectorAll("button").length, useCount > 0 ? 2 : 1);
+    if (useCount) assert.equal(node.querySelector("[data-q30used]").textContent, useCount === 1 ? "Used once" : "Used 2 times");
+  }
+});
+
+function fixture(document = dom) {
   const list = new Node("div"), sibling = new Node("span"), footage = new Node("div");
   list.append(sibling);
   const disposals = [], resizes = [];
   let viewport = "1280x800";
-  const ctx = { document: dom, slots: new Map([["libraryQuotes", list], ["libraryFootage", footage]]),
+  const ctx = { document, slots: new Map([["libraryQuotes", list], ["libraryFootage", footage]]),
     savedProject: saved, params: new URLSearchParams({ project: timeline }), viewport: () => viewport,
     defer(fn) { disposals.push(fn); }, onResize(fn) { resizes.push(fn); } };
   return { ctx, list, sibling, footage, resize() { viewport = "1024x768"; resizes.forEach(fn => fn()); },
@@ -283,6 +332,75 @@ test("denied and stale results never mount; dispose aborts pending request", asy
     await pending;
     assert.deepEqual(f.list.children, [f.sibling]);
     if (stale !== "disposed") f.dispose();
+  }
+});
+
+
+function mediaFixture(decode = async () => {}) {
+  const allocated = [], revoked = [];
+  const document = {
+    ...dom, defaultView: { URL: {
+      createObjectURL(blob) { assert.ok(blob instanceof Blob); const url = "blob:fake-" + allocated.length; allocated.push(url); return url; },
+      revokeObjectURL(url) { revoked.push(url); },
+    }, setTimeout, clearTimeout },
+    createElementNS(ns, tag) {
+      const node = dom.createElementNS(ns, tag);
+      if (tag === "img") { node.decode = decode; node.naturalWidth = 20; node.naturalHeight = 10; }
+      return node;
+    },
+  };
+  return { ...fixture(document), allocated, revoked };
+}
+
+test("mount reads per authorized card, decodes and owns only its verified blob URLs", async () => {
+  const f = mediaFixture(), seen = [];
+  const mediaCards = cards.map(card => ({ ...card, presentationKind: "article" }));
+  await mountLibraryQuotes(f.ctx, async () => ({ ...catalog, cards: mediaCards, readPicture: async card => {
+    assert.ok(mediaCards.includes(card));
+    seen.push(card);
+    return card === mediaCards[0] ? { status: "available", blob: new Blob(["fake"], { type: "image/png" }) } : { status: "missing" };
+  } }));
+  const nodes = f.list.querySelectorAll("[data-z42-card]");
+  assert.deepEqual(seen, mediaCards);
+  assert.equal(nodes[0].getAttribute("data-z42-picture"), "available");
+  assert.equal(nodes[1].getAttribute("data-z42-picture"), "missing");
+  assert.equal(nodes[0].querySelector("img").getAttribute("src"), f.allocated[0]);
+  assert.equal(nodes[1].querySelector("img"), null);
+  f.resize();
+  assert.deepEqual(f.list.querySelectorAll("[data-z42-card]"), nodes);
+  assert.equal(f.allocated.length, 1);
+  f.dispose();
+  assert.deepEqual(f.revoked, f.allocated);
+  assert.equal(nodes[0].querySelector("img").getAttribute("src"), null);
+});
+
+test("decode failure, unsafe blob and stale/disposed media never publish", async () => {
+  const png = new Blob(["fake"], { type: "image/png" });
+  for (const [blob, decode] of [[png, async () => { throw Error("bad image"); }],
+    [new Blob(["<svg/>"], { type: "image/svg+xml" }), async () => {}]]) {
+    const f = mediaFixture(decode);
+    await mountLibraryQuotes(f.ctx, async () => ({ ...catalog, readPicture: async () => ({ status: "available", blob }) }));
+    assert.equal(f.list.querySelectorAll("[data-z42-card]").length, 2);
+    assert.equal(f.list.querySelector("img"), null);
+    assert.deepEqual(f.revoked, f.allocated);
+    if (blob.type === "image/svg+xml") assert.equal(f.allocated.length, 0);
+    f.dispose();
+  }
+  for (const stale of ["dispose", "project", "slot"]) {
+    let decoding, resolve;
+    const entered = new Promise(r => { decoding = r; });
+    const f = mediaFixture(() => { decoding(); return new Promise(r => { resolve = r; }); });
+    const pending = mountLibraryQuotes(f.ctx, async () => ({ ...catalog, cards: [cards[0]],
+      readPicture: async () => ({ status: "available", blob: png }) }));
+    await entered;
+    if (stale === "dispose") f.dispose();
+    else if (stale === "project") f.ctx.savedProject = { ...saved };
+    else f.ctx.slots.set("libraryQuotes", new Node("div"));
+    resolve();
+    await pending;
+    assert.deepEqual(f.list.children, [f.sibling]);
+    assert.deepEqual(f.revoked, f.allocated);
+    if (stale !== "dispose") f.dispose();
   }
 });
 
