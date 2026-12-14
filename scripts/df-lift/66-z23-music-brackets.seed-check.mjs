@@ -12,9 +12,22 @@ function oracle(saved, report) {
   const rows = ["s16", "s17", "s18"].map(key => saved.document.activeDraft.blocks.find(row => row.id === report.allRows[key]));
   const spoken = row => row.tokens.filter(token => token.spoken !== false);
   const words = rows.reduce((sum, row) => sum + spoken(row).length, 0);
+  // r36 r24FirstLast, computed from the saved prose, not the product label helper.
+  const describe = (row, token) => {
+    const names = row.text.replace(/\[[^\]]*\]/gu, " ").match(/\S+/gu) ?? [];
+    const excerpt = names.length > 8
+      ? names.slice(0, 3).join(" ").replace(/[,;:.]+$/u, "") + "… " + names.slice(-5).join(" ")
+      : names.join(" ");
+    return `“${token.value}” in “${excerpt}”`;
+  };
+  const first = spoken(rows[0])[0], last = spoken(rows[2]).at(-1);
+  const title = cue.source.researchSelection.title;
+  const from = describe(rows[0], first), to = describe(rows[2], last);
   return {
-    id: cue.id, title: cue.source.researchSelection.title, rows: rows.map(row => row.id),
-    startToken: spoken(rows[0])[0].id, endToken: spoken(rows[2]).at(-1).id,
+    id: cue.id, title, rows: rows.map(row => row.id),
+    startToken: first.id, endToken: last.id,
+    faceLabel: `Audio bed ${title}, from ${from} to ${to}.`,
+    capLabels: [`Audio bed ${title}, starts on ${from}.`, `Audio bed ${title}, ends on ${to}.`],
     duration: "~" + (words * 0.38).toFixed(1) + "s", texts: rows.map(row => row.text),
   };
 }
@@ -27,17 +40,26 @@ async function verify(next, viewport, bed) {
       part: node.dataset.z23Part, bed: node.dataset.z23Bed, row: node.dataset.z23Row,
       cell: node.parentElement.getAttribute("data-leftcell"), variant: node.dataset.dfVariant,
       top: node.style.top, height: node.getBoundingClientRect().height, pointer: getComputedStyle(node).pointerEvents,
+      width: getComputedStyle(node).width, contentHeight: getComputedStyle(node).height,
+      color: getComputedStyle(node).backgroundColor, clip: getComputedStyle(node).backgroundClip,
+      select: getComputedStyle(node).userSelect,
     }));
     const faces = [...root.querySelectorAll("[data-z23-face]")].map(face => ({
       bed: face.dataset.z23Face, cell: face.parentElement.getAttribute("data-leftcell"),
       text: face.textContent, beforeProse: face.nextElementSibling?.hasAttribute("data-prose") ?? false,
       label: face.querySelector("button").getAttribute("aria-label"),
+      expanded: face.querySelector("button").getAttribute("aria-expanded"),
+      unwired: face.querySelector("button").hasAttribute("data-z23-unwired"),
     }));
     const outside = (node, step) => { let n = node[step]; while (n?.dataset?.z22Cap) n = n[step]; return n; };
     const caps = [...root.querySelectorAll("[data-z23-cap]")].map(cap => ({
       edge: cap.dataset.z23Cap, bed: cap.dataset.z23Bed, row: cap.closest("[data-prose]").dataset.prose,
       word: outside(cap, cap.dataset.z23Cap === "s" ? "nextElementSibling" : "previousElementSibling")?.dataset.w,
       glyph: getComputedStyle(cap, "::after").content, tag: cap.tagName, width: cap.getBoundingClientRect().width,
+      label: cap.getAttribute("aria-label"), pointer: getComputedStyle(cap).pointerEvents,
+      select: getComputedStyle(cap).userSelect, text: cap.textContent, children: cap.childElementCount,
+      nextVisual: cap.nextElementSibling?.dataset.z22Cap ?? null,
+      nextVisualToken: cap.nextElementSibling?.dataset.z22Token ?? null,
     }));
     const prose = [...root.querySelectorAll("[data-prose]")].map(p => [p.dataset.prose, p.textContent]);
     return { parts, faces, caps, prose };
@@ -50,16 +72,38 @@ async function verify(next, viewport, bed) {
   for (const part of seen.parts) {
     assert.equal(part.variant, viewport);
     assert.equal(part.pointer, "none");
+    assert.equal(part.select, "none");
     assert.ok(part.height > 0 && /^-?\d+px$/u.test(part.top), "measured " + part.part);
+    assert.equal(part.color, "rgb(110, 75, 143)");
+    assert.equal(part.clip, "content-box");
+    assert.equal(part.width, part.part === "spine" ? "2px" : "11px");
+    if (part.part !== "spine") assert.equal(part.contentHeight, "2px");
   }
+  // r36 tick hit area is 5 px; the last tick's visible stroke ends with the rail.
+  const [firstSpine, startTick, , lastSpine, endTick] = seen.parts;
+  assert.equal(parseFloat(startTick.top), parseFloat(firstSpine.top) - 5);
+  assert.equal(parseFloat(endTick.top), parseFloat(lastSpine.top) + parseFloat(lastSpine.contentHeight) - 7);
   assert.deepEqual(seen.faces.map(({ bed: id, cell, text, beforeProse }) => ({ id, cell, text, beforeProse })),
     [{ id: bed.id, cell: bed.rows[0], text: "♪" + bed.title + bed.duration, beforeProse: true }]);
-  assert.match(seen.faces[0].label, new RegExp("^Audio bed " + bed.title + ", from “"));
+  assert.equal(seen.faces[0].label, bed.faceLabel);
+  assert.equal(seen.faces[0].expanded, "false");
+  assert.equal(seen.faces[0].unwired, true);
   assert.deepEqual(seen.caps.map(({ edge, bed: id, row, word, glyph, tag }) => ({ edge, id, row, word, glyph, tag })), [
     { edge: "s", id: bed.id, row: bed.rows[0], word: bed.startToken, glyph: JSON.stringify("⌈♪⁠"), tag: "SPAN" },
     { edge: "e", id: bed.id, row: bed.rows[2], word: bed.endToken, glyph: JSON.stringify("⁠♪⌋"), tag: "SPAN" },
   ]);
   assert.ok(seen.caps.every(cap => cap.width > 0));
+  assert.deepEqual(seen.caps.map(cap => cap.label), bed.capLabels);
+  for (const cap of seen.caps) {
+    assert.equal(cap.pointer, "none");
+    assert.equal(cap.select, "none");
+    assert.equal(cap.text, "");
+    assert.equal(cap.children, 0);
+  }
+  // The saved first s16 word starts a primary still. Its Z22 cap must stay
+  // immediately beside that word, with the music start cap outside it.
+  assert.equal(seen.caps[0].nextVisual, "start");
+  assert.equal(seen.caps[0].nextVisualToken, bed.startToken);
   // The caps are drawn by CSS: the saved prose text is unchanged.
   const texts = new Map(seen.prose);
   bed.rows.forEach((row, i) => assert.equal(texts.get(row), bed.texts[i]));

@@ -73,6 +73,51 @@ test("rows follow the current document order, and each cue keeps its own identit
   assert.equal(savedMusicBrackets(doc([cue("m1", "a", "a", { source: {} })]))[0].title, "Saved music cue");
 });
 
+test("overlapping beds retain independent saved endpoints across a visual-only row", () => {
+  const saved = doc([
+    cue("m1", "a", "a", { timing: {
+      timelineIn: word("a", 1, "before", "two"), timelineOut: word("b", 0, "after", "four"),
+    } }),
+    cue("m2", "v", "c", { source: { researchSelection: { title: "Second saved bed" } },
+      timing: { timelineIn: edge("v", "start"), timelineOut: edge("c", "end") } }),
+  ]);
+  const before = structuredClone(saved);
+  const beds = savedMusicBrackets(saved);
+  assert.deepEqual(beds, [
+    { id: "m1", title: "Harbor Tide Bed", rows: ["a", "v", "b"], startToken: "a-t1", endToken: "b-t0", words: 3 },
+    { id: "m2", title: "Second saved bed", rows: ["v", "b", "c"], startToken: null, endToken: "c-t3", words: 6 },
+  ]);
+  assert.deepEqual(beds.map(bed => bedDuration(bed.words)), ["~1.1s", "~2.3s"]);
+  assert.deepEqual(saved, before);
+});
+
+test("same-row reversed or empty word intervals and ambiguous token pins fail closed", () => {
+  const reversed = cue("reverse", "a", "a", { timing: {
+    timelineIn: word("a", 2, "after", "three"), timelineOut: word("a", 0, "before", "one"),
+  } });
+  const empty = cue("empty", "a", "a", { timing: {
+    timelineIn: word("a", 0, "after", "one"), timelineOut: word("a", 1, "before", "two"),
+  } });
+  assert.deepEqual(savedMusicBrackets(doc([reversed, empty])), []);
+  const bad = narration("a", "one two three");
+  bad.tokens[2].id = bad.tokens[1].id;
+  const ambiguous = cue("ambiguous", "a", "a", { timing: {
+    timelineIn: word("a", 1, "before", "two"), timelineOut: edge("a", "end"),
+  } });
+  assert.deepEqual(savedMusicBrackets(doc([ambiguous], [bad])), []);
+});
+
+test("non-spoken tokens contribute neither caps nor estimated duration", () => {
+  const row = narration("a", "one pause three");
+  row.tokens[1].spoken = false;
+  const cueWithDirectionPin = cue("invalid", "a", "a", { timing: {
+    timelineIn: word("a", 1, "before", "pause"), timelineOut: edge("a", "end"),
+  } });
+  assert.deepEqual(savedMusicBrackets(doc([cue("valid", "a", "a"), cueWithDirectionPin], [row])), [
+    { id: "valid", title: "Harbor Tide Bed", rows: ["a"], startToken: "a-t0", endToken: "a-t2", words: 2 },
+  ]);
+});
+
 test("duration follows r36's bedSecs estimate from the saved words", () => {
   assert.equal(bedDuration(140), "~53.2s");
   assert.equal(bedDuration(0), "~0.0s");
