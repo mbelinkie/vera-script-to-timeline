@@ -12,7 +12,7 @@ import { MAX_PROJECT_API_BODY_BYTES, createProjectApiHandler, type DocumentView 
 import { transitionUseSnapshotsV2 } from "@vera/contracts/authoring-v2";
 import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
-import { harness } from "../../project-documents/test/helpers.js";
+import { harness, longDocumentFor } from "../../project-documents/test/helpers.js";
 import { createAuthoringHandler } from "../src/authoring.js";
 import { prepareTransitionFixture, transitionEvidenceFixture, transitionTargetFixture } from "./transition-evidence-fixture.js";
 import { listenQaHttp, QaHttpRefusal } from "../src/http.js";
@@ -159,6 +159,57 @@ describe("restricted Node HTTP to Web Request bridge: saved transitions", () => 
       await rm(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe("long script saves over authenticated HTTP", () => {
+  // Phase 2: enable and capture the failing 413 on the unchanged outer cap,
+  // then retain this same success assertion after fixing that cap.
+  it.skip("saves a real 300-row, 4500-word document above the default request ceiling", async () => {
+    const h = await harness();
+    try {
+      const document = longDocumentFor(randomUUID());
+      const initial = { ...document, activeDraft: { ...document.activeDraft, blocks: document.activeDraft.blocks.slice(0, 1) } };
+      const port = await unusedLoopbackPort();
+      const base = `http://127.0.0.1:${port}`;
+      const bearer = "Bearer synthetic-1534";
+      const projects = createProjectApiHandler({
+        identity: { authenticate: request => {
+          expect(request.headers.get("authorization")).toBe(bearer);
+          return Promise.resolve({ issuer: "https://trusted.suite.test", subject: "owner" });
+        } }, authorization: h.auth, documents: h.service,
+      });
+      const host = createAuthoringHandler(base, bearer, projects, undefined, false);
+      const server = await listenQaHttp("127.0.0.1", port, async request => await host.handle(request) ?? new Response(null, { status: 404 }));
+      closers.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+      const headers = { "x-vera-authoring": "1", "sec-fetch-site": "same-origin", origin: base, "content-type": "application/json" };
+      const enrolled = await fetch(base + "/authoring/session", { method: "POST", headers: { ...headers, "x-vera-launch": host.launchCode }, body: "{}" });
+      expect(enrolled.status).toBe(200);
+      const { sessionProof } = await enrolled.json() as { sessionProof: string };
+      const send = (path: string, method: string, payload?: string) => fetch(base + "/authoring" + path, {
+        method, headers: { ...headers, "x-vera-session": sessionProof }, ...(payload === undefined ? {} : { body: payload }),
+      });
+      const created = await send("/projects", "POST", JSON.stringify({
+        projectId: document.projectId, title: document.title, document: initial, clientRequestId: randomUUID(),
+      }));
+      expect(created.status, await created.clone().text()).toBe(201);
+      const route = "/projects/" + document.projectId + "/document";
+      const payload = JSON.stringify({ document, expectedRevision: 0, clientMutationId: randomUUID() });
+      const bytes = Buffer.byteLength(payload);
+      expect(document.activeDraft.blocks).toHaveLength(300);
+      expect(document.activeDraft.blocks.reduce((count, row) => count + (row.type === "narration" ? row.tokens.length : 0), 0)).toBe(4500);
+      expect(bytes).toBeGreaterThan(MAX_PROJECT_API_BODY_BYTES);
+      const saved = await send(route, "PUT", payload);
+      expect(saved.status, `long PUT (${bytes} bytes): ${await saved.clone().text()}`).toBe(200);
+      const receipt = await saved.json() as { revision: number; digest: string };
+      expect(receipt.revision).toBe(1);
+      const read = await send(route, "GET");
+      expect(read.status).toBe(200);
+      expect(await read.json()).toMatchObject({ revision: 1, digest: receipt.digest, document });
+    } finally {
+      for (const close of closers.splice(0)) await close();
+      await h.db.close();
+    }
+  }, 120_000);
 });
 
 describe("restricted Node HTTP to Web Request bridge", () => {
