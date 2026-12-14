@@ -138,3 +138,32 @@ test("rows are named as r36 names them in bed labels", () => {
   assert.equal(rowLabel("Short [pause] row here.", "x"), "Short row here.");
   assert.equal(rowLabel("", "Visual-only row"), "Visual-only row");
 });
+
+test("two-bed measurement plan rejects a default or wrong saved receipt", async () => {
+  const { stateHook, isZ23AudioVisualOnly } = await import("./z23-music-brackets.measure-state.mjs");
+  const { seedId } = await import("../seed-design-script.mjs");
+  const region = { id: "s03.dfz-z23-music-face.audio-visual-only", state: "s03.audio-visual-only",
+    app: { selector: "[data-z23-face]" } };
+  assert.equal(isZ23AudioVisualOnly(region), true);
+  assert.equal(isZ23AudioVisualOnly({ ...region, id: "s03.dfz-z22-other.audio-visual-only" }), false);
+  const plan = stateHook.plan(region);
+  const row = key => seedId("row", key);
+  const savedCue = (key, title, first, last) => cue(seedId("music-cue", key), row(first), row(first), {
+    source: { researchSelection: { title } },
+    timing: { timelineIn: edge(row(first), "start"), timelineOut: edge(row(last), "end") },
+  });
+  const primary = savedCue("M1", "Harbor Tide Bed", "s16", "s18");
+  const second = savedCue("Z23-visual-only", "Pier Morning Strings", "s02", "s03");
+  const blocks = [narration(row("s02"), "one two"), visual("k1"), narration(row("s03"), "three four"),
+    narration(row("s16"), "five"), narration(row("s17"), "six"), narration(row("s18"), "seven")];
+  const verify = document => plan.verify({ viewport: "1280x800", page: {
+    evaluate: async () => ({ head: { document } }),
+    locator: () => ({ count: async () => 1, evaluate: async () => "1280x800" }),
+  } });
+  await verify(doc([primary, second], blocks));
+  await assert.rejects(verify(doc([primary], blocks)), /unexpected saved bed count/u);
+  await assert.rejects(verify(doc([primary, { ...second, timing: { ...second.timing,
+    timelineOut: edge(row("s02"), "end") } }], blocks)), /missing saved pins/u);
+  await assert.rejects(verify(doc([primary, second], blocks.filter(block => block.id !== "k1"))), /visual-only row/u);
+  assert.equal(stateHook.plan({ ...region, id: "s03.dfz-z23-music-face.role-viewer", state: "s03.role-viewer" }), null);
+});
