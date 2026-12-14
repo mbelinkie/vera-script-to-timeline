@@ -2,7 +2,7 @@
 
 Production callers supply verified #102 inputs. The scenario runner also
 exercises outbound prototypes and can supply review history and future facts.
-Rule numbers refer to docs/investigations/issue-1403/target-rules.md.
+Rule numbers (T1, T2 ...) match the TL#1403 target-rules write-up.
 """
 
 from __future__ import annotations
