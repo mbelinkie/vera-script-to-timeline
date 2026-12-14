@@ -59,8 +59,8 @@ export function check(result) {
   assert.equal(result.preserved, true, "Undo replaced an unchanged row");
   // "first" (until the script is painted) measured 1.44-1.70 s on CI runners at 300 and 600
   // rows, mostly one style recalculation across ~21,600 elements and 138 stylesheets.
-  // 2 s guards against regression; getting it under 1 s is #1535.
-  for (const [name, limit] of Object.entries({ typing: 100, scroll: 65, undo: 250, first: 2000 })) {
+  // #1535 requires loaded-script paint within 1 s at both sizes.
+  for (const [name, limit] of Object.entries({ typing: 100, scroll: 65, undo: 250, first: 1000 })) {
     assert.ok(result[name] <= limit, name + " exceeded " + limit + " ms");
   }
 }
