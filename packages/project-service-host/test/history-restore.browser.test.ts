@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 import { expect, it } from "vitest";
+import { deriveResearchClipOverlapUsageV2 } from "@vera/contracts/authoring-v2";
 import type { MutationReceipt } from "@vera/project-documents";
 import { accountFixture } from "./account-fixture.js";
 import { researchCandidate, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
@@ -294,7 +295,7 @@ it("#792 the Library usage index and jump target follow the restored head", asyn
     const clip = researchCandidate();
     const saved = await h.documents.getDocument(h.projectId, h.actors.owner!);
     const withClip = structuredClone(saved.document);
-    const occurrence = researchOccurrence(700);
+    const occurrence = researchOccurrence(700, false);
     withClip.activeDraft.blocks.push(occurrence);
     await h.documents.putDocument(h.projectId, h.actors.owner!,
       { expectedRevision: saved.revision, clientMutationId: randomUUID(), document: withClip });
@@ -302,14 +303,23 @@ it("#792 the Library usage index and jump target follow the restored head", asyn
     await h.documents.putDocument(h.projectId, h.actors.owner!,
       { expectedRevision: saved.revision + 1, clientMutationId: randomUUID(), document: saved.document });
     browser = await chromium.launch();
-    // Account mode has no Research catalog yet; only its read responses are
-    // stubbed. Usage is derived from the live script, never from this stub.
+    // Account mode has no Research catalog. Supply the catalog and calculate
+    // full-range usage from the actual saved head on each request.
     const owner = await actor(browser, h, "owner", 1280, context => context.route("**/authoring/research/**", route => {
       const path = new URL(route.request().url()).pathname;
       return route.fulfill({ json: path.endsWith("/projects") ? { projects: [{ id: clip.projectId, name: "Synthetic Research" }] }
         : path.endsWith("/clips") ? { clips: [clip] } : path.endsWith("/quotes") ? { quotes: [], nextOffset: null }
           : { stills: [], items: [], nextOffset: null } });
     }));
+    await owner.route("**/authoring/research-footage-overlap", async route => {
+      const current = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const overlap = deriveResearchClipOverlapUsageV2(current.document, clip);
+      await route.fulfill({ json: {
+        timelineProjectId: h.projectId, researchProjectId: clip.projectId,
+        basis: { revision: current.revision, digest: current.digest, rowEditRevision: current.document.rowEditRevision ?? 0 },
+        candidates: [{ clipId: clip.id, clipVersion: clip.version, ...overlap }],
+      } });
+    });
     const library = owner.locator("#footage-panel");
     const usage = () => library.locator(".footage-item__usage").first().textContent();
     await owner.getByRole("button", { name: "Library", exact: true }).click();

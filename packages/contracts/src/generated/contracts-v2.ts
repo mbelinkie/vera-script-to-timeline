@@ -438,6 +438,7 @@ export type PreparedMediaBindingV1 = {
   authorizationReference: string;
   artifactLocator: string;
   derivation?: PreparationDerivationV1;
+  stillBackground?: PreparedStillBackgroundV1;
 };
 export type BoundaryTokenEvidenceV1 = (
   | {
@@ -2101,6 +2102,12 @@ export interface PreparationDerivationV1 {
   profileHash: string;
   commandHash: string;
 }
+export interface PreparedStillBackgroundV1 {
+  mode: "solid";
+  color: string;
+  width: number;
+  height: number;
+}
 export interface PresenterAlignmentResolutionV1 {
   schemaVersion: "presenter-alignment/v1";
   slotId: string;
@@ -2455,6 +2462,11 @@ export interface StillFramePictureTreatmentV2 {
         end: ImageMotionFrameV1;
         easing: "linear" | "ease_in" | "ease_out" | "ease_in_out";
       };
+  background?: SolidStillBackgroundV1;
+}
+export interface SolidStillBackgroundV1 {
+  mode: "solid";
+  color: string;
 }
 export interface ScriptMarkerTreatmentV2 {
   supportingItemId: string;
