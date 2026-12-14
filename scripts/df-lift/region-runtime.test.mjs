@@ -92,6 +92,25 @@ test("mount uses explicit slots, resizes in registration order and cleans in rev
   assert.deepEqual(events, ["1024x768", "b resized", "b", "a"]);
 });
 
+test("close is a real teardown: it cleans up like dispose, then releases each region once", () => {
+  const env = fixture(), events = [];
+  const a = { ...descriptor("a", 10, ctx => ctx.defer(() => events.push("a cleaned"))),
+    release: ctx => { assert.equal(typeof ctx.requireSlot, "function"); events.push("a released"); } };
+  const b = descriptor("b", 20, ctx => ctx.defer(() => events.push("b cleaned")));
+  assert.throws(() => orderedStyles([{ ...a, release: true }]));
+  const runtime = createRegionRuntime(env, [a, b]);
+  runtime.prepare();
+  runtime.mount({});
+  runtime.dispose();
+  // A remount's dispose never releases.
+  assert.deepEqual(events, ["b cleaned", "a cleaned"]);
+  runtime.mount({});
+  runtime.close();
+  runtime.close();
+  assert.deepEqual(events, ["b cleaned", "a cleaned", "b cleaned", "a cleaned", "a released"]);
+  assert.throws(() => runtime.mount({}), /closed/);
+});
+
 test("mount settles only after every region's own reads, and a failed read does not reject", async () => {
   const env = fixture(), events = [];
   let release;
