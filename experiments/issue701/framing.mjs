@@ -185,10 +185,12 @@ export function solve(page, cues, overrides, previous) {
   const padded = !best;
   const warnings = [];
   if (!best) {
+    // Holding the widest in-page crop is always a valid path, so only
+    // geometry (content wider than any in-page 16:9 crop) reaches here.
     warnings.push(
       geometry
         ? "Visible content exceeds the page’s 16:9 crop. Coverage requires padding."
-        : "No tested in-page move meets speed, acceleration and hold limits. Preview uses padding.",
+        : "No in-page 16:9 crop covers the visible groups. Preview uses padding.",
     );
     best = search(page, cues, edits, times, candidates);
   }
@@ -211,8 +213,12 @@ export function solve(page, cues, overrides, previous) {
       ),
   );
   if (conflicts.length) warnings.push("Review manual crops that could not be retained.");
-  if (overlap)
-    warnings.push("Shared coverage requires a 16:9 view at least " + Math.ceil(overlap) + " px wide.");
+  // Only warn when overlapping groups force the whole page width: narrower
+  // shared views are normal and stay readable.
+  if (overlap >= width - eps)
+    warnings.push(
+      "Overlapping groups need the full page width (" + Math.ceil(overlap) + " px) while both are visible.",
+    );
   const limited = cues.find((c) => {
     const mid = (c.start + c.end) / 2;
     const shared = fit(

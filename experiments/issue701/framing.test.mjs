@@ -15,7 +15,9 @@ const a = [200, 112.5, 400],
 test("golden layouts", () => {
   assert.deepEqual(solve(page, []).mode, "centered-zoom");
   assert.deepEqual(crops(solve(page, [left])), [a]);
-  assert.deepEqual(crops(solve(page, [left, cue("C", 0, 9, [400, 0, 800, 225])])), [[400, 225, 800]]);
+  const pair = solve(page, [left, cue("C", 0, 9, [400, 0, 800, 225])]);
+  assert.deepEqual(crops(pair), [[400, 225, 800]]);
+  assert.deepEqual(pair.warnings, []);
   assert.deepEqual(crops(solve(page, [left, right])), [a, wide, b]);
   assert.deepEqual(
     crops(
