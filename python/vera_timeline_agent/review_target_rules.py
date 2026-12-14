@@ -2,7 +2,7 @@
 
 Production callers supply verified #102 inputs. The scenario runner also
 exercises outbound prototypes and can supply review history and future facts.
-Rule numbers refer to docs/investigations/issue-1403/target-rules.md.
+Rule numbers (T1, T2 ...) match the TL#1403 target-rules write-up.
 """
 
 from __future__ import annotations
@@ -119,9 +119,10 @@ def _row_shape(events: Sequence[Mapping[str, Any]]) -> dict[str, tuple[Any, ...]
             e["trackId"],
             e["recordRange"]["startFrame"] - start,
             e["recordRange"]["endFrame"] - e["recordRange"]["startFrame"],
-            e["sourceRange"]["startFrame"],
-            e["sourceRange"]["endFrame"],
-            e["provenance"]["deliveredSourceHash"],
+            # Placeholders have no source range.
+            (e.get("sourceRange") or {}).get("startFrame"),
+            (e.get("sourceRange") or {}).get("endFrame"),
+            e["provenance"].get("deliveredSourceHash"),
             repr(e.get("pictureTreatment")),
         )
         for e in events
@@ -391,11 +392,24 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
             added.append(entry)
 
     # Track enumeration is not chronological. Reserve existing IDs too.
+    # Clips that overlap in one gap (such as linked video and audio) are one row.
     occupied = set(order)
+    named: list[tuple[str, int, int, str]] = []
     added.sort(key=lambda e: (e["item"]["startFrame"], e["item"]["resolveItemId"]))
     for entry in added:
         if entry["kind"] != "new-row":
             continue
+        item = entry["item"]
+        start, end = item["startFrame"], item["startFrame"] + item["durationFrames"]
+        same = [
+            name
+            for gap_of, lo, hi, name in named
+            if gap_of == entry["owner"] and lo < end and start < hi
+        ]
+        if same:
+            entry["owner"] = same[0]
+            continue
+        base = entry["owner"]
         stem = entry["owner"][:-1]
         suffix = 2
         while entry["owner"] in occupied:
@@ -406,6 +420,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
                 letters = chr(ord("a") + digit) + letters
             entry["owner"] = stem + letters
         occupied.add(entry["owner"])
+        named.append((base, start, end, entry["owner"]))
 
     for item_id in future.get("framing", {}):
         owner, item = base_items[item_id]

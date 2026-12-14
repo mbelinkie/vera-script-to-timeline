@@ -153,3 +153,22 @@ def test_crossing_stays_in_timeline_order_when_only_second_row_edited() -> None:
     )
     (card,) = inbound_review(data)["cards"]
     assert card["rows"] == ["r9", "r10"] and card["blocked"]
+
+
+def test_linked_audio_in_a_gap_is_one_new_row() -> None:
+    data = case("C04")
+    gap = data["observation"]["rows"][-1]["items"]
+    gap.append(dict(gap[0], resolveItemId="linked-audio", trackKind="audio"))
+    assert [c["rows"] for c in inbound_review(data)["cards"]] == [["r4b"]]
+
+
+def test_placeholder_without_source_range_still_compares() -> None:
+    data = case("C01")
+    expected = inbound_review(data)["cards"]
+    for manifest in ("baselineManifest", "currentManifest"):
+        for event in data[manifest]["events"]:
+            if event["kind"] not in {"music", "script_marker", "narration"}:
+                event["sourceRange"] = None
+                event["provenance"]["deliveredSourceHash"] = None
+                break
+    assert inbound_review(data)["cards"] == expected
