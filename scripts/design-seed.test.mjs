@@ -89,6 +89,19 @@ test("Library fixtures use fixed 11-character video ids, one per source file", a
   assert.equal(fixtureVideoId("a.mov"), fixtureVideoId("a.mov"));
 });
 
+test("Library fixture logging order reproduces the design's newest-first list", async () => {
+  const { footageEntries } = await import("./seed-design-research.mjs");
+  const { sortFootage } = await import("../packages/project-service-host/browser/next/z40-library-filter.js");
+  const entries = footageEntries(seed);
+  // Research assigns creation times as the seed posts each clip, not the
+  // prototype's historical dates. Simulate distinct server-assigned times.
+  const cards = entries.map((entry, index) => ({ id: entry.key, title: entry.title,
+    loggedAt: new Date(Date.UTC(2026, 11, 14, 0, 0, index)).toISOString() }));
+  assert.deepEqual(sortFootage(cards, "new").map(card => card.id),
+    ["harbor", "sensor", "ctk", "k2", "ferry", "blink", "k1", "fog", "horizon", "gulls"]);
+  assert.equal(seed.library.footage[0].key, "harbor", "the locked seed is not mutated");
+});
+
 test("the inventory marks a missing layer as missing, not as a match", async () => {
   const { inventory, inventoryMarkdown } = await import("./seed-design-inventory.mjs");
   const lines = await inventory({ seed, document: { title: seed.script.title, activeDraft: { blocks: [] } } });

@@ -51,9 +51,15 @@ export class ResearchApi {
   }
 }
 
-/** The design's logged-clip entries, in Library order, with the source file each was logged from. */
+/** The design's logged-clip entries, in creation order, with the source file each was logged from. */
 export function footageEntries(seed) {
-  return seed.library.footage.map((clip) => {
+  // Research supplies the actual creation timestamp. Post in reverse of the
+  // design's newest-first order (including its title tie-break) so that a fresh
+  // catalog has the same list order without forging timestamps or changing the
+  // product's sorting rules.
+  const creationOrder = [...seed.library.footage].sort((a, b) =>
+    a.logged.localeCompare(b.logged) || b.title.localeCompare(a.title, "en", { sensitivity: "base" }) || b.key.localeCompare(a.key));
+  return creationOrder.map((clip) => {
     const source = clip.library?.source ?? clip.source;
     const total = clip.library?.total ?? clip.total;
     const start = clip.library?.in ?? 0;
