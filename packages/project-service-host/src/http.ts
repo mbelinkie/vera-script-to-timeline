@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
-import { MAX_PROJECT_API_BODY_BYTES } from "@vera/project-documents";
+import { MAX_PROJECT_API_BODY_BYTES, MAX_SCRIPT_SAVE_BODY_BYTES } from "@vera/project-documents";
 
 const SAFE_HEADERS = {
   "Cache-Control": "no-store",
@@ -35,8 +35,17 @@ function validRequestTarget(target: string | undefined): target is string {
   return true;
 }
 
+/** Only the two exact raw authoring save targets carry full documents. */
+function requestBodyLimit(method: string | undefined, target: string): number {
+  if ((method === "POST" && target === "/authoring/command") ||
+      (method === "PUT" && /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document$/u.test(target))) {
+    return MAX_SCRIPT_SAVE_BODY_BYTES;
+  }
+  return MAX_PROJECT_API_BODY_BYTES;
+}
+
 /** Consume stream in bounded memory; never rely only on Content-Length. */
-function readBoundedBody(req: IncomingMessage): Promise<Buffer | null> {
+function readBoundedBody(req: IncomingMessage, maxBytes: number): Promise<Buffer | null> {
   return new Promise((resolve, reject) => {
     const parts: Buffer[] = [];
     let bytes = 0;
@@ -49,7 +58,7 @@ function readBoundedBody(req: IncomingMessage): Promise<Buffer | null> {
     const onData = (chunk: Buffer | string) => {
       const part = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
       bytes += part.byteLength;
-      if (bytes > MAX_PROJECT_API_BODY_BYTES) {
+      if (bytes > maxBytes) {
         req.pause();
         cleanup();
         resolve(null);
@@ -119,11 +128,12 @@ export function createQaHttpListener(
           fail(outgoing, 400, "invalid_request");
           return;
         }
-        if (length !== undefined && Number(length) > MAX_PROJECT_API_BODY_BYTES) {
+        const maxBytes = requestBodyLimit(incoming.method, incoming.url);
+        if (length !== undefined && Number(length) > maxBytes) {
           fail(outgoing, 413, "request_too_large");
           return;
         }
-        const body = await readBoundedBody(incoming);
+        const body = await readBoundedBody(incoming, maxBytes);
         if (controller.signal.aborted || outgoing.destroyed) return;
         if (body === null) { fail(outgoing, 413, "request_too_large"); return; }
         if (body.length > 0 && (incoming.method === "GET" || incoming.method === "HEAD")) {

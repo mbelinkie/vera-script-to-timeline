@@ -7,7 +7,7 @@ import { request as nodeRequest } from "node:http";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { MAX_PROJECT_API_BODY_BYTES, createProjectApiHandler, type DocumentView } from "@vera/project-documents";
+import { MAX_PROJECT_API_BODY_BYTES, MAX_SCRIPT_SAVE_BODY_BYTES, createProjectApiHandler, type DocumentView } from "@vera/project-documents";
 
 import { transitionUseSnapshotsV2 } from "@vera/contracts/authoring-v2";
 import { CROSS_DISSOLVE_MENU_ID as cross, EDGE_WIPE_MENU_ID as wipe } from "@vera/contracts/transition-menu-v2";
@@ -28,10 +28,10 @@ async function listener(handler: (request: Request) => Promise<Response>) {
 }
 
 async function rawRequest(port: number, path: string, chunks: readonly Buffer[] = [],
-  headers: Record<string, string> = {}) {
+  headers: Record<string, string> = {}, method = "POST") {
   return await new Promise<{ status: number; text: string; headers: Record<string, string | string[] | undefined> }>(
     (resolve, reject) => {
-      const req = nodeRequest({ hostname: "127.0.0.1", port, path, method: "POST", headers }, (res) => {
+      const req = nodeRequest({ hostname: "127.0.0.1", port, path, method, headers }, (res) => {
         const result: Buffer[] = [];
         res.on("data", (part: Buffer) => { result.push(part); });
         res.on("end", () => { resolve({ status: res.statusCode ?? 0,
@@ -162,9 +162,7 @@ describe("restricted Node HTTP to Web Request bridge: saved transitions", () => 
 });
 
 describe("long script saves over authenticated HTTP", () => {
-  // Phase 2: enable and capture the failing 413 on the unchanged outer cap,
-  // then retain this same success assertion after fixing that cap.
-  it.skip("saves a real 300-row, 4500-word document above the default request ceiling", async () => {
+  it("saves a real 300-row, 4500-word document above the default request ceiling", async () => {
     const h = await harness();
     try {
       const document = longDocumentFor(randomUUID());
@@ -198,13 +196,40 @@ describe("long script saves over authenticated HTTP", () => {
       expect(document.activeDraft.blocks).toHaveLength(300);
       expect(document.activeDraft.blocks.reduce((count, row) => count + (row.type === "narration" ? row.tokens.length : 0), 0)).toBe(4500);
       expect(bytes).toBeGreaterThan(MAX_PROJECT_API_BODY_BYTES);
+      expect(bytes).toBeLessThan(MAX_SCRIPT_SAVE_BODY_BYTES);
       const saved = await send(route, "PUT", payload);
       expect(saved.status, `long PUT (${bytes} bytes): ${await saved.clone().text()}`).toBe(200);
       const receipt = await saved.json() as { revision: number; digest: string };
       expect(receipt.revision).toBe(1);
       const read = await send(route, "GET");
       expect(read.status).toBe(200);
-      expect(await read.json()).toMatchObject({ revision: 1, digest: receipt.digest, document });
+      const head = await read.json() as DocumentView;
+      expect(head).toMatchObject({ revision: 1, digest: receipt.digest, document });
+      const row = head.document.activeDraft.blocks[0];
+      if (row?.type !== "narration") throw new Error("Expected narration fixture");
+      const command = { kind: "edit_narration_text", rowId: row.id, startOffset: row.text.length,
+        endOffset: row.text.length, insertedText: " edited", editId: randomUUID() };
+      // Match z50-script-writer's ordinary narration command envelope.
+      const commandPayload = JSON.stringify({ document: head.document, command });
+      expect(Buffer.byteLength(commandPayload)).toBeGreaterThan(MAX_PROJECT_API_BODY_BYTES);
+      const edited = await send("/command", "POST", commandPayload);
+      expect(edited.status, await edited.clone().text()).toBe(200);
+      const result = await edited.json() as { ok: boolean; document: ScriptDocumentV2; diagnostics: unknown[] };
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      expect(result.document.activeDraft.blocks[0]).toMatchObject({ id: row.id, text: row.text + " edited" });
+      // The command is a candidate, not a persistent write.
+      expect(await (await send(route, "GET")).json()).toEqual(head);
+      const editPayload = JSON.stringify({ document: result.document, expectedRevision: head.revision, clientMutationId: randomUUID() });
+      expect(Buffer.byteLength(editPayload)).toBeGreaterThan(MAX_PROJECT_API_BODY_BYTES);
+      // Exercise a real chunked document save as well as the declared initial save.
+      const editSave = await rawRequest(port, "/authoring" + route, [Buffer.from(editPayload)],
+        { ...headers, "x-vera-session": sessionProof, "Transfer-Encoding": "chunked" }, "PUT");
+      expect(editSave.status, editSave.text).toBe(200);
+      const editReceipt = JSON.parse(editSave.text) as { revision: number; digest: string };
+      expect(editReceipt.revision).toBe(2);
+      const final = await send(route, "GET");
+      expect(final.status).toBe(200);
+      expect(await final.json()).toMatchObject({ revision: 2, digest: editReceipt.digest, document: result.document });
     } finally {
       for (const close of closers.splice(0)) await close();
       await h.db.close();
@@ -307,6 +332,54 @@ describe("restricted Node HTTP to Web Request bridge", () => {
     expect(streamed.text).toContain("request_too_large");
     expect(handler).not.toHaveBeenCalled();
   });
+
+  const projectId = "12345678-1234-1234-1234-123456789abc";
+  const documentPath = "/authoring/projects/" + projectId + "/document";
+  it.each([["POST", "/authoring/command"], ["PUT", documentPath]])(
+    "enforces the inclusive script save ceiling on %s %s before handler access", async (method, path) => {
+      const handler = vi.fn(async (request: Request) =>
+        Response.json({ bytes: (await request.arrayBuffer()).byteLength }));
+      const { port } = await listener(handler);
+      const max = MAX_SCRIPT_SAVE_BODY_BYTES;
+      const declared = await rawRequest(port, path, [], { "Content-Length": String(max + 1) }, method);
+      expect(declared).toMatchObject({ status: 413, text: '{"error":"request_too_large"}' });
+      const chunk = Buffer.alloc(1024 * 1024);
+      const chunks = [...Array<Buffer>(Math.floor(max / chunk.length)).fill(chunk), Buffer.alloc(max % chunk.length)];
+      const streamed = await rawRequest(port, path, [...chunks, Buffer.alloc(1)], { "Transfer-Encoding": "chunked" }, method);
+      expect(streamed).toMatchObject({ status: 413, text: '{"error":"request_too_large"}' });
+      expect(handler).not.toHaveBeenCalled();
+      for (const headers of [{ "Content-Length": String(max) }, { "Transfer-Encoding": "chunked" }] as Record<string, string>[]) {
+        const boundary = await rawRequest(port, path, chunks, headers, method);
+        expect(boundary.status).toBe(200);
+        expect(JSON.parse(boundary.text)).toEqual({ bytes: max });
+      }
+      expect(handler).toHaveBeenCalledTimes(2);
+    }, 120_000);
+
+  it("retains the default ceiling for all non-exact script save methods and targets", async () => {
+    const handler = vi.fn(() => Promise.resolve(new Response("unexpected")));
+    const { port } = await listener(handler);
+    const oversized = Buffer.alloc(MAX_PROJECT_API_BODY_BYTES + 1);
+    const cases = [
+      ["POST", "/authoring/projects"], ["PUT", "/v1/projects/" + projectId + "/document"],
+      ["POST", "/authoring/visual-command"], ["POST", "/authoring/projection"],
+      ["PUT", "/authoring/projects/" + projectId + "/settings"],
+      ["POST", "/authoring/command/"], ["POST", "/authoring/command?x=1"], ["POST", "/authoring/command?"],
+      ["POST", "/authoring/command-extra"], ["POST", "/authoring/%63ommand"], ["POST", "/authoring/Command"],
+      ["PUT", "/authoring/command"], ["POST", documentPath], ["PATCH", documentPath],
+      ["PUT", documentPath + "/extras"], ["PUT", documentPath + "?x=1"], ["PUT", documentPath + "/"],
+      ["PUT", "/authoring/projects/not-a-uuid/document"],
+      ["PUT", "/authoring/projects/" + projectId.toUpperCase() + "/document"],
+    ];
+    for (const [method, path] of cases) {
+      if (!method || !path) throw new Error("Expected method and path");
+      const declared = await rawRequest(port, path, [], { "Content-Length": String(oversized.length) }, method);
+      expect(declared, method + " " + path).toMatchObject({ status: 413, text: '{"error":"request_too_large"}' });
+      const streamed = await rawRequest(port, path, [oversized], { "Transfer-Encoding": "chunked" }, method);
+      expect(streamed, method + " " + path).toMatchObject({ status: 413, text: '{"error":"request_too_large"}' });
+    }
+    expect(handler).not.toHaveBeenCalled();
+  }, 120_000);
 
   it("redacts unexpected handler failures and refuses unsafe listeners", async () => {
     const secret = "secret-db-credential-159";
