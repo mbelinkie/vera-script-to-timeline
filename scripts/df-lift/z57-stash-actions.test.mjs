@@ -71,7 +71,7 @@ test("the writer applies a row action through /authoring/command as one named Un
   const original = doc(row("r1", "One."), row("r2", "Two."));
   const w = createScriptWriter({ projectId, head: { document: original, revision, digest: "sha256:" + "0".repeat(64) },
     headers: {}, request, newId: () => "id" });
-  const result = await w.action(stashCommand("r1", () => "b1"), "Stash “One.”", { selector: "#rm-r1" });
+  const result = await w.action(stashCommand("r1", () => "b1"), "Stash “One.”", { selector: "#rm-r1" }, { selector: "#next-z11-row2 [data-undo]" });
   assert.equal(result.ok, true);
   await w.settled();
   assert.deepEqual(calls.map(call => call.path), ["/authoring/command", `/authoring/projects/${projectId}/document`]);
@@ -85,6 +85,10 @@ test("the writer applies a row action through /authoring/command as one named Un
   const undone = await w.undo();
   assert.equal(undone.document, original);
   assert.deepEqual(undone.focus, { selector: "#rm-r1" });
+  const redone = await w.redo();
+  assert.deepEqual(redone.document, state.document);
+  assert.deepEqual(redone.focus, { selector: "#next-z11-row2 [data-undo]" });
+  await w.settled();
 });
 
 test("a refused row action changes nothing and says why", async () => {

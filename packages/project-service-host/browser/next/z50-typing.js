@@ -122,8 +122,15 @@ export function createEdits({ document, status, remount }) {
     /** A whole-row action (DF-57): redraw every region, then focus `after`. */
     async action(command, label, { undoFocus = null, after = null } = {}) {
       if (!writer) return { ok: false };
-      const result = await writer.action(command, label, undoFocus);
+      const result = await writer.action(command, label, undoFocus, after);
       if (result.ok) await redraw(after);
+      return result;
+    },
+    /** DF-57: one verified saved placement, with separate Undo and Redo focus. */
+    async placement(intent, label, { undoFocus = null, after = null } = {}) {
+      if (!edits.writable) return { ok: false };
+      const result = await writer.placement(intent, label, { undoFocus, redoFocus: after });
+      if (result.ok) await redraw(result.focus);
       return result;
     },
     /**
@@ -227,6 +234,7 @@ export function mountTyping(root, edits, footer) {
   const beforeinput = (event) => {
     const prose = editableProse(event.target);
     if (!prose) return;
+    if (!edits.writable) { event.preventDefault(); return; }
     if (!typed.size && !composing) {
       const walker = document.createTreeWalker(prose, 4 /* SHOW_TEXT */);
       const texts = [];
