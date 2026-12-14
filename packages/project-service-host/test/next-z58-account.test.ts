@@ -47,9 +47,10 @@ it("opens a saved discussion, keeps a draft, and posts a real reply at both size
         expectedCommentRevision: revision++, clientMutationId: randomUUID(), operation });
     };
     const [text, done] = [randomUUID(), randomUUID()];
-    await apply({ kind: "create", threadId: text, messageId: randomUUID(), body: "Do we have a shot of this?",
+    const initialMessageIds = [randomUUID(), randomUUID()] as const;
+    await apply({ kind: "create", threadId: text, messageId: initialMessageIds[0], body: "Do we have a shot of this?",
       mentionActorIds: [], anchor: { kind: "text", blockId: row.id, startTokenId: token.id, endTokenId: token.id } });
-    await apply({ kind: "reply", threadId: text, messageId: randomUUID(), body: "Not yet.", mentionActorIds: [] });
+    await apply({ kind: "reply", threadId: text, messageId: initialMessageIds[1], body: "Not yet.", mentionActorIds: [] });
     await apply({ kind: "create", threadId: done, messageId: randomUUID(), body: "Settled note",
       mentionActorIds: [], anchor: { kind: "block", blockId: row.id } });
     await apply({ kind: "resolve", threadId: done });
@@ -201,6 +202,29 @@ it("opens a saved discussion, keeps a draft, and posts a real reply at both size
           throw error;
         }
       }
+      // Three real mutations, not three matching strings or an implicit retry.
+      expect(writes).toHaveLength(3);
+      const submitted = writes.map(({ method, url, body }, index) => {
+        expect(method).toBe("POST");
+        expect(new URL(url).pathname).toBe(commentPath + "/operations");
+        expect(body).toMatchObject({ expectedCommentRevision: 4 + index,
+          clientMutationId: expect.any(String), operation: { kind: "reply", threadId: text,
+            messageId: expect.any(String), body: expectedMessages[index + 2], mentionActorIds: [] } });
+        return body as CommentPayload;
+      });
+      const postedIds = submitted.map(body => body.operation!.messageId);
+      expect(new Set(submitted.map(body => body.clientMutationId)).size).toBe(3);
+      expect(new Set([...initialMessageIds, ...postedIds]).size).toBe(5);
+      const persistedResponse = await h.request(commentPath);
+      expect(persistedResponse.status).toBe(200);
+      const persisted = await persistedResponse.json() as {
+        commentRevision: number;
+        threads: { id: string; messages: { id: string; body: string }[] }[];
+      };
+      expect(persisted.commentRevision).toBe(7);
+      const messages = persisted.threads.find(thread => thread.id === text)!.messages;
+      expect(messages.map(message => message.id)).toEqual([...initialMessageIds, ...postedIds]);
+      expect(messages.map(message => message.body)).toEqual(expectedMessages);
       await panel.locator("[data-cmt-close]").click();
       // A resolved thread shows its status and the order it was resolved in.
       await panel.locator('[data-cmt-grp="res"]').click();
