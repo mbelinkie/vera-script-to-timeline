@@ -83,10 +83,28 @@ export default {
     assert.ok(regions.every(r => ["pending", "locked"].includes(r.status)));
     return { project: report.research.projectId, identities };
   },
-  async afterLoad({ next, saved, receipt, responses, requests, origin, projectId, viewport }, state) {
+  async afterLoad({ next, saved, receipt, responses, requests, origin, projectId, viewport, reload }, state) {
     await ready(next);
-    assert.equal(await next.locator(list).getAttribute("data-z42-state"), "available");
     const base = origin + "/authoring/research/" + projectId + "/projects";
+    const listState = await next.locator(list).getAttribute("data-z42-state");
+    if (listState !== "available") {
+      // Diagnose the real synthetic browser's catalog/thumbnail traffic without
+      // logging identifiers, URLs, headers, bodies, or enrollment credentials.
+      const category = url => {
+        if (url === origin + "/authoring/account") return "account";
+        if (url === base) return "projects";
+        if (url.startsWith(base + "/") && url.includes("/thumbnail?")) return "thumbnail";
+        if (url.startsWith(base + "/") && url.includes("/quotes?")) return "quotes";
+        return null;
+      };
+      const traffic = Object.fromEntries(["account", "projects", "quotes", "thumbnail"].map(kind => [kind, {
+        requests: requests.filter(r => category(r.url) === kind).length,
+        statuses: responses.filter(r => category(r.url) === kind).map(r => r.status),
+      }]));
+      console.error("Z42 seeded catalog failure:", JSON.stringify({ viewport, reload, listState,
+        renderedCards: await next.locator(selector).count(), traffic }));
+    }
+    assert.equal(listState, "available");
     const projectResponse = responses.find(r => r.url === base && r.status === 200);
     assert.ok(projectResponse, "authorized Research project list");
     assert.ok((await projectResponse.response.json()).projects.some(p => p.id === state.project));
