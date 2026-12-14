@@ -263,6 +263,28 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       });
     },
     /**
+     * One whole-row action from a menu (DF-57's Stash): the model's own command,
+     * saved as one Undo step named `label`. Undo returns focus to `focus`.
+     */
+    action(command, label, focus) {
+      return run(async () => {
+        group = null;
+        refusal = "";
+        if (failure === "conflict") return { ok: false, message: conflictSave };
+        let next;
+        try {
+          next = await apply(document, command);
+        } catch (error) {
+          refusal = error.message || "Edit could not be applied.";
+          changed();
+          return { ok: false, message: refusal };
+        }
+        commit({ document, label, focus }, next);
+        changed();
+        return { ok: true };
+      });
+    },
+    /**
      * One visual command as one Undo step named `label`: DF-52's bracket drag
      * (set_visual_range) and DF-51's menus (change type, delete, add). The host
      * checks a visual command against its row's sequence version and a row command
