@@ -589,3 +589,11 @@ export {
   type SpotlightState,
   type SpotlightTransition,
 } from "./authoring-v2-spotlight-cues.js";
+
+export {
+  adaptYouTubePresentationV2, resolveYouTubePresentationV2, lookupWord, sameWordRef,
+} from "./authoring-v2-youtube-presentation.js";
+export type {
+  AdaptedYouTubePresentationV2, YouTubePresentationResolutionV2, YouTubePresentationReviewV2,
+  YouTubePresentationReviewReasonV2, YouTubePresentationWordLookupV2, YouTubePresentationLabelV2,
+} from "./authoring-v2-youtube-presentation.js";

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
+import { adaptYouTubePresentationV2, lookupWord, resolveYouTubePresentationV2, deserializeAuthoringDocumentV2, serializeAuthoringDocumentV2, validateScriptDocumentV2 } from "../src/authoring-v2.js";
+import type { YouTubePresentationV2 } from "../src/generated/contracts-v2.js";
+import type { ResearchWordEvidence } from "../src/research-clip-client.js";
+import { presentationTimeBase, type ResearchPresentationTiming } from "../src/research-presentation-timing.js";
+import { evaluateYouTubePresentation } from "../src/youtube-presentation-evaluator.js";
 import { boundPrimaryFixture, researchId, researchNestedNote, researchOccurrence, researchStashFixture } from "./issue-367-fixture.js";
 
 const hash = `sha256:${"a".repeat(64)}`;
@@ -123,5 +127,160 @@ describe("saved YouTube presentation per placement", () => {
     delete row.frameBinding;
     delete row.visualOnlyTiming.selectedSourceRange;
     expectRejected(doc);
+  });
+});
+
+const t = (numerator: number, denominator = 1) => ({ numerator, denominator });
+const evidence: ResearchWordEvidence = {
+  transcriptVersionId: word(0).ref.transcriptVersionId, trackId: word(0).ref.trackId, trackVersion: 4,
+  firstFrame: t(1), frameDuration: t(1, 24), frameCount: 96,
+  words: [
+    { tokenId: "token-0", segmentId: "cue-1", text: "repeat", startMs: 950, endMs: 1040 },
+    { tokenId: "token-1", segmentId: "cue-2", text: "repeat", startMs: 1510, endMs: 1530 },
+    { tokenId: "token-2", segmentId: "cue-2", text: "repeat", startMs: 1530, endMs: 1566 },
+    { tokenId: "token-3", segmentId: "cue-3", text: "repeat", startMs: 3000, endMs: 3100 },
+  ],
+};
+function timing(startFrame = 0, durationFrames = 96, offset = t(-1, 2)): Extract<ResearchPresentationTiming, {status: "word"}> {
+  return { status: "word", sourceTrackRole: "original",
+    sourceBasis: presentationTimeBase(evidence, offset, { startFrame, durationFrames }) };
+}
+function authored(n = 900000): YouTubePresentationV2 {
+  const s = presentation(n);
+  return { ...s, enabled: true, groups: s.groups.map(g => ({ ...g, boxes: [g.boxes[0]!] })) };
+}
+function ready(state: YouTubePresentationV2, basis = timing()) {
+  const result = resolveYouTubePresentationV2(state, basis);
+  if (result.status !== "ready") throw new Error(JSON.stringify(result));
+  return result;
+}
+describe("exact source presentation resolver", () => {
+  it("uses full logged holds and acoustic fade onsets on the player clock", () => {
+    const s = authored();
+    const result = ready(s);
+    expect(result.input.use).toEqual({ startSeconds: 0.5, endSeconds: 4.5 });
+    expect(result.input.frames[0]!.hold).toEqual({ startSeconds: 0.5, endSeconds: 1.03 });
+    expect(result.input.groups[0]).toMatchObject({ onSeconds: 0.45, offSeconds: 1.03 });
+    const shifted = ready(s, timing(0, 96, t(2, 3)));
+    expect(shifted.input.frames[0]!.hold.startSeconds).toBeCloseTo(5 / 3, 12);
+    expect(shifted.input.groups[0]!.onSeconds).toBeCloseTo(0.95 + 2 / 3, 12);
+    expect(lookupWord(word(1), timing().sourceBasis)).toMatchObject({ ok: true, word: { ref: word(1).ref, playerOnset: t(101, 100) } });
+    expect(lookupWord(word(2), timing().sourceBasis)).toMatchObject({ ok: true, word: { ref: word(2).ref, playerOnset: t(103, 100) } });
+  });
+  it("orders full authored labels including inactive frames, and restores without changing any saved state", () => {
+    const s = authored();
+    const later = { ...s.frames[0]!, id: researchId(900090), first: word(2), last: word(3), crop: { x: 30, y: 20, width: 700 } };
+    s.frames.unshift(later);
+    const full = ready(s);
+    expect(full.frames.map(({ id, label, status }) => ({ id, label, status }))).toEqual([
+      { id: s.frames[1]!.id, label: "A", status: "active" },
+      { id: later.id, label: "B", status: "active" },
+    ]);
+    expect(full.input.frames[0]!.hold.endSeconds).toBe(4.5);
+    const before = structuredClone(s);
+    const trimmed = ready(s, timing(36, 24));
+    expect(trimmed.frames.map(({ label, status }) => ({ label, status }))).toEqual([
+      { label: "A", status: "inactive" }, { label: "B", status: "clipped" },
+    ]);
+    expect(trimmed.input.frames).toEqual(full.input.frames);
+    expect(trimmed.input.groups).toEqual(full.input.groups);
+    expect(ready(s)).toEqual(full);
+    expect(s).toEqual(before);
+  });
+  it("keeps three uses independent, including disabled review and detached results", () => {
+    const a = authored(), b = authored(900010), c = authored(900020);
+    b.enabled = false;
+    c.frames[0]!.first = word(2);
+    c.frames[0]!.last = word(3);
+    c.frames[0]!.crop.x = 20;
+    const before = structuredClone([a, b, c]);
+    const full = ready(a), trimmed = ready(c, timing(36, 24));
+    expect(trimmed.frames[0]!.status).toBe("clipped");
+    expect(adaptYouTubePresentationV2(b, { status: "cue_only" })).toEqual({ status: "off" });
+    expect(adaptYouTubePresentationV2(undefined, timing())).toEqual({ status: "off" });
+    expect(resolveYouTubePresentationV2(b, timing()).status).toBe("ready");
+    const base = timing().sourceBasis;
+    const found = lookupWord(word(0), base);
+    if (!found.ok) throw new Error("Expected exact word");
+    found.word.ref.tokenId = "changed";
+    expect(base.holds[0]!.ref.tokenId).toBe("token-0");
+    Object.assign(full.input.frames[0]!.crop, { x: 99 });
+    Object.assign(full.input.groups[0]!.boxes[0]!, { x: 99 });
+    expect([a, b, c]).toEqual(before);
+  });
+  it.each([
+    ["missing", (s: YouTubePresentationV2) => { s.frames[0]!.last.ref.tokenId = "no-such-word"; }],
+    ["version", (s: YouTubePresentationV2) => { s.frames[0]!.last.ref.trackVersion++; }],
+    ["rewritten", (s: YouTubePresentationV2) => { s.frames[0]!.last.text = "new"; }],
+    ["order", (s: YouTubePresentationV2) => { s.frames[0]!.last.ordinal = 3; }],
+  ] as const)("does not retarget %s anchors by repeated text or ordinal", (reason, edit) => {
+    const s = authored();
+    edit(s);
+    const before = structuredClone(s);
+    expect(lookupWord(s.frames[0]!.last, timing().sourceBasis)).toEqual({ ok: false, reason });
+    const result = adaptYouTubePresentationV2(s, timing());
+    expect(result).toMatchObject({ status: "review", issues: expect.arrayContaining([{ id: s.frames[0]!.id, edge: "last", reason }]) });
+    expect(result).not.toHaveProperty("input");
+    expect(s).toEqual(before);
+  });
+  it("detects duplicated identity and refuses malformed unreferenced timing too", () => {
+    const s = authored(), basis = timing();
+    basis.sourceBasis.holds.push(structuredClone(basis.sourceBasis.holds[1]!));
+    expect(lookupWord(word(1), basis.sourceBasis)).toEqual({ ok: false, reason: "ambiguous" });
+    expect(resolveYouTubePresentationV2(s, basis)).toMatchObject({ status: "review", issues: expect.arrayContaining([
+      { id: s.frames[0]!.id, edge: "last", reason: "ambiguous" },
+    ]) });
+    const broken = timing();
+    broken.sourceBasis.holds[3]!.loggedHold.end.denominator = 0;
+    expect(resolveYouTubePresentationV2(s, broken)).toMatchObject({ status: "review" });
+    const badDuration = timing();
+    badDuration.sourceBasis.duration.numerator++;
+    expect(resolveYouTubePresentationV2(s, badDuration)).toMatchObject({ status: "review" });
+  });
+  it("refuses reversed or overlapping holds, negative fades and invalid durations even while off", () => {
+    for (const corrupt of [
+      (s: YouTubePresentationV2) => { s.frames[0]!.first = word(2); },
+      (s: YouTubePresentationV2) => { s.frames.push({ ...s.frames[0]!, id: researchId(900090), first: word(1), last: word(2) }); },
+      (s: YouTubePresentationV2) => { s.groups[0]!.on = word(3); },
+      (s: YouTubePresentationV2) => { s.groups[0]!.fadeInSeconds = 0; },
+      (s: YouTubePresentationV2) => { s.groups[0]!.fadeOutSeconds = NaN; },
+    ]) {
+      const s = authored();
+      s.enabled = false;
+      corrupt(s);
+      const before = structuredClone(s);
+      expect(resolveYouTubePresentationV2(s, timing()).status).toBe("review");
+      expect(s).toEqual(before);
+    }
+    expect(resolveYouTubePresentationV2(authored(), timing(0, 96, t(-1))).status).toBe("review");
+    const broken = timing();
+    broken.sourceBasis.holds[1]!.loggedHold.end = broken.sourceBasis.holds[1]!.loggedHold.start;
+    expect(resolveYouTubePresentationV2(authored(), broken).status).toBe("review");
+  });
+  it("does not promote cue-only or needs-choice evidence to a playable shot", () => {
+    const s = authored();
+    for (const basis of [
+      { status: "cue_only" },
+      { status: "unavailable", reason: "missing_clock" },
+      { ...timing(), status: "needs_choice", reason: "narrated_placement" },
+    ] satisfies ResearchPresentationTiming[]) {
+      expect(adaptYouTubePresentationV2(s, basis)).toEqual({ status: "unavailable", timingStatus: basis.status });
+    }
+  });
+  it("keeps fades on source time through trim, supports same-word off and absent off", () => {
+    const s = authored();
+    s.groups[0]!.on = word(1);
+    s.groups[0]!.off = word(2);
+    const full = ready(s);
+    const trim = ready(s, timing(13, 4));
+    expect(trim.groups[0]!.status).toBe("clipped");
+    const at = trim.input.use.startSeconds;
+    expect(evaluateYouTubePresentation(trim.input, at).groups[0]!.opacity)
+      .toBe(evaluateYouTubePresentation(full.input, at).groups[0]!.opacity);
+    expect(evaluateYouTubePresentation(trim.input, at).groups[0]!.opacity).toBeGreaterThan(0);
+    s.groups[0]!.off = word(1);
+    expect(ready(s).groups[0]!.status).toBe("inactive");
+    delete s.groups[0]!.off;
+    expect(ready(s).input.groups[0]).not.toHaveProperty("offSeconds");
   });
 });
