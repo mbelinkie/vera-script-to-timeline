@@ -208,6 +208,97 @@ describe("authorized Research quote records", () => {
       });
     }
   });
+
+  it("distinguishes exhausted thumbnail reads from absence, retaining verified fallback and original pins", async () => {
+    const choice = { researchProjectId: PROJECT, sourceId, itemId: quoteId, itemVersion: 3,
+      text: quote.content.text, displayText: quote.content.text, citationText: "", italicSpan: null };
+    const bytes = Buffer.from("synthetic verified thumbnail");
+    const original = { versionId: "original", sha256: createHash("sha256").update(bytes).digest("hex"),
+      byteCount: bytes.length, mimeType: "image/png", width: 8, height: 6 };
+    const thumbnail = { ...original, versionId: "thumbnail" };
+    const revisionId = researchId(730004);
+    for (const issue of ["absent", "outage", "offline", "advertised-missing", "recheck-missing",
+      "changed-revision", "changed-thumbnail", "corrupt", "fallback", "denied-401", "denied-403"] as const) {
+      let manifests = 0;
+      const fake = fakeService((url) => {
+        if (url.pathname.includes(`/source/${sourceId}`)) {
+          if (!["fallback", "denied-401", "denied-403"].includes(issue)) return serviceError(404);
+          return url.pathname.endsWith("/thumbnail")
+            ? new Response(bytes, { headers: { "Content-Type": thumbnail.mimeType } })
+            : Response.json({ revisionId, assets: { original, thumbnail } });
+        }
+        expect(url.pathname).toContain(`/quote/${quoteId}`);
+        if (issue === "absent") return serviceError(404);
+        if (issue === "outage" || issue === "fallback") return serviceError(503);
+        if (issue === "offline") throw new Error(SECRET);
+        if (issue === "denied-401") return serviceError(401);
+        if (url.pathname.endsWith("/thumbnail") || url.pathname.endsWith("/original")) {
+          if (issue === "denied-403") return serviceError(403);
+          if (issue === "advertised-missing") return serviceError(404);
+          return new Response(issue === "corrupt" ? Buffer.alloc(bytes.length) : bytes,
+            { headers: { "Content-Type": thumbnail.mimeType } });
+        }
+        manifests++;
+        if (manifests > 1 && issue === "recheck-missing") return serviceError(404);
+        return Response.json({ revisionId: manifests > 1 && issue === "changed-revision" ? quoteId : revisionId,
+          assets: { original, thumbnail: manifests > 1 && issue === "changed-thumbnail"
+            ? { ...thumbnail, versionId: "replaced" } : thumbnail } });
+      });
+      const operation = client(fake.request).readQuotePicture(PROJECT, choice, true);
+      if (issue === "absent") expect(await operation).toBeNull();
+      else if (issue === "fallback") {
+        expect(await operation).toMatchObject({ picture: { ownerKind: "source", ownerId: sourceId, revisionId, original },
+          bytes: new Uint8Array(bytes) });
+      } else if (issue === "denied-401" || issue === "denied-403") {
+        await expect(operation).rejects.toMatchObject({ status: issue === "denied-401" ? 401 : 403 });
+        expect(fake.calls.some(({ url }) => url.pathname.includes(`/source/${sourceId}`))).toBe(false);
+      } else {
+        await expect(operation).rejects.toThrow("Research quote picture is unavailable.");
+      }
+      if (issue === "outage" || issue === "offline" || issue === "corrupt") {
+        expect(await client(fake.request).readQuotePicture(PROJECT, choice)).toBeNull();
+      }
+      expect(fake.calls.every(({ init }) => init?.method === "GET" && init.redirect === "manual")).toBe(true);
+    }
+  });
+
+  it("preserves article-top fallback while distinguishing discovery 404 from advertised top failure", async () => {
+    const captureId = researchId(730003);
+    const revisionId = researchId(730004);
+    const bytes = Buffer.from("synthetic article top");
+    const original = { versionId: "top", sha256: createHash("sha256").update(bytes).digest("hex"),
+      byteCount: bytes.length, mimeType: "image/png", width: 8, height: 6 };
+    const choice = { researchProjectId: PROJECT, sourceId, itemId: quoteId, itemVersion: 3,
+      text: quote.content.text, displayText: quote.content.text, citationText: "", italicSpan: null, sourceKind: "web_page" as const };
+    for (const issue of ["absent", "discovery-outage", "top-missing", "fallback", "top-denied", "valid"] as const) {
+      const fake = fakeService((url) => {
+        if (url.pathname.endsWith("/extension-captures")) {
+          if (issue === "absent") return serviceError(404);
+          if (issue === "discovery-outage") return serviceError(503);
+          return Response.json([{ sourceId, captureId, assets: [{ role: "top", revisionId, ...original,
+            provenance: { kind: "user_supplied", source: "browser_extension" } }] }]);
+        }
+        if (url.pathname.endsWith("/assets/top")) {
+          expect(url.searchParams.get("revisionId")).toBe(revisionId);
+          if (issue === "top-denied") return serviceError(403);
+          if (issue !== "valid") return serviceError(404);
+          return new Response(bytes, { headers: { "Content-Type": original.mimeType } });
+        }
+        if (issue !== "fallback" && issue !== "top-denied") return serviceError(404);
+        return url.pathname.endsWith("/thumbnail") ? new Response(bytes, { headers: { "Content-Type": original.mimeType } })
+          : Response.json({ revisionId, assets: { original, thumbnail: original } });
+      });
+      const operation = client(fake.request).readQuotePicture(PROJECT, choice, true);
+      if (issue === "absent") expect(await operation).toBeNull();
+      else if (issue === "valid" || issue === "fallback") expect(await operation).toMatchObject({
+        picture: { ownerKind: issue === "valid" ? "web_capture" : "quote", revisionId }, bytes: new Uint8Array(bytes),
+      });
+      else if (issue === "top-denied") {
+        await expect(operation).rejects.toMatchObject({ status: 403 });
+        expect(fake.calls).toHaveLength(2);
+      } else await expect(operation).rejects.toThrow("Research quote picture is unavailable.");
+    }
+  });
 });
 
 describe("Research GET-only transport", () => {

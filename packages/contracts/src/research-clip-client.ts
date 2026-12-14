@@ -399,10 +399,16 @@ export function createResearchClient(options: {
     }
     projectId = projectId.toLowerCase();
     const project = `/api/projects/${projectId}`;
-    // Pictures are optional. A permission failure still refuses the operation.
-    async function optional<T>(read: () => T | Promise<T>): Promise<T | null> {
+    // Original pins remain optional. For thumbnails, remember failed reads so
+    // exhaustion is distinguishable from a genuinely absent picture. A later
+    // verified fallback can still succeed; permission failures always stop.
+    let thumbnailFailed = false;
+    async function optional<T>(read: () => T | Promise<T>, allowMissing = false): Promise<T | null> {
       try { return await read(); } catch (error) {
         if (error instanceof ResearchReadError && [401, 403].includes(error.status)) throw error;
+        if (thumbnail && !(allowMissing && error instanceof ResearchReadError && error.status === 404)) {
+          thumbnailFailed = true;
+        }
         return null;
       }
     }
@@ -410,8 +416,10 @@ export function createResearchClient(options: {
     async function top(): Promise<ResearchQuotePictureV2 | null> {
       const path = `${project}/sources/${quote.sourceId}/extension-captures`;
       for (let offset = 0; offset <= MAX_LIBRARY_OFFSET; offset += EXTENSION_CAPTURE_PAGE_SIZE) {
-        const page = await optional(() => get(`${path}?offset=${offset}`));
-        if (page === null) return null;
+        const result = await optional(async () => ({ page: await get(`${path}?offset=${offset}`) }), true);
+        if (result === null) return null;
+        const { page } = result;
+        if (!thumbnail && page === null) return null;
         if (!Array.isArray(page) || page.length > EXTENSION_CAPTURE_PAGE_SIZE) {
           throw new Error("Invalid Research article picture list.");
         }
@@ -435,8 +443,12 @@ export function createResearchClient(options: {
 
     async function reference(ownerKind: "source" | "quote", ownerId: string) {
       const path = `${project}/library-reference-pictures/${ownerKind}/${ownerId}`;
+      // Only discovery can establish absence. A missing advertised asset or
+      // failed post-read verification is an unsuccessful thumbnail retrieval.
+      const result = await optional(async () => ({ manifest: await get(path) }), true);
+      if (!result) return null;
+      const { manifest } = result;
       return optional(async () => {
-        const manifest = await get(path);
         if (!record(manifest) || !validId(manifest.revisionId) || !record(manifest.assets)) {
           throw new Error("Invalid Research attached picture revision.");
         }
@@ -448,7 +460,8 @@ export function createResearchClient(options: {
         );
         const after = await get(path);
         if (!record(after) || after.revisionId !== manifest.revisionId || !record(after.assets) ||
-            JSON.stringify(readKeptOriginalAsset(after.assets.original)) !== JSON.stringify(picture.original)) {
+            JSON.stringify(readKeptOriginalAsset(after.assets.original)) !== JSON.stringify(picture.original) ||
+            (thumbnail && JSON.stringify(readKeptOriginalAsset(after.assets.thumbnail)) !== JSON.stringify(asset))) {
           throw new Error("The attached picture changed while its kept bytes were read.");
         }
         return { picture, bytes, mimeType: asset.mimeType };
@@ -467,7 +480,9 @@ export function createResearchClient(options: {
         if (retained) return retained;
       }
     }
-    return await reference("quote", quote.itemId) ?? reference("source", quote.sourceId);
+    const attached = await reference("quote", quote.itemId) ?? await reference("source", quote.sourceId);
+    if (!attached && thumbnailFailed) throw new Error("Research quote picture is unavailable.");
+    return attached;
   }
 
   return {
