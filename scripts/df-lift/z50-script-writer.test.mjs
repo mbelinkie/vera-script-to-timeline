@@ -290,8 +290,16 @@ test("duplicate pending submit is refused before a second request", async () => 
   const intent = captureSavedPlacement(before, "duplicate_stash_rows", ["saved"], placementGap);
   const pending = w.placement(intent, "Copy", placementFocus);
   assert.equal(w.read().save, "saving");
-  assert.equal((await w.placement(intent, "Copy", placementFocus)).ok, false);
-  release();
+  const duplicate = w.placement(intent, "Copy", placementFocus);
+  // A broken pending guard must fail this test, not deadlock on the first POST.
+  let refused;
+  try {
+    refused = await Promise.race([duplicate, new Promise(resolve => setImmediate(() => resolve(null)))]);
+    assert.equal(refused?.ok, false, "second submission must refuse before the first POST is released");
+  } finally {
+    release();
+    await Promise.allSettled([pending, duplicate]);
+  }
   assert.equal((await pending).ok, true);
   assert.equal(calls.filter(call => call.method === "POST").length, 1);
 });

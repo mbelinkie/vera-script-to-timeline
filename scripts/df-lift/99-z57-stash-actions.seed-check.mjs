@@ -40,7 +40,14 @@ export default {
     assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
   },
   // Stashing writes, so it runs on a copy of the seeded script; the seed itself stays unchanged.
-  async afterStates({ next, page, origin, saved: seed }) {
+  async afterStates(ctx) {
+    for (const [width, height] of [[1280, 800], [1024, 768]]) {
+      await runSavedActions(ctx, { width, height });
+    }
+  },
+};
+
+async function runSavedActions({ next, page, origin, saved: seed }, size) {
     const copyId = randomUUID();
     const copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
     copy.id = randomUUID();
@@ -48,7 +55,7 @@ export default {
       clientRequestId: randomUUID(), document: copy });
     const original = await fixture(page, `/authoring/projects/${copyId}/document`);
     const row = original.document.activeDraft.blocks.find(block => block.type === "narration" && !block.plainDirection && block.text.length > 20);
-    await next.setViewportSize({ width: 1280, height: 800 });
+    await next.setViewportSize(size);
     await next.goto(origin + "/next/?project=" + copyId + "&z11-state=stash");
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
     await next.evaluate(async () => { globalThis.z57Edits = (await import("/next/app.js")).currentEdits; });
@@ -171,17 +178,18 @@ export default {
     await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).waitFor();
     await next.waitForFunction(id => document.activeElement?.id === id, rowMenuId);
 
-    // Crossing the compact breakpoint rebuilds the page scroller; every ⋯ still opens its menu there.
-    await next.setViewportSize({ width: 1024, height: 768 });
-    await next.locator('#z20-script [data-df-variant="1024x768"]').first().waitFor();
+    // Crossing the breakpoint rebuilds the page scroller; every ⋯ still opens its menu there.
+    const alternate = size.width === 1280 ? { width: 1024, height: 768 } : { width: 1280, height: 800 };
+    await next.setViewportSize(alternate);
+    await next.locator(`#z20-script [data-df-variant="${alternate.width}x${alternate.height}"]`).first().waitFor();
     await button.click();
     assert.equal(await next.locator("#next-page-scroller [data-cmt-rm]").count(), 1);
     assert.equal(await focused(next), "stash");
     await next.keyboard.press("Escape");
     // A menu open while the viewport changes closes rather than being left behind.
     await button.click();
-    await next.setViewportSize({ width: 1280, height: 800 });
-    await next.locator('#z20-script [data-df-variant="1280x800"]').first().waitFor();
+    await next.setViewportSize(size);
+    await next.locator(`#z20-script [data-df-variant="${size.width}x${size.height}"]`).first().waitFor();
     assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
     assert.equal(await button.getAttribute("aria-expanded"), "false");
 
@@ -204,7 +212,44 @@ export default {
     assert.equal(await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).getAttribute("aria-expanded"), "true");
     await next.keyboard.press("Escape");
 
+    // A fresh saved return must survive reload (Undo history is session-local).
+    const preReturn = await fixture(page, `/authoring/projects/${copyId}/document`);
+    await button.click();
+    await next.locator('[data-cmt-rm-item="stash"]').click();
+    await savedAfter(next, preReturn.revision);
+    const savedStash = await fixture(page, `/authoring/projects/${copyId}/document`);
+    const bundle = savedStash.document.stash.find(item => item.rows.some(saved => saved.id === row.id));
+    assert.ok(bundle?.originalGap);
+    await trigger.waitFor();
+    await openChooser("place");
+    const gaps = await dialog.locator("[data-gap]").evaluateAll(nodes =>
+      nodes.map(node => JSON.parse(node.getAttribute("data-gap"))));
+    const selectedIndex = gaps.findIndex(([sectionId]) => sectionId !== bundle.originalGap.sectionId);
+    assert.ok(selectedIndex >= 0, "fixture supplies a different destination section");
+    await dialog.locator("[data-gap]").nth(selectedIndex).locator("input").check();
+    const [sectionId, afterRowId, beforeRowId] = gaps[selectedIndex];
+    await dialog.locator("[data-placego]").click();
+    await savedAfter(next, savedStash.revision);
+    const returned = await fixture(page, `/authoring/projects/${copyId}/document`);
+    const blocks = returned.document.activeDraft.blocks;
+    const index = blocks.findIndex(block => block.id === row.id);
+    assert.ok(index >= 0);
+    assert.equal(blocks.filter(block => block.id === row.id).length, 1);
+    assert.equal(blocks[index].text, preReturn.document.activeDraft.blocks.find(block => block.id === row.id).text);
+    const heading = blocks.slice(0, index).findLast(block => block.type === "section");
+    assert.equal(heading?.id ?? null, sectionId);
+    if (afterRowId !== null) assert.equal(blocks[index - 1]?.id, afterRowId);
+    if (beforeRowId !== null) assert.equal(blocks[index + 1]?.id, beforeRowId);
+    assert.ok(!returned.document.stash.some(item => item.rows.some(saved => saved.id === row.id)));
+    await next.reload();
+    await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+    await button.waitFor();
+    assert.equal(await trigger.count(), 0);
+    const reloaded = await next.evaluate(async () => (await import("/next/app.js")).currentProject().head);
+    assert.deepEqual(reloaded, returned);
+    assert.deepEqual(await fixture(page, `/authoring/projects/${copyId}/document`), returned);
+    console.log("Z57 saved return and reopen " + size.width + "x" + size.height + " revision " + returned.revision);
+
     await next.goto(origin + "/next/?project=" + seed.document.projectId);
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
-  },
-};
+}
