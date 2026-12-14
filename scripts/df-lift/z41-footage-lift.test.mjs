@@ -29,7 +29,7 @@ const document = {
   createTextNode(text) { return { text }; },
 };
 
-test("Z41 pending regions correspond to complete locked card recipes at both sizes", async () => {
+test("Z41 whole-card comparisons use native rest setup at both sizes, independent of the lift recipe", async () => {
   const [family] = recipe.commands;
   assert.equal(recipe.commands.length, 1);
   assert.equal(family.family, "z41-footage");
@@ -48,7 +48,7 @@ test("Z41 pending regions correspond to complete locked card recipes at both siz
     assert.equal(region.authority, "s03-r30");
     assert.deepEqual(region.reference, { design: "s03-r36", entry: "default" });
     assert.deepEqual(region.viewports, sizes);
-    assert.equal(region.state, undefined, "standalone whole-card focus setup");
+    assert.equal(region.state, undefined, "standalone whole-card rest setup");
     assert.equal(region.design.selector, arg("--selector"));
     assert.match(region.design.selector, /^\[data-fpanel\] \[role="list"\]\[aria-label="Project footage"\] > \[role="listitem"\]\[data-fitem="[a-z0-9]+"\]$/u);
     assert.ok(!member.args.includes("--shell") && !member.args.includes("--stop-at"));
@@ -57,11 +57,15 @@ test("Z41 pending regions correspond to complete locked card recipes at both siz
     assert.deepEqual(region.design.window, state.window);
     assert.deepEqual(region.design.setup, [
       ...Object.entries(state.viewportSetup ?? {}).flatMap(([viewport, steps]) => steps.map(s => ({ ...s, viewport }))),
-      ...state.setup, ...focus,
+      ...state.setup, { action: "reveal", target: { selector: region.design.selector } },
     ]);
     assert.ok(region.id.startsWith("s03.dfz-z41-footage-"));
     assert.equal(regions.regions.filter(r => r.id === region.id).length, 1);
     assert.match(region.app.selector, /^\[data-z41-card\]\[data-z41-title="/u);
+    assert.deepEqual(region.app.setup, [
+      ...(state.id === "s03.library-footage" ? [{ action: "click", target: { selector: '#next-side-panel [data-q30kind="footage"]' } }] : []),
+      { action: "reveal", target: { selector: region.app.selector } },
+    ]);
   }
 });
 

@@ -421,3 +421,22 @@ test("revealWhole scrolls an off-screen element whole into view and leaves visib
   await assert.rejects(revealWhole(scrollPage({ height: 500 }).page, "#card", "design"), /design whole region is not inside/);
   await assert.rejects(revealWhole(scrollPage({ count: 2 }).page, "#card", "app"), /matched 2/);
 });
+
+test("capture setup reveal uses the native whole-card scroll on either side, with no focus or pointer action", async () => {
+  const { runStep } = await import("../visual-fidelity-capture.mjs");
+  const step = { action: "reveal", target: { selector: "#card" } };
+  for (const side of ["design", "app"]) {
+    // scrollPage exposes no click, focus, keyboard or mouse methods.
+    const below = scrollPage();
+    assert.equal(await runStep(below.page, step, side, sizes[0]), "done");
+    assert.deepEqual(below.scrolls, [750]);
+    const visible = scrollPage({ top: 50 });
+    assert.equal(await runStep(visible.page, step, side, sizes[1]), "done");
+    assert.deepEqual(visible.scrolls, []);
+    await assert.rejects(runStep(scrollPage({ count: 2 }).page, step, side, sizes[0]), /matched 2/);
+    await assert.rejects(runStep(scrollPage({ height: 500 }).page, step, side, sizes[0]), /whole region is not inside/);
+    const skipped = scrollPage();
+    assert.equal(await runStep(skipped.page, { ...step, viewport: sizes[1] }, side, sizes[0]), "skipped");
+    assert.deepEqual(skipped.scrolls, []);
+  }
+});

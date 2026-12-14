@@ -16,6 +16,7 @@ import { pathToFileURL, URL } from "node:url";
 
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
+import { revealWhole } from "./df-lift/measure-region.mjs";
 
 import {
   REPOSITORY_ROOT,
@@ -243,12 +244,17 @@ function targetLocator(page, target) {
   return locator.nth(target.nth ?? 0);
 }
 
-async function runStep(page, step, side, viewport) {
+export async function runStep(page, step, side, viewport) {
   if (step.viewport && step.viewport !== viewport) return "skipped";
   const target = side === "design" ? step.design ?? step.target : step.app === undefined ? step.target : step.app;
   if (step.action === "press") {
     if (target) await targetLocator(page, target).press(step.key);
     else await page.keyboard.press(step.key);
+    return "done";
+  }
+  if (step.action === "reveal") {
+    // Native whole-element scroll; do not synthesize keyboard or pointer input.
+    await revealWhole(page, target?.selector, side);
     return "done";
   }
   if (!target) return "unmapped";
