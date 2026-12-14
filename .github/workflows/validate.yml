@@ -233,7 +233,9 @@ jobs:
     needs: classify
     if: ${{ needs.classify.outputs.route == 'full' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    # The sequential recipe replay has grown past 45 minutes on hosted CI.
+    # Allow the full inventory to finish without skipping any drift checks.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
