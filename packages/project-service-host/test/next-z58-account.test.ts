@@ -1,11 +1,33 @@
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
-import { chromium } from "playwright";
+import { chromium, type Request } from "playwright";
 import { expect, it } from "vitest";
 import { ProjectCommentService } from "@vera/project-documents";
 import { accountFixture } from "./account-fixture.js";
 
 const lines = async (locator: { innerText(): Promise<string> }) => (await locator.innerText()).split("\n").filter(Boolean);
+
+// #1562: a request-start event alone cannot distinguish a rejected mutation,
+// a failed/stale readback, or a saved reply that never reaches the discussion.
+// Keep only synthetic fixture IDs, revisions and statuses; no headers or cookies.
+type CommentPayload = {
+  projectId?: string; clientMutationId?: string; expectedCommentRevision?: number;
+  commentRevision?: number; currentCommentRevision?: number; documentRevision?: number;
+  duplicateDelivery?: boolean; error?: string;
+  operation?: { kind?: string; threadId?: string; messageId?: string };
+  threads?: { id: string; messages: { id: string }[] }[];
+};
+function commentEvidence(body: CommentPayload | null, threadId: string) {
+  return {
+    projectId: body?.projectId, clientMutationId: body?.clientMutationId,
+    expectedCommentRevision: body?.expectedCommentRevision, commentRevision: body?.commentRevision,
+    currentCommentRevision: body?.currentCommentRevision, documentRevision: body?.documentRevision,
+    duplicateDelivery: body?.duplicateDelivery, error: body?.error,
+    operation: body?.operation && { kind: body.operation.kind, threadId: body.operation.threadId,
+      messageId: body.operation.messageId },
+    messageIds: body?.threads?.find(thread => thread.id === threadId)?.messages.map(message => message.id),
+  };
+}
 
 // DF-58 (#1165): a saved discussion opens from the Comments list on /next/ in
 // r36's discussion view, and a reply is posted through the comment operations.
@@ -41,9 +63,32 @@ it("opens a saved discussion, keeps a draft, and posts a real reply at both size
       const page = await context.newPage();
       const errors: string[] = [];
       const writes: { method: string; url: string; body: unknown }[] = [];
+      const trace = new Map<Request, {
+        sequence: number; method: string; request?: ReturnType<typeof commentEvidence>;
+        status?: number; response?: ReturnType<typeof commentEvidence>; bodyUnavailable?: boolean;
+        failure?: string;
+      }>();
       page.on("pageerror", error => errors.push(error.message));
       page.on("request", request => {
         if (request.method() !== "GET") writes.push({ method: request.method(), url: request.url(), body: request.postDataJSON() });
+        const path = new URL(request.url()).pathname;
+        if (path !== commentPath && path !== commentPath + "/operations") return;
+        trace.set(request, { sequence: trace.size + 1, method: request.method(),
+          ...(request.method() === "POST" && { request: commentEvidence(request.postDataJSON() as CommentPayload, text) }) });
+      });
+      page.on("response", response => {
+        const event = trace.get(response.request());
+        if (!event) return;
+        event.status = response.status();
+        // Observe the browser's own readback without inserting another GET
+        // into the in-flight mutation or changing the tested synchronization.
+        void response.json().then((body: CommentPayload | null) => {
+          event.response = commentEvidence(body, text);
+        }).catch(() => { event.bodyUnavailable = true; });
+      });
+      page.on("requestfailed", request => {
+        const event = trace.get(request);
+        if (event) event.failure = request.failure()?.errorText ?? "request failed";
       });
       await page.goto(h.origin + "/next/?project=" + h.projectId + "&z11-state=comments");
       await page.locator('#next-frame[data-state="ready"]').waitFor();
@@ -138,11 +183,25 @@ it("opens a saved discussion, keeps a draft, and posts a real reply at both size
           await composer.fill(draft);
         } finally { release(); }
         expectedMessages.push(sent);
-        await expect.poll(() => lines(discussion.locator("[data-cmt-msgs]")))
-          .toEqual(expectedMessages);
-        expect(await composer.inputValue()).toBe(draft);
-        expect(await discussion.locator("[data-cmt-post]").getAttribute("aria-disabled")).toBe("false");
+        try {
+          await expect.poll(() => lines(discussion.locator("[data-cmt-msgs]")))
+            .toEqual(expectedMessages);
+          expect(await composer.inputValue()).toBe(draft);
+          expect(await discussion.locator("[data-cmt-post]").getAttribute("aria-disabled")).toBe("false");
+        } catch (error) {
+          // Only after the original assertion fails, independently ask the
+          // service what was saved; do not mask the original assertion.
+          const persisted = await h.request(commentPath, "owner", { signal: AbortSignal.timeout(5000) })
+            .then(async response => ({ status: response.status,
+              body: commentEvidence(await response.json() as CommentPayload, text) }))
+            .catch(() => ({ unavailable: true }));
+          const dom = await discussion.locator("[data-cmt-msgs]").innerText({ timeout: 1000 }).catch(() => null);
+          console.error("Z58 reply evidence", JSON.stringify({ sent, draft, expectedMessages,
+            network: [...trace.values()], persisted, dom, pageErrorCount: errors.length }));
+          throw error;
+        }
       }
+      if (process.env.Z58_REPLY_TRACE === "1") console.info("Z58 reply evidence", JSON.stringify([...trace.values()]));
       await panel.locator("[data-cmt-close]").click();
       // A resolved thread shows its status and the order it was resolved in.
       await panel.locator('[data-cmt-grp="res"]').click();
