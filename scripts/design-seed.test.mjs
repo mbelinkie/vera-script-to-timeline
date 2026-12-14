@@ -1,4 +1,4 @@
-/* global URL */
+/* global URL, fetch */
 // DF-03 (#1111): the committed seed data still says what the S03 r36 design shows
 // (DESIGN-FIDELITY-PLAN.md section 8.1). `node scripts/design-seed-extract.mjs --check`
 // re-reads the design itself; this test needs no browser.
