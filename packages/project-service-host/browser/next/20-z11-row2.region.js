@@ -71,7 +71,7 @@ export default {
     ctx.defer(() => { controller.abort(); menu?.stop(); row.stop(); });
     const sort = createSortNavigation(view, saved, sorting);
     host.addEventListener("click", sort);
-    ctx.defer(() => host.removeEventListener("click", sort));
+    ctx.defer(() => { host.removeEventListener("click", sort); sort.dispose(); });
     if (edits) {
       ctx.defer(edits.subscribe(() => row.decorate()));
       const undo = event => { if (event.target.closest?.("[data-undo]")) void edits.undo("button"); };

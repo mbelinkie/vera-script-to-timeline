@@ -58,31 +58,55 @@ export function decorateSortRows(root, savedProject, sorting, viewport) {
 
 const focusKey = "vera.next.sort-back-focus";
 export function consumeSortFocus(view, button) {
-  if (!button) return false;
   try {
     const destination = view.sessionStorage.getItem(focusKey);
     view.sessionStorage.removeItem(focusKey);
-    if (destination !== view.location.href) return false;
+    if (!button || destination !== view.location.href) return false;
   } catch { return false; }
   button.focus({ preventScroll: true });
   return true;
 }
 
 export function createSortNavigation(view, savedProject, sorting) {
-  let leaving = false;
-  return event => {
-    if (!canSort(savedProject) || leaving) return;
+  let pending;
+  const reset = attempt => {
+    if (!attempt || pending !== attempt) return;
+    pending = undefined;
+    if (sorting) try {
+      if (view.sessionStorage.getItem(focusKey) === attempt.destination) view.sessionStorage.removeItem(focusKey);
+    } catch { /* Storage is optional. */ }
+  };
+  const restored = event => { if (event.persisted) reset(pending); };
+  view.addEventListener?.("pageshow", restored);
+  const navigate = event => {
+    if (!canSort(savedProject) || pending) return;
     const selector = sorting ? "[data-oback]" : "[data-otosort][data-z56-sort]";
     if (!event.target.closest?.(selector)) return;
     const href = view.location.href;
     if (sortingRequested(new URL(href).searchParams) !== sorting) return;
-    leaving = true;
+    const destination = sorting ? scriptAddress(href) : sortingAddress(href);
+    const attempt = pending = { destination };
     if (sorting) {
-      const destination = scriptAddress(href);
       try { view.sessionStorage.setItem(focusKey, destination); } catch { /* Navigation still works. */ }
-      view.location.replace(destination);
-    } else view.location.assign(sortingAddress(href));
+    }
+    try {
+      // Chromium's Navigation API reports a cancelled beforeunload instead of
+      // leaving the button latched for the lifetime of this document.
+      if (view.navigation?.navigate) {
+        const { committed, finished } = view.navigation.navigate(destination, { history: sorting ? "replace" : "push" });
+        committed.catch(() => reset(attempt));
+        finished.catch(() => reset(attempt));
+      } else {
+        // Older browsers do not report cancellation. Release the double-click
+        // guard if the source document is still live after the attempt.
+        if (sorting) view.location.replace(destination);
+        else view.location.assign(destination);
+        view.setTimeout?.(() => { if (view.location.href === href) reset(attempt); }, 1500);
+      }
+    } catch { reset(attempt); }
   };
+  navigate.dispose = () => view.removeEventListener?.("pageshow", restored);
+  return navigate;
 }
 
 // Frame siblings, outside the scroller. Restore exactly the inline displays
@@ -114,7 +138,10 @@ export function mountSortChrome(document, viewport, delta) {
 // Buttons stay focusable, including aria-disabled ones. Block native and
 // delegated activation, without changing the captured enabled appearance.
 export function guardSortChrome(root) {
-  for (const control of root.querySelectorAll("button")) control.setAttribute("data-z56-unwired", "");
+  for (const control of root.querySelectorAll("button")) {
+    control.setAttribute("data-z56-unwired", "");
+    control.setAttribute("aria-description", "Not available yet");
+  }
   const stop = event => {
     if (!event.target.closest?.("[data-z56-unwired]")) return;
     if (event.type !== "click" && !["Enter", " "].includes(event.key)) return;

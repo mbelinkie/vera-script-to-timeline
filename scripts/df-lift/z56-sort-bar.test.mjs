@@ -154,7 +154,10 @@ test("row2 decorates only authorized sorting, removes normal-only controls and p
         assert.equal(query("data-foot-btn").length, Number(!(permitted && sorting)));
         assert.equal(query("data-topundo").length, Number(!(permitted && sorting)));
         if (permitted && !sorting) assert.equal(query("data-otosort")[0].getAttribute("data-z56-sort"), "");
-        if (permitted && sorting) assert.equal(query("data-oback")[0].getAttribute("data-df-variant"), viewport);
+        if (permitted && sorting) {
+          assert.equal(query("data-oback")[0].getAttribute("data-df-variant"), viewport);
+          assert.ok(row.children.every(node => !["0.2", "0.7"].includes(node.getAttribute("data-df-node"))));
+        }
         row.remove();
       }
     }
@@ -191,6 +194,67 @@ test("Back uses exact inverse destination, ignores double activation and consume
   assert.equal(navigated.at(-1), href);
 });
 
+test("cancelled navigation releases the latch and clears focus; absent Sort consumes stale intent", async () => {
+  const href = "https://example.test/next/?project=p";
+  const store = new Map(), navigated = [];
+  let reject;
+  const view = {
+    location: { href: sortingAddress(href) },
+    sessionStorage: { getItem: key => store.get(key), setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key) },
+    navigation: { navigate(url, options) {
+      navigated.push([url, options]);
+      const committed = new Promise((_resolve, fail) => { reject = fail; });
+      return { committed, finished: committed };
+    } },
+  };
+  const back = { target: { closest: selector => selector === "[data-oback]" ? {} : null } };
+  const navigate = createSortNavigation(view, savedAs("editor"), true);
+  navigate(back); navigate(back);
+  assert.deepEqual(navigated, [[href, { history: "replace" }]]);
+  assert.equal(store.size, 1);
+  reject(Error("cancelled"));
+  await Promise.resolve();
+  assert.equal(store.size, 0);
+  navigate(back);
+  assert.equal(navigated.length, 2);
+  view.location.href = href;
+  assert.equal(consumeSortFocus(view, null), false);
+  assert.equal(store.size, 0);
+  assert.equal(consumeSortFocus(view, { focus: () => assert.fail("stale focus") }), false);
+  reject(Error("cleanup"));
+  await Promise.resolve();
+});
+
+test("Sorting chrome replaces the script and footer while fonts are still pending, including resize", async () => {
+  const { default: region } = await import("../../packages/project-service-host/browser/next/98-z56-sorting.region.js");
+  const { document, make } = fakeDom();
+  let row = make("next-body-row"), script = make("next-script-panel", row), footer = make("next-footer");
+  make("next-script-change", row);
+  let resolveFonts;
+  const fonts = new Promise(resolve => { resolveFonts = resolve; });
+  document.fonts = { load: () => fonts };
+  let resize, viewport = "1280x800";
+  const dispose = [];
+  const ready = region.mount({ document, savedProject: savedAs("editor"), params: new URLSearchParams("z56-state=sorting"),
+    viewport: () => viewport, onResize: fn => { resize = fn; }, defer: fn => dispose.push(fn) });
+  assert.equal(script.style.getPropertyValue("display"), "none");
+  assert.equal(footer.style.getPropertyValue("display"), "none");
+  assert.equal(document.getElementById("next-sort-toolbar").getAttribute("data-df-variant"), viewport);
+  row.remove(); footer.remove();
+  row = make("next-body-row"); script = make("next-script-panel", row); footer = make("next-footer");
+  make("next-script-change", row);
+  viewport = "1024x768";
+  resize();
+  assert.equal(script.style.getPropertyValue("display"), "none");
+  assert.equal(footer.style.getPropertyValue("display"), "none");
+  assert.equal(document.getElementById("next-sort-toolbar").getAttribute("data-df-variant"), viewport);
+  for (const cleanup of dispose.reverse()) cleanup();
+  resolveFonts([]);
+  await ready;
+  assert.equal(footer.style.getPropertyValue("display"), "");
+  assert.equal(document.getElementById("next-sort-toolbar"), undefined);
+});
+
 test("chrome brackets the body, restores hidden nodes on dispose and reacquires replacement shell", () => {
   const { document, frame, make } = fakeDom();
   make("header");
@@ -214,6 +278,7 @@ test("chrome brackets the body, restores hidden nodes on dispose and reacquires 
     assert.ok(root.querySelectorAll("button").length);
     for (const button of root.querySelectorAll("button")) {
       assert.equal(button.getAttribute("data-z56-unwired"), "");
+      assert.equal(button.getAttribute("aria-description"), "Not available yet");
       for (const [type, key] of [["click"], ["keydown", "Enter"], ["keyup", " "], ["keydown", "Tab"]]) {
         let prevented = false, stopped = false;
         root.listeners.get(type)({ type, key, target: button, preventDefault: () => { prevented = true; }, stopPropagation: () => { stopped = true; } });

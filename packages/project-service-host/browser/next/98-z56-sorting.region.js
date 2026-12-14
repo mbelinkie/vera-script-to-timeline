@@ -17,7 +17,9 @@ async function loadPictures(savedProject) {
   const cards = footageOccurrences(head.document);
   await Promise.all(cards.map(async card => {
     const body = footageFrameRequest(card, project?.projectId, head);
-    const url = body ? await pictures.load("/authoring/research-media", body) : null;
+    // A failed optional picture read leaves the saved tile's empty look.
+    let url;
+    try { url = body ? await pictures.load("/authoring/research-media", body) : null; } catch { return; }
     if (url) found.set(card.rowId + "\n" + card.payloadId, url);
   }));
   return found;
@@ -36,22 +38,30 @@ export default {
     // The shell rebuilds the page on resize, so the script page is found afresh.
     const script = () => ctx.document.getElementById("next-script-panel");
     if (!ctx.document.getElementById("next-script-change") || !script()) throw Error("Missing the script page for Sorting");
-    let mounted, chrome, cancelled = false;
+    let mounted, chrome, found, cancelled = false;
     ctx.defer(() => { cancelled = true; mounted?.dispose(); chrome?.dispose(); });
+    const pictures = beat => found?.get(beat.rowId + "\n" + beat.payloadId) ?? null;
+    const renderList = () => {
+      if (!found) return;
+      const collapsed = mounted?.collapsed;
+      mounted?.dispose();
+      mounted = mountSorting(ctx.document.getElementById("next-script-change"), saved, ctx.viewport(), pictures, collapsed);
+    };
+    const render = () => {
+      chrome?.dispose();
+      chrome = mountSortChrome(ctx.document, ctx.viewport());
+      renderList();
+    };
+    // Replace the normal frame immediately, even while optional pictures and
+    // font measurement are pending. Resize must also replace the new shell.
+    render();
+    ctx.onResize(render);
     // Text is measured in Inter; wait for every face it uses (r36 srtMeasure does the same).
     const fonts = Promise.all(measuredFonts.map(font => ctx.document.fonts.load(font + " Inter").catch(() => [])));
-    return Promise.all([loadPictures(saved), fonts]).then(([found]) => {
+    return Promise.all([loadPictures(saved), fonts]).then(([loaded]) => {
       if (cancelled) return;
-      const pictures = beat => found.get(beat.rowId + "\n" + beat.payloadId) ?? null;
-      const render = () => {
-        const collapsed = mounted?.collapsed;
-        mounted?.dispose();
-        chrome?.dispose();
-        chrome = mountSortChrome(ctx.document, ctx.viewport());
-        mounted = mountSorting(ctx.document.getElementById("next-script-change"), saved, ctx.viewport(), pictures, collapsed);
-      };
-      render();
-      ctx.onResize(render);
+      found = loaded;
+      renderList();
     });
   },
 };
