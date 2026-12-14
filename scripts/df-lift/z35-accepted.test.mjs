@@ -14,6 +14,7 @@ const inputs = await loadFidelityInputs();
 const z35 = inputs.exceptions.exceptions.filter((exception) => exception.region.startsWith("s03.dfz-z35-"));
 const byId = Object.fromEntries(z35.map((exception) => [exception.id, exception]));
 
+// #1555: the Viewer expectations turn locked only after measured acceptance.
 test("the chip and + Visual at rest are locked; Viewer and the type menu stay pending", () => {
   const regions = inputs.regions.regions.filter((region) => region.id.startsWith("s03.dfz-z35-"));
   assert.deepEqual(Object.fromEntries(regions.map((region) => [region.id, region.status])), {
