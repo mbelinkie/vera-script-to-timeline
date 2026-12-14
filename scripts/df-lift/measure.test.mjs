@@ -81,8 +81,9 @@ test("all current manifest states resolve through discovered region owners", asy
       continue;
     }
     assert.ok(plan, r.id);
-    // Hooks only choose the query and verify the seeded state; the shared tool scrolls.
-    assert.deepEqual(Object.keys(plan).filter(key => !["query", "label", "verify", "setup", "restore"].includes(key)), [], r.id);
+    // Only the saved Comments list opts into the synthetic account.
+    assert.equal(plan.signedIn, r.id === "s03.dfz-z45-comments.comments" ? true : undefined, r.id);
+    assert.deepEqual(Object.keys(plan).filter(key => !["query", "label", "verify", "setup", "restore", "signedIn"].includes(key)), [], r.id);
     // Z11 Stash and Comments are reached by clicking their tab, so the pointer rests on it.
     const z11Hover = { "s03.stash": "[data-stash-btn]", "s03.comments": "[data-cmt-view-btn]" }[r.state];
     if (r.app.selector.includes("z11-row2-") && z11Hover) {
@@ -119,7 +120,7 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
     }
     if (plan.verify) {
-      const page = { locator: () => ({ count: async () => 1, getAttribute: async () => "wrong",
+      const page = { locator: () => ({ count: async () => 1, getAttribute: async () => "wrong", allTextContents: async () => ["wrong"],
         evaluate: async () => ({ card: null }) }) };
       await assert.rejects(plan.verify({ page, viewport: sizes[0] }), r.id.startsWith("s03.dfz-z32-")
         ? /expected saved occurrence/ : /wrong seeded state/);
