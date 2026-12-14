@@ -132,8 +132,29 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
     await post(viewer.page, "Generated Viewer reply", true);
     await viewer.page.reload();
     await saved(viewer.page);
-    await openList(viewer.page);
-    await panel(viewer.page).locator('[data-comment-thread="' + thread.id + '"]').click();
+    const viewerRow = viewer.page.locator('[data-row-id="' + row.id + '"]');
+    const highlighted = viewerRow.locator(".narration-text");
+    // The marker signals that the persisted highlight has been painted; the
+    // actual click must hit the highlighted words, not the marker or list.
+    await viewerRow.getByRole("button", { name: /^Discussion: /u }).waitFor(wait);
+    expect(await viewer.page.locator("#comments-sidebar").isVisible()).toBe(false);
+    expect(await highlighted.evaluate(el => (el as HTMLElement).isContentEditable)).toBe(false);
+    await highlighted.scrollIntoViewIfNeeded();
+    const hit = await highlighted.evaluate(el => {
+      const range = [...(CSS.highlights.get("vera-comments") ?? [])]
+        .find(item => el.contains(item.startContainer) && el.contains(item.endContainer));
+      if (!(range instanceof Range)) throw new Error("Expected persisted Viewer highlight");
+      const rect = [...range.getClientRects()].find(r => r.width > 0 && r.height > 0);
+      if (!rect) throw new Error("Expected visible Viewer highlight geometry");
+      const bounds = el.getBoundingClientRect();
+      return { quote: range.toString(), x: rect.left + rect.width / 2 - bounds.left,
+        y: rect.top + rect.height / 2 - bounds.top };
+    });
+    expect(hit.quote).toBe(row.text);
+    await highlighted.click({ position: { x: hit.x, y: hit.y } });
+    await expect.poll(() => viewer.page.locator("#comments-sidebar").isVisible(), wait).toBe(true);
+    await expect.poll(() => panel(viewer.page).locator(".comments-panel__messages").innerText(), wait)
+      .toContain("Generated Viewer reply");
     const reopened = await panel(viewer.page).locator(".comments-panel__messages").innerText();
     expect(reopened).toContain("Generated Viewer discussion");
     expect(reopened).toContain("Mentions: " + h.actors.editor!.principalId);
@@ -354,15 +375,22 @@ it("#786 block and card discussions navigate Sorting at both widths without disc
       await page.setViewportSize({ width, height: width === 1280 ? 800 : 768 });
       await openList(page);
       await panel(page).locator('[data-comment-thread="' + blockThread.id + '"]').click();
-      expect(await panel(page).locator("[data-discussion-heading]").innerText()).toContain("Whole row");
+      await expect.poll(() => panel(page).locator("[data-discussion-heading]").innerText(), wait)
+        .toBe("Whole row · “hello”");
       expect(await firstRow.getAttribute("class")).not.toContain("sorting-row--collapsed");
       expect(await secondRow.getAttribute("class")).toContain("sorting-row--collapsed");
+      await targetInViewport(firstRow);
+      expect(await order()).toEqual([second.id, first.id]);
+      expect(await page.locator("#sorting-undo").isEnabled()).toBe(true);
       await openList(page);
       await panel(page).locator('[data-comment-thread="' + cardThread.id + '"]').click();
-      expect(await panel(page).locator("[data-discussion-heading]").innerText()).toContain("Visual ·");
+      await expect.poll(() => panel(page).locator("[data-discussion-heading]").innerText(), wait)
+        .toBe("Visual · Footage: Footage");
       expect(await secondRow.getAttribute("class")).not.toContain("sorting-row--collapsed");
       expect(await firstRow.getAttribute("class")).toContain("sorting-row--collapsed");
+      await targetInViewport(card);
       expect(await order()).toEqual([second.id, first.id]);
+      expect(await page.locator("#sorting-undo").isEnabled()).toBe(true);
     }
     expect((await h.documents.getDocument(projectId, h.actors.owner!)).document.activeDraft.blocks.map(block => block.id)).toEqual([first.id, second.id]);
     expect(errors).toEqual([]);
@@ -660,6 +688,73 @@ it("#1070 F2: a peer card discussion requires explicit draft transfer and a sepa
     await openList(page);
     expect(await panel(page).locator("[data-comment-draft]").count()).toBe(0);
     expect([...editor.errors, ...peer.errors]).toEqual([]);
+  });
+}, 180_000);
+
+it("#995 a peer reply refresh keeps the active composer attached and Post reply focused", async () => {
+  await withReview(async (h, { projectId, ids }, open) => {
+    const editor = await open("editor");
+    const viewer = await open("viewer");
+    await commentOnCard(editor.page, ids[0]!);
+    await post(editor.page, "Initial peer-refresh discussion");
+    const threadId = (await view(h, projectId)).threads[0]!.id;
+
+    await openList(viewer.page);
+    const viewerThread = panel(viewer.page).locator('[data-comment-thread="' + threadId + '"]');
+    await expect.poll(() => viewerThread.count(), wait).toBe(1);
+    await viewerThread.click();
+    const replyBody = "Keep this reply draft during the peer refresh";
+    await panel(viewer.page).getByRole("textbox").fill(replyBody);
+    const postReply = panel(viewer.page).getByRole("button", { name: "Post reply", exact: true });
+    await postReply.focus();
+    expect(await postReply.evaluate(el => el === document.activeElement)).toBe(true);
+    await viewer.page.evaluate(() => {
+      const root = document.querySelector("#comments-panel")!;
+      const state = window as unknown as {
+        composerHost: HTMLElement;
+        composerTextarea: HTMLTextAreaElement;
+        composerRemoved: boolean;
+        composerObserver: MutationObserver;
+      };
+      state.composerHost = root.querySelector(".comments-panel__composer")!;
+      state.composerTextarea = state.composerHost.querySelector("textarea")!;
+      state.composerRemoved = false;
+      state.composerObserver = new MutationObserver(records => {
+        for (const record of records) for (const removed of record.removedNodes) {
+          if (removed === state.composerHost || removed.contains(state.composerHost)) state.composerRemoved = true;
+        }
+      });
+      state.composerObserver.observe(root, { childList: true, subtree: true });
+    });
+
+    await openList(editor.page);
+    await panel(editor.page).locator('[data-comment-thread="' + threadId + '"]').click();
+    await post(editor.page, "Peer reply arrived", true);
+    await expect.poll(() => panel(viewer.page).locator(".comments-panel__messages").innerText(), wait)
+      .toContain("Peer reply arrived");
+
+    const state = await viewer.page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => {
+      const root = document.querySelector("#comments-panel")!;
+      const h = window as unknown as {
+        composerHost: HTMLElement; composerTextarea: HTMLTextAreaElement;
+        composerRemoved: boolean; composerObserver: MutationObserver;
+      };
+      const post = [...root.querySelectorAll("button")].find(button => button.textContent === "Post reply");
+      h.composerObserver.disconnect();
+      resolve({
+        removed: h.composerRemoved,
+        hostConnected: h.composerHost.isConnected,
+        textareaConnected: h.composerTextarea.isConnected,
+        sameTextarea: root.querySelector(".comments-panel__composer textarea") === h.composerTextarea,
+        postReplyFocused: document.activeElement === post,
+        draft: h.composerTextarea.value,
+      });
+    })));
+    expect(state).toEqual({
+      removed: false, hostConnected: true, textareaConnected: true, sameTextarea: true,
+      postReplyFocused: true, draft: replyBody,
+    });
+    expect([...editor.errors, ...viewer.errors]).toEqual([]);
   });
 }, 180_000);
 
@@ -1322,12 +1417,14 @@ it("#1070 F10: retained reply and mention survive Editor to Viewer discard", asy
   await withReview(async (h, { projectId, ids }, open) => {
     const { page, errors } = await open("editor");
     await commentOnRow(page, ids[0]!, "Existing discussion");
-    const thread = (await view(h, projectId)).threads[0]!;
+    const commentsBefore = await view(h, projectId);
+    const thread = commentsBefore.threads[0]!;
     const before = await h.documents.getDocument(projectId, h.actors.owner!);
     const body = "Retained synthetic reply";
     const mention = () => panel(page).getByRole("checkbox", { name: h.actors.viewer!.principalId, exact: true });
     await panel(page).getByRole("textbox").fill(body);
     await mention().check();
+    expect(await view(h, projectId)).toEqual(commentsBefore);
     const sessions = h.mode.sessions!;
     const originalLookup = sessions.session.bind(sessions);
     let arrived = false;
@@ -1351,15 +1448,20 @@ it("#1070 F10: retained reply and mention survive Editor to Viewer discard", asy
     }
     await page.locator("#account-notice").waitFor({ state: "visible", timeout: wait.timeout });
     await expect.poll(() => page.locator("#account-panel").innerText(), wait).toContain("Viewer · read only");
+    await expect.poll(() => page.locator("#open-comments").isVisible(), wait).toBe(false);
+    expect(await page.locator("#comments-sidebar").isVisible()).toBe(false);
+    expect(await view(h, projectId)).toEqual(commentsBefore);
     expect(await h.documents.getDocument(projectId, h.actors.owner!)).toEqual(before);
     await page.getByRole("button", { name: "Discard unsaved edits" }).click();
     await page.locator("#account-notice").waitFor({ state: "hidden", timeout: wait.timeout });
     expect(await page.locator('[contenteditable="true"]').count()).toBe(0);
     expect(await page.locator("#script-rows").innerText()).not.toContain("Refused synthetic script edit");
+    await expect.poll(() => page.locator("#open-comments").isVisible(), wait).toBe(true);
     await openList(page);
     await panel(page).locator('[data-comment-thread="' + thread.id + '"]').click();
     await expect.poll(() => panel(page).getByRole("textbox").inputValue(), wait).toBe(body);
     await expect.poll(() => mention().isChecked(), wait).toBe(true);
+    expect(await view(h, projectId)).toEqual(commentsBefore);
     const submit = panel(page).getByRole("button", { name: /^(Post reply|Confirm submission)$/u });
     await submit.click();
     await expect.poll(async () => (await view(h, projectId)).threads[0]?.messages.length, wait).toBe(2);
@@ -1396,11 +1498,19 @@ it("#1070 F3/F11: saved row and section gaps navigate and remain readable when o
     const heading = page.locator('.script-section-heading[data-section-id="' + sectionId + '"]');
     const row = rowOf(page, ids[6]!);
     const gap = (target: Locator) => target.getByRole("button", { name: "Gap discussion", exact: true });
+    expect(await page.locator("#comments-sidebar").isVisible()).toBe(false);
     await expect.poll(() => gap(row).count(), wait).toBe(1);
     await expect.poll(() => gap(heading).count(), wait).toBe(1);
+    await expect.poll(() => gap(row).isVisible(), wait).toBe(true);
+    await expect.poll(() => gap(heading).isVisible(), wait).toBe(true);
     await gap(row).click();
+    await expect.poll(() => page.locator("#comments-sidebar").isVisible(), wait).toBe(true);
+    await expect.poll(() => panel(page).locator(".comments-panel__messages").isVisible(), wait).toBe(true);
     await expect.poll(() => panel(page).locator(".comments-panel__messages").innerText(), wait).toContain("Saved row gap");
+    expect(await panel(page).locator("[data-discussion-heading]").innerText()).toBe("Gap before “Row 7 words”");
     await gap(heading).click();
+    await expect.poll(() => page.locator("#comments-sidebar").isVisible(), wait).toBe(true);
+    await expect.poll(() => panel(page).locator(".comments-panel__messages").isVisible(), wait).toBe(true);
     await expect.poll(() => panel(page).locator(".comments-panel__messages").innerText(), wait).toContain("Saved section gap");
     expect(await panel(page).locator("[data-discussion-heading]").innerText()).toBe("Gap before “Second act”");
     for (const width of [1280, 1024]) {

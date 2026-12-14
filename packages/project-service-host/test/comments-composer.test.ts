@@ -114,6 +114,10 @@ it.each(["create", "reply"])("removes an unavailable selected mention from a ret
           if (${JSON.stringify(kind)} === 'create') targets = targets.filter(item => item.actorId !== 'retired');
         };
         window.refresh = () => composer.setContext(context());
+        window.refreshDirectory = () => {
+          targets = targets.map(item => ({ ...item }));
+          window.refresh();
+        };
         window.restore = () => {
           targets = targets.filter(item => item.actorId !== 'retired');
           targets.push({ actorId: 'retired', label: 'Alex' });
@@ -132,6 +136,16 @@ it.each(["create", "reply"])("removes an unavailable selected mention from a ret
     await page.getByRole("checkbox", { name: "Alex" }).click();
     await page.getByRole("checkbox", { name: "Jo" }).click();
     expect(await page.getByRole("checkbox", { name: "Inactive" }).count()).toBe(0);
+    const current = page.getByRole("checkbox", { name: "Jo", exact: true });
+    await current.focus();
+    await page.evaluate(() => (window as unknown as { refreshDirectory(): void }).refreshDirectory());
+    const mentionFocusPreserved = await current.evaluate(el => el === document.activeElement);
+    await post.focus();
+    await page.evaluate(() => (window as unknown as { refreshDirectory(): void }).refreshDirectory());
+    const postFocusPreserved = await post.evaluate(el => el === document.activeElement);
+    expect({ mentionFocusPreserved, postFocusPreserved }).toEqual({
+      mentionFocusPreserved: true, postFocusPreserved: true,
+    });
     await page.evaluate(() => (window as unknown as { retire(): void }).retire());
     await post.click();
     await page.getByText("Check the comment or select its target again.").waitFor();

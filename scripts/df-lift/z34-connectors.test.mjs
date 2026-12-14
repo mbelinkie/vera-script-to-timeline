@@ -2,7 +2,7 @@ import { URL } from "node:url";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { createNarrationRow } from "../../packages/project-service-host/browser/next/narration-region.js";
+import { createNarrationRow, locateWord } from "../../packages/project-service-host/browser/next/narration-region.js";
 import { mountAnnotations } from "../../packages/project-service-host/browser/next/z22-annotations.js";
 import {
   alignOffsets, connectorTargets, cssZoom, laneGeometry, mountConnectors, overlayCapLabel, pinInputs,
@@ -218,7 +218,8 @@ test("missing, duplicate, foreign and compact targets cannot acquire a lane", ()
     f => f.cards[0].setAttribute("data-next-card-owner", "z35"),
     f => f.annotations.dispose(),
     f => f.right.setAttribute("data-rowid", "foreign"),
-    f => { const word = new Node("span"); word.setAttribute("data-w", f.ranges[0].startTokenId); f.prose.append(word); },
+    // The target word itself was typed over (DF-50 redraws on leave): it no longer stands at its saved offsets.
+    f => { locateWord(f.prose, f.ranges[0].startTokenId).node.text = "foreign"; },
     f => { f.cards[0].remove(); f.left.append(f.cards[0]); },
   ]) {
     const f = fixture();
