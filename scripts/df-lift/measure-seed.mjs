@@ -150,6 +150,16 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
         try {
           const role = await sessionRole(context, origin, projectId, saved);
           run = await measurePairs(pairs, hooks, async ({ region, viewport }, plan) => {
+            // Fixture preparation is outside the measured page and its GET-only recorder.
+            // Shared seed is never the target of fixture writes.
+            assert.ok(!plan.prepare || !plan.signedIn, "isolated fixtures use the local synthetic host");
+            const prepared = plan.prepare ? await plan.prepare({ page, context, origin, saved,
+              viewport: VIEWPORTS[viewport] }) : { projectId, saved, readSaved };
+            if (plan.prepare) {
+              assert.notEqual(prepared.projectId, projectId);
+              assert.equal(prepared.saved.document.projectId, prepared.projectId);
+              assert.deepEqual(await readSaved(), saved, "fixture preparation preserves the common seed");
+            }
             const captureOrigin = plan.signedIn ? account.origin : origin;
             const next = plan.signedIn
               ? await browser.newPage({ storageState: account.storageState, deviceScaleFactor: 1,
@@ -161,18 +171,22 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
             try {
               await next.setViewportSize(VIEWPORTS[viewport]);
               const url = new URL("/next/", captureOrigin);
-              url.searchParams.set("project", projectId);
+              url.searchParams.set("project", prepared.projectId);
               for (const [key, value] of Object.entries(plan.query ?? {})) url.searchParams.set(key, value);
               await next.goto(url.href);
-              await assertReceipt(next, projectId, saved);
+              await assertReceipt(next, prepared.projectId, prepared.saved);
               const result = await withMeasurementState(plan, { page: next, viewport }, () =>
                 measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
-              await assertReceipt(next, projectId, saved);
+              await assertReceipt(next, prepared.projectId, prepared.saved);
               assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === captureOrigin),
                 "next loads only same-origin GETs");
               assert.deepEqual(errors, []);
               return result;
-            } finally { await next.close(); }
+            } finally {
+              await next.close();
+              assert.deepEqual(await prepared.readSaved(), prepared.saved, "measurement preserves its saved receipt");
+              assert.deepEqual(await readSaved(), saved, "measurement preserves the common seed");
+            }
           }, { role });
           assert.deepEqual(await readSaved(), saved, "next never changes the saved document");
         } finally { await context.close(); }

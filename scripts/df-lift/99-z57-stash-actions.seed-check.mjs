@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 const frame = "#next-frame";
 
 // Fixture creation and readback go through the enrolled seed page, never /next/.
-async function fixture(page, pathname, method = "GET", body) {
+export async function fixture(page, pathname, method = "GET", body) {
   const result = await page.evaluate(async ({ pathname, method, body }) => {
     const headers = { "X-VERA-Authoring": "1",
       "X-VERA-Session": globalThis.localStorage.getItem("vera.authoring.sessionProof") ?? "" };
@@ -23,7 +23,7 @@ const menuItems = next => next.locator("#next-page-scroller [data-cmt-rm] [data-
 const focused = next => next.evaluate(() => document.activeElement?.getAttribute("data-cmt-rm-item") ??
   document.activeElement?.id ?? document.activeElement?.getAttribute("data-undo"));
 // Settled: the writer is idle on a saved revision newer than `from`.
-async function savedAfter(next, from) {
+export async function savedAfter(next, from) {
   await next.waitForFunction(from => {
     const state = globalThis.z57Edits();
     return state.message || state.save === "saved" && state.revision > from;
@@ -47,13 +47,20 @@ export default {
   },
 };
 
-async function runSavedActions({ next, page, origin, saved: seed }, size) {
+export async function createSavedCopy(page, seed) {
     const copyId = randomUUID();
     const copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
     copy.id = randomUUID();
     await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
       clientRequestId: randomUUID(), document: copy });
     const original = await fixture(page, `/authoring/projects/${copyId}/document`);
+    assert.equal(original.document.projectId, copyId);
+    assert.notEqual(copyId, seed.document.projectId);
+    return { copyId, original };
+}
+
+async function runSavedActions({ next, page, origin, saved: seed }, size) {
+    const { copyId, original } = await createSavedCopy(page, seed);
     const row = original.document.activeDraft.blocks.find(block => block.type === "narration" && !block.plainDirection && block.text.length > 20);
     await next.setViewportSize(size);
     await next.goto(origin + "/next/?project=" + copyId + "&z11-state=stash");

@@ -83,7 +83,8 @@ test("all current manifest states resolve through discovered region owners", asy
     assert.ok(plan, r.id);
     // Only the saved Comments list opts into the synthetic account.
     assert.equal(plan.signedIn, r.id === "s03.dfz-z45-comments.comments" ? true : undefined, r.id);
-    assert.deepEqual(Object.keys(plan).filter(key => !["query", "label", "verify", "setup", "restore", "signedIn"].includes(key)), [], r.id);
+    assert.deepEqual(Object.keys(plan).filter(key => !["query", "label", "verify", "setup", "restore", "signedIn", "prepare"].includes(key)), [], r.id);
+    assert.equal(typeof plan.prepare === "function", /^s03\.dfz-z57-stash\.(saved-row-(menu|chooser|provenance)|copy-chooser)$/.test(r.id), r.id);
     // Z11 Stash and Comments are reached by clicking their tab, so the pointer rests on it.
     const z11Hover = { "s03.stash": "[data-stash-btn]", "s03.comments": "[data-cmt-view-btn]" }[r.state];
     if (r.app.selector.includes("z11-row2-") && z11Hover) {
@@ -105,6 +106,9 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(shown.length, 1, r.id);
       assert.equal(shown[0].open, !r.id.endsWith(".report-tip.default"), r.id);
       assert.equal(typeof plan.restore, "function");
+    } else if (r.id.startsWith("s03.dfz-z57-stash.")) {
+      assert.equal(typeof plan.setup, "function");
+      assert.deepEqual(plan.query, { "z11-state": "stash" });
     } else if (r.app.selector !== "#next-z10-header [data-topline1]") assert.equal(plan.setup, undefined, r.id);
     if (r.app.selector === "#next-z10-header [data-topline1]") {
       assert.equal(typeof plan.setup, "function");

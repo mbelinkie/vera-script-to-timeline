@@ -127,8 +127,7 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-smenu]",
-        "unreachable": "The shared immutable Harbor Lights seed has notes and clips but no saved script row. The dedicated Z57 synthetic-copy seed check stashes a real row; do not mutate the common seed for measurement."
+        "selector": "[data-smenu]"
       },
       "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document. Source replays Stash of nrq30 rather than relying on s19 in the contribution state; verify in phase 4."
     },
@@ -405,8 +404,7 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-place]",
-        "unreachable": "The shared immutable Harbor Lights seed has notes and clips but no saved script row. The dedicated Z57 synthetic-copy seed check stashes a real row; do not mutate the common seed for measurement."
+        "selector": "[data-place]"
       },
       "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document. Source replays Stash of nrq30 rather than relying on s19 in the contribution state; verify in phase 4."
     },
@@ -482,8 +480,7 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-place]",
-        "unreachable": "The shared immutable Harbor Lights seed has notes and clips but no saved script row. The dedicated Z57 synthetic-copy seed check stashes a real row; do not mutate the common seed for measurement."
+        "selector": "[data-place]"
       },
       "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document. Source replays Stash of nrq30 rather than relying on s19 in the contribution state; verify in phase 4."
     },
@@ -701,8 +698,7 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-r32from]",
-        "unreachable": "The shared immutable Harbor Lights seed has notes and clips but no saved script row. The dedicated Z57 synthetic-copy seed check stashes a real row; do not mutate the common seed for measurement."
+        "selector": "[data-r32from]"
       },
       "note": "Pending actual both-size evidence; Candidate only: r32From is recorded when a removed row carried a real section title. Verify actual heading/side panel state during lift, not assumed."
     }
