@@ -28,12 +28,27 @@ test("Z31 manifest declares six complete default cards and honest supported/unre
       assert.equal(typeof plan.verify, "function");
       assert.deepEqual(plan.query, variant === "thumbs-off" ? { thumbs: "0" }
         : variant === "text-small" ? { text: "small" } : {});
-      const template = r.id.includes("-nrq30.") ? "z31-footage-narrated" : "z31-footage-wordless";
+      const signedIn = /-k[12]\.default$/u.test(r.id);
+      assert.equal(Boolean(plan.signedIn), signedIn, "only saved card-thread fixtures use the account");
+      const template = r.id.includes("-nrq30.") ? "z31-footage-narrated"
+        : signedIn ? "z31-footage-wordless-comment" : "z31-footage-wordless";
+      let markerCount = 1, markerText = "1";
       const page = { locator: selector => {
         assert.equal(selector, r.app.selector);
-        return { count: async () => 1, getAttribute: async name => name === "data-df-lift" ? template : "1280x800" };
+        return { count: async () => 1, getAttribute: async name => name === "data-df-lift" ? template : "1280x800",
+          locator: marker => {
+            assert.equal(marker, "[data-cmt-marker]");
+            return { count: async () => markerCount, innerText: async () => markerText };
+          } };
       } };
       await plan.verify({ page, viewport: "1280x800" });
+      if (signedIn) {
+        markerCount = 0;
+        await assert.rejects(plan.verify({ page, viewport: "1280x800" }), /saved card thread marker/u);
+        markerCount = 1;
+        markerText = "2";
+        await assert.rejects(plan.verify({ page, viewport: "1280x800" }), /one saved script thread/u);
+      }
     }
   }
   assert.equal(selectPairs(owned, VIEWPORTS).length, 32);

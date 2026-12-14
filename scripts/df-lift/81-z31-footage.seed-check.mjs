@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { measureRegions } from "./seed-measure.mjs";
 import { assertUnique, withMeasurementState } from "./measure-region.mjs";
-import { measureReference } from "./measure-seed.mjs";
+import { measureReference, recordNextRequests } from "./measure-seed.mjs";
 import { footageVariant, stateHook } from "./z31-footage.measure-state.mjs";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 
@@ -215,7 +215,7 @@ export default {
   async afterResize(_ctx, _state, handles) {
     await Promise.all(handles.map(handle => handle.dispose()));
   },
-  async perViewportStates({ next, saved, viewport, url, frame, requests, origin, browser, server, inputs, staged, evidence },
+  async perViewportStates({ next, saved, viewport, size, url, frame, requests, origin, browser, server, inputs, staged, evidence, account },
     { expected, regions, allRows }) {
     for (const state of ["default", "thumbs-off", "text-small", "role-viewer", "made-viewer"]) {
       const selected = regions.filter(r => footageVariant(r) === state);
@@ -236,13 +236,31 @@ export default {
         const logical = region.id.slice("s03.dfz-z31-".length).split(".")[0];
         const oracle = expected.find(card => card.rowId === allRows[logical]);
         assert.ok(oracle, logical);
-        await assertUnique(next, region.app.selector, "live app");
-        const card = next.locator(region.app.selector);
-        assert.equal(await card.getAttribute("data-z31-row"), oracle.rowId);
-        assert.equal(await card.getAttribute("data-z31-placement"), oracle.placementId);
         const ownPlan = stateHook.plan(region);
-        return withMeasurementState(ownPlan, { page: next, viewport }, () =>
-          measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: ownPlan.label }));
+        const compare = async page => {
+          await assertUnique(page, region.app.selector, "live app");
+          const card = page.locator(region.app.selector);
+          assert.equal(await card.getAttribute("data-z31-row"), oracle.rowId);
+          assert.equal(await card.getAttribute("data-z31-placement"), oracle.placementId);
+          return withMeasurementState(ownPlan, { page, viewport }, () =>
+            measureReference({ browser, server, inputs, staged, page, region, viewport, fixture: ownPlan.label }));
+        };
+        if (!ownPlan.signedIn) return compare(next);
+        assert.ok(account, "the canonical seed supplies an authorized account");
+        const page = await browser.newPage({ storageState: account.storageState, viewport: size,
+          deviceScaleFactor: 1, locale: "en-US", timezoneId: "America/New_York", reducedMotion: "reduce" });
+        const recorded = recordNextRequests(page, account.origin);
+        try {
+          await page.goto(account.origin + "/next/?project=" + saved.projectId);
+          await page.locator(frame + '[data-state="ready"]').waitFor({ timeout: 120_000 });
+          await recorded.settled();
+          const receipt = await page.evaluate(async () => (await import("/next/app.js")).currentProject());
+          assert.deepEqual(receipt.head, saved);
+          assert.equal(receipt.headerContext.mode, "account");
+          const result = await compare(page);
+          assert.ok(recorded.requests.every(req => req.method === "GET" && req.url.startsWith(account.origin + "/")));
+          return result;
+        } finally { await page.close(); }
       };
       await measureRegions(capture, selected, viewport, evidence, "Z31 whole-card baseline:");
       assert.ok(requests.every(req => req.method === "GET" && req.url.startsWith(origin + "/")));
