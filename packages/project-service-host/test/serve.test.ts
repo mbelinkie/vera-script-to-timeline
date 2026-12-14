@@ -1271,7 +1271,7 @@ function fakeResearchCatalog() {
   const state = { visible: true, failStatus: 0, offline: false, stillVersion: 3, quoteVersion: 7,
     extraVisibleProjects: [] as Array<{ id: string; name: string }>,
     quoteDisplayText: "This is the spoken quotation.", quoteImage: "none",
-    quoteAttachmentStatus: 0, quoteThumbnailStatus: 0, quoteProject: RESEARCH_PROJECT,
+    quoteAttachmentStatus: 0, quoteThumbnailStatus: 0, quoteThumbnailStalled: false, quoteProject: RESEARCH_PROJECT,
     stillProject: RESEARCH_PROJECT, missingStill: false, corruptThumbnail: false, oversizedStill: false,
     transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false,
     // #919: a revised current range and a fuller transcript workspace than the cue-only default.
@@ -1361,6 +1361,9 @@ function fakeResearchCatalog() {
       }
       if (pathname === picture) return Promise.resolve(Response.json({ revisionId: RESEARCH_QUOTE_PICTURE,
         assets: { original: keptStillAsset, thumbnail: keptStillAsset } }));
+      if (pathname === `${picture}/thumbnail` && state.quoteThumbnailStalled) {
+        return new Promise<Response>(() => undefined);
+      }
       if (pathname === `${picture}/thumbnail` && state.quoteThumbnailStatus) {
         return Promise.resolve(new Response(RESEARCH_SECRET, { status: state.quoteThumbnailStatus }));
       }
@@ -1425,8 +1428,8 @@ function fakeResearchCatalog() {
     ...client,
     quotePicture: async (projectId: string, quote: Awaited<ReturnType<typeof client.quote>>) =>
       (await client.readQuotePicture(projectId, quote))?.picture ?? null,
-    quoteThumbnail: (projectId: string, quote: Awaited<ReturnType<typeof client.quote>>) =>
-      client.readQuotePicture(projectId, quote, true),
+    quoteThumbnail: (projectId: string, quote: Awaited<ReturnType<typeof client.quote>>, signal?: AbortSignal) =>
+      client.readQuotePicture(projectId, quote, true, signal),
     retainedQuotePicture: vi.fn(() => Promise.resolve(thumbnailBytes)),
   }, state, calls };
 }
@@ -2633,6 +2636,22 @@ describe("protected Research quote placement", () => {
     expect(calls.every(({ method, redirect }) => method === "GET" && redirect === "manual")).toBe(true);
     expect(h.projects).not.toHaveBeenCalled();
   });
+
+  it("returns a sanitized 503 before the browser deadline for a stalled upstream thumbnail", async () => {
+    const h = await researchBrowserRequests();
+    const preview = `${base}/${RESEARCH_QUOTE}/thumbnail?version=7`;
+    h.fake.state.quoteImage = "valid";
+    h.fake.state.quoteThumbnailStalled = true;
+    const response = await h.read(preview);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "research_unavailable" });
+    expect(h.fake.calls.filter(({ pathname }) => pathname.includes("/library-reference-pictures/")))
+      .toHaveLength(3); // absent quote, source manifest, stalled asset; no recheck
+    h.fake.state.quoteThumbnailStalled = false;
+    const recovered = await h.read(preview);
+    expect(recovered.status).toBe(200);
+    expect(Buffer.from(await recovered.arrayBuffer())).toEqual(thumbnailBytes);
+  }, 11_000);
 
   it("reads a placed picture by its saved payload and checks Research access again", async () => {
     const h = await researchBrowserRequests();

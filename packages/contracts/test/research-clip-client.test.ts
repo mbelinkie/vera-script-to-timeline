@@ -262,6 +262,48 @@ describe("authorized Research quote records", () => {
     }
   });
 
+  it("bounds stalled thumbnail discovery under the browser deadline and stops fallback", async () => {
+    const choice = { researchProjectId: PROJECT, sourceId, itemId: quoteId, itemVersion: 3,
+      text: quote.content.text, displayText: quote.content.text, citationText: "", italicSpan: null };
+    const fake = fakeService(() => new Promise<Response>(() => undefined));
+    await expect(client(fake.request).readQuotePicture(PROJECT, choice, true))
+      .rejects.toThrow("Research quote picture is unavailable.");
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]!.init?.signal?.aborted).toBe(true);
+  }, 11_000);
+
+  it("cancels stalled thumbnail manifest, image and recheck bodies without another fallback", async () => {
+    const choice = { researchProjectId: PROJECT, sourceId, itemId: quoteId, itemVersion: 3,
+      text: quote.content.text, displayText: quote.content.text, citationText: "", italicSpan: null };
+    const bytes = Buffer.from("synthetic thumbnail");
+    const original = { versionId: "original", sha256: createHash("sha256").update(bytes).digest("hex"),
+      byteCount: bytes.length, mimeType: "image/png", width: 8, height: 6 };
+    const manifest = { revisionId: researchId(730004), assets: { original, thumbnail: original } };
+    for (const stallAt of [1, 2, 3]) {
+      const controller = new AbortController();
+      let calls = 0;
+      let cancelled = false;
+      const fake = fakeService((url) => {
+        calls++;
+        if (calls === stallAt) {
+          const stream = new ReadableStream<Uint8Array>({
+            pull() { setTimeout(() => controller.abort(new Error(SECRET)), 20); },
+            cancel() { cancelled = true; return new Promise<void>(() => undefined); },
+          });
+          return new Response(stream, { headers: { "Content-Type":
+            url.pathname.endsWith("/thumbnail") ? "image/png" : "application/json" } });
+        }
+        return url.pathname.endsWith("/thumbnail")
+          ? new Response(bytes, { headers: { "Content-Type": "image/png" } }) : Response.json(manifest);
+      });
+      await expect(client(fake.request).readQuotePicture(PROJECT, choice, true, controller.signal))
+        .rejects.toThrow("Research quote picture is unavailable.");
+      expect(fake.calls).toHaveLength(stallAt);
+      expect(fake.calls.every(({ init }) => init?.signal?.aborted)).toBe(true);
+      expect(cancelled).toBe(true);
+    }
+  });
+
   it("preserves article-top fallback while distinguishing discovery 404 from advertised top failure", async () => {
     const captureId = researchId(730003);
     const revisionId = researchId(730004);
