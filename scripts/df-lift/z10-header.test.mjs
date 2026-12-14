@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { headerModel, headerLabels } from "../../packages/project-service-host/browser/next/z10-header-model.js";
-import { renderHeader, mountHeader, headerState, headerTemplate, headerStyleStates } from "../../packages/project-service-host/browser/next/z10-header.js";
+import { renderHeader, mountHeader, headerState, headerTemplate, headerStyleStates, headerRowTips } from "../../packages/project-service-host/browser/next/z10-header.js";
 
 const title = "Saved title <not markup>";
 const receipt = (headerContext) => ({ project: { title }, headerContext });
@@ -29,8 +29,9 @@ const fakeDocument = {
         }));
       },
       querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
-      addEventListener() {},
-      removeEventListener() {},
+      listeners: new Map(),
+      addEventListener(name, handler) { this.listeners.set(name, handler); },
+      removeEventListener(name, handler) { if (this.listeners.get(name) === handler) this.listeners.delete(name); },
     };
   },
   addEventListener() {},
@@ -238,4 +239,23 @@ test("live Z10 mount enables only the gear and reattaches it without another sub
   };
   check(); media.matches = true; resize(); check();
   cleanup(); assert.equal(subscribed, 0);
+});
+
+test("live row tooltip listeners detach and reattach after a synthetic header replacement", () => {
+  const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; },
+    querySelector(selector) { return this.children[0].querySelector(selector); } };
+  const media = { matches: false, addEventListener() {}, removeEventListener() {} };
+  const saved = receipt({ mode: "local", role: "producer" });
+  const cleanup = mountHeader(host, saved, media);
+  const original = host.children[0];
+  const tips = headerRowTips(host);
+  assert.ok(original.listeners.has("mouseover"));
+  tips.detach();
+  assert.equal(original.listeners.has("mouseover"), false);
+  const replacement = renderHeader(fakeDocument, "1280x800", headerModel(saved));
+  host.replaceChildren(replacement);
+  tips.attach(replacement, "1280x800");
+  assert.ok(replacement.listeners.has("mouseover"));
+  cleanup();
+  assert.equal(replacement.listeners.has("mouseover"), false);
 });

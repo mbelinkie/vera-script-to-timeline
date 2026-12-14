@@ -137,6 +137,8 @@ const reports = new WeakMap();
 export function headerReport(host) { return reports.get(host)?.report; }
 /** The live gear attachment, kept separate from synthetic presentation fixtures. */
 export function headerGear(host) { return reports.get(host)?.gear; }
+/** Row tooltip listeners must follow the rendered row, including fixture restoration. */
+export function headerRowTips(host) { return reports.get(host)?.tips; }
 
 export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)"), appearanceSettings) {
   const model = headerModel(receipt);
@@ -159,24 +161,32 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
     },
   };
   entry.gear = gear;
-  let unwireTips = () => {};
+  let unwireTips;
+  const tips = {
+    detach() { unwireTips?.(); unwireTips = undefined; },
+    attach(row, viewport) {
+      tips.detach();
+      unwireTips = wireRowTips({ document: host.ownerDocument, host, row, viewport });
+    },
+  };
+  entry.tips = tips;
   const render = () => {
     gear.detach();
     const viewport = media.matches ? "1024x768" : "1280x800";
-    unwireTips();
+    tips.detach();
     report.detach();
     const row = renderHeader(host.ownerDocument, viewport, model);
     host.replaceChildren(row);
     report.attach(host.querySelector('[data-popwrap="report"]'), viewport);
     gear.attach(host.querySelector('[data-popwrap="settings"]'));
-    unwireTips = wireRowTips({ document: host.ownerDocument, host, row, viewport });
+    tips.attach(row, viewport);
   };
   render();
   report.start();
   media.addEventListener("change", render);
   return () => {
     media.removeEventListener("change", render);
-    unwireTips();
+    tips.detach();
     report.detach();
     gear.detach();
     host.replaceChildren();
@@ -189,6 +199,7 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
  */
 export function releaseHeader(host) {
   const entry = reports.get(host);
+  entry?.tips?.detach();
   entry?.gear?.detach();
   entry?.report.dispose();
   reports.delete(host);
