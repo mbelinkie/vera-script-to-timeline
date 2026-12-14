@@ -85,8 +85,9 @@ async function run(browser, host, session, size) {
       }
     }).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-state"] });
   });
-  // "first" is the median of three loads: one slow runner load measured 2.4 s where the
-  // same code measured 1.6 s on the runs before and after it.
+  // "first" is the fastest of three loads. Runner noise only adds time: on one main run the
+  // same code loaded in 1.58, 2.24 and 2.26 s, so even the median crossed 2 s. A real
+  // regression slows every load, the fastest included.
   const firstLoads = [];
   for (let load = 0; load < 3; load++) {
     if (load) await page.reload();
@@ -145,7 +146,7 @@ async function run(browser, host, session, size) {
   await saved(row.text + "x");
   await page.close();
   if (process.env.DF_TRACE) await writeFile(process.env.DF_TRACE + size + ".json", JSON.stringify(events));
-  const result = { preserved, first: median(firstLoads), firstLoads, ...metrics(events, word.length, frames, passes) };
+  const result = { preserved, first: Math.min(...firstLoads), firstLoads, ...metrics(events, word.length, frames, passes) };
   console.log(size, result);
   return result;
 }
