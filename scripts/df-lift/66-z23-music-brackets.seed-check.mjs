@@ -99,6 +99,12 @@ export default {
       const saved = (await import("/next/app.js")).currentProject();
       const root = document.querySelector("#z20-script").cloneNode(true);
       root.querySelectorAll("[data-z23-part], [data-z23-face], [data-z23-cap]").forEach(node => node.remove());
+      // cloneNode does not copy the text-node index. Rebuild the detached prose just as the app does.
+      const { mountNarration } = await import("/next/narration-mounts.js");
+      const { mountAnnotations } = await import("/next/z22-annotations.js");
+      root.querySelectorAll("[data-prose]").forEach(node => node.remove());
+      mountNarration(root, saved.head.document, size);
+      mountAnnotations(root, saved, size);
       const before = root.innerHTML;
       const variant = spans => ({ ...saved, head: { ...saved.head, document: { ...saved.head.document, rowAudioSpans: spans } } });
       const cue = saved.head.document.rowAudioSpans.find(span => span.id === id);

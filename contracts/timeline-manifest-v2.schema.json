@@ -1282,7 +1282,30 @@
         "imageMotion": {
           "$ref": "script-document-v2.schema.json#/$defs/ImageMotionV1",
           "description": "Resolved frozen image-motion intent; absent only for historical compiler input without a motion default or override."
+        },
+        "background": {
+          "$ref": "compiler-dependencies-v2.schema.json#/$defs/SolidStillBackgroundV1"
         }
+      },
+      "if": {
+        "type": "object",
+        "properties": {
+          "background": true
+        },
+        "required": [
+          "background"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "framingPolicy": {
+            "const": "contain"
+          }
+        },
+        "required": [
+          "framingPolicy"
+        ]
       }
     },
     "SlatePictureTreatmentV2": {

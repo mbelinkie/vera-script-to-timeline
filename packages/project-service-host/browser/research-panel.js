@@ -224,7 +224,7 @@ const audioRange = (item) => `${(item.startMs / 1000).toFixed(3)}s – ${(item.e
 const audioDetails = (item) => `${audioRoleLabel(item.role)} · ${audioRange(item)} · ${audioStatus(item)}`;
 
 /** Sidebar & quick picker share one authorized catalog and one cancellation path. */
-export function mountResearchPanel({ root, catalog, quotesCatalog = async () => ({ quotes: [], nextOffset: null }),
+export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quotesCatalog = async () => ({ quotes: [], nextOffset: null }),
   quoteThumbnail, stillsCatalog = async () => ({ stills: [], nextOffset: null }), stillThumbnail,
   audioCatalog = async () => ({ audio: [], nextOffset: null }), audioItem = async () => null,
   getDocument, insert, insertAudio, insertKeptAudio, getAudioPlacement, insertQuote, onPlaceQuote, onPlaceGraphic, insertStill, onPlaceStill, gapChoices, rowChoices, onStatus, onOpen, stashQuote, dragQuote, stashStill, dragStill, stashAudio, dragAudio, stashClipAudio, dragClipAudio, onClose }) {
@@ -410,8 +410,40 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
     else if (opener?.isConnected) opener.focus();
     else openButton.focus();
   };
+  let overlapRequest;
+  let rangeUsage = [];
+  const ensureOverlap = () => {
+    const projectId = projects.value;
+    const basis = usageBasis?.();
+    const key = JSON.stringify([generation, projectId, basis]);
+    if (overlapRequest?.key === key) return;
+    const request = overlapRequest = { key };
+    rangeUsage = clips.map(clip => ({
+      kind: "footage", researchProjectId: projectId, itemId: clip.id,
+      scriptCount: null, scriptUses: [],
+    }));
+    if (!clips.length || !basis) return;
+    const started = generation;
+    void readOverlap({ ...basis, researchProjectId: projectId }).then(result => {
+      if (!visible || generation !== started || request !== overlapRequest || projects.value !== projectId ||
+          JSON.stringify(usageBasis()) !== JSON.stringify(basis) ||
+          result.timelineProjectId !== basis.timelineProjectId.toLowerCase() ||
+          result.researchProjectId !== projectId.toLowerCase() ||
+          result.basis.revision !== basis.expectedRevision || result.basis.digest !== basis.expectedDigest ||
+          result.basis.rowEditRevision !== basis.expectedRowEditRevision) return;
+      const candidates = new Map(result.candidates.map(item => [item.clipId.toLowerCase(), item]));
+      rangeUsage = rangeUsage.map((entry, index) => {
+        const candidate = candidates.get(entry.itemId.toLowerCase());
+        if (!candidate || candidate.clipVersion !== clips[index].version) return entry;
+        const { count, confirmedUses } = candidate.script;
+        if (!Number.isSafeInteger(count) || !Array.isArray(confirmedUses) || confirmedUses.length !== count) return entry;
+        return { ...entry, scriptCount: count, scriptUses: confirmedUses };
+      });
+      render();
+    }).catch(() => { /* Unavailable evidence leaves every badge unknown. */ });
+  };
   const currentUsage = () => [
-    ...footageUsage(getDocument()).map((item) => ({ ...item, kind: "footage", itemId: item.clipId })),
+    ...rangeUsage,
     ...researchQuoteUsage(getDocument(), projects.value),
     ...researchStillUsage(getDocument()),
     ...researchAudioUsage(getDocument(), audio),
@@ -421,6 +453,10 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       String(kind === "footage" ? item.projectId : item.researchProjectId).toLowerCase() &&
     entry.itemId.toLowerCase() === String(kind === "footage" ? item.id : item.itemId).toLowerCase());
   const renderUsageJumps = (card, usage) => {
+    if (usage?.scriptCount === null) {
+      card.append(make(doc, "span", "footage-item__usage", "Usage unknown"));
+      return;
+    }
     const count = usage?.scriptCount ?? 0;
     card.append(make(doc, "span", "footage-item__usage", count ? `Used ${count}×` : "Unused"));
     if (!count) return;
@@ -956,6 +992,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
   };
   const render = () => {
     if (!visible) return;
+    ensureOverlap();
     releaseQuotePreview();
     results.replaceChildren();
     chooser.hidden = !chosen;
@@ -1238,6 +1275,7 @@ export function mountResearchPanel({ root, catalog, quotesCatalog = async () => 
       .map((result) => result.reason);
     if (errors.some(isDenied)) { denyResearchAccess(); return; }
     if (clipResult.status === "fulfilled") {
+      overlapRequest = undefined;
       clips = Array.isArray(clipResult.value.clips) ? clipResult.value.clips : [];
     } else clipLoadError = true;
     if (quoteResult.status === "fulfilled") {
