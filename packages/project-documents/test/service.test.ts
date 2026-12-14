@@ -13,7 +13,8 @@ import { presentationTimeBase } from "@vera/contracts/research-presentation-timi
 import { researchId, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { ProjectDocumentService } from "../src/service.js";
 import { ProjectCommentService } from "../src/comments.js";
-import { checkedDocument } from "../src/model.js";
+import { checkedDocument, ProjectDocumentError } from "../src/model.js";
+import { updateResearchOccurrence } from "../src/research-choices.js";
 import { documentFor, extrasDocumentFor, harness, initialProject, settingsFor } from "./helpers.js";
 
 /* eslint-disable @typescript-eslint/require-await -- Test pool implements the asynchronous SQL port. */
@@ -563,6 +564,10 @@ it("persists three independently verified YouTube gestures, refuses raw writes a
     await expect(service.saveYouTubePresentation(projectId, viewer, input)).rejects.toMatchObject({ status: 403 });
     await expect(service.saveYouTubePresentation(projectId, owner, { ...input, expectedDigest: hash })).rejects.toMatchObject({ status: 409 });
     expect(await service.getDocument(projectId, owner)).toEqual(head);
+    await expect(service.saveYouTubePresentation(projectId, owner, input, () => {
+      throw new ProjectDocumentError("version_conflict", 409, { liveHead: "unstorable" });
+    })).rejects.toMatchObject({ status: 409, metadata: { liveHead: "unstorable" } });
+    expect(await service.getDocument(projectId, owner)).toEqual(head);
     const enabled = await service.saveYouTubePresentation(projectId, owner, input);
     expect(enabled.revision).toBe(head.revision + 1);
     expect(await service.saveYouTubePresentation(projectId, owner, input)).toMatchObject({ duplicateDelivery: true });
@@ -583,6 +588,11 @@ it("persists three independently verified YouTube gestures, refuses raw writes a
   expect(await reopened.getDocument(projectId, owner)).toEqual(head);
   expect(rows.map(row => findYouTubePresentationOwnerV2(head.document, row.id, row.payload.payloadId)!
     .payload.youtubePresentation?.frames[0]?.crop.x)).toEqual([0, 30, 60]);
+  const beforeChoice = structuredClone(head.document);
+  const pinned = rows[0]!.researchClip!;
+  expect(() => updateResearchOccurrence(head.document, rows[0]!.id, { ...pinned, clipVersion: pinned.clipVersion + 1 }))
+    .toThrow(expect.objectContaining({ status: 409, metadata: { operationCode: "YOUTUBE_PRESENTATION_REVIEW_REQUIRED" } }));
+  expect(head.document).toEqual(beforeChoice);
   const tampered = structuredClone(head.document);
   const first = findYouTubePresentationOwnerV2(tampered, rows[0]!.id, rows[0]!.payload.payloadId)!;
   first.payload.youtubePresentation!.capture.revisionId = researchId(99999);

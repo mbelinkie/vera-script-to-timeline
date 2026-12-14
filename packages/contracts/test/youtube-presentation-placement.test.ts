@@ -4,7 +4,7 @@ import type { ScriptDocumentV2, YouTubePresentationV2 } from "../src/generated/c
 import type { ResearchWordEvidence } from "../src/research-clip-client.js";
 import { presentationTimeBase, type ResearchPresentationTiming } from "../src/research-presentation-timing.js";
 import { evaluateYouTubePresentation } from "../src/youtube-presentation-evaluator.js";
-import { boundPrimaryFixture, researchId, researchNestedNote, researchOccurrence, researchStashFixture } from "./issue-367-fixture.js";
+import { boundPrimaryFixture, researchId, researchMirroredNote, researchNestedNote, researchOccurrence, researchStashFixture } from "./issue-367-fixture.js";
 
 const hash = `sha256:${"a".repeat(64)}`;
 function word(index: number) {
@@ -119,6 +119,43 @@ describe("saved YouTube presentation per placement", () => {
     const second = researchOccurrence(900600);
     Object.assign(second.payload, { youtubePresentation: presentation() });
     doc.activeDraft.blocks.push(second);
+    expectRejected(doc);
+  });
+  it.each([false, true])("preserves the presentation across Stash and return (waiting: %s)", (waiting) => {
+    const { doc, row, slot } = boundPrimaryFixture();
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected visual");
+    const source = waiting ? row.unattachedVisuals![0]! : { slotId: slot.id, payload: slot.payload };
+    const state = presentation();
+    source.payload.youtubePresentation = state;
+    const result = applyRowEditV2(doc, 0, { kind: "stash_visual", rowId: row.id, slotId: source.slotId,
+      bundleId: researchId(920001), stashRowId: researchId(920002), sectionId: null, parentRowId: null, afterRowId: null });
+    expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+    const parked = result.document.stash!.flatMap(bundle => bundle.rows).find(item => item.id === researchId(920002));
+    if (parked?.type !== "visual_only") throw new Error("Expected Stash clip");
+    expect(parked.payload.youtubePresentation).toEqual(state);
+    expect(parked.visualOnlyTiming.selectedSourceRange).toEqual(source.payload.selectedSourceRange);
+    const reloaded = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(result.document));
+    if (!reloaded.ok) throw new Error("Expected reload");
+    const returned = applyRowEditV2(reloaded.document, reloaded.document.rowEditRevision ?? 0, {
+      kind: "insert_stash_visual", stashRowId: parked.id, destinationRowId: row.id, destinationSlotId: researchId(920003),
+    });
+    expect(returned.ok, JSON.stringify(returned.diagnostics)).toBe(true);
+    const target = returned.document.activeDraft.blocks.find(item => item.id === row.id);
+    if (target?.type !== "narration") throw new Error("Expected narration");
+    expect(target.unattachedVisuals?.find(item => item.slotId === researchId(920003))?.payload)
+      .toMatchObject({ payloadId: source.payload.payloadId, youtubePresentation: state });
+  });
+  it("shares identity only with an exact attached presentation mirror", () => {
+    const { doc } = researchStashFixture();
+    const note = researchMirroredNote(920100);
+    const slot = note.primaryVisualSequence!.slots[0]!;
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected mirror");
+    const state = presentation();
+    note.attachedFootage!.clip.payload.youtubePresentation = state;
+    slot.payload.youtubePresentation = structuredClone(state);
+    doc.activeDraft.blocks = [note];
+    expect(validateScriptDocumentV2(doc).diagnostics).toEqual([]);
+    slot.payload.youtubePresentation.frames[0]!.crop.x = 20;
     expectRejected(doc);
   });
   it("rejects an ordinary non-Research clip owner", () => {

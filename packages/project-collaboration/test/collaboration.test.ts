@@ -10,6 +10,7 @@ import { CLOSE_ACCESS_REMOVED } from "../src/hub.js";
 import { decodeMessage, encodeMessage } from "../src/protocol.js";
 import { findDraftRowText, sameJson, type JsonObject } from "../src/tree.js";
 import { editRow, harness, link, narrationRow, rowText, server, settle } from "./helpers.js";
+import { researchId, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 
 const clients: CollaborationClient[] = [];
 function client(options: ConstructorParameters<typeof CollaborationClient>[0] = {}): CollaborationClient {
@@ -980,6 +981,45 @@ describe("live collaboration", () => {
       Y.encodeStateAsUpdate(forged, vector), session.status.restoreRevision ?? 0))
       .rejects.toMatchObject({ code: "client_identity_conflict" });
     expect(a.read().forged).toBeUndefined();
+  });
+
+  it("keeps an unverified live presentation unstorable and recovers after correction", async () => {
+    const h = await harness(["hello world"], { materializeDelayMs: 60_000 });
+    try {
+      const before = await h.documents.getDocument(h.projectId, h.owner);
+      const seed = structuredClone(before.document);
+      const clip = researchOccurrence(990100);
+      seed.activeDraft.blocks.push(clip);
+      await h.documents.putDocument(h.projectId, h.owner, {
+        expectedRevision: before.revision, clientMutationId: randomUUID(), document: seed,
+      });
+      const a = client();
+      const la = await link(h.hub, h.projectId, h.owner, a);
+      await settle(la);
+      const start = await h.documents.getDocument(h.projectId, h.owner);
+      const hash = "sha256:" + "a".repeat(64);
+      a.change(root => {
+        const document = (root as unknown as { document: ScriptDocumentV2 }).document;
+        const row = document.activeDraft.blocks.find(item => item.id === clip.id) as VisualOnlyBlockV2;
+        row.payload.youtubePresentation = { enabled: true, frames: [], groups: [],
+          capture: { captureId: researchId(990001), revisionId: researchId(990002), rasterDigest: hash },
+          template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash } };
+      });
+      await settle(la);
+      const refused = await h.collaboration.flush(h.projectId);
+      expect(refused?.materialization).toBe("unstorable");
+      expect(refused?.diagnostics).toEqual(expect.arrayContaining([
+        expect.objectContaining({ code: "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED" }),
+      ]));
+      expect(await h.documents.getDocument(h.projectId, h.owner)).toEqual(start);
+      a.change(root => {
+        const document = (root as unknown as { document: ScriptDocumentV2 }).document;
+        const row = document.activeDraft.blocks.find(item => item.id === clip.id) as VisualOnlyBlockV2;
+        delete row.payload.youtubePresentation;
+      });
+      await settle(la);
+      expect((await h.collaboration.flush(h.projectId))?.materialization).toBe("current");
+    } finally { await h.hub.close(); }
   });
 
   it("checks a saved-head consumer in the transaction against pending and newer accepted work", async () => {

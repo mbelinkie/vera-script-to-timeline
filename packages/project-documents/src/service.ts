@@ -1783,6 +1783,7 @@ export class ProjectDocumentService {
   /** Host-only saved-head gesture, re-evaluated against the locked document. */
   async saveYouTubePresentation(
     projectIdInput: string, principal: PrincipalRef, input: YouTubePresentationSave,
+    guard?: (db: SqlClient) => Promise<void>,
   ): Promise<MutationReceipt & { document: ScriptDocumentV2 }> {
     const projectId = requireUuid(projectIdInput);
     const mutationId = requireUuid(input.clientMutationId);
@@ -1803,6 +1804,7 @@ export class ProjectDocumentService {
         return { projectId, clientMutationId: mutationId, revision: saved.revision,
           digest: saved.digest, document: saved.document, duplicateDelivery: true };
       }
+      await guard?.(db);
       const head = await db.query<HeadRow>(
         "SELECT document_id,revision::text,document_json,content_digest " +
           "FROM stt_document_heads WHERE project_id=$1 FOR UPDATE", [projectId]);

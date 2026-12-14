@@ -84,12 +84,20 @@ export function copyStashNoteAsSpokenV2(note: NarrationBlockV2, seed: string): N
         typeof item === "string" && identityKeys.has(key) && owned.has(item) ? owned.get(item)! : replace(item),
     ]));
   };
+  const presentationIds = new Map<string, string>();
+  const presentationId = (id: string): string => {
+    const existing = presentationIds.get(id);
+    if (existing) return existing;
+    const fresh = copyUuid(seed, next++);
+    presentationIds.set(id, fresh);
+    return fresh;
+  };
   const copyPresentation = (state: import("./generated/contracts-v2.js").YouTubePresentationV2) => {
     const copy = structuredClone(state);
-    for (const frame of copy.frames) frame.id = copyUuid(seed, next++);
+    for (const frame of copy.frames) frame.id = presentationId(frame.id);
     for (const group of copy.groups) {
-      group.id = copyUuid(seed, next++);
-      for (const box of group.boxes) box.id = copyUuid(seed, next++);
+      group.id = presentationId(group.id);
+      for (const box of group.boxes) box.id = presentationId(box.id);
     }
     return copy;
   };

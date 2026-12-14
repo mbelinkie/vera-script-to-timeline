@@ -312,8 +312,38 @@ function validateDocumentV2(
   }
 
   // All saved surfaces share identity, but parked authoring problems do not block the Draft.
+  // An attached clip owns its presentation; an exact single-slot mirror
+  // shares those authored IDs, not a second editable placement. All other
+  // ID occurrences (including mismatched mirrors) stay subject to the tree guard.
+  const projectedPresentations = new Set<string>();
+  const registerMirror = (row: DraftBlock, path: string): void => {
+    if (row.type !== "narration" || !row.attachedFootage) return;
+    const clip = row.attachedFootage.clip;
+    const slots = row.primaryVisualSequence?.slots;
+    const slot = slots?.length === 1 ? slots[0] : undefined;
+    if (slot?.kind !== "content" || slot.payload.kind !== "visual" ||
+        slot.relation.kind !== "base" || slot.boundaryBefore.kind !== "row_start" ||
+        slot.playoutPolicy !== "match_structural_interval" || !clip.payload.youtubePresentation ||
+        clip.additionalVisuals?.length || clip.clearedNarration) return;
+    const payload = slot.payload;
+    const range = clip.visualOnlyTiming.selectedSourceRange;
+    if (payload.pictureKind === clip.payload.pictureKind &&
+        payload.audioPolicy === (clip.payload.audioPolicy === "quiet" ? "quiet" : "mute") &&
+        payload.framingPolicy === clip.payload.framingPolicy &&
+        sameAuthoringJsonV2(payload.source, clip.payload.source) &&
+        sameAuthoringJsonV2(payload.researchClip, clip.researchClip) &&
+        sameAuthoringJsonV2(payload.frameBinding, clip.frameBinding) &&
+        sameAuthoringJsonV2(payload.selectedSourceRange, range) &&
+        sameAuthoringJsonV2(payload.sourceUsage, range ? { sourceInFrame: range.startFrame } : null) &&
+        sameAuthoringJsonV2(payload.youtubePresentation, clip.payload.youtubePresentation)) {
+      projectedPresentations.add(`${path}/primaryVisualSequence/slots/0/payload/youtubePresentation`);
+    }
+  };
+  document.activeDraft.blocks.forEach((row, index) => registerMirror(row, `/activeDraft/blocks/${index}`));
+  document.stash?.forEach((bundle, bundleIndex) => bundle.rows.forEach((row, rowIndex) =>
+    registerMirror(row, `/stash/${bundleIndex}/rows/${rowIndex}`)));
   const registerTree = (value: unknown, path: string): void => {
-    if (!value || typeof value !== "object") return;
+    if (!value || typeof value !== "object" || projectedPresentations.has(path)) return;
     for (const [key, child] of Object.entries(value)) {
       const childPath = `${path}/${key}`;
       if ((key === "id" || key === "payloadId") && typeof child === "string") {

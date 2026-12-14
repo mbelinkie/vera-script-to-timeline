@@ -12,6 +12,7 @@ import {
 } from "@vera/project-authorization";
 import {
   checkedDocument,
+  assertFrozenYouTubePresentationsOnPut,
   ProjectDocumentError,
   ProjectDocumentInputError,
   requireUuid,
@@ -448,9 +449,15 @@ export class ProjectCollaborationService {
       stamped.liveContentHash = sha256CanonicalJson(stamped);
       let storable = true;
       try {
-        checkedDocument(stamped, projectId, basis.documentId);
+        const checked = checkedDocument(stamped, projectId, basis.documentId);
+        assertFrozenYouTubePresentationsOnPut(basis.document, checked.document);
       } catch (error) {
-        if (!(error instanceof ProjectDocumentInputError)) throw error;
+        if (error instanceof ProjectDocumentError && error.status === 409 &&
+            (error.metadata?.operationCode === "YOUTUBE_PRESENTATION_PIN_IMMUTABLE" ||
+             error.metadata?.operationCode === "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED")) {
+          problems.push({ code: String(error.metadata.operationCode),
+            message: "The merged script changes a saved YouTube presentation without verified evidence. Restore the saved presentation before saving." });
+        } else if (!(error instanceof ProjectDocumentInputError)) throw error;
         storable = false;
       }
       if (storable) {

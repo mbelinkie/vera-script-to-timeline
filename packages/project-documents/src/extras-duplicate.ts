@@ -54,8 +54,9 @@ function inventory(rows: SavedRow[], items: SupportingItemV2[]): Ref[] {
   const own = (obj: { id: string }, key: "id" = "id") => {
     refs.push({ id: obj[key], assign: (value) => { obj[key] = value; } });
   };
-  const payload = (obj: { payloadId: string; youtubePresentation?: YouTubePresentationV2 }) => {
+  const payload = (obj: { payloadId: string; youtubePresentation?: YouTubePresentationV2 }, projected = false) => {
     refs.push({ id: obj.payloadId, assign: (value) => { obj.payloadId = value; } });
+    if (projected) return;
     obj.youtubePresentation?.frames.forEach(frame => own(frame));
     obj.youtubePresentation?.groups.forEach(group => { own(group); group.boxes.forEach(box => own(box)); });
   };
@@ -76,7 +77,9 @@ function inventory(rows: SavedRow[], items: SupportingItemV2[]): Ref[] {
         own(row.primaryVisualSequence);
         row.primaryVisualSequence.slots.forEach((slot) => {
           own(slot);
-          if (slot.kind === "content" && slot.payload.kind !== "on_camera") payload(slot.payload);
+          if (slot.kind === "content" && slot.payload.kind !== "on_camera") {
+            payload(slot.payload, !!row.attachedFootage && safeAttachedMirror(row));
+          }
         });
       }
       row.unattachedVisuals?.forEach((slot) => {
@@ -227,6 +230,7 @@ function safeAttachedMirror(row: SavedRow): boolean {
     isDeepStrictEqual(payload.source, clip.payload.source) &&
     isDeepStrictEqual(payload.researchClip, clip.researchClip) &&
     isDeepStrictEqual(payload.frameBinding, clip.frameBinding) &&
+    isDeepStrictEqual(payload.youtubePresentation, clip.payload.youtubePresentation) &&
     isDeepStrictEqual(payload.selectedSourceRange, selected) &&
     isDeepStrictEqual(payload.sourceUsage, selected ? { sourceInFrame: selected.startFrame } : null);
 }
@@ -338,6 +342,14 @@ export function duplicateExtrasRows(
       return refusal(document, "EXTRAS_DUPLICATE_REVIEW_REQUIRED", "An internal anchor or slot edge cannot be resolved inside the selected branch.");
     }
     owned.forEach((ref) => ref.assign(mapping.get(ref.id)!));
+    for (const row of rows) {
+      if (row.type !== "narration" || !row.attachedFootage?.clip.payload.youtubePresentation) continue;
+      const slot = row.primaryVisualSequence?.slots[0];
+      if (slot?.kind !== "content" || slot.payload.kind !== "visual") {
+        return refusal(document, "EXTRAS_DUPLICATE_REVIEW_REQUIRED", "The presentation mirror cannot be rekeyed.");
+      }
+      slot.payload.youtubePresentation = structuredClone(row.attachedFootage.clip.payload.youtubePresentation);
+    }
     const working = structuredClone(document);
     working.activeDraft.blocks.splice(index, 0, ...rows);
     working.activeDraft.supportingItems.push(...items);

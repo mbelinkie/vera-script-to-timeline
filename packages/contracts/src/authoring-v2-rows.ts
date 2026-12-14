@@ -3791,6 +3791,7 @@ export function applyRowEditV2(
         ...(visual.framingPolicy !== undefined ? { framingPolicy: visual.framingPolicy } : {}),
         ...(visual.imageMotion !== undefined ? { imageMotion: visual.imageMotion } : {}),
         ...(visual.displayName !== undefined ? { displayName: visual.displayName } : {}),
+        ...(visual.youtubePresentation ? { youtubePresentation: structuredClone(visual.youtubePresentation) } : {}),
       },
       visualOnlyTiming: { kind: "visual_only", ...(footage ? { selectedSourceRange: visual.selectedSourceRange! } : {}) },
       ...(visual.researchClip ? { researchClip: visual.researchClip } : {}),

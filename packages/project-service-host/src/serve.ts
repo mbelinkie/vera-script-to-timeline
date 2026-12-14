@@ -226,8 +226,10 @@ export async function startQaServer(
     };
     const saveYouTubePresentation = async (projectId: string, input: YouTubePresentationSave) => {
       const principal = await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity);
-      if (collaboration.hasPending(projectId)) await collaboration.flush(projectId);
-      const saved = await documents.saveYouTubePresentation(projectId, principal, input);
+      const status = await collaboration.flush(projectId);
+      const saved = await documents.saveYouTubePresentation(projectId, principal, input,
+        status ? (db) => collaboration.assertSavedHead(db, { projectId, revision: input.expectedRevision,
+          digest: input.expectedDigest, liveSequence: status.liveSequence }) : undefined);
       if (collaboration.isActive(projectId)) await live.revalidate(projectId).catch(() => undefined);
       return saved;
     };
