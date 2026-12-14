@@ -8,6 +8,7 @@ import * as longTitle from "./z10-header-authoring-long-name.generated.js";
 import * as demoted from "./z10-header-other-demoted.generated.js";
 import { headerLabels, headerModel } from "./z10-header-model.js";
 import { createReportController, reportTemplates } from "./z10-report.js";
+import { wireRowTips } from "./z10-row1-tips.js";
 
 const templates = {
   "authoring-editor": editor, "authoring-producer": producer,
@@ -145,14 +146,28 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
   }
   entry.receipt = receipt;
   const { report } = entry;
+  let unwireTips = () => {};
   const render = () => {
     const viewport = media.matches ? "1024x768" : "1280x800";
+    unwireTips();
     report.detach();
-    host.replaceChildren(renderHeader(host.ownerDocument, viewport, model));
+    const row = renderHeader(host.ownerDocument, viewport, model);
+    host.replaceChildren(row);
     report.attach(host.querySelector('[data-popwrap="report"]'), viewport);
+    unwireTips = wireRowTips({ document: host.ownerDocument, host, row, viewport });
   };
   render();
   report.start();
   media.addEventListener("change", render);
-  return () => { media.removeEventListener("change", render); report.detach(); host.replaceChildren(); };
+  return () => { media.removeEventListener("change", render); unwireTips(); report.detach(); host.replaceChildren(); };
+}
+
+/**
+ * A real teardown (the page's load-error path), not a remount: end Report a problem
+ * for this host, cancelling any send in flight and releasing its page listeners.
+ */
+export function releaseHeader(host) {
+  reports.get(host)?.report.dispose();
+  reports.delete(host);
+  host.replaceChildren();
 }
