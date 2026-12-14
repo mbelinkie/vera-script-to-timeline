@@ -1,3 +1,4 @@
+import { wordElement, tokenAtPoint } from "./narration-region.js";
 // DF-52 (#1159): dragging a range bracket, as S03 r29 (carried in r36) does it.
 // Z22 draws the brackets; this wires the ones in a writable session.
 // - Hover, keyboard focus and a drag wash the bracket's range (r36 hoverSlot:
@@ -69,7 +70,10 @@ export function mountBracketDrag(root, saved, edits, size) {
     const brackets = bracketEndpoints(row);
     const spoken = row.tokens.filter(token => token.spoken !== false);
     const index = new Map(spoken.map((token, i) => [token.id, i]));
-    const words = new Map([...prose.querySelectorAll("[data-w]")].map(word => [word.dataset.w, word]));
+    const splits = [];
+    const restoreRuns = () => { while (splits.length) splits.pop()(); };
+    disposers.push(restoreRuns);
+    const word = i => wordElement(prose, spoken[i].id, splits);
     const slots = new Map((row.primaryVisualSequence?.slots ?? []).map(slot => [slot.id, slot]));
     for (const bracket of brackets) {
       const caps = {
@@ -134,8 +138,9 @@ export function mountBracketDrag(root, saved, edits, size) {
         const preview = (next) => {
           drag.next = next;
           unwash();
-          place(caps.start, "start", words.get(spoken[next.startIndex].id));
-          place(caps.end, "end", words.get(spoken[next.endIndexExclusive - 1].id));
+          restoreRuns();
+          place(caps.start, "start", word(next.startIndex));
+          place(caps.end, "end", word(next.endIndexExclusive - 1));
           paint();
         };
         // While dragging, the page's pointer and Escape go to the drag. Pointer
@@ -144,8 +149,7 @@ export function mountBracketDrag(root, saved, edits, size) {
           pointermove: (event) => {
             if (event.pointerId !== drag.pointerId) return;
             event.preventDefault();
-            const word = document.elementFromPoint(event.clientX, event.clientY)?.closest?.("[data-w]");
-            const at = word && prose.contains(word) ? index.get(word.dataset.w) : undefined;
+            const at = index.get(tokenAtPoint(prose,event.clientX,event.clientY));
             if (at === undefined) return;
             const next = moveBracket(bracket, edge, bracketTarget(edge, at), spoken.length, brackets);
             if (next.startIndex !== drag.next.startIndex || next.endIndexExclusive !== drag.next.endIndexExclusive) preview(next);
@@ -173,8 +177,9 @@ export function mountBracketDrag(root, saved, edits, size) {
           if (current.next !== current.from) {
             // Nothing saved: the brackets go back to the saved words.
             unwash();
-            place(caps.start, "start", words.get(spoken[bracket.startTokenIndex].id));
-            place(caps.end, "end", words.get(spoken[bracket.endTokenIndexExclusive - 1].id));
+            restoreRuns();
+            place(caps.start, "start", word(bracket.startTokenIndex));
+            place(caps.end, "end", word(bracket.endTokenIndexExclusive - 1));
           }
           paint();
         };

@@ -91,6 +91,56 @@ export function mountCommentsPanel({ root, ...initial }) {
     el.addEventListener("click", action);
     return el;
   };
+  const focusRole = el => {
+    if (el.getAttribute("role")) return el.getAttribute("role");
+    if (el.tagName === "BUTTON" || el.tagName === "SUMMARY") return "button";
+    if (el.tagName === "TEXTAREA") return "textbox";
+    if (el.tagName === "SELECT") return "combobox";
+    if (el.tagName === "A" && el.hasAttribute("href")) return "link";
+    if (/^H[1-6]$/.test(el.tagName)) return "heading";
+    if (el.tagName === "INPUT") {
+      if (el.type === "checkbox") return "checkbox";
+      if (el.type === "radio") return "radio";
+      if (["button", "submit", "reset", "image"].includes(el.type)) return "button";
+      return "textbox";
+    }
+    return null;
+  };
+  const focusName = el => {
+    const labelledBy = el.getAttribute("aria-labelledby")?.split(/\s+/)
+      .map(id => doc.getElementById(id)?.textContent ?? "").join(" ");
+    const labels = [...(el.labels ?? [])].map(label => label.textContent ?? "").join(" ");
+    return (el.getAttribute("aria-label") || labelledBy || labels ||
+      el.closest("label")?.textContent || el.textContent || el.getAttribute("title") || "")
+      .replace(/\s+/g, " ").trim();
+  };
+  function focusSnapshot(active) {
+    if (!active || !root.contains(active)) return null;
+    if (active.dataset.commentThread) return { kind: "thread", id: active.dataset.commentThread };
+    if (active.dataset.commentGroup) return { kind: "group", id: active.dataset.commentGroup };
+    const role = focusRole(active), name = focusName(active);
+    return role && name ? { kind: "semantic", role, name, tag: active.tagName,
+      type: active.getAttribute("type") } : null;
+  }
+  function restoreFocus(snapshot, previous) {
+    if (!snapshot || (previous?.isConnected && root.contains(previous))) return;
+    let target = null;
+    if (snapshot.kind === "thread") {
+      target = [...root.querySelectorAll("[data-comment-thread]")]
+        .find(el => el.dataset.commentThread === snapshot.id) ?? null;
+    } else if (snapshot.kind === "group") {
+      target = [...root.querySelectorAll("[data-comment-group]")]
+        .find(el => el.dataset.commentGroup === snapshot.id) ?? null;
+    } else {
+      const candidates = [...root.querySelectorAll("button,input,textarea,select,summary,a[href],[tabindex]")];
+      const matches = candidates.filter(el => focusRole(el) === snapshot.role && focusName(el) === snapshot.name &&
+        el.tagName === snapshot.tag && el.getAttribute("type") === snapshot.type);
+      if (matches.length === 1) target = matches[0];
+    }
+    if (target && !target.disabled && target.isConnected) target.focus({ preventScroll: true });
+  }
+  const directComposer = () => [...root.children]
+    .find(child => child.classList?.contains("comments-panel__composer")) ?? null;
   const labelForActor = actorId => props.labelForActor?.(actorId) || actorId;
   const currentLabel = (anchor, attachment) => props.labelForAnchor?.(anchor, attachment) || null;
   const target = thread => thread.attachment.status === "attached"
@@ -281,16 +331,19 @@ export function mountCommentsPanel({ root, ...initial }) {
     }
   }
 
-  function renderDiscussion(thread, previousHistory) {
-    root.append(button("Back to all comments", closeThread));
+  function renderDiscussion(thread, previousHistory, retainedComposer, retainedActionSlot) {
+    const before = retainedComposer ?? retainedActionSlot ?? null;
+    const insert = el => root.insertBefore(el, before);
+    insert(button("Back to all comments", closeThread));
     const heading = node("h3", summaryTitle(thread));
     heading.tabIndex = -1;
     heading.dataset.discussionHeading = "";
     const status = node("p", statusFor(thread), "comments-panel__status");
     status.dataset.discussionTargetStatus = "";
-    root.append(heading, status);
-    if (thread.attachment.quotedText !== null) root.append(node("blockquote", thread.attachment.quotedText));
-    if (target(thread)) root.append(targetButton(thread.id));
+    insert(heading);
+    insert(status);
+    if (thread.attachment.quotedText !== null) insert(node("blockquote", thread.attachment.quotedText));
+    if (target(thread)) insert(targetButton(thread.id));
     const messages = node("ol", undefined, "comments-panel__messages");
     for (const message of thread.messages) {
       const entry = node("li");
@@ -299,7 +352,7 @@ export function mountCommentsPanel({ root, ...initial }) {
         "Mentions: " + message.mentionActorIds.map(labelForActor).join(", "), "comments-panel__status"));
       messages.append(entry);
     }
-    root.append(messages);
+    insert(messages);
     if (thread.history?.length) {
       const history = node("details", undefined, "comments-panel__history");
       history.dataset.commentHistory = thread.id;
@@ -310,34 +363,45 @@ export function mountCommentsPanel({ root, ...initial }) {
         actions.append(node("li", historyAction[kind] + " by " + labelForActor(actorId)));
       }
       history.append(summary, actions);
-      root.append(history);
+      insert(history);
     }
-    if (canCompose()) composer(root, threadKey(thread.id), { kind: "reply", threadId: thread.id }, true);
+    if (canCompose() && !retainedComposer) {
+      const holder = node("div");
+      composer(holder, threadKey(thread.id), { kind: "reply", threadId: thread.id }, true);
+      if (holder.firstElementChild) root.insertBefore(holder.firstElementChild, retainedActionSlot);
+    }
     if (props.view && !props.error && props.canEdit && !props.actionPending?.(thread.id)) {
-      root.append(button(thread.resolved ? "Reopen" : "Resolve",
-        () => dispatch({ kind: thread.resolved ? "reopen" : "resolve", threadId: thread.id })));
-      if (thread.attachment.status === "stale") root.append(button("Reattach…",
-        () => dispatch({ kind: "reattach", threadId: thread.id })));
+      root.insertBefore(button(thread.resolved ? "Reopen" : "Resolve",
+        () => dispatch({ kind: thread.resolved ? "reopen" : "resolve", threadId: thread.id })), retainedActionSlot);
+      if (thread.attachment.status === "stale") root.insertBefore(button("Reattach…",
+        () => dispatch({ kind: "reattach", threadId: thread.id })), retainedActionSlot);
     }
-    // Z74-B can mount its action feedback or mention controls here.
-    const slot = node("div");
-    slot.dataset.commentsActionSlot = "";
-    root.append(slot);
-    actionSlot = slot;
-    props.renderActions?.(slot, thread.id);
+    if (retainedActionSlot) {
+      actionSlot = retainedActionSlot;
+      props.renderActions?.(retainedActionSlot, thread.id);
+    }
+    else {
+      // Z74-B can mount its action feedback or mention controls here.
+      const slot = node("div");
+      slot.dataset.commentsActionSlot = "";
+      root.append(slot);
+      actionSlot = slot;
+      props.renderActions?.(slot, thread.id);
+    }
   }
 
-  function render() {
+  function render({ retainedComposer = null, retainedActionSlot = null } = {}) {
     root.classList.add("comments-panel");
     root.setAttribute("aria-label", "Comments");
     const previousHistory = root.querySelector("[data-comment-history]");
     const focusedHistory = previousHistory?.firstElementChild === doc.activeElement;
-    root.replaceChildren();
-    actionSlot = null;
+    const retained = new Set([retainedComposer, retainedActionSlot].filter(Boolean));
+    for (const child of [...root.children]) if (!retained.has(child)) child.remove();
+    actionSlot = retainedActionSlot;
     const heading = node("h2", "Comments");
     heading.tabIndex = -1;
     heading.dataset.commentsHeading = "";
-    root.append(heading);
+    root.insertBefore(heading, root.firstChild);
     if (props.error || !props.view) {
       const status = node("p", props.error ? "Comments unavailable. Try again." : "Loading comments…");
       status.setAttribute("role", "status");
@@ -346,20 +410,25 @@ export function mountCommentsPanel({ root, ...initial }) {
     }
     const thread = selectedThread();
     if (thread) {
-      renderDiscussion(thread, previousHistory);
+      renderDiscussion(thread, previousHistory, retainedComposer, retainedActionSlot);
       if (focusedHistory && previousHistory.dataset.commentHistory === thread.id) {
         root.querySelector("[data-comment-history] summary")?.focus({ preventScroll: true });
       }
       return;
     }
     if (creating) {
-      root.append(button("Back to all comments", closeThread));
+      const before = retainedComposer;
+      root.insertBefore(button("Back to all comments", closeThread), before);
       const label = currentLabel(creating);
       if ((label || props.renderComposer) && canCompose()) {
         const title = node("h3", label ? targetTitle(creating, label) : "Original target unavailable");
         title.dataset.createHeading = "";
-        root.append(title);
-        composer(root, createKey(creating), { kind: "create", anchor: structuredClone(creating) }, false);
+        root.insertBefore(title, before);
+        if (!retainedComposer) {
+          const holder = node("div");
+          composer(holder, createKey(creating), { kind: "create", anchor: structuredClone(creating) }, false);
+          if (holder.firstElementChild) root.insertBefore(holder.firstElementChild, before);
+        }
         const slot = node("div");
         slot.dataset.commentsActionSlot = "";
         root.append(slot);
@@ -382,11 +451,10 @@ export function mountCommentsPanel({ root, ...initial }) {
     update(next, { preserveCreate = false } = {}) {
       const previousProject = props.view?.projectId;
       const previousThread = selected;
-      const input = selectedThread() && root.querySelector(".comments-panel__composer textarea");
-      // Only an actively focused reply in the same discussion may regain focus.
-      // A refresh must not pull focus from the authoring surface or action controls.
-      const selection = input && doc.activeElement === input
-        ? [input.selectionStart, input.selectionEnd, input.selectionDirection] : null;
+      const previousCreate = creating ? createKey(creating) : null;
+      const active = doc.activeElement;
+      const incomingProject = Object.hasOwn(next, "view") ? next.view?.projectId : previousProject;
+      const focus = previousProject === incomingProject ? focusSnapshot(active) : null;
       props = { ...props, ...next };
       if (props.view && projectId !== props.view.projectId) {
         if (projectId !== undefined) { drafts.clear(); selected = null; creating = null; groups.orphaned = groups.resolved = false; }
@@ -398,14 +466,16 @@ export function mountCommentsPanel({ root, ...initial }) {
         refreshTargets();
         return;
       }
-      render();
-      if (selection && previousProject === props.view?.projectId && previousThread === selected) {
-        const reply = root.querySelector(".comments-panel__composer textarea");
-        if (reply) {
-          reply.focus({ preventScroll: true });
-          reply.setSelectionRange(...selection);
-        }
-      }
+      const sameProject = previousProject === props.view?.projectId;
+      const sameThread = previousThread !== null && previousThread === selected && !!selectedThread();
+      const sameCreate = previousThread === null && !selected && !!previousCreate && !!creating &&
+        createKey(creating) === previousCreate;
+      const retainedComposer = sameProject && !props.error && props.view && canCompose() &&
+        (sameThread || sameCreate) ? directComposer() : null;
+      const retainedActionSlot = sameProject && !props.error && props.view && sameThread &&
+        props.actionPending?.(selected) && actionSlot?.parentNode === root ? actionSlot : null;
+      render({ retainedComposer, retainedActionSlot });
+      restoreFocus(focus, active);
     },
     openThread,
     closeThread,

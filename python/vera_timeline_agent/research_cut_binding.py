@@ -164,11 +164,29 @@ def verified_transcript_clock(
     folder: Path, snapshot: Json, media: MediaInspection
 ) -> Json | None:
     """Accept optional timing only for the exact verified cut and cadence."""
+    return verified_presentation_clock(folder, snapshot, media)[0]
+
+
+def verified_presentation_clock(
+    folder: Path, snapshot: Json, media: MediaInspection
+) -> tuple[Json | None, Json | None]:
+    """Read clock and signed offset from the same byte-verified cut.
+
+    Legacy clocks remain usable for brackets, but an offset must commit the
+    exact frozen clip revision as well as the clock and export window.
+    """
     video_path = folder / f"{cut_identity(snapshot)['clipId']}.mp4"
     initial = _file_identity(video_path.stat(follow_symlinks=False))
     video, digest, record = _verified_cut(folder, snapshot)
-    evidence = _verified_clock_evidence(video, digest, record, media, initial)
-    return evidence[0] if evidence else None
+    evidence = _verified_clock_evidence(
+        video,
+        digest,
+        record,
+        media,
+        initial,
+        verify_offset=revision_matches(record, snapshot),
+    )
+    return evidence if evidence else (None, None)
 
 
 def _verified_clock_evidence(
