@@ -137,12 +137,22 @@ export function createAppearanceSettings({ projectId, headers, role, request = f
   };
 }
 
+// Keep the actual panel and its focus with the project-scoped controller, not
+// the ephemeral row. The WeakMap releases the view when the controller dies.
+const appearanceViews = new WeakMap();
+
 /** Only mounted on a verified live receipt; measurement fixtures stay inert. */
 export function attachAppearanceGear(wrap, controller) {
-  const document = wrap.ownerDocument;
-  const gear = wrap.querySelector("[data-gear]");
-  gear.removeAttribute("aria-disabled");
-  gear.setAttribute("aria-controls", "highlight-appearance-dialog");
+  let view = appearanceViews.get(controller);
+  if (!view) {
+    view = createAppearanceView(wrap.ownerDocument, controller);
+    appearanceViews.set(controller, view);
+  }
+  return view.attach(wrap);
+}
+
+function createAppearanceView(document, controller) {
+  let wrap, gear, unsubscribe, heldFocus;
   const create = (tag, text) => {
     const node = document.createElement(tag);
     if (text !== undefined) node.textContent = text;
@@ -179,12 +189,13 @@ export function attachAppearanceGear(wrap, controller) {
     keep = button("Keep my draft", () => controller.resolveConflict(true));
     useCurrent = button("Use current values", () => controller.resolveConflict(false));
     actions.append(save, reset, retry, retrySave, keep, useCurrent, button("Close", close));
-    panel.append(currentText, status, actions); wrap.append(panel);
+    panel.append(currentText, status, actions);
   }
   function draw(s) {
     gear.setAttribute("aria-expanded", String(s.open));
-    if (!s.open) { panel?.remove(); panel = null; return; }
+    if (!s.open) { panel?.remove(); panel = null; heldFocus = undefined; return; }
     if (!panel) build();
+    if (panel.parentNode !== wrap) wrap.append(panel);
     const ready = s.phase === "ready";
     for (const key of keys) {
       const input = inputs[key];
@@ -213,11 +224,33 @@ export function attachAppearanceGear(wrap, controller) {
       event.preventDefault(); void controller.save();
     }
   }
-  gear.addEventListener("click", toggle);
-  wrap.addEventListener("keydown", keydown);
-  const unsubscribe = controller.subscribe(draw);
-  return () => {
-    unsubscribe(); gear.removeEventListener("click", toggle);
-    wrap.removeEventListener("keydown", keydown); panel?.remove();
+  function detach() {
+    if (!wrap) return;
+    // A detached node loses browser focus. Remember the exact control so the
+    // next live row can restore it, without stealing focus from another dialog.
+    heldFocus = panel?.contains(document.activeElement) ? document.activeElement : undefined;
+    unsubscribe?.();
+    gear.removeEventListener("click", toggle);
+    wrap.removeEventListener("keydown", keydown);
+    panel?.remove();
+    wrap = gear = unsubscribe = undefined;
+  }
+  return {
+    attach(nextWrap) {
+      detach();
+      const focus = heldFocus;
+      heldFocus = undefined;
+      wrap = nextWrap;
+      gear = wrap.querySelector("[data-gear]");
+      gear.removeAttribute("aria-disabled");
+      gear.setAttribute("aria-controls", "highlight-appearance-dialog");
+      gear.addEventListener("click", toggle);
+      wrap.addEventListener("keydown", keydown);
+      unsubscribe = controller.subscribe(draw);
+      if (focus && panel?.contains(focus) &&
+          (!document.activeElement || document.activeElement === document.body ||
+           document.activeElement === document.documentElement)) focus.focus();
+      return () => { if (wrap === nextWrap) detach(); };
+    },
   };
 }
