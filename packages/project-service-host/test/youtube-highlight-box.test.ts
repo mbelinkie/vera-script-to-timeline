@@ -92,6 +92,17 @@ describe("resize highlight boxes", () => {
     }
   });
 
+  it("allows an exact minimum fit at the right and bottom edges at 15% zoom", () => {
+    const scale = 0.15;
+    const minimum = 8 / scale;
+    const x = 1280 - minimum;
+    const y = 2880 - minimum;
+    const right = { ...box, x, width: 1280 - x };
+    const bottom = { ...box, y, height: minimum };
+    expect(resizeBox(resize("se", 0, 10, scale, right))).toEqual({ ...right, width: minimum, height: 130 });
+    expect(resizeBox(resize("se", 10, 0, scale, bottom))).toEqual({ ...bottom, width: 90, height: minimum });
+  });
+
   it("clamps every corner at the page edge", () => {
     expect(resizeBox(resize("nw", -1000, -1000))).toEqual({ x: 0, y: 0, width: 180, height: 320 });
     expect(resizeBox(resize("ne", 2000, -1000))).toEqual({ x: 100, y: 0, width: 1180, height: 320 });

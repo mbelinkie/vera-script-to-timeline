@@ -72,9 +72,10 @@ export function resizeBox(drag) {
   const maxWidth = west ? anchorX : PAGE_WIDTH - anchorX;
   const maxHeight = north ? anchorY : PAGE_HEIGHT - anchorY;
   const minimum = Math.max(4, 8 / scale);
-  if (maxWidth < minimum || maxHeight < minimum) return null;
-  const width = clamp(box.width + (west ? -d.x : d.x), minimum, maxWidth);
-  const height = clamp(box.height + (north ? -d.y : d.y), minimum, maxHeight);
+  // Subtracting a fractional anchor can round an exact fit below the minimum.
+  // Apply the minimum last and let validBox check the resulting page edges.
+  const width = Math.max(minimum, Math.min(maxWidth, box.width + (west ? -d.x : d.x)));
+  const height = Math.max(minimum, Math.min(maxHeight, box.height + (north ? -d.y : d.y)));
   return changed(box, {
     x: west && width !== box.width ? anchorX - width : box.x,
     y: north && height !== box.height ? anchorY - height : box.y,
