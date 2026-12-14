@@ -265,6 +265,16 @@ export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quo
   const player = mountFootagePlayer(root.querySelector("[data-footage-preview]"));
   let visible = false;
   let generation = 0;
+  // Replacing the cards mid-drag detaches the drag source, and the browser then cancels
+  // the drop (#686). A save or usage refresh that lands during a drag waits for its end.
+  let dragging = false;
+  let renderAfterDrag = false;
+  root.addEventListener("dragstart", () => { dragging = true; }, true);
+  doc.addEventListener("dragend", () => {
+    if (!dragging) return;
+    dragging = false;
+    if (renderAfterDrag) { renderAfterDrag = false; render(); }
+  }, true);
   let audio = [];
   let audioNextOffset = null;
   let audioLoading = false;
@@ -992,6 +1002,7 @@ export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quo
   };
   const render = () => {
     if (!visible) return;
+    if (dragging) { renderAfterDrag = true; return; }
     ensureOverlap();
     releaseQuotePreview();
     results.replaceChildren();
