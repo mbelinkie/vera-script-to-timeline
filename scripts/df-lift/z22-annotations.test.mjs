@@ -189,6 +189,7 @@ test("typing in a run keeps the words before and after the typed stretch reachab
   assert.notEqual(run,locateWord(prose,"5").node);
   // DF-50 edits the text node in place and redraws only when focus leaves:
   // "there" becomes "thexyzre".
+  const original = run.textContent;
   const at = run.textContent.indexOf("there") + 3;
   run.text = run.textContent.slice(0,at) + "xyz" + run.textContent.slice(at);
   const shown = prose.textContent;
@@ -202,4 +203,15 @@ test("typing in a run keeps the words before and after the typed stretch reachab
   while (undo.length) undo.pop()();
   assert.equal(prose.textContent,shown);
   assert.equal(locateWord(prose,"2").node,run);
+  // Letters typed right after a word (before its space): the word and the words after it still split.
+  // (One typed stretch per run until focus leaves; start again from the saved run.)
+  const end = original.lastIndexOf("Hi") + 2;
+  run.text = original.slice(0,end) + "qq" + original.slice(end);
+  assert.equal(locateWord(prose,"1")?.offset,original.indexOf("there"));
+  const typed = prose.textContent;
+  assert.equal(wordElement(prose,"2",undo)?.textContent,"Hi");
+  assert.equal(wordElement(prose,"5",undo)?.textContent,"last");
+  assert.equal(prose.textContent,typed);
+  while (undo.length) undo.pop()();
+  assert.equal(prose.textContent,typed);
 });

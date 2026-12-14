@@ -167,10 +167,11 @@ export function wordElement(prose,id,undo) {
   if (!at) return null;
   if (old.token) return old.leaf;
   const now = old.node.textContent;
-  const gap = /^\s*/u.exec(now.slice(at[1]))[0].length;
+  // The word keeps the spaces after it that are both saved and still shown;
+  // letters typed right after the word stay with the next part, whose own
+  // saved and shown text then differ by just that one typed stretch.
+  const gap = Math.min(/^\s*/u.exec(now.slice(at[1]))[0].length, /^\s*/u.exec(text.slice(end,old.end))[0].length);
   const gapEnd = end + gap;
-  // The typed stretch must not reach into the word's own gap.
-  if (gapEnd > old.end || /^\s*/u.exec(text.slice(end,old.end))[0].length !== gap) return null;
   const word = make(old.kind,start,end,token,gapEnd,[now.slice(at[0],at[1]),now.slice(at[1],at[1]+gap)]);
   const parts = [word], spans = [[word.node,at[0]],[word.gapNode,at[1]]];
   if (old.start < start) {
