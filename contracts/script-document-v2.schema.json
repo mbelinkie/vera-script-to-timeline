@@ -1081,6 +1081,275 @@
         }
       ]
     },
+    "YouTubePresentationV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "capture",
+        "template",
+        "frames",
+        "groups"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "capture": {
+          "$ref": "#/$defs/YouTubePresentationCapturePinV2"
+        },
+        "template": {
+          "$ref": "#/$defs/YouTubePresentationTemplatePinV2"
+        },
+        "frames": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/YouTubePresentationFrameV2"
+          }
+        },
+        "groups": {
+          "type": "array",
+          "minItems": 0,
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/YouTubePresentationHighlightV2"
+          }
+        }
+      },
+      "description": "Optional placement-owned authored presentation. Absence is off; disabling retains all state. Existing selectedSourceRange remains the only trim authority."
+    },
+    "YouTubePresentationCapturePinV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "captureId",
+        "revisionId",
+        "rasterDigest"
+      ],
+      "properties": {
+        "captureId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "revisionId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "rasterDigest": {
+          "$ref": "#/$defs/ContentHash"
+        }
+      }
+    },
+    "YouTubePresentationTemplatePinV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "projectRevisionId",
+        "packageDigest"
+      ],
+      "properties": {
+        "projectRevisionId": {
+          "type": "string",
+          "pattern": "^revision_[a-f0-9]{24}$"
+        },
+        "packageDigest": {
+          "$ref": "#/$defs/ContentHash"
+        }
+      }
+    },
+    "YouTubePresentationWordRefV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "transcriptVersionId",
+        "trackId",
+        "trackVersion",
+        "tokenId"
+      ],
+      "properties": {
+        "transcriptVersionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "\\S"
+        },
+        "trackId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "\\S"
+        },
+        "trackVersion": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "tokenId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "YouTubePresentationWordV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ref",
+        "text",
+        "ordinal"
+      ],
+      "properties": {
+        "ref": {
+          "$ref": "#/$defs/YouTubePresentationWordRefV2"
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 20000,
+          "pattern": "\\S"
+        },
+        "ordinal": {
+          "$ref": "#/$defs/NonNegativeSafeInteger",
+          "description": "Original zero-based order in the full verified logged cut; integrity witness only, never a playback clock or a fallback word selector."
+        }
+      }
+    },
+    "YouTubePresentationCropV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y",
+        "width"
+      ],
+      "properties": {
+        "x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1280
+        },
+        "y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2880
+        },
+        "width": {
+          "type": "number",
+          "minimum": 160,
+          "maximum": 1280
+        }
+      }
+    },
+    "YouTubePresentationFrameV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "first",
+        "last",
+        "crop",
+        "outgoing"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "first": {
+          "$ref": "#/$defs/YouTubePresentationWordV2"
+        },
+        "last": {
+          "$ref": "#/$defs/YouTubePresentationWordV2"
+        },
+        "crop": {
+          "$ref": "#/$defs/YouTubePresentationCropV2"
+        },
+        "outgoing": {
+          "type": "string",
+          "enum": [
+            "ease",
+            "linear",
+            "cut"
+          ]
+        }
+      }
+    },
+    "YouTubePresentationBoxV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "x": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1280
+        },
+        "y": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 2880
+        },
+        "width": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 1280
+        },
+        "height": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 2880
+        }
+      }
+    },
+    "YouTubePresentationHighlightV2": {
+      "description": "Absent off word means the highlight remains on through the end.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "on",
+        "fadeInSeconds",
+        "fadeOutSeconds",
+        "boxes"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "on": {
+          "$ref": "#/$defs/YouTubePresentationWordV2"
+        },
+        "off": {
+          "$ref": "#/$defs/YouTubePresentationWordV2"
+        },
+        "fadeInSeconds": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 2
+        },
+        "fadeOutSeconds": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 2
+        },
+        "boxes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/YouTubePresentationBoxV2"
+          }
+        }
+      }
+    },
     "NarratedVisualPayloadV2": {
       "type": "object",
       "additionalProperties": false,
@@ -1098,6 +1367,9 @@
         },
         "payloadId": {
           "$ref": "#/$defs/EntityId"
+        },
+        "youtubePresentation": {
+          "$ref": "#/$defs/YouTubePresentationV2"
         },
         "displayName": {
           "type": "string",
@@ -2823,6 +3095,9 @@
         },
         "payloadId": {
           "$ref": "#/$defs/EntityId"
+        },
+        "youtubePresentation": {
+          "$ref": "#/$defs/YouTubePresentationV2"
         },
         "displayName": {
           "type": "string",
