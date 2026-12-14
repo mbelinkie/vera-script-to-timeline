@@ -101,3 +101,160 @@ test("a refused row action changes nothing and says why", async () => {
   assert.deepEqual(w.read().undo, []);
   assert.equal(w.read().message, "Review the audio first.");
 });
+
+import { createPlacementChooser, filterChoices, placementIntent, placementFocus, sourceSection, stashMenuItems } from "../../packages/project-service-host/browser/next/z57-placement-model.js";
+import { savedPlacementCommand } from "../../packages/project-service-host/browser/stash-actions.js";
+
+function savedFixture() {
+  const saved = [row("saved", "Saved narration"), row("note", "A note", { attachedFootage: { clip: {
+    id: "attached", type: "visual_only", payload: { pictureKind: "clip" } } } }),
+  row("done", "Done descendant", { stashChecklist: { completed: true } }),
+  row("under", "Unfinished grandchild"), { id: "clip", type: "visual_only", payload: { pictureKind: "clip" } },
+  { id: "checked", type: "visual_only", payload: { pictureKind: "clip" }, stashChecklist: { completed: true } },
+  row("g1", "Group one"), row("g2", "Group two")];
+  const outline = (rowId, kind, parentRowId = null) => ({ rowId, kind, parentRowId, sectionId: "stash-sec" });
+  return {
+    ...doc(row("r1", "First row in the script"), { id: "sec", type: "section", title: "Harbor" },
+      row("r2", "Second row contains a very distinctive phrase"), { id: "empty", type: "section", title: "Empty heading" }),
+    id: "document", schemaVersion: "script-document/v2",
+    stash: [{ id: "bundle", rows: saved, supportingItems: [], originalGap: { sectionId: "sec", afterRowId: null, beforeRowId: "r2" } }],
+    stashSections: [{ id: "stash-sec", title: "Current stash heading", rowIds: [] }],
+    stashOutline: [outline("saved", "row"), outline("note", "note"), outline("done", "note", "note"),
+      outline("under", "row", "done"), outline("clip", "clip", "note"), outline("checked", "clip"),
+      outline("g1", "row"), outline("g2", "row")],
+    stashGroups: [{ id: "group", rowIds: ["g1", "g2"] }],
+  };
+}
+
+test("saved source actions match r36 variants and never wire a group member or an unrelated action", () => {
+  const model = savedFixture();
+  const items = (id, writable) => stashMenuItems(model, id, writable);
+  const pairs = id => items(id).map(item => [item.key, item.wired]);
+  assert.deepEqual(pairs("saved"), [["delete", false], ["place", true], ["edit", false], ["copy", true], ["move", false]]);
+  assert.deepEqual(pairs("note"), [["delete", false], ["place", true], ["replace", false], ["detach", false], ["move", false]]);
+  assert.deepEqual(pairs("done"), [["delete", false], ["place", true], ["footage", false], ["move", false]]);
+  assert.deepEqual(pairs("clip"), [["delete", false], ["place", true], ["open", false], ["move", false]]);
+  assert.equal(items("checked")[1].label, "Place in script… · every item here is completed");
+  assert.equal(items("checked")[1].wired, false);
+  assert.ok(items("g1").every(item => !item.wired));
+  assert.ok(items("saved", false).every(item => !item.wired && item.key !== "copy"));
+  assert.deepEqual(items("missing"), []);
+  for (const copy of [true, false]) assert.equal(createPlacementChooser(model, "g1", copy), null);
+  assert.equal(createPlacementChooser(model, "checked"), null);
+  assert.equal(createPlacementChooser(model, "note", true), null);
+  assert.equal(createPlacementChooser(model, "missing"), null);
+});
+
+test("exact gaps include the boundaries of every section and empty headings; filtering never confirms a hidden gap", () => {
+  const model = savedFixture();
+  const chooser = createPlacementChooser(model, "saved");
+  const expected = [
+    { sectionId: null, afterRowId: null, beforeRowId: "r1" },
+    { sectionId: null, afterRowId: "r1", beforeRowId: null },
+    { sectionId: "sec", afterRowId: null, beforeRowId: "r2" },
+    { sectionId: "sec", afterRowId: "r2", beforeRowId: null },
+    { sectionId: "empty", afterRowId: null, beforeRowId: null },
+  ];
+  assert.deepEqual(chooser.choices.map(c => c.intent.destination), expected);
+  assert.deepEqual(chooser.choices.map(c => c.section), ["Script", "Script", "Harbor", "Harbor", "Empty heading"]);
+  const [first, , third, fourth, last] = chooser.choices;
+  assert.equal(first.label, "At the start, before “First row in the script”");
+  assert.equal(last.label, "Empty section");
+  assert.equal(filterChoices(chooser.choices, "", null).selectedKey, first.key);
+  assert.equal(filterChoices(chooser.choices, " HARBOR ", fourth.key).selectedKey, fourth.key);
+  assert.equal(filterChoices(chooser.choices, "harbor", first.key).selectedKey, third.key);
+  assert.equal(filterChoices(chooser.choices, "distinctive phrase", null).selectedKey, third.key);
+  assert.deepEqual(filterChoices(chooser.choices, "nonsense", first.key), { visible: [], selectedKey: null });
+  assert.equal(placementIntent(chooser, "harbor", first.key), null);
+  assert.equal(placementIntent(chooser, "", null), null);
+  assert.deepEqual(savedPlacementCommand(model, placementIntent(chooser, "", last.key)), {
+    kind: "restore_stash_rows", rowIds: ["saved"], destination: expected[4],
+  });
+  model.activeDraft.blocks = [];
+  const empty = createPlacementChooser(model, "saved");
+  assert.deepEqual(empty.choices[0].intent.destination, { sectionId: null, afterRowId: null, beforeRowId: null });
+});
+
+test("note previews copy the selected note, skip checked descendants but include unfinished grandchildren and clips", () => {
+  const model = savedFixture();
+  const unchanged = structuredClone(model);
+  const chooser = createPlacementChooser(model, "note");
+  assert.equal(chooser.kind, "place_stash_rows");
+  assert.equal(chooser.includeEnabled, true);
+  const { withChildren, withoutChildren } = chooser;
+  assert.deepEqual([withChildren.count, withChildren.copiedNotes, withChildren.movedSavedRows,
+    withChildren.movedClips, withChildren.skippedCompleted, withChildren.attachedFootageCopies], [3, 1, 1, 1, 1, 1]);
+  assert.deepEqual([withoutChildren.count, withoutChildren.copiedNotes, withoutChildren.movedClips], [1, 1, 0]);
+  assert.match(withChildren.label, /Notes are copied and stay in Stash, checked/);
+  assert.match(withoutChildren.label, /items below stay in Stash/);
+  const intent = placementIntent(chooser, "", chooser.choices[0].key, false);
+  assert.equal(intent.includeDescendants, false);
+  assert.equal(savedPlacementCommand(model, intent).kind, "place_stash_rows");
+  assert.equal(createPlacementChooser(model, "done").withoutChildren.copiedNotes, 1);
+  const clip = createPlacementChooser(model, "clip");
+  assert.equal(clip.withChildren.movedClips, 1);
+  assert.deepEqual(placementFocus(clip).after, { selector: '[data-rowmenu="clip"]' });
+  assert.equal(createPlacementChooser(model, "under").kind, "place_stash_rows");
+  assert.deepEqual(model, unchanged);
+  // Entire grouped branches can move together under the existing contract,
+  // but a partial eligible group may not be submitted.
+  model.stashOutline[6].parentRowId = "note";
+  model.stashOutline[7].parentRowId = "note";
+  model.stashOutline.splice(5, 0, ...model.stashOutline.splice(6, 2));
+  assert.equal(createPlacementChooser(model, "note").withChildren.allowed, true);
+  model.stash[0].rows.find(r => r.id === "g1").stashChecklist = { completed: true };
+  const partial = createPlacementChooser(model, "note");
+  assert.equal(partial.withChildren.allowed, false);
+  assert.equal(placementIntent(partial, "", partial.choices[0].key, true), null);
+  assert.ok(placementIntent(partial, "", partial.choices[0].key, false));
+});
+
+test("copy has its own operation, snapshots remain exact across toggles, and history focus uses stable identities", () => {
+  const model = savedFixture();
+  const copy = createPlacementChooser(model, "saved", true);
+  const intent = placementIntent(copy, "", copy.choices[2].key);
+  assert.equal(copy.kind, "duplicate_stash_rows");
+  assert.equal(copy.withChildren.movedSavedRows, 0);
+  assert.match(copy.withChildren.label, /original stays in Stash/);
+  assert.deepEqual(savedPlacementCommand(model, intent), {
+    kind: "duplicate_stash_rows", rowIds: ["saved"], destination: { sectionId: "sec", afterRowId: null, beforeRowId: "r2" },
+  });
+  assert.equal(Object.isFrozen(intent.destination), true);
+  assert.equal(copy.choices[0].intent.stashSnapshot, intent.stashSnapshot);
+  assert.equal(copy.choices[0].intent.draftSnapshot, intent.draftSnapshot);
+  assert.deepEqual(placementFocus(copy), { undoFocus: { selector: '[data-more="saved"]' },
+    after: { selector: "#next-z11-row2 [data-undo]" } });
+  assert.deepEqual(placementFocus(createPlacementChooser(model, "saved")).after, { selector: '[data-rowmenu="saved"]' });
+  const note = createPlacementChooser(model, "note");
+  for (const change of [
+    m => m.activeDraft.blocks[0].text = "Changed outside destination",
+    m => m.stash[0].rows[0].text = "Changed source",
+    m => m.activeDraft.supportingItems = [{ id: "other" }],
+    m => m.stashGroups = [],
+  ]) {
+    const altered = structuredClone(model); change(altered);
+    assert.throws(() => savedPlacementCommand(altered, intent), /changed/);
+    assert.throws(() => savedPlacementCommand(altered, placementIntent(note, "", note.choices[0].key, false)), /changed/);
+  }
+});
+
+test("provenance uses the original Draft heading, not current Stash heading or a guessed title", () => {
+  const model = savedFixture();
+  assert.equal(sourceSection(model, "saved"), "From Harbor");
+  model.activeDraft.blocks[1].title = "Renamed";
+  assert.equal(sourceSection(model, "saved"), "From Renamed");
+  model.activeDraft.blocks.splice(1, 1);
+  assert.equal(sourceSection(model, "saved"), null);
+  delete model.stash[0].originalGap;
+  assert.equal(sourceSection(model, "saved"), null);
+});
+
+test("plain direction and visual-only row still use the ordinary action order and no-word audio wording", () => {
+  for (const value of [{ id: "v", type: "visual_only", payload: { kind: "visual", pictureKind: "clip" } },
+    row("d", "[camera direction]", { plainDirection: true })]) {
+    const items = rowMenuItems(value);
+    assert.deepEqual(items.map(item => item.key), ["stash", "music", "delete", "range"]);
+    assert.equal(items[1].label, "Add audio starting at this row’s start");
+    assert.equal(items[2].sub, value.type === "visual_only" ? "Asks first." : "Empty row. Undo stays available.");
+  }
+});
