@@ -101,6 +101,7 @@ async function writeWebResponse(out: ServerResponse, response: Response, signal:
 export function createQaHttpListener(
   expectedPort: number,
   handler: (request: Request) => Promise<Response>,
+  canReadLargeBody?: (request: Request) => boolean | Promise<boolean>,
 ): (incoming: IncomingMessage, outgoing: ServerResponse) => void {
   return (incoming, outgoing) => {
     void (async () => {
@@ -128,7 +129,30 @@ export function createQaHttpListener(
           fail(outgoing, 400, "invalid_request");
           return;
         }
-        const maxBytes = requestBodyLimit(incoming.method, incoming.url);
+        let maxBytes = requestBodyLimit(incoming.method, incoming.url);
+        const headers = new Headers();
+        for (let i = 0; i < incoming.rawHeaders.length; i += 2) {
+          const key = incoming.rawHeaders[i];
+          const value = incoming.rawHeaders[i + 1];
+          if (key && value !== undefined && !HOP_HEADERS.has(key.toLowerCase()) &&
+              key.toLowerCase() !== "host") headers.append(key, value);
+        }
+        const url = `http://127.0.0.1:${expectedPort}${incoming.url}`;
+        // A large upload must not allocate the enlarged body buffer before
+        // the existing browser/session boundary has been checked. Ordinary
+        // small requests retain their original handler and error ordering.
+        if (maxBytes === MAX_SCRIPT_SAVE_BODY_BYTES &&
+            (length === undefined || Number(length) <= maxBytes)) {
+          if (length !== undefined && Number(length) <= MAX_PROJECT_API_BODY_BYTES) {
+            maxBytes = MAX_PROJECT_API_BODY_BYTES;
+          } else {
+            const authorized = canReadLargeBody && await canReadLargeBody(new Request(url, {
+              method: incoming.method ?? "GET", headers, signal: controller.signal,
+            }));
+            if (controller.signal.aborted || outgoing.destroyed) return;
+            if (!authorized) maxBytes = MAX_PROJECT_API_BODY_BYTES;
+          }
+        }
         if (length !== undefined && Number(length) > maxBytes) {
           fail(outgoing, 413, "request_too_large");
           return;
@@ -140,14 +164,7 @@ export function createQaHttpListener(
           fail(outgoing, 400, "invalid_request");
           return;
         }
-        const headers = new Headers();
-        for (let i = 0; i < incoming.rawHeaders.length; i += 2) {
-          const key = incoming.rawHeaders[i];
-          const value = incoming.rawHeaders[i + 1];
-          if (key && value !== undefined && !HOP_HEADERS.has(key.toLowerCase()) &&
-              key.toLowerCase() !== "host") headers.append(key, value);
-        }
-        const request = new Request(`http://127.0.0.1:${expectedPort}${incoming.url}`, {
+        const request = new Request(url, {
           method: incoming.method ?? "GET",
           headers,
           signal: controller.signal,
@@ -179,11 +196,12 @@ export async function listenQaHttp(
   handler: (request: Request) => Promise<Response>,
   /** Optional WebSocket upgrade handler. Without one, every upgrade is dropped. */
   onUpgrade?: (request: IncomingMessage, socket: Duplex, head: Buffer) => void,
+  canReadLargeBody?: (request: Request) => boolean | Promise<boolean>,
 ): Promise<Server> {
   if (bindHost !== "127.0.0.1" || !Number.isSafeInteger(port) || port < 1024 || port > 65535) {
     throw new QaHttpRefusal();
   }
-  const server = createServer(createQaHttpListener(port, handler));
+  const server = createServer(createQaHttpListener(port, handler, canReadLargeBody));
   server.headersTimeout = 10_000;
   server.requestTimeout = 15_000;
   server.keepAliveTimeout = 3_000;

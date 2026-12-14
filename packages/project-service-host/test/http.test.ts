@@ -20,9 +20,10 @@ import { unusedLoopbackPort } from "./loopback-port.js";
 
 const closers: Array<() => Promise<void>> = [];
 
-async function listener(handler: (request: Request) => Promise<Response>) {
+async function listener(handler: (request: Request) => Promise<Response>,
+  canReadLargeBody?: (request: Request) => boolean | Promise<boolean>) {
   const port = await unusedLoopbackPort();
-  const server = await listenQaHttp("127.0.0.1", port, handler);
+  const server = await listenQaHttp("127.0.0.1", port, handler, undefined, canReadLargeBody);
   closers.push(async () => { await new Promise<void>((resolve) => server.close(() => resolve())); });
   return { port, base: `http://127.0.0.1:${port}` };
 }
@@ -38,6 +39,9 @@ async function rawRequest(port: number, path: string, chunks: readonly Buffer[] 
           text: Buffer.concat(result).toString("utf8"), headers: res.headers }); });
       });
       req.on("error", reject);
+      if (chunks.length === 0 && headers["Content-Length"]) {
+        req.setTimeout(10_000, () => req.destroy(new Error("HTTP refusal/response timed out")));
+      }
       for (const part of chunks) req.write(part);
       req.end();
     },
@@ -80,7 +84,8 @@ describe("restricted Node HTTP to Web Request bridge: saved transitions", () => 
       });
       const host = createAuthoringHandler(base, bearer, projects, undefined, false, undefined, undefined, undefined,
         { projectId: document.projectId, preparedInputs: dir, resolveTarget: transitionTargetFixture });
-      const server = await listenQaHttp("127.0.0.1", port, async request => await host.handle(request) ?? new Response(null, { status: 404 }));
+      const server = await listenQaHttp("127.0.0.1", port, async request => await host.handle(request) ?? new Response(null, { status: 404 }),
+        undefined, host.canReadLargeBody);
       const close = async () => { await new Promise<void>(resolve => server.close(() => resolve())); };
       closers.push(close);
       const headers = { "x-vera-authoring": "1", "sec-fetch-site": "same-origin", origin: base, "content-type": "application/json" };
@@ -177,7 +182,8 @@ describe("long script saves over authenticated HTTP", () => {
         } }, authorization: h.auth, documents: h.service,
       });
       const host = createAuthoringHandler(base, bearer, projects, undefined, false);
-      const server = await listenQaHttp("127.0.0.1", port, async request => await host.handle(request) ?? new Response(null, { status: 404 }));
+      const server = await listenQaHttp("127.0.0.1", port, async request => await host.handle(request) ?? new Response(null, { status: 404 }),
+        undefined, host.canReadLargeBody);
       closers.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
       const headers = { "x-vera-authoring": "1", "sec-fetch-site": "same-origin", origin: base, "content-type": "application/json" };
       const enrolled = await fetch(base + "/authoring/session", { method: "POST", headers: { ...headers, "x-vera-launch": host.launchCode }, body: "{}" });
@@ -335,11 +341,40 @@ describe("restricted Node HTTP to Web Request bridge", () => {
 
   const projectId = "12345678-1234-1234-1234-123456789abc";
   const documentPath = "/authoring/projects/" + projectId + "/document";
+  it("keeps unauthenticated and cross-origin save bodies at the default ceiling before handler access", async () => {
+    const port = await unusedLoopbackPort();
+    const base = `http://127.0.0.1:${port}`;
+    const host = createAuthoringHandler(base, "Bearer synthetic-1534-admission",
+      () => Promise.resolve(new Response(null, { status: 404 })));
+    const handler = vi.fn(async (request: Request) => await host.handle(request) ?? new Response(null, { status: 404 }));
+    const server = await listenQaHttp("127.0.0.1", port, handler, undefined, host.canReadLargeBody);
+    closers.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+    const sameOrigin = { "x-vera-authoring": "1", "sec-fetch-site": "same-origin", origin: base, "content-type": "application/json" };
+    const enrollment = await fetch(base + "/authoring/session", { method: "POST", headers: { ...sameOrigin, "x-vera-launch": host.launchCode }, body: "{}" });
+    expect(enrollment.status).toBe(200);
+    const { sessionProof } = await enrollment.json() as { sessionProof: string };
+    handler.mockClear();
+    const oversized = Buffer.alloc(MAX_PROJECT_API_BODY_BYTES + 1);
+    for (const [method, path] of [["POST", "/authoring/command"], ["PUT", documentPath]] as const) {
+      for (const headers of [sameOrigin, { ...sameOrigin, "x-vera-session": "0".repeat(64) },
+        { ...sameOrigin, "x-vera-session": sessionProof, origin: "http://127.0.0.1:1" }]) {
+        expect(await rawRequest(port, path, [oversized], { ...headers, "Transfer-Encoding": "chunked" }, method))
+          .toMatchObject({ status: 413, text: '{"error":"request_too_large"}' });
+        expect(await rawRequest(port, path, [], { ...headers, "Content-Length": String(oversized.length) }, method))
+          .toMatchObject({ status: 413, text: '{"error":"request_too_large"}' });
+      }
+    }
+    expect(handler).not.toHaveBeenCalled();
+    // Small requests still reach the original authorization boundary.
+    expect((await rawRequest(port, "/authoring/command", [Buffer.from("{}")], sameOrigin)).status).toBe(401);
+    expect(handler).toHaveBeenCalledOnce();
+  }, 120_000);
+
   it.each([["POST", "/authoring/command"], ["PUT", documentPath]])(
     "enforces the inclusive script save ceiling on %s %s before handler access", async (method, path) => {
       const handler = vi.fn(async (request: Request) =>
         Response.json({ bytes: (await request.arrayBuffer()).byteLength }));
-      const { port } = await listener(handler);
+      const { port } = await listener(handler, () => true);
       const max = MAX_SCRIPT_SAVE_BODY_BYTES;
       const declared = await rawRequest(port, path, [], { "Content-Length": String(max + 1) }, method);
       expect(declared).toMatchObject({ status: 413, text: '{"error":"request_too_large"}' });
@@ -358,7 +393,7 @@ describe("restricted Node HTTP to Web Request bridge", () => {
 
   it("retains the default ceiling for all non-exact script save methods and targets", async () => {
     const handler = vi.fn(() => Promise.resolve(new Response("unexpected")));
-    const { port } = await listener(handler);
+    const { port } = await listener(handler, () => true);
     const oversized = Buffer.alloc(MAX_PROJECT_API_BODY_BYTES + 1);
     const cases = [
       ["POST", "/authoring/projects"], ["PUT", "/v1/projects/" + projectId + "/document"],
@@ -373,10 +408,10 @@ describe("restricted Node HTTP to Web Request bridge", () => {
     ];
     for (const [method, path] of cases) {
       if (!method || !path) throw new Error("Expected method and path");
-      const declared = await rawRequest(port, path, [], { "Content-Length": String(oversized.length) }, method);
-      expect(declared, method + " " + path).toMatchObject({ status: 413, text: '{"error":"request_too_large"}' });
       const streamed = await rawRequest(port, path, [oversized], { "Transfer-Encoding": "chunked" }, method);
       expect(streamed, method + " " + path).toMatchObject({ status: 413, text: '{"error":"request_too_large"}' });
+      const declared = await rawRequest(port, path, [], { "Content-Length": String(oversized.length) }, method);
+      expect(declared, method + " " + path).toMatchObject({ status: 413, text: '{"error":"request_too_large"}' });
     }
     expect(handler).not.toHaveBeenCalled();
   }, 120_000);
