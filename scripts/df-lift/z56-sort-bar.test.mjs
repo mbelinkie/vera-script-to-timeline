@@ -119,6 +119,8 @@ function fakeDom() {
         const attr = /^\[([^\]]+)\]$/u.exec(selector)?.[1];
         return walk(this).slice(1).filter(n => attr ? Object.hasOwn(n.attrs ?? {}, attr) : n.tag === selector);
       },
+      querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
+      get textContent() { return walk(this).map(n => n.text ?? "").join(""); },
       closest(selector) { return this.hasAttribute(selector.slice(1, -1)) ? this : null; },
       addEventListener(name, fn) { listeners.set(name, fn); },
       removeEventListener(name, fn) { if (listeners.get(name) === fn) listeners.delete(name); },
@@ -263,4 +265,105 @@ test("row2 region carries exact Back focus across resize without stealing other 
   assert.equal(document.activeElement, outside);
   for (const cleanup of dispose.reverse()) cleanup();
   assert.equal(callbacks.size, 0);
+});
+
+test("pending fixture uses authorized note delta, restores the same mounted chrome and keeps receipt/list unchanged", async () => {
+  const { pendingFixtureInPage } = await import("./z56-pending-fixture.mjs");
+  const { renderSortToolbar, renderSortStatus } = await import("../../packages/project-service-host/browser/next/z56-sort-bar.js");
+  const { guardSortChrome } = await import("../../packages/project-service-host/browser/next/z56-sorting.js");
+  const saved = { ...savedAs("producer"), head: { revision: 17, document: {
+    stash: [{ rows: [
+      { id: "already", text: "Already checked", stashChecklist: { completed: true } },
+      { id: "clip", text: "Not a note" },
+      { id: "actual", text: "Actual saved note", stashChecklist: { completed: false } },
+    ] }],
+    stashOutline: [{ rowId: "already", kind: "note" }, { rowId: "clip", kind: "clip" }, { rowId: "actual", kind: "note" }],
+  } } };
+  const baseline = structuredClone(saved);
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const { document: doc, make } = fakeDom();
+    const row = make("next-body-row");
+    make("next-script-panel", row);
+    make("next-footer");
+    const body = make("next-sort-body", row);
+    body.setAttribute("data-z56-state", "sorting");
+    body.innerHTML = "unchanged saved rows";
+    const chrome = mountSortChrome(doc, viewport);
+    const deps = { currentProject: () => saved, canSort, noteCompletionDelta, sortingBarModel,
+      renderSortToolbar, renderSortStatus, guardSortChrome, doc };
+    const apply = action => pendingFixtureInPage({ action, viewport }, deps);
+    for (const role of ["viewer", "researcher"]) {
+      saved.headerContext.role = role;
+      await assert.rejects(apply("setup"), /authorized/);
+      assert.equal(doc.getElementById("next-sort-toolbar"), chrome.toolbar);
+    }
+    saved.headerContext.role = "producer";
+    assert.deepEqual(await apply("setup"), { changedId: "actual", status: "Checked Actual saved note" });
+    const pendingToolbar = doc.getElementById("next-sort-toolbar");
+    const pendingStatus = doc.getElementById("next-sort-status");
+    assert.notEqual(pendingToolbar, chrome.toolbar);
+    assert.notEqual(pendingStatus, chrome.status);
+    assert.equal(pendingStatus.querySelector("[data-ostatusundo]").hasAttribute("data-z56-unwired"), true);
+    await apply("verify");
+    await assert.rejects(apply("setup"), /already installed/);
+    saved.head.revision++;
+    await assert.rejects(apply("verify"), /receipt/);
+    saved.head.revision--;
+    body.innerHTML = "different";
+    await assert.rejects(apply("verify"), /list changed/);
+    body.innerHTML = "unchanged saved rows";
+    await apply("restore");
+    assert.equal(doc.getElementById("next-sort-toolbar"), chrome.toolbar);
+    assert.equal(doc.getElementById("next-sort-status"), chrome.status);
+    assert.equal(chrome.toolbar.listeners.size, 3);
+    assert.equal(pendingToolbar.listeners.size, 0);
+    assert.equal(pendingStatus.listeners.size, 0);
+    await apply("restore");
+    await apply("setup");
+    saved.headerContext.role = "viewer";
+    await assert.rejects(apply("restore"), /role changed/);
+    assert.equal(doc.getElementById("next-sort-toolbar"), chrome.toolbar);
+    saved.headerContext.role = "producer";
+    assert.deepEqual(saved, baseline);
+    // A checked saved note does not produce pending on its own.
+    saved.head.document.stash[0].rows[2].stashChecklist.completed = true;
+    await assert.rejects(apply("setup"), /no unchecked named note/);
+    saved.head.document.stash[0].rows[2].stashChecklist.completed = false;
+    chrome.dispose();
+  }
+});
+
+test("four pending fidelity regions use the live address and only pending variants install projection", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { stateHook } = await import("./z56-sorting.measure-state.mjs");
+  const { withMeasurementState } = await import("./measure-region.mjs");
+  const { regions } = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z56.json", import.meta.url)));
+  const chrome = regions.filter(r => /-z56-(toolbar|status)\./u.test(r.id));
+  assert.equal(chrome.length, 4);
+  for (const region of chrome) {
+    assert.equal(region.status, "pending");
+    assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+    assert.equal(stateHook.matches(region), true);
+    const plan = stateHook.plan(region);
+    const pending = region.state === "s03.sorting-pending";
+    assert.deepEqual(plan.query, { "z56-state": "sorting" });
+    assert.equal(Boolean(plan.setup), pending);
+    assert.equal(Boolean(plan.restore), pending);
+    const actions = [];
+    const page = {
+      evaluate: async (_fn, args) => { if (args) actions.push(args.action); return true; },
+      locator: selector => ({
+        count: async () => 1,
+        getAttribute: async attr => attr === "data-z56-state" ? "sorting" : attr === "data-df-variant" ? "1280x800" :
+          "z56-sort-" + selector.slice("#next-sort-".length) + "-" + region.state.slice(4),
+      }),
+    };
+    const args = { page, viewport: "1280x800" };
+    assert.equal(await withMeasurementState(plan, args, async () => "captured"), "captured");
+    assert.deepEqual(actions, pending ? ["setup", "verify", "verify", "restore"] : []);
+    actions.length = 0;
+    await assert.rejects(withMeasurementState(plan, args, async () => { throw Error("capture failure"); }), /capture failure/);
+    assert.deepEqual(actions, pending ? ["setup", "verify", "restore"] : []);
+  }
+  assert.equal(stateHook.plan({ id: "s03.dfz-z56-other.sorting-pending", state: "s03.sorting-pending" }), null);
 });

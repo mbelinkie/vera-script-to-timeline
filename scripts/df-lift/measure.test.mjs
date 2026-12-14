@@ -114,6 +114,11 @@ test("all current manifest states resolve through discovered region owners", asy
       await plan.restore({ page });
       assert.deepEqual(hovered, ["#next-z10-header " + (r.id.endsWith(".research") ? '[data-mode="research"]' : "[data-gear]")], r.id);
       assert.equal(moved.length, 1, r.id);
+    } else if (r.id.startsWith("s03.dfz-z56-") && r.state === "s03.sorting-pending") {
+      assert.deepEqual(plan.query, { "z56-state": "sorting" }, r.id);
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.equal(typeof plan.restore, "function", r.id);
+      assert.match(plan.label, /synthetic pending/u, r.id);
     } else if (r.app.selector !== "#next-z10-header [data-topline1]") assert.equal(plan.setup, undefined, r.id);
     if (r.app.selector === "#next-z10-header [data-topline1]") {
       assert.equal(typeof plan.setup, "function");

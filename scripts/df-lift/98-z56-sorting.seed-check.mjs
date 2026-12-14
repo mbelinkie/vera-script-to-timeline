@@ -1,6 +1,7 @@
 /* global document, getComputedStyle -- the evaluate callbacks run in the page. */
 import assert from "node:assert/strict";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
+import { setupPending, verifyPending, restorePending } from "./z56-pending-fixture.mjs";
 
 // DF-56 (#1163): Sort rows opens the Sorting list, built from the saved script.
 const body = "#next-sort-body";
@@ -22,6 +23,7 @@ const savedSections = page => page.evaluate(async () => {
 });
 
 async function assertSorting(page, viewport) {
+  await page.locator('#next-sort-toolbar[data-df-variant="' + viewport + '"]').waitFor();
   const list = page.locator(body);
   assert.equal(await list.count(), 1);
   assert.equal(await page.locator("#next-script-panel").evaluate(node => getComputedStyle(node).display), "none");
@@ -86,18 +88,23 @@ async function assertInert(page) {
 }
 
 // Phase 1 red contract; exercise the real chrome in final seeded acceptance.
-async function assertChromeInert(page, requests, frames) {
+async function assertChromeInert(page, requests, frames, saved, pending = false) {
   const toolbar = page.locator("#next-sort-toolbar");
   const status = page.locator("#next-sort-status");
   const receipt = () => page.evaluate(async () => (await import("/next/app.js")).currentProject().head);
   const settle = () => page.evaluate(() => new Promise(resolve =>
     globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))));
+  await page.waitForLoadState("networkidle");
   await settle();
   const before = await receipt();
+  assert.deepEqual(before, saved);
   const address = page.url();
   const controls = toolbar.locator("[data-omoveto], [data-ostashsel], [data-oundo], [data-odiscard]");
   assert.equal(await controls.count(), 4);
-  for (const control of await controls.all()) {
+  const statusUndo = status.locator("[data-ostatusundo]");
+  assert.equal(await statusUndo.count(), Number(pending));
+  assert.equal(await toolbar.locator("[data-oundo]").getAttribute("aria-disabled"), String(!pending));
+  for (const control of [...await controls.all(), ...await statusUndo.all()]) {
     await page.mouse.move(0, 0);
     await control.evaluate(node => node.blur());
     assert.equal(await note(control), null);
@@ -113,12 +120,39 @@ async function assertChromeInert(page, requests, frames) {
     assert.equal(await control.evaluate(node => document.activeElement === node), true);
     assert.equal(await note(control), '"Not available yet"');
     await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
     await settle();
+    await page.waitForTimeout(100);
     assert.deepEqual([requests.length, frames.length], count);
     assert.equal(page.url(), address);
     assert.deepEqual(await receipt(), before);
     assert.deepEqual([await toolbar.innerHTML(), await status.innerHTML()], chrome);
   }
+}
+
+async function assertPending(page, viewport, requests, frames, saved) {
+  await page.waitForLoadState("networkidle");
+  const count = [requests.length, frames.length];
+  const args = { page, viewport };
+  try {
+    const projection = await setupPending(args);
+    assert.ok(projection.changedId);
+    assert.match(projection.status, /^Checked /u);
+    await verifyPending(args);
+    await assertChromeInert(page, requests, frames, saved, true);
+    await verifyPending(args);
+  } finally { await restorePending(args); }
+  await assertSorting(page, viewport);
+  assert.deepEqual([requests.length, frames.length], count, "pending projection, controls and restoration make no requests");
+}
+
+async function assertScript(page, url, frame, saved) {
+  await page.waitForURL(url);
+  await ready(page, frame);
+  assert.equal(await page.locator("#next-sort-toolbar, #next-sort-status, " + body).count(), 0);
+  assert.notEqual(await page.locator("#next-footer").evaluate(node => getComputedStyle(node).display), "none");
+  assert.notEqual(await page.locator("#next-script-panel").evaluate(node => getComputedStyle(node).display), "none");
+  assert.deepEqual(await page.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
 }
 
 export default {
@@ -130,7 +164,7 @@ export default {
     assert.equal(await sort.getAttribute("data-z11-unwired"), null);
     assert.equal(await sort.getAttribute("data-z56-sort"), "");
   },
-  async afterAllViewports({ next, url, frame, requests, frames }) {
+  async afterAllViewports({ next, url, frame, requests, frames, saved }) {
     try {
       for (const [viewport, size] of Object.entries(VIEWPORTS)) {
         await next.setViewportSize(size);
@@ -142,11 +176,16 @@ export default {
         await assertSorting(next, viewport);
         const initialExcerpts = await next.locator(body).locator("[data-otext]").allTextContents();
         await assertCollapse(next);
+        await next.waitForLoadState("networkidle");
+        const beforeInert = [requests.length, frames.length];
         await assertInert(next);
-        await assertChromeInert(next, requests, frames);
+        await assertChromeInert(next, requests, frames, saved);
+        assert.deepEqual([requests.length, frames.length], beforeInert, "all inert controls make no requests");
+        await assertPending(next, viewport, requests, frames, saved);
         const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
         await next.setViewportSize(VIEWPORTS[alternate]);
         await assertSorting(next, alternate);
+        await assertPending(next, alternate, requests, frames, saved);
         // A resize with every section closed has no text column to measure.
         const list = next.locator(body);
         const excerpts = () => list.locator("[data-otext]").allTextContents();
@@ -166,10 +205,7 @@ export default {
         assert.deepEqual(await excerpts(), initialExcerpts);
         // Explicit Back leaves Sorting, restores the footer and focus.
         await next.locator("#next-z11-row2 [data-oback]").click();
-        await next.waitForURL(address => !address.searchParams.has("z56-state"));
-        await ready(next, frame);
-        assert.equal(await next.locator("#next-sort-toolbar, #next-sort-status").count(), 0);
-        assert.notEqual(await next.locator("#next-footer").evaluate(node => getComputedStyle(node).display), "none");
+        await assertScript(next, url, frame, saved);
         assert.equal(await next.evaluate(() => document.activeElement?.hasAttribute("data-otosort")), true);
         await next.locator("#next-z11-row2 [data-otosort]").click();
         await next.waitForURL(/z56-state=sorting/u);
@@ -179,6 +215,17 @@ export default {
         await ready(next, frame);
         assert.equal(await next.locator(body).count(), 0);
         assert.notEqual(await next.locator("#next-script-panel").evaluate(node => getComputedStyle(node).display), "none");
+        // Direct entry preserves the selected sidebar and ignores two rapid activations.
+        const script = new URL(url);
+        script.searchParams.set("z11-state", "stash");
+        const direct = new URL(script);
+        direct.searchParams.set("z56-state", "sorting");
+        await next.goto(direct.href);
+        await ready(next, frame);
+        await assertSorting(next, viewport);
+        await next.locator("#next-z11-row2 [data-oback]").evaluate(button => { button.click(); button.click(); });
+        await assertScript(next, script.href, frame, saved);
+        assert.equal(await next.evaluate(() => document.activeElement?.hasAttribute("data-otosort")), true);
       }
     } finally {
       await next.goto(url);
@@ -186,6 +233,13 @@ export default {
     }
   },
   async denied({ denied }) {
-    assert.equal(await denied.locator(body).count(), 0);
+    assert.equal(await denied.locator(body + ", #next-sort-toolbar, #next-sort-status, [data-otosort], [data-oback]").count(), 0);
+  },
+  async deniedVariants({ denied, url, frame, assertDenied }) {
+    const direct = new URL(url);
+    direct.searchParams.set("z56-state", "sorting");
+    await denied.goto(direct.href);
+    await denied.locator(frame + '[data-state="error"]').waitFor();
+    await assertDenied(denied);
   },
 };
