@@ -8,6 +8,7 @@ export default {
     "z10-header-shell.generated.css",
     "z10-header-base.generated.css",
     "z10-header.css",
+    "highlight-appearance-settings.css",
     // After the header's own sheets: the panel and tooltip sit inside row 1.
     "z10-report-base.generated.css",
     "z10-report-tip.generated.css",
@@ -20,6 +21,6 @@ export default {
     mountHeaderShell(ctx);
     const host = ctx.requireSlot("header");
     ctx.defer(() => host.replaceChildren());
-    ctx.defer(mountHeader(host, ctx.savedProject, ctx.compact));
+    ctx.defer(mountHeader(host, ctx.savedProject, ctx.compact, ctx.savedProject.appearanceSettings));
   },
 };

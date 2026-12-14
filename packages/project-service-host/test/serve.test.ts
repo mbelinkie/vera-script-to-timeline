@@ -4289,3 +4289,30 @@ exec ${quote(cut.config.python)} "$@"
     expect(f.head).toEqual(saved);
   }, 120_000);
 });
+
+it("forwards only exact revisioned settings PATCH after local browser proof", async () => {
+  const projectId = randomUUID();
+  const origin = "http://127.0.0.1:38429";
+  const path = "/projects/" + projectId + "/settings";
+  const projects = vi.fn<(request: Request) => Promise<Response>>();
+  const { host, sessionProof } = await authoringRequests(projects);
+  const body = { baseSettingsRevision: 0, setting: "highlightAppearance", value: { dimPercent: 0, featherPageUnits: 0 }, clientMutationId: randomUUID() };
+  const request = (target = path, headers = {}, method = "PATCH") => host.handle(new Request(origin + "/authoring" + target, {
+    method, headers: { "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", "X-VERA-Session": sessionProof,
+      Origin: origin, "Content-Type": "application/json", ...headers }, body: JSON.stringify(body),
+  }));
+  expect((await request(path, { "X-VERA-Session": "bad" }))?.status).toBe(401);
+  expect((await request(path, { Origin: "https://wrong.test" }))?.status).toBe(403);
+  for (const target of [path + "?x=1", path + "/extra", path.replace("/settings", "/document"), path.replace("/settings", "/quote-template-options")]) {
+    expect((await request(target))?.status).toBe(404);
+  }
+  expect((await request(path, {}, "POST"))?.status).toBe(404);
+  expect(projects).not.toHaveBeenCalled();
+  projects.mockResolvedValueOnce(Response.json({ error: "conflict" }, { status: 409 }));
+  expect((await request())?.status).toBe(409);
+  const forwarded = projects.mock.calls[0]![0];
+  expect(forwarded.url).toBe(origin + "/v1" + path);
+  expect(forwarded.method).toBe("PATCH");
+  expect(forwarded.headers.get("authorization")).toBe("Bearer " + privateToken);
+  expect(await forwarded.json()).toEqual(body);
+});

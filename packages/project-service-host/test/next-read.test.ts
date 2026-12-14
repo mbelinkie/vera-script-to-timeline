@@ -255,3 +255,36 @@ it("keeps the core reader free of region-specific options and region modules (#1
   expect(source).not.toMatch(/\bimport\b[^;]*["']\.\/z\d/u);
   expect(source + declaration).not.toMatch(/include(?:Comment|Library)|libraryFootage|libraryStatus|commentView|commentPanelView/u);
 });
+
+it("account settings PATCH is producer-only without a document lease, with CSRF and selected-key conflict protection", async () => {
+  const h = await accountFixture();
+  try {
+    const path = "/authoring/projects/" + h.projectId + "/settings";
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const custom = { dimPercent: 70, featherPageUnits: 12 };
+    const patch = (baseSettingsRevision: number, setting: string, value: unknown, who = "owner", headers = {}) =>
+      h.request(path, who, { method: "PATCH", headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({ baseSettingsRevision, setting, value, clientMutationId: randomUUID() }) });
+    expect((await h.request(path, "viewer")).status).toBe(200);
+    expect((await patch(0, "highlightAppearance", custom, "editor")).status).toBe(403);
+    expect((await patch(0, "highlightAppearance", custom, "viewer")).status).toBe(403);
+    expect((await patch(0, "highlightAppearance", custom, "owner", { "x-vera-csrf": "wrong" })).status).toBe(403);
+    expect((await patch(0, "highlightAppearance", custom, "owner", { origin: "https://wrong.test" })).status).toBe(403);
+    expect((await h.documents.getSettings(h.projectId, h.actors.owner!)).settingsRevision).toBe(0);
+    expect((await patch(0, "highlightAppearance", custom)).status).toBe(200);
+    expect((await patch(0, "hideEncodedBars", true)).status).toBe(200);
+    expect((await patch(0, "highlightAppearance", null)).status).toBe(409);
+    const view = await (await h.request(path)).json();
+    expect(view).toMatchObject({ settingsRevision: 2, settings: { highlightAppearance: custom, hideEncodedBars: true },
+      effective: { highlightAppearance: custom } });
+    expect((await patch(2, "highlightAppearance", null)).status).toBe(200);
+    const reset = await (await h.request(path)).json();
+    expect(reset).toMatchObject({ settingsRevision: 3, settings: { hideEncodedBars: true },
+      effective: { highlightAppearance: { dimPercent: 55, featherPageUnits: 5 } } });
+    expect(reset.settings).not.toHaveProperty("highlightAppearance");
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+    const documentWrite = await h.request(path.replace("/settings", "/document"), "owner", { method: "PUT",
+      headers: { "Content-Type": "application/json" }, body: "{}" });
+    expect(documentWrite.status).toBe(403);
+  } finally { await h.stop(); }
+}, 90_000);

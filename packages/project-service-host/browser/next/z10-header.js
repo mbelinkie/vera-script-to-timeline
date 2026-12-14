@@ -9,6 +9,8 @@ import * as demoted from "./z10-header-other-demoted.generated.js";
 import { headerLabels, headerModel } from "./z10-header-model.js";
 import { createReportController, reportTemplates } from "./z10-report.js";
 
+import { attachAppearanceGear } from "./highlight-appearance-settings.js";
+
 const templates = {
   "authoring-editor": editor, "authoring-producer": producer,
   "authoring-viewer": viewer, "authoring-researcher": researcher,
@@ -133,7 +135,7 @@ const reports = new WeakMap();
 /** The mounted header's Report a problem controller (measurement and tests). */
 export function headerReport(host) { return reports.get(host)?.report; }
 
-export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)")) {
+export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)"), appearanceSettings) {
   const model = headerModel(receipt);
   let entry = reports.get(host);
   if (!entry) {
@@ -145,14 +147,17 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
   }
   entry.receipt = receipt;
   const { report } = entry;
+  let detachGear;
   const render = () => {
+    detachGear?.();
     const viewport = media.matches ? "1024x768" : "1280x800";
     report.detach();
     host.replaceChildren(renderHeader(host.ownerDocument, viewport, model));
     report.attach(host.querySelector('[data-popwrap="report"]'), viewport);
+    if (appearanceSettings) detachGear = attachAppearanceGear(host.querySelector('[data-popwrap="settings"]'), appearanceSettings);
   };
   render();
   report.start();
   media.addEventListener("change", render);
-  return () => { media.removeEventListener("change", render); report.detach(); host.replaceChildren(); };
+  return () => { media.removeEventListener("change", render); report.detach(); detachGear?.(); host.replaceChildren(); };
 }

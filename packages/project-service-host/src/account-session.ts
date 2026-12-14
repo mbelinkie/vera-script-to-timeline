@@ -236,7 +236,11 @@ export function createAccountAuthoringHandler(
       if (ticket) return await collaboration?.issue(request, session.sessionId, principal, ticket[1]!);
       if (url.pathname === "/authoring/session") return reply(404, { error: "not_found" });
       let authorizedRequest = request;
-      if (request.method !== "GET" && url.pathname !== "/authoring/projects" &&
+      // A per-setting PATCH is not a script edit. The downstream transaction
+      // checks manage_settings (including replays); never grant a document lease here.
+      const settingsPatch = request.method === "PATCH" &&
+        /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/settings$/u.test(url.pathname);
+      if (request.method !== "GET" && !settingsPatch && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
         const body = await request.clone().json().catch(() => null) as {
