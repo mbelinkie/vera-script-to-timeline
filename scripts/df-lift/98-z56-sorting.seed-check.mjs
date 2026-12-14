@@ -25,6 +25,11 @@ async function assertSorting(page, viewport) {
   const list = page.locator(body);
   assert.equal(await list.count(), 1);
   assert.equal(await page.locator("#next-script-panel").evaluate(node => getComputedStyle(node).display), "none");
+  assert.equal(await page.locator("#next-sort-toolbar").count(), 1);
+  assert.equal(await page.locator("#next-sort-status").count(), 1);
+  assert.equal(await page.locator("#next-footer").evaluate(node => getComputedStyle(node).display), "none");
+  assert.match(await page.locator("#next-z11-row2 [data-oback]").innerText(), /Back to script/u);
+  assert.match(await page.locator("#next-sort-toolbar").innerText(), /No changes yet/u);
   const sections = await savedSections(page);
   const heads = list.locator("[data-ohead]");
   assert.equal(await heads.count(), sections.length);
@@ -80,15 +85,52 @@ async function assertInert(page) {
   assert.equal(page.url(), url);
 }
 
+// Phase 1 red contract; exercise the real chrome in final seeded acceptance.
+async function assertChromeInert(page, requests, frames) {
+  const toolbar = page.locator("#next-sort-toolbar");
+  const status = page.locator("#next-sort-status");
+  const receipt = () => page.evaluate(async () => (await import("/next/app.js")).currentProject().head);
+  const settle = () => page.evaluate(() => new Promise(resolve =>
+    globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))));
+  await settle();
+  const before = await receipt();
+  const address = page.url();
+  const controls = toolbar.locator("[data-omoveto], [data-ostashsel], [data-oundo], [data-odiscard]");
+  assert.equal(await controls.count(), 4);
+  for (const control of await controls.all()) {
+    await page.mouse.move(0, 0);
+    await control.evaluate(node => node.blur());
+    assert.equal(await note(control), null);
+    const count = [requests.length, frames.length];
+    const chrome = [await toolbar.innerHTML(), await status.innerHTML()];
+    await control.hover();
+    assert.equal(await note(control), '"Not available yet"');
+    await control.click({ force: true });
+    await page.mouse.move(0, 0);
+    await control.focus();
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await control.evaluate(node => document.activeElement === node), true);
+    assert.equal(await note(control), '"Not available yet"');
+    await page.keyboard.press("Enter");
+    await settle();
+    assert.deepEqual([requests.length, frames.length], count);
+    assert.equal(page.url(), address);
+    assert.deepEqual(await receipt(), before);
+    assert.deepEqual([await toolbar.innerHTML(), await status.innerHTML()], chrome);
+  }
+}
+
 export default {
   id: "z56-sorting",
   async afterLoad({ next }) {
     assert.equal(await next.locator(body).count(), 0, "the script page shows by default");
+    assert.equal(await next.locator("#next-sort-toolbar, #next-sort-status").count(), 0);
     const sort = next.locator("#next-z11-row2 [data-otosort]");
     assert.equal(await sort.getAttribute("data-z11-unwired"), null);
     assert.equal(await sort.getAttribute("data-z56-sort"), "");
   },
-  async afterAllViewports({ next, url, frame }) {
+  async afterAllViewports({ next, url, frame, requests, frames }) {
     try {
       for (const [viewport, size] of Object.entries(VIEWPORTS)) {
         await next.setViewportSize(size);
@@ -101,6 +143,7 @@ export default {
         const initialExcerpts = await next.locator(body).locator("[data-otext]").allTextContents();
         await assertCollapse(next);
         await assertInert(next);
+        await assertChromeInert(next, requests, frames);
         const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
         await next.setViewportSize(VIEWPORTS[alternate]);
         await assertSorting(next, alternate);
@@ -121,7 +164,17 @@ export default {
         await toggleAll();
         await assertSorting(next, viewport);
         assert.deepEqual(await excerpts(), initialExcerpts);
-        // Back returns to the script page.
+        // Explicit Back leaves Sorting, restores the footer and focus.
+        await next.locator("#next-z11-row2 [data-oback]").click();
+        await next.waitForURL(address => !address.searchParams.has("z56-state"));
+        await ready(next, frame);
+        assert.equal(await next.locator("#next-sort-toolbar, #next-sort-status").count(), 0);
+        assert.notEqual(await next.locator("#next-footer").evaluate(node => getComputedStyle(node).display), "none");
+        assert.equal(await next.evaluate(() => document.activeElement?.hasAttribute("data-otosort")), true);
+        await next.locator("#next-z11-row2 [data-otosort]").click();
+        await next.waitForURL(/z56-state=sorting/u);
+        await ready(next, frame);
+        // Browser Back independently returns to the script page.
         await next.goBack();
         await ready(next, frame);
         assert.equal(await next.locator(body).count(), 0);
