@@ -6,6 +6,7 @@ import {
   deserializeAuthoringDocumentV2,
   serializeAuthoringDocumentV2,
 } from "@vera/contracts/authoring-v2";
+import { DEFAULT_HIGHLIGHT_APPEARANCE, resolveHighlightAppearance } from "@vera/contracts/highlight-appearance";
 import type { QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
 import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import settingsSchema from "../../../contracts/authoring-project-settings-v1.schema.json" with { type: "json" };
@@ -121,7 +122,7 @@ const validSettingsV2 = ajv.compile<AuthoringProjectSettingsV2>(settingsV2Schema
 export type ProjectSettings = AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2;
 export const PROJECT_SETTING_KEYS = [
   "narrationPace", "narratorVoice", "videoFormat", "imageBackground", "presenterImage",
-  "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars",
+  "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars", "highlightAppearance",
 ] as const;
 export type ProjectSettingKey = typeof PROJECT_SETTING_KEYS[number];
 type V2 = AuthoringProjectSettingsV2;
@@ -165,6 +166,7 @@ export const PROJECT_SETTINGS_DEFAULTS = Object.freeze({
   narratorVoice: Object.freeze({ profileId: "inworld-arthur-tts-2-en-us-v1" }),
   videoFormat: DEFAULT_VIDEO_FORMAT,
   imageBackground: Object.freeze({ mode: "black" } as const),
+  highlightAppearance: DEFAULT_HIGHLIGHT_APPEARANCE,
   framingProfile: Object.freeze({
     wide: Object.freeze({ zoomPercent: 100, centerX: 0.5, centerY: 0.5 }),
     tight: Object.freeze({ zoomPercent: 240, centerX: 0.48, centerY: 0.27 }),
@@ -172,7 +174,7 @@ export const PROJECT_SETTINGS_DEFAULTS = Object.freeze({
 });
 
 export type EffectiveProjectSettings = Required<Pick<V2,
-  "narrationPace" | "narratorVoice" | "videoFormat" | "imageBackground">> & {
+  "narrationPace" | "narratorVoice" | "videoFormat" | "imageBackground" | "highlightAppearance">> & {
   framingProfile: Omit<NonNullable<V2["framingProfile"]>, "stillContentHash"> & { stillContentHash?: string };
 };
 
@@ -196,6 +198,7 @@ export function effectiveSettings(doc: ProjectSettings | null): EffectiveProject
     narratorVoice: v2?.narratorVoice ?? PROJECT_SETTINGS_DEFAULTS.narratorVoice,
     videoFormat: v2?.videoFormat ?? PROJECT_SETTINGS_DEFAULTS.videoFormat,
     imageBackground: v2?.imageBackground ?? PROJECT_SETTINGS_DEFAULTS.imageBackground,
+    highlightAppearance: resolveHighlightAppearance(v2?.highlightAppearance),
     framingProfile: v2?.framingProfile ?? {
       ...PROJECT_SETTINGS_DEFAULTS.framingProfile,
       ...(v2?.presenterStill ? { stillContentHash: v2.presenterStill.contentHash } : {}),

@@ -322,7 +322,7 @@ describe("per-setting project settings model", () => {
     expect(() => checkedSettings(valid, doc.projectId, randomUUID())).toThrow();
   });
 
-  it("merges and resets each of exactly eight keys, preserving unrelated settings", () => {
+  it("merges and resets each of exactly nine keys, preserving unrelated settings", () => {
     const old = legacySettings();
     const values = {
       narrationPace: { source: "manual", manualWordsPerMinute: 180 },
@@ -336,6 +336,7 @@ describe("per-setting project settings model", () => {
       visualOnlyStillDurationMs: 5000,
       imageMotionDefault: { mode: "none" },
       hideEncodedBars: false,
+      highlightAppearance: { dimPercent: 0, featherPageUnits: 40 },
     };
     expect(PROJECT_SETTING_KEYS).toEqual(Object.keys(values));
     let head: AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2 = old;
