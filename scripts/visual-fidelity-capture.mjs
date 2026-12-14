@@ -254,7 +254,7 @@ export async function runStep(page, step, side, viewport) {
   }
   if (step.action === "reveal") {
     // Native whole-element scroll; do not synthesize keyboard or pointer input.
-    await revealWhole(page, target?.selector, side);
+    await revealWhole(page, target?.selector, side, { center: step.center === true });
     return "done";
   }
   if (!target) return "unmapped";

@@ -1,4 +1,5 @@
 /* global document, getComputedStyle */
+import { URL } from "node:url";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
@@ -235,6 +236,9 @@ export default {
     state.expected = expected;
   },
   async resized({ next, viewport }, state) {
+    // setViewportSize can resolve before the matchMedia change dispatch. Wait
+    // for the actual new card mount, then verify the entire catalog as before.
+    await next.locator(selector + '[data-df-variant="' + viewport + '"]').first().waitFor({ state: "attached" });
     await assertCards(next, viewport, state.expected);
   },
   async empty({ next, emptySaved }) {

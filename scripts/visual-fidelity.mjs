@@ -555,6 +555,7 @@ function validateStep(label, step, revealSelector) {
   if (step?.action === "reveal" && revealSelector) {
     invariant(step.target?.selector === revealSelector && Object.keys(step.target).length === 1
       && step.design === undefined && step.app === undefined, `${label}: reveal needs the exact region selector`);
+    invariant(step.center === undefined || step.center === true, `${label}: reveal center must be true when present`);
     if (step.viewport) invariant(Object.hasOwn(VIEWPORTS, step.viewport), `${label}: unknown viewport ${step.viewport}`);
     return;
   }

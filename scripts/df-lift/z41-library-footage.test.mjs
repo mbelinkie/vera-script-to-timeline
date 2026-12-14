@@ -1,9 +1,13 @@
+/* global Response */
+import { URL, URLSearchParams } from "node:url";
+import { setImmediate } from "node:timers";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { selectLibraryProject, savedLibraryUses, footageCatalogCards, readFootageCatalog, labelColors, loggedDate } from "../../packages/project-service-host/browser/next/z41-library-data.js";
 import { renderFootageCard, mountLibraryFootage } from "../../packages/project-service-host/browser/next/z41-library-footage.js";
 import { readProject, readProjectSession } from "../../packages/project-service-host/browser/next/read-project.js";
+import seedCheck from "./97-z41-library-footage.seed-check.mjs";
 import descriptor from "../../packages/project-service-host/browser/next/97-z41-library-footage.region.js";
 import { createRegionRuntime } from "../../packages/project-service-host/browser/next/region-runtime.js";
 
@@ -264,6 +268,9 @@ test("only Z40 slot, no duplicate owner, resize replaces owned cards and cleanup
   viewport="1024x768";resizes[0]();
   assert.equal(list.children.length,2);
   assert.equal(list.children[1].attrs["data-df-variant"],viewport);
+  viewport="1280x800";resizes[0]();
+  assert.equal(list.children.length,2);
+  assert.equal(list.children[1].attrs["data-df-variant"],viewport);
   cleanup[0]();
   assert.deepEqual(list.children,[sentinel]);
 });
@@ -293,4 +300,23 @@ test("Z41 scoped keyboard ring, Place reveal and unavailable note stay modality-
   assert.deepEqual(rules.filter(([, body]) => /outline: 2px solid|content: "Not available yet"/u.test(body))
     .map(([selector]) => selector).sort(), [keyboard, place, prefix + "[data-fthumb]:focus-visible", note + "::after"].sort(),
   "no unconditional keyboard ring or unavailable tooltip");
+});
+
+test("Z41 resize assertion waits for the real asynchronous viewport transition, then checks every card", async () => {
+  let settled = false;
+  const expected = [{ id: c, title: "Harbor" }];
+  let actualVariant = "1280x800";
+  const next = { locator(selector) {
+    if (selector === '[data-z41-card][data-df-variant="1280x800"]') return {
+      first: () => ({ waitFor: async options => { assert.deepEqual(options, { state: "attached" }); settled = true; } }),
+    };
+    assert.equal(selector, "[data-z41-card]");
+    return { evaluateAll: async () => {
+      assert.ok(settled, "media-query change has not settled yet");
+      return expected.map(card => ({ ...card, variant: actualVariant, media: "unavailable", owner: "Project footage", inert: true, unsafe: false }));
+    } };
+  } };
+  await seedCheck.resized({ next, viewport: "1280x800" }, { expected });
+  actualVariant = "1024x768";
+  await assert.rejects(seedCheck.resized({ next, viewport: "1280x800" }, { expected }), /deep-equal/);
 });

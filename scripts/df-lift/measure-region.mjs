@@ -123,8 +123,9 @@ function wholeElementVisible(element) {
 // The one way any region below the fold is measured: if the whole element is not
 // already visible, scroll it to the centre with native scrolling, then require the
 // whole element inside its scrollers and the viewport. Returns a check that the
-// element is still whole and visible, for after the capture. Never restyles or crops.
-export async function revealWhole(page, selector, side) {
+// element is still whole and visible, for after the capture. An explicit center
+// request also moves visible cards away from adjacent chrome. Never restyles or crops.
+export async function revealWhole(page, selector, side, { center = false } = {}) {
   await assertUnique(page, selector, side);
   const element = page.locator(selector);
   const check = async () => {
@@ -133,7 +134,7 @@ export async function revealWhole(page, selector, side) {
       throw new Error(side + " whole region is not inside its scroller and the viewport: " + selector);
     }
   };
-  if (!(await element.evaluate(wholeElementVisible))) {
+  if (center || !(await element.evaluate(wholeElementVisible))) {
     await element.evaluate(el => el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }));
     await check();
   }

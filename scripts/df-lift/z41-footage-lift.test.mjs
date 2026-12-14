@@ -1,3 +1,4 @@
+import { URL } from "node:url";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
@@ -57,14 +58,16 @@ test("Z41 whole-card comparisons use native rest setup at both sizes, independen
     assert.deepEqual(region.design.window, state.window);
     assert.deepEqual(region.design.setup, [
       ...Object.entries(state.viewportSetup ?? {}).flatMap(([viewport, steps]) => steps.map(s => ({ ...s, viewport }))),
-      ...state.setup, { action: "reveal", target: { selector: region.design.selector } },
+      ...state.setup, { action: "reveal", target: { selector: region.design.selector },
+        ...(region.id.includes("footage-used-multiple.") ? { center: true } : {}) },
     ]);
     assert.ok(region.id.startsWith("s03.dfz-z41-footage-"));
     assert.equal(regions.regions.filter(r => r.id === region.id).length, 1);
     assert.match(region.app.selector, /^\[data-z41-card\]\[data-z41-title="/u);
     assert.deepEqual(region.app.setup, [
       ...(state.id === "s03.library-footage" ? [{ action: "click", target: { selector: '#next-side-panel [data-q30kind="footage"]' } }] : []),
-      { action: "reveal", target: { selector: region.app.selector } },
+      { action: "reveal", target: { selector: region.app.selector },
+        ...(region.id.includes("footage-used-multiple.") ? { center: true } : {}) },
     ]);
   }
 });

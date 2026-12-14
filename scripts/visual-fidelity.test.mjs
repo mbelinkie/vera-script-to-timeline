@@ -418,6 +418,8 @@ test("native reveal is opt-in region setup for the exact whole crop, not a state
   const app = { state: "next-project", selector: "#row", setup: [reveal("#row")] };
   const validate = overrides => validateRegionMap({ schemaVersion: 1, regions: [region({ design, app, ...overrides })] }, references);
   assert.doesNotThrow(() => validate({}));
+  assert.doesNotThrow(() => validate({ app: { ...app, setup: [{ ...reveal("#row"), center: true }] } }));
+  assert.throws(() => validate({ app: { ...app, setup: [{ ...reveal("#row"), center: "yes" }] } }), /reveal center/);
   assert.throws(() => validate({ design: { ...design, setup: [reveal("[data-row] button")] } }), /reveal needs the exact region selector/);
   assert.throws(() => validate({ app: { ...app, setup: [reveal("#other")] } }), /reveal needs the exact region selector/);
   assert.throws(() => validate({ design: { ...design, setup: [{ action: "reveal" }] } }), /reveal needs the exact region selector/);

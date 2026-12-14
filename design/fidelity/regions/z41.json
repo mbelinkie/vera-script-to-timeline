@@ -34,7 +34,8 @@
             "action": "reveal",
             "target": {
               "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"harbor\"]"
-            }
+            },
+            "center": true
           }
         ]
       },
@@ -47,11 +48,12 @@
             "action": "reveal",
             "target": {
               "selector": "[data-z41-card][data-z41-title=\"Harbor mouth, tide running out\"]"
-            }
+            },
+            "center": true
           }
         ]
       },
-      "note": "Whole Library footage card from s03.default. Standalone setup preserves the locked viewport and filter steps, then reveals the whole card by native scrolling without focusing or hovering its controls. The app selector uses the authorized catalog card title, not a prototype key."
+      "note": "Whole Library footage card from s03.default. Standalone setup preserves the locked viewport and filter steps, then reveals the whole card by native scrolling without focusing or hovering its controls. The app selector uses the authorized catalog card title, not a prototype key. Center the entire card on both sides even if already visible, to separate it from adjacent footer chrome."
     },
     {
       "id": "s03.dfz-z41-footage-used-single.default",
@@ -404,7 +406,8 @@
             "action": "reveal",
             "target": {
               "selector": "[data-fpanel] [role=\"list\"][aria-label=\"Project footage\"] > [role=\"listitem\"][data-fitem=\"harbor\"]"
-            }
+            },
+            "center": true
           }
         ]
       },
@@ -423,11 +426,12 @@
             "action": "reveal",
             "target": {
               "selector": "[data-z41-card][data-z41-title=\"Harbor mouth, tide running out\"]"
-            }
+            },
+            "center": true
           }
         ]
       },
-      "note": "Whole Library footage card from s03.library-footage. Standalone setup preserves the locked viewport and filter steps, then reveals the whole card by native scrolling without focusing or hovering its controls. The app selector uses the authorized catalog card title, not a prototype key."
+      "note": "Whole Library footage card from s03.library-footage. Standalone setup preserves the locked viewport and filter steps, then reveals the whole card by native scrolling without focusing or hovering its controls. The app selector uses the authorized catalog card title, not a prototype key. Center the entire card on both sides even if already visible, to separate it from adjacent footer chrome."
     },
     {
       "id": "s03.dfz-z41-footage-unused.library-footage",
