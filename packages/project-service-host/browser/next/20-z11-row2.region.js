@@ -5,7 +5,9 @@ import { authorizedQuoteCatalog } from "./z42-catalog.js";
 import { shouldMountLibrary } from "./z40-library.js";
 import { decorateUndo } from "./z50-typing.js";
 import { mountUndoMenu } from "./z50-undo-menu.js";
-import { decorateSortRows, sortingAddress } from "./z56-sorting.js";
+import { decorateSortRows, sortingRequested, createSortNavigation, consumeSortFocus } from "./z56-sorting.js";
+
+import { canSort } from "./z56-sort-bar-model.js";
 
 const selected = ctx => row2Selected(ctx.savedProject.headerContext?.role, ctx.params.get("z11-state"));
 
@@ -36,20 +38,38 @@ export default {
     const view = ctx.document.defaultView;
     // The tab state is presentation only; the panels read the same address.
     // DF-50: a writable session's Undo is wired (title, enabled state, click).
-    const edits = ctx.edits?.writable ? ctx.edits : null;
+    const sorting = canSort(saved) && sortingRequested(ctx.params);
+    const edits = !sorting && ctx.edits?.writable ? ctx.edits : null;
     const menu = edits ? mountUndoMenu(host, edits, ctx.compact) : null;
     // DF-56: Sort rows opens the Sorting list for an Editor or Producer.
-    const sorts = ["producer", "editor"].includes(saved.headerContext?.role);
+    // Capture focus before mountRow2 replaces the focused control, but never
+    // steal focus after the user has moved elsewhere.
+    let restoreMarker;
+    const rememberFocus = () => {
+      const focused = ctx.document.activeElement;
+      restoreMarker = focused && host.contains(focused) ?
+        ["data-otosort", "data-oback"].find(marker => focused.hasAttribute(marker)) : undefined;
+    };
+    ctx.compact.addEventListener("change", rememberFocus);
+    ctx.defer(() => ctx.compact.removeEventListener("change", rememberFocus));
+    let first = true;
     const libraryVisible = shouldMountLibrary(ctx);
     const row = mountRow2(host, selected(ctx), row2Counts(saved, null,
       libraryVisible ? undefined : saved.libraryBadgeCounts), ctx.compact,
       tab => view.location.assign(tabAddress(view.location.href, tab)),
-      root => { if (edits) { decorateUndo(root, edits); menu.decorate(); } if (sorts) decorateSortRows(root); });
+      root => {
+        if (edits) { decorateUndo(root, edits); menu.decorate(); }
+        decorateSortRows(root, saved, sorting, ctx.compact.matches ? "1024x768" : "1280x800");
+        const marker = restoreMarker ?? (!sorting ? "data-otosort" : null);
+        const button = marker && root.children[0]?.querySelectorAll("[" + marker + "]")[0];
+        if (restoreMarker) button?.focus({ preventScroll: true });
+        else if (first && !sorting) consumeSortFocus(view, button);
+        restoreMarker = undefined;
+        first = false;
+      });
     const controller = new AbortController();
     ctx.defer(() => { controller.abort(); menu?.stop(); row.stop(); });
-    const sort = event => {
-      if (event.target.closest?.("[data-otosort][data-z56-sort]")) view.location.assign(sortingAddress(view.location.href));
-    };
+    const sort = createSortNavigation(view, saved, sorting);
     host.addEventListener("click", sort);
     ctx.defer(() => host.removeEventListener("click", sort));
     if (edits) {
@@ -67,6 +87,6 @@ export default {
     try { proof = view.localStorage.getItem("vera.authoring.sessionProof") ?? ""; } catch { /* Account mode does not need local storage. */ }
     const current = () => !controller.signal.aborted && ctx.savedProject === saved;
     return authorizedQuoteCatalog(saved, (path, options) => view.fetch(path, options), proof, controller.signal, current)
-      .then(quotes => { if (current()) row.update(row2Counts(saved, quotes)); });
+      .then(quotes => { if (current()) { rememberFocus(); row.update(row2Counts(saved, quotes)); } });
   },
 };

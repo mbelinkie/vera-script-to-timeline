@@ -30,7 +30,7 @@
 /* Not wired yet: the control looks exactly as designed and says so only on
    hover or keyboard focus. The note is a pseudo-element at the control's own
    place (no offsets), nudged just below it, so nothing in the row moves. */
-#next-sort-body [data-z56-unwired]::after {
+:is(#next-sort-body, #next-sort-toolbar, #next-sort-status) [data-z56-unwired]::after {
   content: "Not available yet";
   display: none;
   position: absolute;
@@ -45,7 +45,18 @@
   white-space: nowrap;
   pointer-events: none;
 }
-#next-sort-body [data-z56-unwired]:hover::after,
-#next-sort-body [data-z56-unwired]:focus-visible::after {
+:is(#next-sort-body, #next-sort-toolbar, #next-sort-status) [data-z56-unwired]:hover::after,
+:is(#next-sort-body, #next-sort-toolbar, #next-sort-status) [data-z56-unwired]:focus-visible::after {
   display: block;
+}
+
+/* Keep the bottom status line's note inside the frame. */
+#next-sort-status [data-z56-unwired]::after { transform: translateY(-28px); }
+#next-z11-row2 [data-oback]:focus-visible {
+  outline: 2px solid #f4e1b9;
+  outline-offset: 2px;
+}
+:is(#next-sort-toolbar, #next-sort-status) [data-z56-unwired]:focus-visible {
+  outline: 2px solid var(--gold, #c49b50);
+  outline-offset: 2px;
 }

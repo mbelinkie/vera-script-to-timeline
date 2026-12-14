@@ -88,3 +88,179 @@ test("both lifted chrome variants bind every slot at each viewport without sampl
     assert.equal(text(renderSortBack(doc, viewport)), "← Back to script");
   }
 });
+
+const { decorateSortRows, createSortNavigation, consumeSortFocus, mountSortChrome } =
+  await import("../../packages/project-service-host/browser/next/z56-sorting.js");
+const { renderRow2 } = await import("../../packages/project-service-host/browser/next/z11-row2.js");
+
+function fakeDom() {
+  const walk = node => [node, ...(node.children ?? []).flatMap(walk)];
+  const document = { createTextNode: text => ({ text }), getElementById: id => walk(frame).find(n => n.id === id) };
+  document.createElementNS = (_ns, tag) => {
+    const styles = new Map(), listeners = new Map();
+    const node = {
+      ownerDocument: document, tag, attrs: {}, children: [], listeners,
+      style: {
+        getPropertyValue: key => styles.get(key)?.[0] ?? "",
+        getPropertyPriority: key => styles.get(key)?.[1] ?? "",
+        setProperty: (key, value, priority = "") => styles.set(key, [value, priority]),
+        removeProperty: key => styles.delete(key),
+      },
+      setAttribute(key, value) { this.attrs[key] = value; },
+      getAttribute(key) { return this.attrs[key] ?? null; },
+      hasAttribute(key) { return Object.hasOwn(this.attrs, key); },
+      removeAttribute(key) { delete this.attrs[key]; },
+      append(child) { child.parent = this; this.children.push(child); },
+      remove() { if (this.parent) { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; } },
+      before(other) { other.parent = this.parent; this.parent.children.splice(this.parent.children.indexOf(this), 0, other); },
+      after(other) { other.parent = this.parent; this.parent.children.splice(this.parent.children.indexOf(this) + 1, 0, other); },
+      replaceWith(other) { this.before(other); this.remove(); },
+      querySelectorAll(selector) {
+        const attr = /^\[([^\]]+)\]$/u.exec(selector)?.[1];
+        return walk(this).slice(1).filter(n => attr ? Object.hasOwn(n.attrs ?? {}, attr) : n.tag === selector);
+      },
+      closest(selector) { return this.hasAttribute(selector.slice(1, -1)) ? this : null; },
+      addEventListener(name, fn) { listeners.set(name, fn); },
+      removeEventListener(name, fn) { if (listeners.get(name) === fn) listeners.delete(name); },
+      focus() { document.activeElement = this; },
+    };
+    return node;
+  };
+  const frame = document.createElementNS("", "div");
+  const make = (id, parent = frame) => { const node = document.createElementNS("", "div"); node.id = id; parent.append(node); return node; };
+  return { document, frame, make };
+}
+const savedAs = role => ({ head: { document: {} }, headerContext: { role } });
+
+test("row2 decorates only authorized sorting, removes normal-only controls and preserves tabs/counts", () => {
+  const { document, make } = fakeDom();
+  const counts = { library: null, stash: 7, comments: 2, contributions: null };
+  const host = make("row2");
+  for (const role of ["editor", "producer", "viewer", "researcher"]) {
+    for (const viewport of ["1280x800", "1024x768"]) {
+      for (const sorting of [false, true]) {
+        const row = renderRow2(document, viewport, role === "viewer" ? "role-viewer" : "default", counts);
+        host.append(row);
+        decorateSortRows(host, savedAs(role), sorting, viewport);
+        decorateSortRows(host, savedAs(role), sorting, viewport);
+        const permitted = ["editor", "producer"].includes(role);
+        const query = marker => row.querySelectorAll("[" + marker + "]");
+        assert.equal(query("data-otosort").length, Number(permitted && !sorting));
+        assert.equal(query("data-oback").length, Number(permitted && sorting));
+        assert.equal(query("data-stash-btn").length, 1);
+        assert.equal(query("data-cmt-view-btn").length, 1);
+        assert.equal(query("data-foot-btn").length, Number(!(permitted && sorting)));
+        assert.equal(query("data-topundo").length, Number(!(permitted && sorting)));
+        if (permitted && !sorting) assert.equal(query("data-otosort")[0].getAttribute("data-z56-sort"), "");
+        if (permitted && sorting) assert.equal(query("data-oback")[0].getAttribute("data-df-variant"), viewport);
+        row.remove();
+      }
+    }
+  }
+});
+
+test("Back uses exact inverse destination, ignores double activation and consumes focus once", () => {
+  const href = "https://example.test/next/?project=p&z11-state=stash#row";
+  const store = new Map(), navigated = [];
+  const view = {
+    location: { href: sortingAddress(href), replace: url => navigated.push(url), assign: url => navigated.push(url) },
+    sessionStorage: { getItem: key => store.get(key), setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key) },
+  };
+  const back = { target: { closest: selector => selector === "[data-oback]" ? {} : null } };
+  createSortNavigation(view, savedAs("viewer"), true)(back);
+  const navigate = createSortNavigation(view, savedAs("editor"), true);
+  navigate(back); navigate(back);
+  assert.deepEqual(navigated, [href]);
+  view.location.href = href;
+  let focused = 0;
+  const button = { focus: () => focused++ };
+  assert.equal(consumeSortFocus(view, button), true);
+  assert.equal(consumeSortFocus(view, button), false);
+  assert.equal(focused, 1);
+  view.location.href = sortingAddress(href);
+  createSortNavigation(view, savedAs("producer"), true)(back);
+  view.location.href = href.replace("project=p", "project=q");
+  assert.equal(consumeSortFocus(view, button), false);
+  view.location.href = href;
+  assert.equal(consumeSortFocus(view, button), false);
+  view.location.href = sortingAddress(href);
+  Object.defineProperty(view, "sessionStorage", { get() { throw Error("denied"); } });
+  createSortNavigation(view, savedAs("editor"), true)(back);
+  assert.equal(navigated.at(-1), href);
+});
+
+test("chrome brackets the body, restores hidden nodes on dispose and reacquires replacement shell", () => {
+  const { document, frame, make } = fakeDom();
+  make("header");
+  let row = make("next-body-row"), script = make("next-script-panel", row), footer = make("next-footer");
+  script.style.setProperty("display", "grid", "important");
+  let chrome = mountSortChrome(document, "1280x800");
+  assert.deepEqual(frame.children.map(n => n.id), ["header", "next-sort-toolbar", "next-body-row", "next-footer", "next-sort-status"]);
+  assert.equal(script.style.getPropertyValue("display"), "none");
+  assert.equal(footer.style.getPropertyValue("display"), "none");
+  const oldScript = script, oldFooter = footer, oldToolbar = chrome.toolbar;
+  row.remove(); footer.remove();
+  row = make("next-body-row"); script = make("next-script-panel", row); footer = make("next-footer");
+  chrome.dispose();
+  assert.equal(oldScript.style.getPropertyValue("display"), "grid");
+  assert.equal(oldScript.style.getPropertyPriority("display"), "important");
+  assert.equal(oldFooter.style.getPropertyValue("display"), "");
+  assert.equal(oldToolbar.listeners.size, 0);
+  chrome = mountSortChrome(document, "1024x768", { changedIds: ["x"], undoDepth: 1, statusUndo: true });
+  assert.equal(chrome.toolbar.getAttribute("data-df-variant"), "1024x768");
+  for (const root of [chrome.toolbar, chrome.status]) {
+    assert.ok(root.querySelectorAll("button").length);
+    for (const button of root.querySelectorAll("button")) {
+      assert.equal(button.getAttribute("data-z56-unwired"), "");
+      for (const [type, key] of [["click"], ["keydown", "Enter"], ["keyup", " "], ["keydown", "Tab"]]) {
+        let prevented = false, stopped = false;
+        root.listeners.get(type)({ type, key, target: button, preventDefault: () => { prevented = true; }, stopPropagation: () => { stopped = true; } });
+        assert.equal(prevented, key !== "Tab");
+        assert.equal(stopped, key !== "Tab");
+      }
+    }
+  }
+  chrome.dispose();
+  assert.equal(script.style.getPropertyValue("display"), "");
+  assert.equal(footer.style.getPropertyValue("display"), "");
+  assert.deepEqual(frame.children.map(n => n.id), ["header", "next-body-row", "next-footer"]);
+});
+
+test("row2 region carries exact Back focus across resize without stealing other focus", async () => {
+  const { default: row2Region } = await import("../../packages/project-service-host/browser/next/20-z11-row2.region.js");
+  const { document, make } = fakeDom();
+  const host = make("row2"), outside = make("outside");
+  host.contains = node => { for (let p = node; p; p = p.parent) if (p === host) return true; return false; };
+  host.replaceChildren = (...nodes) => {
+    if (host.contains(document.activeElement)) document.activeElement = outside;
+    for (const child of [...host.children]) child.remove();
+    for (const node of nodes) host.append(node);
+  };
+  const href = "https://example.test/next/?project=p&z11-state=stash";
+  const store = new Map();
+  document.defaultView = {
+    location: { href: sortingAddress(href), replace() {} },
+    sessionStorage: { getItem: key => store.get(key), setItem: (key, value) => store.set(key, value), removeItem: key => store.delete(key) },
+  };
+  const savedProject = { ...savedAs("editor"), project: { projectId: "p" }, libraryBadgeCounts: null };
+  createSortNavigation(document.defaultView, savedProject, true)({ target: { closest: () => ({}) } });
+  document.defaultView.location.href = href;
+  const callbacks = new Set(), dispose = [];
+  const compact = {
+    matches: false, addEventListener: (_name, fn) => callbacks.add(fn),
+    removeEventListener: (_name, fn) => callbacks.delete(fn),
+  };
+  row2Region.mount({ savedProject, document, compact, params: new URL(href).searchParams,
+    requireSlot: () => host, defer: fn => dispose.push(fn) });
+  const sort = () => host.querySelectorAll("[data-otosort]")[0];
+  assert.equal(document.activeElement, sort());
+  compact.matches = true;
+  for (const callback of callbacks) callback();
+  assert.equal(document.activeElement, sort());
+  outside.focus();
+  compact.matches = false;
+  for (const callback of callbacks) callback();
+  assert.equal(document.activeElement, outside);
+  for (const cleanup of dispose.reverse()) cleanup();
+  assert.equal(callbacks.size, 0);
+});

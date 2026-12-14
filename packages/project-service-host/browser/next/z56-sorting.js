@@ -18,6 +18,8 @@ import * as tileMore from "./z56-sort-tile-more.generated.js";
 import { instantiate as tabpanelShell } from "./z56-sort-tabpanel.generated.js";
 import { instantiate as pageShell } from "./z56-sort-page.generated.js";
 import { instantiate as bodyShell } from "./z56-sort-body.generated.js";
+import { renderSortBack, renderSortToolbar, renderSortStatus } from "./z56-sort-bar.js";
+import { canSort, scriptAddress } from "./z56-sort-bar-model.js";
 import { laterReserve, rowCount, rowExcerpt, rowName, sortTiles, sortingView } from "./z56-sort-model.js";
 
 export const z56Templates = [headOpen, headCollapsed, rowSplit, rowLater, rowFootage, rowOnce, rowVisualOnly,
@@ -31,13 +33,96 @@ export function sortingAddress(href) {
   return url.href;
 }
 
-/** Row 2's Sort rows, wired: it opens the Sorting list. Re-applied after every row 2 render. */
-export function decorateSortRows(root) {
-  // `root` is row 2's host; the rendered row is its child.
-  for (const button of [...root.children].flatMap(row => [...row.querySelectorAll("[data-otosort]")])) {
-    button.removeAttribute("data-z11-unwired");
-    button.setAttribute("data-z56-sort", "");
+// Row 2 is regenerated on resize and count arrival. The address is not permission.
+export function decorateSortRows(root, savedProject, sorting, viewport) {
+  const row = root.children[0];
+  if (!row) return;
+  const sort = row.querySelectorAll("[data-otosort]")[0];
+  if (!canSort(savedProject)) { sort?.remove(); return; }
+  if (!sorting) {
+    if (!sort) return;
+    sort.removeAttribute("data-z11-unwired");
+    sort.setAttribute("data-z56-sort", "");
+    return;
   }
+  if (!sort) return; // already decorated
+  sort.replaceWith(renderSortBack(root.ownerDocument, viewport));
+  for (const marker of ["data-topundo", "data-r32hist-btn", "data-cxbtn", "data-foot-btn", "data-r32build-btn"]) {
+    for (const element of row.querySelectorAll("[" + marker + "]")) element.remove();
+  }
+  // r36's normal-only dividers flank History and Build; retain the flex spacer.
+  for (const element of [...row.children]) {
+    if (["0.2", "0.7"].includes(element.getAttribute("data-df-node"))) element.remove();
+  }
+}
+
+const focusKey = "vera.next.sort-back-focus";
+export function consumeSortFocus(view, button) {
+  if (!button) return false;
+  try {
+    const destination = view.sessionStorage.getItem(focusKey);
+    view.sessionStorage.removeItem(focusKey);
+    if (destination !== view.location.href) return false;
+  } catch { return false; }
+  button.focus({ preventScroll: true });
+  return true;
+}
+
+export function createSortNavigation(view, savedProject, sorting) {
+  let leaving = false;
+  return event => {
+    if (!canSort(savedProject) || leaving) return;
+    const selector = sorting ? "[data-oback]" : "[data-otosort][data-z56-sort]";
+    if (!event.target.closest?.(selector)) return;
+    const href = view.location.href;
+    if (sortingRequested(new URL(href).searchParams) !== sorting) return;
+    leaving = true;
+    if (sorting) {
+      const destination = scriptAddress(href);
+      try { view.sessionStorage.setItem(focusKey, destination); } catch { /* Navigation still works. */ }
+      view.location.replace(destination);
+    } else view.location.assign(sortingAddress(href));
+  };
+}
+
+// Frame siblings, outside the scroller. Restore exactly the inline displays
+// borrowed, even if the shell has already replaced those elements on resize.
+export function mountSortChrome(document, viewport, delta) {
+  const script = document.getElementById("next-script-panel");
+  const row = document.getElementById("next-body-row");
+  const footer = document.getElementById("next-footer");
+  if (!script || !row || !footer) throw Error("Missing Sorting shell");
+  const toolbar = renderSortToolbar(document, viewport, delta);
+  const status = renderSortStatus(document, viewport, delta);
+  const hide = node => {
+    const value = node.style.getPropertyValue("display");
+    const priority = node.style.getPropertyPriority("display");
+    node.style.setProperty("display", "none");
+    return () => value ? node.style.setProperty("display", value, priority) : node.style.removeProperty("display");
+  };
+  const restoreScript = hide(script), restoreFooter = hide(footer);
+  row.before(toolbar);
+  footer.after(status);
+  const disposeToolbar = guardSortChrome(toolbar), disposeStatus = guardSortChrome(status);
+  return { toolbar, status, dispose() {
+    disposeToolbar(); disposeStatus();
+    toolbar.remove(); status.remove();
+    restoreScript(); restoreFooter();
+  } };
+}
+
+// Buttons stay focusable, including aria-disabled ones. Block native and
+// delegated activation, without changing the captured enabled appearance.
+export function guardSortChrome(root) {
+  for (const control of root.querySelectorAll("button")) control.setAttribute("data-z56-unwired", "");
+  const stop = event => {
+    if (!event.target.closest?.("[data-z56-unwired]")) return;
+    if (event.type !== "click" && !["Enter", " "].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  for (const name of ["click", "keydown", "keyup"]) root.addEventListener(name, stop);
+  return () => { for (const name of ["click", "keydown", "keyup"]) root.removeEventListener(name, stop); };
 }
 
 const markers = ["data-orow", "data-ogutter", "data-oselmark", "data-ohandle", "data-oslot", "data-obody", "data-otext",
