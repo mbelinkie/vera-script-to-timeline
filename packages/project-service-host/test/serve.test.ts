@@ -3773,6 +3773,105 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     h.fake.state.selectionOverride = range(1550, 1600);
   }
 
+  it.each([false, true])("describes exact saved presentation timing with legacy offset=%s", async legacy => {
+    const cut = await pinnedCut(legacy);
+    const { h, f } = await overlapSetup({ trims: 1 }, cut.config, cut.proof.binding);
+    const row = f.trimmed[0]!;
+    const save = () => {
+      const saved = checkedDocument(f.doc, TIMELINE_PROJECT);
+      f.head.document = saved.document;
+      f.head.digest = saved.digest;
+      f.body.expectedDigest = saved.digest;
+    };
+    row.payload.audioPolicy = "full";
+    save();
+    h.fake.state.clipExtras = { version: OLD_VERSION };
+    confirmTranscript(h);
+    h.fake.state.selectionOverride = undefined;
+    const workspace = h.fake.state.transcriptOverride as { english: { tokens: unknown[] }; original?: unknown; transcriptVersionId: string };
+    const tokenId = researchId(919905);
+    workspace.english.tokens = [
+      { id: tokenId, segmentId: researchCandidate().selection.lastSegmentId,
+        startMs: 2010, endMs: 2040, text: "Again", alignmentStatus: "acoustic" },
+      { id: researchId(919906), segmentId: researchCandidate().selection.lastSegmentId,
+        startMs: 2100, endMs: 2150, text: "Again", alignmentStatus: "acoustic" },
+    ];
+    const post = () => h.read("research-media", { method: "POST", body: {
+      timelineProjectId: TIMELINE_PROJECT, expectedRevision: f.head.revision,
+      expectedDigest: f.head.digest, expectedRowEditRevision: f.body.expectedRowEditRevision,
+      clipRowId: row.id, action: "describe",
+    } });
+    const before = await cut.snapshot();
+    const first = await post();
+    expect(first.status).toBe(200);
+    expect(first.headers.get("cache-control")).toBe("no-store");
+    const result = await first.json() as {
+      transcriptTiming: { precision: unknown; entries: unknown };
+      presentationTiming: unknown;
+    };
+    expect(result).toMatchObject({ bound: true, savedRange: { startFrame: 1, durationFrames: 2 },
+      transcriptTiming: { precision: "word" } });
+    expect(Object.keys(result.transcriptTiming).sort()).toEqual(["entries", "precision"]);
+    expect(result.presentationTiming).toMatchObject(legacy
+      ? { status: "unavailable", reason: "missing_offset" }
+      : { status: "word", sourceTrackRole: "english_only", sourceBasis: {
+        playerRange: { start: { numerator: 37001, denominator: 24000 }, end: { numerator: 13001, denominator: 8000 } },
+        holds: [
+          { ref: { tokenId, transcriptVersionId: clock.transcriptVersionId },
+            acousticOnsetMs: 2010, visibleElapsed: { start: { numerator: 0, denominator: 1 }, end: { numerator: 1399, denominator: 24000 } } },
+          { ref: { tokenId: researchId(919906) }, acousticOnsetMs: 2100 },
+        ],
+      } });
+    expect(JSON.stringify(result)).not.toContain(cut.root);
+    if (!legacy) {
+      row.payload.audioPolicy = "mute";
+      save();
+      expect(await (await post()).json()).toMatchObject({ presentationTiming: {
+        status: "needs_choice", reason: "source_audio_not_full" } });
+      row.payload.audioPolicy = "full";
+      save();
+      workspace.original = { track: { id: researchId(919908) } };
+      expect(await (await post()).json()).toMatchObject({ presentationTiming: {
+        status: "needs_choice", reason: "distinct_original_track" } });
+      delete workspace.original;
+      const manifest = await readFile(cut.manifest);
+      await writeFile(cut.manifest, JSON.stringify({ ...JSON.parse(manifest.toString()), audioStartOffset: { numerator: 1, denominator: 2 } }));
+      expect(await (await post()).json()).toMatchObject({ transcriptTiming: { precision: "word" },
+        presentationTiming: { status: "unavailable", reason: "missing_offset" } });
+      await writeFile(cut.manifest, manifest);
+    }
+    const tokens = workspace.english.tokens;
+    workspace.english.tokens = [];
+    expect(await (await post()).json()).toMatchObject({ transcriptTiming: { precision: "cue" },
+      presentationTiming: { status: "cue_only" } });
+    workspace.english.tokens = tokens;
+    workspace.transcriptVersionId = researchId(919909);
+    expect(await (await post()).json()).toMatchObject({ transcriptTiming: null,
+      presentationTiming: { status: "unavailable", reason: "unmatched_transcript" } });
+    workspace.transcriptVersionId = clock.transcriptVersionId;
+    h.fake.state.clipStatus = 403;
+    expect((await post()).status).toBe(403);
+    h.fake.state.clipStatus = 0;
+    const confirm = h.fake.catalog.matchedCutTranscript.bind(h.fake.catalog);
+    h.fake.catalog.matchedCutTranscript = async (...args) => {
+      const verified = await confirm(...args);
+      h.fake.state.clipStatus = 403;
+      return verified;
+    };
+    expect((await post()).status).toBe(403);
+    h.fake.state.clipStatus = 0;
+    h.fake.catalog.matchedCutTranscript = confirm;
+    h.projects.mockResolvedValueOnce(Response.json(f.head))
+      .mockResolvedValueOnce(Response.json({ ...f.head, revision: 8 }));
+    expect((await post()).status).toBe(409);
+    row.frameBinding = { ...row.frameBinding!, mediaReferenceId: MEDIA };
+    row.payload.source = { kind: "media_reference", mediaReferenceId: MEDIA };
+    save();
+    expect((await post()).status).toBe(409);
+    expect(await cut.snapshot()).toEqual(before);
+    expect(h.projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
+  }, 120_000);
+
   it("counts two trims of a real older fractional-rate pinned cut, refuses tampered offset and preserves saved bytes and gates", async () => {
     const cut = await pinnedCut();
     const { h, f, candidateOf, read } = await overlapSetup({ trims: 2 }, cut.config, cut.proof.binding);
