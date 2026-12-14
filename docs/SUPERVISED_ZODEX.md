@@ -14,4 +14,8 @@ Claude independently reviews Zodex code on the final revision after CI. Use fres
 
 For visual changes, provide real app comparisons at the specified sizes. Preserve references, checks and locks. Matthew approves new differences. A Mac-capable agent verifies Mac-only behavior. Record outstanding acceptance on the issue and keep it open until satisfied.
 
-After the initial Research assignments [#97](https://github.com/mbelinkie/vera-research-video-clips/issues/97), [#264](https://github.com/mbelinkie/vera-research-video-clips/issues/264) and [#424](https://github.com/mbelinkie/vera-research-video-clips/issues/424), record findings, fix rounds, takeovers and outstanding evidence on [#267](https://github.com/mbelinkie/vera-research-video-clips/issues/267). Inspect the acceptance walk in #273 for the next confirmed gap. Route one independent slice at a time and leave final integration with the parent owner. Preserve unrelated queues.
+## Keep work moving
+
+At each check-in, aim for six eligible Research assignments waiting behind active builds. Prioritize the rebuilt [invited Research workflow](https://github.com/mbelinkie/vera-research-video-clips/issues/99) and the [local walkthrough](https://github.com/mbelinkie/vera-research-video-clips/issues/273). Replenish whenever a slot opens. Independent assignments can proceed while other work awaits review, Mac evidence or Producer decisions. Respect real dependencies, claims, holds and shared-file conflicts. Never invent work to fill a slot.
+
+Record review findings, fixes, handoffs and unresolved evidence per assignment. Report integration gaps on [Research #267](https://github.com/mbelinkie/vera-research-video-clips/issues/267). Tighten or pause only the affected scope when a pattern recurs. Claude owns final integration. Preserve other queues.
