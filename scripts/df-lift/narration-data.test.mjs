@@ -94,10 +94,11 @@ test("all lifted state/size combinations bind saved text and word IDs without co
       assert.equal(mount.children[0].attrs["data-df-lift"], "z21-prose-" + state);
       assert.equal(mount.children[0].attrs["data-df-variant"], size);
       assert.equal(mount.children[0].attrs["aria-readonly"], "true");
-      const words = elements(mount).filter(node => node.attrs["data-w"]);
-      assert.deepEqual(words.map(node => node.attrs["data-w"]), [...first.tokens, ...second.tokens].map(token => token.id));
-      assert.deepEqual(words.slice(0, 3).map(node => node.attrs["data-df-node"]), ["0.1.1.0", "0.0.1.0", "0.1.1.0"]);
-      assert.deepEqual(words.slice(4, 6).map(node => node.attrs["data-df-node"]), ["0.0.0.0", "0.0.0.0"]);
+      assert.equal(elements(mount).filter(node => node.attrs["data-w"]).length, 0);
+      const camera = mount.children[0].children[1];
+      assert.equal(camera.children[0].children[0].attrs["data-df-node"], "0.0.1.0");
+      assert.ok(elements(mount.children[1]).some(node =>
+        node.attrs["data-df-node"] === "0.0.0.0" && textOf(node).includes("[hold still]")));
       assert.ok(elements(mount).every(node => node.tag !== "button" && !Object.hasOwn(node.attrs, "contenteditable")));
       assert.equal(JSON.stringify(document), before);
     }
@@ -122,27 +123,13 @@ test("gaps take the preceding word's style; chunks change only with camera cover
   const paragraph = createNarrationRow(mockDocument, row, "1280x800", narrationTemplate(new URLSearchParams()), { runs });
   assert.equal(textOf(paragraph), text);
   assert.deepEqual(shape(paragraph), [
-    ["0.0", [
-      ["0.0.1.0.0:  ", "0.0.1.0:Across", "0.0.1.0.0: "],
-      ["0.0.1.0:the", "0.0.1.0.0: "],
-      ["0.0.1.0:channel.", "0.0.1.0.0: "],
-    ]],
-    ["0.1", [
-      ["0.1.1.0:A", "0.1.1.0.0: "],
-      ["0.1.1.0:ferry", "0.1.1.0.0: ", "0.0.0.0.0:["],
-      ["0.0.0.0:pause", "0.0.0.0.0:]", "0.0.0.0.0: "],
-      ["0.1.1.0:wakes.", "0.1.1.0.0: "],
-    ]],
-    ["0.0", [
-      ["0.0.1.0:Then", "0.0.1.0.0: "],
-      ["0.0.1.0:calm.", "0.0.1.0.0: "],
-    ]],
+    ["0.0", [["0.0.1.0:  Across the channel. "]]],
+    ["0.1", [["0.1.1.0:A ferry "], ["0.0.0.0:[pause] "], ["0.1.1.0:wakes. "]]],
+    ["0.0", [["0.0.1.0:Then calm. "]]],
   ]);
-  const wrappers = paragraph.children.flatMap(chunk => chunk.children.map(wrapper => wrapper.attrs["data-df-node"]));
-  assert.deepEqual(wrappers, ["0.0.1", "0.0.1", "0.0.1", "0.1.1", "0.1.1", "0.0.0", "0.1.1", "0.0.1", "0.0.1"]);
   // A row of only directions, or with no words, is one chunk of literal text.
   const plain = createNarrationRow(mockDocument, { id: "d", type: "direction", text: "[quiet] " }, "1280x800");
-  assert.deepEqual(shape(plain), [["0.0", [["0.0.0.0.0:[quiet] "]]]]);
+  assert.deepEqual(shape(plain), [["0.0", [["0.0.0.0:[quiet] "]]]]);
 });
 
 test("labels name the row by its words, and a Viewer gets r36's plain paragraph", () => {

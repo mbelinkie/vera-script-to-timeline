@@ -33,6 +33,13 @@ it("serves the independent shell, module, CSS and the bundled Inter faces withou
     expect(response?.status).toBe(200);
     expect(response?.headers.get("content-type")).toBe(mime + "; charset=utf-8");
   }
+  for (const [path, mime] of [["youtube-viewport.js", "text/javascript"],
+    ["youtube-viewport-model.js", "text/javascript"], ["youtube-viewport.css", "text/css"]]) {
+    const response = await get("/next/" + path);
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get("content-type")).toBe(mime + "; charset=utf-8");
+  }
+  expect((await get("/next/youtube-viewport.d.ts"))?.status).toBe(404);
   const redirect = await get("/next?project=synthetic");
   expect(redirect?.status).toBe(308);
   expect(redirect?.headers.get("location")).toBe("/next/?project=synthetic");

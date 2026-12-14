@@ -1,0 +1,16 @@
+export interface CameraCrop {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+}
+
+export interface CameraPagePoint {
+  readonly x: number;
+  readonly y: number;
+}
+
+export type CameraDragRole = "body" | "nw" | "ne" | "sw" | "se";
+
+/** Propose a change from the original crop and logical page points, or null for no edit. */
+export function proposedCrop(crop: CameraCrop, role: string | null | undefined,
+  start: CameraPagePoint, point: CameraPagePoint): CameraCrop | null;

@@ -9,10 +9,15 @@ const regions = JSON.parse(readFileSync(new URL("../../design/fidelity/regions.j
 const owned = regions.filter(stateHook.matches);
 test("Z32 measures actual whole roots in both sizes; viewer state explicitly unreachable", () => {
   assert.equal(owned.length,4);
-  const pairs=selectPairs(owned,{"1280x800":{},"1024x768":{}},{regions:owned.map(r=>r.id)});
-  assert.equal(pairs.length,8);
-  for(const {region} of pairs) {
-    assert.equal(region.status,"pending");
+  // #1463 locks the default still card; the measure tool only re-measures pending regions.
+  const locked=owned.filter(r=>r.status==="locked").map(r=>r.id).sort();
+  assert.deepEqual(locked,["s03.dfz-z32-still.default"]);
+  const pending=owned.filter(r=>r.status==="pending");
+  assert.equal(pending.length,3);
+  const pairs=selectPairs(pending,{"1280x800":{},"1024x768":{}},{regions:pending.map(r=>r.id)});
+  assert.equal(pairs.length,6);
+  assert.throws(()=>selectPairs(owned,{"1280x800":{}},{regions:locked}),/not a pending unique next-project region/);
+  for(const region of owned) {
     assert.match(region.design.selector,/^\[data-slot="[^"]+"\]$/);
     assert.match(region.app.selector,/^#z20-script > \[data-z20-block="[^"]+"\] > \[data-z20-mount="right"\] > \[data-z32-kind="[^"]+"\]/);
     const plan=resolveState(region,[stateHook]);
