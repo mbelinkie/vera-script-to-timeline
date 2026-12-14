@@ -1,0 +1,7 @@
+{
+  "commands": [
+    {"family": "z58-panel", "args": ["--design", "s03-r36", "--selector", "[data-cmt-panel]", "--rules", "2", "--stop-at", "[data-cmt-msgs]", "--stop-at", "[data-cmt-panel] > div:has(> [data-cmt-composer])"], "states": [{"name": "open", "args": ["--state", "s03.comments.reply", "--setup", "[{\"action\":\"click\",\"target\":{\"selector\":\"[data-cmt-msgs]\"}}]"]}, {"name": "resolved", "args": ["--state", "s03.comments.resolved"]}]},
+    {"family": "z58-message", "args": ["--design", "s03-r36", "--state", "s03.comments.resolved", "--rules", "2"], "states": [{"name": "person", "args": ["--selector", "[data-cmt-msgs] > div:nth-child(1)"]}, {"name": "system", "args": ["--selector", "[data-cmt-msgs] > div:nth-child(3)"]}]},
+    {"family": "z58-composer", "args": ["--design", "s03-r36", "--selector", "[data-cmt-panel] > div:has(> [data-cmt-composer])", "--rules", "2"], "states": [{"name": "open", "args": ["--state", "s03.comments.reply", "--setup", "[{\"action\":\"click\",\"target\":{\"selector\":\"[data-cmt-discard]\"}},{\"action\":\"click\",\"target\":{\"selector\":\"[data-cmt-msgs]\"}}]"]}, {"name": "reply", "args": ["--state", "s03.comments.reply"]}, {"name": "resolved", "args": ["--state", "s03.comments.resolved"]}]}
+  ]
+}

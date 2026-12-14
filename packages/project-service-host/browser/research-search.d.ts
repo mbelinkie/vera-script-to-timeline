@@ -52,7 +52,7 @@ export interface LoggedResearchSearchUsage {
   clipId?: string;
   itemId?: string;
   quoteId?: string;
-  scriptCount: number;
+  scriptCount: number | null;
   stashCount?: number;
 }
 
@@ -68,10 +68,10 @@ export interface LoggedResearchSearchFilters {
 }
 
 export type LoggedResearchLibraryResult<TClip, TQuote, TStill = never, TAudio = never> =
-  | { kind: "footage"; item: TClip & { itemId?: string } }
-  | { kind: "quote"; item: TQuote & { id?: string } }
-  | { kind: "still"; item: TStill & { id?: string } }
-  | { kind: "audio"; item: TAudio & { id?: string } };
+  | { usage: number | null; kind: "footage"; item: TClip & { itemId?: string } }
+  | { usage: number | null; kind: "quote"; item: TQuote & { id?: string } }
+  | { usage: number | null; kind: "still"; item: TStill & { id?: string } }
+  | { usage: number | null; kind: "audio"; item: TAudio & { id?: string } };
 
 export function filterLoggedResearchClips<T extends LoggedResearchSearchClip>(
   clips: readonly T[], usage: readonly LoggedResearchSearchUsage[], filters: LoggedResearchSearchFilters,
