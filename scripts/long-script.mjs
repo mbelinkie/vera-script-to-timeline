@@ -75,7 +75,6 @@ async function run(browser, host, session, size) {
   const cdp = await page.context().newCDPSession(page);
   const events = [];
   cdp.on("Tracing.dataCollected", ({ value }) => events.push(...value));
-  await cdp.send("Tracing.start", { categories: "devtools.timeline,blink.user_timing,v8.execute" });
   // "first" is the time from navigation until the loaded script itself is painted,
   // not the browser's first-paint (that is the "Loading project…" status line).
   await page.addInitScript(() => {
@@ -86,14 +85,22 @@ async function run(browser, host, session, size) {
       }
     }).observe(document, { subtree: true, attributes: true, attributeFilter: ["data-state"] });
   });
-  await page.goto(host.origin + "/next/?project=" + projectId);
-  await page.locator('#next-frame[data-state="ready"]').waitFor();
-  await page.waitForFunction(() => globalThis.dfPainted !== undefined);
+  // "first" is the median of three loads: one slow runner load measured 2.4 s where the
+  // same code measured 1.6 s on the runs before and after it.
+  const firstLoads = [];
+  for (let load = 0; load < 3; load++) {
+    if (load) await page.reload();
+    else await page.goto(host.origin + "/next/?project=" + projectId);
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await page.waitForFunction(() => globalThis.dfPainted !== undefined);
+    firstLoads.push(await page.evaluate(() => globalThis.dfPainted));
+  }
+  await cdp.send("Tracing.start", { categories: "devtools.timeline,blink.user_timing,v8.execute" });
   const row = script.activeDraft.blocks[size / 2];
   const prose = page.locator(`[data-prose="${row.id}"]`);
   await prose.evaluate(el => el.scrollIntoView({ block: "center" }));
   const frames = 61, passes = 5;
-  const first = await page.evaluate(async ({ count, passes }) => {
+  await page.evaluate(async ({ count, passes }) => {
     const scroller = document.querySelector("#next-page-scroller");
     const top = scroller.scrollTop;
     for (let pass = 0; pass < passes; pass++) {
@@ -112,7 +119,6 @@ async function run(browser, host, session, size) {
       if (e.ctrlKey && e.key === "z") performance.mark("df-undo");
     }, true);
     globalThis.readEdits = (await import("/next/app.js")).currentEdits;
-    return globalThis.dfPainted;
   }, { count: frames, passes });
   await page.evaluate(() => { globalThis.firstRow = document.querySelector("[data-prose]"); });
   await prose.focus();
@@ -139,7 +145,7 @@ async function run(browser, host, session, size) {
   await saved(row.text + "x");
   await page.close();
   if (process.env.DF_TRACE) await writeFile(process.env.DF_TRACE + size + ".json", JSON.stringify(events));
-  const result = { preserved, first, ...metrics(events, word.length, frames, passes) };
+  const result = { preserved, first: median(firstLoads), firstLoads, ...metrics(events, word.length, frames, passes) };
   console.log(size, result);
   return result;
 }
