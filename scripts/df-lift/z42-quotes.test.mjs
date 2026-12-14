@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdir, readFile } from "node:fs/promises";
-import { selectQuoteProject, projectQuoteCards, quoteUses } from "../../packages/project-service-host/browser/next/z42-quote-model.js";
+import { selectQuoteProject, projectQuoteCards, quoteUses, citationParts } from "../../packages/project-service-host/browser/next/z42-quote-model.js";
 import { readQuoteCatalog, authorizedQuoteCatalog } from "../../packages/project-service-host/browser/next/z42-catalog.js";
 import { renderQuoteCard, mountLibraryQuotes, quoteTemplates } from "../../packages/project-service-host/browser/next/z42-quotes.js";
 import region from "../../packages/project-service-host/browser/next/99-z42-quotes.region.js";
@@ -33,6 +33,25 @@ test("authorized quotes distinguish items sharing a source and deduplicate saved
     assert.equal(projectQuoteCards([quote, bad], doc, p), null);
   }
   assert.equal(projectQuoteCards([quote, quote], doc, p), null);
+});
+
+test("presentation uses actual subtype, safe logger and Unicode citation spans", () => {
+  const citationText = "A😀 Book. End";
+  const fields = { ...quote, citationText, italicSpan: { start: 1, end: 7 }, sourceKind: "offline",
+    sourceSubtype: "book", loggerName: " Dana Pell " };
+  const [card] = projectQuoteCards([fields], doc, p);
+  assert.equal(card.presentationKind, "book");
+  assert.deepEqual(card.citationParts, { before: "A", italic: "😀 Book", after: ". End" });
+  assert.equal(card.loggerName, "Dana Pell");
+  for (const [sourceKind, sourceSubtype, expected] of [["offline", "interview", "interview"],
+    ["web_page", "book", "article"], ["offline", "unknown", "unknown"], ["pdf", "book", "unknown"]]) {
+    const [next] = projectQuoteCards([{ ...fields, sourceKind, sourceSubtype, loggerName: p }], doc, p);
+    assert.equal(next.presentationKind, expected);
+    assert.equal(next.loggerName, null);
+  }
+  for (const invalid of [null, { start: -1, end: 2 }, { start: 1, end: 99 }, { start: 2, end: 2 }, { start: 0.5, end: 2 }]) {
+    assert.deepEqual(citationParts(citationText, invalid), { before: citationText, italic: "", after: "" });
+  }
 });
 
 test("word-only and box-only uses; Stash and explicitly foreign uses never counted", () => {
@@ -102,6 +121,7 @@ test("local and account authentication use only same-origin GET; denied account 
       calls.push({ path, opts });
       if (path === "/authoring/account") return account;
       if (path.endsWith("/projects")) return response({ projects });
+      if (path.includes("thumbnail")) return new Response(Uint8Array.of(1), { headers: { "content-type": "image/png" } });
       return response({ quotes: [quote], nextOffset: null });
     };
     const signal = new AbortController().signal;
@@ -117,12 +137,60 @@ test("local and account authentication use only same-origin GET; denied account 
       assert.equal(opts.headers["X-VERA-Authoring"], "1");
     }
     assert.equal(calls[1].opts.headers[mode === "local" ? "X-VERA-Session" : "X-VERA-CSRF"], mode === "local" ? "a".repeat(64) : "synthetic");
+    assert.equal((await result.readPicture(result.cards[0])).status, "available");
+    assert.equal(calls[3].opts.headers[mode === "local" ? "X-VERA-Session" : "X-VERA-CSRF"], mode === "local" ? "a".repeat(64) : "synthetic");
   }
   let calls = 0;
   const denied = await authorizedQuoteCatalog(saved, async () => { calls++; return { ok: false, status: 403, json: async () => ({ mode: "local" }) }; },
     "a".repeat(64), new AbortController().signal, () => true);
   assert.equal(denied.status, "unavailable");
   assert.equal(calls, 1);
+});
+
+test("versioned pictures use the authorized transport, reject invalid media and never publish stale bytes", async () => {
+  const controller = new AbortController(), calls = [];
+  let active = true, image = () => new Response(Uint8Array.of(1, 2, 3), { headers: { "content-type": "image/webp" } });
+  const request = async (path, opts) => {
+    calls.push({ path, opts });
+    if (path === "/authoring/account") return { status: 404, ok: false, json: async () => ({ mode: "local" }) };
+    if (path.endsWith("/projects")) return response({ projects });
+    if (path.includes("thumbnail")) return image();
+    return response({ quotes: [quote, { ...quote, itemId: second, itemVersion: 9 }], nextOffset: null });
+  };
+  const result = await authorizedQuoteCatalog(saved, request, "a".repeat(64), controller.signal, () => active);
+  const [card, otherCard] = result.cards;
+  const picture = await result.readPicture(otherCard);
+  assert.equal(picture.status, "available");
+  assert.equal(picture.blob.type, "image/webp");
+  assert.deepEqual([...new Uint8Array(await picture.blob.arrayBuffer())], [1, 2, 3]);
+  const { path, opts } = calls.at(-1);
+  assert.equal(path, `/authoring/research/${timeline}/projects/${p}/quotes/${second}/thumbnail?version=9`);
+  assert.equal(opts.headers["X-VERA-Session"], "a".repeat(64));
+  assert.equal(opts.redirect, "error");
+  assert.equal(opts.credentials, "same-origin");
+  assert.equal(opts.cache, "no-store");
+  const count = calls.length;
+  assert.deepEqual(await result.readPicture({ ...card }), { status: "unavailable" });
+  assert.equal(calls.length, count);
+  for (const bad of [() => new Response(null, { status: 403 }), () => new Response(null, { status: 409 }),
+    () => Response.json({ error: "research_quote_unavailable" }, { status: 404 }),
+    () => new Response("<svg/>", { headers: { "content-type": "image/svg+xml" } }),
+    () => new Response("x", { headers: { "content-type": "image/png", "content-length": "99999999" } }),
+    () => new Response("x", { headers: { "content-type": "image/png", "content-length": "2" } }),
+    () => new Response(null, { headers: { "content-type": "image/png" } }),
+    () => { throw new Error("private error"); }]) {
+    image = bad;
+    assert.deepEqual(await result.readPicture(card), { status: "unavailable" });
+  }
+  image = () => Response.json({ error: "research_quote_picture_unavailable" }, { status: 404 });
+  assert.deepEqual(await result.readPicture(card), { status: "missing" });
+  image = () => { active = false; return new Response("late", { headers: { "content-type": "image/png" } }); };
+  assert.deepEqual(await result.readPicture(card), { status: "unavailable" });
+  active = true;
+  controller.abort();
+  const before = calls.length;
+  assert.deepEqual(await result.readPicture(card), { status: "unavailable" });
+  assert.equal(calls.length, before);
 });
 
 class Node {

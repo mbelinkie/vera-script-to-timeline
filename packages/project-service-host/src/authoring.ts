@@ -751,10 +751,10 @@ function researchQuoteError(error: unknown): Response {
 
 type ResearchCatalogClip = Awaited<ReturnType<AuthoringResearchCatalog["clip"]>>;
 
-/** Optional enrichment only after the authorized clip read succeeds. Never cache roster data. */
+/** Optional enrichment only after the authorized catalog read succeeds. Never cache roster data. */
 async function currentResearchLoggerNames(catalog: AuthoringResearchCatalog, projectId: string,
-  clips: readonly ResearchCatalogClip[]): Promise<Map<string, string>> {
-  if (!catalog.members || !clips.some((clip) => clip.createdBy !== undefined)) return new Map();
+  loggerIds: readonly (string | undefined)[]): Promise<Map<string, string>> {
+  if (!catalog.members || !loggerIds.some((id) => id !== undefined)) return new Map();
   try {
     return new Map((await catalog.members(projectId)).map(({ userId, displayName }) =>
       [userId.toLowerCase(), displayName]));
@@ -1470,7 +1470,11 @@ export function createAuthoringHandler(
           }
           if (!research.catalog.quotes) return researchResponse(503, { error: "research_unavailable" });
           const { quotes, nextOffset } = await research.catalog.quotes(researchProjectId, researchNumber);
-          return researchResponse(200, { quotes: quotes.map(publicResearchQuote), nextOffset });
+          const names = await currentResearchLoggerNames(research.catalog, researchProjectId, quotes.map(({ logger }) => logger));
+          return researchResponse(200, { quotes: quotes.map((quote) => {
+            const loggerName = quote.logger === undefined ? undefined : boundedResearchMemberName(names.get(quote.logger.toLowerCase()));
+            return { ...publicResearchQuote(quote), ...(loggerName === undefined ? {} : { loggerName }) };
+          }), nextOffset });
         }
         if (stillRoute && researchNumber !== null) {
           const stillId = stillRoute[3];
@@ -1486,11 +1490,11 @@ export function createAuthoringHandler(
         }
         if (clipId) {
           const clip = await research.catalog.clip(researchProjectId, clipId);
-          const names = await currentResearchLoggerNames(research.catalog, researchProjectId, [clip]);
+          const names = await currentResearchLoggerNames(research.catalog, researchProjectId, [clip.createdBy]);
           return researchResponse(200, { clip: publicResearchClip(clip, names) });
         }
         const clips = await research.catalog.clips(researchProjectId);
-        const names = await currentResearchLoggerNames(research.catalog, researchProjectId, clips);
+        const names = await currentResearchLoggerNames(research.catalog, researchProjectId, clips.map(({ createdBy }) => createdBy));
         return researchResponse(200, { clips: clips.map((clip) => publicResearchClip(clip, names)) });
       } catch (error) {
         // Research's errors and headers can contain user data or credentials.
