@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -19,11 +20,12 @@ from PIL import Image, ImageCms, ImageOps
 from PIL import __version__ as PILLOW_VERSION
 
 from .build_compiler_bridge import invoke_bridge
-from .build_jobs import BuildJobError, publish_immutable_output
+from .build_jobs import BuildJobError, NeedsAction, publish_immutable_output
 from .build_stage_receipt import canonical_json, hash_file
 from .generated.contracts.compiler_dependencies_v2_schema import (
     OccurrenceMediaResolutionV2,
     PreparedMediaBindingV1,
+    PreparedStillBackgroundV1,
     RationalRate,
     RequestedPreparationRangeV1,
 )
@@ -60,6 +62,52 @@ Json = dict[str, Any]
 
 _LEGACY_STILL_INTERPRETATION = "one_png_frame_held_at_timeline_rate/v1"
 _NORMALIZED_STILL_INTERPRETATION = "one_normalized_png_frame_held_at_timeline_rate/v1"
+_SOLID_STILL_INTERPRETATION = "one_solid_contain_png_frame_held_at_timeline_rate/v1"
+
+
+def _validate_still_background(background: PreparedStillBackgroundV1) -> None:
+    if (
+        not isinstance(background, dict)
+        or set(background) != {"mode", "color", "width", "height"}
+        or background.get("mode") != "solid"
+        or not isinstance(background.get("color"), str)
+        or re.fullmatch(r"#[0-9a-f]{6}", background["color"]) is None
+        or type(background.get("width")) is not int
+        or type(background.get("height")) is not int
+        or not 1 <= background["width"] <= MAX_STILL_EDGE
+        or not 1 <= background["height"] <= MAX_STILL_EDGE
+        or background["width"] * background["height"] > MAX_STILL_PIXELS
+    ):
+        raise MediaPreparationError("invalid_still_background", "invalid solid canvas")
+
+
+def _solid_contain(
+    image: Image.Image, background: PreparedStillBackgroundV1
+) -> Image.Image:
+    """Fit normalized RGB pixels, rounding half up, with odd padding at end."""
+    _validate_still_background(background)
+    width, height = background["width"], background["height"]
+    sw, sh = image.size
+    if sw * height >= sh * width:
+        size = (width, max(1, (2 * sh * width + sw) // (2 * sw)))
+    else:
+        size = (max(1, (2 * sw * height + sh) // (2 * sh)), height)
+    if image.size != size:
+        image = image.resize(size, Image.Resampling.LANCZOS)
+    canvas = Image.new("RGB", (width, height), background["color"])
+    canvas.paste(image, ((width - size[0]) // 2, (height - size[1]) // 2))
+    return canvas
+
+
+def _still_preparation_key(
+    inputs: Json, *, reuse_original: bool, background: PreparedStillBackgroundV1 | None
+) -> str:
+    """Finalize the versioned receipt inputs before hashing the preparation."""
+    if not reuse_original:
+        inputs["normalizerVersion"] = PILLOW_VERSION
+    if background is not None:
+        inputs["stillBackground"] = background
+    return identity_hash(inputs)
 
 
 def _still_probe(codec: str, width: int, height: int) -> Json:
@@ -136,7 +184,9 @@ def _image_orientation(raw: bytes, facts: DecodedMediaFacts, source_probe: Json)
     return orientation
 
 
-def _normalize_still(raw: bytes, destination: Path) -> None:
+def _normalize_still(
+    raw: bytes, destination: Path, background: PreparedStillBackgroundV1 | None = None
+) -> None:
     """Apply EXIF orientation and embedded color before encoding RGB PNG."""
     try:
         with Image.open(BytesIO(raw), formats=["PNG", "JPEG"]) as image:
@@ -167,6 +217,8 @@ def _normalize_still(raw: bytes, destination: Path) -> None:
                     raise MediaPreparationError(
                         "unsupported_profile", "still ICC profile conversion failed"
                     ) from error
+            if background is not None:
+                output = _solid_contain(output, background)
             output.info.clear()
             output.save(destination, format="PNG")
     except (OSError, ValueError) as error:
@@ -254,6 +306,7 @@ def prepare_still_media(
     authorization: PreparationAuthorization,
     tools: MediaTools | None = None,
     verify_only: bool = False,
+    still_background: PreparedStillBackgroundV1 | None = None,
 ) -> PreparedMedia:
     """Prepare one imported still while keeping the delivered asset strict RGB PNG."""
     tools = tools or MediaTools()
@@ -271,6 +324,8 @@ def prepare_still_media(
     ):
         raise MediaPreparationError("invalid_authorization", "invalid still policy")
 
+    if still_background is not None:
+        _validate_still_background(still_background)
     source = _assert_under(source_path, authorization.read_roots)
     target = rational(target_rate, positive=True)
     frame_time = Fraction(target.denominator, target.numerator)
@@ -386,7 +441,8 @@ def prepare_still_media(
         raise MediaPreparationError(
             "source_hash_mismatch", "PNG import facts or source bytes differ"
         )
-    if not strict_source and not authorization.allow_conversion:
+    reuse_original = strict_source and still_background is None
+    if not reuse_original and not authorization.allow_conversion:
         raise MediaPreparationError(
             "conversion_needed", "still requires normalization to strict RGB PNG"
         )
@@ -399,10 +455,13 @@ def prepare_still_media(
     }
     interpretation = (
         _LEGACY_STILL_INTERPRETATION
-        if strict_source
+        if reuse_original
         else _NORMALIZED_STILL_INTERPRETATION
     )
-    inputs = {
+    if still_background is not None:
+        interpretation = _SOLID_STILL_INTERPRETATION
+        displayed_size = (still_background["width"], still_background["height"])
+    inputs: Json = {
         "mediaReferenceId": descriptor["mediaReferenceId"],
         "sourceSnapshot": snapshot,
         "sourceFrameMap": frame_map,
@@ -414,9 +473,9 @@ def prepare_still_media(
         "stillInterpretation": interpretation,
         "authorizationReference": authorization.reference,
     }
-    if not strict_source:
-        inputs["normalizerVersion"] = PILLOW_VERSION
-    key = identity_hash(inputs)
+    key = _still_preparation_key(
+        inputs, reuse_original=reuse_original, background=still_background
+    )
     geometry = preparation_geometry(
         source_rate=target,
         target_rate=target,
@@ -440,7 +499,7 @@ def prepare_still_media(
     published = published_root / key.removeprefix("sha256:")
     receipt_path = _assert_under(published / "receipt.json", (root,))
     delivered_path = (
-        source if strict_source else _assert_under(published / "picture.png", (root,))
+        source if reuse_original else _assert_under(published / "picture.png", (root,))
     )
     reused = receipt_path.exists()
     if verify_only and not reused:
@@ -449,7 +508,7 @@ def prepare_still_media(
         root.mkdir(parents=True, exist_ok=True)
 
     output_bytes = None
-    if strict_source:
+    if reuse_original:
         delivered_hash, delivered_probe = source_hash, source_probe
     elif reused:
         if not delivered_path.is_file():
@@ -462,7 +521,7 @@ def prepare_still_media(
     else:
         with tempfile.TemporaryDirectory(prefix=".still-", dir=root) as attempt:
             temporary = Path(attempt) / "picture.png"
-            _normalize_still(raw, temporary)
+            _normalize_still(raw, temporary, still_background)
             delivered_hash, delivered_probe = _verify_still_output(
                 temporary, *displayed_size, tools
             )
@@ -472,7 +531,7 @@ def prepare_still_media(
         PreparedMediaBindingV1,
         {
             "requirementKey": key,
-            "mode": "verified_reuse" if strict_source else "derived_cfr",
+            "mode": "verified_reuse" if reuse_original else "derived_cfr",
             "originalSource": {
                 "mediaReferenceId": descriptor["mediaReferenceId"],
                 "contentHash": source_hash,
@@ -498,13 +557,13 @@ def prepare_still_media(
             "authorizationReference": authorization.reference,
             "artifactLocator": (
                 f"still:sha256:{source_hash.removeprefix('sha256:')}"
-                if strict_source
+                if reuse_original
                 else delivered_path.as_uri()
             ),
         },
     )
     commands: list[list[str]] = []
-    if not strict_source:
+    if not reuse_original:
         commands = [
             [
                 "Pillow",
@@ -514,6 +573,16 @@ def prepare_still_media(
                 "RGB PNG",
             ]
         ]
+        if still_background is not None:
+            binding["stillBackground"] = still_background
+            commands[0].extend(
+                [
+                    "solid contain LANCZOS centered/v1",
+                    still_background["color"],
+                    str(still_background["width"]),
+                    str(still_background["height"]),
+                ]
+            )
         binding["derivation"] = {
             "method": "cfr_sample/v1",
             "sourceHash": source_hash,
@@ -533,8 +602,10 @@ def prepare_still_media(
             "decodedFrameCount": 1,
         },
     }
-    if not strict_source:
+    if not reuse_original:
         evidence["orientation"] = orientation
+    if still_background is not None:
+        evidence["stillBackground"] = still_background
     record: Json = {
         "recordVersion": "authoring-media-preparation/v1",
         "requirementKey": key,
@@ -664,6 +735,91 @@ def compiler_media_needs(script: Path, dependencies: Json, media_root: Path) -> 
         return invoke_bridge("needs", script, plan_input).needs
 
 
+def refuse_blurred_background(dependencies: Json) -> None:
+    if (
+        dependencies.get("authoringDefaults", {}).get("imageBackground", {}).get("mode")
+        == "blurred_copy"
+    ):
+        raise NeedsAction(
+            "blurred background is not available yet; choose black or a solid color"
+        )
+
+
+def planned_still_backgrounds(
+    needs: Json,
+    dependencies: Json,
+    rows: list[tuple[Json, Json]],
+) -> dict[str, PreparedStillBackgroundV1]:
+    """Preflight all occurrences before any still is prepared.
+
+    Local still preparation replaces incoming keys, including null keys, so
+    compare both the incoming key and the actual base preparation identity.
+    """
+    refuse_blurred_background(dependencies)
+    frozen = dependencies.get("authoringDefaults", {}).get("imageBackground", {})
+    if frozen.get("mode") != "solid":
+        return {}
+    supported = {id(item) for item, _ in rows}
+    backgrounds: dict[str, PreparedStillBackgroundV1] = {}
+    groups: dict[tuple[str, str], bool] = {}
+
+    def check(group: tuple[str, str], solid: bool) -> None:
+        if group in groups and groups[group] != solid:
+            raise NeedsAction(
+                "an image is used both whole and filled; give it one framing"
+            )
+        groups[group] = solid
+
+    for item in needs["requirements"]:
+        intent = item.get("stillIntent", {})
+        if not isinstance(intent, dict) or (
+            id(item) in supported
+            and intent.get("framingPolicy") not in {"contain", "cover", "native"}
+        ):
+            raise BuildJobError("missing or invalid compiler still intent")
+        background = intent.get("background")
+        solid = intent.get("framingPolicy") == "contain"
+        if solid:
+            if set(intent) != {"framingPolicy", "background"} or background != frozen:
+                raise BuildJobError(
+                    "compiler still intent differs from frozen background"
+                )
+            if id(item) not in supported:
+                raise NeedsAction(
+                    "contained still requires a supported local image preparation"
+                )
+            canvas = cast(
+                PreparedStillBackgroundV1,
+                {
+                    **background,
+                    "width": dependencies["timeline"]["width"],
+                    "height": dependencies["timeline"]["height"],
+                },
+            )
+            _validate_still_background(canvas)
+            backgrounds[item["payloadId"]] = canvas
+        elif intent and (
+            set(intent) != {"framingPolicy"}
+            or intent.get("framingPolicy") not in {"cover", "native"}
+        ):
+            raise BuildJobError("unexpected background on non-contained still")
+        key = item.get("requirementKey")
+        if key is not None:
+            check(("incoming", key), solid)
+
+    for item, descriptor in rows:
+        base = identity_hash(
+            {
+                "mediaReferenceId": descriptor["mediaReferenceId"],
+                "sourceSnapshot": descriptor["sourceSnapshot"],
+                "sourceFrameMap": descriptor["sourceFrameMap"],
+                "requestedRange": item["requestedRange"],
+            }
+        )
+        check(("base", base), item["payloadId"] in backgrounds)
+    return backgrounds
+
+
 def prepare_still_inputs(
     needs: Json,
     dependencies: Json,
@@ -675,6 +831,7 @@ def prepare_still_inputs(
     report: Callable[[str], None] | None = None,
 ) -> dict[str, tuple[Path, PreparedMedia]]:
     """Bind selected project-local PNG stills using the compiler's exact ranges."""
+    refuse_blurred_background(dependencies)
     descriptors: dict[str, list[Json]] = {}
     for descriptor in dependencies["occurrenceResolutions"]:
         descriptors.setdefault(descriptor["payloadId"], []).append(descriptor)
@@ -686,6 +843,8 @@ def prepare_still_inputs(
     delivery: dict[str, tuple[Path, PreparedMedia]] = {}
     seen: set[str] = set()
     root = media_root / "Prepared Stills"
+    rows: list[tuple[Json, Json]] = []
+    sources: dict[str, Path] = {}
     for need in needs["requirements"]:
         payload_id = need["payloadId"]
         matches = descriptors.get(payload_id, [])
@@ -710,6 +869,13 @@ def prepare_still_inputs(
             raise ValueError(
                 "Local still does not cover the compiler's requested range"
             )
+        rows.append((need, descriptor))
+        sources[payload_id] = source
+
+    backgrounds = planned_still_backgrounds(needs, dependencies, rows)
+    for need, descriptor in rows:
+        payload_id = need["payloadId"]
+        source = sources[payload_id]
         if authorization is None:
             authorization = PreparationAuthorization(
                 "prep-media-project-local",
@@ -725,6 +891,7 @@ def prepare_still_inputs(
             cast(RationalRate, dependencies["timeline"]["frameRate"]),
             authorization=authorization,
             tools=tools,
+            still_background=backgrounds.get(payload_id),
         )
         binding = result.binding
         if binding != read_json_object(result.receipt_path)["binding"]:
