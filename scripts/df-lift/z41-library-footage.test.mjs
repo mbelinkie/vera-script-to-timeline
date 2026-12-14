@@ -234,6 +234,10 @@ test("r36 card text, labels, usage and no-picture thumbnail from the catalog; no
     if(count) assert.equal(content(root.querySelector("[data-fpill]")),count===1?"Used once":"Used 3 times");
     assert.equal(content(root.querySelector("[data-fplace]")),"Place in script…");
     assert.equal(root.querySelector("[data-fthumb]").attrs["data-z41-unwired"],"");
+    assert.equal(root.querySelector("[data-fthumb]").attrs.tabindex,"-1");
+    for (const n of walk(root).filter(n => n.tag === "button" && n !== root.querySelector("[data-fthumb]"))) {
+      assert.equal(n.attrs.tabindex, undefined, "native tab order for card controls");
+    }
     for(const n of walk(root)){
       if(n.tag==="button"){
         assert.equal(n.attrs.disabled,undefined);
@@ -268,4 +272,25 @@ test("the thumbnail's focus ring shows only on :focus-visible, not baked into th
   const css = await readFile(new URL("../../packages/project-service-host/browser/next/z41-library.css", import.meta.url), "utf8");
   assert.match(css, /\[data-z41-card\] \[data-fthumb\] \{\s*outline: 3px none rgb\(231, 228, 221\);\s*outline-offset: 0;\s*\}/);
   assert.match(css, /\[data-z41-card\] \[data-fthumb\]:focus-visible \{\s*outline: 2px solid #c49b50;\s*outline-offset: 2px;\s*\}/);
+});
+
+test("Z41 scoped keyboard ring, Place reveal and unavailable note stay modality-specific", async () => {
+  const css = await readFile(new URL("../../packages/project-service-host/browser/next/z41-library.css", import.meta.url), "utf8");
+  const rules = [...css.replace(/\/\*[\s\S]*?\*\//gu, "").matchAll(/([^{}]+)\{([^{}]+)\}/gu)]
+    .map(([, selector, declarations]) => [selector.trim(), declarations.trim()]);
+  const prefix = "#next-side-panel [data-z41-card] ";
+  const keyboard = prefix + ":is([data-ftitle], [data-flabfilter], [data-flabrm], [data-flabadd], [data-fpill]):focus-visible";
+  const place = prefix + "[data-fplace]:focus-visible";
+  const note = prefix + "[data-z41-unwired]:is(:hover, :not([data-fthumb]):focus-visible)";
+  const bySelector = new Map(rules);
+  for (const selector of [keyboard, place, prefix + "[data-fthumb]:focus-visible"]) {
+    assert.match(bySelector.get(selector) ?? "", /outline: 2px solid #c49b50;/u);
+    assert.match(bySelector.get(selector) ?? "", /outline-offset: [12]px;/u);
+  }
+  assert.match(bySelector.get(place) ?? "", /position: static;[\s\S]*height: 24px;[\s\S]*clip: auto;[\s\S]*overflow: visible;/u);
+  assert.match(bySelector.get(note + "::after") ?? "", /content: "Not available yet";/u);
+  assert.match(bySelector.get(note + "::after") ?? "", /pointer-events: none;/u);
+  assert.deepEqual(rules.filter(([, body]) => /outline: 2px solid|content: "Not available yet"/u.test(body))
+    .map(([selector]) => selector).sort(), [keyboard, place, prefix + "[data-fthumb]:focus-visible", note + "::after"].sort(),
+  "no unconditional keyboard ring or unavailable tooltip");
 });
