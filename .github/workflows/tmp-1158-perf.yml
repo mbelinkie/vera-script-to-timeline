@@ -13,16 +13,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: ./.github/actions/setup
         with:
           chromium: "true"
-      - name: DF-80 first paint with and without the z51 region, alternating
+      - name: DF-80 first paint, this branch versus its merged main, alternating
         run: |
-          R=packages/project-service-host/browser/next/97-z51-visual-menus.region.js
-          cp $R /tmp/z51.region.js
+          MAIN=80c069743d0db24b6d0d0f6e61737d85529a357d
+          git worktree add /tmp/main $MAIN
+          ln -s "$PWD/node_modules" /tmp/main/node_modules
           for i in 1 2 3; do
-            cp /tmp/z51.region.js $R
-            echo "::group::with z51 ($i)"; node scripts/long-script.mjs 2>&1 | grep -E "^(300|600) |first:" || true; echo "::endgroup::"
-            rm $R
-            echo "::group::without z51 ($i)"; node scripts/long-script.mjs 2>&1 | grep -E "^(300|600) |first:" || true; echo "::endgroup::"
+            echo "::group::branch ($i)"; node scripts/long-script.mjs 2>&1 | grep -E "^(300|600) |first:" || true; echo "::endgroup::"
+            echo "::group::main ($i)"; (cd /tmp/main && node scripts/long-script.mjs 2>&1 | grep -E "^(300|600) |first:" || true); echo "::endgroup::"
           done
