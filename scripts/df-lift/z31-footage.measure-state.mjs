@@ -25,7 +25,7 @@ export const stateHook = {
         if (signedIn) {
           const marker = args.page.locator(region.app.selector).locator("[data-cmt-marker]");
           assert.equal(await marker.count(), 1, "saved card thread marker");
-          assert.equal(await marker.innerText(), "1", "one saved script thread, not message or Research count");
+          assert.equal(await marker.innerText(), "❝ 1", "one saved script thread, not message or Research count");
         }
       },
     };

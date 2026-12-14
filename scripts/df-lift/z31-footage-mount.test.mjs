@@ -51,7 +51,7 @@ test("all six lifted templates bind real text and inert chrome at both sizes", (
   const cards = footageOccurrences(fixture().saved);
   for (const size of ["1280x800", "1024x768"]) {
     for (const role of ["producer", "viewer"]) {
-      for (const card of [cards[0], cards[1], { ...cards[1], commentCount: 3 }]) {
+      for (const card of [cards[0], cards[1], { ...cards[1], commentCount: 1 }, { ...cards[1], commentCount: 3 }]) {
         const node = createFootageCard(dom, card, size, role);
         assert.equal(node.getAttribute("data-df-lift"), footageTemplate(card, role).name);
         assert.equal(node.getAttribute("data-slot"), card.placementId);
@@ -62,6 +62,13 @@ test("all six lifted templates bind real text and inert chrome at both sizes", (
         assert.match(node.textContent, /Selected range unavailable/u);
         assert.equal(node.querySelectorAll("button").length, Number(role !== "viewer") + Number(card.commentCount > 0));
         assert.ok(node.querySelectorAll("button").every(b => b.hasAttribute("data-z31-unwired") && !b.hasAttribute("aria-disabled") && b.getAttribute("type") === "button"));
+        const marker = node.querySelector("[data-cmt-marker]");
+        if (card.commentCount > 0) {
+          assert.equal(marker.textContent, `❝ ${card.commentCount}`);
+          assert.equal(marker.getAttribute("aria-label"), card.commentCount === 1
+            ? "Visual · <saved> & literal. 1 comment. Opens in the Comments sidebar."
+            : "3 comment threads on this visual. Opens the discussion.");
+        } else assert.equal(marker, null);
         assert.equal(node.querySelector("[src]"), null);
         assert.equal(node.querySelector("[href]"), null);
       }
@@ -131,7 +138,7 @@ test("region reads only authorized exact-head card thread counts and loads the m
   Object.assign(dom, { addEventListener() {}, removeEventListener() {} });
   region.mount({ ...context, requireSlot: () => root, viewport: () => "1280x800", defer: f => disposals.push(f), onResize() {} });
   const marker = mounts[1].right.querySelector("[data-cmt-marker]");
-  assert.equal(marker.textContent, "2");
+  assert.equal(marker.textContent, "❝ 2");
   assert.match(marker.getAttribute("aria-label"), /^2 comment threads /);
   assert.equal(mounts[0].right.querySelector("[data-cmt-marker]"), null);
   disposals.reverse().forEach(f => f());
