@@ -105,6 +105,10 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(shown.length, 1, r.id);
       assert.equal(shown[0].open, !r.id.endsWith(".report-tip.default"), r.id);
       assert.equal(typeof plan.restore, "function");
+    } else if (r.id.startsWith("s03.dfz-z43-library.")) {
+      assert.equal(typeof plan.setup, "function");
+      assert.equal(typeof plan.restore, "function");
+      assert.match(plan.label, /authorized seed read variant/);
     } else if (r.app.selector !== "#next-z10-header [data-topline1]") assert.equal(plan.setup, undefined, r.id);
     if (r.app.selector === "#next-z10-header [data-topline1]") {
       assert.equal(typeof plan.setup, "function");

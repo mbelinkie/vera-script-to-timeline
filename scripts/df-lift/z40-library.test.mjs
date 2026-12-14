@@ -200,3 +200,25 @@ test("Z40 only mounts within an authorized saved project and respects the existi
   assert.equal(shouldMountLibrary(ctx("producer", "z11-state=stash")), false);
   assert.equal(shouldMountLibrary(ctx("producer", "z11-state=comments")), false);
 });
+
+test("only proven Library-wide empty hides filter chrome and both retained slots, including after resize", () => {
+  for (const status of ["empty", "media", null, "denied"]) {
+    const panel = document.createElementNS("", "aside");
+    const slots = new Map([["sidePanel", panel]]), resize = [];
+    let viewport = "1280x800";
+    mountLibrary({ document, slots, savedProject: { libraryStatus: status, headerContext: { role: "producer" } },
+      viewport: () => viewport, requireSlot: name => slots.get(name), defer() {}, onResize: fn => resize.push(fn) });
+    const footage = slots.get("libraryFootage"), quote = slots.get("libraryQuotes");
+    for (const size of ["1280x800", "1024x768", "1280x800"]) {
+      viewport = size;
+      resize.forEach(fn => fn());
+      assert.equal(slots.get("libraryFootage"), footage);
+      assert.equal(slots.get("libraryQuotes"), quote);
+      const filters = panel.querySelector("[data-fp-count]");
+      assert.ok(filters);
+      assert.equal(filters.parentElement.hasAttribute("data-z40-hidden"), status === "empty");
+      assert.equal(footage.hasAttribute("data-z40-hidden"), status === "empty");
+      if (status === "empty") assert.equal(quote.hasAttribute("data-z40-hidden"), true);
+    }
+  }
+});

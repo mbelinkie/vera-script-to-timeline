@@ -1,7 +1,8 @@
 import { instantiate as emptyTemplate } from "./z43-empty.generated.js";
 import { instantiate as mediaTemplate } from "./z43-media.generated.js";
 
-// Locked S03 r36 chrome, lifted as written (#1154 owns any rewording).
+// Locked S03 r36 chrome. TL1104 retires the old Research wording but supplies
+// no replacement empty-card copy; keep this transitional comparison pending.
 // Every generated slot is bound explicitly.
 const values = {
   empty: Object.freeze({
@@ -22,7 +23,9 @@ const values = {
 export function renderLibraryStatus(document, viewport, status) {
   if (status !== "empty" && status !== "media") return null;
   const root = (status === "empty" ? emptyTemplate : mediaTemplate)(document, viewport, values[status]);
-  // Read-only draft: the lifted button stays type=button with no handler or link.
+  // No implemented same-tab Research switch at this boundary. Use the
+  // existing Library hover/focus note, with no handler or link.
+  if (status === "empty") root.querySelector("button").setAttribute("data-z40-note", "");
   root.setAttribute("data-z43-status", status);
   return root;
 }

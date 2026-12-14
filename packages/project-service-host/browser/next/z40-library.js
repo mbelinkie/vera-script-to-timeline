@@ -74,7 +74,13 @@ export function mountLibrary(ctx) {
     const plan = planLibrary(filters, clips, quoteCards);
     for (const card of clips) toggle(card.node, !plan.footageShown.has(card.id));
     for (const card of quoteCards ?? []) toggle(card.node, !plan.quotesShown.has(card.id));
-    toggle(quoteList, !plan.quotesListOn);
+    // Z43 supplies positive evidence of a wholly empty authorized catalog.
+    // Retain the real list slots and hide only their chrome; a search with
+    // zero matches or an unread catalog is not a Library-wide empty state.
+    const empty = ctx.savedProject?.libraryStatus === "empty";
+    toggle(filterBlock, empty);
+    toggle(footageList, empty);
+    toggle(quoteList, empty || !plan.quotesListOn);
     const nodes = new Map(clips.map(card => [card.id, card.node]));
     const order = plan.footageOrder.map(id => nodes.get(id));
     const present = [...footageList.children].filter(node => node.hasAttribute("data-z41-card"));

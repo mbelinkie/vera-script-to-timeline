@@ -10,10 +10,12 @@ export function quotePage(body, projectId) {
   const next = body?.nextOffset;
   if (!validId(projectId) || !Array.isArray(quotes) ||
       !(next === null || (Number.isSafeInteger(next) && next > 0))) return null;
+  const seen = new Set();
   for (const quote of quotes) {
     if (!validId(quote?.itemId) || !validId(quote.researchProjectId) ||
         key(quote.researchProjectId) !== key(projectId) ||
-        !Number.isSafeInteger(quote.itemVersion) || quote.itemVersion < 1) return null;
+        !Number.isSafeInteger(quote.itemVersion) || quote.itemVersion < 1 || seen.has(key(quote.itemId))) return null;
+    seen.add(key(quote.itemId));
   }
   return { quotes, nextOffset: next };
 }
@@ -43,6 +45,8 @@ export async function readLibraryStatus(get, timelineId, footage) {
     const quotes = quotePage(await response.json(), footage.projectId);
     if (!quotes) return null;
     let pictureStatus = null;
+    // Z42 currently makes no thumbnail requests. Probe just the first listed
+    // quote; do not claim to have checked every picture in the catalog.
     const first = quotes.quotes[0];
     if (first) {
       const picture = await get(base + "/" + key(first.itemId) + "/thumbnail?version=" + first.itemVersion);

@@ -8,6 +8,8 @@ import { mountLibraryStatus, renderLibraryStatus } from "../../packages/project-
 import descriptor from "../../packages/project-service-host/browser/next/98-z43-library-states.region.js";
 import { readProjectSession } from "../../packages/project-service-host/browser/next/read-project.js";
 import footageDescriptor from "../../packages/project-service-host/browser/next/97-z41-library-footage.region.js";
+import { stateHook } from "./z43-library.measure-state.mjs";
+import { fixtureRoutes } from "./z43-library-fixtures.mjs";
 import { createRegionRuntime } from "../../packages/project-service-host/browser/next/region-runtime.js";
 
 const next = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
@@ -33,6 +35,7 @@ class Element {
   constructor(tag) { this.tag = tag; this.attrs = {}; this.children = []; this.parentNode = null; this.ownerDocument = fakeDocument; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return Object.hasOwn(this.attrs, k) ? this.attrs[k] : null; }
+  querySelector(tag) { return walk(this).slice(1).find(n => n.tag === tag) ?? null; }
   #adopt(child) { child.remove?.(); child.parentNode = this; return child; }
   append(...nodes) { for (const n of nodes) this.children.push(this.#adopt(n)); }
   prepend(...nodes) { this.children.unshift(...nodes.map(n => this.#adopt(n))); }
@@ -63,7 +66,7 @@ test("only positive catalog evidence makes a status; unknown is never empty", ()
   ]) assert.equal(libraryStatus(evidence), null, JSON.stringify(evidence));
   assert.deepEqual(quotePage({ quotes: [quote], nextOffset: null }, r), { quotes: [quote], nextOffset: null });
   for (const body of [null, {}, { quotes: [] }, { quotes: [], nextOffset: 0 }, { quotes: [{ ...quote, researchProjectId: s }], nextOffset: null },
-    { quotes: [{ ...quote, itemVersion: 0 }], nextOffset: null }, { quotes: [{ ...quote, itemId: "x" }], nextOffset: null }]) {
+    { quotes: [{ ...quote, itemVersion: 0 }], nextOffset: null }, { quotes: [quote, quote], nextOffset: null }, { quotes: [{ ...quote, itemId: "x" }], nextOffset: null }]) {
     assert.equal(quotePage(body, r), null, JSON.stringify(body));
   }
 });
@@ -173,7 +176,7 @@ test("ordered Library region reads share one catalog and respect actual sidebar 
     [research, research + "/" + r + "/clips", research + "/" + r + "/quotes"]);
 });
 
-test("Z43 manifest registers the two status cards as pending, seed-unreachable, never access-denied", async () => {
+test("Z43 manifest registers two real read-variant plans, never access-denied", async () => {
   const manifest = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z43.json", import.meta.url), "utf8"));
   const recipe = JSON.parse(await readFile(new URL("./regions/z43.lift.json", import.meta.url), "utf8"));
   const inputs = await loadFidelityInputs();
@@ -182,13 +185,14 @@ test("Z43 manifest registers the two status cards as pending, seed-unreachable, 
   assert.ok(!JSON.stringify(manifest).includes("denied"));
   for (const [index, region] of manifest.regions.entries()) {
     const name = region.id.split(".").at(-1);
-    assert.equal(region.status, "pending");
+    assert.ok(["pending", "locked"].includes(region.status));
     assert.equal(region.state, states[name].state);
     assert.deepEqual(region.viewports, viewports);
     assert.deepEqual(region.design, { selector: '[data-fpanel] [data-q30state="' + name + '"]' });
     assert.equal(region.app.selector, '#next-side-panel [data-fpanel] > [data-z43-status="' + name + '"]');
-    assert.ok(unreachableReason(region));
+    assert.equal(unreachableReason(region), null);
     assert.equal(resolveState(region, []), null);
+    assert.match(resolveState(region, [stateHook]).label, /authorized seed read variant/);
     assert.deepEqual(inputs.regions.regions.filter(entry => entry.id === region.id), [region]);
     const args = recipe.commands[index];
     assert.equal(args[args.indexOf("--name") + 1], "z43-" + name);
@@ -210,7 +214,7 @@ test("renderer binds every lifted slot with the locked copy at both sizes; the b
       assert.deepEqual(root.children.filter(c => c.tag).map(text), states[name].copy);
       for (const node of walk(root).filter(n => n.tag)) {
         assert.ok(Object.keys(node.attrs).every(k => !/^on|^href$|^src$/u.test(k)));
-        if (node.tag === "button") assert.equal(node.attrs.type, "button");
+        if (node.tag === "button") { assert.equal(node.attrs.type, "button"); assert.equal(node.attrs["data-z40-note"], ""); }
       }
     }
   }
@@ -250,4 +254,73 @@ test("mount leads the Z40 Library interior, follows resize, cleans up, and needs
   assert.equal(descriptor.id, "z43-library-states");
   assert.equal(descriptor.styleOrder, 143);
   assert.deepEqual(descriptor.styles, ["z43-empty.generated.css", "z43-media.generated.css"]);
+});
+
+test("Z43 fixture variants intercept only exact authorized seed reads and both quote pagination forms", async () => {
+  const origin = "http://localhost:1234";
+  const base = origin + "/authoring/research/" + t + "/projects/" + r;
+  const routes = fixtureRoutes(origin, t, r, "empty");
+  assert.equal(routes.length, 2);
+  for (const [path, expected] of [["/clips", true], ["/quotes", true], ["/quotes?offset=0", true],
+    ["/quotes?offset=50", true], ["/quotes?offset=x", false], ["/quotes/" + q + "/thumbnail?version=2", false]]) {
+    assert.equal(routes.some(([match]) => match(new URL(base + path))), expected, path);
+  }
+  for (const wrong of [base.replace(r, s) + "/quotes", base.replace(t, s) + "/clips",
+    base.replace(origin, "https://example.invalid") + "/quotes", origin + "/authoring/account"]) {
+    assert.equal(routes.some(([match]) => match(new URL(wrong))), false, wrong);
+  }
+  const media = fixtureRoutes(origin, t, r, "media");
+  assert.equal(media.length, 1);
+  assert.equal(media[0][0](new URL(base + "/quotes/" + q + "/thumbnail?version=2")), true);
+  assert.equal(media[0][0](new URL(base + "/quotes")), false);
+  for (const [name, status] of [["media", 503], ["missing", 404], ["denied", 403], ["pictureDenied", 403]]) {
+    const match = fixtureRoutes(origin, t, r, name).find(([matches]) => matches(new URL(base + "/quotes/" + q + "/thumbnail?version=2")));
+    const responses = [];
+    await match[1]({ fulfill: async body => responses.push(body) });
+    assert.equal(responses[0].status, status);
+  }
+  assert.throws(() => fixtureRoutes(origin, t, r, "fabricated"), /Unknown Z43 fixture/);
+});
+
+test("measurement setup installs isolated routes and restores the default on capture or setup failure", async () => {
+  const { withMeasurementState } = await import("./measure-region.mjs");
+  const manifest = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z43.json", import.meta.url), "utf8"));
+  for (const region of manifest.regions) {
+    const status = region.id.split(".").at(-1);
+    for (const failSetup of [false, true]) {
+      const plan = stateHook.plan(region), routes = [], navigation = [];
+      const url = "http://localhost:1234/next/?project=" + t;
+      const head = { digest: "saved" };
+      let current = null, first = true;
+      const page = {
+        url: () => url,
+        evaluate: async () => ({ project: { projectId: t }, head, libraryStatus: current, libraryFootage: footage([]) }),
+        route: async (...pair) => { routes.push(pair); },
+        unroute: async (...pair) => {
+          const index = routes.findIndex(([match, handler]) => match === pair[0] && handler === pair[1]);
+          assert.notEqual(index, -1);
+          routes.splice(index, 1);
+        },
+        goto: async href => {
+          assert.equal(href, url); navigation.push(href);
+          if (first && failSetup) { first = false; throw Error("setup navigation failed"); }
+          current = routes.length ? status : null;
+        },
+        locator: selector => ({
+          waitFor: async () => {},
+          count: async () => selector === "[data-z42-card]" ? Number(status === "media") : selector === "[data-z41-card]" ? 0 : 1,
+          getAttribute: async key => key === "data-df-lift" ? "z43-" + status : "1280x800",
+          isVisible: async () => false,
+          first: () => ({ getAttribute: async () => "authorized quote" }),
+        }),
+      };
+      await assert.rejects(withMeasurementState(plan, { page, viewport: "1280x800" }, async () => {
+        assert.ok(routes.length > 0);
+        throw Error("capture failed");
+      }), failSetup ? /setup navigation failed/ : /capture failed/);
+      assert.equal(routes.length, 0);
+      assert.equal(current, null);
+      assert.equal(navigation.length, 2);
+    }
+  }
 });
