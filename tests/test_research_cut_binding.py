@@ -29,6 +29,7 @@ from vera_timeline_agent.research_cut_binding import (
     cut_identity,
     read_cached_cut_clock,
     research_clip_folder,
+    verified_presentation_clock,
     verified_transcript_clock,
     verify_cut,
 )
@@ -264,6 +265,9 @@ def test_exact_cached_cut_clock_evidence(
                 verified_transcript_clock(folder, pin, cast(MediaInspection, media))
                 == record["transcriptClock"]
             )
+            assert verified_presentation_clock(
+                folder, pin, cast(MediaInspection, media)
+            ) == (record["transcriptClock"], None)
         return
     result = read_cached_cut_clock(root, IDENTITY, MediaTools())
     assert result["pin"] == pin
@@ -281,6 +285,10 @@ def test_exact_cached_cut_clock_evidence(
     assert result["transcriptClock"] == clock
     # Legacy captions are audio-relative and unaffected by bad or absent offset.
     assert verified_transcript_clock(folder, pin, cast(MediaInspection, media)) == clock
+    assert verified_presentation_clock(folder, pin, cast(MediaInspection, media)) == (
+        clock,
+        result["audioStartOffset"],
+    )
 
 
 def test_exact_cached_cut_clock_rejects_media_changed_during_probe(

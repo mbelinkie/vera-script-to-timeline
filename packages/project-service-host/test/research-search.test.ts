@@ -311,3 +311,14 @@ describe("verified Audio Library", () => {
     expect(researchAudioUsage({ rowAudioSpans: [span] }, [{ ...item, status: "unavailable" }])).toEqual([]);
   });
 });
+
+it("preserves partial totals as unknown and hides only confirmed uses", () => {
+  const usage = [
+    { researchProjectId: projectId, clipId: "a", scriptCount: null },
+    { researchProjectId: projectId, clipId: "b", scriptCount: 1 },
+  ];
+  expect(filterResearchLibraryItems(clips, [], usage, { projectId }))
+    .toMatchObject([{ item: { id: "a" }, usage: null }]);
+  expect(filterResearchLibraryItems(clips, [], usage, { projectId, showUsed: true }))
+    .toMatchObject([{ usage: 1 }, { usage: null }]);
+});

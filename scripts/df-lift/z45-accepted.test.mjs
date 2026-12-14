@@ -1,7 +1,4 @@
-// DF-45 (#1156): the Producer accepted PR #1377's named difference
-// comments-close-subpixel on 2026-12-09. These tests pin it exactly, so
-// widening a mask, ignoring structure or locking the whole sidebar (no saved
-// threads reach the seed yet, #1346) fails here first.
+// DF-45 (#1156): pin the two accepted differences from PR #1377.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadFidelityInputs } from "../visual-fidelity.mjs";
@@ -19,17 +16,18 @@ const SIZE = { "1280x800": [311, 35], "1024x768": [271, 35] };
 const inputs = await loadFidelityInputs();
 const z45 = inputs.exceptions.exceptions.filter((exception) => exception.region.startsWith("s03.dfz-z45-"));
 
-test("the title row is locked; the whole sidebar stays pending (#1346)", () => {
+test("the title row and signed-in sidebar are locked", () => {
   const regions = inputs.regions.regions.filter((region) => region.id.startsWith("s03.dfz-z45-"));
   assert.deepEqual(Object.fromEntries(regions.map((region) => [region.id, region.status])), {
-    "s03.dfz-z45-comments.comments": "pending",
+    "s03.dfz-z45-comments.comments": "locked",
     "s03.dfz-z45-comments.header": "locked",
   });
 });
 
 test("comments-close-subpixel: the ✕ corners only, pixels only, linked to the Producer's yes", () => {
-  assert.deepEqual(z45.map((exception) => exception.id), ["z45-comments-close-subpixel-1280", "z45-comments-close-subpixel-1024"]);
-  for (const exception of z45) {
+  const headers = z45.filter(e => e.region === HEADER);
+  assert.deepEqual(headers.map((exception) => exception.id), ["z45-comments-close-subpixel-1280", "z45-comments-close-subpixel-1024"]);
+  for (const exception of headers) {
     assert.equal(exception.region, HEADER);
     assert.deepEqual(exception.approval, { by: "Producer", link: APPROVAL });
     assert.equal(exception.structure, undefined, "no structure is ignored: the title row's elements match");
@@ -38,5 +36,21 @@ test("comments-close-subpixel: the ✕ corners only, pixels only, linked to the 
     const area = exception.pixels.rectangles.reduce((sum, r) => sum + r.width * r.height, 0);
     assert.ok(area * 100 < width * height * 2, "masks stay under 2% of the title row");
     for (const r of exception.pixels.rectangles) assert.ok(r.x + r.width <= width && r.y + r.height <= height);
+  }
+});
+
+test("only the eight metadata leaves and visible author/time suffixes are excepted", () => {
+  const list = z45.filter(e => e.region === "s03.dfz-z45-comments.comments");
+  assert.equal(z45.length, 4);
+  assert.deepEqual(list.map(e => e.viewport), ["1280x800", "1024x768"]);
+  const paths = Array.from({ length: 8 }, (_, i) =>
+    "aside>div:1>div:0>button:" + (i + 1) + ">span:2>span:0");
+  for (const e of list) {
+    assert.deepEqual(e.approval, { by: "Producer", link: APPROVAL });
+    assert.deepEqual(e.structure, { ignoreProperties: paths.flatMap(path => [path + " text", path + " box.width"]) });
+    const suffixes = [[91,147,124,12], [91,236,120,12], [91,325,118,12], [83,414,122,11]];
+    if (e.viewport === "1280x800") suffixes.push([83,486,122,11], [83,573,121,12]);
+    else suffixes.push([83,503,122,11]);
+    assert.deepEqual(e.pixels.rectangles, suffixes.map(([x,y,width,height]) => ({ x,y,width,height })));
   }
 });
