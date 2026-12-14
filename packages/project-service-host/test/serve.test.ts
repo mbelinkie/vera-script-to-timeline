@@ -4378,8 +4378,16 @@ it("fences saved YouTube gestures by role, exact request and current saved head"
       expectedSlotVersion: null, edit: { kind: "set_enabled", enabled: false } } };
   const request = (body: unknown) => post("youtube-presentation", body, sessionProof);
   denied = true;
+  const readsBeforeDenial = projects.mock.calls.length;
   expect((await request(input))?.status).toBe(403);
+  expect(projects.mock.calls.length).toBe(readsBeforeDenial);
   denied = false;
+  authorize.mockImplementationOnce(() => Promise.resolve());
+  authorize.mockImplementationOnce(() => Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
+  expect((await request(input))?.status).toBe(403);
+  projects.mockImplementationOnce(() => Promise.resolve(Response.json(head)));
+  projects.mockImplementationOnce(() => Promise.resolve(Response.json({ ...head, revision: head.revision + 1 })));
+  expect((await request(input))?.status).toBe(409);
   expect((await request({ ...input, expectedDigest: hash }))?.status).toBe(409);
   expect((await request({ ...input, evidence: {} }))?.status).toBe(400);
   expect((await request({ ...input, command: { ...input.command, capture: {} } }))?.status).toBe(400);
