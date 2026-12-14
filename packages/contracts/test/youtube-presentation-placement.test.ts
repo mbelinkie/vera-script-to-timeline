@@ -256,7 +256,9 @@ describe("exact source presentation resolver", () => {
     const before = structuredClone(s);
     expect(lookupWord(s.frames[0]!.last, timing().sourceBasis)).toEqual({ ok: false, reason });
     const result = adaptYouTubePresentationV2(s, timing());
-    expect(result).toMatchObject({ status: "review", issues: expect.arrayContaining([{ id: s.frames[0]!.id, edge: "last", reason }]) });
+    expect(result.status).toBe("review");
+    if (result.status !== "review") throw new Error("Expected review issues");
+    expect(result.issues).toContainEqual({ id: s.frames[0]!.id, edge: "last", reason });
     expect(result).not.toHaveProperty("input");
     expect(s).toEqual(before);
   });
@@ -264,9 +266,10 @@ describe("exact source presentation resolver", () => {
     const s = authored(), basis = timing();
     basis.sourceBasis.holds.push(structuredClone(basis.sourceBasis.holds[1]!));
     expect(lookupWord(word(1), basis.sourceBasis)).toEqual({ ok: false, reason: "ambiguous" });
-    expect(resolveYouTubePresentationV2(s, basis)).toMatchObject({ status: "review", issues: expect.arrayContaining([
-      { id: s.frames[0]!.id, edge: "last", reason: "ambiguous" },
-    ]) });
+    const result = resolveYouTubePresentationV2(s, basis);
+    expect(result.status).toBe("review");
+    if (result.status !== "review") throw new Error("Expected review issues");
+    expect(result.issues).toContainEqual({ id: s.frames[0]!.id, edge: "last", reason: "ambiguous" });
     const broken = timing();
     broken.sourceBasis.holds[3]!.loggedHold.end.denominator = 0;
     expect(resolveYouTubePresentationV2(s, broken)).toMatchObject({ status: "review" });

@@ -2927,7 +2927,7 @@ describe("YouTube presentation copy lifecycle", () => {
     const state = copied.attachedFootage!.clip.payload.youtubePresentation!;
     expect(state.frames[0]!.id).not.toBe(old.frames[0]!.id);
     expect(state.groups[0]!.id).not.toBe(old.groups[0]!.id);
-    expect(state.groups[0]!.boxes[0]!.id).not.toBe(old.groups[0]!.boxes[0]!.id);
+    expect(state.groups[0]!.boxes[0].id).not.toBe(old.groups[0]!.boxes[0].id);
     expect(state.frames[0]!.first).toEqual(word);
     expect(state.capture).toEqual(old.capture);
     expect(state.template).toEqual(old.template);
