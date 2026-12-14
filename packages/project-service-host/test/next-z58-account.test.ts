@@ -201,7 +201,6 @@ it("opens a saved discussion, keeps a draft, and posts a real reply at both size
           throw error;
         }
       }
-      if (process.env.Z58_REPLY_TRACE === "1") console.info("Z58 reply evidence", JSON.stringify([...trace.values()]));
       await panel.locator("[data-cmt-close]").click();
       // A resolved thread shows its status and the order it was resolved in.
       await panel.locator('[data-cmt-grp="res"]').click();
