@@ -39,7 +39,7 @@ export function expectedQuoteStates(report) {
 }
 
 async function assertCards(next, viewport, expected) {
-  const actual = await next.locator(selector).evaluateAll(nodes => nodes.map(node => ({
+  const actual = await next.locator(selector).evaluateAll(async nodes => Promise.all(nodes.map(async node => ({
     id: node.getAttribute("data-z42-card"), project: node.getAttribute("data-z42-project"),
     source: node.getAttribute("data-z42-source"), version: Number(node.getAttribute("data-z42-version")),
     text: node.querySelector("[data-q30excerpt]").textContent,
@@ -49,12 +49,28 @@ async function assertCards(next, viewport, expected) {
     variant: node.getAttribute("data-df-variant"), picture: node.getAttribute("data-z42-picture"),
     owner: node.parentElement.getAttribute("aria-label"),
     inert: [...node.querySelectorAll("button")].every(b => !b.disabled && b.getAttribute("aria-disabled") === "true" && !b.draggable),
-    pictureDecoded: [...node.querySelectorAll("img")].map(img =>
-      img.hasAttribute("data-z42-thumbnail") && img.src.startsWith("blob:") && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0),
+    pictureDecoded: await (async () => {
+      const span = node.querySelector("[data-q30cardpic]");
+      const background = span.style.backgroundImage;
+      if (!background) return false;
+      const match = /^url\("(blob:[^"]+)"\)$/u.exec(background);
+      const view = node.ownerDocument.defaultView;
+      const style = view.getComputedStyle(span);
+      const column = span.nextElementSibling;
+      if (!match || node.querySelector("img") || style.backgroundImage !== background ||
+          style.backgroundSize !== "cover" || !column ||
+          view.getComputedStyle(column).display !== "grid" ||
+          view.getComputedStyle(column).gap !== "3px") return false;
+      const image = new node.ownerDocument.defaultView.Image();
+      image.src = match[1];
+      await image.decode();
+      return image.naturalWidth > 0 && image.naturalHeight > 0;
+    })(),
+    extraImage: !!node.querySelector("img"),
     unsafe: !!node.querySelector("video, audio, iframe, a[href], [draggable=true]"),
-  })));
+  }))));
   assert.deepEqual(actual, expected.map(card => ({ ...card, variant: viewport,
-    pictureDecoded: card.picture === "available" ? [true] : [], owner: "Quotes", inert: true, unsafe: false })));
+    pictureDecoded: card.picture === "available", extraImage: false, owner: "Quotes", inert: true, unsafe: false })));
 }
 export default {
   id: "z42-quotes",
@@ -89,8 +105,11 @@ export default {
       assert.equal(q.sourceId, identity.sourceId);
       assert.equal(q.itemVersion, identity.version);
       assert.equal(savedUses(saved, q), identity.uses, "saved quote use, not inferred from the card");
+      if (q.sourceKind === "offline" && q.sourceSubtype === "interview") {
+        assert.equal(q.citationText, "Reyes, Tom.", "the seeded interview carries the approved author-only override");
+      }
       return { id: q.itemId, project: q.researchProjectId, source: q.sourceId, version: q.itemVersion,
-        text: q.displayText || q.text, speaker: [q.speakerName, q.speakerTitle].filter(Boolean).join(" · "),
+        text: q.displayText || q.text, speaker: [q.speakerName, q.speakerTitle].filter(Boolean).join(q.sourceKind === "offline" && q.sourceSubtype === "interview" ? ", " : " · "),
         citation: q.citationText || "", uses: identity.uses, picture: identity.picture };
     });
     assert.equal(new Set(state.expected.map(q => q.source)).size, 3, "two saved quotes share a source, not an identity");

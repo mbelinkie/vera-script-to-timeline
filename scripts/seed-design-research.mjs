@@ -139,7 +139,10 @@ export async function seedResearch(api, seed, mediaDirectory, { standin, variant
       sources[quote.art] = await api.call(person, `${base}/sources`, { body: { ...source, idempotencyKey: `df03:${quote.art}` } });
     }
     const content = { text: quote.text, ...(quote.who ? { speaker: quote.who } : {}),
-      ...(quote.role ? { speakerTitle: quote.role } : {}), ...(quote.loc ? { location: quote.loc } : {}) };
+      ...(quote.role ? { speakerTitle: quote.role } : {}), ...(quote.loc ? { location: quote.loc } : {}),
+      // The approved interview card uses the author-only citation. Keep the
+      // source bibliography intact; persist the fixture's explicit override.
+      ...(quote.cite === "interview" && quote.author ? { citationOverride: quote.author + "." } : {}) };
     const item = await api.call(person, `${base}/items`, { body: {
       kind: "quote", sourceId: sources[quote.art].id, idempotencyKey: `df03:${quote.id}`, content } });
     quotes[quote.id] = { id: item.id, version: item.version, sourceId: sources[quote.art].id };

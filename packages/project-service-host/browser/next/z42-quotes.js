@@ -36,7 +36,7 @@ function pictureCaption(picture, shared) {
   return "Picture unavailable";
 }
 
-export function renderQuoteCard(document, viewport, card, { picture = "unavailable", shared = false, image } = {}) {
+export function renderQuoteCard(document, viewport, card, { picture = "unavailable", shared = false, pictureUrl } = {}) {
   const template = quoteTemplate(card, picture, shared);
   const usage = card.useCount === 1 ? "Used once" : "Used " + card.useCount + " times";
   const citation = card.citationParts ?? { before: card.citation, italic: "", after: "" };
@@ -80,7 +80,11 @@ export function renderQuoteCard(document, viewport, card, { picture = "unavailab
       if (event.key === "Enter" || event.key === " ") suppress(event);
     });
   }
-  if (image && picture === "available") root.querySelector("[data-q30cardpic]").append(image);
+  if (picture === "available" && typeof pictureUrl === "string" && pictureUrl.startsWith("blob:")) {
+    // CSSOM assignment of the locally created, decoded Blob URL; do not insert
+    // an extra image node or use a URL supplied by the catalog.
+    root.querySelector("[data-q30cardpic]").style.backgroundImage = "url(" + JSON.stringify(pictureUrl) + ")";
+  }
   for (const [key, value] of Object.entries({
     "data-z42-card": card.itemId, "data-z42-project": card.projectId,
     "data-z42-source": card.sourceId, "data-z42-version": card.itemVersion,
@@ -106,7 +110,6 @@ async function decodePicture(document, blob, signal, current) {
     image = document.createElementNS("http://www.w3.org/1999/xhtml", "img");
     image.setAttribute("alt", "");
     image.setAttribute("draggable", "false");
-    image.setAttribute("data-z42-thumbnail", "");
     image.setAttribute("src", url);
     const stop = new Promise((_, reject) => {
       onAbort = () => reject(new Error("Picture cancelled"));
@@ -118,7 +121,7 @@ async function decodePicture(document, blob, signal, current) {
       release();
       return null;
     }
-    return { image, release };
+    return { url, release };
   } catch {
     release();
     return null;
@@ -196,7 +199,7 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
             if (!current()) { decoded.release(); return; }
             pictures.add(decoded);
             entry.picture = "available";
-            entry.image = decoded.image;
+            entry.pictureUrl = decoded.url;
           }
         } catch { /* Keep the quote and the unavailable cue. */ }
       }

@@ -203,7 +203,7 @@ test("versioned pictures use the authorized transport, reject invalid media and 
 });
 
 class Node {
-  constructor(tag, value = "") { this.tag = tag; this.value = value; this.attrs = {}; this.children = []; this.listeners = new Map(); }
+  constructor(tag, value = "") { this.tag = tag; this.value = value; this.attrs = {}; this.style = {}; this.children = []; this.listeners = new Map(); }
   addEventListener(k, fn) { this.listeners.set(k, fn); }
   fire(k, key) {
     const event = { key, prevented: false, stopped: false,
@@ -271,15 +271,17 @@ test("real family selection, metadata, Unicode italic citation and distinct medi
     const card = { ...cards[0], presentationKind: kind, useCount,
       citation: "A😀 Book. End", citationParts: { before: "A", italic: "😀 Book", after: ". End" },
       loggedAt: "2026-11-19T12:00:00Z", loggerName: "Real logger" };
-    const image = picture === "available" ? new Node("img") : undefined;
-    const node = renderQuoteCard(dom, viewport, card, { picture, shared, image });
+    const pictureUrl = picture === "available" ? "blob:fake-picture" : undefined;
+    const node = renderQuoteCard(dom, viewport, card, { picture, shared, pictureUrl });
     assert.equal(quoteTemplate(card, picture, shared).name, "z42-quote-" + expected);
     assert.equal(node.getAttribute("data-df-lift"), "z42-quote-" + expected);
     assert.equal(node.querySelector("[data-q30cite]").textContent, card.citation);
     assert.equal(node.querySelector("i").textContent, "😀 Book");
     assert.match(node.textContent, /Logged by Real logger · 19 Nov/u);
     assert.equal(node.getAttribute("data-z42-picture"), picture);
-    assert.equal(node.querySelector("img"), image ?? null);
+    assert.equal(node.querySelector("img"), null);
+    assert.equal(node.querySelector("[data-q30cardpic]").style.backgroundImage,
+      pictureUrl ? 'url("blob:fake-picture")' : undefined);
     assert.equal(node.querySelector("[data-q30pictext]").textContent,
       picture === "available" ? shared ? "Picture · same article source" : "Picture" :
         picture === "missing" ? "No picture available" : "Picture unavailable");
@@ -373,14 +375,15 @@ test("mount reads per authorized card, decodes and owns only its verified blob U
   assert.deepEqual(seen, mediaCards);
   assert.equal(nodes[0].getAttribute("data-z42-picture"), "available");
   assert.equal(nodes[1].getAttribute("data-z42-picture"), "missing");
-  assert.equal(nodes[0].querySelector("img").getAttribute("src"), f.allocated[0]);
+  assert.equal(nodes[0].querySelector("img"), null);
+  assert.equal(nodes[0].querySelector("[data-q30cardpic]").style.backgroundImage, 'url("' + f.allocated[0] + '")');
   assert.equal(nodes[1].querySelector("img"), null);
   f.resize();
   assert.deepEqual(f.list.querySelectorAll("[data-z42-card]"), nodes);
   assert.equal(f.allocated.length, 1);
   f.dispose();
   assert.deepEqual(f.revoked, f.allocated);
-  assert.equal(nodes[0].querySelector("img").getAttribute("src"), null);
+  assert.equal(nodes[0].parent, undefined);
 });
 
 test("decode failure, unsafe blob and stale/disposed media never publish", async () => {
@@ -391,6 +394,7 @@ test("decode failure, unsafe blob and stale/disposed media never publish", async
     await mountLibraryQuotes(f.ctx, async () => ({ ...catalog, readPicture: async () => ({ status: "available", blob }) }));
     assert.equal(f.list.querySelectorAll("[data-z42-card]").length, 2);
     assert.equal(f.list.querySelector("img"), null);
+    assert.ok(f.list.querySelectorAll("[data-q30cardpic]").every(n => !n.style.backgroundImage));
     assert.deepEqual(f.revoked, f.allocated);
     if (blob.type === "image/svg+xml") assert.equal(f.allocated.length, 0);
     f.dispose();
@@ -422,4 +426,15 @@ test("descriptor and seed owner are discoverable; measure only reachable fixture
   const manifest = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z42.json", import.meta.url), "utf8"));
   assert.equal(manifest.regions.length, 11);
   assert.equal(manifest.regions.filter(r => stateHook.matches(r) && stateHook.plan(r)).length, 9);
+});
+
+test("interview attribution uses a comma and retains the complete stored citation", () => {
+  const [card] = projectQuoteCards([{ ...quote, sourceKind: "offline", sourceSubtype: "interview",
+    citationText: 'Reyes, Tom. "Interview with Tom Reyes." 12 Oct. 2026.' }], doc, p);
+  assert.equal(card.speaker, "Speaker, Keeper");
+  assert.equal(card.citationParts.before, card.citation);
+  const node = renderQuoteCard(dom, "1280x800", card, { picture: "missing" });
+  assert.equal(node.querySelector("[data-q30cite]").textContent, card.citation);
+  const unsafe = renderQuoteCard(dom, "1280x800", card, { picture: "available", pictureUrl: "https://example.com/image" });
+  assert.equal(unsafe.querySelector("[data-q30cardpic]").style.backgroundImage, undefined);
 });

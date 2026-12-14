@@ -116,7 +116,7 @@ export function projectQuoteCards(quotes, document, projectId, allowLegacy = fal
       projectId: norm(projectId), itemId: norm(quote.itemId), sourceId: norm(quote.sourceId),
       itemVersion: quote.itemVersion, title: text(quote.sourceTitle) || text(quote.speakerName) || "Research quote",
       text: text(quote.displayText) || quote.text,
-      speaker: [text(quote.speakerName), text(quote.speakerTitle)].filter(Boolean).join(" · "),
+      speaker: [text(quote.speakerName), text(quote.speakerTitle)].filter(Boolean).join(presentationKind(quote) === "interview" ? ", " : " · "),
       citation: text(quote.citationText), citationParts: citationParts(quote.citationText, quote.italicSpan),
       presentationKind: presentationKind(quote), loggerName: loggerName(quote.loggerName),
       useCount: uses.length, uses,
