@@ -109,3 +109,52 @@ test("bad joins fail before publication and partial publication rolls back", () 
   empty.resize("1024x768"); empty.dispose();
   assert.equal(f.root.querySelector("[data-z31-footage]"), null);
 });
+
+test("region reads only authorized exact-head card thread counts and loads the matching template", async () => {
+  const { root, saved, mounts } = fixture();
+  const head = { projectId: "project", revision: 4, document: saved };
+  const thread = (id, cardId = "p-b", options = {}) => ({ id, resolved: false,
+    attachment: { status: "attached", anchor: { kind: "card", blockId: "b", cardId }, tokens: [] }, ...options });
+  const raw = { projectId: "project", documentRevision: 4, commentRevision: 7,
+    threads: [thread("one"), thread("two"), thread("resolved", "p-b", { resolved: true }),
+      thread("wrong", "b"), thread("stale", "p-b", { attachment: { status: "stale", anchor: { kind: "card", blockId: "b", cardId: "p-b" }, tokens: [] } }),
+      thread("other-row", "p-b", { attachment: { status: "attached", anchor: { kind: "card", blockId: "a", cardId: "p-b" }, tokens: [] } })] };
+  const context = { savedProject: { head, headerContext: { role: "producer", mode: "account" } } };
+  let reads = 0;
+  const get = async path => { assert.equal(path, "/authoring/projects/project/comments"); reads++; return { ok: true, json: async () => raw }; };
+  const scope = new Map();
+  await region.read(context, get, scope);
+  await region.read(context, get, scope);
+  assert.equal(reads, 1);
+  assert.deepEqual(region.styleStates(context).map(t => t.name), ["z31-footage-narrated", "z31-footage-wordless-comment"]);
+  const disposals = [];
+  Object.assign(dom, { addEventListener() {}, removeEventListener() {} });
+  region.mount({ ...context, requireSlot: () => root, viewport: () => "1280x800", defer: f => disposals.push(f), onResize() {} });
+  const marker = mounts[1].right.querySelector("[data-cmt-marker]");
+  assert.equal(marker.textContent, "2");
+  assert.match(marker.getAttribute("aria-label"), /^2 comment threads /);
+  assert.equal(mounts[0].right.querySelector("[data-cmt-marker]"), null);
+  disposals.reverse().forEach(f => f());
+  context.savedProject.headerContext.role = "viewer";
+  assert.equal(region.styleStates(context)[1].name, "z31-footage-viewer-wordless-comment");
+  context.savedProject.headerContext.role = "producer";
+  head.revision++;
+  assert.equal(region.styleStates(context)[1].name, "z31-footage-wordless");
+  head.revision--;
+  head.projectId = "different";
+  assert.equal(region.styleStates(context)[1].name, "z31-footage-wordless");
+  head.projectId = "project";
+  context.savedProject.headerContext.mode = "local";
+  assert.equal(region.styleStates(context)[1].name, "z31-footage-wordless");
+  context.savedProject.headerContext.mode = "account";
+  for (const reply of [null, {...raw, projectId: "other"}, {...raw, documentRevision: 3}, {...raw, threads: [raw.threads[0], raw.threads[0]]}]) {
+    await region.read(context, async () => ({ok: true, json: async () => reply}), new Map());
+    assert.equal(region.styleStates(context)[1].name, "z31-footage-wordless");
+  }
+  await region.read(context, async () => ({ok: false}), new Map());
+  assert.equal(region.styleStates(context)[1].name, "z31-footage-wordless");
+  context.savedProject.headerContext.mode = "local";
+  await region.read(context, () => { reads++; throw Error("local mode must not request comments"); }, new Map());
+  assert.equal(reads, 1);
+  assert.equal(region.styleStates(context)[1].name, "z31-footage-wordless");
+});
