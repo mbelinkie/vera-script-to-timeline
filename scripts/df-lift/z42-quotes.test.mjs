@@ -30,7 +30,7 @@ test("authorized quotes distinguish items sharing a source and deduplicate saved
   assert.equal(cards[1].useCount, 0);
   assert.equal(cards[1].citation, "");
   for (const bad of [{ ...quote, researchProjectId: other }, { ...quote, itemVersion: 0 }, { ...quote, sourceId: "bad" }]) {
-    assert.equal(projectQuoteCards([quote, bad], doc, p), null);
+    assert.equal(projectQuoteCards([quote, { ...bad, itemId: second }], doc, p), null);
   }
   assert.equal(projectQuoteCards([quote, quote], doc, p), null);
 });
@@ -184,8 +184,17 @@ test("versioned pictures use the authorized transport, reject invalid media and 
   }
   image = () => Response.json({ error: "research_quote_picture_unavailable" }, { status: 404 });
   assert.deepEqual(await result.readPicture(card), { status: "missing" });
-  image = () => { active = false; return new Response("late", { headers: { "content-type": "image/png" } }); };
+  let reads = 0;
+  const tracked = redirected => ({ status: 200, redirected,
+    headers: new Headers({ "content-type": "image/png" }),
+    body: { getReader() { reads++; return { read: async () => ({ done: true }), cancel: async () => {} }; },
+      cancel: async () => {} } });
+  image = () => tracked(true);
   assert.deepEqual(await result.readPicture(card), { status: "unavailable" });
+  assert.equal(reads, 0, "redirected response must not be read");
+  image = () => { active = false; return tracked(false); };
+  assert.deepEqual(await result.readPicture(card), { status: "unavailable" });
+  assert.equal(reads, 0, "stale response must not be read");
   active = true;
   controller.abort();
   const before = calls.length;
