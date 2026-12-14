@@ -258,3 +258,176 @@ test("plain direction and visual-only row still use the ordinary action order an
     assert.equal(items[2].sub, value.type === "visual_only" ? "Asks first." : "Empty row. Undo stays available.");
   }
 });
+
+import { renderPlacementDialog, renderStashMenu, mountStashPlacement } from "../../packages/project-service-host/browser/next/z57-stash-placement.js";
+
+// Lightweight DOM double: these tests exercise the real generated template
+// binders and event handlers without a browser or pixel comparison.
+function fakeDOM() {
+  const listeners = () => ({
+    events: new Map(),
+    addEventListener(name, fn) { const set = this.events.get(name) ?? new Set(); set.add(fn); this.events.set(name, set); },
+    removeEventListener(name, fn) { this.events.get(name)?.delete(fn); },
+    fire(name, extra = {}) {
+      const event = { target: this, preventDefault() { this.prevented = true; },
+        stopPropagation() {}, stopImmediatePropagation() {}, ...extra };
+      for (const fn of this.events.get(name) ?? []) fn(event);
+      return event;
+    },
+  });
+  const document = { ...listeners(), defaultView: listeners(), activeElement: null };
+  const match = (node, selector) => {
+    if (selector.includes(",")) return selector.split(",").some(s => match(node, s.trim()));
+    if (selector.includes(" ")) {
+      const at = selector.lastIndexOf(" ");
+      return match(node, selector.slice(at + 1)) && !!node.parent?.closest(selector.slice(0, at));
+    }
+    const not = selector.match(/:not\(([^)]+)\)/u);
+    if (not && match(node, not[1])) return false;
+    selector = selector.replace(/:not\([^)]+\)/gu, "");
+    if (selector.endsWith(":checked")) { if (!node.checked) return false; selector = selector.replace(":checked", ""); }
+    const tag = selector.match(/^[a-z]+/u);
+    if (tag && node.tag !== tag[0]) return false;
+    for (const [, key, value] of selector.matchAll(/\[([^=\]]+)(?:="([^"]+)")?\]/gu)) {
+      if (!node.hasAttribute(key) || (value !== undefined && node.getAttribute(key) !== value)) return false;
+    }
+    return node.tag !== "#text";
+  };
+  class Element {
+    constructor(tag, text = "") {
+      Object.assign(this, listeners());
+      this.tag = tag; this.text = text; this.attrs = {}; this.nodes = []; this.style = {};
+      this.ownerDocument = document; this.inert = false;
+    }
+    get children() { return this.nodes.filter(n => n.tag !== "#text"); }
+    get textContent() { return this.text + this.nodes.map(n => n.textContent).join(""); }
+    set textContent(text) { this.text = text; this.replaceChildren(); }
+    get disabled() { return this.hasAttribute("disabled"); }
+    set disabled(value) { if (value) this.setAttribute("disabled", ""); else this.removeAttribute("disabled"); }
+    setAttribute(key, value) { this.attrs[key] = String(value); }
+    getAttribute(key) { return this.attrs[key] ?? null; }
+    hasAttribute(key) { return Object.hasOwn(this.attrs, key); }
+    removeAttribute(key) { delete this.attrs[key]; }
+    append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.nodes.push(node); } }
+    replaceChildren(...nodes) { for (const node of [...this.nodes]) node.remove(); this.append(...nodes); }
+    remove() { if (this.parent) { this.parent.nodes.splice(this.parent.nodes.indexOf(this), 1); this.parent = undefined; } }
+    after(node) { const parent = this.parent; node.remove(); node.parent = parent; parent.nodes.splice(parent.nodes.indexOf(this) + 1, 0, node); }
+    before(node) { const parent = this.parent; node.remove(); node.parent = parent; parent.nodes.splice(parent.nodes.indexOf(this), 0, node); }
+    contains(node) { return this === node || this.nodes.some(n => n.contains(node)); }
+    closest(selector) { return match(this, selector) ? this : this.parent?.closest(selector) ?? null; }
+    querySelectorAll(selector) { return this.children.flatMap(n => [...(match(n, selector) ? [n] : []), ...n.querySelectorAll(selector)]); }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+    focus() { document.activeElement = this; document.fire("focusin", { target: this }); }
+  }
+  document.createElement = tag => new Element(tag);
+  document.createElementNS = (_, tag) => new Element(tag);
+  document.createTextNode = text => new Element("#text", text);
+  return document;
+}
+const node = (document, tag, attrs = {}) => {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+  return el;
+};
+
+test("both viewport lifts bind real menu, source, section headings and exact gaps; filter, include and pending controls", () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const document = fakeDOM(), model = savedFixture();
+    const row = node(document, "div", { "data-sitem": "note", "aria-level": "3" });
+    const trigger = node(document, "button", { "data-more": "note", "aria-label": "Note actions" });
+    row.append(trigger);
+    const menu = renderStashMenu(document, viewport, trigger, stashMenuItems(model, "note"));
+    assert.equal(menu.getAttribute("data-smenu"), "note");
+    assert.equal(menu.getAttribute("data-df-variant"), viewport);
+    assert.equal(menu.style.marginLeft, "36px");
+    assert.deepEqual(menu.querySelectorAll("[data-sact]").map(el => el.getAttribute("data-sact")), ["delete", "place", "replace", "detach", "move"]);
+    assert.equal(menu.querySelector('[data-sact="delete"]').hasAttribute("data-z57-unwired"), true);
+    const chooser = createPlacementChooser(model, "note");
+    const ui = renderPlacementDialog(document, viewport, chooser);
+    const dialog = ui.dialog, q = dialog.querySelector("[data-placeq]"), incl = dialog.querySelector("[data-incl]");
+    assert.equal(dialog.getAttribute("aria-modal"), "true");
+    assert.equal(dialog.getAttribute("data-df-variant"), viewport);
+    assert.ok(dialog.textContent.includes("A note"));
+    assert.equal(q.disabled, false);
+    assert.equal(incl.disabled, false);
+    assert.equal(incl.checked, true);
+    assert.equal(dialog.querySelectorAll("[data-gap]").length, chooser.choices.length);
+    assert.equal(ui.intent().includeDescendants, true);
+    incl.checked = false;
+    incl.fire("change");
+    assert.equal(ui.intent().includeDescendants, false);
+    assert.ok(dialog.querySelector("[data-placecount]").textContent.includes("items below stay"));
+    q.value = "empty heading";
+    q.fire("input");
+    assert.equal(dialog.querySelectorAll("[data-gap]").length, 1);
+    assert.equal(ui.intent().destination.sectionId, "empty");
+    q.value = "nothing here matches";
+    q.fire("input");
+    assert.equal(ui.intent(), null);
+    assert.equal(ui.go.disabled, true);
+    assert.equal(dialog.querySelector("[data-placenone]").textContent, "No destinations match.");
+    q.value = "";
+    q.fire("input");
+    assert.equal(ui.go.disabled, false);
+    ui.setBusy(true);
+    assert.equal(ui.intent(), null);
+    assert.ok(dialog.querySelectorAll("input, button").every(el => el.disabled));
+    ui.setBusy(false);
+    assert.equal(ui.intent().includeDescendants, false);
+    const copy = renderPlacementDialog(document, viewport, createPlacementChooser(model, "saved", true));
+    assert.equal(copy.dialog.querySelector("[data-incl]"), null);
+    assert.equal(copy.intent().kind, "duplicate_stash_rows");
+    assert.match(copy.dialog.querySelector("[data-placecount]").textContent, /original stays/u);
+  }
+});
+
+test("inline menu, Escape and modal cancel restore the trigger; only a confirmed visible gap dispatches once", async () => {
+  const document = fakeDOM(), model = savedFixture(), frame = node(document, "main");
+  const stash = node(document, "div", { "data-cmt-stash": "1" });
+  const row = node(document, "div", { "data-sitem": "saved", "aria-level": "1" });
+  const trigger = node(document, "button", { "data-more": "saved", "aria-label": "Saved row actions", "aria-expanded": "false" });
+  row.append(trigger); stash.append(row); frame.append(stash);
+  let release, resize;
+  const calls = [];
+  const edits = { writable: true, state: () => ({ document: model }), placement(...args) {
+    calls.push(args); return new Promise(resolve => { release = resolve; });
+  } };
+  const dispose = mountStashPlacement({ host: frame, frame, edits, viewport: () => "1280x800", onResize: fn => { resize = fn; } });
+  const click = target => frame.fire("click", { target });
+  click(trigger);
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+  const menu = stash.querySelector("[data-smenu]");
+  assert.equal(menu.parent, stash);
+  assert.equal(document.activeElement.getAttribute("data-sact"), "delete");
+  click(menu.querySelector('[data-sact="delete"]'));
+  assert.equal(stash.querySelector("[data-smenu]"), menu);
+  document.defaultView.fire("keydown", { key: "ArrowDown", target: document.activeElement });
+  assert.equal(document.activeElement.getAttribute("data-sact"), "place");
+  document.defaultView.fire("keydown", { key: "Escape", target: document.activeElement });
+  assert.equal(document.activeElement, trigger);
+  assert.equal(stash.querySelector("[data-smenu]"), null);
+  click(trigger); click(stash.querySelector('[data-sact="place"]'));
+  let modal = frame.querySelector("[data-place]");
+  assert.equal(stash.inert, true);
+  modal.querySelector("[data-placecancel]").fire("click");
+  assert.equal(frame.querySelector("[data-place]"), null);
+  assert.equal(stash.inert, false);
+  assert.equal(document.activeElement, trigger);
+  click(trigger); resize();
+  assert.equal(stash.querySelector("[data-smenu]"), null);
+  click(trigger); click(stash.querySelector('[data-sact="copy"]'));
+  modal = frame.querySelector("[data-place]");
+  const go = modal.querySelector("[data-placego]");
+  go.fire("click"); go.fire("click");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0].kind, "duplicate_stash_rows");
+  assert.deepEqual(calls[0][2], placementFocus(createPlacementChooser(model, "saved", true)));
+  release({ ok: false });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(frame.querySelector("[data-place]"), null);
+  assert.equal(document.activeElement, trigger);
+  edits.writable = false;
+  click(trigger);
+  assert.equal(stash.querySelector("[data-smenu]"), null);
+  dispose();
+});

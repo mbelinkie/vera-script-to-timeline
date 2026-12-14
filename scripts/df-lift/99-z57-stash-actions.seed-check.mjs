@@ -112,9 +112,60 @@ export default {
     assert.match(title, /^Undo Stash “.+” \(Cmd\/Ctrl\+Z\)$/u);
     await next.waitForFunction(() => document.activeElement?.hasAttribute("data-undo"));
 
+    // All return actions use this synthetic copy, never the common seed.
+    const trigger = next.locator(`[data-cmt-stash] [data-more="${row.id}"]`);
+    const dialog = next.locator("[data-place]");
+    const openChooser = async action => {
+      await trigger.click();
+      await next.locator(`[data-smenu] [data-sact="${action}"]`).click();
+      await dialog.waitFor();
+      assert.equal(await dialog.getAttribute("aria-modal"), "true");
+    };
+    await openChooser("place");
+    await dialog.locator("[data-placeq]").fill("zzzz-no-such-destination-1164");
+    assert.equal(await dialog.locator("[data-placenone]").count(), 1);
+    assert.ok(await dialog.locator("[data-placego]").isDisabled());
+    await next.keyboard.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    assert.ok(await trigger.evaluate(el => el === document.activeElement));
+    assert.deepEqual((await fixture(page, `/authoring/projects/${copyId}/document`)).document, head.document);
+
+    // Restore a saved row through a real selectable gap and undo the restore.
+    await openChooser("place");
+    await dialog.locator("[data-placego]").click();
+    await savedAfter(next, head.revision);
+    const placed = await fixture(page, `/authoring/projects/${copyId}/document`);
+    assert.ok(placed.document.activeDraft.blocks.some(block => block.id === row.id));
+    assert.ok(!placed.document.stash.some(bundle => bundle.rows.some(saved => saved.id === row.id)));
+    await dialog.waitFor({ state: "detached" });
+    await button.waitFor();
+    await next.locator("#next-z11-row2 [data-undo]").click();
+    await savedAfter(next, placed.revision);
+    const restashed = await fixture(page, `/authoring/projects/${copyId}/document`);
+    assert.deepEqual(restashed.document, head.document);
+    await trigger.waitFor();
+
+    // Copy into script creates a fresh row and leaves the original in Stash.
+    await openChooser("copy");
+    await dialog.locator("[data-placego]").click();
+    await savedAfter(next, restashed.revision);
+    const copied = await fixture(page, `/authoring/projects/${copyId}/document`);
+    const oldIds = new Set(head.document.activeDraft.blocks.map(block => block.id));
+    const added = copied.document.activeDraft.blocks.filter(block => !oldIds.has(block.id));
+    assert.equal(added.length, 1);
+    assert.notEqual(added[0].id, row.id);
+    assert.equal(added[0].text, row.text);
+    assert.deepEqual(copied.document.stash, head.document.stash);
+    await dialog.waitFor({ state: "detached" });
+    await next.locator("#next-z11-row2 [data-undo]").click();
+    await savedAfter(next, copied.revision);
+    const copyUndone = await fixture(page, `/authoring/projects/${copyId}/document`);
+    assert.deepEqual(copyUndone.document, head.document);
+    await trigger.waitFor();
+
     // Undo puts it back exactly, with focus on its ⋯ again.
     await next.keyboard.press("ControlOrMeta+z");
-    await savedAfter(next, head.revision);
+    await savedAfter(next, copyUndone.revision);
     const restored = await fixture(page, `/authoring/projects/${copyId}/document`);
     assert.deepEqual(restored.document, original.document);
     await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).waitFor();

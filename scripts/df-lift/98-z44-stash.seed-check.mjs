@@ -21,9 +21,11 @@ async function assertInert(root, page) {
   const state = () => root.locator("input").evaluateAll(nodes => nodes.map(input => ({
     disabled: input.disabled, checked: input.checked, value: input.value })));
   const inputs = await state();
+  const triggers = await root.locator("[data-more]").evaluateAll(nodes => nodes.map(node => [node.hasAttribute("data-z44-unwired"), node.getAttribute("aria-expanded")]));
+  assert.ok(triggers.every(([unwired, expanded]) => !unwired && expanded === "false"));
   assert.ok(inputs.length >= 2);
   assert.ok(inputs.every(input => !input.disabled));
-  const controls = await root.locator("button, input").evaluateAll(nodes => nodes.map(node => ({
+  const controls = await root.locator("button[data-z44-unwired], input").evaluateAll(nodes => nodes.map(node => ({
     unwired: node.hasAttribute("data-z44-unwired"), ariaDisabled: node.getAttribute("aria-disabled"),
     tabIndex: node.tabIndex, type: node.getAttribute("type") })));
   assert.ok(controls.length);
@@ -43,8 +45,8 @@ async function assertInert(root, page) {
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-addnotemenu")), true);
   assert.equal(await note(root.locator("[data-addnotemenu]")), '"Not available yet"');
-  await root.locator("button, input").evaluateAll(nodes => nodes.forEach(node => node.click()));
-  for (const control of await root.locator("button, input").all()) {
+  await root.locator("button[data-z44-unwired], input").evaluateAll(nodes => nodes.forEach(node => node.click()));
+  for (const control of await root.locator("button[data-z44-unwired], input").all()) {
     await control.focus();
     await page.keyboard.press("Enter");
     await page.keyboard.press("Space");
