@@ -68,3 +68,10 @@
 #next-side-panel [data-z45-unwired]:not([data-z45-opened]):focus-visible::after {
   display: block;
 }
+
+/* In Comments the blank status line reserves r36's title bar. Default
+   paragraph margins otherwise consume two em and shorten the sidebar. */
+#next-frame:has([data-z45-comments-panel]) > #next-status:empty {
+  margin-block: 0;
+  flex: 0 0 var(--titlebar-h);
+}

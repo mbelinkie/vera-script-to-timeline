@@ -1,0 +1,149 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z56-head.sorting",
+      "state": "s03.sorting",
+      "design": {
+        "selector": "[data-scroller] [data-ohead=\"n1\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-sort-body [data-ohead][data-z56-section-index=\"0\"]"
+      },
+      "note": "First section bar: handle, collapse, title and row count."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z56-row-camera.sorting",
+      "state": "s03.sorting",
+      "design": {
+        "selector": "[data-scroller] [data-orow=\"s03\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-sort-body [data-orow][data-z56-section-index=\"0\"][data-z56-row-index=\"4\"]"
+      },
+      "note": "A long narrated row on camera: bold opening and ending around the omission, one On camera tile."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z56-row-camera-short.sorting",
+      "state": "s03.sorting",
+      "design": {
+        "selector": "[data-scroller] [data-orow=\"s09\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-sort-body [data-orow][data-z56-section-index=\"1\"][data-z56-row-index=\"4\"]"
+      },
+      "note": "A narrated row on camera in the second section, one On camera tile."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z56-row-cutaway.sorting",
+      "state": "s03.sorting",
+      "design": {
+        "selector": "[data-scroller] [data-orow=\"nrq30\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-sort-body [data-orow][data-z56-section-index=\"0\"][data-z56-row-index=\"0\"]"
+      },
+      "note": "On camera, a footage cutaway and back: first and last On camera tiles with +1 between."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z56-row-later.sorting",
+      "state": "s03.sorting",
+      "design": {
+        "selector": "[data-scroller] [data-orow=\"s01\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-sort-body [data-orow][data-z56-section-index=\"0\"][data-z56-row-index=\"1\"]"
+      },
+      "note": "Two rows share an opening and ending: the later phrase chip, and two still tiles."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z56-row-footage.sorting",
+      "state": "s03.sorting",
+      "design": {
+        "selector": "[data-scroller] [data-orow=\"k1\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-sort-body [data-orow][data-z56-section-index=\"0\"][data-z56-row-index=\"3\"]"
+      },
+      "note": "A footage row: the FOOTAGE chip, its quoted transcript and its frame."
+    }
+  ]
+}
