@@ -4,6 +4,7 @@ import { URL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 import { matchesZ34, z34Plan, z34Variant } from "./z34-connectors.measure-state.mjs";
+import { typedViewports, readyFrame, openTypedCopy, typeInside } from "./typed-bracket-fixture.mjs";
 import { savedConnectors } from "../../packages/project-service-host/browser/next/z34-connector-data.js";
 
 function canonical(saved) {
@@ -138,6 +139,79 @@ async function assertLive({ next, saved, viewport }, ranges) {
   }
 }
 
+async function typedResizeCases(context) {
+  const { next, origin, saved: seed } = context;
+  const errors = [], writes = [];
+  const pageerror = error => errors.push(error.message);
+  const request = req => { if (req.method() !== "GET") writes.push(req.url()); };
+  next.on("pageerror", pageerror);
+  next.on("request", request);
+  try {
+    for (const size of typedViewports) for (const kind of ["primary", "overlay"]) {
+      for (const edge of ["startTokenId", "lastTokenId"]) {
+        const copy = await openTypedCopy(context, size);
+        const ranges = savedConnectors(copy.head.document);
+        let chosen;
+        for (const range of ranges) {
+          if ((range.kind === "overlay") !== (kind === "overlay")) continue;
+          const row = copy.head.document.activeDraft.blocks.find(block => block.id === range.rowId);
+          const token = row.tokens.find(t => t.id === range[edge]);
+          if (!token || !/^[a-z]{3,}$/iu.test(token.value)) continue;
+          const prose = next.locator(`[data-prose="${row.id}"][contenteditable=true]`);
+          const lane = next.locator(`[data-z34-lane="${range.occurrenceId}"]`);
+          if (await prose.count() !== 1 || await lane.count() !== 1) continue;
+          chosen = { range, row, token, prose, lane }; break;
+        }
+        assert.ok(chosen, "seed has a visible writable " + kind + " lane with an editable " + edge);
+        const { range, row, token, prose, lane } = chosen;
+        const root = await next.locator("#z20-script").elementHandle();
+        const originalProse = await prose.elementHandle();
+        const typed = await typeInside(next, prose, row, token);
+        const typedHead = await copy.read();
+        const live = typedHead.document.activeDraft.blocks.find(block => block.id === row.id);
+        assert.equal(live.text, typed);
+        assert.ok(live.tokens.some(t => t.id === token.id && t.value !== token.value), "typed token kept its saved identity");
+        const before = writes.length;
+        const other = typedViewports.find(v => v.width !== size.width);
+        for (const target of [other, size]) {
+          await next.setViewportSize(target);
+          const viewport = target.width + "x" + target.height;
+          // Assert the exact same live mount, not a fresh page that would
+          // conceal the pre-blur lane disappearance.
+          await next.evaluate(async () => {
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          });
+          assert.ok(await root.evaluate(el => el.isConnected && el === document.getElementById("z20-script")));
+          assert.ok(await originalProse.evaluate(el => el.isConnected && el === document.activeElement));
+          assert.equal(await lane.count(), 1, kind + " " + edge + " survives " + viewport);
+          assert.deepEqual(await lane.evaluate(el => [el.dataset.z34Start, el.dataset.z34Last,
+            el.dataset.z34Payload, el.dataset.dfVariant]),
+          [range.startTokenId, range.lastTokenId, range.payloadId, viewport]);
+          assert.equal(await next.locator(`[data-z34-offset="${range.occurrenceId}"]`).count(), 1);
+          assert.equal(await prose.textContent(), typed);
+          await assertLive({ next, saved: copy.head, viewport }, ranges);
+          assert.equal(writes.length, before, "resize never saves");
+        }
+        assert.deepEqual((await copy.read()).document, typedHead.document);
+        await next.reload();
+        await next.locator(readyFrame).waitFor({ timeout: 30_000 });
+        assert.equal(await prose.textContent(), typed);
+        assert.equal(await lane.count(), 1, "saved lane remains after reload");
+        await assertLive({ next, saved: typedHead, viewport: size.width + "x" + size.height },
+          savedConnectors(typedHead.document));
+        await originalProse.dispose();
+        await root.dispose();
+        assert.deepEqual(errors, [], kind + " " + edge + " page errors");
+      }
+    }
+  } finally {
+    next.off("pageerror", pageerror);
+    next.off("request", request);
+    await next.goto(origin + "/next/?project=" + seed.document.projectId);
+    await next.locator(readyFrame).waitFor({ timeout: 30_000 });
+  }
+}
+
 export default {
   id: "z34-connectors",
   async setup({ saved, report }) {
@@ -192,6 +266,7 @@ export default {
       await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
     }
   },
+  async afterStates(context) { await typedResizeCases(context); },
   async empty({ next }) { assert.equal(await next.locator("[data-z34-cap], [data-z34-lane], [data-z34-offset]").count(), 0); },
   async denied({ denied }) { assert.equal(await denied.locator("[data-z34-cap], [data-z34-lane], [data-z34-offset]").count(), 0); },
 };
