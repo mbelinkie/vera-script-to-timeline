@@ -90,9 +90,13 @@ describe("camera hold handles", () => {
       [a, hold("overlap", 2, 3)],
       [a, hold("a", 4, 5)],
       [hold("", 0, 0)],
+      [hold("  ", 0, 0)],
+      [{ ...a, id: 42 } as unknown as CameraHold],
       [hold("backwards", 2, 1)],
       [hold("negative", -1, 0)],
+      [hold("fraction-start", 0.5, 1)],
       [hold("fraction", 0, 1.5)],
+      [hold("unsafe", Number.MAX_SAFE_INTEGER + 1, Number.MAX_SAFE_INTEGER + 1)],
       [{ ...a, outgoing: "unknown" } as unknown as CameraHold],
     ]) {
       expect(() => layout(invalid)).toThrow(RangeError);
@@ -104,5 +108,8 @@ describe("camera hold handles", () => {
     expect(() => snap(frames, "b", "start", NaN, 10)).toThrow(RangeError);
     expect(() => snap(frames, "b", "end", 4.5, 10)).toThrow(RangeError);
     expect(() => snap(frames, "b", "end", 4, -1)).toThrow(RangeError);
+    expect(() => snap([], "missing", "end", 0, 0.5)).toThrow(RangeError);
+    expect(() => snap([], "missing", "end", 0, -1)).toThrow(RangeError);
+    expect(() => snap([], "missing", "middle" as "start", 0, 10)).toThrow(RangeError);
   });
 });
