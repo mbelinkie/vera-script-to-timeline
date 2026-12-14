@@ -209,8 +209,45 @@ export function mountCommentComposer({ root, ...options }) {
   const node = (tag, text) => { const el = doc.createElement(tag); if (text !== undefined) el.textContent = text; return el; };
   const button = (text, action) => { const el = node("button", text); el.type = "button"; el.onclick = action; return el; };
   let bodyLabel, input, messageId;
+  const focusRole = el => {
+    if (el.getAttribute("role")) return el.getAttribute("role");
+    if (el.tagName === "BUTTON") return "button";
+    if (el.tagName === "TEXTAREA") return "textbox";
+    if (el.tagName === "INPUT") return el.type === "checkbox" ? "checkbox" : "textbox";
+    return null;
+  };
+  const focusName = el => {
+    const labelledBy = el.getAttribute("aria-labelledby")?.split(/\s+/)
+      .map(id => doc.getElementById(id)?.textContent ?? "").join(" ");
+    const labels = [...(el.labels ?? [])].map(label => label.textContent ?? "").join(" ");
+    return (el.getAttribute("aria-label") || labelledBy || labels ||
+      el.closest("label")?.textContent || el.textContent || "").replace(/\s+/g, " ").trim();
+  };
+  function focusSnapshot(active) {
+    if (!active || !root.contains(active)) return null;
+    if (active.dataset.commentMentionActor) return { kind: "mention", actorId: active.dataset.commentMentionActor };
+    const role = focusRole(active), name = focusName(active);
+    return role && name ? { kind: "semantic", role, name, tag: active.tagName,
+      type: active.getAttribute("type") } : null;
+  }
+  function restoreFocus(snapshot, previous) {
+    if (!snapshot || (previous?.isConnected && root.contains(previous))) return;
+    let target = null;
+    if (snapshot.kind === "mention") {
+      target = [...root.querySelectorAll('input[type="checkbox"][data-comment-mention-actor]')]
+        .find(el => el.dataset.commentMentionActor === snapshot.actorId) ?? null;
+    } else {
+      const candidates = [...root.querySelectorAll("button,input,textarea,select,summary,a[href],[tabindex]")];
+      const matches = candidates.filter(el => focusRole(el) === snapshot.role && focusName(el) === snapshot.name &&
+        el.tagName === snapshot.tag && el.getAttribute("type") === snapshot.type);
+      if (matches.length === 1) target = matches[0];
+    }
+    if (target && !target.disabled && target.isConnected) target.focus({ preventScroll: true });
+  }
   function render(state) {
     const { draft, status, choices, canSubmit, duplicateThreadId } = state;
+    const active = doc.activeElement;
+    const focus = focusSnapshot(active);
     if (messageId !== draft?.messageId) {
       bodyLabel?.remove();
       bodyLabel = input = undefined;
@@ -247,6 +284,7 @@ export function mountCommentComposer({ root, ...options }) {
       for (const item of [...choices, ...unavailable.map(actorId => ({ actorId, label: "Unavailable mention" }))]) {
         const choice = node("label", item.label);
         const check = node("input"); check.type = "checkbox"; check.checked = draft.mentionActorIds.includes(item.actorId);
+        check.dataset.commentMentionActor = item.actorId;
         check.disabled = !canSubmit; check.onchange = () => { if (!composer.mention(item.actorId, check.checked)) check.checked = !check.checked; };
         choice.prepend(check); root.append(choice);
       }
@@ -276,6 +314,7 @@ export function mountCommentComposer({ root, ...options }) {
     if (draft && !["sending", "retry", "refreshing"].includes(status)) root.append(button("Cancel", () => {
       if (composer.cancel()) options.onCancel?.();
     }));
+    restoreFocus(focus, active);
     options.onChange?.(state);
   }
   const composer = createCommentComposer({ ...options, onChange: render });

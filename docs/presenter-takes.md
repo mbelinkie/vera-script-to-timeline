@@ -173,10 +173,14 @@ recorded by #45 is allowed.
 
 The files beside `takes.json` are:
 
-- **`approvals.json`** (`presenter-approvals/1`): human-only decisions and an
+- **`approvals.json`** (`presenter-approvals/1` or `/2`): human-only decisions and an
   append-only UTC history of revisions, stored separately from analysis. Even
   temporary-voice, pickup and no-spoken-line decisions pin the script wording
-  and complete row order so a later inserted passage cannot inherit a choice.
+  and complete row roster so a later inserted passage cannot inherit a choice.
+  Existing v1 files remain readable without migration. Explicit choices after
+  edits can upgrade the local sidecar to v2, using logical decision keys so
+  reused positional row IDs cannot overwrite another passage. Prior events
+  and snapshots are preserved; undo targets the proven current passage.
   Older state-only non-take decisions remain readable but require an explicit
   reapproval before being trusted by `list`.
 - **`approved-performance.json`** (`approved-performance/1`): versioned,
@@ -244,8 +248,15 @@ whose row disappeared is still shown under `orphanedDecisions`, never
 silently attached to a different row. Changes to the script or source, missing
 or shifted reads, changed speech timing, invalid saved trims or ambiguous
 matches mark affected takes `needs_another_look`. An alternate becoming stale
-also blocks the whole approval until reviewed. Non-take decisions whose
-saved script wording or row order changes are likewise marked for review.
+also blocks the whole approval until reviewed. For every decision state,
+unchanged lexical wording retains its choice across moves, capitalization,
+spacing and ordinary punctuation edits. Significant punctuation (such as
+`3.5` versus `35`) remains distinct. Identical repeated passages retain choices
+by occurrence order only when their full-roster count stays the same. Changed
+wording requires a new explicit choice; new rows need recording or another
+explicit timing choice. Split/merged passages are never mapped by guesswork.
+`scriptChange` identifies moves, formatting-only edits, new or changed rows,
+and orphan classifications; old cuts in orphan diagnostics are review-only.
 
 `possibleAbruptJoins` lists adjacent verified takes when the measured clear
 space on either side of the cut is under ten source-video frames. This is a
@@ -309,9 +320,10 @@ recorded-word index, measured source-video time and timing precision, pinned
 to the original camera file's SHA-256.
 **Old analyses without this sidecar must be re-run through #45.** The saved
 human `approvals.json` is a separate file, never silently changed by #47;
-if the new analysis differs, the existing approval is marked stale and must be
-reviewed using #46. No approximate or substituted word is assigned invented
-timing.
+after a script edit rerun #45 against the exact current script and prepare
+current V2 inputs. Unchanged passages can retain their choices, but changed
+wording or unsafe recording evidence requires review using #46. No
+approximate or substituted word is assigned invented timing.
 
 The command requires an exact, unambiguous correspondence between each
 analyzed `row-N` passage and one active **spoken** V2 narration block and its
@@ -320,8 +332,11 @@ frozen token UUIDs/UTF-16 offsets. Camera markers `(on)/(off)` and
 annotation cues are not extra passages. If a section, extra cue, beat split,
 duplicate wording, token discrepancy or reordering prevents proving the
 mapping, the command **refuses instead of guessing**. Multiple unresolved
-approval rows (`undecided`, `needs_pickup`, `needs_another_look`) and orphaned
-saved decisions are named together before any output is written.
+approval rows (`undecided`, `needs_pickup`, `needs_another_look`) and unresolved
+orphaned saved decisions are named together before any output is written.
+Proven deletions and explicitly superseded choices remain visible in approval
+history but are not timing inputs or conform blockers; no deleted row is
+inserted into the snapshot. Unclassified or ambiguous orphans still block.
 
 The immutable output folder is required to **not exist** yet. It contains:
 
