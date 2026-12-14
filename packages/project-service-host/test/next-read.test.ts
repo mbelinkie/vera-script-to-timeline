@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { createProjectApiHandler } from "@vera/project-documents";
 import { extrasDocumentFor, harness } from "../../project-documents/test/helpers.js";
+import { createAppearanceSettings } from "../browser/next/highlight-appearance-settings.js";
 import { readProject, readProjectSession } from "../browser/next/read-project.js";
 import { createAuthoringHandler } from "../src/authoring.js";
 import { accountFixture } from "./account-fixture.js";
@@ -67,6 +68,28 @@ it("loads only authorized saved metadata and narration through the real project 
     }
     expect(upstream).not.toHaveBeenCalled();
     await expect(readProject(randomUUID(), sessionProof, request)).rejects.toThrow();
+    // The gear uses the verified local enrollment rather than a document writer.
+    const { savedProject: verified } = await readProjectSession(projectId, sessionProof, request,
+      { includeHeaderContext: true, includePictureHeaders: true });
+    const controller = createAppearanceSettings({ projectId, role: verified.headerContext.role ?? "",
+      headers: verified.pictureHeaders!, request: async (path, init) => {
+        const headers = new Headers(init?.headers);
+        headers.set("Sec-Fetch-Site", "same-origin");
+        headers.set("Origin", origin);
+        return (await host.handle(new Request(origin + path, { ...init, headers })))!;
+      } });
+    await controller.open();
+    expect(controller.state().draft).toEqual({ dimPercent: 55, featherPageUnits: 5 });
+    expect((await h.service.getSettings(projectId, h.owner)).settingsRevision).toBe(0);
+    controller.edit("dimPercent", 70); controller.edit("featherPageUnits", 12);
+    await controller.save();
+    expect(controller.state()).toMatchObject({ phase: "ready", message: "Saved.",
+      current: { revision: 1, value: { dimPercent: 70, featherPageUnits: 12 } } });
+    await controller.save(true);
+    expect(controller.state()).toMatchObject({ phase: "ready", message: "Defaults restored.",
+      current: { revision: 2, stored: null, value: { dimPercent: 55, featherPageUnits: 5 } } });
+    expect(await h.service.getDocument(projectId, h.owner)).toEqual(before);
+    controller.dispose();
   } finally { await h.db.close(); }
 }, 90_000);
 

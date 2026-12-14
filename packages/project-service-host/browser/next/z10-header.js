@@ -134,6 +134,8 @@ export function renderHeader(document, viewport, model, state = headerState(mode
 const reports = new WeakMap();
 /** The mounted header's Report a problem controller (measurement and tests). */
 export function headerReport(host) { return reports.get(host)?.report; }
+/** The live gear attachment, kept separate from synthetic presentation fixtures. */
+export function headerGear(host) { return reports.get(host)?.gear; }
 
 export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)"), appearanceSettings) {
   const model = headerModel(receipt);
@@ -148,16 +150,24 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
   entry.receipt = receipt;
   const { report } = entry;
   let detachGear;
+  const gear = {
+    detach() { detachGear?.(); detachGear = undefined; },
+    attach(wrap) {
+      gear.detach();
+      if (appearanceSettings) detachGear = attachAppearanceGear(wrap, appearanceSettings);
+    },
+  };
+  entry.gear = gear;
   const render = () => {
-    detachGear?.();
+    gear.detach();
     const viewport = media.matches ? "1024x768" : "1280x800";
     report.detach();
     host.replaceChildren(renderHeader(host.ownerDocument, viewport, model));
     report.attach(host.querySelector('[data-popwrap="report"]'), viewport);
-    if (appearanceSettings) detachGear = attachAppearanceGear(host.querySelector('[data-popwrap="settings"]'), appearanceSettings);
+    gear.attach(host.querySelector('[data-popwrap="settings"]'));
   };
   render();
   report.start();
   media.addEventListener("change", render);
-  return () => { media.removeEventListener("change", render); report.detach(); detachGear?.(); host.replaceChildren(); };
+  return () => { media.removeEventListener("change", render); report.detach(); gear.detach(); host.replaceChildren(); };
 }

@@ -158,6 +158,7 @@ export function attachAppearanceGear(wrap, controller) {
     panel.id = "highlight-appearance-dialog";
     panel.className = "highlight-appearance-dialog";
     panel.setAttribute("role", "dialog");
+    panel.tabIndex = -1;
     panel.setAttribute("aria-labelledby", "highlight-appearance-title");
     const title = create("h2", "Highlight appearance"); title.id = "highlight-appearance-title";
     panel.append(title, create("p", "Shared by YouTube highlights and article Spotlight."));
@@ -204,10 +205,13 @@ export function attachAppearanceGear(wrap, controller) {
   function close() { controller.close(); gear.focus(); }
   function toggle() {
     if (controller.state().open) close();
-    else { void controller.open(); panel?.querySelector("button:last-child")?.focus(); }
+    else { void controller.open(); panel?.focus(); }
   }
   function keydown(event) {
     if (event.key === "Escape" && controller.state().open) { event.preventDefault(); close(); }
+    if (event.key === "Enter" && panel?.contains(event.target) && event.target.matches("input")) {
+      event.preventDefault(); void controller.save();
+    }
   }
   gear.addEventListener("click", toggle);
   wrap.addEventListener("keydown", keydown);

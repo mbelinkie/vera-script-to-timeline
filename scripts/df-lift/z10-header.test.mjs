@@ -30,6 +30,7 @@ const fakeDocument = {
       },
       querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
       addEventListener() {},
+      removeEventListener() {},
     };
   },
   addEventListener() {},
@@ -212,4 +213,29 @@ test("Z10 measurement maps exact registered r3 states, not legacy or arbitrary v
   for (const state of ["authoring-producer", "constructor", "__proto__", "unsupported"]) {
     await assert.rejects(setupHeader({ state, page: { evaluate: () => assert.fail("invalid fixture reached browser") } }), /unsupported header state/);
   }
+});
+
+test("live Z10 mount enables only the gear and reattaches it without another subscription", () => {
+  const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; },
+    querySelector(selector) { return this.children[0].querySelector(selector); } };
+  let resize;
+  const media = { matches: false, addEventListener(_name, fn) { resize = fn; }, removeEventListener() {} };
+  let subscribed = 0;
+  const controller = { subscribe(listener) {
+    subscribed++; listener({ open: false }); return () => { subscribed--; };
+  } };
+  const cleanup = mountHeader(host, receipt({ mode: "local", role: "producer" }), media, controller);
+  const check = () => {
+    const gear = find(host.children[0], "data-gear");
+    assert.equal(gear.attrs["aria-disabled"], undefined);
+    assert.equal(gear.attrs["aria-expanded"], "false");
+    assert.equal(gear.attrs["aria-controls"], "highlight-appearance-dialog");
+    for (const node of host.children[0].querySelectorAll("a,button")) {
+      if (node === gear || node.hasAttribute("data-report")) continue;
+      assert.equal(node.attrs["aria-disabled"], "true");
+    }
+    assert.equal(subscribed, 1);
+  };
+  check(); media.matches = true; resize(); check();
+  cleanup(); assert.equal(subscribed, 0);
 });
