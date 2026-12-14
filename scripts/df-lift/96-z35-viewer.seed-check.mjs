@@ -97,10 +97,7 @@ async function exerciseChips(page, traffic, verify) {
     url: page.url(), requests: requests.length, frames: frames.length, navigations,
     menus: await page.locator("[data-menu-pop], [data-addmenu]").count(),
   });
-  const settle = async () => {
-    await page.waitForLoadState("networkidle");
-    await settled();
-  };
+  const settle = settled;
   try {
     const chips = page.locator("[data-z35-return]");
     assert.ok(await chips.count() > 0, "the real seed contains a return chip");
@@ -153,6 +150,27 @@ export default {
       const traffic = recordNextRequests(page, session.origin);
       const errors = [];
       page.on("pageerror", error => errors.push(error.message));
+      // Keep only path/method/status; never log cookies, headers, bodies or query strings.
+      const pending = new Map(), failed = [], httpErrors = [];
+      page.on("request", request => {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+          pending.clear();
+          failed.length = 0;
+          httpErrors.length = 0;
+        }
+        pending.set(request, { method: request.method(), path: new URL(request.url()).pathname });
+      });
+      page.on("requestfinished", request => pending.delete(request));
+      page.on("requestfailed", request => {
+        const entry = pending.get(request);
+        if (entry) failed.push(entry);
+        pending.delete(request);
+      });
+      page.on("response", response => {
+        const entry = pending.get(response.request());
+        if (entry && response.status() >= 400) httpErrors.push({ ...entry, status: response.status() });
+      });
+      const diagnostics = () => JSON.stringify({ pending: [...pending.values()], failed, httpErrors });
       try {
         await page.setViewportSize(size);
         await page.goto(session.origin + "/next/?project=" + projectId);
@@ -161,7 +179,8 @@ export default {
           assert.equal(receipt.headerContext.mode, "account");
           assert.equal(receipt.headerContext.role, "viewer");
           await page.evaluate(() => document.fonts.ready);
-          await page.waitForLoadState("networkidle");
+          await page.locator("[data-z35-return]").first().waitFor({ timeout: 30_000 });
+          await page.locator("[data-z35-addzone]").first().waitFor({ timeout: 30_000 });
           await traffic.settled();
           await inspectViewer(page, expected, viewport);
           for (const region of regions) {
@@ -176,8 +195,15 @@ export default {
         await verify();
         if (reload) { await page.reload(); await verify(); }
         assert.ok(traffic.requests.every(req => req.method === "GET" && new URL(req.url).origin === session.origin));
+        // Initial mount traffic is not an interaction; do not reset the recorder during a gesture.
+        console.log("Z35 Viewer initial traffic diagnostics:", diagnostics());
+        traffic.requests.length = 0;
+        traffic.frames.length = 0;
         await exerciseChips(page, traffic, verify);
         assert.deepEqual(errors, []);
+      } catch (error) {
+        console.error("Z35 Viewer failure diagnostics:", viewport, reload ? "reload" : "fresh", diagnostics());
+        throw error;
       } finally { await page.close(); }
     });
     assert.deepEqual(await readSaved(), saved, "Viewer interaction leaves the producer's saved receipt unchanged");

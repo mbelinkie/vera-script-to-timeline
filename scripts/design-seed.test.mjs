@@ -197,10 +197,17 @@ test("the fidelity host enrolls a distinct real Viewer only through project memb
     const loaded = await readProject(projectId, "", viewer, { includeHeaderContext: true });
     assert.deepEqual(loaded.headerContext, { mode: "account", role: "viewer", memberCount: null });
     assert.deepEqual(loaded.head, before.head);
-    const denied = await viewer(route + "/document", { method: "PUT", headers: {
-      "Content-Type": "application/json", "X-VERA-CSRF": identity.csrfToken },
+    const writeHeaders = { "Content-Type": "application/json", "X-VERA-CSRF": identity.csrfToken,
+      Origin: host.viewer.origin };
+    // A valid same-origin request reaches project role authorization, rather than
+    // failing the origin/CSRF or missing-write-lease checks.
+    const leaseDenied = await viewer(route + "/write-session", { method: "POST", headers: writeHeaders, body: "{}" });
+    assert.equal(leaseDenied.status, 403);
+    assert.equal((await leaseDenied.json()).error, "action_not_allowed");
+    const denied = await viewer(route + "/document", { method: "PUT", headers: writeHeaders,
       body: JSON.stringify({ expectedRevision: loaded.head.revision, clientMutationId: randomUUID(), document: loaded.head.document }) });
     assert.equal(denied.status, 403);
+    assert.equal((await denied.json()).error, "write_session_required");
     await assert.rejects(readProject(projectId, "", accountRequest(host.viewer, host.account.cookie),
       { includeHeaderContext: true }), /access unavailable/i);
     const producer = await readProject(projectId, "", accountRequest(host.account), { includeHeaderContext: true });
