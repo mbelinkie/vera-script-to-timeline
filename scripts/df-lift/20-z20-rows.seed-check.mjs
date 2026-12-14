@@ -33,11 +33,12 @@ async function assertFrameControls(page, saved) {
   assert.equal(await comment.getAttribute("aria-label"), "Start a discussion on the whole row " + name);
   assert.equal(await comment.innerText(), "+ Comment on row");
   const unwired = script.locator("[data-z20-unwired]");
+  // DF-57 (#1164) wires the row ⋯ in a writable session (the seed is an enrolled local Producer).
   assert.equal(await unwired.count(), blocks.filter((block) => block.type === "section").length +
-    2 * blocks.filter((block) => block.type !== "section").length);
+    blocks.filter((block) => block.type !== "section").length);
   const before = await script.innerHTML();
   const url = page.url();
-  for (const [control, host] of [[more, heading], [menu, band], [comment, band]]) {
+  for (const [control, host] of [[more, heading], [comment, band]]) {
     await page.mouse.move(1, 1);
     assert.equal(await opacity(control), "0");
     assert.equal((await note(control)).display, "none");
@@ -60,6 +61,19 @@ async function assertFrameControls(page, saved) {
   assert.equal(await opacity(comment), "1");
   assert.deepEqual(await note(comment), { display: "block", content: '"Not available yet"' });
   await comment.evaluate((element) => element.blur());
+  // The row ⋯ is wired (DF-57): shown on hover with no note; it opens r36's row menu and changes nothing.
+  await page.mouse.move(1, 1);
+  assert.equal(await opacity(menu), "0");
+  await band.hover({ position: { x: 4, y: 4 } });
+  assert.equal(await opacity(menu), "1", "r36 shows the row ⋯ while its row is hovered");
+  await menu.hover();
+  assert.notEqual((await note(menu)).content, '"Not available yet"');
+  await menu.click();
+  assert.equal(await page.locator("#next-page-scroller [data-cmt-rm]").count(), 1);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("[data-cmt-rm]").count(), 0);
+  await menu.evaluate((element) => element.blur());
+  await page.mouse.move(1, 1);
   assert.equal(await script.innerHTML(), before, "unwired controls change nothing");
   assert.equal(page.url(), url);
 }
@@ -113,8 +127,12 @@ export default {
     await assertSavedBlocks(next, saved, viewport);
     assert.equal(await next.locator('#z20-script > [data-z20-kind="heading"]:first-of-type').count(), 1);
     assert.equal(await next.locator('#z20-script > [data-z20-kind="heading"]:first-of-type + [data-z20-kind="row"]').getAttribute("data-z20-block"), report.allRows.nrq30);
-    // The lifted menus must not mutate or open editing UI.
+    // The section ⋯ must not mutate or open editing UI. The row ⋯ opens DF-57's
+    // row menu (#1164), which saves nothing until an action is picked.
     await next.locator("#z20-script [data-rowmenu]").first().dispatchEvent("click");
+    assert.equal(await next.locator("#next-page-scroller [data-cmt-rm]").count(), 1);
+    await next.keyboard.press("Escape");
+    assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
     await next.locator("#z20-script [data-secmore]").first().dispatchEvent("click");
     assert.equal(await next.locator('#z20-script [aria-expanded="true"]').count(), 0);
     await assertFrameControls(next, saved);
