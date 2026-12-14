@@ -6,7 +6,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { URL } from "node:url";
 import { REPOSITORY_ROOT, VIEWPORTS, designSideOf, stageDesign } from "../visual-fidelity.mjs";
-import { measureCapturedRegion, measurePairs, revealWhole, withMeasurementState } from "./measure-region.mjs";
+import { measureCapturedRegion, measurePairs, revealWhole, resolveState, withMeasurementState } from "./measure-region.mjs";
 
 // /next/ sends only same-origin GETs, with one named exception (Producer, 2026-12-08,
 // TL#1289): the read-only first-frame POST behind footage card pictures.
@@ -47,7 +47,7 @@ export function recordNextRequests(page, origin) {
 }
 
 // The callback must finish before main() closes the isolated synthetic host.
-export async function withSeed(afterSeed) {
+export async function withSeed(afterSeed, { variant = "default" } = {}) {
   const { main } = await import("../seed-design-script.mjs");
   const scratch = await mkdtemp(path.join(os.tmpdir(), "vera-next-seed-"));
   try {
@@ -55,7 +55,8 @@ export async function withSeed(afterSeed) {
     execFileSync(process.execPath, ["scripts/design-seed-extract.mjs", "--check", "--media", media],
       { cwd: REPOSITORY_ROOT, stdio: "inherit" });
     return await main(["--start-host", "--research-standin", "--timed", "--media", media,
-      "--standins", path.join(scratch, "standins"), "--run", "next-" + process.pid], { afterSeed });
+      "--standins", path.join(scratch, "standins"), "--run", "next-" + process.pid,
+      ...(variant === "default" ? [] : ["--quote-variant", variant])], { afterSeed });
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }
 
@@ -128,11 +129,37 @@ async function sessionRole(context, origin, projectId, saved) {
   } finally { await page.close(); }
 }
 
+// Group by real fixture, not URL flags. Keep original result ordering and
+// run each isolated host serially, including when only a variant is selected.
+export function groupSeedPairs(pairs, hooks) {
+  const groups = new Map();
+  for (const [index, pair] of pairs.entries()) {
+    // Viewer-only plans still resolve in the actual session below.
+    // Let measurePairs report an invalid hook as a pair-level failure rather
+    // than aborting unrelated pairs during grouping.
+    let variant = "default";
+    try { variant = resolveState(pair.region, hooks)?.seedVariant ?? "default"; } catch { /* Report in measurePairs. */ }
+    if (!groups.has(variant)) groups.set(variant, []);
+    groups.get(variant).push({ index, pair });
+  }
+  return groups;
+}
+
 export async function measureSeededPairs(inputs, pairs, hooks) {
+  const results = [];
+  for (const [variant, entries] of groupSeedPairs(pairs, hooks)) {
+    const run = await measureSeedGroup(inputs, entries.map(entry => entry.pair), hooks, variant);
+    entries.forEach(({ index }, i) => { results[index] = run.results[i]; });
+  }
+  return { results, failed: results.some(result => result.status === "capture failed") };
+}
+
+async function measureSeedGroup(inputs, pairs, hooks, variant) {
   const { chromium } = await import("playwright");
   const { LAUNCH_ARGS, startStaticServer, STAGING_ROOT } = await import("../visual-fidelity-capture.mjs");
   let run;
-  await withSeed(async ({ page, origin, projectId, saved, readSaved, account }) => {
+  await withSeed(async ({ page, origin, projectId, saved, readSaved, account, report }) => {
+    assert.equal(report.quoteVariant ?? "default", variant);
     assert.equal(saved.document.title, "Harbor Lights Explainer");
     const staged = new Map();
     for (const { region } of pairs) {
@@ -150,6 +177,7 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
         try {
           const role = await sessionRole(context, origin, projectId, saved);
           run = await measurePairs(pairs, hooks, async ({ region, viewport }, plan) => {
+            assert.equal(plan.seedVariant ?? "default", variant, "measurement fixture mismatch");
             const captureOrigin = plan.signedIn ? account.origin : origin;
             const next = plan.signedIn
               ? await browser.newPage({ storageState: account.storageState, deviceScaleFactor: 1,
@@ -165,7 +193,7 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
               for (const [key, value] of Object.entries(plan.query ?? {})) url.searchParams.set(key, value);
               await next.goto(url.href);
               await assertReceipt(next, projectId, saved);
-              const result = await withMeasurementState(plan, { page: next, viewport }, () =>
+              const result = await withMeasurementState(plan, { page: next, viewport, saved, report }, () =>
                 measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
               await assertReceipt(next, projectId, saved);
               assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === captureOrigin),
@@ -178,7 +206,7 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
         } finally { await context.close(); }
       } finally { await browser.close(); }
     } finally { await server.close(); }
-  });
+  }, { variant });
   assert.ok(run, "seed callback did not run");
   return run;
 }

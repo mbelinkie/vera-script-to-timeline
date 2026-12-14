@@ -83,7 +83,9 @@ test("all current manifest states resolve through discovered region owners", asy
     assert.ok(plan, r.id);
     // Only the saved Comments list opts into the synthetic account.
     assert.equal(plan.signedIn, r.id === "s03.dfz-z45-comments.comments" ? true : undefined, r.id);
-    assert.deepEqual(Object.keys(plan).filter(key => !["query", "label", "verify", "setup", "restore", "signedIn"].includes(key)), [], r.id);
+    assert.deepEqual(Object.keys(plan).filter(key => !["query", "label", "verify", "setup", "restore", "signedIn", "seedVariant"].includes(key)), [], r.id);
+    assert.equal(plan.seedVariant, r.id.startsWith("s03.dfz-z42-") &&
+      /\.(quote-gazette|library-unavailable)$/u.test(r.id) ? r.id.split(".").at(-1) : undefined, r.id);
     // Z11 Stash and Comments are reached by clicking their tab, so the pointer rests on it.
     const z11Hover = { "s03.stash": "[data-stash-btn]", "s03.comments": "[data-cmt-view-btn]" }[r.state];
     if (r.app.selector.includes("z11-row2-") && z11Hover) {
@@ -98,6 +100,12 @@ test("all current manifest states resolve through discovered region owners", asy
       await plan.restore({ page });
       const kind = r.state.slice("s03.library-".length);
       assert.deepEqual(clicked, ['#next-side-panel [data-q30kind="' + kind + '"]', '#next-side-panel [data-q30kind="all"]'], r.id);
+    } else if (r.id.startsWith("s03.dfz-z42-") && r.id.endsWith(".library-quotes")) {
+      const clicked = [];
+      const page = { locator: selector => ({ waitFor: async () => {}, click: async () => clicked.push(selector) }) };
+      await plan.setup({ page });
+      await plan.restore({ page });
+      assert.deepEqual(clicked, ['#next-side-panel [data-q30kind="quotes"]', '#next-side-panel [data-q30kind="all"]']);
     } else if (r.id.startsWith("s03.dfz-z10.report-")) {
       // DF-10: Report a problem is opened on the live header's own controller.
       const shown = [];
@@ -121,7 +129,7 @@ test("all current manifest states resolve through discovered region owners", asy
     }
     if (plan.verify) {
       const page = { locator: () => ({ count: async () => 1, getAttribute: async () => "wrong", allTextContents: async () => ["wrong"],
-        evaluate: async () => ({ card: null }) }) };
+        evaluate: async () => ({ card: null }), waitFor: async () => {} }) };
       await assert.rejects(plan.verify({ page, viewport: sizes[0] }), r.id.startsWith("s03.dfz-z32-")
         ? /expected saved occurrence/ : /wrong seeded state/);
     }

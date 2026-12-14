@@ -7,7 +7,7 @@ const ready = next => next.locator(list + '[data-z42-state="available"], ' + lis
 
 // Independent saved-use expectation (current seeded quotes have no legacy
 // ambiguous placements). Count each placement once, not each word or box.
-function savedUses(saved, quote) {
+export function savedUses(saved, quote) {
   const uses = new Set();
   for (const row of saved.document.activeDraft.blocks) {
     if (row.type !== "narration") continue;
@@ -23,6 +23,21 @@ function savedUses(saved, quote) {
   return uses.size;
 }
 
+// Independently expected fixture identities and usage; no design ids in the DOM.
+export function expectedQuoteStates(report) {
+  const variant = report.quoteVariant ?? "default";
+  assert.ok(["default", "quote-gazette", "library-unavailable"].includes(variant));
+  const quotes = report.research.quotes;
+  assert.deepEqual(Object.keys(quotes).sort(), ["Q-0031", "Q-0032", "Q-0033", "Q-0034"]);
+  assert.equal(new Set(Object.values(quotes).map(q => q.id)).size, 4);
+  assert.equal(quotes["Q-0031"].sourceId, quotes["Q-0032"].sourceId);
+  assert.equal(new Set(Object.values(quotes).map(q => q.sourceId)).size, 3);
+  return Object.entries(quotes).map(([key, q]) => ({ ...q,
+    uses: variant === "quote-gazette" && ["Q-0031", "Q-0032"].includes(key) ? 1 : 0,
+    picture: key === "Q-0034" ? "missing" : variant === "library-unavailable" ? "unavailable" : "available",
+  }));
+}
+
 async function assertCards(next, viewport, expected) {
   const actual = await next.locator(selector).evaluateAll(nodes => nodes.map(node => ({
     id: node.getAttribute("data-z42-card"), project: node.getAttribute("data-z42-project"),
@@ -33,21 +48,23 @@ async function assertCards(next, viewport, expected) {
     uses: Number(node.getAttribute("data-z42-use-count")),
     variant: node.getAttribute("data-df-variant"), picture: node.getAttribute("data-z42-picture"),
     owner: node.parentElement.getAttribute("aria-label"),
-    inert: [...node.querySelectorAll("button")].every(b => b.disabled && b.getAttribute("aria-disabled") === "true" && !b.draggable),
-    unsafe: !!node.querySelector("img, video, audio, iframe, a[href], [draggable=true]"),
+    inert: [...node.querySelectorAll("button")].every(b => !b.disabled && b.getAttribute("aria-disabled") === "true" && !b.draggable),
+    pictureDecoded: [...node.querySelectorAll("img")].map(img =>
+      img.hasAttribute("data-z42-thumbnail") && img.src.startsWith("blob:") && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0),
+    unsafe: !!node.querySelector("video, audio, iframe, a[href], [draggable=true]"),
   })));
-  assert.deepEqual(actual, expected.map(card => ({ ...card, variant: viewport, picture: "not-loaded",
-    owner: "Quotes", inert: true, unsafe: false })));
+  assert.deepEqual(actual, expected.map(card => ({ ...card, variant: viewport,
+    pictureDecoded: card.picture === "available" ? [true] : [], owner: "Quotes", inert: true, unsafe: false })));
 }
 export default {
   id: "z42-quotes",
   setup({ report, inputs }) {
     assert.ok(report.research?.projectId);
-    const identities = Object.values(report.research.quotes);
+    const identities = expectedQuoteStates(report);
     assert.equal(identities.length, 4);
     const regions = inputs.regions.regions.filter(r => r.id.startsWith("s03.dfz-z42-"));
     assert.equal(regions.length, 11);
-    assert.ok(regions.every(r => r.status === "pending"));
+    assert.ok(regions.every(r => ["pending", "locked"].includes(r.status)));
     return { project: report.research.projectId, identities };
   },
   async afterLoad({ next, saved, receipt, responses, requests, origin, projectId, viewport }, state) {
@@ -71,12 +88,31 @@ export default {
       assert.equal(q.researchProjectId, state.project);
       assert.equal(q.sourceId, identity.sourceId);
       assert.equal(q.itemVersion, identity.version);
+      assert.equal(savedUses(saved, q), identity.uses, "saved quote use, not inferred from the card");
       return { id: q.itemId, project: q.researchProjectId, source: q.sourceId, version: q.itemVersion,
         text: q.displayText || q.text, speaker: [q.speakerName, q.speakerTitle].filter(Boolean).join(" · "),
-        citation: q.citationText || "", uses: savedUses(saved, q) };
+        citation: q.citationText || "", uses: identity.uses, picture: identity.picture };
     });
     assert.equal(new Set(state.expected.map(q => q.source)).size, 3, "two saved quotes share a source, not an identity");
     await assertCards(next, viewport, state.expected);
+    for (const card of state.expected) {
+      const pictureUrl = base + "/" + state.project + "/quotes/" + card.id + "/thumbnail?version=" + card.version;
+      const status = card.picture === "available" ? 200 : card.picture === "missing" ? 404 : 403;
+      assert.ok(responses.some(r => r.url === pictureUrl && r.status === status), "verified thumbnail response " + card.id);
+    }
+    const quotesFilter = next.locator('#next-side-panel [data-q30kind="quotes"]');
+    const allFilter = next.locator('#next-side-panel [data-q30kind="all"]');
+    await quotesFilter.click();
+    assert.equal(await quotesFilter.getAttribute("aria-checked"), "true");
+    assert.equal(await next.locator(selector + ":not([data-z40-hidden])").count(), 4);
+    assert.equal(await next.locator("[data-z41-card]:not([data-z40-hidden])").count(), 0);
+    const search = next.locator("#next-side-panel [data-fp-q]");
+    await search.fill("Harbour office");
+    assert.equal(await next.locator(selector + ":not([data-z40-hidden])").count(), 2);
+    await search.fill("");
+    assert.equal(await next.locator(selector + ":not([data-z40-hidden])").count(), 4);
+    await allFilter.click();
+    assert.equal(await allFilter.getAttribute("aria-checked"), "true");
     const before = requests.length, url = next.url();
     await next.locator(selector + " button").evaluateAll(nodes => nodes.forEach(node => {
       node.click();

@@ -404,7 +404,7 @@ test("decode failure, unsafe blob and stale/disposed media never publish", async
   }
 });
 
-test("descriptor and seed owner are discoverable; measure only actual default states", async () => {
+test("descriptor and seed owner are discoverable; measure only reachable fixture and filter states", async () => {
   const browser = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
   assertSeedOwners(await readdir(new URL(".", import.meta.url)), await readdir(browser));
   assert.equal(region.id, seed.id);
@@ -412,5 +412,5 @@ test("descriptor and seed owner are discoverable; measure only actual default st
   assert.deepEqual(resolveSeedSelection([seed.id], ["z42"]), [seed.id]);
   const manifest = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z42.json", import.meta.url), "utf8"));
   assert.equal(manifest.regions.length, 11);
-  assert.equal(manifest.regions.filter(r => stateHook.matches(r) && stateHook.plan(r)).length, 4);
+  assert.equal(manifest.regions.filter(r => stateHook.matches(r) && stateHook.plan(r)).length, 9);
 });
