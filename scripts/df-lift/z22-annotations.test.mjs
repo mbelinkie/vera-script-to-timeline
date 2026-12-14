@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { createNarrationRow } from "../../packages/project-service-host/browser/next/narration-region.js";
+import { createNarrationRow, tokenAtPoint } from "../../packages/project-service-host/browser/next/narration-region.js";
 import { mountAnnotations, primaryOrdinals } from "../../packages/project-service-host/browser/next/z22-annotations.js";
 
 // Minimal DOM for identity, ownership and rollback. Real CSS and visibility
@@ -15,6 +15,7 @@ class Node {
       set: (_, name, value) => { this.attrs.set(key(name), value); return true; },
     });
   }
+  contains(node) { return !!node && (node === this || this.nodes.some(child => child.contains(node))); }
   get children() { return this.nodes.filter(node => node.tag !== "#text"); }
   get parentElement() { return this.parent ?? null; }
   get nextElementSibling() {
@@ -194,8 +195,8 @@ test("typing in a run keeps the words before and after the typed stretch reachab
   run.text = run.textContent.slice(0,at) + "xyz" + run.textContent.slice(at);
   const shown = prose.textContent;
   assert.equal(locateWord(prose,"1"),null);
-  assert.equal(wordElement(prose,"1",[]),null);
   const undo = [];
+  assert.equal(wordElement(prose,"1",undo)?.textContent,"thexyzre");
   assert.equal(wordElement(prose,"0",undo)?.textContent,"Hi");
   assert.equal(wordElement(prose,"2",undo)?.textContent,"Hi");
   assert.equal(wordElement(prose,"5",undo)?.textContent,"last");
@@ -214,4 +215,108 @@ test("typing in a run keeps the words before and after the typed stretch reachab
   assert.equal(prose.textContent,typed);
   while (undo.length) undo.pop()();
   assert.equal(prose.textContent,typed);
+});
+
+test("edited bracket endpoints retain their owned leaf and undo preserves text", async () => {
+  const { locateWord, wordElement } = await import("../../packages/project-service-host/browser/next/narration-region.js");
+  for (const edge of ["start", "end"]) {
+    const {root,prose,saved} = fixture();
+    const mounted = mountAnnotations(root,saved,"1280x800");
+    const id = root.querySelectorAll("[data-z22-cap]").find(cap => cap.dataset.z22Cap === edge).dataset.z22Token;
+    const before = wordElement(prose,id);
+    const {node,offset} = locateWord(prose,id);
+    node.text = node.textContent.slice(0,offset+1) + "q" + node.textContent.slice(offset+1);
+    const shown = prose.textContent;
+    assert.equal(locateWord(prose,id),null);
+    assert.equal(wordElement(prose,id),before,edge);
+    mounted.dispose();
+    assert.equal(prose.textContent,shown);
+  }
+});
+
+function liveFixture() {
+  const text = " 😀 Hi there Hi";
+  const tokens = [...text.matchAll(/[a-z]+/giu)].map(({0:value,index},i) => ({
+    id:String(i),value,startOffset:index,endOffset:index+value.length,spoken:true,
+  }));
+  return createNarrationRow(dom,{type:"narration",id:"live",text,tokens},"1280x800");
+}
+
+// Fixed synthetic rects expose exact live Range offsets, not CSS layout.
+function checkHit(prose,node,offset,expected,{rangeAPI=false,x=offset*10+1,y=5,element=node.parentElement}={}) {
+  dom.elementFromPoint = () => element;
+  if (rangeAPI) dom.caretRangeFromPoint = () => ({startContainer:node,startOffset:offset});
+  else dom.caretPositionFromPoint = () => ({offsetNode:node,offset});
+  dom.createRange = () => {
+    let start,end;
+    return {
+      setStart(n,at) { assert.equal(n,node); assert.ok(at>=0 && at<=n.textContent.length); start=at; },
+      setEnd(n,at) { assert.equal(n,node); assert.ok(at>=start && at<=n.textContent.length); end=at; },
+      getClientRects() { return [{left:start*10,right:end*10,top:0,bottom:10}]; },
+    };
+  };
+  try { assert.equal(tokenAtPoint(prose,x,y),expected); }
+  finally {
+    delete dom.elementFromPoint;
+    delete dom.caretRangeFromPoint;
+    delete dom.caretPositionFromPoint;
+    delete dom.createRange;
+  }
+}
+
+test("live hit testing and materialization map edited word and shifted neighbors", async () => {
+  const {locateWord,wordElement} = await import("../../packages/project-service-host/browser/next/narration-region.js");
+  for (const [replacement,rangeAPI] of [["thexyzre",false],["thare",true],["thre",false]]) {
+    const prose = liveFixture();
+    const {node,offset} = locateWord(prose,"1");
+    node.text = node.textContent.replace("there",replacement);
+    const shown = prose.textContent;
+    checkHit(prose,node,offset+2,"1",{rangeAPI});
+    checkHit(prose,node,offset+replacement.length+1,"2",{rangeAPI});
+    checkHit(prose,node,offset+replacement.length,undefined,{x:(offset+replacement.length)*10+5});
+    checkHit(prose,node,offset+2,undefined,{y:15});
+    assert.equal(locateWord(prose,"1"),null);
+    const undo = [];
+    const selection = {isCollapsed:true,anchorNode:node,anchorOffset:offset+2,
+      collapse(n,at) { this.anchorNode=n; this.anchorOffset=at; }};
+    dom.getSelection = () => selection;
+    try {
+      const leaf = wordElement(prose,"1",undo);
+      assert.equal(leaf?.textContent,replacement);
+      assert.equal(selection.anchorNode.parentElement,leaf);
+      assert.equal(selection.anchorOffset,2);
+      checkHit(prose,selection.anchorNode,2,"1");
+      assert.equal(wordElement(prose,"2",undo)?.textContent,"Hi");
+      while (undo.length) undo.pop()();
+      assert.equal(selection.anchorNode,node);
+      assert.equal(selection.anchorOffset,offset+2);
+      assert.equal(prose.textContent,shown);
+    } finally { delete dom.getSelection; }
+  }
+});
+
+test("ambiguous, empty, replaced and foreign live words fail closed", async () => {
+  const {locateWord,wordElement} = await import("../../packages/project-service-host/browser/next/narration-region.js");
+  for (const edit of [" 😀 Hx thare Hi"," 😀 Hi th ere Hi"," 😀 Hi  Hi"]) {
+    const prose = liveFixture();
+    const {node,offset} = locateWord(prose,"1");
+    node.text = edit;
+    assert.equal(wordElement(prose,"1",[]),null);
+    checkHit(prose,node,offset,undefined);
+  }
+  for (const corrupt of [
+    (prose,leaf,node) => node.remove(),
+    (prose,leaf,node) => { node.remove(); leaf.append(dom.createTextNode(node.textContent)); },
+    (prose,leaf) => new Node("foreign").append(leaf.parentElement),
+    (prose,leaf) => { leaf.dataset.w = "foreign"; },
+    (prose,leaf,node) => { node.text = ""; },
+    (prose,leaf,node) => { node.text = "two words"; },
+  ]) {
+    const prose = liveFixture();
+    const leaf = wordElement(prose,"1",[]);
+    const {node} = locateWord(prose,"1");
+    corrupt(prose,leaf,node);
+    assert.equal(wordElement(prose,"1",[]),null);
+    checkHit(prose,node,0,undefined,{element:prose});
+  }
 });

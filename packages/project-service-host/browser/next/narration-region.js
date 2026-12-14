@@ -124,15 +124,37 @@ export function verifyWords(prose,row) {
       })) throw new Error("Z22 saved token mismatch");
 }
 
+// Highlights may wrap a leaf inside its original word wrapper. Check the
+// tracked node and both ancestor relationships, not merely saved offsets.
+function ownsPiece(prose,piece) {
+  const within = (node,ancestor) => {
+    for (; node; node = node.parentElement) if (node === ancestor) return true;
+    return false;
+  };
+  return piece.node.parentElement === piece.leaf &&
+    piece.leaf.textContent === piece.node.textContent &&
+    within(piece.leaf,piece.wrapper) && within(piece.wrapper,prose) &&
+    (!piece.token || piece.leaf.dataset.w === piece.token.id);
+}
+
+function singleWord(text) {
+  return text.length > 0 && !/\s/u.test(text);
+}
+
 // Where saved offsets [a,b) of a piece sit in its text node now, as local
 // offsets, or null if typing touched them or replaced the node. DF-50 edits a
 // text node in place and redraws only when focus leaves the script, so one
 // typed stretch sits between an unchanged head and tail: words in the head
 // keep their place, words in the tail shift by the length change.
-function spot(state,piece,a,b) {
-  if (piece.node.parentElement !== piece.leaf) return null;
+function spot(state,piece,a,b,editedWord = false) {
   const saved = state.text.slice(piece.start,piece.end), now = piece.node.textContent;
   const local = [a - piece.start, b - piece.start];
+  if (local[0] < 0 || local[1] > saved.length || local[0] >= local[1]) return null;
+  // The split leaf already owns this exact token, even if its letters changed.
+  if (editedWord && piece.token) {
+    return piece.token.startOffset === a && piece.token.endOffset === b && singleWord(now)
+      ? [0,now.length] : null;
+  }
   if (saved === now) return local;
   let head = 0;
   while (head < saved.length && head < now.length && saved[head] === now[head]) head++;
@@ -140,7 +162,16 @@ function spot(state,piece,a,b) {
   while (tail < saved.length - head && tail < now.length - head &&
     saved[saved.length - 1 - tail] === now[now.length - 1 - tail]) tail++;
   if (local[1] <= head) return local;
-  if (local[0] >= saved.length - tail) return local.map(at => at + now.length - saved.length);
+  const oldEnd = saved.length - tail, delta = now.length - saved.length;
+  if (local[0] >= oldEnd) return local.map(at => at + delta);
+  // Only a single changed stretch bounded by this saved word is recoverable.
+  // Do not guess across word boundaries, deleted words or inserted whitespace.
+  if (editedWord && local[0] <= head && oldEnd <= local[1]) {
+    const end = local[1] + delta;
+    if (end > local[0] && end <= now.length && singleWord(now.slice(local[0],end))) {
+      return [local[0],end];
+    }
+  }
   return null;
 }
 
@@ -149,7 +180,7 @@ export function locateWord(prose,id) {
   const token = state?.byId.get(id);
   if (!token) return null;
   const piece = state.pieces.find(p => p.start <= token.startOffset && p.end >= token.endOffset);
-  const at = piece && spot(state,piece,token.startOffset,token.endOffset);
+  const at = piece && ownsPiece(prose,piece) && spot(state,piece,token.startOffset,token.endOffset);
   return at ? {node:piece.node, offset:at[0]} : null;
 }
 
@@ -163,9 +194,10 @@ export function wordElement(prose,id,undo) {
   const {pieces,make,text} = state;
   const {startOffset:start,endOffset:end} = token;
   const old = pieces.find(p => p.start <= start && p.end >= end);
-  const at = old && spot(state,old,start,end);
+  if (!old || !ownsPiece(prose,old)) return null;
+  if (old.token) return old.token.id === id && singleWord(old.node.textContent) ? old.leaf : null;
+  const at = spot(state,old,start,end,true);
   if (!at) return null;
-  if (old.token) return old.leaf;
   const now = old.node.textContent;
   // The word keeps the spaces after it that are both saved and still shown;
   // letters typed right after the word stay with the next part, whose own
@@ -174,11 +206,11 @@ export function wordElement(prose,id,undo) {
   const gapEnd = end + gap;
   const word = make(old.kind,start,end,token,gapEnd,[now.slice(at[0],at[1]),now.slice(at[1],at[1]+gap)]);
   const parts = [word], spans = [[word.node,at[0]],[word.gapNode,at[1]]];
-  if (old.start < start) {
+  if (old.start < start || at[0] > 0) {
     parts.unshift(make(old.kind,old.start,start,undefined,start,[now.slice(0,at[0]),""]));
     spans.unshift([parts[0].node,0]);
   }
-  if (at[1] + gap < now.length) {
+  if (gapEnd < old.end || at[1] + gap < now.length) {
     parts.push(make(old.kind,gapEnd,old.end,undefined,old.end,[now.slice(at[1]+gap),""]));
     spans.push([parts.at(-1).node,at[1]+gap]);
   }
@@ -227,11 +259,11 @@ export function tokenAtPoint(prose,x,y) {
   const node = caret?.offsetNode ?? caret?.startContainer;
   const state = rendered.get(prose);
   const piece = state?.pieces.find(part => part.node === node);
-  if (!piece) return;
+  if (!piece || !ownsPiece(prose,piece)) return;
   const at = caret.offset ?? caret.startOffset;
   for (const token of state.byId.values()) {
     if (token.startOffset < piece.start || token.endOffset > piece.end) continue;
-    const local = spot(state,piece,token.startOffset,token.endOffset);
+    const local = spot(state,piece,token.startOffset,token.endOffset,true);
     if (!local || at < local[0] || at > local[1]) continue;
     const range = doc.createRange();
     range.setStart(node,local[0]);
