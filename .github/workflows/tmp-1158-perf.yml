@@ -20,9 +20,10 @@ jobs:
       - name: DF-80 first paint, this branch versus its merged main, alternating
         run: |
           MAIN=80c069743d0db24b6d0d0f6e61737d85529a357d
-          git worktree add /tmp/main $MAIN
-          ln -s "$PWD/node_modules" /tmp/main/node_modules
+          ADDED=$(git diff --name-only --diff-filter=A $MAIN HEAD -- packages scripts design)
           for i in 1 2 3; do
-            echo "::group::branch ($i)"; node scripts/long-script.mjs 2>&1 | grep -E "^(300|600) |first:" || true; echo "::endgroup::"
-            echo "::group::main ($i)"; (cd /tmp/main && node scripts/long-script.mjs 2>&1 | grep -E "^(300|600) |first:" || true); echo "::endgroup::"
+            git checkout -q HEAD -- packages scripts design
+            echo "::group::branch ($i)"; node scripts/long-script.mjs 2>&1 | grep -E "first:|Error" || true; echo "::endgroup::"
+            git checkout -q $MAIN -- packages scripts design && rm -f $ADDED
+            echo "::group::main ($i)"; node scripts/long-script.mjs 2>&1 | grep -E "first:|Error" || true; echo "::endgroup::"
           done
