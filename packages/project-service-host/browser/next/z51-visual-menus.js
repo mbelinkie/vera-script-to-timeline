@@ -181,7 +181,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     const at = trigger.rect ?? trigger.button.getBoundingClientRect();
     open = { trigger, node, at: { left: at.left, top: at.top } };
     if (keyboard) node.querySelector("[role=menuitem]")?.focus({ preventScroll: true });
-    else if (trigger.snapshot) { node.tabIndex = -1; node.focus({ preventScroll: true }); }
+    // A mouse-picked "Change type…" removed the focused item; keep focus inside so arrows still work.
+    else if (trigger.snapshot || !trigger.button?.contains(document.activeElement)) { node.tabIndex = -1; node.focus({ preventScroll: true }); }
   };
   const pick = (choice, keyboard) => {
     const { trigger } = open;

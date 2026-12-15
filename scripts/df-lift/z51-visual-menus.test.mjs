@@ -461,7 +461,7 @@ test("one menu owner keeps the detached selection rect and dispatches only guard
   assert.deepEqual(calls, [["r1", selectionIntent(snapshot), undefined, { rowId: "r1", offset: 24 }]]);
   assert.equal(frame.children.length, 0);
   owner.openSelection(trigger);
-  listeners.get("keydown")({ key: "Escape", preventDefault() {} });
+  listeners.get("keydown")({ key: "Escape", preventDefault() {}, stopPropagation() {} });
   assert.equal(active, prose);
   assert.equal(frame.children.length, 0);
   owner.openSelection(trigger);
