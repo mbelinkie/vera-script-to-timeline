@@ -26,9 +26,11 @@ async function assertCards(next, viewport, expected) {
     scriptCount: Number(node.getAttribute("data-z41-script-count")), stashCount: Number(node.getAttribute("data-z41-stash-count")),
     variant: node.getAttribute("data-df-variant"), media: node.getAttribute("data-z41-media"),
     owner: node.parentElement.getAttribute("aria-label"),
-    // Only "Used once" is wired (the footage jump); the rest say "Not available yet".
+    // Preview and the single-use jump are wired; nested actions stay inert.
     inert: [...node.querySelectorAll("button")].every(b => !b.disabled &&
-      b.hasAttribute("data-z41-unwired") !== (b.hasAttribute("data-fpill") && node.getAttribute("data-z41-script-count") === "1")),
+      b.hasAttribute("data-z41-unwired") !== ((node.hasAttribute("data-z55-preview") &&
+        (b.hasAttribute("data-fthumb") || b.hasAttribute("data-ftitle"))) ||
+        (b.hasAttribute("data-fpill") && node.getAttribute("data-z41-script-count") === "1"))),
     unsafe: !!node.querySelector("img, video, audio, a[href], iframe, [draggable=true]") ||
       node.querySelector("[data-ftrmark]").textContent !== "",
   })));
@@ -72,8 +74,17 @@ async function exerciseKeyboard(next, card, expected) {
   const thumb = card.locator("[data-fthumb]");
   assert.equal(await thumb.getAttribute("tabindex"), "-1");
   await thumb.hover();
-  assert.equal((await controlStyle(thumb)).note, unavailable);
-  await thumb.click();
+  const preview = await card.getAttribute("data-z55-preview") !== null;
+  assert.equal((await controlStyle(thumb)).note, preview ? "none" : unavailable);
+  // Z55 owns playback activation. Establish the same pointer focus starting
+  // position here without starting a media request in the card-only test.
+  if (preview) {
+    // Pointer-down establishes native pointer focus; release outside the card
+    // to leave activation to the dedicated Z55 playback test.
+    await next.mouse.down();
+    await next.mouse.move(0, 0);
+    await next.mouse.up();
+  } else await thumb.click();
   await next.mouse.move(0, 0);
   const pointer = await controlStyle(thumb);
   assert.equal(pointer.keyboard, false);

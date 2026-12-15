@@ -15,18 +15,42 @@ export function isNextFrameRequest(request, origin) {
   try { return JSON.parse(request.postData())?.action === "frame"; } catch { return false; }
 }
 
+// DF-55 adds an explicitly read-only catalog media POST. Do not classify any
+// other action, extra field, non-canonical identity or invalid bound as a read.
+export function isNextLibraryRead(request, origin) {
+  if (request.method() !== "POST" || request.url() !== origin + "/authoring/research-library-media") return false;
+  try {
+    const value = JSON.parse(request.postData());
+    const identity = ["timelineProjectId", "researchProjectId", "clipId"];
+    const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+    const frame = n => Number.isSafeInteger(n) && n >= 0;
+    const keys = [...identity, "clipVersion", "action"];
+    if (!value || !identity.every(key => typeof value[key] === "string" && uuid.test(value[key])) ||
+        !Number.isSafeInteger(value.clipVersion) || value.clipVersion < 1) return false;
+    if (value.action === "frame") {
+      if (!frame(value.frame)) return false;
+      keys.push("frame");
+    } else if (value.action === "preview") {
+      if (!frame(value.startFrame) || !frame(value.endFrame) || value.endFrame <= value.startFrame) return false;
+      keys.push("startFrame", "endFrame");
+    } else if (value.action !== "describe") return false;
+    return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+  } catch { return false; }
+}
+
 const recorders = new WeakMap();
 
-// Records a /next/ page's traffic. Only the frame read above goes to `frames`;
-// every other request stays in `requests` for the GET-only assertions.
-export function recordNextRequests(page, origin) {
-  const requests = [], frames = [], pending = new Set();
+// Records /next/ traffic. The two exact read-only media exceptions are tracked
+// separately; every other request stays in requests for the GET-only assertions.
+export function recordNextRequests(page, origin, { allowLibraryReads = false } = {}) {
+  const requests = [], frames = [], libraryReads = [], pending = new Set();
   page.on("request", request => {
     // A navigation drops the old document's reads.
     if (request.isNavigationRequest()) pending.clear();
     const entry = { url: request.url(), method: request.method() };
-    if (!isNextFrameRequest(request, origin)) { requests.push(entry); return; }
-    frames.push(entry);
+    if (isNextFrameRequest(request, origin)) frames.push(entry);
+    else if (allowLibraryReads && isNextLibraryRead(request, origin)) libraryReads.push(entry);
+    else { requests.push(entry); return; }
     pending.add(request);
   });
   page.on("requestfinished", request => pending.delete(request));
@@ -41,7 +65,7 @@ export function recordNextRequests(page, origin) {
     await page.evaluate(() => new Promise(resolve =>
       globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))));
   };
-  const recorder = { requests, frames, settled };
+  const recorder = { requests, frames, libraryReads, settled };
   recorders.set(page, recorder);
   return recorder;
 }
@@ -132,11 +156,14 @@ async function sessionRole(context, origin, projectId, saved) {
   } finally { await page.close(); }
 }
 
-// #1555 opts in only its two Viewer crops. Other pending Viewer states
-// keep their existing unreachable behavior until their own fixtures are enrolled.
+// Only explicitly enrolled region/state pairs use the separate Viewer session.
 export function needsViewer(region) {
-  return isViewerState(region) && region.state === "s03.role-viewer" &&
-    ["s03.dfz-z35-return.role-viewer", "s03.dfz-z35-addzone.role-viewer"].includes(region.id);
+  return isViewerState(region) && (
+    (region.state === "s03.role-viewer" &&
+      ["s03.dfz-z35-return.role-viewer", "s03.dfz-z35-addzone.role-viewer"].includes(region.id)) ||
+    (region.id === "s03.dfz-z51-selection.role-viewer" && region.state === "s03.selected-words-role-viewer") ||
+    (region.id === "s03.dfz-z51-selection.invalid.role-viewer" && region.state === "s03.selected-words-invalid")
+  );
 }
 
 export async function withViewerSession(browser, { viewer, origin, projectId, saved }, use) {
@@ -181,7 +208,7 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
               ? await browser.newPage({ storageState: account.storageState, deviceScaleFactor: 1,
                 locale: "en-US", timezoneId: "America/New_York", reducedMotion: "reduce" })
               : await (viewerSession?.context ?? context).newPage();
-            const { requests } = recordNextRequests(next, captureOrigin);
+            const { requests } = recordNextRequests(next, captureOrigin, { allowLibraryReads: region.id.startsWith("s03.dfz-z55-player.") });
             const errors = [];
             next.on("pageerror", error => errors.push(error.message));
             try {
