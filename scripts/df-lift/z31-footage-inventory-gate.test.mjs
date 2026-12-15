@@ -2,6 +2,7 @@
 // The contracts source exports TypeScript with .js specifiers; use the pinned tsx loader.
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFile } from "node:fs/promises";
 import { withSeed } from "./measure-seed.mjs";
 import { listSavedResearchClipOccurrencesV2, projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
 import { footageOccurrences } from "../../packages/project-service-host/browser/next/z31-footage-model.js";
@@ -45,6 +46,21 @@ test("Z31 actual saved footage occurrence and range inventory", async () => {
         loggedStartFrame: b.loggedStartFrame, loggedEndFrame: b.loggedEndFrame, mediaReferenceId });
     }
     const model = footageOccurrences(saved.document);
+    // Report the design inputs alongside the actual saved occurrence. Do not
+    // overwrite the saved title, snapshot transcript or selected range to match
+    // the reference: the seven approved size pairs depend on those differences.
+    const seed = JSON.parse(await readFile(new URL("../../design/fidelity/seed/harbor-lights.json", import.meta.url), "utf8"));
+    const alignment = rows.map(row => {
+      const visual = seed.script.rows.find(r => r.id === row.key).visuals.find(v => v.kind === "clip");
+      const card = model.find(c => c.rowId === row.rowId && c.payloadId === row.payloadId);
+      assert.ok(visual && card, row.key + " design and saved occurrence");
+      return { key: row.key, design: { title: visual.title, excerpt: visual.excerpt,
+        selectedSeconds: visual.media.out - visual.media.in }, saved: {
+        title: card.title, transcript: card.transcript, selectedSeconds: card.selectedSeconds,
+        range: row.range, loggedStartFrame: row.loggedStartFrame, loggedEndFrame: row.loggedEndFrame,
+      } };
+    });
+    console.log("Z31 design vs saved alignment: " + JSON.stringify(alignment));
     const canonical = occurrences.filter(o => o.location.kind !== "attached" && o.pictureKind === "clip");
     assert.deepEqual(model.map(c => ({
       rowId: c.rowId, placementId: c.placementId, payloadId: c.payloadId, kind: c.kind,
