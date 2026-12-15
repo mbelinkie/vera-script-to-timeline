@@ -382,6 +382,7 @@
     "scripts/roadmap.test.mjs",
     "scripts/session-docs.test.mjs",
     "scripts/test-timezones-plan.test.mjs",
+    "scripts/test-timezones.test.mjs",
     "scripts/validate-fast.test.mjs",
     "scripts/visual-fidelity-next.test.mjs",
     "scripts/visual-fidelity-selfrender.test.mjs",

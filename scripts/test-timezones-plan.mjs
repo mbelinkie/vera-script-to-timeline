@@ -168,7 +168,7 @@ export function buildTimezonePlan(root) {
   const rootFiles = inventory.root.filter(file => file !== LIFT && !liftImports.includes(file) && !rootSkip.includes(file));
   suites.push({ id: "root", kind: "node", command: process.execPath, args: ["--test", "--test-concurrency=1", ...rootFiles], files: rootFiles });
   suites.push({ id: "root/lift", kind: "node", command: process.execPath,
-    args: ["--test", "--test-skip-pattern=" + exactPattern(Object.values(liftBrowserCases).flat()), LIFT], files: [LIFT, ...liftImports] });
+    args: ["--test", "--test-skip-pattern=" + exactPattern(Object.values(liftBrowserCases).flat()), LIFT], files: [LIFT, ...liftImports], expectedExcluded: Object.values(liftBrowserCases).flat() });
   if (suites.some(suite => suite.files.length === 0)) throw new Error("Empty timezone suite");
   return { suites, skipped };
 }
