@@ -33,6 +33,11 @@ async function assertSorting(page, viewport) {
   assert.equal(await page.locator("#next-footer").boundingBox(), null);
   assert.equal(await page.locator("#next-sort-status").evaluate(node => getComputedStyle(node).boxShadow), "none");
   assert.match(await page.locator("#next-z11-row2 [data-oback]").innerText(), /Back to script/u);
+  // r36 positions within the window, independent of its gallery origin.
+  const top = (await page.locator("#next-frame").boundingBox()).y;
+  assert.equal((await page.locator("#next-sort-toolbar").boundingBox()).y - top, 134);
+  assert.equal((await page.locator("#next-z11-row2 [data-oback]").boundingBox()).y - top,
+    viewport === "1280x800" ? 94.5 : 95.5);
   assert.match(await page.locator("#next-sort-toolbar").innerText(), /No changes yet/u);
   const sections = await savedSections(page);
   const heads = list.locator("[data-ohead]");

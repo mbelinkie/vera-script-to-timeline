@@ -1,0 +1,68 @@
+name: Sorting evidence 1557
+on:
+  push:
+    branches: [astra/1557-sorting-bar]
+permissions:
+  contents: read
+jobs:
+  sorting:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          chromium: "true"
+      - name: Regenerate five new parts under Validate's lift environment
+        run: |
+          mkdir -p ~/.local/share/fonts
+          cp design/fidelity/fonts/Inter.ttc ~/.local/share/fonts/
+          fc-cache -f
+          node --input-type=module <<'EOF'
+          import {executePlan} from "./scripts/df-lift/regenerate.mjs";
+          import {readFileSync} from "node:fs";
+          const {commands} = JSON.parse(readFileSync("scripts/df-lift/regions/z56.lift.json"));
+          executePlan(commands.slice(-5).map(args=>({region:"z56",args})));
+          EOF
+          git diff --stat
+          git diff -- packages/project-service-host/browser/next/z56-sort-\*.generated.\* > "$RUNNER_TEMP/lifts.patch"
+          cat "$RUNNER_TEMP/lifts.patch"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: lifts
+          path: ${{ runner.temp }}/lifts.patch
+          if-no-files-found: error
+      - name: Prepare Linux fonts and verify reference
+        run: |
+          git rev-parse HEAD
+          mkdir -p ~/.local/share/fonts ~/.config/fontconfig/conf.d
+          cp design/fidelity/fonts/Inter.ttc ~/.local/share/fonts/
+          cp design/fidelity/fonts/no-hinting.conf ~/.config/fontconfig/conf.d/99-fidelity-no-hinting.conf
+          fc-cache -f
+          fc-match -v "Inter:weight=600" | grep 'hintstyle: 0'
+          npm run fidelity:verify
+      - name: Compare all ten regions with the app
+        run: |
+          ids=$(jq -r '[.regions[].id]|join(",")' design/fidelity/regions/z56.json)
+          npm run fidelity:gate -- --region "$ids" --workers 2
+      - name: Report
+        if: always()
+        run: |
+          cat out/fidelity/summary.md
+          jq -c '.app.structure.differences[:5]' out/fidelity/*/*/metrics.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: sorting
+          path: out/fidelity
+          if-no-files-found: error
+      - name: Seeded Sorting and row 2 acceptance
+        if: always()
+        run: npm run df:next-acceptance:only -- z56 z11
+      - name: Recipe drift
+        if: always()
+        run: node scripts/df-lift/regenerate.mjs --region z56 --check
+      - name: Focused unit tests
+        if: always()
+        run: node --test scripts/df-lift/{z56-sort-bar,z56-sort-model,z11-row2,z11-library-counts,z11-selected-tab,measure}.test.mjs
