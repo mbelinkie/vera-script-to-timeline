@@ -200,6 +200,54 @@ export function checkMaskLimits(source, candidate, limits, { acceptedSize } = {}
   });
 }
 
+// #1568: the only approved missing nodes are design sample options under
+// Logged by and Label. Paths use the collector's exact child-index grammar.
+const OMITTED_OPTION_PATH = /^(?:[a-z][a-z0-9-]*)(?:>[a-z][a-z0-9-]*:\d+)*>select:\d+>option:[1-9]\d*$/u;
+const ANY_OPTIONS = new Map([["Logged by", "Any logger"], ["Label", "Any label"]]);
+const OPTION_OMISSION_REGIONS = new Set(["default", "library-quotes", "library-footage",
+  "library-unavailable", "quote-caret", "quote-select"].map(state => "s03.dfz-z40-filters." + state));
+
+function validOmissionPaths(paths) {
+  return Array.isArray(paths) && paths.length > 0 &&
+    paths.every(path => typeof path === "string" && OMITTED_OPTION_PATH.test(path)) &&
+    new Set(paths).size === paths.length;
+}
+
+function omitApprovedDesignOptions(design, app, paths) {
+  if (!validOmissionPaths(paths)) return { reason: "invalid or duplicate omitted option paths" };
+  const index = rows => new Map(rows.map(row => [row.path, row]));
+  const left = index(design);
+  const right = index(app);
+  if (left.size !== design.length || right.size !== app.length) return { reason: "duplicate structure path" };
+  const parents = new Set();
+  for (const path of paths) {
+    const parent = path.slice(0, path.lastIndexOf(">"));
+    const label = left.get(parent)?.aria?.["aria-label"];
+    const expected = ANY_OPTIONS.get(label);
+    const first = parent + ">option:0";
+    if (!expected || left.get(parent)?.tag !== "select" || right.get(parent)?.tag !== "select" ||
+        right.get(parent)?.aria?.["aria-label"] !== label ||
+        left.get(first)?.tag !== "option" || left.get(first)?.text !== expected ||
+        right.get(first)?.tag !== "option" || right.get(first)?.text !== expected ||
+        left.get(path)?.tag !== "option" || right.has(path)) {
+      return { reason: "not an absent sample option: " + path };
+    }
+    parents.add(parent);
+  }
+  // A populated app dropdown is a new state, not an Any-only exception.
+  for (const parent of parents) {
+    if (app.some(row => row.path.startsWith(parent + ">") && row.path !== parent + ">option:0")) {
+      return { reason: "app select is not Any-only: " + parent };
+    }
+  }
+  const omitted = new Set(paths);
+  const retained = design.filter(row => !omitted.has(row.path));
+  if (retained.length !== app.length || retained.some((row, i) => row.path !== app[i]?.path)) {
+    return { reason: "retained structure paths differ" };
+  }
+  return { retained };
+}
+
 /**
  * Level 1: structure and values. Each side is the ordered list of elements in
  * the region (tag, role, aria attributes, own text, box and computed styles).
@@ -207,7 +255,16 @@ export function checkMaskLimits(source, candidate, limits, { acceptedSize } = {}
  * by its design path ("div>span:0 text"), so an accepted difference on one
  * element never hides the same property on the others.
  */
-export function compareStructure(design, app, { ignoreProperties = [], exactWidths = [], limit = 40 } = {}) {
+export function compareStructure(design, app, { ignoreProperties = [], exactWidths = [], limit = 40, omitDesignOptions = [] } = {}) {
+  if (!Array.isArray(omitDesignOptions) || omitDesignOptions.length) {
+    const elements = { design: design.length, app: app.length };
+    const { retained, reason } = ignoreProperties.length ?
+      { reason: "option omission cannot be combined with ignored properties" } :
+      omitApprovedDesignOptions(design, app, omitDesignOptions);
+    if (reason) return { match: false, elements, differenceCount: 1,
+      differences: [{ property: "approved option omission", design: reason, app: null }] };
+    return { ...compareStructure(retained, app, { exactWidths, limit }), elements };
+  }
   const ignored = new Set(ignoreProperties);
   const differences = [];
   let count = 0;
@@ -595,6 +652,11 @@ export function validateExceptions(list, map) {
         [width.design, width.app].every((value) => Number.isFinite(value) && value > 0),
       `${label}: exactWidth needs a viewport, element path and two positive widths`);
     }
+    const omitted = exception.structure?.omitDesignOptions;
+    if (omitted !== undefined) {
+      invariant(exception.viewport && OPTION_OMISSION_REGIONS.has(exception.region) && validOmissionPaths(omitted),
+        `${label}: omitDesignOptions needs an exact DF-40 filter region, viewport and unique concrete sample-option paths`);
+    }
     for (const property of exception.structure?.ignoreProperties ?? []) {
       invariant(typeof property === "string", `${label}: ignoreProperties must be strings`);
     }
@@ -604,6 +666,13 @@ export function validateExceptions(list, map) {
         `${label}: size needs a viewport and both sides' exact whole-pixel sizes`);
     }
   }
+  // Check the effective scope too: separate entries must not bypass strict
+  // retained structure checking or declare the same omission twice.
+  for (const entry of list.exceptions.filter(exception => exception.structure?.omitDesignOptions !== undefined)) {
+    const effective = exceptionsFor(list, entry.region, entry.viewport);
+    invariant(validOmissionPaths(effective.omitDesignOptions) && effective.ignoreProperties.length === 0,
+      `exception ${entry.id}: omitDesignOptions cannot overlap duplicate paths or ignored properties`);
+  }
   return list;
 }
 
@@ -611,7 +680,9 @@ export function exceptionsFor(list, regionId, viewport) {
   const matching = list.exceptions.filter((exception) => exception.region === regionId &&
     (!exception.viewport || exception.viewport === viewport));
   const exactWidths = matching.flatMap((entry) => entry.structure?.exactWidth ?? []);
+  const omitDesignOptions = matching.flatMap((entry) => entry.structure?.omitDesignOptions ?? []);
   return {
+    ...(omitDesignOptions.length ? { omitDesignOptions } : {}),
     ...(exactWidths.length ? { exactWidths } : {}),
     rectangles: matching.flatMap((exception) => exception.pixels?.rectangles ?? []),
     ignoreProperties: matching.flatMap((exception) => exception.structure?.ignoreProperties ?? []),

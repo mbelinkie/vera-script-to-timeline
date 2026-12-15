@@ -46,7 +46,7 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#next-side-panel",
-        "unreachable": "The read-only kind filter cannot select Quotes in the seeded default project."
+        "unreachable": "The DF-40 measurement hook captures the whole sidebar only in the seeded default; the Quotes filter chrome is measurable separately, but the whole Quotes card list has no capture plan here."
       },
       "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
     },
@@ -71,7 +71,7 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#next-side-panel",
-        "unreachable": "The read-only kind filter cannot select Footage in the seeded default project."
+        "unreachable": "The DF-40 measurement hook captures the whole sidebar only in the seeded default; the Footage filter chrome is measurable separately, but the whole Footage card list has no capture plan here."
       },
       "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
     },
@@ -96,7 +96,7 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#next-side-panel",
-        "unreachable": "No authorized catalog is loaded, so the seeded project cannot prove an empty Library."
+        "unreachable": "The DF-40 empty-catalog synthetic setup measures the header only; there is no whole-sidebar empty-state capture plan here."
       },
       "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
     },
@@ -121,7 +121,7 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#next-side-panel",
-        "unreachable": "No authorized catalog request runs, so the seeded project cannot prove media unavailability."
+        "unreachable": "The DF-40 measurement hook has no whole-sidebar unavailable-catalog capture plan; the filter chrome is measured separately."
       },
       "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
     },
@@ -146,7 +146,7 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#next-side-panel",
-        "unreachable": "The saved Script receipt cannot establish that the Research project has no footage."
+        "unreachable": "The DF-40 measurement hook has no whole-sidebar Research-none capture plan; the saved Script receipt does not establish catalog emptiness."
       },
       "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
     }
