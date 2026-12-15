@@ -338,7 +338,7 @@ function proof(doc: ScriptDocumentV2, cmd: YouTubePresentationCommandV2): Truste
   const { capture, template } = authored();
   return { documentId: doc.id, rowEditRevision: doc.rowEditRevision ?? 0, rowId: cmd.rowId, payloadId: cmd.payloadId,
     rowVersion: cmd.expectedRowVersion, sequenceVersion: cmd.expectedSequenceVersion, slotVersion: cmd.expectedSlotVersion,
-    researchClip: structuredClone(owner.researchClip!), frameBinding: structuredClone(owner.frameBinding!),
+    researchClip: structuredClone(owner.researchClip), frameBinding: structuredClone(owner.frameBinding!),
     selectedSourceRange: structuredClone(range), capture, template, timing: timing(range.startFrame, range.durationFrames) };
 }
 const applyGesture = (doc: ScriptDocumentV2, cmd: YouTubePresentationCommandV2, trusted?: TrustedYouTubePresentationV2) =>

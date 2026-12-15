@@ -546,7 +546,7 @@ it("persists three independently verified YouTube gestures, refuses raw writes a
     const placement = findYouTubePresentationOwnerV2(head.document, command.rowId, command.payloadId)!;
     return { documentId: head.document.id, rowEditRevision: head.document.rowEditRevision ?? 0,
       rowId: command.rowId, payloadId: command.payloadId, rowVersion: placement.row.version,
-      sequenceVersion: null, slotVersion: null, researchClip: placement.researchClip!,
+      sequenceVersion: null, slotVersion: null, researchClip: placement.researchClip,
       frameBinding: placement.frameBinding!, selectedSourceRange: placement.selectedSourceRange!, capture, template,
       timing: { status: "word", sourceTrackRole: "original", sourceBasis: presentationTimeBase({
         ...track, firstFrame: t(1), frameDuration: t(1, 24), frameCount: 108,
