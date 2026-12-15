@@ -248,11 +248,12 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   };
   // Keep the existing callable disposer API; expose the same single owner.
   dispose.openSelection = ({ snapshot, rect, prose, keyboard }) => {
-    if (!edits.writable) return;
+    if (!edits.writable) return false;
     const words = resolveSelection(edits.state().document, snapshot);
-    if (!words) return;
+    if (!words) return false;
     const shortcut = /Mac/u.test(window.navigator.platform) ? "⌘⇧F" : "Ctrl+Shift+F";
     show({ snapshot, words, rect, prose, rowId: snapshot.rowId }, selectionMenu(words, shortcut), keyboard);
+    return true;
   };
   dispose.close = () => close(false);
   dispose.isSelectionOpen = () => !!open?.trigger.snapshot;

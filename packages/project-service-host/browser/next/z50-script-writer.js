@@ -69,7 +69,8 @@ function gapBeside(blocks, rowId, after) {
 export function createScriptWriter({ projectId, head, headers, request = fetch, onChange = () => {},
   now = () => Date.now(), newId = () => crypto.randomUUID() }) {
   let document = head.document, revision = head.revision, digest = head.digest;
-  let queue = Promise.resolve(), pending, queuedEdit;
+  let queue = Promise.resolve(), pending, nonTypingGeneration = 0;
+  const queuedEdits = new Map();
   let saving = null, dirty = false, failure = null, refusal = "";
   let group = null;
   const undo = [], redo = [];
@@ -139,7 +140,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return saving;
   }
 
-  const run = (task) => {
+  const run = (task, isEdit = false) => {
+    if (!isEdit) nonTypingGeneration++;
     const result = queue.then(task);
     queue = result.catch(() => undefined);
     return result;
@@ -185,10 +187,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         group = kind ? { kind, rowId, start: edit.startOffset, end: edit.startOffset + edit.insertedText.length, at } : null;
         const row = blockOf(rowId);
         return { ok: true, row, caret: Math.min(edit.startOffset + edit.insertedText.length, row.text?.length ?? 0) };
-      });
-      const record = { rowId, after, result, tail: queue };
-      queuedEdit = record;
-      const clear = () => { if (queuedEdit === record) queuedEdit = undefined; };
+      }, true);
+      const record = { after, result, generation: nonTypingGeneration };
+      queuedEdits.set(rowId, record);
+      const clear = () => { if (queuedEdits.get(rowId) === record) queuedEdits.delete(rowId); };
       void result.then(clear, clear);
       return result;
     },
@@ -200,14 +202,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     captureSelection(target) {
       if (!target || failure === "conflict") return Promise.resolve(null);
       const copy = { rowId: target.rowId, text: target.text, selection: { ...target.selection } };
-      if (blockOf(copy.rowId)?.text === copy.text) return Promise.resolve(captureSelection(document, copy));
-      const edit = queuedEdit;
-      if (!edit || edit.tail !== queue || edit.rowId !== copy.rowId || edit.after !== copy.text) {
+      const edit = queuedEdits.get(copy.rowId);
+      if (!edit) return Promise.resolve(captureSelection(document, copy));
+      if (edit.generation !== nonTypingGeneration || edit.after !== copy.text) {
         return Promise.resolve(null);
       }
       const documentId = document.id;
       return edit.result.then(result => result.ok && result.row === blockOf(copy.rowId) &&
-        document.id === documentId && failure !== "conflict" ? captureSelection(document, copy) : null, () => null);
+        document.id === documentId && failure !== "conflict" && edit.generation === nonTypingGeneration &&
+        !queuedEdits.has(copy.rowId) ? captureSelection(document, copy) : null, () => null);
     },
     /**
      * Tab (`split` at a caret offset), Backspace at a row's start (`join`), or a

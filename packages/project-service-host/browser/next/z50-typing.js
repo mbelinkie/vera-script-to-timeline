@@ -274,8 +274,8 @@ export function mountTyping(root, edits, footer) {
     const range = prose && plain && (event.key === "Tab" || event.key === "Backspace") ? selectionOffsets(prose, document.getSelection()) : null;
     if (range && event.key === "Tab") {
       if (range.start !== range.end) {
-        event.preventDefault();
-        document.querySelector("[data-cmt-selbar] [data-cmt-selbtn]")?.focus();
+        const button = document.querySelector("[data-cmt-selbar] [data-cmt-selbtn]");
+        if (button) { event.preventDefault(); button.focus(); }
         return;
       }
       // Tab: the words from the caret on start a new row below (r36 r11ProseKey).

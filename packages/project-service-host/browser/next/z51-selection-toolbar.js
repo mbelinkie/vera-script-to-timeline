@@ -130,7 +130,7 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
   const document = root.ownerDocument;
   let bar, current, generation = 0, composing = false, disposed = false;
   const close = () => { generation++; bar?.remove(); bar = undefined; current = undefined; };
-  const refresh = async (focus = false) => {
+  const refresh = async (snap = true) => {
     if (disposed || composing || menuOpen()) return;
     const selected = readSelection(root, document.getSelection());
     close();
@@ -150,7 +150,7 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
     const bad = selected.bad ?? (!words ? "Select narration words only" : undefined);
     const actions = bad ? [] : selectionActions(blocks, row.id, words, { viewer, writable });
     if (!bad && !actions.length) return;
-    if (words) snapSelection(selected.prose, document.getSelection(), words);
+    if (words && snap) snapSelection(selected.prose, document.getSelection(), words);
     current = { ...selected, snapshot, words };
     bar = renderSelectionToolbar(document, viewport(), { actions, bad });
     const pos = selectionPosition(selected.rect, scroller.getBoundingClientRect(), scroller.scrollTop, scroller.clientWidth);
@@ -164,19 +164,19 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
         const trigger = { ...current, rect: button.getBoundingClientRect(), keyboard: event.detail === 0 };
         // Open/focus the menu before removing the focused toolbar, and preserve
         // the rect and snapshot even though its button will be detached.
-        onAdd?.(trigger);
+        if (!onAdd?.(trigger)) { void refresh(); return; }
         close();
         document.getSelection()?.removeAllRanges();
       }
     });
     scroller.append(bar);
-    if (focus) bar.querySelector("[data-cmt-selbtn]")?.focus({ preventScroll: true });
   };
   const inside = target => bar?.contains(target) || target?.closest?.("[data-z51-selection-menu]");
   const mouseup = event => {
     if (!inside(event.target) && !menuOpen()) void refresh();
   };
-  const keyup = event => { if (!inside(event.target) && (event.shiftKey || event.key === "Shift")) void refresh(); };
+  // Keep the moving endpoint native while Shift is held; snap once on release.
+  const keyup = event => { if (!inside(event.target) && (event.shiftKey || event.key === "Shift")) void refresh(!event.shiftKey); };
   const pointerdown = event => {
     if (!inside(event.target)) {
       const owned = bar?.contains(document.activeElement);
@@ -198,10 +198,11 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
       event.stopPropagation();
     } else if (event.key === "Tab" && !event.shiftKey && root.contains(event.target) &&
         (current?.target || readSelection(root, document.getSelection())?.target)) {
+      const button = bar?.querySelector("[data-cmt-selbtn]");
+      if (!button) return; // Invalid or not-yet-resolved selections must not trap Tab.
       event.preventDefault();
       event.stopPropagation();
-      if (bar) bar.querySelector("[data-cmt-selbtn]")?.focus({ preventScroll: true });
-      else void refresh(true);
+      button.focus({ preventScroll: true });
     } else if (!event.shiftKey && !inside(event.target) &&
         !["Shift", "Control", "Alt", "Meta"].includes(event.key)) close();
   };

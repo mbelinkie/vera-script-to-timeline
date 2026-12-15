@@ -183,7 +183,7 @@ function selectionWriter({ initial = selectionDoc, editResult, deferEdit, refuse
     if (body.command.kind === "edit_narration_text") {
       if (deferEdit) await deferEdit;
       if (!editResult) return { ok: false, status: 422, json: async () => ({ ok: false }) };
-      return { ok: true, json: async () => ({ ok: true, document: editResult }) };
+      return { ok: true, json: async () => ({ ok: true, document: typeof editResult === "function" ? editResult(body) : editResult }) };
     }
     if (refuse) return { ok: false, status: 422, json: async () => ({ ok: false, diagnostics: [{ message: "Refused by model." }] }) };
     const current = body.document.activeDraft.blocks[0];
@@ -365,6 +365,35 @@ test("selection commands cannot bypass the snapshot guard or be retargeted by mu
   assert.equal(calls[0].body.command.startTokenId, "second");
 });
 
+test("capture waits for pending same-row round-trip edits even when text equals the saved text", async () => {
+  const typed = withRow({ ...selectionRow, text: selectionRow.text + "x", version: 5 });
+  const restored = withRow({ ...selectionRow, version: 6 });
+  const { writer } = selectionWriter({ editResult: ({ document }) => document.activeDraft.blocks[0].version === 4 ? typed : restored });
+  const first = writer.edit("r1", selected.text, selected.text + "x");
+  const second = writer.edit("r1", selected.text + "x", selected.text);
+  const captured = writer.captureSelection(selected);
+  assert.equal((await first).ok, true);
+  assert.equal((await second).ok, true);
+  assert.equal((await captured).rowVersion, 6);
+  await writer.settled();
+});
+
+test("optimistic capture follows its own row despite a later queued edit in another row", async () => {
+  const other = { ...selectionRow, id: "r2" };
+  const initial = { ...selectionDoc, activeDraft: { blocks: [selectionRow, other] } };
+  const { writer } = selectionWriter({ initial, editResult: ({ document, command }) => ({
+    ...document, activeDraft: { blocks: document.activeDraft.blocks.map(row => row.id === command.rowId
+      ? { ...row, text: row.text + "x", version: row.version + 1 } : row) },
+  }) });
+  const first = writer.edit("r1", selected.text, selected.text + "x");
+  const second = writer.edit("r2", selected.text, selected.text + "x");
+  const captured = writer.captureSelection({ ...selected, text: selected.text + "x" });
+  assert.equal((await first).ok, true);
+  assert.equal((await second).ok, true);
+  assert.equal((await captured).rowVersion, 5);
+  await writer.settled();
+});
+
 test("optimistic capture refuses an intervening queued non-typing action", async () => {
   const typed = withRow({ ...selectionRow, text: selectionRow.text + "!", version: 5 });
   const { writer, calls } = selectionWriter({ editResult: typed });
@@ -409,7 +438,9 @@ test("one menu owner keeps the detached selection rect and dispatches only guard
   const snapshot = captureSelection(selectionDoc, selected);
   const prose = new Element("prose");
   const trigger = { snapshot, rect: { left: 150, right: 220, top: 100, bottom: 130 }, prose, keyboard: true };
-  owner.openSelection(trigger);
+  assert.equal(owner.openSelection({ ...trigger, snapshot: { ...snapshot, rowVersion: 999 } }), false);
+  assert.equal(frame.children.length, 0);
+  assert.equal(owner.openSelection(trigger), true);
   assert.equal(frame.children.length, 1);
   assert.equal(frame.children[0].style.left, "150px");
   assert.equal(frame.children[0].style.top, "136px");
