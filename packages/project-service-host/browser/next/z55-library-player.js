@@ -21,6 +21,8 @@ export function mountLibraryPlayer(ctx) {
   let browserStorage;
   try { browserStorage = view.localStorage; } catch { /* session-only trim */ }
   const session = new Map();
+  // A completed edit still being verified, by trim key. It outlives its player.
+  const saving = new Map();
   let persistent = Boolean(browserStorage);
   const storage = {
     getItem(key) {
@@ -38,7 +40,7 @@ export function mountLibraryPlayer(ctx) {
     if (!old) return;
     current = null;
     old.abort.abort();
-    old.model?.cancel();
+    if (!old.saving) old.model?.cancel();
     old.transport?.clear();
     old.panel.remove();
     if (restore && old.opener?.isConnected) old.opener.focus();
@@ -197,8 +199,12 @@ export function mountLibraryPlayer(ctx) {
       pending = true; available(false);
       try {
         const model = state.model;
-        if (!await commitVerifiedTrim({ read, card, description, model, signal: state.abort.signal,
-          isCurrent: () => alive() && state.model === model })) return;
+        // Closing the player must not drop a finished edit, so this read is not
+        // tied to the dialog's abort signal (the request has its own timeout).
+        state.saving = commitVerifiedTrim({ read, card, description, model, signal: new AbortController().signal,
+          isCurrent: () => state.model === model });
+        saving.set(key, state.saving.catch(() => {}));
+        if (!await state.saving || !alive()) return;
         const retained = model.committed();
         hint.textContent = retained.start || retained.end !== description.totalFrames ? (persistent ?
           "Plays your latest trim for this clip. Opening and closing changes nothing." :
@@ -207,6 +213,7 @@ export function mountLibraryPlayer(ctx) {
       } catch { fail(); }
       finally {
         pending = false;
+        state.saving = null;
         if (alive() && state.model) { available(true); draw(); if (presented === null) seek(position); }
       }
     }
@@ -308,6 +315,8 @@ export function mountLibraryPlayer(ctx) {
         description = verifiedDescription(card, await read("describe", {}, state.abort.signal));
         if (!alive()) return;
         if (!description) { fail(); return; }
+        await saving.get(key);
+        if (!alive()) return;
         state.model = createTrimModel(description, key, storage);
         position = state.model.committed().start;
         const initial = state.model.committed();
