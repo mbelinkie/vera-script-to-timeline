@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { URL } from "node:url";
 import { REPOSITORY_ROOT, VIEWPORTS, designSideOf, stageDesign } from "../visual-fidelity.mjs";
 import { isViewerState, measureCapturedRegion, measurePairs, revealWhole, withMeasurementState } from "./measure-region.mjs";
+import { viewerFraming } from "./z30-on-camera.measure-state.mjs";
 
 // /next/ sends only same-origin GETs, with one named exception (Producer, 2026-12-08,
 // TL#1289): the read-only first-frame POST behind footage card pictures.
@@ -159,6 +160,7 @@ async function sessionRole(context, origin, projectId, saved) {
 // Only explicitly enrolled region/state pairs use the separate Viewer session.
 export function needsViewer(region) {
   return isViewerState(region) && (
+    viewerFraming(region) !== null ||
     (region.state === "s03.role-viewer" &&
       ["s03.dfz-z35-return.role-viewer", "s03.dfz-z35-addzone.role-viewer"].includes(region.id)) ||
     (region.id === "s03.dfz-z51-selection.role-viewer" && region.state === "s03.selected-words-role-viewer") ||

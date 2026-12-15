@@ -4,8 +4,9 @@ import { loadFidelityInputs } from "../visual-fidelity.mjs";
 import { fullCameraCards } from "../../packages/project-service-host/browser/next/z30-on-camera-data.js";
 import { mountCamera, cameraViewer, PRESENTER } from "../../packages/project-service-host/browser/next/z30-on-camera.js";
 import { stateHook } from "./z30-on-camera.measure-state.mjs";
+import { resolveState, withMeasurementState } from "./measure-region.mjs";
 
-test("Z30 standalone Wide cards replay locked state controls; only the default pair is seeded", async () => {
+test("Z30 standalone Wide cards replay locked state controls; exact Viewer tuples use the real session", async () => {
   const { regions, states } = await loadFidelityInputs();
   const camera = regions.regions.filter(stateHook.matches);
   assert.equal(camera.length, 4);
@@ -25,8 +26,67 @@ test("Z30 standalone Wide cards replay locked state controls; only the default p
     for (const region of matching) {
       const plan = stateHook.plan(region);
       // Viewer states are measured only from a real viewer session (shared rule).
-      if (name === "s03.role-viewer") { assert.equal(plan, null); assert.equal(region.authority, state.governing); }
+      if (name === "s03.role-viewer") {
+        assert.equal(plan, null);
+        assert.equal(region.authority, state.governing);
+        assert.equal(resolveState(region, [stateHook], { role: "producer" }), null);
+        const viewer = resolveState(region, [stateHook], { role: "viewer" });
+        assert.deepEqual(viewer.query, {});
+        assert.deepEqual(Object.keys(viewer).sort(), ["label", "query", "verify"]);
+      }
       else assert.deepEqual(Object.keys(plan).sort(), ["label", "query", "verify"]);
+    }
+  }
+});
+
+test("Z30 Viewer plans refuse wrong tuple, account receipt, template, viewport and count around capture", async () => {
+  const { regions } = await loadFidelityInputs();
+  for (const framing of ["wide", "tight"]) {
+    const region = regions.regions.find(r => r.id === "s03.dfz-z30-oc-" + framing + ".role-viewer");
+    const session = { role: "viewer" };
+    for (const state of [undefined, null, "s03.default", "s03.role-viewer", "s03.unsupported"]) {
+      if (state !== region.state) assert.equal(resolveState({ ...region, state }, [stateHook], session), null);
+    }
+    assert.equal(resolveState({ ...region, id: region.id.replace(".role-viewer", ".other.role-viewer") },
+      [stateHook], session), null);
+    for (const role of [undefined, null, "producer", "editor"]) {
+      assert.equal(stateHook.plan(region, { role }), null);
+    }
+    const plan = resolveState(region, [stateHook], session);
+    for (const viewport of region.viewports) {
+      const correct = { role: "viewer", mode: "account", template: "z30-oc-viewer-" + framing, viewport, count: 1 };
+      const bad = [
+        [{ role: "producer" }, /Viewer/], [{ role: "editor" }, /Viewer/], [{ role: undefined }, /Viewer/],
+        [{ mode: "local" }, /account/], [{ mode: undefined }, /account/],
+        [{ template: "z30-oc-" + framing }, /wrong seeded state/],
+        [{ template: "z30-oc-viewer-" + (framing === "wide" ? "tight" : "wide") }, /wrong seeded state/],
+        [{ viewport: viewport === "1280x800" ? "1024x768" : "1280x800" }, /viewport/],
+        [{ count: 0 }, /matched 0/], [{ count: 2 }, /matched 2/],
+      ];
+      let live = correct;
+      const page = {
+        evaluate: async () => ({ mode: live.mode, role: live.role }),
+        locator(selector) {
+          assert.equal(selector, region.app.selector);
+          return { count: async () => live.count, getAttribute: async key =>
+            key === "data-df-lift" ? live.template : live.viewport };
+        },
+      };
+      const args = { page, viewport };
+      assert.equal(await withMeasurementState(plan, args, () => "captured"), "captured");
+      for (const [patch, message] of bad) {
+        live = { ...correct, ...patch };
+        await assert.rejects(withMeasurementState(plan, args, () => assert.fail("capture before verification")), message);
+        live = correct;
+        let captures = 0;
+        await assert.rejects(withMeasurementState(plan, args, () => {
+          captures++;
+          live = { ...correct, ...patch };
+          return "untrusted capture";
+        }), message);
+        assert.equal(captures, 1);
+      }
+      live = correct;
     }
   }
 });

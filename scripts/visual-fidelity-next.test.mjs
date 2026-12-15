@@ -400,3 +400,70 @@ test("Viewer gate routing requires a separate verified account and leaves other 
   assert.equal(blockingFailures([{ region: region.id, viewport: "1280x800", status: "locked",
     selfCheck: { pass: true }, app: refused }]).length, 1);
 });
+
+
+test("Z30 gate uses the exact standalone Wide and named Tight Viewer account routes", async () => {
+  const { captureAccount, viewerCaptureSession } = await import("./visual-fidelity-capture.mjs");
+  const { stateHook } = await import("./df-lift/z30-on-camera.measure-state.mjs");
+  const { withMeasurementState } = await import("./df-lift/measure-region.mjs");
+  const { regions } = await loadFidelityInputs();
+  const viewer = { origin: "http://127.0.0.1:41236", actorId: "fixture-viewer", storageState: { cookies: [] } };
+  const app = { ...seeded, viewer };
+  let role = "viewer", mode = "account", head = seeded.saved, closed = 0;
+  const browser = { newContext: async ({ storageState }) => {
+    assert.equal(storageState, viewer.storageState);
+    return { close: async () => closed++, newPage: async () => ({
+      goto: async url => assert.equal(url, viewer.origin + "/next/?project=" + seeded.projectId),
+      locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? seeded.projectId : "119" }),
+      evaluate: async () => ({ project: { projectId: seeded.projectId }, head, headerContext: { mode, role } }),
+      close: async () => closed++,
+    }) };
+  } };
+  const session = r => viewerCaptureSession(browser, app, r);
+  const never = () => assert.fail("must not capture");
+  for (const framing of ["wide", "tight"]) {
+    const region = regions.regions.find(r => r.id === "s03.dfz-z30-oc-" + framing + ".role-viewer");
+    assert.equal((await captureRegionApp(region, never, [stateHook])).measured, false);
+    assert.equal(await captureAccount(app, region, {}), viewer);
+    await assert.rejects(captureAccount({ ...app, viewer: undefined }, region, {}), /separate/);
+    await assert.rejects(captureAccount(app, region, { signedIn: true }), /Producer/);
+    const wrong = { ...region, state: framing === "wide" ? "s03.role-viewer" : undefined };
+    assert.equal(await session(wrong), undefined);
+    assert.equal(await captureAccount(app, wrong, {}), null);
+    assert.equal((await captureRegionApp(wrong, never, [stateHook], undefined, session)).measured, false);
+    for (const viewport of region.viewports) {
+      const measure = async (plan, afterRole = "viewer") => {
+        assert.deepEqual(plan.query, {});
+        let pageRole = "viewer";
+        const page = {
+          evaluate: async () => ({ mode: "account", role: pageRole }),
+          locator(selector) {
+            assert.equal(selector, region.app.selector);
+            return { count: async () => 1, getAttribute: async key =>
+              key === "data-df-lift" ? "z30-oc-viewer-" + framing : viewport };
+          },
+        };
+        return withMeasurementState(plan, { page, viewport }, () => {
+          pageRole = afterRole;
+          return { measured: true, pass: true };
+        });
+      };
+      const before = closed;
+      assert.deepEqual(await captureRegionApp(region, measure, [stateHook], undefined, session),
+        { measured: true, pass: true });
+      assert.equal(closed, before + 2);
+      const after = await captureRegionApp(region, plan => measure(plan, "producer"), [stateHook], undefined, session);
+      assert.equal(after.captureFailed, true);
+      assert.match(after.reason, /real Viewer receipt/);
+      for (const change of [
+        () => { role = "producer"; }, () => { mode = "local"; }, () => { head = { ...seeded.saved, revision: 120 }; },
+      ]) {
+        change();
+        const refused = await captureRegionApp(region, never, [stateHook], undefined, session);
+        assert.equal(refused.captureFailed, true);
+        role = "viewer"; mode = "account"; head = seeded.saved;
+      }
+      assert.equal(closed, before + 10);
+    }
+  }
+});

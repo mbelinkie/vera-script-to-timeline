@@ -512,6 +512,18 @@ test("Viewer fixture routes only opted-in exact states and authenticates the sav
   assert.equal(needsViewer(selectionInvalid), true);
   assert.equal(needsViewer({ ...selectionViewer, state: "s03.default" }), false);
   assert.equal(needsViewer({ ...selectionInvalid, id: selectionViewer.id }), false);
+  const cameras = [
+    { id: "s03.dfz-z30-oc-wide.role-viewer" },
+    { id: "s03.dfz-z30-oc-tight.role-viewer", state: "s03.role-viewer" },
+  ];
+  for (const camera of cameras) {
+    assert.equal(needsViewer(camera), true);
+    for (const state of [undefined, null, "s03.default", "s03.role-viewer", "s03.selected-words-role-viewer"]) {
+      if (state !== camera.state) assert.equal(needsViewer({ ...camera, state }), false);
+    }
+    assert.equal(needsViewer({ ...camera, id: camera.id.replace(".role-viewer", ".default") }), false);
+    assert.equal(needsViewer({ ...camera, id: camera.id.replace(".role-viewer", ".extra.role-viewer") }), false);
+  }
   const events = [];
   let role = "viewer", mode = "account", head = saved;
   const probe = {
