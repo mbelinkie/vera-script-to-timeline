@@ -1,5 +1,9 @@
 /* global document */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { measureReference } from "./measure-seed.mjs";
+import { measureRegions } from "./seed-measure.mjs";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 import { verifyTemplate } from "./measure-region.mjs";
 import { historyRegionId, historySelector as selector, darkSelectors } from "./z62-history.measure-state.mjs";
@@ -92,7 +96,7 @@ async function paint(next) {
   });
 }
 
-async function verify(next, viewport, saved, expected) {
+async function verify(next, viewport, saved, expected, writable) {
   const root = next.locator(selector);
   await verifyTemplate({ page: next, viewport, selector, template: "z62-history" });
   assert.equal(await next.locator(allFloats).count(), 1);
@@ -127,9 +131,140 @@ async function verify(next, viewport, saved, expected) {
   }
   assert.equal(await root.locator("form, a[href], [contenteditable]").count(), 0);
   assert.equal(await root.locator("button, input").count(), 3 + 2 * expected.checkpoints.length);
-  assert.ok(await root.locator("button, input").evaluateAll(controls => controls.every(control =>
-    control.hasAttribute("data-r32hist-close") ? !control.disabled :
-      control.disabled && control.getAttribute("aria-disabled") === "true" && control.tabIndex === -1)));
+  for (const control of await root.locator("button, input").all()) {
+    const close = await control.getAttribute("data-r32hist-close") !== null;
+    const compare = await control.getAttribute("data-r32cp-compare") !== null;
+    const enabled = close || (expected.status === "available" && (compare || writable));
+    assert.equal(await control.isEnabled(), enabled);
+    if (!enabled) {
+      assert.equal(await control.getAttribute("aria-disabled"), "true");
+      assert.equal(await control.getAttribute("tabindex"), "-1");
+    }
+  }
+}
+
+// Only the synthetic fixture page creates and advances this separate project.
+// The checkpoint, comparison and restore themselves must go through real /next/
+// UI controls, never test hooks or mocked responses.
+async function fixtureRequest(page, pathname, method = "GET", body) {
+  const result = await page.evaluate(async ({ pathname, method, body }) => {
+    const headers = { "X-VERA-Authoring": "1",
+      "X-VERA-Session": globalThis.localStorage.getItem("vera.authoring.sessionProof") ?? "" };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const response = await globalThis.fetch(pathname, { method, headers,
+      body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: response.status, body: await response.json() };
+  }, { pathname, method, body });
+  assert.ok(result.status >= 200 && result.status < 300, method + " " + pathname + ": " + result.status);
+  return result.body;
+}
+
+async function exerciseHistory({ next, page, origin, frame, viewport, evidence }) {
+  const id = randomUUID(), sectionId = randomUUID(), rowId = randomUUID(), title = "Z62 disposable history";
+  const projectPath = "/authoring/projects/" + id;
+  const initial = { schemaVersion: "script-document/v2", id: randomUUID(), projectId: id, title,
+    activeDraft: { blocks: [{ type: "section", id: sectionId, title: "History test", orderKey: "1", version: 1 },
+      { type: "narration", id: rowId, orderKey: "2", text: "Original",
+        tokens: [{ id: randomUUID(), value: "Original", startOffset: 0, endOffset: 8 }],
+        overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [], version: 1 }],
+      supportingItems: [] }, ideaOutline: [], extras: [], liveHeadSequence: 0, liveStateVector: "",
+    liveContentHash: "sha256:" + "0".repeat(64) };
+  await fixtureRequest(page, "/authoring/projects", "POST", {
+    projectId: id, title, clientRequestId: randomUUID(), document: initial,
+  });
+  const original = await fixtureRequest(page, projectPath + "/document");
+  const target = origin + "/next/?project=" + id + "&float=history";
+  const editor = await next.context().newPage();
+  const writes = [];
+  editor.on("request", req => {
+    if (req.method() !== "GET" && new URL(req.url()).pathname.startsWith(projectPath)) {
+      writes.push({ method: req.method(), path: new URL(req.url()).pathname, body: req.postDataJSON() });
+    }
+  });
+  try {
+    await editor.setViewportSize(VIEWPORTS[viewport]);
+    await editor.goto(target);
+    await ready(editor, frame, original);
+    const root = editor.locator(selector);
+    assert.equal(await root.locator("[data-r32cp-save]").isEnabled(), true, "real enrolled writer can name a checkpoint");
+    const name = "Original " + viewport;
+    const input = root.locator("#r32-cp-name");
+    await input.fill(name);
+    await root.locator("[data-r32cp-save]").click();
+    const card = root.locator("[data-r32cp]").filter({ hasText: name });
+    await card.waitFor();
+    const cp = await card.getAttribute("data-r32cp");
+    assert.match(cp, uuid);
+    const detail = await fixtureRequest(page, projectPath + "/checkpoints/" + cp);
+    assert.equal(detail.sourceRevision, original.revision);
+    assert.equal(detail.sourceDigest, original.digest);
+    assert.deepEqual(detail.document, original.document);
+    assert.deepEqual(await fixtureRequest(page, projectPath + "/document"), original, "checkpoint does not write script");
+    const comparison = root.locator("[data-z62-comparison]");
+    await card.locator("[data-r32cp-compare]").click();
+    await comparison.getByText("No changes between these saved revisions.", { exact: true }).waitFor();
+    await root.locator("[data-r32hist-close]").click();
+    const prose = editor.locator('[data-prose="' + rowId + '"]');
+    await prose.waitFor();
+    await prose.evaluate(async el => {
+      el.focus();
+      (await import("/next/z50-typing.js")).placeCaret(el, 8);
+    });
+    await editor.keyboard.insertText(" later");
+    await editor.evaluate(async () => { globalThis.z62TestEdits = (await import("/next/app.js")).currentEdits; });
+    await editor.waitForFunction(rowId => {
+      const state = globalThis.z62TestEdits();
+      return state?.save === "saved" && state.document.activeDraft.blocks.find(row => row.id === rowId)?.text === "Original later";
+    }, rowId, { timeout: 15_000 });
+    const later = await fixtureRequest(page, projectPath + "/document");
+    assert.equal(later.revision, original.revision + 1);
+    assert.notEqual(later.digest, original.digest);
+    assert.equal(later.document.activeDraft.blocks.find(row => row.id === rowId).text, "Original later");
+    await editor.goto(target);
+    await ready(editor, frame, later);
+    await card.locator("[data-r32cp-compare]").click();
+    await comparison.getByText("Before: Original", { exact: true }).waitFor();
+    await comparison.getByText("After: Original later", { exact: true }).waitFor();
+    assert.match(await comparison.textContent(), new RegExp("Compare saved revision " + original.revision + " with saved revision " + later.revision));
+    assert.deepEqual(await fixtureRequest(page, projectPath + "/document"), later, "comparison does not write script");
+    await editor.screenshot({ path: path.join(evidence, "z62-comparison-" + viewport + ".png") });
+    await card.locator("[data-r32cp-restore]").click();
+    const confirm = root.locator("[data-z62-restore-confirm]");
+    await confirm.waitFor();
+    assert.equal(await confirm.isEnabled(), true);
+    await editor.screenshot({ path: path.join(evidence, "z62-restore-confirmation-" + viewport + ".png") });
+    await Promise.all([editor.waitForNavigation({ waitUntil: "domcontentloaded" }), confirm.click()]);
+    await editor.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+    const restored = await fixtureRequest(page, projectPath + "/document");
+    assert.equal(restored.revision, later.revision + 1);
+    assert.equal(restored.digest, original.digest);
+    assert.deepEqual(restored.document, original.document);
+    const provenance = await fixtureRequest(page, projectPath + "/history/" + restored.revision);
+    assert.deepEqual(provenance.attribution.restoreOrigin, { checkpointId: cp, sourceRevision: original.revision, sourceDigest: original.digest });
+    assert.equal(provenance.attribution.expectedRevision, later.revision);
+    assert.deepEqual(provenance.document, original.document);
+    assert.deepEqual((await fixtureRequest(page, projectPath + "/history/" + later.revision)).document, later.document);
+    assert.deepEqual(writes.map(write => [write.method, write.path]), [
+      ["POST", projectPath + "/checkpoints"], ["PUT", projectPath + "/document"],
+      ["POST", projectPath + "/checkpoints/" + cp + "/restore"],
+    ]);
+    assert.equal(provenance.attribution.clientMutationId, writes[2].body.clientMutationId);
+    assert.equal(writes[2].body.expectedRevision, later.revision);
+    await ready(editor, frame, restored);
+    await editor.reload();
+    await ready(editor, frame, restored);
+    await root.locator('[data-z62-revision="' + restored.revision + '"]').getByText("Restored from revision " + original.revision, { exact: true }).waitFor();
+    assert.deepEqual(await fixtureRequest(page, projectPath + "/checkpoints/" + cp), detail);
+    await root.locator("[data-r32hist-close]").click();
+    assert.equal(await prose.textContent(), "Original");
+    assert.deepEqual(await editor.evaluate(async () => (await import("/next/app.js")).currentEdits().undo), []);
+    await editor.goto(target);
+    await ready(editor, frame, restored);
+    console.log("Z62 real disposable checkpoint/compare/restore/reopen:", JSON.stringify({
+      viewport, originalRevision: original.revision, laterRevision: later.revision, restoredRevision: restored.revision,
+      originalDigest: original.digest, restoredDigest: restored.digest, restoreOrigin: provenance.attribution.restoreOrigin,
+    }));
+  } finally { await editor.close(); }
 }
 
 export default {
@@ -145,7 +280,8 @@ export default {
   },
   async afterLoad({ next, requests }) { await noHistory(next, requests); },
   async resized({ next, requests }) { await noHistory(next, requests); },
-  async perViewportStates({ next, url, frame, saved, viewport, size, requests, frames, responses, origin, projectId }, region) {
+  async perViewportStates(ctx, region) {
+    const { next, url, frame, saved, viewport, size, requests, frames, responses, origin, projectId, browser, server, inputs, staged, evidence } = ctx;
     const historyURL = origin + "/authoring/projects/" + projectId + "/history?limit=20";
     const checkpointURL = origin + "/authoring/projects/" + projectId + "/checkpoints?limit=20";
     try {
@@ -168,31 +304,38 @@ export default {
       expected.checkpoints = expected.status === "available" ? await checkpointOracle(responses.slice(responseStart), checkpointURL, saved) : [];
       console.log("Z62 real history evidence:", JSON.stringify({ viewport, status: expected.status,
         reason: expected.reason ?? null, revisions: expected.rows.length }));
-      await verify(next, viewport, saved, expected);
+      const writable = await next.evaluate(async () => (await import("/next/app.js")).currentEdits()?.writable === true);
+      assert.equal(writable, true, "canonical enrolled seed is writable");
+      await verify(next, viewport, saved, expected, writable);
       await paint(next);
       const before = requests.length, frameCount = frames.length, panelURL = next.url();
-      await next.locator(selector + " button, " + selector + " input").evaluateAll(controls => {
-        for (const control of controls) {
-          if (control.hasAttribute("data-r32hist-close")) continue;
-          control.focus();
-          if (document.activeElement === control) throw Error("Disabled History control acquired focus");
-          control.click();
-        }
-      });
-      await paint(next);
-      assert.equal(next.url(), panelURL);
-      await verify(next, viewport, saved, expected);
+      const input = next.locator(selector + " input");
+      if (expected.status === "available") {
+        await input.fill("Resize focus proof");
+        await input.focus();
+      }
       const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
       for (const target of [alternate, viewport]) {
         await next.setViewportSize(VIEWPORTS[target]);
         await next.locator(selector + '[data-df-variant="' + target + '"]').waitFor();
         await paint(next);
-        await verify(next, target, saved, expected);
+        await verify(next, target, saved, expected, writable);
+        if (expected.status === "available") {
+          assert.equal(await input.inputValue(), "Resize focus proof");
+          assert.equal(await input.evaluate(el => document.activeElement === el), true);
+        }
       }
       await ready(next, frame, saved);
       assert.equal(requests.length, before, "History controls and resize send no requests");
       assert.equal(frames.length, frameCount, "History controls and resize read no frames");
       assert.equal(next.url(), panelURL);
+      if (expected.status === "available") {
+        await input.fill("");
+        await next.locator(selector).focus();
+        await measureRegions(region => measureReference({ browser, server, inputs, staged,
+          page: next, region, viewport, fixture: "live seeded saved revision and checkpoint history" }),
+        [region], viewport, evidence, "Z62 whole-dialog baseline:");
+      }
       await next.locator(selector + " [data-r32hist-close]").click();
       await noHistory(next, requests.slice(before));
       assert.equal(new URL(next.url()).searchParams.has("float"), false);
@@ -202,6 +345,7 @@ export default {
       } else {
         assert.ok(!region.app.unreachable, "real saved history is reachable");
         assert.ok(expected.rows.length, "populated Harbor Lights has saved revisions");
+        await exerciseHistory(ctx);
       }
     } finally {
       const start = requests.length;

@@ -11,7 +11,7 @@
       "viewports": ["1280x800", "1024x768"],
       "design": {"selector": "#r32-history"},
       "app": {"state": "next-project", "title": "Harbor Lights Explainer", "selector": "[data-z62-history]"},
-      "note": "Whole light History dialog, populated from authorized saved revision and checkpoint lists. Mutation controls are deferred to later phases."
+      "note": "Whole light History dialog, populated from authorized saved revision and checkpoint lists. Local saved-head checkpoint, exact comparison and guarded restore are wired. Linux evidence and Producer exception review remain pending; no visual lock claimed."
     }
   ]
 }
