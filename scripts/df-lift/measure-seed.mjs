@@ -257,8 +257,7 @@ async function measureSeededFixture(inputs, pairs, hooks, audioVisualOnly) {
         } finally { await context.close(); }
       } finally { await browser.close(); }
     } finally { await server.close(); }
-      "--standins", path.join(scratch, "standins"), "--run", "next-" + process.pid + (audioVisualOnly ? "-z23-visual-only" : ""),
-      ...(audioVisualOnly ? ["--z23-audio-visual-only"] : [])], { afterSeed, viewer });
+  }, { audioVisualOnly, viewer: pairs.some(({ region }) => needsViewer(region)) });
   assert.ok(run, "seed callback did not run");
   return run;
 }
