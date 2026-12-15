@@ -1823,6 +1823,86 @@
       ]
     },
     {
+      "id": "s03.library-player",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Library: Clip player, trim controls expanded",
+      "governing": "s03-r30",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-fitem=\"harbor\"] [data-ftitle]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "s03.library-player-collapsed",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Library: Clip player, trim controls collapsed",
+      "governing": "s03-r30",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-fitem=\"harbor\"] [data-ftitle]"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[role=\"dialog\"][aria-label=\"Clip player\"] [data-player-trimbtn]"
+          }
+        }
+      ]
+    },
+    {
       "id": "s03.library-empty",
       "design": "s03-r36",
       "entry": "default",
