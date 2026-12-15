@@ -39,6 +39,11 @@ const settledAs = async (next, rowId, text) => {
   });
 };
 
+// A keyboard undo is refused while the previous one's writing handoff is still
+// remounting: wait until the row's authoritative prose has focus and the input sink is gone.
+const undoReady = (next, rowId) => next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id &&
+  !document.querySelector('textarea[aria-label="Continue typing while the script updates"]'), rowId);
+
 // Slice 2: Tab, Backspace at a row's start, a pasted blank line, the ▾ menu and Redo.
 const headOf = (page, id) => fixture(page, `/authoring/projects/${id}/document`);
 // One structural action: wait for a new saved revision, failing with the writer's message if refused.
@@ -137,6 +142,7 @@ async function rapidWriting(next, page, copyId, row, original) {
   await next.keyboard.press("ControlOrMeta+z");
   await settledAs(next, created.id, suffix);
   await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [created.id, suffix]);
+  await undoReady(next, created.id);
   await next.keyboard.press("ControlOrMeta+z");
   await settledAs(next, row.id, row.text);
   head = await headOf(page, copyId);
@@ -186,9 +192,14 @@ async function rapidComposition(next, page, copyId, row, original) {
   let release;
   const held = new Promise(resolve => { release = resolve; });
   const pattern = "**/authoring/command";
-  const delaySplit = async route => {
-    if (route.request().method() === "POST" && route.request().postDataJSON().command?.kind === "split_row") await held;
-    await route.continue();
+  const handlers = [];
+  const delaySplit = route => {
+    const task = (async () => {
+      if (route.request().method() === "POST" && route.request().postDataJSON().command?.kind === "split_row") await held;
+      await route.continue();
+    })();
+    handlers.push(task);
+    return task;
   };
   await caretAt(next, row.id, at);
   await next.route(pattern, delaySplit);
@@ -208,7 +219,11 @@ async function rapidComposition(next, page, copyId, row, original) {
     }, row.id);
   } finally {
     release();
+    // Let every held continuation finish before the route is removed.
+    const results = await Promise.allSettled(handlers);
     await next.unroute(pattern, delaySplit);
+    const failed = results.find(result => result.status === "rejected");
+    if (failed) throw failed.reason;
   }
   const suffix = row.text.slice(at);
   await next.waitForFunction(({ index, suffix }) => {
@@ -222,6 +237,7 @@ async function rapidComposition(next, page, copyId, row, original) {
   await next.keyboard.press("ControlOrMeta+z");
   await settledAs(next, created.id, suffix);
   await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [created.id, suffix]);
+  await undoReady(next, created.id);
   await next.keyboard.press("ControlOrMeta+z");
   await settledAs(next, row.id, row.text);
   head = await headOf(page, copyId);
