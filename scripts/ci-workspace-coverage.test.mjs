@@ -37,8 +37,26 @@ test("every workspace with a test script is covered by exactly one CI job group"
 test("the required result job needs every test job", () => {
   assert.match(job("result"), /name: TypeScript and Python/);
   assert.match(workflow, /needs: \[classify, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift, seed\]/);
-  assert.match(job("result"), /\[ "\$SERVICE_HOST" = success \]/);
-  assert.match(job("result"), /\[ "\$REVISIONS" = success \] && \[ "\$C0" = success \] && \[ "\$LIFT" = success \]/);
+  assert.match(job("result"), /full\) \[ "\$CHECKS" = success \] &&/);
+  for (const [flag, result] of [["SERVICE_HOST", "SERVICE_HOST"], ["PYTHON", "PYTHON"], ["DESIGN", "FIDELITY"],
+    ["DESIGN", "REVISIONS"], ["DESIGN", "C0"], ["DESIGN", "LIFT"], ["DESIGN", "SEED"]]) {
+    assert.match(job("result"), new RegExp(`expect "\\$RUN_${flag}" "\\$${result}"`), `${result} is checked against ${flag}`);
+  }
+  // Selected means success; deselected means skipped, and only a pull request may deselect.
+  assert.match(job("result"), /if \[ "\$1" = true \]; then \[ "\$2" = success \]\n\s+elif \[ "\$1" = false \] && \[ "\$GITHUB_EVENT_NAME" = pull_request \]; then \[ "\$2" = skipped \]\n\s+else false; fi/);
+});
+
+test("each gated job runs exactly when its area is selected (scripts/ci-areas.mjs)", () => {
+  const full = "needs.classify.outputs.route == 'full'";
+  assert.match(job("checks"), new RegExp(`if: \\$\\{\\{ ${full} \\}\\}`), "lint, types and other tests always run");
+  for (const [id, area] of [["service-host", "service_host"], ["python", "python"], ["fidelity", "design"],
+    ["df-lift-drift", "design"], ["fidelity-r30-r36", "design"], ["seed", "design"]]) {
+    assert.ok(job(id).includes(`if: \${{ ${full} && needs.classify.outputs.${area} == 'true' }}`), `${id} is gated on ${area}`);
+  }
+  assert.ok(job("c0").includes(`if: \${{ always() && ${full} && needs.classify.outputs.design == 'true' }}`));
+  // Areas come from the base branch's classifier; without it, everything runs.
+  assert.match(job("classify"), /\[ -f trusted\/scripts\/ci-areas\.mjs \]; then\n\s+cd candidate && node \.\.\/trusted\/scripts\/ci-areas\.mjs/);
+  assert.match(job("classify"), /printf 'python=true\\nservice_host=true\\ndesign=true\\n'/);
 });
 
 test("the lift drift check regenerates every recipe with the bundled Inter (DF-05)", () => {
