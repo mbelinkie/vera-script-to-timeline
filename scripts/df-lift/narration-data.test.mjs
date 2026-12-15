@@ -127,6 +127,13 @@ test("gaps take the preceding word's style; chunks change only with camera cover
     ["0.1", [["0.1.1.0:A ferry "], ["0.0.0.0:[pause] "], ["0.1.1.0:wakes. "]]],
     ["0.0", [["0.0.1.0:Then calm. "]]],
   ]);
+  // r36 nests each run's text one span deeper: word span, then its text span, then text.
+  for (const run of paragraph.children.flatMap(chunk => chunk.children.flatMap(wrapper => wrapper.children))) {
+    assert.equal(run.children.length, 1);
+    const [inner] = run.children;
+    assert.equal(inner.attrs["data-df-node"], run.attrs["data-df-node"] + ".0");
+    assert.deepEqual(inner.children.map(child => typeof child.text), ["string"]);
+  }
   // A row of only directions, or with no words, is one chunk of literal text.
   const plain = createNarrationRow(mockDocument, { id: "d", type: "direction", text: "[quiet] " }, "1280x800");
   assert.deepEqual(shape(plain), [["0.0", [["0.0.0.0:[quiet] "]]]]);

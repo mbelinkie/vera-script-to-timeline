@@ -98,6 +98,10 @@ test("all current manifest states resolve through discovered region owners", asy
       await plan.restore({ page });
       const kind = r.state.slice("s03.library-".length);
       assert.deepEqual(clicked, ['#next-side-panel [data-q30kind="' + kind + '"]', '#next-side-panel [data-q30kind="all"]'], r.id);
+    } else if (r.id === "s03.dfz-z40-header.library-empty") {
+      // Z40's header over the real empty Library (an empty catalog answer; detail in z40-library.test.mjs).
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.equal(typeof plan.restore, "function", r.id);
     } else if (r.id.startsWith("s03.dfz-z10.report-")) {
       // DF-10: Report a problem is opened on the live header's own controller.
       const shown = [];
@@ -421,4 +425,58 @@ test("revealWhole scrolls an off-screen element whole into view and leaves visib
   assert.deepEqual(visible.scrolls, []);
   await assert.rejects(revealWhole(scrollPage({ height: 500 }).page, "#card", "design"), /design whole region is not inside/);
   await assert.rejects(revealWhole(scrollPage({ count: 2 }).page, "#card", "app"), /matched 2/);
+});
+
+test("Viewer fixture routes only Z35's two exact states and authenticates the saved account receipt", async () => {
+  const { needsViewer, withViewerSession } = await import("./measure-seed.mjs");
+  const { accountStorage } = await import("../seed-design-script.mjs");
+  const projectId = "synthetic-project", saved = { revision: 5, document: { title: "fixture" } };
+  const origin = "http://127.0.0.1:1234";
+  const viewer = { origin: "http://127.0.0.1:1235", actorId: "synthetic-viewer", storageState: { cookies: [] } };
+  const fixture = { origin, viewer, projectId, saved };
+  const region = { id: "s03.dfz-z35-return.role-viewer", state: "s03.role-viewer" };
+  assert.equal(needsViewer(region), true);
+  assert.equal(needsViewer({ ...region, id: "s03.dfz-z35-addzone.role-viewer" }), true);
+  assert.equal(needsViewer({ ...region, id: "s03.dfz-z20-row-frame.role-viewer" }), false);
+  assert.equal(needsViewer({ ...region, state: "s03.default" }), false);
+  const events = [];
+  let role = "viewer", mode = "account", head = saved;
+  const probe = {
+    goto: async url => events.push(url),
+    locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? projectId : "5" }),
+    evaluate: async () => ({ project: { projectId }, head, headerContext: { role, mode } }),
+    close: async () => events.push("page closed"),
+  };
+  const context = { newPage: async () => probe, close: async () => events.push("context closed") };
+  const browser = { newContext: async options => {
+    assert.equal(options.storageState, viewer.storageState);
+    return context;
+  } };
+  const use = async session => {
+    assert.equal(session.role, "viewer");
+    assert.equal(session.origin, viewer.origin);
+    assert.equal(session.context, context);
+    return "captured";
+  };
+  assert.equal(await withViewerSession(browser, fixture, use), "captured");
+  assert.deepEqual(events, [viewer.origin + "/next/?project=" + projectId, "page closed", "context closed"]);
+  for (role of ["producer", "editor", null, undefined]) {
+    await assert.rejects(withViewerSession(browser, fixture, () => assert.fail("wrong role")), /actual Viewer membership/);
+    assert.deepEqual(events.slice(-2), ["page closed", "context closed"]);
+  }
+  role = "viewer"; mode = "local";
+  await assert.rejects(withViewerSession(browser, fixture, use), /account session/);
+  mode = "account"; head = { ...saved, revision: 6 };
+  await assert.rejects(withViewerSession(browser, fixture, use));
+  await assert.rejects(withViewerSession(browser, { ...fixture, viewer: { ...viewer, origin } }, use), /separate/);
+  await assert.rejects(withViewerSession(browser, { ...fixture, viewer: undefined }, use), /separate/);
+  const cookieEvents = [];
+  const storage = await accountStorage({ newContext: async () => ({
+    addCookies: async cookies => cookieEvents.push(cookies),
+    storageState: async () => viewer.storageState,
+    close: async () => cookieEvents.push("closed"),
+  }) }, { ...viewer, cookie: "synthetic" });
+  assert.deepEqual(storage, viewer);
+  assert.deepEqual(cookieEvents, [[{ name: "qa_account", value: "synthetic", url: viewer.origin,
+    httpOnly: true, sameSite: "Strict" }], "closed"]);
 });

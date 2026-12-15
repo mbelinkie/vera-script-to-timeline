@@ -4337,6 +4337,11 @@ describe("browser authoring over the local project service", () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
     await page.setViewportSize({ width: 1280, height: 800 });
+    // A slow usage read re-rendered the Library mid-drag and cancelled the drop on CI.
+    await page.route("**/research-footage-overlap", async (route) => {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      await route.continue();
+    });
     const originalCatalog = researchClips;
     const original = { ...loggedClip, selection: { ...loggedClip.selection,
       exportStartMs: 500, exportEndMs: 834, transcriptStartMs: 542, transcriptEndMs: 792 } };

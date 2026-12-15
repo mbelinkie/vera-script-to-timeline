@@ -1,4 +1,4 @@
-/* global URL */
+/* global URL, fetch */
 // DF-03 (#1111): the committed seed data still says what the S03 r36 design shows
 // (DESIGN-FIDELITY-PLAN.md section 8.1). `node scripts/design-seed-extract.mjs --check`
 // re-reads the design itself; this test needs no browser.
@@ -157,4 +157,61 @@ test("--origin with Research fails loudly instead of silently skipping comments 
   const { main } = await import("./seed-design-script.mjs");
   await assert.rejects(main(["--origin", "http://127.0.0.1:9", "--launch-code", "x", "--research-standin", "--media", "/nonexistent"]),
     /--origin cannot seed the comments and people layers.*--start-host/su);
+});
+
+test("the fidelity host enrolls a distinct real Viewer only through project membership", async () => {
+  const { randomUUID } = await import("node:crypto");
+  const { startHost } = await import("./seed-design-script.mjs");
+  const { readProject } = await import("../packages/project-service-host/browser/next/read-project.js");
+  const host = await startHost({ VERA_FIDELITY_PEOPLE: "mira", VERA_FIDELITY_VIEWER: "1" });
+  try {
+    const projectId = randomUUID(), title = "Synthetic Viewer fixture";
+    const document = { schemaVersion: "script-document/v2", id: randomUUID(), projectId, title,
+      activeDraft: { blocks: [], supportingItems: [] }, ideaOutline: [], extras: [],
+      liveHeadSequence: 0, liveStateVector: "", liveContentHash: "sha256:" + "0".repeat(64) };
+    const headers = { "Sec-Fetch-Site": "same-origin", "X-VERA-Authoring": "1" };
+    const enrollment = await fetch(host.origin + "/authoring/session", { method: "POST",
+      headers: { ...headers, "X-VERA-Launch": host.launchCode } });
+    assert.equal(enrollment.status, 200);
+    const { sessionProof } = await enrollment.json();
+    const owner = (pathname, init = {}) => fetch(host.origin + pathname, { ...init,
+      headers: { ...init.headers, ...headers, "X-VERA-Session": sessionProof } });
+    const route = "/authoring/projects/" + projectId;
+    const created = await owner("/authoring/projects", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ projectId, title, clientRequestId: randomUUID(), document }) });
+    assert.ok(created.ok, "the ordinary producer project creation must succeed");
+    const before = await readProject(projectId, sessionProof, owner, { includeHeaderContext: true });
+    assert.equal(before.headerContext.role, "producer");
+    const accountRequest = (account, cookie = account.cookie) => (pathname, init = {}) =>
+      fetch(account.origin + pathname, { ...init, headers: { ...init.headers, ...headers, Cookie: "qa_account=" + cookie } });
+    assert.notEqual(host.viewer.origin, host.account.origin);
+    assert.ok(host.viewer.actorId);
+    assert.ok(host.viewer.cookie !== host.account.cookie, "accounts must have distinct session cookies");
+    const viewer = accountRequest(host.viewer);
+    const identity = await (await viewer("/authoring/account")).json();
+    assert.equal(identity.actorId, host.viewer.actorId);
+    await assert.rejects(readProject(projectId, "", viewer, { includeHeaderContext: true }), /access unavailable/i);
+    const membership = await owner(route + "/members/" + host.viewer.actorId, {
+      method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role: "viewer" }) });
+    assert.equal(membership.status, 200);
+    const loaded = await readProject(projectId, "", viewer, { includeHeaderContext: true });
+    assert.deepEqual(loaded.headerContext, { mode: "account", role: "viewer", memberCount: null });
+    assert.deepEqual(loaded.head, before.head);
+    const writeHeaders = { "Content-Type": "application/json", "X-VERA-CSRF": identity.csrfToken,
+      Origin: host.viewer.origin };
+    // A valid same-origin request reaches project role authorization, rather than
+    // failing the origin/CSRF or missing-write-lease checks.
+    const leaseDenied = await viewer(route + "/write-session", { method: "POST", headers: writeHeaders, body: "{}" });
+    assert.equal(leaseDenied.status, 403);
+    assert.equal((await leaseDenied.json()).error, "action_not_allowed");
+    const denied = await viewer(route + "/document", { method: "PUT", headers: writeHeaders,
+      body: JSON.stringify({ expectedRevision: loaded.head.revision, clientMutationId: randomUUID(), document: loaded.head.document }) });
+    assert.equal(denied.status, 403);
+    assert.equal((await denied.json()).error, "write_session_required");
+    await assert.rejects(readProject(projectId, "", accountRequest(host.viewer, host.account.cookie),
+      { includeHeaderContext: true }), /access unavailable/i);
+    const producer = await readProject(projectId, "", accountRequest(host.account), { includeHeaderContext: true });
+    assert.equal(producer.headerContext.role, "producer");
+    assert.deepEqual(producer.head, before.head);
+  } finally { await host.stop(); }
 });
