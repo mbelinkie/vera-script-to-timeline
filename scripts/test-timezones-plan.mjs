@@ -1,0 +1,174 @@
+// #1580: Audited test inventory. This module only plans commands; it launches nothing.
+// Update the inventory after reviewing a new suite's browser/child-process call paths.
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { testWorkspaces } from "./ci-workspace-tests.mjs";
+import { pureTestNames } from "./df-lift/test-discovery.mjs";
+
+const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/u;
+const ROOT_DIRS = ["scripts", "tools"];
+const LIFT_DIR = "scripts/df-lift/";
+const LIFT = LIFT_DIR + "lift.test.mjs";
+const ignoredDirs = new Set(["node_modules", ".git", "coverage", "dist", "out", ".venv"]);
+const host = "@vera/project-service-host";
+const capture = "@vera/public-page-capture";
+
+// Files where every test needs a real browser (including indirect support helpers).
+const browserFiles = {
+  [host]: [
+    "account.browser", "clip-breaker.browser", "collaboration-authoring.browser",
+    "collaboration-card-reorder.browser", "collaboration-sorting.browser", "comments-authoring.browser",
+    "history-authoring.browser", "history-restore.browser", "live-authoring.browser",
+    "research-still-panel.browser", "youtube-timeline.browser", "youtube-viewport.browser",
+    "collaboration-panel", "comments-composer", "comments-panel", "contributions-annotations",
+    "contributions-panel", "next-z22-account", "next-z45-account", "next-z58-account",
+  ],
+  [capture]: ["acceptance", "passage.browser", "youtube-watch.browser", "youtube-watch.live"],
+};
+const filePath = (name) => "test/" + name + ".test.ts";
+const exactPattern = (names) => "^(?:" + names.map(escapeRegex).join("|") + ")$";
+function escapeRegex(name) {
+  return name.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+}
+
+// Positive selection for mixed files prevents another browser case from running
+// by accident. Vitest 4 joins the describe hierarchy with spaces.
+const mixedFiles = {
+  [host]: {
+    "account-collaboration": {
+      names: ["accepts one exact browser upgrade per current, same-session ticket"],
+      omitted: ["loads the browser client under authoring CSP and enforces account revocation on a real binary connection", "#828 reconnects and saves buffered edits after the service cannot complete a handshake", "#1095 reloads a retained offline draft in the browser while showing the restored live head", "posts from an acknowledged browser capture through the composer and verified comment route"],
+    },
+    "authoring.browser": {
+      pattern: "^pure plain clipboard grouping preserves paragraph and row boundaries in ",
+      expectedTests: 9,
+      omitted: ["browser authoring over the local project service (entire suite)"],
+    },
+    "history-compare": {
+      names: [
+        "saved text comparison matches stable row IDs, uses actual semantic #717 order and compares two checkpoint revisions against one head without mutation",
+        "saved text comparison bounds change count and long excerpts, including late edited words; distinguishes anchors and cards",
+        "saved text comparison refuses missing or mismatched exact revision evidence instead of falling back to current content",
+      ],
+      omitted: ["saved text comparison renders named approval labels and exact prose, retains picker focus and discards a late selection in Chromium"],
+    },
+    "history-panel": {
+      names: [
+        "#1090 refreshes the newest page without consuming the older cursor, even during an older-page read",
+        "history controls using stored, attributed HTTP fixtures pages stable identities, gates actions and retries an identical committed checkpoint/approval after a lost response",
+        "history controls using stored, attributed HTTP fixtures ignores delayed prior project pages and mutations; shows bounded read errors and retries",
+      ],
+      omitted: ["history controls using stored, attributed HTTP fixtures mounts the standalone controls in Chromium and hands exact saved selections to the child callbacks"],
+    },
+  },
+  [capture]: {
+    "worker-browser": {
+      names: [
+        "redacts paths and URLs from launch diagnostics",
+        ...["refuses the qualification profile on the production lease path", "denies a redirect to a private peer before Chromium launches",
+          "#1028 offers a supplied picture for an admitted HTTP 401 refusal", "#1028 offers a supplied picture for an admitted HTTP 403 refusal",
+          "#1028 distinguishes connection_timeout from origin refusal", "#1028 distinguishes connection_failed from origin refusal"].map(name => "LocalPublicPageCaptureWorker browser boundary " + name),
+      ],
+      omitted: ["LocalPublicPageCaptureWorker browser boundary renders a guarded isolated synthetic page as a 3840x2160 PNG"],
+    },
+    "tall-viewport.browser": {
+      names: ["refuses oversize, wrong-shape, and over-budget PNGs before evidence publication", "refuses at the attempt deadline while DNS is still pending"],
+      omitted: ["retains the below-fold target at output coordinates within a bounded immutable raster"],
+    },
+  },
+};
+
+// lift.test.mjs dynamically imports these two mixed files. Skip only their three
+// real Chromium cases; the fake-DOM and value tests stay in the lift invocation.
+const liftBrowserCases = {
+  "z10-report.test.mjs": [
+    "the header's bug button opens the panel, sends to the endpoint and shows each state",
+    "Report a problem survives a script remount and a viewport switch",
+  ],
+  "z10-row1-tips.test.mjs": ["row 1 shows the gear tooltip and 'Not available yet' only on hover or focus"],
+};
+
+const rootBrowserFiles = {
+  "scripts/design-seed-app.test.mjs": "seed-design-script launches Chromium via child process",
+  "scripts/visual-fidelity.test.mjs": "visual-fidelity* excluded by issue",
+  "scripts/visual-fidelity-next.test.mjs": "visual-fidelity* excluded by issue; direct Chromium",
+  "scripts/visual-fidelity-selfrender.test.mjs": "visual-fidelity* excluded by issue even though fake selfrender cases are pure",
+  [LIFT_DIR + "next-seed.test.mjs"]: "seeded Chromium acceptance",
+  [LIFT_DIR + "z10-gate.test.mjs"]: "spawns visual-fidelity gate",
+  [LIFT_DIR + "z11-gate.test.mjs"]: "spawns visual-fidelity gate",
+  [LIFT_DIR + "z20-gate.test.mjs"]: "spawns visual-fidelity gate",
+  [LIFT_DIR + "z21-gate.test.mjs"]: "spawns visual-fidelity gate",
+  [LIFT_DIR + "z31-footage-inventory-gate.test.mjs"]: "withSeed calls seed-design-script.main, which launches Chromium",
+};
+
+function walkTests(root, relative) {
+  const files = [];
+  for (const entry of readdirSync(join(root, relative), { withFileTypes: true })) {
+    const path = relative + "/" + entry.name;
+    if (entry.isDirectory() && !ignoredDirs.has(entry.name)) files.push(...walkTests(root, path));
+    else if (entry.isFile() && TEST_FILE.test(entry.name)) files.push(path);
+  }
+  return files.sort();
+}
+
+function assertSame(actual, expected, context) {
+  const a = new Set(actual), e = new Set(expected);
+  const unaudited = actual.filter(x => !e.has(x));
+  const stale = expected.filter(x => !a.has(x));
+  if (a.size !== actual.length || e.size !== expected.length || unaudited.length || stale.length) {
+    throw new Error(context + ": unaudited=" + unaudited.join(", ") + "; stale=" + stale.join(", ") + "; duplicate=" + (a.size !== actual.length || e.size !== expected.length));
+  }
+}
+
+export function buildTimezonePlan(root) {
+  const inventory = JSON.parse(readFileSync(join(root, "scripts/test-timezones-inventory.json"), "utf8"));
+  const packages = Object.entries(inventory.workspaces).map(([dir, files]) => ({
+    dir, files, manifest: JSON.parse(readFileSync(join(root, "packages", dir, "package.json"), "utf8")),
+  }));
+  assertSame(testWorkspaces(root), packages.map(({ manifest }) => manifest.name), "workspace test scripts");
+  assertSame(ROOT_DIRS.flatMap(dir => walkTests(root, dir)), inventory.root, "root test files");
+  const suites = [], skipped = [];
+  for (const { dir, files, manifest } of packages) {
+    const prefix = "packages/" + dir + "/";
+    assertSame(walkTests(root, "packages/" + dir), files.map(file => prefix + file), manifest.name + " test files");
+    if (!["vitest run", "vitest run --maxWorkers=1"].includes(manifest.scripts.test)) {
+      throw new Error("Unaudited workspace test command: " + manifest.name + " " + manifest.scripts.test);
+    }
+    const whole = (browserFiles[manifest.name] ?? []).map(filePath);
+    const mixed = Object.entries(mixedFiles[manifest.name] ?? {}).map(([file, selection]) => [filePath(file), selection]);
+    const exclude = [...whole, ...mixed.map(([file]) => file)];
+    if (exclude.some(file => !files.includes(file)) || new Set(exclude).size !== exclude.length) {
+      throw new Error("Stale or duplicate browser exclusion for " + manifest.name);
+    }
+    for (const file of whole) skipped.push({ file: prefix + file, reason: "Chromium or indirect browser capture; live check also contacts external service" });
+    const base = ["run", "test", "-w", manifest.name, "--"];
+    suites.push({ id: manifest.name, kind: "vitest", command: "npm", args: [...base, ...exclude.flatMap(file => ["--exclude", file])],
+      files: files.filter(file => !exclude.includes(file)).map(file => prefix + file) });
+    for (const [file, selection] of mixed) {
+      suites.push({
+        id: manifest.name + "/" + file, kind: "vitest", command: "npm",
+        args: [...base, file, "--testNamePattern", selection.pattern ?? exactPattern(selection.names)],
+        files: [prefix + file], expectedTests: selection.expectedTests ?? selection.names.length,
+      });
+      for (const name of selection.omitted) skipped.push({ file: prefix + file, test: name, reason: "real Chromium case in mixed suite" });
+    }
+  }
+  const rootSkip = Object.keys(rootBrowserFiles);
+  for (const file of rootSkip) {
+    if (!inventory.root.includes(file)) throw new Error("Stale root browser exclusion: " + file);
+    skipped.push({ file, reason: rootBrowserFiles[file] });
+  }
+  // The lift entry imports its pureTestNames exactly once, including premac.
+  const liftImports = pureTestNames(inventory.root.filter(file => file.startsWith(LIFT_DIR)).map(file => file.slice(LIFT_DIR.length))).map(name => LIFT_DIR + name);
+  if (liftImports.some(file => rootSkip.includes(file))) throw new Error("Excluded browser file imported by lift");
+  for (const [file, names] of Object.entries(liftBrowserCases)) {
+    if (!liftImports.includes(LIFT_DIR + file)) throw new Error("Stale mixed lift exclusion: " + file);
+    for (const name of names) skipped.push({ file: LIFT_DIR + file, test: name, reason: "real Chromium case imported by lift" });
+  }
+  const rootFiles = inventory.root.filter(file => file !== LIFT && !liftImports.includes(file) && !rootSkip.includes(file));
+  suites.push({ id: "root", kind: "node", command: process.execPath, args: ["--test", "--test-concurrency=1", ...rootFiles], files: rootFiles });
+  suites.push({ id: "root/lift", kind: "node", command: process.execPath,
+    args: ["--test", "--test-skip-pattern=" + exactPattern(Object.values(liftBrowserCases).flat()), LIFT], files: [LIFT, ...liftImports] });
+  if (suites.some(suite => suite.files.length === 0)) throw new Error("Empty timezone suite");
+  return { suites, skipped };
+}
