@@ -7,10 +7,10 @@ import { placeResearchQuoteV2, applyRowEditV2, withResearchClipUseRangeV2, type 
 import type { SuiteIdentityPort } from "@vera/project-authorization";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { createProjectApiHandler, MAX_PROJECT_API_BODY_BYTES } from "../src/api.js";
+import { createProjectApiHandler, MAX_PROJECT_API_BODY_BYTES, MAX_SCRIPT_SAVE_BODY_BYTES } from "../src/api.js";
 import { PROJECT_SETTINGS_DEFAULTS, fingerprint, sha256 } from "../src/model.js";
 import { ProjectCommentService } from "../src/comments.js";
-import { documentFor, extrasDocumentFor, harness, initialProject, settingsFor } from "./helpers.js";
+import { documentFor, extrasDocumentFor, harness, initialProject, longDocumentFor, settingsFor } from "./helpers.js";
 import { researchCandidate, researchId, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 import { singleTable, tableDocument, tableIds, tokenId, twoGroupsTable, wordAnchor } from "../../contracts/test/table-fixtures.js";
 
@@ -810,6 +810,64 @@ describe("authenticated and bounded project-document API", () => {
     expect(result.status).toBe(400);
     expect((await body(result)).error).toBe("invalid_request");
     await expect(service.getProject(initial.projectId, owner)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("persists a real long document through the larger bounded PUT", async () => {
+    const { api, service, owner } = await setup();
+    const document = longDocumentFor(randomUUID());
+    const initial = { ...document, activeDraft: { ...document.activeDraft, blocks: document.activeDraft.blocks.slice(0, 1) } };
+    expect((await api(request("", "POST", "owner", { projectId: document.projectId, title: document.title,
+      clientRequestId: randomUUID(), document: initial }))).status).toBe(201);
+    const path = `/${document.projectId}/document`;
+    const payload = { expectedRevision: 0, clientMutationId: randomUUID(), document };
+    expect(Buffer.byteLength(JSON.stringify(payload))).toBeGreaterThan(MAX_PROJECT_API_BODY_BYTES);
+    const saved = await api(request(path, "PUT", "owner", payload));
+    expect(saved.status, await saved.clone().text()).toBe(200);
+    const head = await service.getDocument(document.projectId, owner);
+    expect(head).toMatchObject({ revision: 1, document });
+    expect(await body(saved)).toMatchObject({ revision: 1, digest: head.digest });
+    expect(await body(await api(request(path, "GET", "owner")))).toEqual(head);
+  });
+
+  it("authenticates document saves first and rejects both oversized declarations and actual bytes without mutation", async () => {
+    const { api, service, owner } = await setup();
+    const initial = initialProject();
+    expect((await api(request("", "POST", "owner", initial))).status).toBe(201);
+    const path = `/${initial.projectId}/document`;
+    const before = await service.getDocument(initial.projectId, owner);
+    const payload = () => ({ expectedRevision: before.revision, clientMutationId: randomUUID(),
+      document: { ...before.document, title: "Changed draft" } });
+    const declared = { "content-length": String(MAX_SCRIPT_SAVE_BODY_BYTES + 1) };
+    const anonymous = request(path, "PUT", "", payload(), declared);
+    expect((await api(anonymous)).status).toBe(401);
+    expect(anonymous.bodyUsed).toBe(false);
+    const oversized = request(path, "PUT", "owner", payload(), declared);
+    const declaredResult = await api(oversized);
+    expect(declaredResult.status).toBe(400);
+    expect(await body(declaredResult)).toEqual({ error: "invalid_request" });
+    expect(oversized.bodyUsed).toBe(false);
+    expect(await service.getDocument(initial.projectId, owner)).toEqual(before);
+
+    // Valid JSON plus whitespace, so removing the counted-byte guard would
+    // actually save the edit rather than fail parsing or schema validation.
+    const json = JSON.stringify(payload());
+    const padded = json + " ".repeat(MAX_SCRIPT_SAVE_BODY_BYTES + 1 - Buffer.byteLength(json));
+    const streamed = new Request(base + path, { method: "PUT", body: padded, headers: {
+      "X-Test-Suite-Identity": "owner", "content-type": "application/json", "content-length": "1",
+    } });
+    const streamResult = await api(streamed);
+    expect(streamResult.status).toBe(400);
+    expect(await body(streamResult)).toEqual({ error: "invalid_request" });
+    expect(await service.getDocument(initial.projectId, owner)).toEqual(before);
+
+    const boundary = new Request(base + path, { method: "PUT", body: padded.slice(0, -1), headers: {
+      "X-Test-Suite-Identity": "owner", "content-type": "application/json", "content-length": String(MAX_SCRIPT_SAVE_BODY_BYTES),
+    } });
+    const accepted = await api(boundary);
+    expect(accepted.status, await accepted.clone().text()).toBe(200);
+    expect(await service.getDocument(initial.projectId, owner)).toMatchObject({
+      revision: before.revision + 1, document: { title: "Changed draft" },
+    });
   });
 
   it("exposes a bounded comment-only view and trusted create/replay/resolve routes", async () => {

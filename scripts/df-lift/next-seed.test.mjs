@@ -206,6 +206,14 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
 
             await checks.run("afterLoad", { ...ctx, viewport, receipt, reload, size });
             assert.deepEqual(await next.locator(frame).boundingBox().then(({ width, height }) => ({ width, height })), size);
+            if (!reload) {
+              // DF-13 (#1137): the empty status line holds exactly r36's 30 px window strip, not
+              // its 32 px of paragraph margins, so the page scroller is r36's height.
+              assert.equal(await next.locator("#next-status").innerText(), "");
+              assert.equal((await next.locator("#next-status").boundingBox()).height, 30, "empty status is r36's strip");
+              const scrollerHeight = (await next.locator("#next-page-scroller").boundingBox()).height;
+              assert.equal(Math.round(scrollerHeight), viewport === "1280x800" ? 610 : 580, "page scroller is r36's height");
+            }
             for (const suffix of ["", "/document"]) {
               assert.ok(responses.some((res) => res.url === origin + "/authoring/projects/" + projectId + suffix && res.status === 200),
                 "real project read response " + suffix);
@@ -251,6 +259,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
           }
           // Every state owner must return the browser to the default saved page.
           assert.equal(next.url(), url);
+          console.log("Seeded viewport verified:", viewport);
         }
 
         await checks.run("afterAllViewports", ctx);

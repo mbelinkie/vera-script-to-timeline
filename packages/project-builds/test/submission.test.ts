@@ -149,6 +149,59 @@ afterEach(async () => {
 });
 
 describe("transactionally frozen submission from #380 and #379", () => {
+  it("freezes the legacy default and each explicit highlight appearance without rebasing earlier builds", async () => {
+    const h = await buildHarness();
+    const read = async (jobId: string) => loadFrozen(h.db, h.projectId, jobId);
+    const appearance = (frozen: Awaited<ReturnType<typeof read>>) => {
+      const raw = settingsModel.checkedStoredSettings(JSON.parse(frozen.row.settings_json), h.projectId, h.settings.id);
+      return settingsModel.effectiveSettings(raw.settings).highlightAppearance;
+    };
+    const oldHead = (await h.db.query<{ settings_json: string; content_digest: string }>(
+      "SELECT settings_json,content_digest FROM stt_project_settings WHERE project_id=$1", [h.projectId],
+    )).rows[0]!;
+    const first = await h.submissions.submit(h.projectId, h.producer, h.intent());
+    const original = await read(first.jobId);
+    expect(original.row.settings_json).toBe(oldHead.settings_json);
+    expect(original.row.settings_digest).toBe(oldHead.content_digest);
+    expect(original.row.snapshot_digest).toBe(first.snapshotDigest);
+    expect(JSON.parse(original.row.settings_json)).toMatchObject({ schemaVersion: "authoring-project-settings/v1" });
+    expect(JSON.parse(original.row.settings_json)).not.toHaveProperty("highlightAppearance");
+    expect(appearance(original)).toEqual({ dimPercent: 55, featherPageUnits: 5 });
+
+    const custom = { dimPercent: 70, featherPageUnits: 12 };
+    const changed = await h.documents.patchSetting(h.projectId, h.producer, {
+      baseSettingsRevision: 1, clientMutationId: randomUUID(), setting: "highlightAppearance", value: custom,
+    });
+    const second = await h.submissions.submit(h.projectId, h.producer, h.intent());
+    const configured = await read(second.jobId);
+    expect(Number(configured.row.settings_revision)).toBe(changed.settingsRevision);
+    expect(configured.row.settings_json).not.toBe(original.row.settings_json);
+    expect(configured.row.settings_digest).toBe(d(configured.row.settings_json));
+    expect(configured.row.settings_digest).not.toBe(original.row.settings_digest);
+    expect(configured.row.snapshot_digest).toBe(second.snapshotDigest);
+    expect(configured.row.snapshot_digest).not.toBe(original.row.snapshot_digest);
+    expect(appearance(configured)).toEqual(custom);
+
+    const zero = { dimPercent: 0, featherPageUnits: 0 };
+    await h.documents.patchSetting(h.projectId, h.producer, {
+      baseSettingsRevision: changed.settingsRevision, clientMutationId: randomUUID(), setting: "highlightAppearance", value: zero,
+    });
+    const third = await h.submissions.submit(h.projectId, h.producer, h.intent());
+    const latest = await read(third.jobId);
+    expect(appearance(latest)).toEqual(zero);
+    expect(latest.row.settings_digest).toBe(d(latest.row.settings_json));
+    expect(latest.row.snapshot_digest).toBe(third.snapshotDigest);
+    expect(latest.row.snapshot_digest).not.toBe(configured.row.snapshot_digest);
+    expect(latest.row.document_json).toBe(original.row.document_json);
+    expect(latest.row.document_digest).toBe(original.row.document_digest);
+    const oldAgain = await read(first.jobId);
+    const customAgain = await read(second.jobId);
+    expect(oldAgain).toEqual(original);
+    expect(customAgain).toEqual(configured);
+    expect(appearance(oldAgain)).toEqual({ dimPercent: 55, featherPageUnits: 5 });
+    expect(appearance(customAgain)).toEqual(custom);
+  });
+
   it("freezes parked typed footage and citation bytes intact without compiling Extras or leaking comments", async () => {
     const h = await buildHarness({ anchoredDocument: true });
     const row = h.document.activeDraft.blocks[0];

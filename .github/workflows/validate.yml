@@ -282,6 +282,8 @@ jobs:
         if: ${{ matrix.part == 'app' }}
         env:
           DF_LOAD_DIAGNOSTIC: "1"
+          # Runner speed varies ~1.5x, so PRs report timing budgets; main and manual runs enforce them.
+          DF80_TIMINGS: ${{ github.event_name == 'pull_request' && 'report' || 'enforce' }}
         run: |
           node --test scripts/long-script.test.mjs
           node scripts/long-script.mjs
