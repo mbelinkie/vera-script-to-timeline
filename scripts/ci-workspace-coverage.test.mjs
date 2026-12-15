@@ -36,10 +36,10 @@ test("every workspace with a test script is covered by exactly one CI job group"
 
 test("the required result job needs every test job", () => {
   assert.match(job("result"), /name: TypeScript and Python/);
-  assert.match(workflow, /needs: \[classify, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift\]/);
+  assert.match(workflow, /needs: \[classify, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift, seed\]/);
   assert.match(job("result"), /full\) \[ "\$CHECKS" = success \] &&/);
   for (const [flag, result] of [["SERVICE_HOST", "SERVICE_HOST"], ["PYTHON", "PYTHON"], ["DESIGN", "FIDELITY"],
-    ["DESIGN", "REVISIONS"], ["DESIGN", "C0"], ["DESIGN", "LIFT"]]) {
+    ["DESIGN", "REVISIONS"], ["DESIGN", "C0"], ["DESIGN", "LIFT"], ["DESIGN", "SEED"]]) {
     assert.match(job("result"), new RegExp(`expect "\\$RUN_${flag}" "\\$${result}"`), `${result} is checked against ${flag}`);
   }
   // Selected means success; deselected means skipped, and only a pull request may deselect.
@@ -50,7 +50,7 @@ test("each gated job runs exactly when its area is selected (scripts/ci-areas.mj
   const full = "needs.classify.outputs.route == 'full'";
   assert.match(job("checks"), new RegExp(`if: \\$\\{\\{ ${full} \\}\\}`), "lint, types and other tests always run");
   for (const [id, area] of [["service-host", "service_host"], ["python", "python"], ["fidelity", "design"],
-    ["df-lift-drift", "design"], ["fidelity-r30-r36", "design"]]) {
+    ["df-lift-drift", "design"], ["fidelity-r30-r36", "design"], ["seed", "design"]]) {
     assert.ok(job(id).includes(`if: \${{ ${full} && needs.classify.outputs.${area} == 'true' }}`), `${id} is gated on ${area}`);
   }
   assert.ok(job("c0").includes(`if: \${{ always() && ${full} && needs.classify.outputs.design == 'true' }}`));
