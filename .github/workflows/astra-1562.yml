@@ -15,13 +15,13 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           chromium: "true"
-      - name: Exercise DF-58 in 20 fresh processes
+      - name: Isolate redraw, route expiration and a genuine conflict
         run: |
           failures=0
-          for i in {1..20}; do
-            echo "::group::DF-58 run $i/20"
-            VITEST_MAX_WORKERS=1 npm run test -w @vera/project-service-host -- test/next-z58-account.test.ts || failures=$((failures+1))
+          for probe in redraw post-response readback-start competing-write; do
+            echo "::group::DF-58 $probe"
+            Z58_PROBE=$probe VITEST_MAX_WORKERS=1 npm run test -w @vera/project-service-host -- test/next-z58-account.test.ts || failures=$((failures+1))
             echo "::endgroup::"
-            echo "$i runs, $failures failed"
+            echo "$probe complete, $failures failed so far"
           done
           test "$failures" -eq 0

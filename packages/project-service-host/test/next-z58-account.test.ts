@@ -170,19 +170,53 @@ it("opens a saved discussion, keeps a draft, and posts a real reply at both size
       await item.click();
       const expectedMessages = ["Do we have a shot of this?", "Not yet.", "Agreed."];
       for (const [sent, draft] of [["Second reply", "New unsent draft"], ["Third reply", "Third reply"]] as const) {
+        const probe = sent === "Third reply" ? process.env.Z58_PROBE : undefined;
         await composer.fill(sent);
         let release!: () => void;
         const blocked = new Promise<void>(resolve => { release = resolve; });
         await page.route("**/comments/operations", async route => {
           await blocked;
+          const readback = probe === "readback-start" ? page.waitForRequest("**/comments") : null;
           await route.continue();
+          if (probe === "post-response") await route.request().response();
+          if (readback) await readback;
+          if (probe) console.log("[probe]", probe, "route handler returning", [...trace.values()].map(e => [e.method, e.status]));
         }, { times: 1 });
         try {
           await Promise.all([page.waitForRequest("**/comments/operations"), composer.press("Control+Enter")]);
           // A newly typed draft can have exactly the same text as the submitted one.
           await composer.fill("Editing the next reply");
+          if (probe === "redraw") {
+            await composer.fill("");
+            const replaced = await discussion.evaluate(node => {
+              document.querySelector("#next-frame")!.dispatchEvent(new CustomEvent("vera-comments-changed"));
+              return !node.isConnected;
+            });
+            expect(replaced).toBe(true);
+            console.log("[probe] confirmed discussion replaced while third POST held");
+          }
           await composer.fill(draft);
+          if (probe === "competing-write") {
+            await service.applyOperation(h.projectId, h.actors.owner!, {
+              expectedCommentRevision: 6, clientMutationId: randomUUID(), operation: { kind: "reopen", threadId: done } });
+            await page.evaluate(() => {
+              document.querySelector("#next-frame")!.addEventListener("vera-comments-changed", () => {
+                document.body.setAttribute("data-refreshed", "true");
+              }, { once: true });
+            });
+          }
         } finally { release(); }
+        if (probe === "competing-write") {
+          await page.locator("body[data-refreshed]").waitFor();
+          const dom = await lines(discussion.locator("[data-cmt-msgs]"));
+          expect(dom).toEqual(expectedMessages);
+          expect(await composer.inputValue()).toBe(draft);
+          expect([...trace.values()].at(-2)?.status).toBe(409);
+          expect([...trace.values()].at(-1)?.status).toBe(200);
+          expect(writes).toHaveLength(3);
+          console.log("[probe] deliberate conflict", JSON.stringify({ network: [...trace.values()].slice(-2), dom, draft }));
+          return;
+        }
         expectedMessages.push(sent);
         try {
           await expect.poll(() => lines(discussion.locator("[data-cmt-msgs]")))
