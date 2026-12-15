@@ -45,15 +45,16 @@ else if (req.action === "library_frame") process.stdout.write(Buffer.from(${JSON
 else if (req.action === "library_preview") process.stdout.write(Buffer.from(${JSON.stringify(mp4.toString("base64"))}, "base64"));
 else process.exit(4);
 `, { mode: 0o700 });
-  const authorizeTimelineProject = vi.fn(async (id: string, action?: string) => {
-    if (id !== timelineProjectId || action !== "view_document") throw new ProjectAuthError("action_not_allowed", 403);
+  const authorizeTimelineProject = vi.fn((id: string, action?: string) => {
+    if (id !== timelineProjectId || action !== "view_document") return Promise.reject(new ProjectAuthError("action_not_allowed", 403));
+    return Promise.resolve();
   });
   const catalog = {
-    projects: vi.fn(async () => [{ id: candidate.projectId, name: "Synthetic project" }]),
-    clips: vi.fn(async () => [candidate]),
-    clip: vi.fn(async () => structuredClone(candidate)),
+    projects: vi.fn(() => Promise.resolve([{ id: candidate.projectId, name: "Synthetic project" }])),
+    clips: vi.fn(() => Promise.resolve([candidate])),
+    clip: vi.fn(() => Promise.resolve(structuredClone(candidate))),
   };
-  const projects = vi.fn(async () => Response.json({ error: "unexpected_document_access" }, { status: 500 }));
+  const projects = vi.fn(() => Promise.resolve(Response.json({ error: "unexpected_document_access" }, { status: 500 })));
   const host = createAuthoringHandler(origin, "Bearer synthetic", projects, { catalog, authorizeTimelineProject },
     false, authorizeTimelineProject, { cwd, mediaRoot, exportRoot, projectId, python });
   const request = async (route: string, body: unknown, headers: Record<string, string> = {}, signal?: AbortSignal, method = "POST") =>
