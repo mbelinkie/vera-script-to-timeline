@@ -8,6 +8,8 @@
 // starts a new row (split_row, join_rows, create_row), and Redo and Undo through
 // an older action follow r36's undoThrough and redo.
 
+import { planCardMove, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
+
 const typingWindowMs = 1000;
 const failedSave = "Couldn’t save the script. Your unsaved changes are still here.";
 const conflictSave = "A newer script was saved elsewhere. Your unsaved changes are still here. Reload to see it.";
@@ -65,7 +67,7 @@ function gapBeside(blocks, rowId, after) {
 }
 
 export function createScriptWriter({ projectId, head, headers, request = fetch, onChange = () => {},
-  now = () => Date.now(), newId = () => crypto.randomUUID() }) {
+  now = () => Date.now(), newId = () => crypto.randomUUID(), libraryCatalog = () => null }) {
   let document = head.document, revision = head.revision, digest = head.digest;
   let queue = Promise.resolve(), pending;
   let saving = null, dirty = false, failure = null, refusal = "";
@@ -83,12 +85,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     writable: failure !== "conflict",
   });
   const changed = () => onChange(read());
-  const apply = async (current, command, extra = {}) => {
-    const response = await send("/authoring/command", "POST", { document: current, command, ...extra });
+  const applyDocument = async (path, body) => {
+    const response = await send(path, "POST", body);
     const result = await response.json();
-    if (!response.ok || !result?.ok || result.document?.projectId !== projectId) throw new Error(result?.diagnostics?.[0]?.message);
+    if (!response.ok || !result?.ok || result.document?.projectId !== projectId) throw new Error(result?.diagnostics?.[0]?.message || result?.error);
     return result.document;
   };
+  const apply = (current, command, extra = {}) => applyDocument("/authoring/command", { document: current, command, ...extra });
   const commit = (entry, next) => {
     undo.push(entry);
     redo.length = 0;
@@ -310,6 +313,63 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           return { ok: false, message: refusal };
         }
         commit({ document, label, focus }, next);
+        changed();
+        return { ok: true, focus };
+      });
+    },
+    /**
+     * DF-53: a released card gesture, not a renderer command. Resolve the frozen
+     * source and destination against the latest queued model. Library sources
+     * are copies; the host independently authorizes and pins the exact clip.
+     */
+    drag(intent, focus = null) {
+      return run(async () => {
+        group = null;
+        refusal = "";
+        // A previous PUT can discover a storage conflict while this drop waits.
+        // Do not send another command until that outcome is known.
+        while (saving) await saving;
+        const refuse = (message) => {
+          refusal = message;
+          changed();
+          return { ok: false, message };
+        };
+        if (failure === "conflict") return refuse(conflictSave);
+        const before = document;
+        let next, label;
+        try {
+          if (intent?.kind === "move") {
+            const command = planCardMove(before, intent.source, intent.target,
+              { beforePayloadId: intent.beforePayloadId ?? null, newId });
+            if (!command) return refuse("The card drop is no longer valid or would not change the script.");
+            const extra = command.blockId === undefined
+              ? { expectedRowEditRevision: before.rowEditRevision ?? 0 }
+              : { expectedSequenceVersion: intent.source.sequenceVersion };
+            next = await apply(before, command, extra);
+            label = command.kind === "reorder_visual_only" ? "Reorder cards" : "Move card";
+          } else if (intent?.kind === "library-selected" || intent?.kind === "library-unattached") {
+            const identity = resolveLibraryCard(before, libraryCatalog(), intent.source);
+            const placement = intent.kind === "library-selected"
+              ? resolveWordDrop(before, intent.target) : resolveUnattachedDrop(before, intent.target);
+            if (!identity || !placement) return refuse("The footage or drop target changed. Choose it again.");
+            next = await applyDocument("/authoring/research-insert", {
+              timelineProjectId: projectId, document: before, expectedDocumentRevision: before.rowEditRevision ?? 0,
+              ...identity, placement,
+            });
+            if (!resolveLibraryCard(before, libraryCatalog(), intent.source)) {
+              return refuse("The footage changed before it was inserted. Choose it again.");
+            }
+            label = "Add footage";
+          } else {
+            return refuse("Card drop cancelled.");
+          }
+          if (next.id !== before.id || JSON.stringify(next) === JSON.stringify(before)) {
+            return refuse("The drop did not change the open script.");
+          }
+        } catch (error) {
+          return refuse(error.message || "Card drop could not be applied.");
+        }
+        commit({ document: before, label, focus }, next);
         changed();
         return { ok: true, focus };
       });

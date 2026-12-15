@@ -63,6 +63,7 @@ async function start() {
     const context = project.headerContext;
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
       edits.attach(createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
+        libraryCatalog: () => (savedProject ?? project).libraryFootage,
         onChange: state => {
           frame.dataset.revision = String(state.revision);
           frame.dataset.save = state.save;

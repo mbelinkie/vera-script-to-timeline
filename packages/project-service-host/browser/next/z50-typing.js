@@ -136,6 +136,13 @@ export function createEdits({ document, status, remount }) {
       await redraw(focus);
       return result;
     },
+    /** DF-53: one released gesture, then restore the saved view on success or refusal. */
+    async drag(intent, { undoFocus = null, after = null } = {}) {
+      if (!writer) return { ok: false };
+      const result = await writer.drag(intent, undoFocus);
+      await redraw(result.ok ? after : null);
+      return result;
+    },
     /** `steps` from the recent-actions menu undoes every action through that one. */
     async undo(from, steps = 1) {
       if (!writer || writer.read().undo.length < steps) return;
