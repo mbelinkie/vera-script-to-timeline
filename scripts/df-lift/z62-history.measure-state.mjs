@@ -18,6 +18,10 @@ export const stateHook = {
           throw Error("wrong seeded state: populated History unavailable or empty; inspect real seed response");
         }
         if (await page.locator(darkSelectors).count()) throw Error("History must be the only floating dialog");
+        if (await root.locator("[data-r32cp-form]").count() !== 1 ||
+            await root.locator("[data-z62-comparison], [data-z62-restore-confirmation]").count()) {
+          throw Error("wrong seeded state: expected the initial History dialog, not a transient operation");
+        }
       },
     };
   },

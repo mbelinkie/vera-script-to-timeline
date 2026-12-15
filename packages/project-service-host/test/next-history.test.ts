@@ -36,12 +36,12 @@ it("admits only the exact proofed local restore route and exact local body; acco
   for (const [suffix, method] of [["?anything=1", "POST"], ["/extra", "POST"], ["", "GET"]]) {
     expect((await send(path + suffix, body, {}, method))?.status).toBe(404);
   }
-  expect((await send(path, body, { "X-VERA-Session": "a".repeat(64) }))?.status).toBe(401);
-  expect((await send(path, body, { "Sec-Fetch-Site": "cross-site" }))?.status).toBe(403);
+  expect((await send(path, body, { "X-VERA-Session": "a".repeat(64) }))?.status, "local restore requires enrolled proof").toBe(401);
+  expect((await send(path, body, { "Sec-Fetch-Site": "cross-site" }))?.status, "local restore requires same origin").toBe(403);
   expect((await send(path, body, { Origin: "http://other.test" }))?.status).toBe(403);
   for (const invalid of [{ ...body, liveHead: {} }, { ...body, writeSessionId: randomUUID() },
     { ...body, expectedRevision: -1 }, { ...body, clientMutationId: "wrong" }, {}])
-    expect((await send(path, invalid))?.status).toBe(400);
+    expect((await send(path, invalid))?.status, "local restore rejects a browser supplied live basis or session and invalid shape").toBe(400);
   expect((await send(path, body, { "Content-Type": "text/plain" }))?.status).toBe(400);
   expect(calls).toHaveLength(0);
   expect((await send(path, body))?.status).toBe(200);
@@ -94,10 +94,17 @@ it("uses the authorized append-only restore, rejects CAS and durable room/pendin
     const path = "/projects/" + project.projectId + "/checkpoints/" + checkpointId + "/restore";
     const body = { expectedRevision: 1, clientMutationId: randomUUID() };
     subject = "viewer";
-    expect((await send(path, body))?.status).toBe(403);
+    expect((await send(path, body))?.status, "viewer cannot restore").toBe(403);
     subject = "owner";
-    expect((await send(path.replace(checkpointId, foreignCheckpoint), body))?.status).toBe(404);
-    expect((await send(path, { ...body, expectedRevision: 0 }))?.status).toBe(409);
+    expect((await send(path.replace(checkpointId, foreignCheckpoint), body))?.status, "foreign checkpoint cannot restore").toBe(404);
+    expect((await send(path, { ...body, expectedRevision: 0 }))?.status, "stale expected revision cannot restore").toBe(409);
+    expect((await h.service.getDocument(project.projectId, h.owner)).revision).toBe(1);
+    const missingGuard = await browser(createProjectApiHandler({
+      authorization: h.auth, documents: h.service,
+      identity: { authenticate: () => Promise.resolve({ issuer: "https://trusted.suite.test", subject }) },
+      savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis),
+    }));
+    expect((await missingGuard(path, body))?.status, "collaboration host without durable local guard fails closed").toBe(503);
     expect((await h.service.getDocument(project.projectId, h.owner)).revision).toBe(1);
     const reply = await send(path, body);
     expect(reply?.status).toBe(200);
@@ -115,17 +122,17 @@ it("uses the authorized append-only restore, rejects CAS and durable room/pendin
     await collaboration.open(project.projectId, h.owner);
     // Durable room exists even with no pending timer or in-memory flag.
     const second = { expectedRevision: 2, clientMutationId: randomUUID() };
-    expect((await send(path, second))?.status).toBe(409);
+    expect((await send(path, second))?.status, "durable room must refuse local restore").toBe(409);
     await h.db.query("UPDATE stt_live_heads SET materialization='pending' WHERE project_id=$1", [project.projectId]);
-    expect((await send(path, second))?.status).toBe(409);
+    expect((await send(path, second))?.status, "pending durable room must refuse local restore").toBe(409);
     const replay = await send(path, body);
     expect(replay?.status).toBe(200);
     expect(await replay!.json()).toEqual({ ...receipt, duplicateDelivery: true });
     expect((await h.service.getDocument(project.projectId, h.owner)).revision).toBe(2);
     expect((await h.service.listDocumentRevisions(project.projectId, h.owner)).revisions
       .filter(revision => revision.restoreOrigin !== null)).toHaveLength(1);
-    expect(flush).not.toHaveBeenCalled();
-    expect(revalidate).not.toHaveBeenCalled();
+    expect(revalidate, "local restore cannot revalidate a live room").not.toHaveBeenCalled();
+    expect(flush, "restore cannot flush pending collaboration edits").not.toHaveBeenCalled();
     subject = "viewer";
     expect((await send(path, body))?.status).toBe(403);
   } finally { await collaboration.close(); await h.db.close(); }

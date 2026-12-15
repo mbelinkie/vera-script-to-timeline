@@ -4,7 +4,7 @@ import { loadFidelityInputs, VIEWPORTS } from "../visual-fidelity.mjs";
 import { discoverStateHooks, resolveState, selectPairs } from "./measure-region.mjs";
 import { loadSeedChecks } from "./seed-dispatch.mjs";
 import { historyRegionId, historySelector, darkSelectors } from "./z62-history.measure-state.mjs";
-import { historyOracle } from "./97-z62-history.seed-check.mjs";
+import { checkpointOracle, historyOracle } from "./97-z62-history.seed-check.mjs";
 
 test("Z62 owns the complete locked History region and the exact selected measure plan", async () => {
   const inputs = await loadFidelityInputs();
@@ -33,18 +33,27 @@ test("Z62 owns the complete locked History region and the exact selected measure
     assert.deepEqual(plan.query, { float: "history" });
     assert.equal(resolveState({ ...region, state: "s03.default-unknown" }, hooks), null);
     for (const viewport of Object.keys(VIEWPORTS)) {
-      let count = 1, dark = 0, rows = 1;
+      let count = 1, dark = 0, rows = 1, form = 1, transient = 0;
       const attrs = { "data-df-lift": "z62-history", "data-df-variant": viewport, "data-z62-history": "available" };
       const page = { locator(selector) {
         if (selector === darkSelectors) return { count: async () => dark };
         assert.equal(selector, historySelector);
         return { count: async () => count, getAttribute: async key => attrs[key],
-          locator: selector => { assert.equal(selector, "[data-z62-revision]"); return { count: async () => rows }; } };
+          locator: selector => {
+            if (selector === "[data-z62-revision]") return { count: async () => rows };
+            if (selector === "[data-r32cp-form]") return { count: async () => form };
+            assert.equal(selector, "[data-z62-comparison], [data-z62-restore-confirmation]");
+            return { count: async () => transient };
+          } };
       } };
       await plan.verify({ page, viewport });
       dark = 1;
       await assert.rejects(plan.verify({ page, viewport }), /only floating dialog/);
-      dark = 0; rows = 0;
+      dark = 0; form = 0;
+      await assert.rejects(plan.verify({ page, viewport }), /initial History dialog/);
+      form = 1; transient = 1;
+      await assert.rejects(plan.verify({ page, viewport }), /initial History dialog/);
+      transient = 0; rows = 0;
       await assert.rejects(plan.verify({ page, viewport }), /populated History/);
       rows = 1; attrs["data-z62-history"] = "unavailable";
       await assert.rejects(plan.verify({ page, viewport }), /populated History/);
@@ -79,9 +88,9 @@ test("response oracle uses actual response content rather than product projectio
   assert.deepEqual(actual, { status: "available", rows: [
     { revision: "1", text: "Revision 1 · test-actor-1 · 2026-12-09T12:00:00Z", detail: "Restored from revision 0" },
     { revision: "0", text: "Revision 0 · test-actor-0 · 2026-12-09T12:00:00Z", detail: "Saved revision" },
-  ] });
+  ], nextBeforeRevision: null });
   assert.deepEqual(await historyOracle([response({ ...body(), revisions: [] })], url, saved),
-    { status: "available", rows: [] });
+    { status: "available", rows: [], nextBeforeRevision: null });
   for (const [status, reason] of [[403, "History read returned HTTP 403"], [500, "History read returned HTTP 500"]]) {
     assert.deepEqual(await historyOracle([response(null, status)], url, saved), { status: "unavailable", reason, rows: [] });
   }
@@ -105,4 +114,19 @@ test("response oracle uses actual response content rather than product projectio
     [response(body(), 200, url.replace("history", "checkpoints"))]]) {
     await assert.rejects(historyOracle(responses, url, saved), /one actual history response/);
   }
+});
+
+test("seed oracle proves all bounded History continuation pages and their order", async () => {
+  const head = { ...saved, revision: 24 };
+  const first = { projectId, nextBeforeRevision: 5, revisions: Array.from({ length: 20 }, (_, i) => row(24 - i)) };
+  const last = { projectId, nextBeforeRevision: null, revisions: Array.from({ length: 5 }, (_, i) => row(4 - i)) };
+  const actual = await historyOracle([response(first), response(last, 200, url + "&beforeRevision=5")], url, head);
+  assert.equal(actual.status, "available");
+  assert.deepEqual(actual.rows.map(r => Number(r.revision)), Array.from({ length: 25 }, (_, i) => 24 - i));
+  assert.equal(actual.nextBeforeRevision, null);
+  await assert.rejects(historyOracle([response(first)], url, head), /continuation pages/);
+  await assert.rejects(historyOracle([response(first), response(last, 200, url + "&beforeRevision=4")], url, head), /per cursor/);
+  const cpURL = url.replace("history", "checkpoints");
+  assert.deepEqual(await checkpointOracle([response({ projectId, checkpoints: [], nextBeforeCheckpointId: null }, 200, cpURL)], cpURL,
+    { ...head, document: { id: projectId } }), { rows: [], nextBeforeCheckpointId: null });
 });

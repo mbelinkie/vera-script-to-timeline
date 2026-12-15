@@ -18,65 +18,87 @@ const attributed = r => "Revision " + r.revision + " · " + r.actorId + " · " +
 // Independent oracle from the real HTTP response, never the product reader or
 // renderer. Reject partial/malformed receipts without inventing sample records.
 export async function historyOracle(responses, url, saved) {
-  const history = responses.filter(res => new URL(res.url).pathname.endsWith("/history"));
-  assert.deepEqual(history.map(res => res.url), [url], "one actual history response");
-  const res = history[0];
+  const pages = responses.filter(res => new URL(res.url).pathname.endsWith("/history"));
+  assert.ok(pages.length >= 1 && pages.length <= 5, "one actual history response per bounded page");
   const unavailable = reason => ({ status: "unavailable", reason, rows: [] });
-  if (res.status < 200 || res.status >= 300) return unavailable("History read returned HTTP " + res.status);
-  let body;
-  try { body = await res.response.json(); }
-  catch { return unavailable("History response was not JSON"); }
-  if (body?.projectId !== saved.projectId || !Array.isArray(body.revisions) ||
-      body.revisions.length > 20 || !(body.nextBeforeRevision === null || isRevision(body.nextBeforeRevision))) {
-    return unavailable("Invalid history receipt");
-  }
-  for (const [index, row] of body.revisions.entries()) {
-    if (!row || row.revision !== saved.revision - index || !isRevision(row.revision) ||
-        row.expectedRevision !== (row.revision === 0 ? null : row.revision - 1) ||
-        typeof row.actorId !== "string" || !row.actorId.trim() ||
-        typeof row.clientMutationId !== "string" || !row.clientMutationId.trim() ||
-        typeof row.digest !== "string" || !hash.test(row.digest) ||
-        typeof row.createdAt !== "string" || !Number.isFinite(Date.parse(row.createdAt))) {
-      return unavailable("Invalid or inconsistent history revision");
+  const rows = [];
+  let expectedRevision = saved.revision, cursor = null;
+  for (const [index, res] of pages.entries()) {
+    assert.equal(res.url, url + (cursor === null ? "" : "&beforeRevision=" + cursor), "one actual history response per cursor");
+    if (res.status < 200 || res.status >= 300) return unavailable("History read returned HTTP " + res.status);
+    let body;
+    try { body = await res.response.json(); }
+    catch { return unavailable("History response was not JSON"); }
+    if (body?.projectId !== saved.projectId || !Array.isArray(body.revisions) ||
+        body.revisions.length > 20 || !(body.nextBeforeRevision === null || isRevision(body.nextBeforeRevision))) {
+      return unavailable("Invalid history receipt");
     }
-    if (index === 0 && row.digest !== saved.digest) return unavailable("History does not match saved head");
-    if (row.restoreOrigin !== null) {
-      const restore = row.restoreOrigin;
-      if (!restore || typeof restore.checkpointId !== "string" || !uuid.test(restore.checkpointId) ||
-          !isRevision(restore.sourceRevision) || restore.sourceRevision >= row.revision ||
-          restore.sourceDigest !== row.digest) return unavailable("Invalid restore attribution");
+    for (const row of body.revisions) {
+      if (!row || row.revision !== expectedRevision || !isRevision(row.revision) ||
+          row.expectedRevision !== (row.revision === 0 ? null : row.revision - 1) ||
+          typeof row.actorId !== "string" || !row.actorId.trim() ||
+          typeof row.clientMutationId !== "string" || !row.clientMutationId.trim() ||
+          typeof row.digest !== "string" || !hash.test(row.digest) ||
+          typeof row.createdAt !== "string" || !Number.isFinite(Date.parse(row.createdAt))) {
+        return unavailable("Invalid or inconsistent history revision");
+      }
+      if (expectedRevision === saved.revision && row.digest !== saved.digest) return unavailable("History does not match saved head");
+      if (row.restoreOrigin !== null) {
+        const restore = row.restoreOrigin;
+        if (!restore || typeof restore.checkpointId !== "string" || !uuid.test(restore.checkpointId) ||
+            !isRevision(restore.sourceRevision) || restore.sourceRevision >= row.revision ||
+            restore.sourceDigest !== row.digest) return unavailable("Invalid restore attribution");
+      }
+      rows.push({ revision: String(row.revision), text: attributed(row),
+        detail: row.restoreOrigin ? "Restored from revision " + row.restoreOrigin.sourceRevision : "Saved revision" });
+      expectedRevision--;
     }
+    if (body.nextBeforeRevision !== null && (body.revisions.length !== 20 ||
+        body.nextBeforeRevision !== body.revisions.at(-1)?.revision || body.nextBeforeRevision === 0)) {
+      return unavailable("Invalid history cursor");
+    }
+    if (index > 0 && !body.revisions.length) return unavailable("Invalid empty continuation");
+    cursor = body.nextBeforeRevision;
+    if (cursor === null) assert.equal(index, pages.length - 1, "one actual history response per cursor");
   }
-  if (body.nextBeforeRevision !== null && (body.revisions.length !== 20 ||
-      body.nextBeforeRevision !== body.revisions.at(-1)?.revision || body.nextBeforeRevision === 0)) {
-    return unavailable("Invalid history cursor");
-  }
-  return { status: "available", rows: body.revisions.map(row => ({
-    revision: String(row.revision),
-    text: attributed(row),
-    detail: row.restoreOrigin ? "Restored from revision " + row.restoreOrigin.sourceRevision : "Saved revision",
-  })) };
+  assert.ok(cursor === null || pages.length === 5, "all bounded history continuation pages were read");
+  return { status: "available", rows, nextBeforeRevision: cursor };
 }
 
 // Separate independent checkpoint oracle: summaries have page-level project identity.
 export async function checkpointOracle(responses, url, saved) {
   const matches = responses.filter(res => new URL(res.url).pathname.endsWith("/checkpoints"));
-  assert.deepEqual(matches.map(res => res.url), [url], "one actual checkpoint response");
-  assert.equal(matches[0].status, 200);
-  const body = await matches[0].response.json();
-  assert.equal(body.projectId, saved.projectId);
-  assert.ok(Array.isArray(body.checkpoints));
-  assert.ok(body.checkpoints.length <= 20);
-  assert.equal(body.nextBeforeCheckpointId, null, "seed checkpoint list fits one page");
-  return body.checkpoints.map(row => {
-    assert.match(row.checkpointId, uuid);
-    assert.equal(row.documentId, saved.document.id);
-    assert.ok(isRevision(row.sourceRevision) && row.sourceRevision <= saved.revision);
-    assert.match(row.sourceDigest, hash);
-    return { id: row.checkpointId, name: row.name,
-      attribution: "Revision " + row.sourceRevision + " · " + row.createdBy + " · " + row.createdAt,
-      approval: row.approval ? "Approved by " + row.approval.approvedBy + " · " + row.approval.approvedAt : "Not approved" };
-  });
+  assert.ok(matches.length >= 1 && matches.length <= 5, "one actual checkpoint response per bounded page");
+  const rows = [];
+  let cursor = null;
+  for (const [index, response] of matches.entries()) {
+    assert.equal(response.url, url + (cursor === null ? "" : "&beforeCheckpointId=" + cursor));
+    assert.equal(response.status, 200);
+    const body = await response.response.json();
+    assert.equal(body.projectId, saved.projectId);
+    assert.ok(Array.isArray(body.checkpoints));
+    assert.ok(body.checkpoints.length <= 20);
+    let previous = cursor;
+    for (const row of body.checkpoints) {
+      assert.match(row.checkpointId, uuid);
+      if (previous !== null) assert.ok(row.checkpointId < previous);
+      previous = row.checkpointId;
+      assert.equal(row.documentId, saved.document.id);
+      assert.ok(isRevision(row.sourceRevision) && row.sourceRevision <= saved.revision);
+      assert.match(row.sourceDigest, hash);
+      rows.push({ id: row.checkpointId, name: row.name,
+        attribution: "Revision " + row.sourceRevision + " · " + row.createdBy + " · " + row.createdAt,
+        approval: row.approval ? "Approved by " + row.approval.approvedBy + " · " + row.approval.approvedAt : "Not approved" });
+    }
+    if (body.nextBeforeCheckpointId !== null) {
+      assert.equal(body.checkpoints.length, 20);
+      assert.equal(body.nextBeforeCheckpointId, previous);
+    }
+    cursor = body.nextBeforeCheckpointId;
+    if (cursor === null) assert.equal(index, matches.length - 1);
+  }
+  assert.ok(cursor === null || matches.length === 5, "all bounded checkpoint continuation pages were read");
+  return { rows, nextBeforeCheckpointId: cursor };
 }
 
 async function ready(next, frame, saved) {
@@ -115,8 +137,10 @@ async function verify(next, viewport, saved, expected, writable) {
     "Current: " + (expected.rows[0]?.text ?? "revision " + saved.revision));
   const statuses = [];
   if (expected.status === "available" && !expected.checkpoints.length) statuses.push("No named checkpoints.");
+  if (expected.nextBeforeCheckpointId) statuses.push("More checkpoints are available.");
   if (expected.status === "unavailable") statuses.push("History unavailable in this session.");
   else if (!expected.rows.length) statuses.push("No saved revisions.");
+  if (expected.nextBeforeRevision != null) statuses.push("More revisions are available.");
   assert.deepEqual(await root.locator('[role="status"]').allTextContents(), statuses);
   assert.deepEqual(await root.locator("[data-r32cp]").evaluateAll(cards => cards.map(card => ({
     id: card.getAttribute("data-r32cp"),
@@ -233,23 +257,64 @@ async function exerciseHistory({ next, page, origin, frame, viewport, evidence }
     await confirm.waitFor();
     assert.equal(await confirm.isEnabled(), true);
     await editor.screenshot({ path: path.join(evidence, "z62-restore-confirmation-" + viewport + ".png") });
+    // An independently authorized edit lands between selection and confirmation.
+    const advanced = structuredClone(later.document);
+    const section = advanced.activeDraft.blocks.find(row => row.id === sectionId);
+    section.title = "Concurrent fixture edit"; section.version++;
+    await fixtureRequest(page, projectPath + "/document", "PUT", {
+      expectedRevision: later.revision, clientMutationId: randomUUID(), document: advanced,
+    });
+    const concurrent = await fixtureRequest(page, projectPath + "/document");
+    assert.equal(concurrent.revision, later.revision + 1);
+    await confirm.click();
+    await root.getByText("Restore rejected. Review the saved revision before trying again.", { exact: true }).waitFor();
+    assert.deepEqual(await fixtureRequest(page, projectPath + "/document"), concurrent);
+    assert.equal(await editor.evaluate(async () => (await import("/next/app.js")).currentEdits().restoreLocked), false);
+    await editor.reload();
+    await ready(editor, frame, concurrent);
+    await card.locator("[data-r32cp-restore]").click();
+    await confirm.waitFor();
+    // The actual host commits the restore; simulate only loss of its response.
+    // The next click must replay the identical body, not perform another restore.
+    const restoreURL = origin + projectPath + "/checkpoints/" + cp + "/restore";
+    let delivered;
+    await editor.route(restoreURL, async route => {
+      if (delivered) { await route.continue(); return; }
+      const real = await route.fetch();
+      delivered = { status: real.status(), receipt: await real.json() };
+      await route.abort("failed");
+    });
+    await confirm.click();
+    await root.getByText("Restore delivery or readback is uncertain. Retry the same restore; editing remains paused.", { exact: true }).waitFor();
+    assert.equal(delivered?.status, 200);
+    assert.equal(delivered.receipt.duplicateDelivery, false);
+    assert.equal(await root.locator("[data-r32hist-close]").isEnabled(), false);
+    assert.equal(await editor.evaluate(async () => (await import("/next/app.js")).currentEdits().restoreLocked), true);
+    const replay = editor.waitForResponse(res => res.url() === restoreURL && res.request().method() === "POST").then(res => res.json());
     await Promise.all([editor.waitForNavigation({ waitUntil: "domcontentloaded" }), confirm.click()]);
+    const replayReceipt = await replay;
+    assert.deepEqual(replayReceipt, { ...delivered.receipt, duplicateDelivery: true });
     await editor.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
     const restored = await fixtureRequest(page, projectPath + "/document");
-    assert.equal(restored.revision, later.revision + 1);
+    assert.equal(restored.revision, concurrent.revision + 1);
     assert.equal(restored.digest, original.digest);
     assert.deepEqual(restored.document, original.document);
     const provenance = await fixtureRequest(page, projectPath + "/history/" + restored.revision);
     assert.deepEqual(provenance.attribution.restoreOrigin, { checkpointId: cp, sourceRevision: original.revision, sourceDigest: original.digest });
-    assert.equal(provenance.attribution.expectedRevision, later.revision);
+    assert.equal(provenance.attribution.expectedRevision, concurrent.revision);
     assert.deepEqual(provenance.document, original.document);
     assert.deepEqual((await fixtureRequest(page, projectPath + "/history/" + later.revision)).document, later.document);
     assert.deepEqual(writes.map(write => [write.method, write.path]), [
       ["POST", projectPath + "/checkpoints"], ["PUT", projectPath + "/document"],
       ["POST", projectPath + "/checkpoints/" + cp + "/restore"],
+      ["POST", projectPath + "/checkpoints/" + cp + "/restore"],
+      ["POST", projectPath + "/checkpoints/" + cp + "/restore"],
     ]);
-    assert.equal(provenance.attribution.clientMutationId, writes[2].body.clientMutationId);
     assert.equal(writes[2].body.expectedRevision, later.revision);
+    assert.deepEqual(writes[3].body, writes[4].body, "uncertain restore replays the exact immutable body");
+    assert.notEqual(writes[2].body.clientMutationId, writes[3].body.clientMutationId);
+    assert.equal(provenance.attribution.clientMutationId, writes[3].body.clientMutationId);
+    assert.equal(writes[3].body.expectedRevision, concurrent.revision);
     await ready(editor, frame, restored);
     await editor.reload();
     await ready(editor, frame, restored);
@@ -261,7 +326,7 @@ async function exerciseHistory({ next, page, origin, frame, viewport, evidence }
     await editor.goto(target);
     await ready(editor, frame, restored);
     console.log("Z62 real disposable checkpoint/compare/restore/reopen:", JSON.stringify({
-      viewport, originalRevision: original.revision, laterRevision: later.revision, restoredRevision: restored.revision,
+      viewport, originalRevision: original.revision, laterRevision: later.revision, concurrentRevision: concurrent.revision, restoredRevision: restored.revision,
       originalDigest: original.digest, restoredDigest: restored.digest, restoreOrigin: provenance.attribution.restoreOrigin,
     }));
   } finally { await editor.close(); }
@@ -298,10 +363,13 @@ export default {
       const start = requests.length, responseStart = responses.length;
       await next.goto(url + "&float=history");
       await ready(next, frame, saved);
+      const actualResponses = responses.slice(responseStart).filter(res => historyPath(res.url));
       assert.deepEqual(requests.slice(start).filter(req => historyPath(req.url)),
-        [{ method: "GET", url: historyURL }, { method: "GET", url: checkpointURL }]);
-      const expected = await historyOracle(responses.slice(responseStart), historyURL, saved);
-      expected.checkpoints = expected.status === "available" ? await checkpointOracle(responses.slice(responseStart), checkpointURL, saved) : [];
+        actualResponses.map(res => ({ method: "GET", url: res.url })), "only the real ordered History reads");
+      const expected = await historyOracle(actualResponses, historyURL, saved);
+      const checkpoints = expected.status === "available" ? await checkpointOracle(actualResponses, checkpointURL, saved) : { rows: [] };
+      expected.checkpoints = checkpoints.rows;
+      expected.nextBeforeCheckpointId = checkpoints.nextBeforeCheckpointId;
       console.log("Z62 real history evidence:", JSON.stringify({ viewport, status: expected.status,
         reason: expected.reason ?? null, revisions: expected.rows.length }));
       const writable = await next.evaluate(async () => (await import("/next/app.js")).currentEdits()?.writable === true);
