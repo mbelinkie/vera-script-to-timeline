@@ -1,3 +1,4 @@
+import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCardPictures } from "./card-pictures.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
@@ -17,6 +18,7 @@ let savedProject;
 let pictures;
 // The verified read's request headers, for regions that call the host (Report a problem).
 let requestHeaders;
+let appearanceSettings;
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 
@@ -29,7 +31,7 @@ async function remount(scriptDocument, restore) {
   runtime.dispose();
   await runtime.loadStateStyles(project);
   savedProject = project;
-  await runtime.mount({ ...project, pictures, requestHeaders });
+  await runtime.mount({ ...project, pictures, requestHeaders, appearanceSettings });
   const next = document.getElementById("next-page-scroller");
   if (next) next.scrollTop = scrollTop;
   // Someone working in an open dialog (writing a problem report) keeps their place: the
@@ -61,6 +63,7 @@ async function start() {
     // Only an enrolled local Editor or Producer writes here; account sessions
     // write through live collaboration, which /next/ does not join yet.
     const context = project.headerContext;
+    if (context?.role) appearanceSettings = createAppearanceSettings({ projectId, headers: requestHeaders, role: context.role });
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
       edits.attach(createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
         onChange: state => {
@@ -70,7 +73,7 @@ async function start() {
         } }));
     }
     await runtime.loadStateStyles(project);
-    const settled = runtime.mount({ ...project, pictures, requestHeaders });
+    const settled = runtime.mount({ ...project, pictures, requestHeaders, appearanceSettings });
     savedProject = project;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
@@ -85,6 +88,8 @@ async function start() {
   } catch {
     // A real teardown, not a remount: regions also release what outlives remounts.
     try { runtime.close(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }
+    appearanceSettings?.dispose();
+    appearanceSettings = undefined;
     pictures?.dispose();
     pictures = undefined;
     requestHeaders = undefined;
