@@ -395,10 +395,14 @@ function presentationOwners(document: ScriptDocumentV2) {
 /** Copying verified state may rekey authored IDs but cannot invent content. */
 function presentationCopyFingerprint(state: YouTubePresentationV2, source: unknown): string {
   const { frames, groups, ...rest } = state;
+  const withoutId = <T extends { id: string }>({ id, ...content }: T) => {
+    void id; // Only authored identity is excluded; all content remains fingerprinted.
+    return content;
+  };
   return fingerprint({ source, ...rest,
-    frames: frames.map(({ id: _id, ...frame }) => frame),
-    groups: groups.map(({ id: _id, boxes, ...group }) => ({
-      ...group, boxes: boxes.map(({ id: _boxId, ...box }) => box),
+    frames: frames.map(withoutId),
+    groups: groups.map(group => ({
+      ...withoutId(group), boxes: group.boxes.map(withoutId),
     })),
   });
 }

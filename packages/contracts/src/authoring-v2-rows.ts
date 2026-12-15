@@ -801,8 +801,9 @@ export function findYouTubePresentationOwnerV2(document: ScriptDocumentV2, rowId
     slot.payload.kind === "visual" && slot.payload.payloadId === payloadId);
   const slot = matches.length === 1 ? matches[0] : undefined;
   if (slot?.kind !== "content" || slot.payload.kind !== "visual" || !slot.payload.researchClip) return undefined;
+  const researchClip = slot.payload.researchClip;
   const payload = slot.payload;
-  return { row, payload, researchClip: payload.researchClip, frameBinding: payload.frameBinding,
+  return { row, payload, researchClip, frameBinding: payload.frameBinding,
     selectedSourceRange: payload.selectedSourceRange, sequence, slot };
 }
 
