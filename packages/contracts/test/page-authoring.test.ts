@@ -15,6 +15,7 @@ it("refuses a different immutable target at the same revision number", () => {
   expect(applyRevisionToPlacement(b.history, pin, approval)).toEqual({ ok: false, reason: "unknown_revision" });
   expect(applyRevisionToPlacement(a.history, pin, approval)).toMatchObject({ ok: true, pin: { revisionHash: a.revision.revisionHash } });
   const { toRevisionHash: _hash, ...legacy } = approval;
+  void _hash;
   expect(applyRevisionToPlacement(a.history, pin, legacy as ExplicitApply)).toEqual({ ok: false, reason: "unknown_revision" });
 });
 

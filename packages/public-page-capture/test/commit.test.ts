@@ -804,6 +804,10 @@ describe("atomic capture commit", () => {
 
     const occurrence: DraftOccurrenceReference = { projectId: PROJECT_ID, kind: "draft_occurrence",
       resourceId: target.resourceId, resourceVersionDigest: target.resourceVersionDigest, occurrenceId: randomUUID() };
+    await expect(previewAuthoringCapture(service, PROJECT_ID, committed.response.revision.jobId, occurrence,
+      { ...PRINCIPAL, principalId: randomUUID() })).rejects.toMatchObject({ code: "resource_not_found" });
+    await expect(previewAuthoringCapture(service, PROJECT_ID, committed.response.revision.jobId,
+      { ...occurrence, projectId: randomUUID() }, PRINCIPAL)).rejects.toMatchObject({ code: "resource_not_found" });
     const preview = await previewAuthoringCapture(service, PROJECT_ID, committed.response.revision.jobId, occurrence, PRINCIPAL);
     expect(preview.identity).toMatchObject({ status: "review_required", warningCodes: ["blocked_web_font"] });
     await expect(readPinnedLocalCapture(service, preview.identity, occurrence, PRINCIPAL)).rejects.toThrow("requires review");
@@ -861,6 +865,8 @@ describe("atomic capture commit", () => {
     expect(selectedHead).not.toBeNull();
     expect(await stageAuthoringCapture(service, PRINCIPAL, occurrence, input)).toEqual(saved);
     expect(await service.getAuthoringSelectionHead(PROJECT_ID, occurrence, PRINCIPAL)).toBe(selectedHead);
+    await expect(stageAuthoringCapture(service, PRINCIPAL, occurrence, { ...input, commandId: randomUUID() }))
+      .rejects.toMatchObject({ code: "selection_conflict" });
     const reloaded = { ...occurrence, resourceVersionDigest: sha256("later saved document") };
     expect(await readPinnedLocalCapture(service, saved, reloaded, PRINCIPAL)).toEqual(preview.bytes);
     await expect(readPinnedLocalCapture(service, saved, { ...reloaded, occurrenceId: randomUUID() }, PRINCIPAL))

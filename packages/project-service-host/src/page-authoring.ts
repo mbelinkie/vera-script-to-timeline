@@ -63,7 +63,7 @@ export function createPageAuthoringPort(infra: PageAuthoringInfrastructure): Pag
       if (!infra.researchFor) throw new Error("No Research Page authority.");
       const client = await infra.researchFor(principal);
       const result = await client.exactPageRaster(key);
-      return (await readPinnedResearchPage({ exactPageRaster: async () => result },
+      return (await readPinnedResearchPage({ exactPageRaster: () => Promise.resolve(result) },
         pageSource(key.researchProjectId, result.revision))).revision;
     }),
     latestResearch: (principal, key) => checked(async () => {

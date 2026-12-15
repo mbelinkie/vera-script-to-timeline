@@ -317,6 +317,14 @@ it("keeps same-byte Research observations in separate verified cache paths and r
   expect(await publishPinnedPageStill(projectRoot, PROJECT, one, raster)).toEqual({ path: first.path, reused: true });
   expect(await readPinnedResearchPage({ exactPageRaster: async () => ({ revision: a, bytes: raster }) }, one)).toEqual({ revision: a, bytes: raster });
   await expect(readPinnedResearchPage({ exactPageRaster: async () => ({ revision: b, bytes: raster }) }, one)).rejects.toThrow("identity changed");
+  const changedImage = new PNG({ width: 2, height: 2 });
+  changedImage.data.fill(255);
+  const changedBytes = PNG.sync.write(changedImage);
+  await expect(readPinnedResearchPage({ exactPageRaster: async () => ({ revision: a, bytes: changedBytes }) }, one)).rejects.toThrow("raster changed");
+  const smaller = PNG.sync.write(new PNG({ width: 1, height: 1 }));
+  const wrongDimensions = page(CAPTURE, smaller);
+  await expect(readPinnedResearchPage({ exactPageRaster: async () => ({ revision: wrongDimensions, bytes: smaller }) },
+    pageSource(PROJECT, wrongDimensions))).rejects.toMatchObject({ code: "dimension_mismatch" });
   const truncated = raster.subarray(0, raster.length - 1);
   const bad = page(CAPTURE, truncated);
   await expect(readPinnedResearchPage({ exactPageRaster: async () => ({ revision: bad, bytes: truncated }) },

@@ -14,7 +14,7 @@ const base = "/api/projects/" + project + "/pages/" + ids.page + "/revisions/1";
 const response = () => Response.json(revision);
 const png = (body: Buffer = bytes) => new Response(new Uint8Array(body), { headers: { "content-type": "image/png" } });
 function client(handler: (url: URL, init?: RequestInit) => Response | Promise<Response>) {
-  const request = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => handler(new URL(String(url)), init));
+  const request = vi.fn(async (url: URL | RequestInfo, init?: RequestInit) => handler(new URL(url instanceof Request ? url.url : url), init));
   return { api: createResearchClient({ bearer: "synthetic", request }), request };
 }
 it("reads only exact revision and raster paths with hashes; independently checks bytes", async () => {
@@ -24,7 +24,7 @@ it("reads only exact revision and raster paths with hashes; independently checks
     return url.pathname === base ? response() : png();
   });
   expect(await api.exactPageRaster(source)).toEqual({ revision, bytes });
-  expect(request.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([base, base + "/raster"]);
+  expect(request.mock.calls.map(([url]) => new URL(url instanceof Request ? url.url : url).pathname)).toEqual([base, base + "/raster"]);
   const changed = client(url => url.pathname === base ? response() : png(Buffer.from("changed")));
   await expect(changed.api.exactPageRaster(source)).rejects.toThrow("changed");
 });

@@ -27,6 +27,7 @@ it("routes strict Page commands through authenticated account host and verifies 
     const post = (who: string, body: unknown) => h.request(route, who, { method: "POST",
       headers: { "content-type": "application/json", "x-vera-write-session": writeSessionId }, body: JSON.stringify(body) });
     expect((await post("viewer", input)).status).toBe(403);
+    expect((await post("outsider", input)).status).toBe(403);
     expect((await post("editor", { ...input, authorized: true })).status).toBe(400);
     expect(researchFor).not.toHaveBeenCalled();
     read.mockResolvedValueOnce({ revision, bytes: Buffer.from("forged") });
@@ -39,6 +40,17 @@ it("routes strict Page commands through authenticated account host and verifies 
     expect(researchFor).toHaveBeenLastCalledWith(h.actors.editor);
     expect((await post("editor", input)).status).toBe(200);
     expect(read).toHaveBeenCalledTimes(2);
+    await h.restart();
+    const reloaded = await h.request(`/authoring/projects/${h.projectId}/document`, "editor");
+    expect(reloaded.status).toBe(200);
+    expect(await reloaded.json()).toMatchObject({ revision: before.revision + 1, document: {
+      activeDraft: { blocks: expect.arrayContaining([expect.objectContaining({ payload: expect.objectContaining({
+        payloadId: occurrenceId, source: { kind: "research_page_revision", researchProjectId, sourceId, pageId,
+          revision: revision.revision, revisionHash: revision.revisionHash, captureId: revision.capture.captureId,
+          rasterDigest: revision.capture.rasterDigest, width: 1, height: 1 },
+        pageFraming: input.command.framing,
+      }) })]) },
+    } });
     await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
     expect((await post("editor", input)).status).toBe(403);
   } finally { await h.stop(); }

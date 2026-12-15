@@ -54,14 +54,15 @@ it("round trips exact local capture identity and framing through the saved docum
     const command: PageOperation = { occurrenceId: payloadId, expectedRevision: head.revision, expectedDigest: head.digest,
       clientMutationId: randomUUID(), command: { kind: "insert_local", jobId: randomUUID(), revisionId,
         rasterDigest: page.rasterDigest, acknowledgeWarnings: false, expectedPreviousSelectionId: null, framing: payload.pageFraming } };
-    const port: PageAuthoringPort = { readResearch: vi.fn(), latestResearch: vi.fn(), stageLocal: vi.fn().mockResolvedValue(page) };
+    const stageLocal = vi.fn().mockResolvedValue(page);
+    const port: PageAuthoringPort = { readResearch: vi.fn(), latestResearch: vi.fn(), stageLocal };
     const pages = new PageAuthoringService(service, port);
     const receipt = await pages.apply(projectId, owner, command);
     expect(receipt.revision).toBe(2);
     edited.activeDraft.blocks[0]!.version = 2;
     expect((await service.getDocument(projectId, owner)).document).toEqual(edited);
     expect(await pages.apply(projectId, owner, command)).toEqual({ ...receipt, duplicateDelivery: true });
-    expect(port.stageLocal).toHaveBeenCalledTimes(1);
+    expect(stageLocal).toHaveBeenCalledTimes(1);
     expect((await service.getDocumentRevision(projectId, owner, 0)).document).toEqual(document);
     const foreign = { ...edited, activeDraft: { ...edited.activeDraft, blocks: [{
       ...edited.activeDraft.blocks[0]!, payload: { ...payload, source: { ...payload.source,
@@ -195,7 +196,7 @@ it("CAS switches one Page, preserves historical/sibling pins, rejects bypass, an
     await h.db.exec("DROP TRIGGER reject_page_head_update ON stt_document_heads; DROP FUNCTION reject_page_head_update();");
     const applied = await post("/operations", operation);
     expect(applied.status).toBe(200);
-    const receipt = await applied.json();
+    const receipt = await applied.json() as { revision: number; digest: string; duplicateDelivery: boolean };
     const after = await head();
     expect((after.document.activeDraft.blocks[0] as VisualOnlyBlockV2).payload.pagePin).toMatchObject({ revisionHash: second.revisionHash, placementVersion: 2 });
     expect(after.document.activeDraft.blocks[1]).toEqual(before.document.activeDraft.blocks[1]);
