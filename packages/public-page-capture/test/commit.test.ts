@@ -834,6 +834,15 @@ describe("atomic capture commit", () => {
     expect(
       await service.recordRevisionUseDecision(decisionRequest, PRINCIPAL),
     ).toMatchObject({ effectId: decision.effectId, duplicateDelivery: true });
+    const freshDecisionRequest = { ...decisionRequest, clientRequestId: randomUUID(),
+      idempotencyKey: "review-decision-0002" };
+    expect(await service.recordRevisionUseDecision(freshDecisionRequest, PRINCIPAL))
+      .toMatchObject({ effectId: decision.effectId, duplicateDelivery: false });
+    expect(await service.recordRevisionUseDecision(freshDecisionRequest, PRINCIPAL))
+      .toMatchObject({ effectId: decision.effectId, duplicateDelivery: true });
+    await expect(service.recordRevisionUseDecision({ ...freshDecisionRequest,
+      context: { ...target, resourceId: randomUUID() } }, PRINCIPAL))
+      .rejects.toMatchObject({ code: "idempotency_key_reused" });
     const selected = await service.selectRevision(
       { ...selection, requiredUseDecisionId: decision.effectId },
       PRINCIPAL,
@@ -867,6 +876,9 @@ describe("atomic capture commit", () => {
     expect(await service.getAuthoringSelectionHead(PROJECT_ID, occurrence, PRINCIPAL)).toBe(selectedHead);
     await expect(stageAuthoringCapture(service, PRINCIPAL, occurrence, { ...input, commandId: randomUUID() }))
       .rejects.toMatchObject({ code: "selection_conflict" });
+    expect(await service.getAuthoringSelectionHead(PROJECT_ID, occurrence, PRINCIPAL)).toBe(selectedHead);
+    expect(await db.query(`SELECT count(*)::int AS decisions FROM capture_revision_use_decisions`))
+      .toMatchObject({ rows: [{ decisions: 2 }] });
     const reloaded = { ...occurrence, resourceVersionDigest: sha256("later saved document") };
     expect(await readPinnedLocalCapture(service, saved, reloaded, PRINCIPAL)).toEqual(preview.bytes);
     await expect(readPinnedLocalCapture(service, saved, { ...reloaded, occurrenceId: randomUUID() }, PRINCIPAL))

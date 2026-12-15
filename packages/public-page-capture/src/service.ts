@@ -1316,8 +1316,11 @@ export class CaptureService {
         context: request.context,
         decision: request.decision,
       } as unknown as JsonValue);
-      const decisionId = this.id();
-      await client.query(
+      const proposedDecisionId = this.id();
+      // A warning acknowledgment belongs to the exact immutable revision and
+      // context, not to an individual selection attempt. A new authorized
+      // command may reuse it, but still needs its own idempotency audit receipt.
+      const inserted = await client.query<{ decision_id: string }>(
         `INSERT INTO capture_revision_use_decisions (
             project_id, decision_id, capture_id, revision_id, decision,
             context_kind, context_resource_id, context_version_digest,
@@ -1325,10 +1328,12 @@ export class CaptureService {
             authorization_decision_id, warning_set_digest, effect_digest,
             recorded_at
           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-                    $12, $13, $14, $15)`,
+                    $12, $13, $14, $15)
+          ON CONFLICT DO NOTHING
+          RETURNING decision_id`,
         [
           request.projectId,
-          decisionId,
+          proposedDecisionId,
           row.capture_id,
           request.revisionId,
           request.decision,
@@ -1344,6 +1349,20 @@ export class CaptureService {
           now,
         ],
       );
+      const decisionId = inserted.rows[0]?.decision_id ?? (await client.query<{ decision_id: string }>(
+        `SELECT decision_id FROM capture_revision_use_decisions
+          WHERE project_id = $1 AND revision_id = $2 AND decision = $3
+            AND context_kind = $4 AND context_resource_id = $5
+            AND context_version_digest = $6
+            AND context_occurrence_id IS NOT DISTINCT FROM $7
+            AND warning_set_digest = $8 AND effect_digest = $9`,
+        [request.projectId, request.revisionId, request.decision, request.context.kind,
+          request.context.resourceId, digestBytes(referenceVersion(request.context)),
+          referenceOccurrence(request.context), digestBytes(warningSetDigest), digestBytes(effectDigest)],
+      )).rows[0]?.decision_id;
+      if (!decisionId) {
+        throw new CaptureServiceError("version_conflict", "The capture use decision changed.");
+      }
       await this.appendAudit(
         client,
         {
