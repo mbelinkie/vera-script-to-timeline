@@ -45,26 +45,125 @@ const cameraRow = saved => saved.document.activeDraft.blocks.find(block => block
 const stillRow = saved => saved.document.activeDraft.blocks.find(block => block.type === "narration" &&
   block.primaryVisualSequence?.slots[0]?.payload?.pictureKind === "image" && !block.primaryVisualSequence.slots[0].payload.researchClip);
 
-// Use exactly one physical click, not locator retry on a replaced trigger.
-async function firstClickAfterTyping(next, row, trigger, head) {
-  await trigger.scrollIntoViewIfNeeded();
+// Native pointer timing: no locator click retry on a detached trigger.
+async function firstClickAfterTyping(next, row, trigger, head, { label, timing, close, action }) {
+  const before = await head();
+  const suffix = " z51probe";
   const prose = next.locator(`[data-prose="${row.id}"]`);
-  await prose.evaluate(async el => {
-    el.focus();
-    (await import("/next/z50-typing.js")).placeCaret(el, el.textContent.length);
-  });
-  const box = await trigger.boundingBox();
-  assert.ok(box, "menu trigger is visible before typing");
-  await act(next, async () => {
-    await next.keyboard.type(" z51");
-    await next.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await next.locator(menu).waitFor({ state: "visible" });
-  });
-  assert.equal((await shown(next)).label, "Still Image actions");
-  assert.equal(await trigger.getAttribute("aria-expanded"), "true");
-  assert.equal((await head()).document.activeDraft.blocks.find(block => block.id === row.id).text, row.text + " z51");
-  await next.keyboard.press("Escape");
-  await act(next, () => next.keyboard.press("ControlOrMeta+z"));
+  const url = `**/authoring/projects/${before.document.projectId}/document`;
+  let allowSave;
+  const gate = new Promise(resolve => { allowSave = resolve; });
+  const delayed = timing !== "settled";
+  const handler = async route => {
+    if (route.request().method() === "PUT") await gate;
+    await route.continue();
+  };
+  if (delayed) await next.route(url, handler);
+  const saved = () => next.waitForFunction(async ({ id, text, revision }) => {
+    const state = (await import("/next/app.js")).currentEdits();
+    return state.save === "saved" && state.revision > revision &&
+      state.document.activeDraft.blocks.find(b => b.id === id)?.text === text;
+  }, { id: row.id, text: row.text + suffix, revision: before.revision }, { timeout: 15_000 });
+  const bound = async () => {
+    const block = (await head()).document.activeDraft.blocks.find(b => b.id === row.id);
+    assert.equal(block.text, row.text + suffix);
+    const last = block.tokens.at(-1);
+    assert.equal(last.value, suffix.trim());
+    await next.waitForFunction(async ({ id, last }) => {
+      const { locateWord } = await import("/next/narration-region.js");
+      const point = locateWord(document.querySelector(`[data-prose="${id}"]`), last.id);
+      return point?.node.data.slice(point.offset) === last.value;
+    }, { id: row.id, last }, { timeout: 15_000 });
+  };
+  let down = false;
+  try {
+    await trigger.scrollIntoViewIfNeeded();
+    await prose.evaluate(async el => {
+      el.focus({ preventScroll: true });
+      (await import("/next/z50-typing.js")).placeCaret(el, el.textContent.length);
+    });
+    const request = delayed ? next.waitForRequest(req => req.method() === "PUT" &&
+      req.url().endsWith(`/authoring/projects/${before.document.projectId}/document`), { timeout: 15_000 }) : null;
+    await next.keyboard.insertText(suffix);
+    if (request) await request;
+    else await saved(); // save already finished, but prose still owns focus
+    assert.equal(await prose.evaluate(el => document.activeElement === el), true);
+    // Typing may expand the row. Scroll while still editing, before the press.
+    await trigger.scrollIntoViewIfNeeded();
+    const box = await trigger.boundingBox();
+    assert.ok(box, "menu trigger is visible before press");
+    await trigger.evaluate(el => { globalThis.z51OriginalTrigger = el; });
+    await next.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await next.mouse.down();
+    down = true;
+    assert.equal(await prose.evaluate(el => document.activeElement === el), false, "native pointerdown blurs the prose");
+    if (timing === "held") {
+      allowSave();
+      await saved(); // pointerdown -> blur -> save -> pointerup -> click
+      assert.equal(await trigger.evaluate(el => el === globalThis.z51OriginalTrigger), true);
+    }
+    if (close === "cancel") await next.mouse.move(5, 5);
+    await next.mouse.up();
+    down = false;
+    if (close !== "cancel") {
+      await next.locator(menu).waitFor({ state: "visible" });
+      assert.equal((await shown(next)).label, label);
+      assert.equal(await trigger.getAttribute("aria-expanded"), label === "Add a visual" ? null : "true");
+    }
+    allowSave();
+    await saved(); // also covers click opening while PUT is still held
+    assert.equal((await head()).document.activeDraft.blocks.find(b => b.id === row.id).text, row.text + suffix);
+    if (close !== "cancel") {
+      assert.equal((await shown(next)).label, label);
+      assert.equal(await trigger.evaluate(el => el === globalThis.z51OriginalTrigger), true);
+    }
+    if (action) {
+      await act(next, action);
+      await next.locator(menu).waitFor({ state: "detached" });
+      await bound();
+      assert.equal(await next.evaluate(() => globalThis.z51Edits().undo.length), 2);
+      const acted = (await head()).document;
+      if (label === "Still Image actions") {
+        assert.equal(acted.activeDraft.blocks.find(b => b.id === row.id).primaryVisualSequence.slots[0].payload.pictureKind,
+          "unresolved_visual");
+      } else {
+        const addRowId = await trigger.getAttribute("data-addvisual");
+        assert.notDeepEqual(acted.activeDraft.blocks.find(b => b.id === addRowId),
+          before.document.activeDraft.blocks.find(b => b.id === addRowId));
+      }
+      await act(next, () => next.keyboard.press("ControlOrMeta+z"));
+      await bound();
+    } else if (close === "escape") {
+      await next.keyboard.press("Escape");
+      await bound();
+      await next.waitForFunction(() => {
+        const old = globalThis.z51OriginalTrigger;
+        const attr = old.hasAttribute("data-vmore") ? "data-vmore" : "data-addvisual";
+        return document.activeElement !== old && document.activeElement?.getAttribute(attr) === old.getAttribute(attr);
+      });
+      assert.equal(await trigger.evaluate(el => document.activeElement === el), true);
+    } else if (close === "outside") {
+      await next.mouse.click(5, 5);
+      await bound();
+      assert.equal(await trigger.evaluate(el => document.activeElement === el), false);
+    } else {
+      await bound(); // canceled gesture must not strand the dirty snapshot
+    }
+    assert.equal(await next.locator(menu).count(), 0);
+    assert.equal(await next.evaluate(() => globalThis.z51Edits().undo.length), 1);
+    await act(next, () => next.keyboard.press("ControlOrMeta+z"));
+    await next.waitForFunction(async id => {
+      const app = await import("/next/app.js");
+      return app.currentProject().head.document === app.currentEdits().document &&
+        document.querySelector(`[data-prose="${id}"]`)?.textContent === app.currentEdits().document.activeDraft.blocks.find(b => b.id === id).text;
+    }, row.id, { timeout: 15_000 });
+    assert.deepEqual((await head()).document, before.document);
+    assert.equal(await undoTitle(next), "Nothing to undo in this session");
+  } finally {
+    allowSave();
+    if (down) await next.mouse.up();
+    if (delayed) await next.unroute(url, handler);
+  }
 }
 
 function standaloneCards(saved) {
@@ -212,8 +311,26 @@ export default {
     const trigger = next.locator(`#z20-script [data-rowid="${row.id}"] [data-vmore="${still.id}"]`);
 
     await occurrenceMenus(next, original, row.id, waitingId, head);
-    await firstClickAfterTyping(next, row, trigger, head);
-    assert.deepEqual((await head()).document, original.document);
+    await next.evaluate(async () => { globalThis.z51Edits = (await import("/next/app.js")).currentEdits; });
+    const wordlessRow = original.document.activeDraft.blocks.find(block => block.type === "visual_only" && block.state !== "excluded");
+    assert.ok(wordlessRow, "seed contains a wordless add zone");
+    const wordlessAdd = next.locator(`#z20-script [data-addvisual="${wordlessRow.id}"]`);
+    for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+      await next.setViewportSize(size);
+      await firstClickAfterTyping(next, row, trigger, head, { label: "Still Image actions", timing: "settled", close: "escape" });
+      await firstClickAfterTyping(next, row, trigger, head, { label: "Still Image actions", timing: "held", action: async () => {
+        await next.locator(menu + ' [data-z51-action="type"]').click();
+        await next.locator(menu + ' [data-z51-action="change:needfind"]').click();
+      } });
+      await firstClickAfterTyping(next, row, wordlessAdd, head, { label: "Add a visual", timing: "slow", close: "outside" });
+      await firstClickAfterTyping(next, row, wordlessAdd, head, { label: "Add a visual", timing: "settled", close: "escape" });
+      await firstClickAfterTyping(next, row, trigger, head, { label: "Still Image actions", timing: "slow", close: "outside" });
+      await firstClickAfterTyping(next, row, wordlessAdd, head, { label: "Add a visual", timing: "held",
+        action: () => next.locator(menu + ' [data-z51-action="add:placeholder"]').click() });
+      await firstClickAfterTyping(next, row, trigger, head, { label: "Still Image actions", timing: "held", close: "cancel" });
+      assert.deepEqual((await head()).document, original.document);
+    }
+    await next.setViewportSize({ width: 1280, height: 800 });
 
     // Still Image ⋯ → Change type… → Need to Find: the model keeps the slot and its words.
     await trigger.click();

@@ -180,13 +180,44 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }
     triggers.push({ button, rowId, visual, expands,
       wordless: !row.tokens?.some(token => token.spoken !== false) });
   }
-  let open = null;
-  const close = (restore) => {
+  let open = null, release = null, pointer = null, cancelTimer = null;
+  const triggerOf = target => {
+    const button = target.closest?.("[data-vmore], [data-addvisual]");
+    return triggers.find(candidate => candidate.button === button && root.contains(button));
+  };
+  const focusFor = (trigger, deleted = false) => ({ selector:
+    '#z20-script [data-rowid="' + CSS.escape(trigger.rowId) + '"] ' +
+    (trigger.visual && !deleted ? '[data-vmore="' + CSS.escape(trigger.visual.slotId) + '"]'
+      : '[data-addvisual="' + CSS.escape(trigger.rowId) + '"]') });
+  const hold = () => { release ??= edits.holdBlurRefresh(); };
+  const endHold = (focus) => {
+    const done = release;
+    release = null;
+    void done?.(focus);
+  };
+  const endPointer = () => {
+    window.clearTimeout(cancelTimer);
+    cancelTimer = null;
+    pointer = null;
+    if (!open) endHold();
+  };
+  const liveTrigger = trigger => {
+    const state = edits.state();
+    if (!state?.writable || !root.contains(trigger.button)) return null;
+    const row = state.document.activeDraft.blocks.find(block => block.id === trigger.rowId);
+    if (!row || row.state === "excluded") return null;
+    const visual = trigger.visual && visualOf(state.document, trigger.rowId, trigger.visual.slotId);
+    if (trigger.visual && (!visual || ["kind", "placement", "pinned", "cutaway"].some(key => visual[key] !== trigger.visual[key]))) return null;
+    return { ...trigger, visual, wordless: !row.tokens?.some(token => token.spoken !== false) };
+  };
+  const close = (restore, keepHold = false) => {
     if (!open) return;
-    open.node.remove();
-    if (open.trigger.expands) open.trigger.button.setAttribute("aria-expanded", "false");
-    if (restore) open.trigger.button.focus();
+    const { node, trigger } = open;
     open = null;
+    node.remove();
+    if (trigger.expands) trigger.button.setAttribute("aria-expanded", "false");
+    if (restore) trigger.button.focus();
+    if (!pointer && !keepHold) endHold(restore ? { ...focusFor(trigger), ifActive: trigger.button } : undefined);
   };
   const show = (trigger, menu, keyboard) => {
     open?.node.remove();
@@ -205,32 +236,66 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }
     open = { trigger, node, at: { left: at.left, top: at.top } };
     if (keyboard) node.querySelector("[role=menuitem]")?.focus();
   };
-  const pick = (choice, keyboard) => {
-    const { trigger } = open;
+  const pick = async (choice, keyboard) => {
+    const selected = open;
+    if (selected.picking) return;
+    const { trigger } = selected;
     const action = choice.getAttribute("data-z51-action");
-    if (action === "type") { show(trigger, typeMenu(trigger.visual), keyboard); return; }
-    const picked = menuAction(action, trigger, () => window.crypto.randomUUID());
+    if (!action) return;
+    selected.picking = true;
+    // Typing may still be saving. Re-resolve against the authoritative document
+    // once it settles, rather than send an action for a vanished or changed card.
+    await edits.settled();
+    if (open !== selected) return;
+    selected.picking = false;
+    const live = liveTrigger(trigger);
+    if (!live) { close(false); return; }
+    const choices = action === "type" ? cardMenu(live.visual) : live.visual
+      ? (action.startsWith("change:") ? typeMenu(live.visual) : cardMenu(live.visual)) : addMenu(live);
+    if (!choices.items.some(item => item.action === action)) { close(false); return; }
+    if (action === "type") { show(trigger, typeMenu(live.visual), keyboard); return; }
+    const picked = menuAction(action, live, () => window.crypto.randomUUID());
     if (!picked) return;
+    // Queue the action before releasing the hold: its explicit redraw owns
+    // reconciliation and focus, even on refusal.
+    void edits.visual(trigger.rowId, picked.command, picked.label, focusFor(trigger, action === "delete"));
     close(false);
-    const focus = trigger.visual && action !== "delete" ? '[data-vmore="' + trigger.visual.slotId + '"]'
-      : '[data-addvisual="' + trigger.rowId + '"]';
-    void edits.visual(trigger.rowId, picked.command, picked.label, { selector: "#z20-script " + focus });
   };
   const click = (event) => {
-    const button = event.target.closest?.("[data-vmore], [data-addvisual]");
-    const trigger = triggers.find(candidate => candidate.button === button);
+    const trigger = triggerOf(event.target);
     const keyboard = event.detail === 0;
-    if (trigger) {
-      if (open?.trigger === trigger) { close(false); return; }
-      show(trigger, trigger.visual ? cardMenu(trigger.visual) : addMenu(trigger), keyboard);
-      return;
+    const live = trigger && liveTrigger(trigger);
+    if (live) {
+      hold();
+      if (open?.trigger === trigger) close(false);
+      else {
+        if (open) close(false, true);
+        show(trigger, live.visual ? cardMenu(live.visual) : addMenu(live), keyboard);
+      }
+    } else if (trigger) {
+      close(false);
+    } else {
+      const choice = open && event.target.closest?.("[data-menu-pop] [role=menuitem]");
+      if (choice && open.node.contains(choice)) void pick(choice, keyboard);
     }
-    const choice = open && event.target.closest?.("[data-menu-pop] [role=menuitem]");
-    if (choice && open.node.contains(choice)) pick(choice, keyboard);
+    endPointer();
   };
   const pointerdown = (event) => {
+    if (event.isPrimary && event.button === 0 && (open || (edits.writable && triggerOf(event.target)))) {
+      window.clearTimeout(cancelTimer);
+      hold();
+      pointer = event.pointerId;
+    }
     if (open && !open.node.contains(event.target) && !open.trigger.button.contains(event.target)) close(false);
   };
+  const pointerup = event => {
+    if (pointer !== event.pointerId) return;
+    // A native click follows pointerup. A drag off the trigger may never
+    // produce one, so release in the next task if click did not consume it.
+    cancelTimer = window.setTimeout(endPointer, 0);
+  };
+  const pointercancel = event => { if (pointer === event.pointerId) endPointer(); };
+  const windowBlur = () => { endPointer(); close(false); };
   // r36 menuKey: arrows, Home and End move between items; Escape closes back to the
   // trigger. Tab leaves the menu and closes it, as a menu does (WAI-ARIA menu button).
   const keydown = (event) => {
@@ -255,12 +320,20 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }
   };
   document.addEventListener("click", click);
   document.addEventListener("pointerdown", pointerdown, true);
+  document.addEventListener("pointerup", pointerup, true);
+  document.addEventListener("pointercancel", pointercancel, true);
+  window.addEventListener("blur", windowBlur);
   document.addEventListener("keydown", keydown);
   document.addEventListener("scroll", scroll, true);
   return () => {
+    endPointer();
     close(false);
+    endHold();
     document.removeEventListener("click", click);
     document.removeEventListener("pointerdown", pointerdown, true);
+    document.removeEventListener("pointerup", pointerup, true);
+    document.removeEventListener("pointercancel", pointercancel, true);
+    window.removeEventListener("blur", windowBlur);
     document.removeEventListener("keydown", keydown);
     document.removeEventListener("scroll", scroll, true);
   };
