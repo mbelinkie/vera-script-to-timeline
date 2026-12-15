@@ -30,7 +30,7 @@ on:
           - node-test          # args: test files, e.g. scripts/df-lift/z42-quote-lift.test.mjs
           - pytest             # args: pytest selection, e.g. tests/test_x.py -k name
       args:
-        description: Arguments for the task (letters, digits, space and _ . / : , = - only)
+        description: "Arguments for the task (letters, digits, space and _ . / : , = - only)"
         required: false
         default: ""
 
