@@ -70,7 +70,10 @@ export function check(result) {
 async function diagnoseLoad(page, cdp, events, host, projectId, size) {
   const before = events.length;
   try {
-    await cdp.send("Tracing.start", { categories: "devtools.timeline" });
+    await cdp.send("Profiler.enable");
+    await cdp.send("Profiler.setSamplingInterval", { interval: 500 });
+    await cdp.send("Profiler.start");
+    await cdp.send("Tracing.start", { categories: "devtools.timeline,v8.execute,blink.user_timing" });
     await page.goto(host.origin + "/next/?project=" + projectId);
     await page.locator('#next-frame[data-state="ready"]').waitFor();
     await page.waitForFunction(() => globalThis.dfPainted !== undefined);
@@ -81,13 +84,27 @@ async function diagnoseLoad(page, cdp, events, host, projectId, size) {
     for (const e of events.slice(before)) {
       if (e.ph === "X" && e.dur) totals[e.name] = (totals[e.name] ?? 0) + e.dur / 1000;
     }
-    const top = Object.entries(totals).sort((a, b) => b[1] - a[1]).slice(0, 14)
+    const top = Object.entries(totals).sort((a, b) => b[1] - a[1]).slice(0, 20)
       .map(([name, ms]) => name + "=" + ms.toFixed(0) + "ms").join(" ");
-    const counts = await page.evaluate(() => ({
-      elements: document.getElementsByTagName("*").length, sheets: document.styleSheets.length,
-      adopted: document.adoptedStyleSheets.length, painted: globalThis.dfPainted,
-    }));
+    const { profile } = await cdp.send("Profiler.stop");
+    const self = new Map(), byId = new Map(profile.nodes.map(n => [n.id, n]));
+    profile.samples.forEach((id, i) => {
+      const { functionName, url, lineNumber } = byId.get(id).callFrame;
+      const key = (functionName || "(anon)") + " " + url.split("/").slice(-2).join("/") + ":" + lineNumber;
+      self.set(key, (self.get(key) ?? 0) + (profile.timeDeltas[i] ?? 0) / 1000);
+    });
+    const hot = [...self].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, ms]) => k + "=" + ms.toFixed(0) + "ms");
+    const counts = await page.evaluate(() => {
+      const rules = sheet => { try { return sheet.cssRules.length; } catch { return -1; } };
+      return {
+        elements: document.getElementsByTagName("*").length, sheets: document.styleSheets.length,
+        adopted: document.adoptedStyleSheets.length, painted: globalThis.dfPainted,
+        rules: [...document.styleSheets, ...document.adoptedStyleSheets].map(rules),
+        resources: performance.getEntriesByType("resource").length,
+      };
+    });
     console.log(size, "load diagnostic (traced, not scored)", JSON.stringify(counts), top);
+    console.log(size, "load diagnostic CPU self time:", hot.join(" | "));
   } catch (error) {
     console.log(size, "load diagnostic failed:", error.message);
   } finally { events.length = before; }
