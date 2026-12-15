@@ -6,8 +6,9 @@ import {
   deserializeAuthoringDocumentV2,
   serializeAuthoringDocumentV2,
 } from "@vera/contracts/authoring-v2";
+import { DEFAULT_HIGHLIGHT_APPEARANCE, resolveHighlightAppearance } from "@vera/contracts/highlight-appearance";
 import type { QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
-import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ScriptDocumentV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 import settingsSchema from "../../../contracts/authoring-project-settings-v1.schema.json" with { type: "json" };
 
 import settingsV2Schema from "../../../contracts/authoring-project-settings-v2.schema.json" with { type: "json" };
@@ -121,7 +122,7 @@ const validSettingsV2 = ajv.compile<AuthoringProjectSettingsV2>(settingsV2Schema
 export type ProjectSettings = AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2;
 export const PROJECT_SETTING_KEYS = [
   "narrationPace", "narratorVoice", "videoFormat", "imageBackground", "presenterImage",
-  "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars",
+  "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars", "highlightAppearance",
 ] as const;
 export type ProjectSettingKey = typeof PROJECT_SETTING_KEYS[number];
 type V2 = AuthoringProjectSettingsV2;
@@ -165,6 +166,7 @@ export const PROJECT_SETTINGS_DEFAULTS = Object.freeze({
   narratorVoice: Object.freeze({ profileId: "inworld-arthur-tts-2-en-us-v1" }),
   videoFormat: DEFAULT_VIDEO_FORMAT,
   imageBackground: Object.freeze({ mode: "black" } as const),
+  highlightAppearance: DEFAULT_HIGHLIGHT_APPEARANCE,
   framingProfile: Object.freeze({
     wide: Object.freeze({ zoomPercent: 100, centerX: 0.5, centerY: 0.5 }),
     tight: Object.freeze({ zoomPercent: 240, centerX: 0.48, centerY: 0.27 }),
@@ -172,7 +174,7 @@ export const PROJECT_SETTINGS_DEFAULTS = Object.freeze({
 });
 
 export type EffectiveProjectSettings = Required<Pick<V2,
-  "narrationPace" | "narratorVoice" | "videoFormat" | "imageBackground">> & {
+  "narrationPace" | "narratorVoice" | "videoFormat" | "imageBackground" | "highlightAppearance">> & {
   framingProfile: Omit<NonNullable<V2["framingProfile"]>, "stillContentHash"> & { stillContentHash?: string };
 };
 
@@ -196,6 +198,7 @@ export function effectiveSettings(doc: ProjectSettings | null): EffectiveProject
     narratorVoice: v2?.narratorVoice ?? PROJECT_SETTINGS_DEFAULTS.narratorVoice,
     videoFormat: v2?.videoFormat ?? PROJECT_SETTINGS_DEFAULTS.videoFormat,
     imageBackground: v2?.imageBackground ?? PROJECT_SETTINGS_DEFAULTS.imageBackground,
+    highlightAppearance: resolveHighlightAppearance(v2?.highlightAppearance),
     framingProfile: v2?.framingProfile ?? {
       ...PROJECT_SETTINGS_DEFAULTS.framingProfile,
       ...(v2?.presenterStill ? { stillContentHash: v2.presenterStill.contentHash } : {}),
@@ -363,6 +366,96 @@ export function assertFrozenQuotePinsOnPut(previous: ScriptDocumentV2, next: Scr
   for (const [id, before] of pins(previous)) {
     if (before && after.has(id) && fingerprint(before) !== fingerprint(after.get(id))) {
       throw new ProjectDocumentError("version_conflict", 409, { operationCode: "QUOTE_TEMPLATE_PIN_IMMUTABLE" });
+    }
+  }
+}
+
+/** Include active, parked and cleared visual payloads. */
+function presentationOwners(document: ScriptDocumentV2) {
+  const owners = new Map<string, { state?: YouTubePresentationV2; source: unknown }>();
+  const walk = (value: unknown, parent?: Record<string, unknown>): void => {
+    if (Array.isArray(value)) { for (const item of value) walk(item, parent); return; }
+    if (!value || typeof value !== "object") return;
+    const node = value as Record<string, unknown>;
+    if (typeof node.payloadId === "string" && typeof node.pictureKind === "string") {
+      const state = node.youtubePresentation as YouTubePresentationV2 | undefined;
+      const source = node.researchClip ?? parent?.researchClip ?? null;
+      const id = node.payloadId.toLowerCase();
+      const owner = { ...(state ? { state } : {}), source };
+      const existing = owners.get(id);
+      if (existing && (existing.state || state) && fingerprint(existing) !== fingerprint(owner)) {
+        throw new ProjectDocumentError("version_conflict", 409, { operationCode: "YOUTUBE_PRESENTATION_PIN_IMMUTABLE" });
+      }
+      owners.set(id, owner);
+    }
+    for (const child of Object.values(node)) walk(child, node);
+  };
+  walk(document.activeDraft.blocks);
+  walk(document.stash ?? []);
+  return owners;
+}
+
+/** Copying verified state may rekey authored IDs but cannot invent content. */
+function presentationCopyFingerprint(state: YouTubePresentationV2, source: unknown): string {
+  const { frames, groups, ...rest } = state;
+  const withoutId = <T extends { id: string }>({ id, ...content }: T) => {
+    void id; // Only authored identity is excluded; all content remains fingerprinted.
+    return content;
+  };
+  return fingerprint({ source, ...rest,
+    frames: frames.map(withoutId),
+    groups: groups.map(group => ({
+      ...withoutId(group), boxes: group.boxes.map(withoutId),
+    })),
+  });
+}
+
+export function assertNoNewYouTubePresentations(document: ScriptDocumentV2): void {
+  if ([...presentationOwners(document).values()].some(owner => owner.state)) {
+    throw new ProjectDocumentError("version_conflict", 409, { operationCode: "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED" });
+  }
+}
+
+/** Fingerprint the exact owner, including its Research source. A present owner
+ * without a presentation is distinct from an absent owner. */
+export function youtubePresentationOwnerFingerprint(document: ScriptDocumentV2, payloadId: string): string | undefined {
+  const owner = presentationOwners(document).get(payloadId.toLowerCase());
+  return owner === undefined ? undefined : fingerprint(owner);
+}
+
+/** Ordinary PUT/live ingress can move, trim and copy verified presentation state.
+ * An absent owner may also return exactly as last saved (ordinary deletion Undo).
+ * Neither ingress is a trusted source of new authored data. The history reader
+ * must be server-owned and scoped to this document's verified saved revisions. */
+export async function assertFrozenYouTubePresentationsOnPut(
+  previous: ScriptDocumentV2, next: ScriptDocumentV2,
+  lastSavedOwner: (payloadId: string) => Promise<string | undefined>,
+): Promise<void> {
+  const before = presentationOwners(previous);
+  const after = presentationOwners(next);
+  const copies = new Set([...before.values()].flatMap(owner => owner.state ?
+    [presentationCopyFingerprint(owner.state, owner.source)] : []));
+  const refuse = (operationCode: string): never => {
+    throw new ProjectDocumentError("version_conflict", 409, { operationCode });
+  };
+  for (const [id, owner] of after) {
+    const old = before.get(id);
+    if (old?.state) {
+      if (!owner.state) throw new ProjectDocumentError("version_conflict", 409, { operationCode: "YOUTUBE_PRESENTATION_PIN_IMMUTABLE" });
+      if (fingerprint(old.state.capture) !== fingerprint(owner.state.capture) ||
+          fingerprint(old.state.template) !== fingerprint(owner.state.template) ||
+          fingerprint(old.source) !== fingerprint(owner.source)) refuse("YOUTUBE_PRESENTATION_PIN_IMMUTABLE");
+      if (fingerprint(old.state) !== fingerprint(owner.state)) refuse("YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED");
+    } else if (owner.state) {
+      if (old) refuse("YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED");
+      const historical = await lastSavedOwner(id);
+      // A previously used identity is not a new copy. Never let a different
+      // placement's copy fingerprint authorize replacing its historical state.
+      if (historical !== undefined) {
+        if (historical !== fingerprint(owner)) refuse("YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED");
+      } else if (!copies.has(presentationCopyFingerprint(owner.state, owner.source))) {
+        refuse("YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED");
+      }
     }
   }
 }

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
 import { loadRegions } from "./region-index.mjs";
-import { createRegionRuntime, loadStyles, orderedStyles } from "../../packages/project-service-host/browser/next/region-runtime.js";
+import { styleDocument, tick, installStyles } from "./region-style-fixture.mjs";
+import { createRegionRuntime, loadStyles, orderedStyles, assertAggregateSource } from "../../packages/project-service-host/browser/next/region-runtime.js";
 
 const regions = await loadRegions();
 
@@ -28,7 +29,9 @@ test("current region styles preserve the original independent cascade", async ()
   assert.deepEqual(ordered.slice(row, row + 4),
     ["dfz-body-row.generated.css", "dfz-side-divider.generated.css", "dfz-side-panel.generated.css", "dfz-page-scroller.generated.css"]);
   for (const file of orderedStyles(regions)) {
-    assert.ok((await readFile(new URL("../../packages/project-service-host/browser/next/" + file, import.meta.url))).length);
+    const css = await readFile(new URL("../../packages/project-service-host/browser/next/" + file, import.meta.url), "utf8");
+    assert.ok(css.length);
+    assertAggregateSource(file, css);
   }
 });
 
@@ -92,6 +95,25 @@ test("mount uses explicit slots, resizes in registration order and cleans in rev
   assert.deepEqual(events, ["1024x768", "b resized", "b", "a"]);
 });
 
+test("close is a real teardown: it cleans up like dispose, then releases each region once", () => {
+  const env = fixture(), events = [];
+  const a = { ...descriptor("a", 10, ctx => ctx.defer(() => events.push("a cleaned"))),
+    release: ctx => { assert.equal(typeof ctx.requireSlot, "function"); events.push("a released"); } };
+  const b = descriptor("b", 20, ctx => ctx.defer(() => events.push("b cleaned")));
+  assert.throws(() => orderedStyles([{ ...a, release: true }]));
+  const runtime = createRegionRuntime(env, [a, b]);
+  runtime.prepare();
+  runtime.mount({});
+  runtime.dispose();
+  // A remount's dispose never releases.
+  assert.deepEqual(events, ["b cleaned", "a cleaned"]);
+  runtime.mount({});
+  runtime.close();
+  runtime.close();
+  assert.deepEqual(events, ["b cleaned", "a cleaned", "b cleaned", "a cleaned", "a released"]);
+  assert.throws(() => runtime.mount({}), /closed/);
+});
+
 test("mount settles only after every region's own reads, and a failed read does not reject", async () => {
   const env = fixture(), events = [];
   let release;
@@ -127,39 +149,53 @@ test("partial mount failure rolls back both owners and removes resize listener",
   assert.deepEqual(events, ["b", "a"]);
 });
 
-function styleDocument() {
-  const links = [];
-  return {
-    links,
-    createElement() {
-      const link = new EventTarget();
-      link.remove = () => { link.removed = true; };
-      return link;
-    },
-    head: { append: link => links.push(link) },
-  };
-}
-
-test("style readiness awaits every link without reordering on load", async () => {
-  const document = styleDocument();
-  let ready = false;
-  const promise = loadStyles(document, ["a.css", "b.css"]).then(() => { ready = true; });
-  assert.deepEqual(document.links.map(link => link.href), ["./a.css", "./b.css"]);
-  document.links[1].dispatchEvent(new Event("load"));
-  await Promise.resolve();
-  assert.equal(ready, false);
-  document.links[0].dispatchEvent(new Event("load"));
-  await promise;
-  assert.equal(ready, true);
-});
-
-test("style failure rejects readiness and removes partially loaded links", async () => {
+test("style readiness awaits every source and publishes one ordered sheet", async () => {
   const document = styleDocument();
   const promise = loadStyles(document, ["a.css", "b.css"]);
-  document.links[0].dispatchEvent(new Event("load"));
-  document.links[1].dispatchEvent(new Event("error"));
-  await assert.rejects(promise, /b.css/);
-  assert.ok(document.links.every(link => link.removed));
+  assert.equal(loadStyles(document, ["a.css", "b.css"]), promise);
+  assert.throws(() => loadStyles(document, ["b.css", "a.css"]), /order changed/);
+  assert.deepEqual(document.requests.map(r => r.url), ["https://example.test/next/a.css", "https://example.test/next/b.css"]);
+  assert.ok(document.requests.every(r => r.options.mode === "same-origin" && r.options.redirect === "error"));
+  document.finish("b.css");
+  await tick();
+  assert.equal(document.adoptedStyleSheets.length, 1);
+  document.finish("a.css");
+  await promise;
+  assert.deepEqual(document.adoptedStyleSheets.map(s => s.css), [undefined, ".a-css {}\n.b-css {}"]);
+  assert.equal(document.adoptedStyleSheets[0], document.staticSheet);
+});
+
+test("style failure rejects readiness, leaves existing sheets and permits retry", async () => {
+  for (const failure of [{ok: false}, {mime: "text/html"}, {css: '@import "other.css";'}]) {
+    const document = styleDocument();
+    const promise = loadStyles(document, ["a.css", "b.css"]);
+    document.finish("a.css");
+    document.finish("b.css", failure);
+    await assert.rejects(promise, /b.css/);
+    assert.deepEqual(document.adoptedStyleSheets, [document.staticSheet]);
+    await installStyles(document, loadStyles, ["a.css", "b.css"]);
+    assert.equal(document.adoptedStyleSheets.length, 2);
+  }
+});
+
+test("invalid names and unsupported sheet-local constructs are refused", () => {
+  const document = styleDocument();
+  for (const files of [[], ["../escape.css"], ["a.css", "a.css"], ["a.js"]]) {
+    assert.throws(() => loadStyles(document, files), /Invalid or duplicate CSS/);
+  }
+  assert.equal(document.requests.length, 0);
+  for (const css of ['@namespace svg "http://example.test";', '@charset "UTF-8";', '.x { background: url(a.png) }']) {
+    assert.throws(() => assertAggregateSource("a.css", css), /Unsupported aggregate CSS/);
+  }
+});
+
+test("a source that leaves a comment, string or block open cannot swallow the next source", () => {
+  for (const css of [".a { color: red", "/* open .a { }", '.a::after { content: "x }', ".a { } }", ".a { b: (1 }"]) {
+    assert.throws(() => assertAggregateSource("a.css", css), /Malformed aggregate CSS/);
+  }
+  for (const css of ['.a::after { content: "}" }', "/* { */ .a { b: c }", '.a { content: "\\"" }', "@media (x) { .a { b: c } }"]) {
+    assert.doesNotThrow(() => assertAggregateSource("a.css", css));
+  }
 });
 
 test("pre-reads settle in descriptor order before state styles and mount", async () => {

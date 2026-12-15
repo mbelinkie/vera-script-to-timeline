@@ -13,6 +13,7 @@
     "./authoring-v2-rows": "./src/authoring-v2-rows.ts",
     "./authoring-v2-structure": "./src/authoring-v2-structure.ts",
     "./research-clip-client": "./src/research-clip-client.ts",
+    "./research-presentation-timing": "./src/research-presentation-timing.ts",
     "./research-clip-browser-insert": "./src/research-clip-browser-insert.ts",
     "./research-still-browser-insert": "./src/research-still-browser-insert.ts",
     "./research-quote-citations": "./src/research-quote-citations.ts",
@@ -36,7 +37,9 @@
     "./presenter-framing": "./src/presenter-framing.ts",
     "./presenter-framing-request": "./src/presenter-framing-request.ts",
     "./page-revision": "./src/page-revision.ts",
-    "./transition-menu-v2": "./src/transition-menu-v2.ts"
+    "./transition-menu-v2": "./src/transition-menu-v2.ts",
+    "./highlight-appearance": "./src/highlight-appearance.ts",
+    "./youtube-presentation-evaluator": "./src/youtube-presentation-evaluator.ts"
   },
   "scripts": {
     "lint": "eslint src test --max-warnings=0",

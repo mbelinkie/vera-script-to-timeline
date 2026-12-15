@@ -1,22 +1,37 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { headerModel, headerLabels } from "../../packages/project-service-host/browser/next/z10-header-model.js";
-import { renderHeader, mountHeader, headerState, headerTemplate, headerStyleStates } from "../../packages/project-service-host/browser/next/z10-header.js";
+import { renderHeader, mountHeader, headerState, headerTemplate, headerStyleStates, headerRowTips } from "../../packages/project-service-host/browser/next/z10-header.js";
 
 const title = "Saved title <not markup>";
 const receipt = (headerContext) => ({ project: { title }, headerContext });
 const producer = headerModel(receipt({ mode: "local", role: "producer", memberCount: 7 }));
 const fakeDocument = {
+  body: {}, activeElement: null,
+  createElement(tag) { return this.createElementNS(null, tag); },
   createTextNode: (text) => ({ text }),
   createElementNS(namespace, tag) {
     return {
-      namespace, tag, attrs: {}, children: [],
+      namespace, tag, ownerDocument: fakeDocument, attrs: {}, children: [],
       setAttribute(key, value) { this.attrs[key] = value; },
       getAttribute(key) { return this.attrs[key] ?? null; },
       hasAttribute(key) { return Object.hasOwn(this.attrs, key); },
       removeAttribute(key) { delete this.attrs[key]; },
-      append(value) { value.parent = this; this.children.push(value); },
-      remove() { this.parent.children = this.parent.children.filter(node => node !== this); },
+      get parentNode() { return this.parent ?? null; },
+      append(...values) {
+        for (const value of values) {
+          if (value.parent) value.remove();
+          value.parent = this; this.children.push(value);
+        }
+      },
+      contains(node) { return descendants(this).includes(node); },
+      focus() { fakeDocument.activeElement = this; },
+      remove() {
+        if (!this.parent) return;
+        if (this.contains(fakeDocument.activeElement)) fakeDocument.activeElement = fakeDocument.body;
+        this.parent.children = this.parent.children.filter(node => node !== this);
+        this.parent = null;
+      },
       querySelectorAll(selector) {
         return descendants(this).slice(1).filter(node => selector.split(",").some(part => {
           part = part.trim();
@@ -29,7 +44,9 @@ const fakeDocument = {
         }));
       },
       querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
-      addEventListener() {},
+      listeners: new Map(),
+      addEventListener(name, handler) { this.listeners.set(name, handler); },
+      removeEventListener(name, handler) { if (this.listeners.get(name) === handler) this.listeners.delete(name); },
     };
   },
   addEventListener() {},
@@ -212,4 +229,81 @@ test("Z10 measurement maps exact registered r3 states, not legacy or arbitrary v
   for (const state of ["authoring-producer", "constructor", "__proto__", "unsupported"]) {
     await assert.rejects(setupHeader({ state, page: { evaluate: () => assert.fail("invalid fixture reached browser") } }), /unsupported header state/);
   }
+});
+
+test("live Z10 mount enables only the gear and reattaches it without another subscription", () => {
+  const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; },
+    querySelector(selector) { return this.children[0].querySelector(selector); } };
+  let resize;
+  const media = { matches: false, addEventListener(_name, fn) { resize = fn; }, removeEventListener() {} };
+  let subscribed = 0;
+  const controller = { subscribe(listener) {
+    subscribed++; listener({ open: false }); return () => { subscribed--; };
+  } };
+  const cleanup = mountHeader(host, receipt({ mode: "local", role: "producer" }), media, controller);
+  const check = () => {
+    const gear = find(host.children[0], "data-gear");
+    assert.equal(gear.attrs["aria-disabled"], undefined);
+    assert.equal(gear.attrs["aria-expanded"], "false");
+    assert.equal(gear.attrs["aria-controls"], "highlight-appearance-dialog");
+    for (const node of host.children[0].querySelectorAll("a,button")) {
+      if (node === gear || node.hasAttribute("data-report")) continue;
+      assert.equal(node.attrs["aria-disabled"], "true");
+    }
+    assert.equal(subscribed, 1);
+  };
+  check(); media.matches = true; resize(); check();
+  cleanup(); assert.equal(subscribed, 0);
+});
+
+test("live row tooltip listeners detach and reattach after a synthetic header replacement", () => {
+  const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; },
+    querySelector(selector) { return this.children[0].querySelector(selector); } };
+  const media = { matches: false, addEventListener() {}, removeEventListener() {} };
+  const saved = receipt({ mode: "local", role: "producer" });
+  const cleanup = mountHeader(host, saved, media);
+  const original = host.children[0];
+  const tips = headerRowTips(host);
+  assert.ok(original.listeners.has("mouseover"));
+  tips.detach();
+  assert.equal(original.listeners.has("mouseover"), false);
+  const replacement = renderHeader(fakeDocument, "1280x800", headerModel(saved));
+  host.replaceChildren(replacement);
+  tips.attach(replacement, "1280x800");
+  assert.ok(replacement.listeners.has("mouseover"));
+  cleanup();
+  assert.equal(replacement.listeners.has("mouseover"), false);
+});
+
+test("open Highlight appearance panel and focused control survive resize and script remount", () => {
+  const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; },
+    querySelector(selector) { return this.children[0].querySelector(selector); } };
+  let resize;
+  const media = { matches: false, addEventListener(_name, fn) { resize = fn; }, removeEventListener() {} };
+  const saved = receipt({ mode: "local", role: "producer" });
+  const state = { open: true, phase: "ready", writable: true, draft: { dimPercent: 70, featherPageUnits: 9 },
+    current: { value: { dimPercent: 55, featherPageUnits: 5 }, stored: null }, message: "" };
+  const controller = { subscribe(listener) { listener(state); return () => {}; } };
+  const panel = () => host.querySelector("section");
+  let cleanup = mountHeader(host, saved, media, controller);
+  const original = panel();
+  const dim = original.querySelector("input");
+  assert.equal(dim.value, "70");
+  dim.focus();
+  media.matches = true; resize();
+  assert.equal(panel(), original, "resize moves the existing panel");
+  assert.equal(fakeDocument.activeElement, dim, "resize restores exact focus");
+  cleanup();
+  assert.equal(fakeDocument.activeElement, fakeDocument.body);
+  cleanup = mountHeader(host, saved, media, controller);
+  assert.equal(panel(), original, "script remount moves the same panel");
+  assert.equal(fakeDocument.activeElement, dim, "script remount restores exact focus");
+  // A deliberate focus move outside the dialog must not be stolen.
+  const other = {};
+  cleanup();
+  fakeDocument.activeElement = other;
+  cleanup = mountHeader(host, saved, media, controller);
+  assert.equal(fakeDocument.activeElement, other);
+  cleanup();
+  fakeDocument.activeElement = null;
 });

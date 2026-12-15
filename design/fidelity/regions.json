@@ -2370,7 +2370,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-frame"
       },
-      "note": "Whole locked outer frame. DFZ F is intentionally empty; child regions are later drafts. The existing gate has no seeded /next/ launcher; use independent real-app capture until that launcher is authorized."
+      "note": "Whole outer frame. It locks only after every region inside it does (#1137). The app draws no window strip (Q2, #692 F2); its empty status line holds the strip's 30 px (frame.css), so every row below it has r36's height. The strip's pixels still differ until the gate compares the design below its strip."
     },
     {
       "id": "s03.dfz-z11-header-row2.default",
@@ -2829,6 +2829,54 @@
       "note": "DF-10 (#1138) Report a problem panel on the live seeded header; the measurement opens it with the design's state data (typed text, send outcome, offline)."
     },
     {
+      "id": "s03.dfz-z10.gear-tip.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.gear-tooltip",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-gear-tip]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-gear-tip]"
+      },
+      "note": "DF-10 (#1138) the gear's Project settings tooltip on the live seeded header (hover)."
+    },
+    {
+      "id": "s03.dfz-z10.na-tip.research",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.authoring-not-available-tip",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "#na-tip"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header #na-tip"
+      },
+      "note": "DF-10 (#1138) r3's Not available yet tooltip, hung from the mode switch; /next/ shows it on hover or focus of Research, which is not wired yet."
+    },
+    {
       "id": "s03.dfz-z20-section.default",
       "kind": "region",
       "status": "locked",
@@ -2992,7 +3040,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
-      "note": "Full representative saved prose, including camera/cutaway/return. Draft only; independent seeded /next/ comparison uses the matching read-only query variant."
+      "note": "Full representative saved prose, including camera/cutaway/return. Pending on the Producer (#1142): saved spacing is kept (pre-wrap, r36 collapses it), and whether DF-22's accepted visible estimated-start bracket and inert bracket marks also apply here, where the bracket moves every line after it and makes the paragraph 387x209 instead of r36's 387x183 at 1024x768."
     },
     {
       "id": "s03.dfz-z21-prose.text-small",
@@ -3016,7 +3064,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
-      "note": "Full representative saved prose, including camera/cutaway/return. Draft only; independent seeded /next/ comparison uses the matching read-only query variant."
+      "note": "Full representative saved prose, including camera/cutaway/return. Pending on the Producer (#1142): saved spacing is kept (pre-wrap, r36 collapses it), and whether DF-22's accepted visible estimated-start bracket and inert bracket marks also apply here, where the bracket moves every line after it and makes the paragraph 387x209 instead of r36's 387x183 at 1024x768."
     },
     {
       "id": "s03.dfz-z21-prose.thumbs-off",
@@ -3040,7 +3088,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
-      "note": "Full representative saved prose, including camera/cutaway/return. Draft only; independent seeded /next/ comparison uses the matching read-only query variant."
+      "note": "Full representative saved prose, including camera/cutaway/return. Pending on the Producer (#1142): saved spacing is kept (pre-wrap, r36 collapses it), and whether DF-22's accepted visible estimated-start bracket and inert bracket marks also apply here, where the bracket moves every line after it and makes the paragraph 387x209 instead of r36's 387x183 at 1024x768."
     },
     {
       "id": "s03.dfz-z35-return.default",
@@ -3112,12 +3160,12 @@
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-block=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z20-mount=\"right\"][data-rowid=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z35-return][data-z35-slot=\"956467ec-6f14-5788-bd31-fa183e71a7be\"]"
       },
-      "note": "Whole compact return wrapper including its insertion gap; saved base-slot occurrence. Read-only viewer presentation; no editing controls (addzone is spacer only)."
+      "note": "Whole compact return wrapper including its insertion gap; saved base-slot occurrence. Read-only viewer presentation; no editing controls (addzone is spacer only). Pixel lock deferred to #1559 pending Producer approval."
     },
     {
       "id": "s03.dfz-z35-addzone.role-viewer",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r36",
       "reference": {
         "design": "s03-r36",
@@ -4300,6 +4348,7 @@
         "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-anchor] > [data-slot$=\"-v7b\"]"
       },
       "app": {
+        "unreachable": "Footage has no live presentation settings input; View settings and shared presentation behavior are outside DF-31 scope (#1168).",
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"primary\"][data-z31-row=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
@@ -4365,6 +4414,7 @@
         ]
       },
       "app": {
+        "unreachable": "Footage has no live presentation settings input; View settings and shared presentation behavior are outside DF-31 scope (#1168).",
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"116\"][data-z31-repeat-count=\"3\"][data-z31-repeat-index=\"1\"]",
@@ -4390,6 +4440,7 @@
         "selector": "[data-scroller] [data-occ][data-logical=\"nrq30\"] [data-anchor] > [data-slot$=\"-v7b\"]"
       },
       "app": {
+        "unreachable": "Footage has no live presentation settings input; View settings and shared presentation behavior are outside DF-31 scope (#1168).",
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"primary\"][data-z31-row=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
@@ -4455,6 +4506,7 @@
         ]
       },
       "app": {
+        "unreachable": "Footage has no live presentation settings input; View settings and shared presentation behavior are outside DF-31 scope (#1168).",
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"116\"][data-z31-repeat-count=\"3\"][data-z31-repeat-index=\"1\"]",

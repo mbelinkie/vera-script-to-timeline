@@ -208,6 +208,139 @@ describe("authorized Research quote records", () => {
       });
     }
   });
+
+  it("distinguishes exhausted thumbnail reads from absence, retaining verified fallback and original pins", async () => {
+    const choice = { researchProjectId: PROJECT, sourceId, itemId: quoteId, itemVersion: 3,
+      text: quote.content.text, displayText: quote.content.text, citationText: "", italicSpan: null };
+    const bytes = Buffer.from("synthetic verified thumbnail");
+    const original = { versionId: "original", sha256: createHash("sha256").update(bytes).digest("hex"),
+      byteCount: bytes.length, mimeType: "image/png", width: 8, height: 6 };
+    const thumbnail = { ...original, versionId: "thumbnail" };
+    const revisionId = researchId(730004);
+    for (const issue of ["absent", "outage", "offline", "advertised-missing", "recheck-missing",
+      "changed-revision", "changed-thumbnail", "corrupt", "fallback", "denied-401", "denied-403"] as const) {
+      let manifests = 0;
+      const fake = fakeService((url) => {
+        if (url.pathname.includes(`/source/${sourceId}`)) {
+          if (!["fallback", "denied-401", "denied-403"].includes(issue)) return serviceError(404);
+          return url.pathname.endsWith("/thumbnail")
+            ? new Response(bytes, { headers: { "Content-Type": thumbnail.mimeType } })
+            : Response.json({ revisionId, assets: { original, thumbnail } });
+        }
+        expect(url.pathname).toContain(`/quote/${quoteId}`);
+        if (issue === "absent") return serviceError(404);
+        if (issue === "outage" || issue === "fallback") return serviceError(503);
+        if (issue === "offline") throw new Error(SECRET);
+        if (issue === "denied-401") return serviceError(401);
+        if (url.pathname.endsWith("/thumbnail") || url.pathname.endsWith("/original")) {
+          if (issue === "denied-403") return serviceError(403);
+          if (issue === "advertised-missing") return serviceError(404);
+          return new Response(issue === "corrupt" ? Buffer.alloc(bytes.length) : bytes,
+            { headers: { "Content-Type": thumbnail.mimeType } });
+        }
+        manifests++;
+        if (manifests > 1 && issue === "recheck-missing") return serviceError(404);
+        return Response.json({ revisionId: manifests > 1 && issue === "changed-revision" ? quoteId : revisionId,
+          assets: { original, thumbnail: manifests > 1 && issue === "changed-thumbnail"
+            ? { ...thumbnail, versionId: "replaced" } : thumbnail } });
+      });
+      const operation = client(fake.request).readQuotePicture(PROJECT, choice, true);
+      if (issue === "absent") expect(await operation).toBeNull();
+      else if (issue === "fallback") {
+        expect(await operation).toMatchObject({ picture: { ownerKind: "source", ownerId: sourceId, revisionId, original },
+          bytes: new Uint8Array(bytes) });
+      } else if (issue === "denied-401" || issue === "denied-403") {
+        await expect(operation).rejects.toMatchObject({ status: issue === "denied-401" ? 401 : 403 });
+        expect(fake.calls.some(({ url }) => url.pathname.includes(`/source/${sourceId}`))).toBe(false);
+      } else {
+        await expect(operation).rejects.toThrow("Research quote picture is unavailable.");
+      }
+      if (issue === "outage" || issue === "offline" || issue === "corrupt") {
+        expect(await client(fake.request).readQuotePicture(PROJECT, choice)).toBeNull();
+      }
+      expect(fake.calls.every(({ init }) => init?.method === "GET" && init.redirect === "manual")).toBe(true);
+    }
+  });
+
+  it("bounds stalled thumbnail discovery under the browser deadline and stops fallback", async () => {
+    const choice = { researchProjectId: PROJECT, sourceId, itemId: quoteId, itemVersion: 3,
+      text: quote.content.text, displayText: quote.content.text, citationText: "", italicSpan: null };
+    const fake = fakeService(() => new Promise<Response>(() => undefined));
+    await expect(client(fake.request).readQuotePicture(PROJECT, choice, true))
+      .rejects.toThrow("Research quote picture is unavailable.");
+    expect(fake.calls).toHaveLength(1);
+    expect(fake.calls[0]!.init?.signal?.aborted).toBe(true);
+  }, 11_000);
+
+  it("cancels stalled thumbnail manifest, image and recheck bodies without another fallback", async () => {
+    const choice = { researchProjectId: PROJECT, sourceId, itemId: quoteId, itemVersion: 3,
+      text: quote.content.text, displayText: quote.content.text, citationText: "", italicSpan: null };
+    const bytes = Buffer.from("synthetic thumbnail");
+    const original = { versionId: "original", sha256: createHash("sha256").update(bytes).digest("hex"),
+      byteCount: bytes.length, mimeType: "image/png", width: 8, height: 6 };
+    const manifest = { revisionId: researchId(730004), assets: { original, thumbnail: original } };
+    for (const stallAt of [1, 2, 3]) {
+      const controller = new AbortController();
+      let calls = 0;
+      let cancelled = false;
+      const fake = fakeService((url) => {
+        calls++;
+        if (calls === stallAt) {
+          const stream = new ReadableStream<Uint8Array>({
+            pull() { setTimeout(() => controller.abort(new Error(SECRET)), 20); },
+            cancel() { cancelled = true; return new Promise<void>(() => undefined); },
+          });
+          return new Response(stream, { headers: { "Content-Type":
+            url.pathname.endsWith("/thumbnail") ? "image/png" : "application/json" } });
+        }
+        return url.pathname.endsWith("/thumbnail")
+          ? new Response(bytes, { headers: { "Content-Type": "image/png" } }) : Response.json(manifest);
+      });
+      await expect(client(fake.request).readQuotePicture(PROJECT, choice, true, controller.signal))
+        .rejects.toThrow("Research quote picture is unavailable.");
+      expect(fake.calls).toHaveLength(stallAt);
+      expect(fake.calls.every(({ init }) => init?.signal?.aborted)).toBe(true);
+      expect(cancelled).toBe(true);
+    }
+  });
+
+  it("preserves article-top fallback while distinguishing discovery 404 from advertised top failure", async () => {
+    const captureId = researchId(730003);
+    const revisionId = researchId(730004);
+    const bytes = Buffer.from("synthetic article top");
+    const original = { versionId: "top", sha256: createHash("sha256").update(bytes).digest("hex"),
+      byteCount: bytes.length, mimeType: "image/png", width: 8, height: 6 };
+    const choice = { researchProjectId: PROJECT, sourceId, itemId: quoteId, itemVersion: 3,
+      text: quote.content.text, displayText: quote.content.text, citationText: "", italicSpan: null, sourceKind: "web_page" as const };
+    for (const issue of ["absent", "discovery-outage", "top-missing", "fallback", "top-denied", "valid"] as const) {
+      const fake = fakeService((url) => {
+        if (url.pathname.endsWith("/extension-captures")) {
+          if (issue === "absent") return serviceError(404);
+          if (issue === "discovery-outage") return serviceError(503);
+          return Response.json([{ sourceId, captureId, assets: [{ role: "top", revisionId, ...original,
+            provenance: { kind: "user_supplied", source: "browser_extension" } }] }]);
+        }
+        if (url.pathname.endsWith("/assets/top")) {
+          expect(url.searchParams.get("revisionId")).toBe(revisionId);
+          if (issue === "top-denied") return serviceError(403);
+          if (issue !== "valid") return serviceError(404);
+          return new Response(bytes, { headers: { "Content-Type": original.mimeType } });
+        }
+        if (issue !== "fallback" && issue !== "top-denied") return serviceError(404);
+        return url.pathname.endsWith("/thumbnail") ? new Response(bytes, { headers: { "Content-Type": original.mimeType } })
+          : Response.json({ revisionId, assets: { original, thumbnail: original } });
+      });
+      const operation = client(fake.request).readQuotePicture(PROJECT, choice, true);
+      if (issue === "absent") expect(await operation).toBeNull();
+      else if (issue === "valid" || issue === "fallback") expect(await operation).toMatchObject({
+        picture: { ownerKind: issue === "valid" ? "web_capture" : "quote", revisionId }, bytes: new Uint8Array(bytes),
+      });
+      else if (issue === "top-denied") {
+        await expect(operation).rejects.toMatchObject({ status: 403 });
+        expect(fake.calls).toHaveLength(2);
+      } else await expect(operation).rejects.toThrow("Research quote picture is unavailable.");
+    }
+  });
 });
 
 describe("Research GET-only transport", () => {
@@ -486,6 +619,17 @@ describe("digest-bound Research cut transcript", () => {
         { startFrame: 0, activeStartFrame: 1, endFrame: 3, text: "First" },
         { startFrame: 12, activeStartFrame: 13, endFrame: 15, text: "Second" },
       ],
+      sourceTrackRole: "english_only",
+      wordEvidence: {
+        transcriptVersionId: version, trackId: clock.trackId, trackVersion: clock.trackVersion,
+        firstFrame: clock.firstFrame, frameDuration: clock.frameDuration, frameCount: clock.frameCount,
+        words: [
+          { tokenId: researchId(100), segmentId: pin.loggedSelection.firstSegmentId,
+            text: "First", startMs: 1041, endMs: 1084 },
+          { tokenId: researchId(101), segmentId: pin.loggedSelection.lastSegmentId,
+            text: "Second", startMs: 1510, endMs: 1600 },
+        ],
+      },
     });
   });
   it("aborts a stalled fetch without exposing the caller's abort reason", async () => {
@@ -525,12 +669,52 @@ describe("digest-bound Research cut transcript", () => {
     const partial = workspace();
     partial.english.tokens[0]!.alignmentStatus = "unaligned";
     expect(matchingResearchCutTranscript(partial, pin, clock)).toMatchObject({ precision: "cue" });
+    expect(matchingResearchCutTranscript(partial, pin, clock)).not.toHaveProperty("wordEvidence");
     for (const different of [
       { ...clock, transcriptVersionId: researchId(105) },
+      { ...clock, trackVersion: clock.trackVersion + 1 },
+      { ...clock, trackId: researchId(106) },
       { ...clock, trackContentSha256: "5".repeat(64) },
       { ...clock, alignmentAudioSha256: `sha256:${"6".repeat(64)}` },
       { ...clock, frameCount: 1000 },
     ]) expect(matchingResearchCutTranscript(workspace(), pin, different)).toBeNull();
+  });
+  it("uses the pinned original track rather than a preferred but different English track", () => {
+    const original = workspace();
+    const other = workspace().english;
+    other.track.id = researchId(999);
+    expect(matchingResearchCutTranscript({ ...original, english: other, original: original.english }, pin, clock))
+      .toEqual({ ...matchingResearchCutTranscript(original, pin, clock), sourceTrackRole: "original" });
+    expect(matchingResearchCutTranscript({ ...original, english: other }, pin, clock)).toBeNull();
+    expect(matchingResearchCutTranscript({ ...original, transcriptVersionId: researchId(998) }, pin, clock))
+      .toBeNull();
+  });
+  it("preserves repeated word identity, rejects missing or duplicate IDs and does not estimate timing", () => {
+    const repeated = workspace();
+    repeated.english.tokens[1]!.text = "First";
+    const result = matchingResearchCutTranscript(repeated, pin, clock);
+    expect(result?.precision === "word" && result.wordEvidence.words.map(w => [w.tokenId, w.text]))
+      .toEqual([[researchId(100), "First"], [researchId(101), "First"]]);
+    for (const id of ["", " ", researchId(100)]) {
+      const invalid = workspace();
+      invalid.english.tokens[1]!.id = id;
+      expect(matchingResearchCutTranscript(invalid, pin, clock)).toBeNull();
+    }
+    // Membership alone is not proof of a stable segment identity.
+    const blankSegment = workspace();
+    blankSegment.english.segments[0]!.id = " ";
+    blankSegment.english.tokens[0]!.segmentId = " ";
+    expect(matchingResearchCutTranscript(blankSegment, { ...pin,
+      loggedSelection: { ...pin.loggedSelection, firstSegmentId: " " } }, clock)).toBeNull();
+    const derived = workspace();
+    Object.assign(derived.english.tokens[0]!, { endTiming: "derived" });
+    expect(matchingResearchCutTranscript(derived, pin, clock)?.precision).toBe("cue");
+    const missing = workspace();
+    missing.english.tokens.pop();
+    expect(matchingResearchCutTranscript(missing, pin, clock)?.precision).toBe("cue");
+    const malformed = workspace();
+    malformed.english.tokens[0]!.startMs = 1041.5;
+    expect(matchingResearchCutTranscript(malformed, pin, clock)?.precision).toBe("cue");
   });
   it("keeps acoustic words with a shared frame boundary and falls back for overlapping acoustic times", () => {
     const shared = workspace();
@@ -539,12 +723,17 @@ describe("digest-bound Research cut transcript", () => {
     shared.english.tokens.push({
       ...previous, id: researchId(102), startMs: 1530, endMs: 1566, text: "Next",
     });
-    expect(matchingResearchCutTranscript(shared, pin, clock)).toEqual({
+    expect(matchingResearchCutTranscript(shared, pin, clock)).toMatchObject({
       precision: "word", entries: [
         { startFrame: 0, activeStartFrame: 1, endFrame: 3, text: "First" },
         { startFrame: 12, activeStartFrame: 13, endFrame: 13, text: "Second" },
         { startFrame: 12, activeStartFrame: 13, endFrame: 14, text: "Next" },
       ],
+      wordEvidence: { words: [
+        { tokenId: researchId(100), startMs: 1041 },
+        { tokenId: researchId(101), startMs: 1510 },
+        { tokenId: researchId(102), startMs: 1530 },
+      ] },
     });
     shared.english.tokens[2]!.startMs = 1529;
     expect(matchingResearchCutTranscript(shared, pin, clock)).toMatchObject({ precision: "cue" });

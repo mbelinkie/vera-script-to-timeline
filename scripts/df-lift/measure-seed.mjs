@@ -6,7 +6,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { URL } from "node:url";
 import { REPOSITORY_ROOT, VIEWPORTS, designSideOf, stageDesign } from "../visual-fidelity.mjs";
-import { measureCapturedRegion, measurePairs, revealWhole, withMeasurementState } from "./measure-region.mjs";
+import { isViewerState, measureCapturedRegion, measurePairs, revealWhole, withMeasurementState } from "./measure-region.mjs";
 
 // /next/ sends only same-origin GETs, with one named exception (Producer, 2026-12-08,
 // TL#1289): the read-only first-frame POST behind footage card pictures.
@@ -15,18 +15,42 @@ export function isNextFrameRequest(request, origin) {
   try { return JSON.parse(request.postData())?.action === "frame"; } catch { return false; }
 }
 
+// DF-55 adds an explicitly read-only catalog media POST. Do not classify any
+// other action, extra field, non-canonical identity or invalid bound as a read.
+export function isNextLibraryRead(request, origin) {
+  if (request.method() !== "POST" || request.url() !== origin + "/authoring/research-library-media") return false;
+  try {
+    const value = JSON.parse(request.postData());
+    const identity = ["timelineProjectId", "researchProjectId", "clipId"];
+    const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+    const frame = n => Number.isSafeInteger(n) && n >= 0;
+    const keys = [...identity, "clipVersion", "action"];
+    if (!value || !identity.every(key => typeof value[key] === "string" && uuid.test(value[key])) ||
+        !Number.isSafeInteger(value.clipVersion) || value.clipVersion < 1) return false;
+    if (value.action === "frame") {
+      if (!frame(value.frame)) return false;
+      keys.push("frame");
+    } else if (value.action === "preview") {
+      if (!frame(value.startFrame) || !frame(value.endFrame) || value.endFrame <= value.startFrame) return false;
+      keys.push("startFrame", "endFrame");
+    } else if (value.action !== "describe") return false;
+    return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
+  } catch { return false; }
+}
+
 const recorders = new WeakMap();
 
-// Records a /next/ page's traffic. Only the frame read above goes to `frames`;
-// every other request stays in `requests` for the GET-only assertions.
-export function recordNextRequests(page, origin) {
-  const requests = [], frames = [], pending = new Set();
+// Records /next/ traffic. The two exact read-only media exceptions are tracked
+// separately; every other request stays in requests for the GET-only assertions.
+export function recordNextRequests(page, origin, { allowLibraryReads = false } = {}) {
+  const requests = [], frames = [], libraryReads = [], pending = new Set();
   page.on("request", request => {
     // A navigation drops the old document's reads.
     if (request.isNavigationRequest()) pending.clear();
     const entry = { url: request.url(), method: request.method() };
-    if (!isNextFrameRequest(request, origin)) { requests.push(entry); return; }
-    frames.push(entry);
+    if (isNextFrameRequest(request, origin)) frames.push(entry);
+    else if (allowLibraryReads && isNextLibraryRead(request, origin)) libraryReads.push(entry);
+    else { requests.push(entry); return; }
     pending.add(request);
   });
   page.on("requestfinished", request => pending.delete(request));
@@ -41,13 +65,13 @@ export function recordNextRequests(page, origin) {
     await page.evaluate(() => new Promise(resolve =>
       globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))));
   };
-  const recorder = { requests, frames, settled };
+  const recorder = { requests, frames, libraryReads, settled };
   recorders.set(page, recorder);
   return recorder;
 }
 
 // The callback must finish before main() closes the isolated synthetic host.
-export async function withSeed(afterSeed) {
+export async function withSeed(afterSeed, { viewer = false } = {}) {
   const { main } = await import("../seed-design-script.mjs");
   const scratch = await mkdtemp(path.join(os.tmpdir(), "vera-next-seed-"));
   try {
@@ -55,7 +79,7 @@ export async function withSeed(afterSeed) {
     execFileSync(process.execPath, ["scripts/design-seed-extract.mjs", "--check", "--media", media],
       { cwd: REPOSITORY_ROOT, stdio: "inherit" });
     return await main(["--start-host", "--research-standin", "--timed", "--media", media,
-      "--standins", path.join(scratch, "standins"), "--run", "next-" + process.pid], { afterSeed });
+      "--standins", path.join(scratch, "standins"), "--run", "next-" + process.pid], { afterSeed, viewer });
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }
 
@@ -94,7 +118,11 @@ export async function measureReference({ browser, server, inputs, staged, page, 
       throw Error("locked design screen does not settle: " + region.id);
     }
     const stillDesign = await reveal(opened.page, region.design.selector, "design");
-    const stillApp = await reveal(page, region.app.selector, "app");
+    // Match the standalone gate's explicit center reveal for edge-aligned cards.
+    const centered = region.app.setup?.some(step => step.action === "reveal" && step.center === true &&
+      (!step.viewport || step.viewport === viewport));
+    const stillApp = centered ? await reveal(page, region.app.selector, "app", { center: true })
+      : await reveal(page, region.app.selector, "app");
     const result = await measure({ designPage: opened.page, appPage: page, region, viewport, fixture,
       designReadySelector: stateFrame });
     await stillDesign();
@@ -106,7 +134,7 @@ export async function measureReference({ browser, server, inputs, staged, page, 
   }
 }
 
-async function assertReceipt(page, projectId, saved) {
+export async function assertReceipt(page, projectId, saved) {
   const frame = page.locator("#next-frame");
   await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
   assert.equal(await frame.getAttribute("data-project-id"), projectId);
@@ -114,6 +142,7 @@ async function assertReceipt(page, projectId, saved) {
   const receipt = await page.evaluate(async () => (await import("/next/app.js")).currentProject());
   assert.equal(receipt.project.projectId, projectId);
   assert.deepEqual(receipt.head, saved);
+  return receipt;
 }
 
 // The enrolled session's real project role, read the way the page reads it.
@@ -123,16 +152,39 @@ async function sessionRole(context, origin, projectId, saved) {
     const url = new URL("/next/", origin);
     url.searchParams.set("project", projectId);
     await page.goto(url.href);
-    await assertReceipt(page, projectId, saved);
-    return await page.evaluate(async () => (await import("/next/app.js")).currentProject().headerContext?.role ?? null);
+    return (await assertReceipt(page, projectId, saved)).headerContext ?? {};
   } finally { await page.close(); }
+}
+
+// Only explicitly enrolled region/state pairs use the separate Viewer session.
+export function needsViewer(region) {
+  return isViewerState(region) && (
+    (region.state === "s03.role-viewer" &&
+      ["s03.dfz-z35-return.role-viewer", "s03.dfz-z35-addzone.role-viewer"].includes(region.id)) ||
+    (region.id === "s03.dfz-z51-selection.role-viewer" && region.state === "s03.selected-words-role-viewer") ||
+    (region.id === "s03.dfz-z51-selection.invalid.role-viewer" && region.state === "s03.selected-words-invalid")
+  );
+}
+
+export async function withViewerSession(browser, { viewer, origin, projectId, saved }, use) {
+  assert.ok(viewer?.storageState && viewer.actorId && viewer.origin !== origin,
+    "a separate seeded Viewer account is required");
+  const context = await browser.newContext({ storageState: viewer.storageState,
+    deviceScaleFactor: 1, locale: "en-US", timezoneId: "America/New_York", reducedMotion: "reduce" });
+  try {
+    const receipt = await sessionRole(context, viewer.origin, projectId, saved);
+    assert.equal(receipt.mode, "account", "Viewer must use an account session");
+    const role = receipt.role;
+    assert.equal(role, "viewer", "seeded account must have actual Viewer membership");
+    return await use({ context, origin: viewer.origin, role });
+  } finally { await context.close(); }
 }
 
 export async function measureSeededPairs(inputs, pairs, hooks) {
   const { chromium } = await import("playwright");
   const { LAUNCH_ARGS, startStaticServer, STAGING_ROOT } = await import("../visual-fidelity-capture.mjs");
   let run;
-  await withSeed(async ({ page, origin, projectId, saved, readSaved, account }) => {
+  await withSeed(async ({ page, origin, projectId, saved, readSaved, account, viewer }) => {
     assert.equal(saved.document.title, "Harbor Lights Explainer");
     const staged = new Map();
     for (const { region } of pairs) {
@@ -148,14 +200,15 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
       try {
         const context = await enrolledContext(browser, page);
         try {
-          const role = await sessionRole(context, origin, projectId, saved);
-          run = await measurePairs(pairs, hooks, async ({ region, viewport }, plan) => {
-            const captureOrigin = plan.signedIn ? account.origin : origin;
+          const { role } = await sessionRole(context, origin, projectId, saved);
+          const capture = async ({ region, viewport }, plan, viewerSession) => {
+            assert.ok(!viewerSession || !plan.signedIn, "Viewer cannot use the Producer account");
+            const captureOrigin = viewerSession?.origin ?? (plan.signedIn ? account.origin : origin);
             const next = plan.signedIn
               ? await browser.newPage({ storageState: account.storageState, deviceScaleFactor: 1,
                 locale: "en-US", timezoneId: "America/New_York", reducedMotion: "reduce" })
-              : await context.newPage();
-            const { requests } = recordNextRequests(next, captureOrigin);
+              : await (viewerSession?.context ?? context).newPage();
+            const { requests } = recordNextRequests(next, captureOrigin, { allowLibraryReads: region.id.startsWith("s03.dfz-z55-player.") });
             const errors = [];
             next.on("pageerror", error => errors.push(error.message));
             try {
@@ -173,12 +226,25 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
               assert.deepEqual(errors, []);
               return result;
             } finally { await next.close(); }
-          }, { role });
+          };
+          // Resolve and capture each pair against the same enrolled context.
+          // Preserve order, and contain a failed Viewer probe to its own pair.
+          const results = [];
+          for (const pair of pairs) {
+            const measured = needsViewer(pair.region) && viewer
+              ? await withViewerSession(browser, { viewer, origin, projectId, saved }, session =>
+                measurePairs([pair], hooks, (p, plan) => capture(p, plan, session), session))
+                .catch(error => ({ results: [{ region: pair.region.id, state: pair.region.state,
+                  viewport: pair.viewport, status: "capture failed", error: String(error.message ?? error) }] }))
+              : await measurePairs([pair], hooks, capture, { role });
+            results.push(...measured.results);
+          }
+          run = { results, failed: results.some(result => result.status === "capture failed") };
           assert.deepEqual(await readSaved(), saved, "next never changes the saved document");
         } finally { await context.close(); }
       } finally { await browser.close(); }
     } finally { await server.close(); }
-  });
+  }, { viewer: pairs.some(({ region }) => needsViewer(region)) });
   assert.ok(run, "seed callback did not run");
   return run;
 }

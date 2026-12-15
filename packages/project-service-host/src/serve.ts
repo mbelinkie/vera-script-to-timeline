@@ -15,7 +15,7 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
 import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
-  type FootageReplacementSave, type ProjectQuoteTemplates, type ResearchAuthorizedReadPort, SubtitleCopyService } from "@vera/project-documents";
+  type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type ResearchAuthorizedReadPort, SubtitleCopyService } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { createAccountAuthoringHandler, type AccountMode } from "./account-session.js";
@@ -27,7 +27,7 @@ import { parseQaConfig, type QaConfig } from "./qa-config.js";
 import { applyQaMigrations } from "./migrate.js";
 import { createQaPgPool, type QaPgPool } from "./pg-pool.js";
 import { createAuthoringHandler, DEFAULT_AUTHORING_PORT,
-  type AuthoringResearchCatalog } from "./authoring.js";
+  type AuthoringResearchCatalog, type YouTubePresentationHostPort } from "./authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 
 export class QaStartupRefusal extends Error {
@@ -67,6 +67,8 @@ export interface QaHostInfrastructure {
   /** Independent per-principal Research read boundary, not the host catalog bearer. */
   researchChoiceReadPort?: ResearchAuthorizedReadPort;
   researchMedia?: ResearchMediaConfig;
+  /** Optional trusted capture/template selection port; no client-supplied pins. */
+  youtubePresentationSelection?: NonNullable<YouTubePresentationHostPort["selectedPins"]>;
   /** Without a token, Report a problem answers that it is not set up. */
   problemReports?: ProblemReportConfig;
   /** Trusted, already-validated quote registry; absent means legacy EV24 only. */
@@ -222,16 +224,27 @@ export async function startQaServer(
       if (collaboration.isActive(projectId)) await live.revalidate(projectId).catch(() => undefined);
       return saved;
     };
+    const saveYouTubePresentation = async (projectId: string, input: YouTubePresentationSave) => {
+      const principal = await auth.authenticateRequest(new Request(origin, { headers: { authorization: authorization! } }), identity);
+      const status = await collaboration.flush(projectId);
+      const saved = await documents.saveYouTubePresentation(projectId, principal, input,
+        status ? (db) => collaboration.assertSavedHead(db, { projectId, revision: input.expectedRevision,
+          digest: input.expectedDigest, liveSequence: status.liveSequence }) : undefined);
+      if (collaboration.isActive(projectId)) await live.revalidate(projectId).catch(() => undefined);
+      return saved;
+    };
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
-        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead);
+        infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation,
+          ...(infrastructure.youtubePresentationSelection ? { selectedPins: infrastructure.youtubePresentationSelection } : {}) });
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia,
     );
     server = await listenQaHttp(config.bindHost, config.port,
       async (request) => await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ?? await handleApi(request),
       createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host,
-        ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }) }));
+        ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }) }),
+      accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody);
     if (idleFailed) throw new QaStartupRefusal();
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };
   } catch {
@@ -299,7 +312,7 @@ export async function serveQaFromEnvironment(
             await retainResearchQuotePicture(retained.picture, retained.bytes);
             return retained.picture;
           },
-          quoteThumbnail: (projectId, quote) => client.readQuotePicture(projectId, quote, true),
+          quoteThumbnail: (projectId, quote, signal) => client.readQuotePicture(projectId, quote, true, signal),
           retainedQuotePicture: readRetainedResearchQuotePicture,
         };
       } catch {
