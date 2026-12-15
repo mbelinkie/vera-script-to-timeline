@@ -46,6 +46,9 @@ runs:
       shell: bash
       run: |
         mkdir -p ~/apt-cache/partial
+        # FFmpeg comes from Ubuntu. The runner image's packages.microsoft.com source can
+        # fail apt-get update outright (403, "no longer signed"), so drop it first.
+        grep -rl packages.microsoft.com /etc/apt/sources.list.d | xargs -r sudo rm -f
         sudo apt-get update -q -o Acquire::Retries=3
         sudo apt-get install --yes -q --no-install-recommends -o Acquire::Retries=3 \
           -o Dir::Cache::archives="$HOME/apt-cache" ffmpeg
