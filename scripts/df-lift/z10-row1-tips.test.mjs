@@ -24,7 +24,7 @@ test("the lifted tooltips bind only the design's words at both sizes", () => {
     assert.equal(note.attrs["data-df-lift"], "z10-na-tip");
     assert.deepEqual([note.attrs.id, note.attrs.role, text(note)], ["na-tip", "tooltip", "Not available yet"]);
   }
-  assert.deepEqual(unwiredControls, ["[data-vera-home]", '[data-mode="research"]', "[data-vs-btn]", "[data-acct-btn]"]);
+  assert.deepEqual(unwiredControls, ["[data-vera-home]", '[data-mode="research"]', "[data-vs-btn]"]);
 });
 
 test("row 1 shows the gear tooltip and 'Not available yet' only on hover or focus", { timeout: 120_000 }, async () => {
@@ -68,7 +68,7 @@ test("row 1 shows the gear tooltip and 'Not available yet' only on hover or focu
 
     // Every unwired control: "Not available yet" in its own container, on hover or focus.
     const containers = { "[data-vera-home]": "#next-z10-header", '[data-mode="research"]': "[data-modeswitch]",
-      "[data-vs-btn]": '[data-popwrap="vs"]', "[data-acct-btn]": '[data-popwrap="acct"]' };
+      "[data-vs-btn]": '[data-popwrap="vs"]' };
     for (const [selector, container] of Object.entries(containers)) {
       const control = page.locator("#next-z10-header " + selector);
       assert.equal(await control.getAttribute("aria-disabled"), "true", selector + " still looks as drawn and is inert");

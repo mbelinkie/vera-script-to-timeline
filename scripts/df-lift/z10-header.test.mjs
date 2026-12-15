@@ -231,7 +231,7 @@ test("Z10 measurement maps exact registered r3 states, not legacy or arbitrary v
   }
 });
 
-test("live Z10 mount enables only the gear and reattaches it without another subscription", () => {
+test("live Z10 mount enables the gear and account and reattaches it without another subscription", () => {
   const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; },
     querySelector(selector) { return this.children[0].querySelector(selector); } };
   let resize;
@@ -247,9 +247,10 @@ test("live Z10 mount enables only the gear and reattaches it without another sub
     assert.equal(gear.attrs["aria-expanded"], "false");
     assert.equal(gear.attrs["aria-controls"], "highlight-appearance-dialog");
     for (const node of host.children[0].querySelectorAll("a,button")) {
-      if (node === gear || node.hasAttribute("data-report")) continue;
+      if (node === gear || node.hasAttribute("data-report") || node.hasAttribute("data-acct-btn")) continue;
       assert.equal(node.attrs["aria-disabled"], "true");
     }
+    assert.equal(find(host.children[0], "data-acct-btn").attrs["aria-disabled"], undefined);
     assert.equal(subscribed, 1);
   };
   check(); media.matches = true; resize(); check();

@@ -8,6 +8,7 @@ import * as longTitle from "./z10-header-authoring-long-name.generated.js";
 import * as demoted from "./z10-header-other-demoted.generated.js";
 import { headerLabels, headerModel } from "./z10-header-model.js";
 import { createReportController, reportTemplates } from "./z10-report.js";
+import { createAccountController } from "./z10-account.js";
 import { wireRowTips } from "./z10-row1-tips.js";
 
 import { attachAppearanceGear } from "./highlight-appearance-settings.js";
@@ -125,6 +126,9 @@ export function renderHeader(document, viewport, model, state = headerState(mode
     link.setAttribute("role", "link");
     link.setAttribute("tabindex", "0");
   }
+  const account = root.querySelector("[data-acct-btn]");
+  // Live mounts attach the menu controller; pure/synthetic rows remain inert until then.
+  if (!model.canSignOut) account.removeAttribute("aria-haspopup");
   root.querySelector("[data-gear]").setAttribute("title", "Project settings");
   return root;
 }
@@ -135,6 +139,8 @@ export function renderHeader(document, viewport, model, state = headerState(mode
 const reports = new WeakMap();
 /** The mounted header's Report a problem controller (measurement and tests). */
 export function headerReport(host) { return reports.get(host)?.report; }
+/** The live account attachment, kept separate from synthetic presentation fixtures. */
+export function headerAccount(host) { return reports.get(host)?.account; }
 /** The live gear attachment, kept separate from synthetic presentation fixtures. */
 export function headerGear(host) { return reports.get(host)?.gear; }
 /** Row tooltip listeners must follow the rendered row, including fixture restoration. */
@@ -152,6 +158,9 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
   }
   entry.receipt = receipt;
   const { report } = entry;
+  entry.account?.dispose();
+  const account = createAccountController({ document: host.ownerDocument, receipt: () => receipt });
+  entry.account = account;
   let detachGear;
   const gear = {
     detach() { detachGear?.(); detachGear = undefined; },
@@ -175,9 +184,11 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
     const viewport = media.matches ? "1024x768" : "1280x800";
     tips.detach();
     report.detach();
+    account.detach();
     const row = renderHeader(host.ownerDocument, viewport, model);
     host.replaceChildren(row);
     report.attach(host.querySelector('[data-popwrap="report"]'), viewport);
+    account.attach(host.querySelector('[data-popwrap="acct"]'), viewport);
     gear.attach(host.querySelector('[data-popwrap="settings"]'));
     tips.attach(row, viewport);
   };
@@ -189,6 +200,7 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
     tips.detach();
     report.detach();
     gear.detach();
+    account.dispose();
     host.replaceChildren();
   };
 }
@@ -202,6 +214,7 @@ export function releaseHeader(host) {
   entry?.tips?.detach();
   entry?.gear?.detach();
   entry?.report.dispose();
+  entry?.account?.dispose();
   reports.delete(host);
   host.replaceChildren();
 }
