@@ -5,6 +5,7 @@
 // classic editor sends (view.js mountVisualCardMenus). Items the app cannot do yet
 // look as designed and say "Not available yet" on hover or focus (z51-visual-menus.css).
 import { cardOwner, z32Kind } from "./z20-card-order.js";
+import { selectionHeading, selectionTypeAvailable } from "./z51-selection-model.js";
 import * as shell from "./z51-menu.generated.js";
 import * as heading from "./z51-menu-heading.generated.js";
 import * as item from "./z51-menu-item.generated.js";
@@ -73,6 +74,12 @@ export function addMenu({ wordless }) {
   return { label: "Add a visual", items: ADD_ORDER.map(type => entry(KIND_NAME[type],
     wordless && WORDLESS_ADD[type] ? "add:" + type : null,
     type === "clip" ? "choose from clips logged in VERA Research" : type === "undefined" ? "choose the type later" : undefined)) };
+}
+
+/** r36 "addsel": the selection heading and the three source-free picks. */
+export function selectionMenu(words, shortcut) {
+  return { label: selectionHeading(words), items: ADD_ORDER.map(type => entry(KIND_NAME[type],
+    selectionTypeAvailable(type) ? "select:" + type : null, type === "clip" ? shortcut : undefined)) };
 }
 
 /** A wired pick as the model's command and r36's Undo label; null when it only opens another menu. */

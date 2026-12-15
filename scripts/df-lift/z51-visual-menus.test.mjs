@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addMenu, cardMenu, menuAction, placeMenu, typeMenu, visualOf } from "../../packages/project-service-host/browser/next/z51-visual-menus.js";
+import { addMenu, cardMenu, menuAction, placeMenu, selectionMenu, typeMenu, visualOf } from "../../packages/project-service-host/browser/next/z51-visual-menus.js";
+import { captureSelection, resolveSelection, selectionHeading } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 import { createScriptWriter, undoTitle } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 
 // DF-51 (#1158): the visual menus of S03 r29 as carried in r36 (baseVals menuItems).
@@ -155,4 +156,223 @@ test("the writer saves a visual command as one Undo step with its expected versi
   const refused = await w.visual("r1", { kind: "delete_visual", blockId: "r1", slotId: "refused" }, "Delete Placeholder");
   assert.deepEqual(refused, { ok: false, message: "Keep one visual." });
   assert.equal(w.read().message, "Keep one visual.");
+});
+
+// #1560: snapshots use real UTF-16 token positions, never a substring match.
+const selectionRow = { ...row, version: 4, text: "😀Fog [quiet] fog rolls.",
+  tokens: [
+    { id: "first", value: "😀Fog", startOffset: 0, endOffset: 5 },
+    { id: "stage", value: "quiet", startOffset: 7, endOffset: 12, spoken: false },
+    { id: "second", value: "fog", startOffset: 14, endOffset: 17 },
+    { id: "last", value: "rolls.", startOffset: 18, endOffset: 24 },
+  ] };
+const selectionDoc = { ...document, id: "doc", activeDraft: { blocks: [selectionRow] } };
+const selected = { rowId: "r1", text: selectionRow.text, selection: { start: 15, end: 21 } };
+const withRow = (nextRow, doc = selectionDoc) => ({ ...doc, activeDraft: { blocks: [nextRow] } });
+const selectionIntent = (snapshot, type = "needfind") => ({ kind: "selected_words_visual", snapshot, type });
+
+function selectionWriter({ initial = selectionDoc, editResult, deferEdit, refuse = false } = {}) {
+  const calls = [];
+  let revision = 4, n = 0;
+  const request = async (path, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ path, body });
+    if (path !== "/authoring/command") return { ok: true, status: 200,
+      json: async () => ({ revision: ++revision, digest: "saved" }) };
+    if (body.command.kind === "edit_narration_text") {
+      if (deferEdit) await deferEdit;
+      if (!editResult) return { ok: false, status: 422, json: async () => ({ ok: false }) };
+      return { ok: true, json: async () => ({ ok: true, document: editResult }) };
+    }
+    if (refuse) return { ok: false, status: 422, json: async () => ({ ok: false, diagnostics: [{ message: "Refused by model." }] }) };
+    const current = body.document.activeDraft.blocks[0];
+    return { ok: true, json: async () => ({ ok: true, document: withRow({ ...current,
+      primaryVisualSequence: { ...current.primaryVisualSequence, version: current.primaryVisualSequence.version + 1,
+        slots: [...current.primaryVisualSequence.slots, { id: body.command.slotId }] } }, body.document) }) };
+  };
+  const writer = createScriptWriter({ projectId: "p", head: { document: initial, revision, digest: "initial" },
+    headers: {}, request, newId: () => "new-" + ++n });
+  return { writer, calls, allocated: () => n };
+}
+
+test("selection capture snaps partial repeated words, skips directions and produces the r36 menu", () => {
+  const input = structuredClone(selected);
+  const snap = captureSelection(selectionDoc, input);
+  assert.ok(Object.isFrozen(snap) && Object.isFrozen(snap.selection));
+  input.selection.start = 0;
+  const words = resolveSelection(selectionDoc, snap);
+  assert.deepEqual(words, { startTokenId: "second", endTokenId: "last", startOffset: 14, endOffset: 24, first: "fog", last: "rolls." });
+  assert.equal(selectionHeading(words), "Add a visual on “fog” … “rolls”");
+  assert.deepEqual(items(selectionMenu(words, "Ctrl+Shift+F")), [
+    ["Footage", "Ctrl+Shift+F", null], ["On Camera", null, null], ["Still Image", null, null],
+    ["Web Capture", null, null], ["Graphic", null, null], ["Onscreen Placeholder", null, "select:placeholder"],
+    ["Need to Find", null, "select:needfind"], ["Visual Undefined", null, "select:undefined"],
+  ]);
+  const one = captureSelection(selectionDoc, { ...selected, selection: { start: 2, end: 3 } });
+  assert.equal(selectionHeading(resolveSelection(selectionDoc, one)), "Add a visual on “😀Fog”");
+  const across = captureSelection(selectionDoc, { ...selected, selection: { start: 7, end: 16 } });
+  assert.equal(selectionHeading(resolveSelection(selectionDoc, across)), "Add a visual on “fog”");
+  for (const range of [{ start: 7, end: 12 }, { start: 5, end: 6 }, { start: 15, end: 15 },
+    { start: 21, end: 15 }, { start: -1, end: 2 }, { start: 0, end: 25 }]) {
+    assert.equal(captureSelection(selectionDoc, { ...selected, selection: range }), null);
+  }
+  assert.equal(captureSelection(withRow({ ...selectionRow, plainDirection: true }), selected), null);
+  assert.equal(captureSelection(withRow({ ...selectionRow, tokens: selectionRow.tokens.map(t => ({ ...t, id: undefined })) }), selected), null);
+});
+
+for (const [type, visualType, label] of [
+  ["placeholder", "onscreen_placeholder", "Add Placeholder on selected words"],
+  ["needfind", "need_to_find", "Add Need to Find on selected words"],
+  ["undefined", "visual_undefined", "Add Undefined on selected words"],
+]) test("selected " + type + " sends exact IDs and sequence version, saves once and undoes exactly", async () => {
+  const { writer, calls } = selectionWriter();
+  const snapshot = await writer.captureSelection(selected);
+  assert.ok(snapshot);
+  assert.equal((await writer.visual("r1", selectionIntent(snapshot, type))).ok, true);
+  await writer.settled();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[0], { path: "/authoring/command", body: { document: selectionDoc,
+    command: { kind: "add_visual_on_selection", blockId: "r1", slotId: "new-1", payloadId: "new-2",
+      startTokenId: "second", endTokenId: "last", visualType }, expectedSequenceVersion: 7 } });
+  assert.deepEqual(calls[1].body.document, writer.read().document);
+  assert.equal(undoTitle(writer.read()), "Undo " + label + " (Cmd/Ctrl+Z)");
+  assert.equal(writer.read().undo.length, 1);
+  await writer.undo();
+  await writer.settled();
+  assert.deepEqual(calls.at(-1).body.document, selectionDoc);
+  assert.equal(writer.read().document, selectionDoc);
+  assert.equal(writer.read().undo.length, 0);
+});
+
+test("stale selected identity, unsupported type and model refusal never save or add Undo", async () => {
+  const snapshot = captureSelection(selectionDoc, selected);
+  for (const initial of [
+    { ...selectionDoc, id: "other" },
+    withRow({ ...selectionRow, version: 5 }),
+    withRow({ ...selectionRow, text: "changed" }),
+    withRow({ ...selectionRow, state: "excluded" }),
+    withRow({ ...selectionRow, primaryVisualSequence: { ...selectionRow.primaryVisualSequence, version: 8 } }),
+    withRow({ ...selectionRow, tokens: selectionRow.tokens.map(t => t.id === "second" ? { ...t, id: "replacement" } : t) }),
+  ]) {
+    const { writer, calls, allocated } = selectionWriter({ initial });
+    assert.equal((await writer.visual("r1", selectionIntent(snapshot))).ok, false);
+    await writer.settled();
+    assert.equal(calls.length, 0);
+    assert.equal(allocated(), 0);
+    assert.deepEqual(writer.read().undo, []);
+    assert.equal(writer.read().document, initial);
+  }
+  const { writer, calls, allocated } = selectionWriter({ refuse: true });
+  assert.equal((await writer.visual("r1", selectionIntent(snapshot, "clip"))).ok, false);
+  assert.equal((await writer.visual("r1", selectionIntent({ ...snapshot, projectId: "other" }))).ok, false);
+  assert.equal((await writer.visual("other", selectionIntent(snapshot))).ok, false);
+  assert.equal(allocated(), 0);
+  assert.equal(calls.length, 0);
+  assert.equal((await writer.visual("r1", selectionIntent(snapshot))).ok, false);
+  await writer.settled();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(writer.read().undo, []);
+  assert.equal(writer.read().document, selectionDoc);
+  assert.equal(writer.read().message, "Refused by model.");
+});
+
+test("a selection captured before a queued coverage change cannot use its newer sequence version", async () => {
+  const { writer, calls } = selectionWriter();
+  const snapshot = await writer.captureSelection(selected);
+  const prior = writer.visual("r1", { kind: "delete_visual", blockId: "r1", slotId: "s1" }, "Delete");
+  const pick = writer.visual("r1", selectionIntent(snapshot));
+  assert.equal((await prior).ok, true);
+  assert.equal((await pick).ok, false);
+  await writer.settled();
+  assert.equal(calls.filter(c => c.path === "/authoring/command").length, 1);
+  assert.deepEqual(writer.read().undo, [{ label: "Delete" }]);
+});
+
+test("optimistic selection waits for its queued typing, then uses committed IDs and Undo restores typed document", async () => {
+  const typed = withRow({ ...selectionRow, text: selectionRow.text + " Again", version: 5,
+    tokens: [...selectionRow.tokens, { id: "real-new-word", value: "Again", startOffset: 25, endOffset: 30 }],
+    primaryVisualSequence: { ...selectionRow.primaryVisualSequence, version: 8 } });
+  let release;
+  const deferEdit = new Promise(resolve => { release = resolve; });
+  const { writer, calls } = selectionWriter({ editResult: typed, deferEdit });
+  const edit = writer.edit("r1", selectionRow.text, typed.activeDraft.blocks[0].text, { typing: true });
+  const target = { ...selected, text: typed.activeDraft.blocks[0].text, selection: { start: 26, end: 29 } };
+  const pending = writer.captureSelection(target);
+  target.selection.start = 0;
+  release();
+  assert.equal((await edit).ok, true);
+  const snapshot = await pending;
+  assert.equal(snapshot.startTokenId, "real-new-word");
+  assert.equal(snapshot.sequenceVersion, 8);
+  await writer.settled();
+  assert.equal((await writer.visual("r1", selectionIntent(snapshot))).ok, true);
+  await writer.settled();
+  const sent = calls.filter(c => c.path === "/authoring/command").at(-1).body;
+  assert.equal(sent.expectedSequenceVersion, 8);
+  assert.equal(sent.command.startTokenId, "real-new-word");
+  assert.equal(sent.command.endTokenId, "real-new-word");
+  await writer.undo();
+  await writer.settled();
+  assert.deepEqual(calls.at(-1).body.document, typed);
+  assert.deepEqual(writer.read().undo, [{ label: "Edit narration" }]);
+});
+
+test("optimistic selection cannot resolve without matching successful queued typing", async () => {
+  const { writer, calls } = selectionWriter();
+  const target = { ...selected, text: selected.text + "!", selection: { start: 15, end: 21 } };
+  assert.equal(await writer.captureSelection(target), null);
+  const edit = writer.edit("r1", selected.text, target.text);
+  const snapshot = writer.captureSelection(target);
+  assert.equal((await edit).ok, false);
+  assert.equal(await snapshot, null);
+  assert.equal((await writer.visual("r1", selectionIntent(null))).ok, false);
+  await writer.settled();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(writer.read().undo, []);
+});
+
+test("a pending text edit invalidates authoritative snapshots, even when the old words still exist", async () => {
+  const typed = withRow({ ...selectionRow, text: selectionRow.text + "!",
+    version: 5, tokens: selectionRow.tokens.map(t => t.id === "last" ? { ...t, value: "rolls.!", endOffset: 25 } : t) });
+  const { writer, calls } = selectionWriter({ editResult: typed });
+  const snapshot = await writer.captureSelection(selected);
+  const edit = writer.edit("r1", selectionRow.text, typed.activeDraft.blocks[0].text);
+  const pick = writer.visual("r1", selectionIntent(snapshot));
+  assert.equal((await edit).ok, true);
+  assert.equal((await pick).ok, false);
+  await writer.settled();
+  assert.equal(calls.length, 2); // typing POST and PUT only
+  assert.deepEqual(writer.read().undo, [{ label: "Edit narration" }]);
+  assert.equal(writer.read().document, typed);
+});
+
+test("selection commands cannot bypass the snapshot guard or be retargeted by mutating a queued intent", async () => {
+  const { writer, calls, allocated } = selectionWriter();
+  const snapshot = await writer.captureSelection(selected);
+  assert.equal((await writer.visual("r1", { kind: "add_visual_on_selection", blockId: "r1",
+    slotId: "s", payloadId: "p", startTokenId: "second", endTokenId: "last", visualType: "need_to_find" })).ok, false);
+  assert.equal(calls.length, 0);
+  assert.equal(allocated(), 0);
+  const intent = selectionIntent(structuredClone(snapshot));
+  const pick = writer.visual("r1", intent);
+  intent.type = "placeholder";
+  intent.snapshot.selection.start = 0;
+  intent.snapshot.startTokenId = "first";
+  assert.equal((await pick).ok, true);
+  await writer.settled();
+  assert.equal(calls[0].body.command.visualType, "need_to_find");
+  assert.equal(calls[0].body.command.startTokenId, "second");
+});
+
+test("optimistic capture refuses an intervening queued non-typing action", async () => {
+  const typed = withRow({ ...selectionRow, text: selectionRow.text + "!", version: 5 });
+  const { writer, calls } = selectionWriter({ editResult: typed });
+  const edit = writer.edit("r1", selectionRow.text, typed.activeDraft.blocks[0].text);
+  const prior = writer.visual("r1", { kind: "delete_visual", blockId: "r1", slotId: "s1" }, "Delete");
+  const snap = await writer.captureSelection({ ...selected, text: typed.activeDraft.blocks[0].text });
+  assert.equal(snap, null);
+  assert.equal((await edit).ok, true);
+  assert.equal((await prior).ok, true);
+  await writer.settled();
+  assert.equal(calls.filter(c => c.path === "/authoring/command").length, 2);
 });
