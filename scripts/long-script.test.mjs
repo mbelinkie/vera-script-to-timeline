@@ -9,10 +9,11 @@ test("all fixtures have exact sizes, unique tokens, correct offsets and bounded 
   // The stored-document design limit is stricter than the new save ceiling;
   // keep both whole-document envelopes comfortably within even that bound.
   const storageBound = 8 * 1024 * 1024;
-  for (const [size, words] of [[300, 15], [40, 130], [600, 2]]) {
-    const script = longScript(size);
+  assert.deepEqual(WORDS_PER_ROW, { 300: 11, 600: 2 });
+  assert.notEqual(longScript(300).projectId, longScript(300, 15).projectId);
+  for (const [size, words] of [[300, 11], [300, 15], [40, 130], [600, 2]]) {
+    const script = longScript(size, words);
     const rows = script.activeDraft.blocks;
-    assert.equal(WORDS_PER_ROW[size], words);
     const create = createPayload(script);
     assert.equal(create.document.id, script.id);
     assert.equal(create.document.projectId, script.projectId);
@@ -25,7 +26,7 @@ test("all fixtures have exact sizes, unique tokens, correct offsets and bounded 
     for (const envelope of [save, command]) {
       const length = bytes(envelope);
       assert.ok(length < storageBound);
-      if (size === 600) assert.ok(length < defaultCap, "preserve the original 600-row load");
+      if (words === WORDS_PER_ROW[size]) assert.ok(length < defaultCap, "preserve the original benchmark load");
       else assert.ok(length > defaultCap, "dense fixture must actually exceed the former save cap");
     }
     const ids = new Set();
@@ -44,7 +45,7 @@ test("all fixtures have exact sizes, unique tokens, correct offsets and bounded 
 });
 
 test("seed uses small create, full PUT and verifies the saved head", async () => {
-  const script = longScript(40);
+  const script = longScript(40, 130);
   const route = `/authoring/projects/${script.projectId}/document`;
   const receipt = { revision: 1, digest: `sha256:${"a".repeat(64)}` };
   const calls = [];

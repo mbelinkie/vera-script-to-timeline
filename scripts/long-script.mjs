@@ -5,18 +5,19 @@ import { chromium } from "playwright";
 import { AppSession, blankNarrationRow, seedId, startHost } from "./seed-design-script.mjs";
 
 // Whole-document edits and saves have their own larger request ceiling (#1534).
-// The 300- and 40-row fixtures exceed the default 512 KiB ceiling; preserve the
-// existing 600-row load for DF-80's row-count performance regression check.
-export const WORDS_PER_ROW = { 40: 130, 300: 15, 600: 2 };
+// Keep DF-80's historical benchmark densities until #1578; exercise dense
+// documents separately for functional persistence without changing the budgets.
+export const WORDS_PER_ROW = { 300: 11, 600: 2 };
 const NARRATION = ("the harbor gate opened at dawn while the ferry crew argued about a bell " +
   "nobody could explain and the caretaker wrote every answer into a blue notebook").split(" ");
 
-export function longScript(size) {
-  const projectId = seedId("long", String(size));
+export function longScript(size, wordsPerRow = WORDS_PER_ROW[size]) {
+  const fixtureKey = wordsPerRow === WORDS_PER_ROW[size] ? String(size) : `${size}-${wordsPerRow}`;
+  const projectId = seedId("long", fixtureKey);
   const blocks = Array.from({ length: size }, (_, i) => {
-    const key = String(size) + "-" + i;
+    const key = fixtureKey + "-" + i;
     const row = blankNarrationRow(key);
-    const words = Array.from({ length: WORDS_PER_ROW[size] - 2 }, (_, j) => NARRATION[(i * 7 + j) % NARRATION.length]);
+    const words = Array.from({ length: wordsPerRow - 2 }, (_, j) => NARRATION[(i * 7 + j) % NARRATION.length]);
     row.text = [`Scene ${i}`, ...words].join(" ");
     row.tokens = [...row.text.matchAll(/\S+/gu)].map(({ 0: value, index }, j) => ({
       id: seedId(key, String(j)), value, startOffset: index, endOffset: index + value.length,
@@ -303,8 +304,8 @@ async function run(browser, host, session, size) {
   return result;
 }
 
-async function runDenseFunctional(browser, host, session) {
-  const script = longScript(40);
+async function runDenseFunctional(browser, host, session, size, wordsPerRow) {
+  const script = longScript(size, wordsPerRow);
   const initial = await seedLongScript(session, script);
   const page = await browser.newPage({ storageState: await session.page.context().storageState() });
   try {
@@ -312,7 +313,7 @@ async function runDenseFunctional(browser, host, session) {
     await page.goto(host.origin + "/next/?project=" + script.projectId);
     await page.locator('#next-frame[data-state="ready"]').waitFor();
     assert.equal(await exercise(page, session, script, initial, "t"), true, "Undo replaced an unchanged row");
-    console.log("40 rows x 130 words: typed, saved, undone, retyped and reloaded");
+    console.log(`${size} rows x ${wordsPerRow} words: typed, saved, undone, retyped and reloaded`);
   } finally { await page.close(); }
 }
 
@@ -327,7 +328,8 @@ if (import.meta.main) {
       const session = new AppSession(page, host.origin);
       const results = [];
       for (const size of [300, 600]) results.push(await run(browser, host, session, size));
-      await runDenseFunctional(browser, host, session);
+      await runDenseFunctional(browser, host, session, 300, 15);
+      await runDenseFunctional(browser, host, session, 40, 130);
       results.forEach(check);
     } finally { await browser.close(); }
   } finally { host.stop(); }
