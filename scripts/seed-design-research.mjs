@@ -53,12 +53,17 @@ export class ResearchApi {
 
 /** The design's logged-clip entries, in creation order, with the source file each was logged from. */
 export function footageEntries(seed) {
-  // Research supplies the actual creation timestamp. Post in reverse of the
-  // design's newest-first order (including its title tie-break) so that a fresh
-  // catalog has the same list order without forging timestamps or changing the
-  // product's sorting rules.
-  const creationOrder = [...seed.library.footage].sort((a, b) =>
-    a.logged.localeCompare(b.logged) || b.title.localeCompare(a.title, "en", { sensitivity: "base" }) || b.key.localeCompare(a.key));
+  // DF-41 (#1152): use the Mac diagnostic's fixture chronology. Unlabelled
+  // Horizon precedes Harbor so Tide change is still the first logged label,
+  // while Harbor sits above Horizon in the real newest-first list, clear of
+  // the footer shadow. The remaining order targets locked text rasterisation
+  // with the approved shorter metadata row. Research still assigns real dates.
+  const keys = ["horizon", "harbor", "sensor", "blink", "fog", "ferry", "gulls", "k1", "ctk", "k2"];
+  const byKey = new Map(seed.library.footage.map(clip => [clip.key, clip]));
+  if (seed.library.footage.length !== keys.length || keys.some(key => !byKey.has(key))) {
+    throw new Error("Library footage fixture keys changed; revisit DF-41 seed chronology");
+  }
+  const creationOrder = keys.map(key => byKey.get(key));
   return creationOrder.map((clip) => {
     const source = clip.library?.source ?? clip.source;
     const total = clip.library?.total ?? clip.total;
