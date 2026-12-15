@@ -18,6 +18,7 @@ let savedProject;
 let pictures;
 // The verified read's request headers, for regions that call the host (Report a problem).
 let requestHeaders;
+let actorId;
 let appearanceSettings;
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
@@ -31,7 +32,7 @@ async function remount(scriptDocument, restore) {
   runtime.dispose();
   await runtime.loadStateStyles(project);
   savedProject = project;
-  await runtime.mount({ ...project, pictures, requestHeaders, appearanceSettings });
+  await runtime.mount({ ...project, pictures, requestHeaders, actorId, appearanceSettings });
   const next = document.getElementById("next-page-scroller");
   if (next) next.scrollTop = scrollTop;
   // Someone working in an open dialog (writing a problem report) keeps their place: the
@@ -56,10 +57,11 @@ async function start() {
     const sessionRead = readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
     sessionRead.catch(() => {});
     await styles;
-    const { savedProject: { pictureHeaders, ...project }, get } = await sessionRead;
+    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor } = await sessionRead;
     await runtime.readRegions(project, get);
     pictures = createCardPictures({ headers: pictureHeaders });
     requestHeaders = { ...pictureHeaders };
+    actorId = verifiedActor;
     // Only an enrolled local Editor or Producer writes here; account sessions
     // write through live collaboration, which /next/ does not join yet.
     const context = project.headerContext;
@@ -73,7 +75,7 @@ async function start() {
         } }));
     }
     await runtime.loadStateStyles(project);
-    const settled = runtime.mount({ ...project, pictures, requestHeaders, appearanceSettings });
+    const settled = runtime.mount({ ...project, pictures, requestHeaders, actorId, appearanceSettings });
     savedProject = project;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
@@ -90,6 +92,7 @@ async function start() {
     pictures?.dispose();
     pictures = undefined;
     requestHeaders = undefined;
+    actorId = undefined;
     savedProject = undefined;
     delete frame.dataset.projectId;
     delete frame.dataset.revision;
