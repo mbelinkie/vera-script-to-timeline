@@ -12,6 +12,7 @@ import {
   resolveProjectRepositoryPath,
   summarizeCodeFiles,
 } from "./project-progress-lib.mjs";
+import { createGraphqlLimiter } from "./github-graphql-limit.mjs";
 
 
 function clone(value) {
@@ -723,4 +724,31 @@ test("fetchNativeDependencies does not verify an issue whose Project copies disa
   });
   assert.deepEqual(result.verified, []);
   assert.match(result.errors.join(), /declaration.*example\/roadmap#1|example\/roadmap#1.*declaration/i);
+});
+
+test("dependency reads batch 50 issues per GraphQL call and retry a rate-limited call", async () => {
+  const issues = Array.from({ length: 120 }, (_, index) => ({
+    status: "Ready", labels: ["type:implementation"], "queue Order": index + 1,
+    content: { type: "Issue", number: index + 1, title: `Issue ${index + 1}`,
+      url: `https://github.com/example/roadmap/issues/${index + 1}`, body: "## Dependencies\nNone" },
+  }));
+  const model = buildProgressModel(parseProjectItems({ totalCount: issues.length, items: issues }));
+  let calls = 0;
+  const slept = [];
+  const queryGraphql = async (query) => {
+    calls += 1;
+    if (calls === 1) throw Object.assign(new Error("Command failed"), { stderr: "gh: API rate limit already exceeded for user ID 1." });
+    const data = {};
+    for (const match of query.matchAll(/(i\d+): repository\(owner:"example",name:"roadmap"\) \{ issue\(number:(\d+)\)/g)) {
+      data[match[1]] = { issue: { url: `https://github.com/example/roadmap/issues/${match[2]}`, body: "## Dependencies\nNone",
+        blockedBy: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] } } };
+    }
+    return { data };
+  };
+  const graphqlLimit = createGraphqlLimiter({ sleep: async (ms) => { slept.push(ms); } });
+  const result = await fetchNativeDependencies("/fixture", [model], { queryGraphql, graphqlLimit });
+  assert.equal(calls, 4); // 3 batches (was 8 at 15 per batch) plus one retry
+  assert.deepEqual(slept, [2_000]);
+  assert.deepEqual(result.errors, []);
+  assert.equal(result.verified.length, 120);
 });
