@@ -501,11 +501,13 @@ test("one menu owner keeps the detached selection rect and dispatches only guard
   const scroller = new Element("scroller");
   scroller.getBoundingClientRect = () => ({ top: 0, bottom: 800 });
   const doc = { createElementNS: (_, tag) => new Element(tag), createTextNode: text => new Element("#text", text),
-    get activeElement() { return active; }, defaultView: { innerWidth: 1280, innerHeight: 800, navigator: { platform: "MacIntel" } },
+    get activeElement() { return active; }, defaultView: { innerWidth: 1280, innerHeight: 800, navigator: { platform: "MacIntel" },
+      addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout },
     getElementById: id => id === "next-page-scroller" ? scroller : null, addEventListener: (name, fn) => listeners.set(name, fn),
     removeEventListener: name => listeners.delete(name) };
   const root = { ownerDocument: doc, querySelectorAll: () => [] };
-  const edits = { writable: true, state: () => ({ document: selectionDoc }), leave() {},
+  const edits = { writable: true, state: () => ({ document: selectionDoc }), leave() {}, settled: async () => {},
+    holdBlurRefresh: () => () => {},
     visual: (...args) => calls.push(args) };
   const owner = mountVisualMenus({ root, frame, edits, savedDocument: selectionDoc, viewport: () => "1280x800" });
   const snapshot = captureSelection(selectionDoc, selected);

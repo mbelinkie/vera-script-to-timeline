@@ -355,7 +355,7 @@ export default {
     waitingRow.unattachedVisuals = [...(waitingRow.unattachedVisuals ?? []), {
       slotId: waitingId, version: 1, payload: { kind: "visual", payloadId: randomUUID(),
         pictureKind: "intentional_placeholder", source: { kind: "intentional_placeholder", text: "Z51 waiting fixture" },
-        sourceUsage: null, audioPolicy: "mute", framingPolicy: waitingRow.primaryVisualSequence.slots[0].payload.framingPolicy },
+        sourceUsage: null, audioPolicy: "mute", framingPolicy: waitingRow.primaryVisualSequence.slots[0].payload.framingPolicy ?? "contain" },
     }];
     await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
       clientRequestId: randomUUID(), document: copy });
