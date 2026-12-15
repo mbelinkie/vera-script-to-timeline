@@ -88,8 +88,10 @@ function success<T>(result: T | CoverageRefusalV2): T {
 }
 
 function refused(result: unknown, code: string, entityId?: string): void {
-  expect(isCoverageRefusalV2(result)).toBe(true);
-  expect(result).toMatchObject({ code, message: expect.any(String), ...(entityId ? { entityId } : {}) });
+  if (!isCoverageRefusalV2(result)) throw new Error(`Expected coverage refusal ${code}`);
+  expect(result).toMatchObject({ code, ...(entityId ? { entityId } : {}) });
+  expect(typeof result.message).toBe("string");
+  expect(result.message.length).toBeGreaterThan(0);
 }
 
 function apply(r: NarrationBlockV2, result: CoverageEditOutcomeV2, attached?: string): NarrationBlockV2 {
@@ -233,6 +235,35 @@ describe("direct coverage edits", () => {
     expect(normalizeCoverageV2(original)).toBeNull();
     expect(original).toEqual(before);
   });
+
+  it("refuses a range that would force a parent to resume twice", () => {
+    const r = row();
+    const original = withSlots(r, [
+      content(r, 200, picture(300)),
+      content(r, 201, picture(301), 2, id(200)),
+      content(r, 202, picture(302), 3, id(200)),
+      { id: id(205), kind: "return", parentSlotId: id(200), inpoint: anchor(r, 5), version: 1 },
+    ]);
+    valid(original);
+    const copy = structuredClone(original);
+    refused(setVisualRangeV2(original, id(201), token(original, 1), token(original, 1)), "RANGE_RETURN_ORPHANED", id(200));
+    expect(original).toEqual(copy);
+  });
+
+  it("normalizes neither a stale word anchor nor a missing return", () => {
+    const r = row();
+    const parent = content(r, 200, picture(300));
+    const child = content(r, 201, picture(301), 2, id(200));
+    const absentReturn = withSlots(r, [parent, child]);
+    expect(normalizeCoverageV2(absentReturn)).toBeNull();
+    refused(removeVisualV2(absentReturn, id(201)), "RANGE_SEQUENCE_UNRESOLVED", id(200));
+    const stale = withSlots(r, [parent, {
+      ...content(r, 202, picture(302), 3),
+      boundaryBefore: { kind: "spoken_word", anchor: { ...anchor(r, 3), tokenId: id(999) } },
+    }]);
+    expect(normalizeCoverageV2(stale)).toBeNull();
+    refused(setVisualRangeV2(stale, id(200), token(r, 1), token(r, 2)), "RANGE_SEQUENCE_UNRESOLVED", id(202));
+  });
 });
 
 describe("coverage helpers", () => {
@@ -293,5 +324,220 @@ describe("coverage helpers", () => {
     const missing = { ...r };
     delete missing.primaryVisualSequence;
     expect(placedVisualsAsUnattachedV2(missing)).toEqual([]);
+  });
+});
+
+function splice(r: NarrationBlockV2, at: number, count: number, additions: string[]): NarrationBlockV2 {
+  const tokens = [...r.tokens];
+  tokens.splice(at, count, ...words(additions, 5000));
+  return withTokens(r, tokens);
+}
+
+function reconcile(before: NarrationBlockV2, after: NarrationBlockV2,
+  reshaped = new Map<string, readonly string[]>()): NarrationBlockV2 {
+  const outcome = success(reconcileNarrationTextCoverageV2(before, after, reshaped));
+  const next = withSlots(after, outcome.slots, outcome.unattachedVisuals);
+  valid(next);
+  return next;
+}
+
+function rangedRow(): NarrationBlockV2 {
+  const r = row();
+  return withSlots(r, [
+    content(r, 12, camera()), content(r, 200, picture(300), 2), content(r, 13, camera("tight"), 6),
+  ]);
+}
+
+describe("reconcileNarrationTextCoverageV2", () => {
+  // Each expected string is a word-by-word independent ownership inventory.
+  // O is On Camera; V is the same visual, not just any picture.
+  it.each([
+    { label: "insert before", at: 1, count: 0, additions: ["new"], expected: "OOOVVVVOO" },
+    { label: "delete before", at: 0, count: 1, additions: [], expected: "OVVVVOO" },
+    { label: "replace before", at: 1, count: 1, additions: ["new", "word"], expected: "OOOVVVVOO" },
+    { label: "insert inside", at: 4, count: 0, additions: ["new"], expected: "OOVVVVVOO" },
+    { label: "delete inside", at: 4, count: 1, additions: [], expected: "OOVVVOO" },
+    { label: "replace inside", at: 4, count: 1, additions: ["new", "word"], expected: "OOVVVVVOO" },
+    { label: "insert after", at: 7, count: 0, additions: ["new"], expected: "OOVVVVOOO" },
+    { label: "delete after", at: 7, count: 1, additions: [], expected: "OOVVVVO" },
+    { label: "replace after", at: 7, count: 1, additions: ["new", "word"], expected: "OOVVVVOOO" },
+  ])("$label a covered range", ({ at, count, additions, expected }) => {
+    const original = rangedRow();
+    const copy = structuredClone(original);
+    valid(original);
+    const next = reconcile(original, splice(original, at, count, additions));
+    expect(owners(next)).toEqual([...expected].map(c => c === "V" ? id(200) : "OC"));
+    expect(slots(next).find(s => s.id === id(200))).toMatchObject({
+      payload: picture(300), boundaryBefore: { anchor: { tokenId: token(original, 2) } },
+    });
+    expect(slots(next).find(s => s.id === id(13))).toMatchObject({ payload: camera("tight") });
+    expect(next.unattachedVisuals).toEqual([]);
+    expect(original).toEqual(copy);
+  });
+
+  it("follows a reshaped first token, rather than another equal word", () => {
+    const original = rangedRow();
+    const after = splice(original, 2, 1, ["three", "again"]);
+    const next = reconcile(original, after, new Map([[token(original, 2), [token(after, 2), token(after, 3)]]]));
+    expect(owners(next)).toEqual([... "OOVVVVVOO"].map(c => c === "V" ? id(200) : "OC"));
+    expect(slots(next).find(s => s.id === id(200))).toMatchObject({
+      payload: picture(300), boundaryBefore: { anchor: { tokenId: token(after, 2), quotedWord: "three", anchorVersion: 2 } },
+    });
+  });
+
+  it("retains a visual whose start disappeared for explicit reattachment, preserving existing waiting pictures", () => {
+    const original = { ...rangedRow(), unattachedVisuals: [waiting(201)] };
+    valid(original);
+    const next = reconcile(original, splice(original, 2, 1, []));
+    expect(owners(next)).toEqual(Array(7).fill("OC"));
+    expect(next.unattachedVisuals).toEqual([waiting(201), { slotId: id(200), payload: picture(300), version: 1 }]);
+    expect(slots(next)).toHaveLength(1);
+    expect(slots(next)[0]).toMatchObject({ payload: camera("tight") });
+  });
+
+  it("keeps a single picture through clearing all words and giving the row narration again", () => {
+    const r = row();
+    const original = withSlots(r, [content(r, 200, picture(300))]);
+    const cleared = reconcile(original, withTokens(original, []));
+    expect(slots(cleared)).toEqual(slots(original));
+    const next = reconcile(cleared, withTokens(cleared, words(["new", "words"], 5000)));
+    expect(owners(next)).toEqual([id(200), id(200)]);
+    expect(slots(next)).toEqual(slots(original));
+  });
+
+  it("promotes the sole waiting picture when clearing all narration", () => {
+    const original = { ...row(), unattachedVisuals: [waiting(200)] };
+    const next = reconcile(original, withTokens(original, []));
+    expect(slots(next)).toEqual([content(next, 200, waiting(200).payload)]);
+    expect(next.unattachedVisuals).toEqual([]);
+  });
+
+  it("returns the same slots for unchanged spoken words", () => {
+    const original = rangedRow();
+    const next = success(reconcileNarrationTextCoverageV2(original, structuredClone(original), new Map()));
+    expect(next.slots).toBe(slots(original));
+    expect(next.unattachedVisuals).toEqual([]);
+  });
+
+  it("preserves the actual return cue when words change inside a cutaway over another visual", () => {
+    const r = row();
+    const original = withSlots(r, [
+      content(r, 200, picture(300)), content(r, 201, picture(301), 2, id(200)),
+      { id: id(205), kind: "return", parentSlotId: id(200), inpoint: anchor(r, 5), version: 1 },
+    ]);
+    valid(original);
+    const after = splice(original, 3, 1, ["new", "word"]);
+    const next = reconcile(original, after);
+    expect(owners(next)).toEqual([id(200), id(200), id(201), id(201), id(201), id(201), id(200), id(200), id(200)]);
+    expect(slots(next)[2]).toEqual(slots(original)[2]);
+    expect(slots(next)[1]).toEqual(slots(original)[1]);
+  });
+
+  it("preserves an On Camera return across an insertion before the cutaway", () => {
+    const r = { ...row(), unattachedVisuals: [waiting(200)] };
+    const original = apply(r, success(attachVisualV2(r, id(200), token(r, 2), token(r, 4))), id(200));
+    const next = reconcile(original, splice(original, 1, 0, ["new"]));
+    expect(owners(next)).toEqual([... "OOOVVVOOO"].map(c => c === "V" ? id(200) : "OC"));
+    expect(slots(next)[2]).toEqual(slots(original)[2]);
+  });
+
+  it("refuses sequence replacement, clearing multiple pictures, lost parent and lost return cue", () => {
+    const r = row();
+    const original = withSlots(r, [
+      content(r, 12, camera()), content(r, 200, picture(300), 1),
+      content(r, 201, picture(301), 3, id(200)),
+      { id: id(205), kind: "return", parentSlotId: id(200), inpoint: anchor(r, 5), version: 1 },
+    ]);
+    valid(original);
+    const copy = structuredClone(original);
+    const missing = { ...original };
+    delete missing.primaryVisualSequence;
+    refused(reconcileNarrationTextCoverageV2(original, missing, new Map()), "PRIMARY_SEQUENCE_MISSING");
+    refused(reconcileNarrationTextCoverageV2(original, { ...original, primaryVisualSequence: { ...original.primaryVisualSequence!, id: id(999) } }, new Map()), "PRIMARY_SEQUENCE_MISSING");
+    refused(reconcileNarrationTextCoverageV2(original, withTokens(original, []), new Map()), "RANGE_SEQUENCE_UNRESOLVED");
+    refused(reconcileNarrationTextCoverageV2(original, splice(original, 1, 1, []), new Map()), "RANGE_SEQUENCE_UNRESOLVED");
+    refused(reconcileNarrationTextCoverageV2(original, splice(original, 5, 1, []), new Map()), "RANGE_SEQUENCE_UNRESOLVED", id(205));
+    expect(original).toEqual(copy);
+  });
+});
+
+function redistributed(sources: NarrationBlockV2[], targets: NarrationBlockV2[]): NarrationBlockV2[] {
+  const result = success(redistributeCoverageV2(sources, targets));
+  const next = targets.map((target, i) => result[i] ? withSlots(target, result[i]) : target);
+  valid(...next);
+  return next;
+}
+
+describe("redistributeCoverageV2", () => {
+  it("splits a ranged visual with its first words, then joins without duplicating it", () => {
+    const original = rangedRow();
+    const copy = structuredClone(original);
+    valid(original);
+    const [left, right] = redistributed([original], [
+      withTokens(original, original.tokens.slice(0, 4)),
+      row(20, original.tokens.slice(4)),
+    ]);
+    expect(owners(left!)).toEqual(["OC", "OC", id(200), id(200)]);
+    expect(owners(right!)).toEqual(["OC", "OC", "OC", "OC"]);
+    expect(slots(right!)[0]).toMatchObject({ payload: camera("tight") });
+    expect(slots(left!)[1]).toMatchObject({ id: id(200), payload: picture(300), boundaryBefore: { anchor: anchor(left!, 2) } });
+    const [joined] = redistributed([left!, right!], [withTokens(left!, [...left!.tokens, ...right!.tokens])]);
+    expect(owners(joined!)).toEqual(["OC", "OC", id(200), id(200), "OC", "OC", "OC", "OC"]);
+    expect(slots(joined!).filter(s => s.kind === "content" && s.payload.kind === "visual")).toHaveLength(1);
+    expect(original).toEqual(copy);
+  });
+
+  it("carries an explicit camera framing into both rows with distinct identities", () => {
+    const r = row();
+    const original = withSlots(r, [content(r, 12, camera("tight"))]);
+    const [left, right] = redistributed([original], [
+      withTokens(original, original.tokens.slice(0, 3)), row(20, original.tokens.slice(3)),
+    ]);
+    expect(slots(left!)[0]).toEqual(slots(original)[0]);
+    expect(slots(right!)[0]).toMatchObject({
+      id: derivedCoverageIdV2(`${right!.primaryVisualSequence!.id}:carried:${id(12)}`),
+      payload: camera("tight"), relation: { kind: "base" },
+    });
+    expect(owners(left!)).toEqual(Array(3).fill("OC"));
+    expect(owners(right!)).toEqual(Array(5).fill("OC"));
+  });
+
+  it("reanchors a cutaway in its new row as an independent picture", () => {
+    const r = row();
+    const original = withSlots(r, [
+      content(r, 200, picture(300)), content(r, 201, picture(301), 2, id(200)),
+      { id: id(205), kind: "return", parentSlotId: id(200), inpoint: anchor(r, 5), version: 1 },
+    ]);
+    const [left, right] = redistributed([original], [
+      withTokens(original, original.tokens.slice(0, 2)), row(20, original.tokens.slice(2)),
+    ]);
+    expect(owners(left!)).toEqual([id(200), id(200)]);
+    expect(owners(right!)).toEqual([id(201), id(201), id(201), "OC", "OC", "OC"]);
+    expect(slots(right!)[0]).toMatchObject({ id: id(201), relation: { kind: "base" }, boundaryBefore: { kind: "row_start" }, payload: picture(301), version: 2 });
+  });
+
+  it("preserves a previously wordless row and fills a newly empty target with its own camera", () => {
+    const source = row();
+    const empty = row(20, []);
+    const stored = withSlots(empty, [content(empty, 200, picture(300))]);
+    const targets = [withTokens(source, []), row(30, source.tokens)];
+    const result = success(redistributeCoverageV2([source, stored], [...targets, stored]));
+    expect(result[0]).toEqual(emptyRowCoverageV2(source.primaryVisualSequence!.id));
+    expect(result[2]).toBeNull();
+    const next = targets.map((r, i) => withSlots(r, result[i]!));
+    // The helper's default order key is only unique for two rows; the third
+    // target has an explicit later key in this three-row document.
+    valid(...next, { ...stored, orderKey: "a2" });
+  });
+
+  it("returns null where sources have no sequence; refuses missing targets, lost words and unresolved sources", () => {
+    const original = rangedRow();
+    const missing = { ...original };
+    delete missing.primaryVisualSequence;
+    expect(redistributeCoverageV2([missing], [missing])).toEqual([null]);
+    refused(redistributeCoverageV2([original], [missing]), "PRIMARY_SEQUENCE_MISSING", original.id);
+    refused(redistributeCoverageV2([original], [withTokens(original, original.tokens.slice(3))]), "RANGE_OUTSIDE_ROW");
+    const invalid = withSlots(original, [{ ...content(original, 200, picture(300)), playoutPolicy: "complete_logged_clip" }]);
+    refused(redistributeCoverageV2([invalid], [original]), "RANGE_SEQUENCE_UNRESOLVED", id(200));
   });
 });
