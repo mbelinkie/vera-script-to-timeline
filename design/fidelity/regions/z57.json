@@ -75,61 +75,15 @@
         "1024x768"
       ],
       "design": {
-        "selector": "[data-smenu=\"nrq30\"]",
-        "window": {
-          "width": 1600,
-          "height": 1000
-        },
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "role": "button",
-              "name": "1024 × 768",
-              "nth": 0
-            },
-            "viewport": "1024x768"
-          },
-          {
-            "action": "focus",
-            "target": {
-              "selector": "[data-rowmenu=\"nrq30\"]"
-            }
-          },
-          {
-            "action": "press",
-            "key": "Enter"
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-cmt-rm-item=\"stash\"]"
-            }
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-stash-btn]"
-            }
-          },
-          {
-            "action": "focus",
-            "target": {
-              "selector": "[data-more=\"nrq30\"]"
-            }
-          },
-          {
-            "action": "press",
-            "key": "Enter"
-          }
-        ]
+        "selector": "[data-smenu=\"nrq30\"]"
       },
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "[data-smenu]"
       },
-      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document. Source replays Stash of nrq30 rather than relying on s19 in the contribution state; verify in phase 4."
+      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document. Source replays Stash of nrq30 rather than relying on s19 in the contribution state. The named state waits on the frame before replaying the real controls.",
+      "state": "s03.z57-stash-saved-row-menu"
     },
     {
       "id": "s03.dfz-z57-stash.note-menu",
@@ -145,38 +99,7 @@
         "1024x768"
       ],
       "design": {
-        "selector": "[data-smenu=\"sn1\"]",
-        "window": {
-          "width": 1600,
-          "height": 1000
-        },
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "role": "button",
-              "name": "1024 × 768",
-              "nth": 0
-            },
-            "viewport": "1024x768"
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-stash-btn]"
-            }
-          },
-          {
-            "action": "focus",
-            "target": {
-              "selector": "[data-more=\"sn1\"]"
-            }
-          },
-          {
-            "action": "press",
-            "key": "Enter"
-          }
-        ]
+        "selector": "[data-smenu=\"sn1\"]"
       },
       "app": {
         "state": "next-project",
@@ -196,7 +119,8 @@
           }
         ]
       },
-      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document."
+      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document.",
+      "state": "s03.z57-stash-note-menu"
     },
     {
       "id": "s03.dfz-z57-stash.note-with-footage-menu",
@@ -212,38 +136,7 @@
         "1024x768"
       ],
       "design": {
-        "selector": "[data-smenu=\"sn2\"]",
-        "window": {
-          "width": 1600,
-          "height": 1000
-        },
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "role": "button",
-              "name": "1024 × 768",
-              "nth": 0
-            },
-            "viewport": "1024x768"
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-stash-btn]"
-            }
-          },
-          {
-            "action": "focus",
-            "target": {
-              "selector": "[data-more=\"sn2\"]"
-            }
-          },
-          {
-            "action": "press",
-            "key": "Enter"
-          }
-        ]
+        "selector": "[data-smenu=\"sn2\"]"
       },
       "app": {
         "state": "next-project",
@@ -263,7 +156,8 @@
           }
         ]
       },
-      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document."
+      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document.",
+      "state": "s03.z57-stash-note-with-footage-menu"
     },
     {
       "id": "s03.dfz-z57-stash.clip-menu",
@@ -279,38 +173,7 @@
         "1024x768"
       ],
       "design": {
-        "selector": "[data-smenu=\"sc1\"]",
-        "window": {
-          "width": 1600,
-          "height": 1000
-        },
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "role": "button",
-              "name": "1024 × 768",
-              "nth": 0
-            },
-            "viewport": "1024x768"
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-stash-btn]"
-            }
-          },
-          {
-            "action": "focus",
-            "target": {
-              "selector": "[data-more=\"sc1\"]"
-            }
-          },
-          {
-            "action": "press",
-            "key": "Enter"
-          }
-        ]
+        "selector": "[data-smenu=\"sc1\"]"
       },
       "app": {
         "state": "next-project",
@@ -330,7 +193,8 @@
           }
         ]
       },
-      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document."
+      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document.",
+      "state": "s03.z57-stash-clip-menu"
     },
     {
       "id": "s03.dfz-z57-stash.saved-row-chooser",
@@ -346,67 +210,15 @@
         "1024x768"
       ],
       "design": {
-        "selector": "[data-place]",
-        "window": {
-          "width": 1600,
-          "height": 1000
-        },
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "role": "button",
-              "name": "1024 × 768",
-              "nth": 0
-            },
-            "viewport": "1024x768"
-          },
-          {
-            "action": "focus",
-            "target": {
-              "selector": "[data-rowmenu=\"nrq30\"]"
-            }
-          },
-          {
-            "action": "press",
-            "key": "Enter"
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-cmt-rm-item=\"stash\"]"
-            }
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-stash-btn]"
-            }
-          },
-          {
-            "action": "focus",
-            "target": {
-              "selector": "[data-more=\"nrq30\"]"
-            }
-          },
-          {
-            "action": "press",
-            "key": "Enter"
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-smenu=\"nrq30\"] [data-sact=\"place\"]"
-            }
-          }
-        ]
+        "selector": "[data-place]"
       },
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "[data-place]"
       },
-      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document. Source replays Stash of nrq30 rather than relying on s19 in the contribution state; verify in phase 4."
+      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document. Source replays Stash of nrq30 rather than relying on s19 in the contribution state. The named state waits on the frame before replaying the real controls.",
+      "state": "s03.z57-stash-saved-row-chooser"
     },
     {
       "id": "s03.dfz-z57-stash.copy-chooser",
@@ -422,67 +234,15 @@
         "1024x768"
       ],
       "design": {
-        "selector": "[data-place]",
-        "window": {
-          "width": 1600,
-          "height": 1000
-        },
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "role": "button",
-              "name": "1024 × 768",
-              "nth": 0
-            },
-            "viewport": "1024x768"
-          },
-          {
-            "action": "focus",
-            "target": {
-              "selector": "[data-rowmenu=\"nrq30\"]"
-            }
-          },
-          {
-            "action": "press",
-            "key": "Enter"
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-cmt-rm-item=\"stash\"]"
-            }
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-stash-btn]"
-            }
-          },
-          {
-            "action": "focus",
-            "target": {
-              "selector": "[data-more=\"nrq30\"]"
-            }
-          },
-          {
-            "action": "press",
-            "key": "Enter"
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-smenu=\"nrq30\"] [data-sact=\"copy\"]"
-            }
-          }
-        ]
+        "selector": "[data-place]"
       },
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "[data-place]"
       },
-      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document. Source replays Stash of nrq30 rather than relying on s19 in the contribution state; verify in phase 4."
+      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document. Source replays Stash of nrq30 rather than relying on s19 in the contribution state. The named state waits on the frame before replaying the real controls.",
+      "state": "s03.z57-stash-copy-chooser"
     },
     {
       "id": "s03.dfz-z57-stash.note-with-descendants-chooser",
@@ -498,44 +258,7 @@
         "1024x768"
       ],
       "design": {
-        "selector": "[data-place]",
-        "window": {
-          "width": 1600,
-          "height": 1000
-        },
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "role": "button",
-              "name": "1024 × 768",
-              "nth": 0
-            },
-            "viewport": "1024x768"
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-stash-btn]"
-            }
-          },
-          {
-            "action": "focus",
-            "target": {
-              "selector": "[data-more=\"sn2\"]"
-            }
-          },
-          {
-            "action": "press",
-            "key": "Enter"
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-smenu=\"sn2\"] [data-sact=\"place\"]"
-            }
-          }
-        ]
+        "selector": "[data-place]"
       },
       "app": {
         "state": "next-project",
@@ -561,7 +284,8 @@
           }
         ]
       },
-      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document."
+      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document.",
+      "state": "s03.z57-stash-note-with-descendants-chooser"
     },
     {
       "id": "s03.dfz-z57-stash.clip-chooser",
@@ -577,44 +301,7 @@
         "1024x768"
       ],
       "design": {
-        "selector": "[data-place]",
-        "window": {
-          "width": 1600,
-          "height": 1000
-        },
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "role": "button",
-              "name": "1024 × 768",
-              "nth": 0
-            },
-            "viewport": "1024x768"
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-stash-btn]"
-            }
-          },
-          {
-            "action": "focus",
-            "target": {
-              "selector": "[data-more=\"sc1\"]"
-            }
-          },
-          {
-            "action": "press",
-            "key": "Enter"
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-smenu=\"sc1\"] [data-sact=\"place\"]"
-            }
-          }
-        ]
+        "selector": "[data-place]"
       },
       "app": {
         "state": "next-project",
@@ -640,7 +327,8 @@
           }
         ]
       },
-      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document."
+      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document.",
+      "state": "s03.z57-stash-clip-chooser"
     },
     {
       "id": "s03.dfz-z57-stash.saved-row-provenance",
@@ -656,51 +344,15 @@
         "1024x768"
       ],
       "design": {
-        "selector": "[data-r32from]",
-        "window": {
-          "width": 1600,
-          "height": 1000
-        },
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "role": "button",
-              "name": "1024 × 768",
-              "nth": 0
-            },
-            "viewport": "1024x768"
-          },
-          {
-            "action": "focus",
-            "target": {
-              "selector": "[data-rowmenu=\"nrq30\"]"
-            }
-          },
-          {
-            "action": "press",
-            "key": "Enter"
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-cmt-rm-item=\"stash\"]"
-            }
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-stash-btn]"
-            }
-          }
-        ]
+        "selector": "[data-r32from=\"nrq30\"]"
       },
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "[data-r32from]"
       },
-      "note": "Pending actual both-size evidence; Candidate only: r32From is recorded when a removed row carried a real section title. Verify actual heading/side panel state during lift, not assumed."
+      "note": "Pending actual both-size evidence; Candidate only: r32From is recorded when a removed row carried a real section title. Verify actual heading/side panel state during lift, not assumed.",
+      "state": "s03.z57-stash-saved-row-provenance"
     }
   ]
 }
