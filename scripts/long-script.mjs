@@ -65,6 +65,34 @@ export function check(result) {
   }
 }
 
+// Diagnostic only, after every budget measurement: one more traced load, summarised so a
+// miss can be traced to its cause. It never feeds the budgets (events is restored).
+async function diagnoseLoad(page, cdp, events, host, projectId, size) {
+  const before = events.length;
+  try {
+    await cdp.send("Tracing.start", { categories: "devtools.timeline" });
+    await page.goto(host.origin + "/next/?project=" + projectId);
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await page.waitForFunction(() => globalThis.dfPainted !== undefined);
+    const complete = new Promise(resolve => cdp.once("Tracing.tracingComplete", resolve));
+    await cdp.send("Tracing.end");
+    await complete;
+    const totals = {};
+    for (const e of events.slice(before)) {
+      if (e.ph === "X" && e.dur) totals[e.name] = (totals[e.name] ?? 0) + e.dur / 1000;
+    }
+    const top = Object.entries(totals).sort((a, b) => b[1] - a[1]).slice(0, 14)
+      .map(([name, ms]) => name + "=" + ms.toFixed(0) + "ms").join(" ");
+    const counts = await page.evaluate(() => ({
+      elements: document.getElementsByTagName("*").length, sheets: document.styleSheets.length,
+      adopted: document.adoptedStyleSheets.length, painted: globalThis.dfPainted,
+    }));
+    console.log(size, "load diagnostic (traced, not scored)", JSON.stringify(counts), top);
+  } catch (error) {
+    console.log(size, "load diagnostic failed:", error.message);
+  } finally { events.length = before; }
+}
+
 async function run(browser, host, session, size) {
   const script = longScript(size);
   const { projectId, title } = script;
@@ -144,6 +172,7 @@ async function run(browser, host, session, size) {
   // Exercise the retained input handler, including its saved-text basis.
   await page.keyboard.press("x");
   await saved(row.text + "x");
+  if (process.env.DF_LOAD_DIAGNOSTIC) await diagnoseLoad(page, cdp, events, host, projectId, size);
   await page.close();
   if (process.env.DF_TRACE) await writeFile(process.env.DF_TRACE + size + ".json", JSON.stringify(events));
   const result = { preserved, first: Math.min(...firstLoads), firstLoads, ...metrics(events, word.length, frames, passes) };
