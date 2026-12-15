@@ -278,6 +278,132 @@ async function structural(next, page, copyId, row, original) {
   await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, pasted[first + 1].id);
 }
 
+// Use a separate tab of the disposable copy: terminal conflict must not
+// contaminate the original seed or allow a stale tab to overwrite the head.
+async function saveIntegrity(next, page, origin, copyId) {
+  const probe = await next.context().newPage();
+  const path = `/authoring/projects/${copyId}/document`;
+  const pattern = "**" + path;
+  try {
+    await probe.goto(origin + "/next/?project=" + copyId);
+    await probe.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+    let head = await headOf(page, copyId);
+    const row = head.document.activeDraft.blocks.find(block => block.type === "narration" &&
+      block.state === "active" && !block.plainDirection && block.text.length > 20);
+    assert.ok(row, "eligible ordinary narration for save fault");
+    const puts = [];
+    let committed;
+    const loseReceipt = async route => {
+      if (route.request().method() !== "PUT") return route.continue();
+      puts.push(route.request().postDataJSON());
+      if (puts.length !== 1) return route.continue();
+      // The server really commits the first request; only its reply is lost.
+      const receipt = await route.fetch();
+      assert.ok(receipt.ok(), "initial real PUT must succeed");
+      committed = await receipt.json();
+      await route.abort("failed");
+    };
+    await probe.route(pattern, loseReceipt);
+    await caretAt(probe, row.id, row.text.length);
+    await probe.keyboard.insertText(" retry");
+    await settledAs(probe, row.id, row.text + " retry");
+    await probe.unroute(pattern, loseReceipt);
+    assert.equal(puts.length, 2, "one idle retry, without another edit");
+    assert.deepEqual(puts[1], puts[0], "exact mutation identity, revision and document");
+    head = await headOf(page, copyId);
+    assert.equal(head.revision, committed.revision, "replay must not advance the server twice");
+    assert.deepEqual(head.document, puts[0].document);
+
+    // Another enrolled tab advances the real head before the stale writer saves.
+    const external = await fixture(page, "/authoring/command", "POST", { document: head.document,
+      command: { kind: "edit_narration_text", rowId: row.id, startOffset: row.text.length + 6,
+        endOffset: row.text.length + 6, insertedText: " external", editId: randomUUID() } });
+    assert.equal(external.ok, true);
+    await fixture(page, path, "PUT", { expectedRevision: head.revision, clientMutationId: randomUUID(), document: external.document });
+    const advanced = await headOf(page, copyId);
+    const conflictPuts = [], conflictCommands = [];
+    await probe.route(pattern, route => {
+      if (route.request().method() === "PUT") conflictPuts.push(route.request().postDataJSON());
+      return route.continue();
+    });
+    await probe.route("**/authoring/command", route => {
+      if (route.request().method() === "POST") conflictCommands.push(route.request().postDataJSON());
+      return route.continue();
+    });
+    await probe.keyboard.insertText(" stale");
+    await probe.waitForFunction(() => globalThis.z50Edits()?.save === "conflict");
+    assert.equal(await probe.evaluate(() => globalThis.z50Edits().writable), false);
+    assert.equal(await probe.evaluate(() => !globalThis.dispatchEvent(new Event("beforeunload", { cancelable: true }))), true);
+    await probe.keyboard.insertText(" refused");
+    await probe.keyboard.press("ControlOrMeta+z");
+    await probe.keyboard.press("ControlOrMeta+Shift+z");
+    await probe.waitForTimeout(1500); // exceed the one-second idle retry interval
+    assert.equal(conflictPuts.length, 1);
+    assert.equal(conflictCommands.length, 1);
+    assert.deepEqual(await headOf(page, copyId), advanced);
+  } finally {
+    await probe.close({ runBeforeUnload: false });
+  }
+}
+
+// D135: only model-cleared narration may be restored by text. While the
+// original editor is focused, the host's actual command retains picture IDs.
+// After a remount this visual-only row has no prose mount; Undo still restores
+// its exact original document, but a new editable visual-only UI is not added.
+async function clearedWriting(next, page, origin, copyId) {
+  const probe = await next.context().newPage();
+  try {
+    const original = await headOf(page, copyId);
+    const row = original.document.activeDraft.blocks.find(block => block.type === "narration" &&
+      block.state === "active" && !block.plainDirection && block.text &&
+      !block.attachedFootage && !block.notes?.length && !block.overlayEvents?.length &&
+      !block.annotations?.length && !block.performanceBeats?.length &&
+      block.primaryVisualSequence?.slots.filter(slot => slot.kind === "content" &&
+        slot.payload.kind === "visual" && slot.payload.pictureKind === "image").length >= 2 &&
+      block.primaryVisualSequence.slots.every(slot => slot.kind !== "content" ||
+        slot.playoutPolicy === "match_structural_interval" &&
+        (slot.payload.kind === "visual" && slot.payload.pictureKind === "image" ||
+         slot.payload.kind === "on_camera" && slot.payload.presenterChoiceId === null)));
+    assert.ok(row, "seed needs a model-eligible multi-picture narration row");
+    await probe.goto(origin + "/next/?project=" + copyId);
+    await probe.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+    await probe.evaluate(async id => {
+      globalThis.z50Edits = (await import("/next/app.js")).currentEdits;
+      const prose = document.querySelector(`[data-prose="${id}"]`);
+      prose.focus();
+      const range = document.createRange();
+      range.selectNodeContents(prose);
+      document.getSelection().removeAllRanges();
+      document.getSelection().addRange(range);
+    }, row.id);
+    await probe.keyboard.press("Backspace");
+    await probe.waitForFunction(id => {
+      const state = globalThis.z50Edits();
+      const row = state.document.activeDraft.blocks.find(block => block.id === id);
+      return state.save === "saved" && row.type === "visual_only" && !!row.clearedNarration;
+    }, row.id);
+    const cleared = await headOf(page, copyId);
+    const clearedRow = cleared.document.activeDraft.blocks.find(block => block.id === row.id);
+    assert.equal(await focusedRow(probe), row.id);
+    await probe.keyboard.insertText("New narration");
+    await settledAs(probe, row.id, "New narration");
+    const restored = await headOf(page, copyId);
+    const restoredRow = restored.document.activeDraft.blocks.find(block => block.id === row.id);
+    assert.equal(restoredRow.type, "narration");
+    assert.deepEqual(restoredRow.unattachedVisuals.map(visual => [visual.slotId, visual.payload.payloadId]),
+      clearedRow.clearedNarration.slots.map(slot => [slot.id, slot.visualId]));
+    assert.deepEqual(restored.document.activeDraft.blocks.filter(block => block.id !== row.id),
+      original.document.activeDraft.blocks.filter(block => block.id !== row.id));
+    await act(probe, () => probe.locator("#next-z11-row2 [data-undo]").click());
+    assert.deepEqual((await headOf(page, copyId)).document, cleared.document);
+    await probe.waitForFunction(id => !document.querySelector(`[data-prose="${id}"]`), row.id);
+    await act(probe, () => probe.locator("#next-z11-row2 [data-undo]").click());
+    assert.deepEqual((await headOf(page, copyId)).document, original.document);
+  } finally {
+    await probe.close({ runBeforeUnload: false });
+  }
+}
+
 export default {
   id: "z50-typing",
   async afterLoad({ next }) {
@@ -376,6 +502,8 @@ export default {
     await replacementRanges(next, page, copyId, row, original);
     await rapidComposition(next, page, copyId, row, original);
     await structural(next, page, copyId, row, original);
+    await clearedWriting(next, page, origin, copyId);
+    await saveIntegrity(next, page, origin, copyId);
     await next.goto(origin + "/next/?project=" + seed.document.projectId);
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
   },

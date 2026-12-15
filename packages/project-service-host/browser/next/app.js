@@ -44,6 +44,7 @@ async function start() {
     frame.dataset.state = "loading";
     status.textContent = "Loading project…";
   }
+  let scriptWriter;
   try {
     await loadStyles(document, runtime.prepare());
     if (projectId === null) return;
@@ -57,12 +58,14 @@ async function start() {
     // write through live collaboration, which /next/ does not join yet.
     const context = project.headerContext;
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
-      edits.attach(createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
+      scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
         onChange: state => {
           frame.dataset.revision = String(state.revision);
           frame.dataset.save = state.save;
           edits.changed();
-        } }));
+        } });
+      edits.attach(scriptWriter);
+      addEventListener("pagehide", event => { if (!event.persisted) scriptWriter.dispose(); });
     }
     await runtime.loadStateStyles(project);
     const settled = runtime.mount({ ...project, pictures, requestHeaders });
@@ -76,6 +79,7 @@ async function start() {
     addEventListener("beforeunload", event => { if (edits.state() && (edits.state().save !== "saved" || edits.hasRetainedInput())) event.preventDefault(); });
   } catch {
     // A real teardown, not a remount: regions also release what outlives remounts.
+    scriptWriter?.dispose();
     try { runtime.close(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }
     pictures?.dispose();
     pictures = undefined;

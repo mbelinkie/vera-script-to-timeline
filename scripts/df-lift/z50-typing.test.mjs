@@ -264,3 +264,40 @@ for (const operation of ["undo", "redo"]) {
     assert.deepEqual(s.writes, [["created", "ld", "xld"]]);
   });
 }
+
+test("model-cleared narration keeps the focused prose alive for immediate retyping", async () => {
+  globalThis.CSS ??= { escape: value => value };
+  const prose = { textContent: "" };
+  const document = { activeElement: prose, querySelector: () => prose };
+  let mounts = 0;
+  const status = {};
+  const edits = createEdits({ document, status, remount: async () => { mounts += 1; } });
+  const row = { type: "visual_only", id: "source", clearedNarration: { id: "sequence" } };
+  edits.attach({
+    read: () => ({ writable: true, document: { activeDraft: { blocks: [row] } } }),
+    edit: async () => ({ ok: true, row, caret: 0 }),
+    settled: async () => {},
+  });
+  assert.equal((await edits.type("source", "old", "")).ok, true);
+  assert.equal(mounts, 0);
+  assert.equal(edits.hasRetainedInput(), false);
+});
+
+test("refused ordinary input remains copyable and does not restore focus to a stale row", async () => {
+  globalThis.CSS ??= { escape: value => value };
+  const field = {}, prose = { textContent: "attempted", focus() { assert.fail("must not steal focus"); } };
+  const document = { activeElement: field, querySelector: () => prose };
+  const status = {};
+  let mounts = 0;
+  const edits = createEdits({ document, status, remount: async (_model, restore) => { mounts += 1; await restore(); } });
+  edits.attach({
+    read: () => ({ writable: true, message: "Refused.", document: {} }),
+    edit: async () => ({ ok: false, message: "Refused." }),
+    settled: async () => {},
+  });
+  assert.equal((await edits.type("source", "old", "attempted")).ok, false);
+  assert.equal(mounts, 1);
+  assert.equal(document.activeElement, field);
+  assert.equal(edits.hasRetainedInput(), true);
+  assert.match(status.textContent, /attempted/u);
+});
