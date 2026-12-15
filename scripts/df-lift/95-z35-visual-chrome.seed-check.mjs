@@ -181,7 +181,10 @@ async function assertChrome(next, saved, expected, viewport) {
           node.getAttribute("data-next-card-owner") !== "z35" ? [{
             slot: node.getAttribute("data-next-card-slot"),
             gap: direct[index - 1]?.getAttribute("data-z35-card-gap") ?? null,
-            height: direct[index - 1]?.getBoundingClientRect().height ?? null,
+            // The gap is 10 CSS px; r36's document-body zoom (&text=small, DF-34)
+            // scales its rendered box, so divide that scale back out.
+            height: direct[index - 1] ? Math.round(direct[index - 1].getBoundingClientRect().height /
+              (direct[index - 1].currentCSSZoom || 1) * 1000) / 1000 : null,
           }] : []),
         name: cell.parentElement.querySelector("[data-rowmenu]")?.getAttribute("aria-label")
           ?.match(/^Row actions for (“.*”): /)?.[1] ?? null,
