@@ -207,13 +207,17 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }
       : event.key === "ArrowDown" ? (index + 1) % items.length : index <= 0 ? items.length - 1 : index - 1;
     items[next].focus();
   };
+  // r36 onScroll closes an open menu when the script scrolls, rather than leave it floating.
+  const scroll = (event) => { if (open && !open.node.contains(event.target)) close(false); };
   document.addEventListener("click", click);
   document.addEventListener("pointerdown", pointerdown, true);
   document.addEventListener("keydown", keydown);
+  document.addEventListener("scroll", scroll, true);
   return () => {
     close(false);
     document.removeEventListener("click", click);
     document.removeEventListener("pointerdown", pointerdown, true);
     document.removeEventListener("keydown", keydown);
+    document.removeEventListener("scroll", scroll, true);
   };
 }
