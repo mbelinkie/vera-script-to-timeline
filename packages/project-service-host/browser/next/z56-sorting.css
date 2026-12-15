@@ -1,3 +1,10 @@
+/* In both r36 Sorting layouts the gallery places the window 1/16 CSS px
+   above a whole pixel. Preserve that origin for text and rounded borders
+   across the toolbar, list and status without moving individual controls. */
+#next-frame:has(> #next-sort-toolbar) {
+  margin-top: -0.0625px;
+}
+
 /* r36's style-hover and style-focus for the Sorting list (S03 Integrated Authoring r36.dc.html, lines 524-560). */
 #next-sort-body [data-osechandle]:hover,
 #next-sort-body [data-ocollapse]:hover {

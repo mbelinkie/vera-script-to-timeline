@@ -30,6 +30,8 @@ async function assertSorting(page, viewport) {
   assert.equal(await page.locator("#next-sort-toolbar").count(), 1);
   assert.equal(await page.locator("#next-sort-status").count(), 1);
   assert.equal(await page.locator("#next-footer").evaluate(node => getComputedStyle(node).display), "none");
+  assert.equal(await page.locator("#next-footer").boundingBox(), null);
+  assert.equal(await page.locator("#next-sort-status").evaluate(node => getComputedStyle(node).boxShadow), "none");
   assert.match(await page.locator("#next-z11-row2 [data-oback]").innerText(), /Back to script/u);
   assert.match(await page.locator("#next-sort-toolbar").innerText(), /No changes yet/u);
   const sections = await savedSections(page);
