@@ -207,10 +207,12 @@ it("opens a saved discussion, keeps a draft, and posts a real reply at both size
       const submitted = writes.map(({ method, url, body }, index) => {
         expect(method).toBe("POST");
         expect(new URL(url).pathname).toBe(commentPath + "/operations");
-        expect(body).toMatchObject({ expectedCommentRevision: 4 + index,
-          clientMutationId: expect.any(String), operation: { kind: "reply", threadId: text,
-            messageId: expect.any(String), body: expectedMessages[index + 2], mentionActorIds: [] } });
-        return body as CommentPayload;
+        const payload = body as CommentPayload;
+        expect(payload).toMatchObject({ expectedCommentRevision: 4 + index,
+          operation: { kind: "reply", threadId: text, body: expectedMessages[index + 2], mentionActorIds: [] } });
+        expect(payload.clientMutationId).toBeTypeOf("string");
+        expect(payload.operation?.messageId).toBeTypeOf("string");
+        return payload;
       });
       const postedIds = submitted.map(body => body.operation!.messageId);
       expect(new Set(submitted.map(body => body.clientMutationId)).size).toBe(3);
