@@ -488,12 +488,18 @@ test("selected Extras fixture is isolated, cached and fails closed", async () =>
   await assert.rejects(assertReceipt(fake({ ...selected, digest: "wrong" }), "selected", selected));
 });
 
-test("Extras populated plan is opt-in only and pending declaration still refuses comparison", () => {
-  const few = { id: "tl1107.dfz-z68-extras.few", app: { state: "next-project" } };
-  const empty = { ...few, id: "tl1107.dfz-z68-extras.empty" };
-  assert.equal(typeof resolveState(few, [extrasHook]).provisionFixture, "function");
-  assert.equal(resolveState(empty, [extrasHook]).provisionFixture, undefined);
-  assert.equal(resolveState({ ...few, app: { ...few.app, unreachable: "The shared seed contains no Extras." } }, [extrasHook]), null);
+test("Extras manifest regions stay pending and only the populated one selects the saved fixture", async () => {
+  const { regions } = (await loadFidelityInputs()).regions;
+  const hooks = await discoverStateHooks();
+  for (const name of ["empty", "few"]) {
+    const r = regions.find(item => item.id === "tl1107.dfz-z68-extras." + name);
+    assert.equal(r.status, "pending");
+    assert.deepEqual(r.viewports, sizes);
+    const plan = resolveState(r, hooks);
+    assert.ok(plan, r.id);
+    assert.equal(typeof plan.provisionFixture, name === "few" ? "function" : "undefined", r.id);
+  }
+  assert.equal(typeof resolveState(regions.find(r => r.id.endsWith("z68-extras.few")), [extrasHook]).provisionFixture, "function");
 });
 
 test("selection measurement routes Viewer and invalid states only through a real Viewer role", async () => {

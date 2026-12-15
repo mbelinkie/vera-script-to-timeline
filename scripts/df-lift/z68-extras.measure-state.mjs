@@ -4,9 +4,7 @@ import { provisionZ68Fixture } from "./z68-extras-fixture.mjs";
 export const stateHook = {
   matches: region => /^tl1107\.dfz-z68-extras\.(empty|few)$/u.test(region.id),
   plan(region) {
-    // The manifest continues to refuse populated comparisons until phase 3
-    // enables the real saved-project proof. The shared seed is always empty.
-    if (region.app.unreachable !== undefined) return null;
+    // The shared seed is always empty; the populated state uses its own saved project.
     const few = region.id.endsWith(".few");
     const template = few ? "z68-extras-few" : "z68-extras-empty";
     return {
