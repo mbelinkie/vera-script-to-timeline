@@ -1,0 +1,358 @@
+import { mountVerifiedFootagePlayer } from "../footage-player.js";
+import { ownedLibraryCard } from "./z41-library-footage.js";
+import { createLibraryMediaRead } from "./z55-library-media.js";
+import { commitVerifiedTrim, createTrimModel, trimKey, verifiedDescription } from "./z55-library-trim-model.js";
+
+export function previewTarget(target, root, keyboard = false) {
+  if (keyboard) return target === root;
+  if (target.closest("[data-fthumb], [data-ftitle]")) return true;
+  return !target.closest("button, input, select, textarea, a, [role=button]:not([data-z41-card]), [data-flab], [data-fpill], [data-fplace]");
+}
+
+// One player per mounted Library. Actual card objects, not DOM identity strings,
+// select the exact authenticated catalog request.
+export function mountLibraryPlayer(ctx) {
+  const list = ctx.slots.get("libraryFootage");
+  const saved = ctx.savedProject;
+  if (!list || !saved?.actorId || !saved.requestHeaders) return;
+  const doc = ctx.document, view = doc.defaultView;
+  const projectId = saved.project.projectId;
+  let current;
+  let browserStorage;
+  try { browserStorage = view.localStorage; } catch { /* session-only trim */ }
+  const session = new Map();
+  // A completed edit still being verified, by trim key. It outlives its player.
+  const saving = new Map();
+  let persistent = Boolean(browserStorage);
+  const storage = {
+    getItem(key) {
+      if (session.has(key)) return session.get(key);
+      try { return browserStorage?.getItem(key) ?? null; } catch { persistent = false; return null; }
+    },
+    setItem(key, value) {
+      session.set(key, value);
+      try { browserStorage?.setItem(key, value); } catch { persistent = false; }
+    },
+  };
+  const canTrim = ["producer", "editor"].includes(saved.headerContext?.role);
+  function close(restore = true) {
+    const old = current;
+    if (!old) return;
+    current = null;
+    old.abort.abort();
+    if (!old.saving) old.model?.cancel();
+    old.transport?.clear();
+    old.panel.remove();
+    if (restore && old.opener?.isConnected) old.opener.focus();
+  }
+  function activate(event) {
+    const root = event.target?.closest?.("[data-z55-preview]");
+    if (!root || !list.contains(root) || root.hasAttribute("data-z40-hidden") ||
+        (event.type === "keydown" && event.key !== "Enter") ||
+        !previewTarget(event.target, root, event.type === "keydown")) return;
+    const card = ownedLibraryCard(root);
+    if (!card || !saved.libraryFootage.cards.includes(card)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    close(false);
+    const key = trimKey(saved.actorId, projectId, card);
+    if (!key) return;
+    const panel = doc.createElement("section");
+    panel.className = "z55-player";
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", "Clip player");
+    panel.tabIndex = -1;
+    const state = { panel, root, opener: root.querySelector("[data-ftitle]"), abort: new AbortController(), card };
+    current = state;
+    const read = createLibraryMediaRead({ requestHeaders: saved.requestHeaders, actorId: saved.actorId, role: saved.headerContext?.role, projectId, card });
+    const alive = () => current === state && !state.abort.signal.aborted;
+    function node(tag, cls, text, parent = panel) {
+      const n = doc.createElement(tag);
+      if (cls) n.className = cls;
+      if (text !== undefined) n.textContent = text;
+      parent.append(n);
+      return n;
+    }
+    function button(text, parent, fn, aria) {
+      const b = node("button", "", text, parent);
+      b.type = "button";
+      if (aria) b.setAttribute("aria-label", aria);
+      b.addEventListener("click", fn);
+      return b;
+    }
+    const header = node("div", "z55-header");
+    node("span", "", card.title, header);
+    button("✕", header, () => close(), "Close the clip player");
+    node("span", "z55-muted", "Library · Logged clip");
+    const stage = node("div", "z55-stage");
+    const media = node("div", "z55-media", undefined, stage);
+    const stamp = node("span", "z55-time", "—", stage);
+    const progress = node("div", "z55-progress");
+    const bar = node("span", "", undefined, progress);
+    const actions = node("div", "z55-actions");
+    const play = button("▶ Play", actions, togglePlayback);
+    const rangeLabel = node("span", "z55-readout", "", actions);
+    const trim = button("Hide trim", actions, () => {
+      if (!state.model || pending || gesture) return;
+      expanded = !expanded;
+      controls.hidden = !expanded;
+      trim.textContent = expanded ? "Hide trim" : "Trim";
+      trim.setAttribute("aria-expanded", String(expanded));
+      clamp(); seek(expanded ? position : state.model.committed().start);
+    });
+    trim.dataset.playerTrimbtn = "1";
+    trim.setAttribute("aria-expanded", "true");
+    trim.setAttribute("aria-controls", "trim-controls");
+    const status = node("div", "z55-status", "Checking verified media…");
+    status.setAttribute("role", "status");
+    const controls = node("div", "z55-controls");
+    controls.id = "trim-controls";
+    const tools = node("div", "z55-actions", undefined, controls);
+    const setIn = button("Set in", tools, () => { if (presented !== null) change("start", presented); });
+    const setOut = button("Set out", tools, () => { if (presented !== null) change("end", presented + 1); });
+    const clearOut = button("Clear out", tools, () => change("end", description.totalFrames));
+    const track = node("div", "z55-track", undefined, controls);
+    track.dataset.trimtrack = "1";
+    const selected = node("span", "z55-selection", undefined, track);
+    const inHandle = button("", track, () => {}, "Trim in");
+    const outHandle = button("", track, () => {}, "Trim out");
+    inHandle.className = "z55-handle"; outHandle.className = "z55-handle";
+    const head = node("span", "z55-head", undefined, track);
+    const readout = node("span", "z55-readout", "", controls);
+    const caption = node("span", "z55-muted", "Source transcript", controls);
+    const transcript = node("div", "z55-transcript", "", controls);
+    transcript.dataset.trbox = "1";
+    const note = node("span", "z55-muted", "Timing unavailable; showing saved transcript.", controls);
+    const hint = node("span", "z55-muted", "Opening and closing changes nothing.");
+    const resize = button("⤡", panel, () => {}, "Resize the clip player; arrow keys adjust width");
+    resize.className = "z55-resize";
+    let description, position = 0, presented = null, expanded = canTrim, pending = false, gesture, geometry, customWidth = false;
+    const buttons = [play, trim, setIn, setOut, clearOut, inHandle, outHandle];
+    trim.hidden = !canTrim; controls.hidden = !canTrim;
+    trim.setAttribute("aria-expanded", String(expanded));
+    function available(on) { for (const b of buttons) b.disabled = !on || (b !== play && !canTrim); }
+    available(false);
+    function fail() {
+      if (!alive()) return;
+      state.model?.cancel();
+      state.model = null; gesture = null; presented = null;
+      state.transport?.clear();
+      delete panel.dataset.z55Frame; delete panel.dataset.z55StartFrame; delete panel.dataset.z55EndFrame;
+      transcript.textContent = "";
+      note.textContent = "";
+      readout.textContent = ""; rangeLabel.textContent = ""; stamp.textContent = "—";
+      status.textContent = "Verified Library media unavailable. Close and reopen to retry.";
+      available(false);
+    }
+    function seconds(n) { return (n * description.frameRate.denominator / description.frameRate.numerator).toFixed(1) + "s"; }
+    function draw() {
+      if (!state.model) return;
+      const r = state.model.range(), total = description.totalFrames;
+      panel.dataset.z55StartFrame = String(r.start); panel.dataset.z55EndFrame = String(r.end);
+      if (presented === null) delete panel.dataset.z55Frame;
+      else panel.dataset.z55Frame = String(presented);
+      const percent = n => (100 * n / total) + "%";
+      selected.style.left = percent(r.start); selected.style.width = percent(r.end - r.start);
+      inHandle.style.left = percent(r.start); outHandle.style.left = percent(r.end);
+      head.style.left = percent(position); bar.style.width = percent(position);
+      stamp.textContent = presented === null ? "—" : seconds(presented);
+      setIn.disabled = setOut.disabled = pending || !canTrim || presented === null;
+      readout.textContent = "In " + seconds(r.start) + " · Out " + seconds(r.end) + " · " + seconds(r.end - r.start);
+      rangeLabel.textContent = expanded ? "Auditioning 0.0s – " + seconds(total) +
+        " (whole logged clip) · trim " + seconds(r.start) + " – " + seconds(r.end) :
+        "Playing " + seconds(r.start) + " – " + seconds(r.end) + " of " + seconds(total) + " logged";
+      for (const [handle, edge] of [[inHandle,"start"], [outHandle,"end"]]) {
+        handle.setAttribute("role", "slider");
+        handle.setAttribute("aria-label", "Trim " + (edge === "start" ? "in" : "out"));
+        handle.setAttribute("aria-valuemin", String(edge === "start" ? 0 : r.start + 1));
+        handle.setAttribute("aria-valuemax", String(edge === "start" ? r.end - 1 : total));
+        handle.setAttribute("aria-valuenow", String(r[edge]));
+        handle.setAttribute("aria-valuetext", seconds(r[edge]) + ", frame " + r[edge]);
+      }
+      for (const word of transcript.querySelectorAll("[data-trw]")) {
+        const entry = description.transcriptTiming.entries[Number(word.dataset.trw)];
+        word.classList.toggle("z55-in-range", entry.startFrame < r.end && entry.endFrame > r.start);
+      }
+    }
+    let playbackBounds;
+    state.transport = mountVerifiedFootagePlayer(media, (action, options) =>
+      read(action === "frame" ? "frame" : "preview", action === "frame" ? options : playbackBounds,
+        AbortSignal.any([options.signal, state.abort.signal])),
+      frame => { if (!alive()) return; presented = frame; if (frame !== null) position = frame; draw(); },
+      message => { if (alive()) status.textContent = message; },
+      playing => { if (alive()) { play.textContent = playing ? "◼ Pause" : "▶ Play"; play.setAttribute("aria-pressed", String(playing)); } });
+    function seek(frame) {
+      if (!alive() || !state.model || pending || gesture) return;
+      const range = expanded ? { start: 0, end: description.totalFrames } : state.model.committed();
+      position = Math.max(range.start, Math.min(range.end - 1, frame));
+      draw();
+      void state.transport.load("frame", { start: position, end: position + 1 }, description.frameRate, position).catch(fail);
+    }
+    function togglePlayback() {
+      if (!state.model || pending || gesture || state.transport.toggle()) return;
+      const range = expanded ? { start: 0, end: description.totalFrames } : state.model.committed();
+      playbackBounds = { start: position >= range.start && position < range.end - 1 ? position : range.start, end: range.end };
+      void state.transport.load("preview", playbackBounds, description.frameRate).catch(fail);
+    }
+    async function commit() {
+      if (!canTrim || !state.model || pending || !alive()) return;
+      pending = true; available(false);
+      try {
+        const model = state.model;
+        // Closing the player must not drop a finished edit, so this read is not
+        // tied to the dialog's abort signal (the request has its own timeout).
+        state.saving = commitVerifiedTrim({ read, card, description, model, signal: new AbortController().signal,
+          isCurrent: () => state.model === model });
+        saving.set(key, state.saving.catch(() => {}));
+        if (!await state.saving || !alive()) return;
+        const retained = model.committed();
+        hint.textContent = retained.start || retained.end !== description.totalFrames ? (persistent ?
+          "Plays your latest trim for this clip. Opening and closing changes nothing." :
+          "Trim retained for this page only; browser storage unavailable.") : "Opening and closing changes nothing.";
+        draw();
+      } catch { fail(); }
+      finally {
+        pending = false;
+        state.saving = null;
+        if (alive() && state.model) { available(true); draw(); if (presented === null) seek(position); }
+      }
+    }
+    function change(edge, frame) {
+      if (!canTrim || !state.model || pending || gesture) return;
+      state.model.begin(); state.model.update(edge, frame); draw(); void commit();
+    }
+    const trackFrame = event => {
+      const box = track.getBoundingClientRect();
+      return Math.round((event.clientX - box.left) / box.width * description.totalFrames);
+    };
+    for (const [handle, edge] of [[inHandle,"start"], [outHandle,"end"]]) {
+      handle.addEventListener("pointerdown", event => {
+        if (!canTrim || !state.model || pending || event.button !== 0) return;
+        event.preventDefault(); handle.focus(); handle.setPointerCapture(event.pointerId);
+        state.model.begin(); gesture = { edge, id: event.pointerId, handle };
+        state.transport.clear(); presented = null; draw();
+      });
+      handle.addEventListener("pointermove", event => {
+        if (!state.model || gesture?.id !== event.pointerId || gesture.handle !== handle) return;
+        state.model.update(edge, trackFrame(event)); draw();
+      });
+      handle.addEventListener("pointerup", event => {
+        if (gesture?.id !== event.pointerId || gesture.handle !== handle) return;
+        gesture = null; clamp(); void commit();
+      });
+      function cancelGesture() {
+        if (gesture?.handle !== handle) return;
+        gesture = null; state.model?.cancel(); draw(); clamp(); seek(position);
+      }
+      handle.addEventListener("pointercancel", cancelGesture);
+      handle.addEventListener("lostpointercapture", cancelGesture);
+      handle.addEventListener("keydown", event => {
+        if (!state.model || !["ArrowLeft","ArrowRight"].includes(event.key)) return;
+        event.preventDefault(); event.stopPropagation();
+        change(edge, state.model.range()[edge] + (event.key === "ArrowRight" ? 1 : -1));
+      });
+    }
+    track.addEventListener("pointerdown", event => {
+      if (state.model && !pending && event.target !== inHandle && event.target !== outHandle) seek(trackFrame(event));
+    });
+    panel.addEventListener("keydown", event => {
+      if (event.key === "Escape") {
+        event.preventDefault(); event.stopPropagation();
+        if (gesture) { gesture = null; state.model?.cancel(); draw(); clamp(); seek(position); }
+        else close();
+      } else if (event.key === " " && event.target === panel) { event.preventDefault(); togglePlayback(); }
+      else if ((event.target === panel || event.target === play) && ["arrowleft","arrowright","i","o"].includes(event.key.toLowerCase()) && state.model && !pending) {
+        event.preventDefault();
+        if (event.key.toLowerCase() === "i") { if (presented !== null) change("start", presented); }
+        else if (event.key.toLowerCase() === "o") { if (presented !== null) change("end", presented + 1); }
+        else seek(position + (event.key === "ArrowRight" ? 1 : -1));
+      }
+    });
+    function clamp() {
+      if (gesture || !alive()) return;
+      const frame = ctx.frame.getBoundingClientRect();
+      const left = Math.max(0, frame.left) + 8, top = Math.max(0, frame.top) + 8;
+      const right = Math.min(view.innerWidth, frame.right) - 8;
+      const footer = doc.getElementById("next-footer")?.getBoundingClientRect();
+      const bottom = Math.min(view.innerHeight, frame.bottom, footer?.top ?? view.innerHeight) - 8;
+      const width = Math.min(Math.max(280, geometry.width), right - left);
+      panel.style.maxHeight = Math.max(120, bottom - top) + "px";
+      panel.style.width = width + "px";
+      panel.style.left = Math.max(left, Math.min(geometry.left, right - width)) + "px";
+      panel.style.top = Math.max(top, Math.min(geometry.top, bottom - panel.offsetHeight)) + "px";
+    }
+    function drag(element, sizing) {
+      element.addEventListener("pointerdown", e => {
+        if (e.button !== 0 || (!sizing && e.target.closest("button"))) return;
+        e.preventDefault(); element.setPointerCapture(e.pointerId);
+        const box = panel.getBoundingClientRect();
+        const start = { x: e.clientX, y: e.clientY, left: box.left, top: box.top, width: box.width };
+        const move = ev => {
+          if (ev.pointerId !== e.pointerId) return;
+          if (sizing) customWidth = true;
+          geometry = sizing ? { ...start, width: start.width + ev.clientX - start.x } :
+            { ...start, left: start.left + ev.clientX - start.x, top: start.top + ev.clientY - start.y };
+          clamp();
+        };
+        element.addEventListener("pointermove", move);
+        element.addEventListener("lostpointercapture", () => element.removeEventListener("pointermove", move), { once: true });
+      });
+    }
+    drag(header, false); drag(resize, true);
+    resize.addEventListener("keydown", event => {
+      if (!["ArrowLeft","ArrowRight"].includes(event.key)) return;
+      event.preventDefault(); customWidth = true; geometry.width += event.key === "ArrowRight" ? 24 : -24; clamp();
+    });
+    ctx.frame.append(panel);
+    const width = ctx.viewport() === "1024x768" ? 440 : 520;
+    geometry = { width, left: list.getBoundingClientRect().left - width - 10, top: root.getBoundingClientRect().top - 20 };
+    clamp(); state.clamp = () => {
+      if (!customWidth) geometry.width = ctx.viewport() === "1024x768" ? 440 : 520;
+      clamp();
+    }; panel.focus();
+    void (async () => {
+      try {
+        description = verifiedDescription(card, await read("describe", {}, state.abort.signal));
+        if (!alive()) return;
+        if (!description) { fail(); return; }
+        await saving.get(key);
+        if (!alive()) return;
+        state.model = createTrimModel(description, key, storage);
+        position = state.model.committed().start;
+        const initial = state.model.committed();
+        if (initial.start || initial.end !== description.totalFrames) hint.textContent = persistent ?
+          "Plays your latest trim for this clip. Opening and closing changes nothing." :
+          "Trim retained for this page only; browser storage unavailable.";
+        transcript.textContent = card.transcript;
+        const timing = description.transcriptTiming;
+        if (timing?.entries.length) {
+          transcript.replaceChildren();
+          timing.entries.forEach((entry, index) => {
+            const word = button(entry.text, transcript, () => seek(entry.startFrame), "Seek to " + seconds(entry.startFrame) + ": " + entry.text);
+            word.dataset.trw = String(index);
+          });
+          caption.textContent = "Source transcript · activate " + (timing.precision === "word" ? "a word" : "a caption") + " to seek";
+          note.textContent = timing.precision === "cue" ? "Approximate caption timing." : "Matched word timing.";
+        }
+        available(true); draw(); clamp(); seek(position);
+      } catch { fail(); }
+    })();
+  }
+  list.addEventListener("click", activate);
+  list.addEventListener("keydown", activate);
+  // A resize can replace card nodes but not their catalog owner. A hidden or
+  // removed clip closes and cancels; never resurrect the old player.
+  const observer = new view.MutationObserver(() => {
+    if (!current) return;
+    if (!current.root.isConnected) {
+      const replacement = [...list.querySelectorAll("[data-z55-preview]")].find(root => ownedLibraryCard(root) === current.card);
+      if (!replacement) { close(false); return; }
+      current.root = replacement;
+      current.opener = replacement.querySelector("[data-ftitle]");
+    }
+    if (current.root.closest("[data-z40-hidden], [hidden]")) close(false);
+  });
+  observer.observe(ctx.frame, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-z40-hidden", "hidden"] });
+  ctx.onResize(() => current?.clamp());
+  ctx.defer(() => { observer.disconnect(); list.removeEventListener("click", activate); list.removeEventListener("keydown", activate); close(false); });
+}
