@@ -3,6 +3,7 @@ import { headerStyleStates, mountHeader, releaseHeader } from "./z10-header.js";
 
 export default {
   id: "z10-header",
+  persistOnScriptRemount: true,
   styleOrder: 20,
   styles: [
     "z10-header-shell.generated.css",
