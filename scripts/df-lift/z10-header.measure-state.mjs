@@ -11,6 +11,10 @@ const bySuffix = Object.freeze({
   "presence-jonah": "authoring-producer",
   "long-title": "authoring-long-name",
   "made-viewer": "other-demoted",
+  "role-researcher": "authoring-researcher",
+  "long-sync-failed": "authoring-long-name",
+  "researcher-long-sync": "authoring-researcher",
+  "authoring-gated": "authoring-not-available",
 });
 export const headerFixtureKeys = Object.freeze(Object.keys(bySuffix));
 export function headerFixtureFor(region) {
@@ -18,7 +22,9 @@ export function headerFixtureFor(region) {
   const fixture = region.id.slice(prefix.length);
   if (!Object.hasOwn(bySuffix, fixture)) return null;
   const template = bySuffix[fixture];
-  if (region.state !== "tl1104." + template) return null;
+  const state = { "long-sync-failed": "authoring-long-sync-failed",
+    "researcher-long-sync": "authoring-researcher-long-sync" }[fixture] ?? template;
+  if (region.state !== "tl1104." + state) return null;
   return { fixture, template, live: fixture === "role-producer" };
 }
 
@@ -33,7 +39,7 @@ export async function setupHeader({ page, viewport, state }) {
     const { loadStateStyles } = await import("/next/region-runtime.js");
     const host = document.getElementById("next-z10-header");
     const actual = headerModel(currentProject());
-    const base = { ...actual, role: "editor", memberCount: null, saveStatus: "Saved" };
+    const base = { ...actual, canSignOut: false, role: "editor", memberCount: null, saveStatus: "Saved" };
     const cases = {
       default: base,
       "role-producer": actual,
@@ -43,6 +49,11 @@ export async function setupHeader({ page, viewport, state }) {
       "presence-jonah": { ...base, role: "producer", presence: { label: "Synthetic participant activity", initials: "SP" } },
       "long-title": { ...base, title: base.title.repeat(8) },
       "made-viewer": { ...base, role: "viewer", saveStatus: "" },
+      "role-researcher": { ...base, role: "researcher", saveStatus: "" },
+      "long-sync-failed": { ...base, title: base.title.repeat(8), saveStatus: "Sync failed",
+        presence: { label: "Synthetic participant activity", initials: "SP" } },
+      "researcher-long-sync": { ...base, title: base.title.repeat(8), role: "researcher", saveStatus: "Sync failed" },
+      "authoring-gated": { ...base, authoringUnavailable: true, saveStatus: "" },
     };
     const model = cases[state];
     // Producer is measured from the actual live mount. Other variants use
@@ -50,18 +61,21 @@ export async function setupHeader({ page, viewport, state }) {
     if (state === "role-producer") {
       if (actual.role !== "producer") throw Error("live producer fixture requires a producer receipt");
     } else {
-      await loadStateStyles(document, headerTemplate(template));
+      const lifted = headerTemplate(template);
+      if (lifted.styleFiles) await loadStateStyles(document, lifted);
       headerRowTips(host)?.detach();
       headerGear(host)?.detach();
       headerReport(host)?.detach();
       headerAccount(host)?.detach();
-      host.replaceChildren(renderHeader(document, viewport, model, template));
+      const row = renderHeader(document, viewport, model, template);
+      host.replaceChildren(row);
+      headerRowTips(host)?.attach(row, viewport);
       // Report a problem stays live on the synthetic row.
       headerReport(host)?.attach(host.querySelector('[data-popwrap="report"]'), viewport);
     }
     return { title: model.title, ...headerLabels(model), account: model.account,
       accountInitials: model.accountInitials, presence: model.presence, saveStatus: model.saveStatus,
-      template };
+      authoringUnavailable: model.authoringUnavailable === true, template };
   }, { viewport, state, template });
 }
 

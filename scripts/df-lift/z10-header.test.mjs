@@ -192,14 +192,16 @@ test("Z10 measurement maps exact registered r3 states, not legacy or arbitrary v
     "role-viewer": "authoring-viewer", "sync-offline": "signin-unavailable-in-app",
     "sync-hold": "signin-reconnect-checking", "presence-jonah": "authoring-producer",
     "long-title": "authoring-long-name", "made-viewer": "other-demoted",
+    "role-researcher": "authoring-researcher", "long-sync-failed": "authoring-long-name",
+    "researcher-long-sync": "authoring-researcher", "authoring-gated": "authoring-not-available",
   };
   const regions = (await loadFidelityInputs()).regions.regions.filter(r => r.id.startsWith(prefix));
-  assert.equal(regions.length, 8);
+  assert.equal(regions.length, Object.keys(expected).length);
   assert.deepEqual(headerFixtureKeys, Object.keys(expected));
   for (const r of regions) {
     const fixture = r.id.slice(prefix.length), template = expected[fixture];
     assert.ok(template);
-    assert.equal(r.state, "tl1104." + template);
+    assert.equal(r.state, "tl1104." + ({ "long-sync-failed": "authoring-long-sync-failed", "researcher-long-sync": "authoring-researcher-long-sync" }[fixture] ?? template));
     assert.deepEqual(headerFixtureFor(r), { fixture, template, live: fixture === "role-producer" });
     assert.ok(stateHook.matches(r));
     const plan = stateHook.plan(r);
@@ -220,7 +222,7 @@ test("Z10 measurement maps exact registered r3 states, not legacy or arbitrary v
       assert.equal(calls.at(-1), viewport);
     }
     for (const invalid of [{ ...r, id: prefix + "unsupported" }, { ...r, id: "unrelated." + fixture },
-      { ...r, state: "s03." + fixture }, { ...r, state: "tl1104.authoring-researcher" },
+      { ...r, state: "s03." + fixture }, { ...r, state: "tl1104.unsupported" },
       { ...r, state: "tl1104." + (template === "authoring-editor" ? "authoring-viewer" : "authoring-editor") }]) {
       assert.equal(headerFixtureFor(invalid), null);
       assert.equal(stateHook.plan(invalid), null);
@@ -307,4 +309,37 @@ test("open Highlight appearance panel and focused control survive resize and scr
   assert.equal(fakeDocument.activeElement, other);
   cleanup();
   fakeDocument.activeElement = null;
+});
+
+test("explicit gated presentation selects neither mode as drawn; live receipts cannot opt in", () => {
+  const gated = { ...producer, authoringUnavailable: true };
+  assert.equal(headerState(gated), "authoring-not-available");
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const row = renderHeader(fakeDocument, viewport, gated);
+    const research = row.querySelector('[data-mode="research"]');
+    const authoring = row.querySelector('[data-mode="authoring"]');
+    assert.notEqual(research.attrs["aria-current"], "page");
+    assert.notEqual(authoring.attrs["aria-current"], "page");
+    assert.equal(authoring.attrs["aria-disabled"], "true");
+    assert.equal(authoring.attrs.href, undefined);
+    assert.equal(authoring.attrs.tabindex, "0");
+    assert.equal(authoring.attrs["data-authoring-unavailable"], "1");
+  }
+  assert.equal(headerState(headerModel({ ...receipt({ role: "producer", authoringUnavailable: true }), authoringUnavailable: true })), "authoring-producer");
+});
+
+test("account and gated tooltip measurement hooks accept only approved tuples", async () => {
+  const { stateHook: account } = await import("./z10-account.measure-state.mjs");
+  const { stateHook: tips } = await import("./z10-row1-tips.measure-state.mjs");
+  const { loadFidelityInputs } = await import("../visual-fidelity.mjs");
+  const regions = (await loadFidelityInputs()).regions.regions;
+  for (const [id, hook] of [["s03.dfz-z10.account-menu.default", account],
+    ["s03.dfz-z10.na-tip.authoring", tips]]) {
+    const region = regions.find(r => r.id === id);
+    assert.equal(region.status, "pending");
+    assert.ok(hook.matches(region));
+    assert.ok(hook.plan(region));
+    assert.equal(hook.plan({ ...region, id: "unrelated" }), null);
+    assert.equal(hook.plan({ ...region, state: "tl1104.unsupported" }), null);
+  }
 });

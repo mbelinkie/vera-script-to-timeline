@@ -41,7 +41,7 @@ function placeFor(control, host) {
  */
 export function wireRowTips({ document, host, row, viewport }) {
   let shown = null; // { control, tip }
-  const unwired = unwiredControls.join(", ");
+  const unwired = [...unwiredControls, '[data-authoring-unavailable="1"]'].join(", ");
 
   function hide() {
     if (!shown) return;
@@ -82,7 +82,13 @@ export function wireRowTips({ document, host, row, viewport }) {
     },
     focusin(event) { const control = target(event); if (control) show(control); else if (event.target.closest?.("[data-acct-btn]")) hide(); },
     focusout(event) { if (target(event) === shown?.control) hide(); },
-    keydown(event) { if (event.key === "Escape" && shown) { event.stopPropagation(); hide(); } },
+    click(event) {
+      if (event.target.closest?.("[data-authoring-unavailable]")) event.preventDefault();
+    },
+    keydown(event) {
+      if (event.key === "Escape" && shown) { event.stopPropagation(); hide(); }
+      if (event.target.closest?.("[data-authoring-unavailable]") && ["Enter", " "].includes(event.key)) event.preventDefault();
+    },
   };
   for (const [name, handler] of Object.entries(handlers)) row.addEventListener(name, handler);
   return () => {

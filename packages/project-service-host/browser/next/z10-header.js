@@ -5,6 +5,7 @@ import * as researcher from "./z10-header-authoring-researcher.generated.js";
 import * as offline from "./z10-header-signin-unavailable-in-app.generated.js";
 import * as checking from "./z10-header-signin-reconnect-checking.generated.js";
 import * as longTitle from "./z10-header-authoring-long-name.generated.js";
+import * as gated from "./z10-header-authoring-not-available.generated.js";
 import * as demoted from "./z10-header-other-demoted.generated.js";
 import { headerLabels, headerModel } from "./z10-header-model.js";
 import { createReportController, reportTemplates } from "./z10-report.js";
@@ -18,11 +19,13 @@ const templates = {
   "authoring-viewer": viewer, "authoring-researcher": researcher,
   "signin-unavailable-in-app": offline, "signin-reconnect-checking": checking,
   "authoring-long-name": longTitle, "other-demoted": demoted,
+  "authoring-not-available": gated,
 };
 
 // Explicit state selection is for synthetic measurement callers only. The live
 // mount derives its variant exclusively from the authorized saved receipt.
 export function headerState(model) {
+  if (model.authoringUnavailable === true) return "authoring-not-available";
   switch (model.role) {
     case "producer": return "authoring-producer";
     case "editor": return "authoring-editor";
@@ -65,6 +68,7 @@ export function renderHeader(document, viewport, model, state = headerState(mode
     "0.3.0:data-mode": "research",
     "0.3.0.0:text": "Research",
     "0.3.1:data-mode": "authoring",
+    ...(state === "authoring-not-available" ? { "0.3.1:aria-describedby": "" } : {}),
     "0.3.1.0:text": "Authoring",
     "0.4:data-topstatus": "1",
     "0.4:aria-label": "Status",
@@ -125,6 +129,11 @@ export function renderHeader(document, viewport, model, state = headerState(mode
     link.removeAttribute("href");
     link.setAttribute("role", "link");
     link.setAttribute("tabindex", "0");
+  }
+  // The approved invited-person row has neither mode selected. The marker
+  // is presentation-only, and is never derived from a URL or live receipt.
+  if (state === "authoring-not-available") {
+    root.querySelector('[data-mode="authoring"]').setAttribute("data-authoring-unavailable", "1");
   }
   const account = root.querySelector("[data-acct-btn]");
   // Live mounts attach the menu controller; pure/synthetic rows remain inert until then.

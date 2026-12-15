@@ -121,15 +121,19 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(typeof plan.setup, "function");
       assert.equal(typeof plan.restore, "function");
       assert.match(plan.label, /authorized seed read variant/);
-    } else if (["s03.dfz-z10.gear-tip.default", "s03.dfz-z10.na-tip.research"].includes(r.id)) {
+    } else if (["s03.dfz-z10.gear-tip.default", "s03.dfz-z10.na-tip.authoring"].includes(r.id)) {
       // DF-10: row 1's own tooltips are reached by hovering the control, as the state book does.
       const hovered = [], moved = [];
       const page = { locator: selector => ({ hover: async () => { hovered.push(selector); } }),
         evaluate: async () => null, mouse: { move: async (...at) => moved.push(at) } };
       await plan.setup({ page });
       await plan.restore({ page });
-      assert.deepEqual(hovered, ["#next-z10-header " + (r.id.endsWith(".research") ? '[data-mode="research"]' : "[data-gear]")], r.id);
+      assert.deepEqual(hovered, ["#next-z10-header " + (r.id.endsWith(".authoring") ? '[data-mode="authoring"]' : "[data-gear]")], r.id);
       assert.equal(moved.length, 1, r.id);
+    } else if (r.id === "s03.dfz-z10.account-menu.default") {
+      assert.equal(typeof plan.setup, "function");
+      assert.equal(typeof plan.restore, "function");
+      assert.match(plan.label, /synthetic Account/);
     } else if (r.id.startsWith("s03.dfz-z51-selection.")) {
       assert.equal(typeof plan.setup, "function", r.id);
       assert.deepEqual(plan.query, {}, r.id);

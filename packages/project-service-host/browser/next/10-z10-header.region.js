@@ -8,6 +8,7 @@ export default {
   styles: [
     "z10-header-shell.generated.css",
     "z10-header-base.generated.css",
+    "z10-header-authoring-not-available.generated.css",
     "z10-header.css",
     "highlight-appearance-settings.css",
     // After the header's own sheets: the panel and tooltip sit inside row 1.

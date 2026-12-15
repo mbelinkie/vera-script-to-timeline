@@ -63,7 +63,8 @@ async function assertPresentation(header, viewport, expected) {
   assert.equal(await header.locator("[data-modeswitch]").getAttribute("aria-label"), "Mode");
   assert.equal(await header.locator("[data-mode=research]").textContent(), "Research");
   assert.equal(await header.locator("[data-mode=authoring]").textContent(), "Authoring");
-  assert.equal(await header.locator("[data-mode=authoring]").getAttribute("aria-current"), "page");
+  assert.equal(await header.locator("[data-mode=authoring]").getAttribute("aria-current"),
+    expected.authoringUnavailable ? "false" : "page");
   assert.notEqual(await header.locator("[data-mode=research]").getAttribute("aria-current"), "page");
   assert.equal(await header.locator("[data-report]").getAttribute("aria-label"), "Report a problem");
   assert.equal(await header.locator("[data-report]").getAttribute("aria-disabled"), null);
@@ -88,11 +89,11 @@ async function assertInertControls(header, liveGear = false) {
     assert.equal(await gear.getAttribute("aria-expanded"), "false");
     assert.equal(await gear.getAttribute("aria-controls"), "highlight-appearance-dialog");
   }
-  const selector = liveGear ? "a,button:not([data-report]):not([data-gear])" : "a,button:not([data-report])";
+  const selector = liveGear ? "a,button:not([data-report]):not([data-gear]):not([data-acct-btn])" : "a,button:not([data-report])";
   for (const control of await header.locator(selector).all()) {
     assert.equal(await control.getAttribute("aria-disabled"), "true");
     for (const attr of ["href", "aria-controls", "aria-describedby", "onclick"]) {
-      assert.equal(await control.getAttribute(attr), null);
+      if (attr !== "aria-describedby") assert.equal(await control.getAttribute(attr), null);
     }
     if (await control.evaluate(element => element.tagName) === "BUTTON") {
       assert.equal(await control.getAttribute("type"), "button");
@@ -102,6 +103,8 @@ async function assertInertControls(header, liveGear = false) {
     }
     await control.evaluate(element => element.click());
     await control.press("Enter");
+    await control.press("Escape");
+    assert.equal(await control.getAttribute("aria-describedby"), null);
   }
 }
 
@@ -162,13 +165,15 @@ export default {
       try {
         await assertHeaderShell(next, viewport);
         assert.equal(expected.template, entry.template);
-        assert.equal(expected.title, state === "long-title" ? saved.document.title.repeat(8) : saved.document.title);
+        assert.equal(expected.title, ["long-title", "long-sync-failed", "researcher-long-sync"].includes(state) ? saved.document.title.repeat(8) : saved.document.title);
         assert.equal(expected.role, ["role-producer", "presence-jonah"].includes(state) ? "Producer"
-          : ["role-viewer", "made-viewer"].includes(state) ? "Viewer · read only" : "Editor");
+          : ["role-viewer", "made-viewer"].includes(state) ? "Viewer · read only"
+            : ["role-researcher", "researcher-long-sync"].includes(state) ? "Researcher · read only" : "Editor");
         const statuses = { "sync-offline": "Offline · changes kept here", "sync-hold": "Checking before saving",
-          "role-viewer": "", "made-viewer": "" };
+          "role-viewer": "", "made-viewer": "", "role-researcher": "", "authoring-gated": "",
+          "long-sync-failed": "Sync failed", "researcher-long-sync": "Sync failed" };
         assert.equal(expected.saveStatus, statuses[state] ?? "Saved");
-        assert.deepEqual(expected.presence, state === "presence-jonah"
+        assert.deepEqual(expected.presence, ["presence-jonah", "long-sync-failed"].includes(state)
           ? { label: "Synthetic participant activity", initials: "SP" } : null);
         await assertPresentation(header, viewport, expected);
         const box = await header.boundingBox();
