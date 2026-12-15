@@ -170,7 +170,8 @@ compared.
 
 For the DF-40 Any-only dropdown approval (#1568), the opt-in
 `structure.omitDesignOptions` is a nonempty list of unique, measured design
-paths to direct sample option children (indices greater than zero). It is
+paths to direct sample option children (indices greater than zero) and to
+each listed option's text span (`>span:0`). It is
 limited to the six DF-40 filter regions, with an explicit viewport. Each path
 must exist only on the design side, under a select with the same exact
 `aria-label` on both sides ("Logged by" or "Label"), with the first option

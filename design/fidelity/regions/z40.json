@@ -23,7 +23,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-side-panel"
       },
-      "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
+      "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements. Stays pending (#1568): the sidebar root is 2 px shorter in the app (610.42 vs 608.42 at 1280x800, 580 vs 578 px captured at 1024x768). That is a box height, not glyph rasterisation, so it is named here and not excepted."
     },
     {
       "id": "s03.dfz-z40-library.library-quotes",

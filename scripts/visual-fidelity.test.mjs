@@ -167,6 +167,17 @@ test("approved missing sample options preserve all later controls and original c
   assert.equal(compareStructure(design, app, { ...allowed, ignoreProperties: ["text"] }).match, false);
 });
 
+test("a sample option's text span is omitted only when listed with its option", () => {
+  const { design, app, paths, missing, any } = sampleOptions();
+  const span = option => optionRow(option.path + ">span:0", "span", option.text);
+  const spanned = rows => rows.flatMap(row => row === any || missing.includes(row) ? [row, span(row)] : [row]);
+  const all = [...paths, ...paths.map(path => path + ">span:0")];
+  assert.equal(compareStructure(spanned(design), spanned(app), { omitDesignOptions: all }).match, true);
+  assert.equal(compareStructure(spanned(design), spanned(app), { omitDesignOptions: paths }).match, false);
+  assert.equal(compareStructure(spanned(design), spanned(app), { omitDesignOptions: all.slice(1) }).match, false);
+  assert.equal(compareStructure(spanned(design), app, { omitDesignOptions: all }).match, false);
+});
+
 test("approved missing sample options require exact filter region and viewport, unique concrete paths and no broad ignores", () => {
   const { paths } = sampleOptions();
   const region = "s03.dfz-z40-filters.default";

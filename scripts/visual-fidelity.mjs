@@ -202,7 +202,7 @@ export function checkMaskLimits(source, candidate, limits, { acceptedSize } = {}
 
 // #1568: the only approved missing nodes are design sample options under
 // Logged by and Label. Paths use the collector's exact child-index grammar.
-const OMITTED_OPTION_PATH = /^(?:[a-z][a-z0-9-]*)(?:>[a-z][a-z0-9-]*:\d+)*>select:\d+>option:[1-9]\d*$/u;
+const OMITTED_OPTION_PATH = /^(?:[a-z][a-z0-9-]*)(?:>[a-z][a-z0-9-]*:\d+)*>select:\d+>option:[1-9]\d*(?:>span:0)?$/u;
 const ANY_OPTIONS = new Map([["Logged by", "Any logger"], ["Label", "Any label"]]);
 const OPTION_OMISSION_REGIONS = new Set(["default", "library-quotes", "library-footage",
   "library-unavailable", "quote-caret", "quote-select"].map(state => "s03.dfz-z40-filters." + state));
@@ -221,7 +221,11 @@ function omitApprovedDesignOptions(design, app, paths) {
   if (left.size !== design.length || right.size !== app.length) return { reason: "duplicate structure path" };
   const parents = new Set();
   for (const path of paths) {
-    const parent = path.slice(0, path.lastIndexOf(">"));
+    // The design wraps each option's text in a span. The span is listed too,
+    // and only goes with its own listed option.
+    const span = path.endsWith(">span:0");
+    const option = span ? path.slice(0, path.lastIndexOf(">")) : path;
+    const parent = option.slice(0, option.lastIndexOf(">"));
     const label = left.get(parent)?.aria?.["aria-label"];
     const expected = ANY_OPTIONS.get(label);
     const first = parent + ">option:0";
@@ -229,14 +233,16 @@ function omitApprovedDesignOptions(design, app, paths) {
         right.get(parent)?.aria?.["aria-label"] !== label ||
         left.get(first)?.tag !== "option" || left.get(first)?.text !== expected ||
         right.get(first)?.tag !== "option" || right.get(first)?.text !== expected ||
-        left.get(path)?.tag !== "option" || right.has(path)) {
+        left.get(option)?.tag !== "option" || (span && (left.get(path)?.tag !== "span" || !paths.includes(option))) ||
+        right.has(path)) {
       return { reason: "not an absent sample option: " + path };
     }
     parents.add(parent);
   }
   // A populated app dropdown is a new state, not an Any-only exception.
   for (const parent of parents) {
-    if (app.some(row => row.path.startsWith(parent + ">") && row.path !== parent + ">option:0")) {
+    const first = parent + ">option:0";
+    if (app.some(row => row.path.startsWith(parent + ">") && row.path !== first && row.path !== first + ">span:0")) {
       return { reason: "app select is not Any-only: " + parent };
     }
   }

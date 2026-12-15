@@ -345,13 +345,19 @@ export async function collectStructure(page, selector) {
         .join("")
         .replace(/\s+/g, " ")
         .trim();
+      // A closed select's options have no layout box, so their rectangle is all
+      // zeros and "relative to the region" would only record where the region
+      // sits on its page, which differs between the design and the app.
+      const select = element.closest("select");
+      const boxless = select !== null && select !== element && element.getClientRects().length === 0;
       elements.push({
         path: trail,
         tag: element.tagName.toLowerCase(),
         role: element.getAttribute("role") ?? "",
         text,
         aria,
-        box: { x: round(rect.x - origin.x), y: round(rect.y - origin.y), width: round(rect.width), height: round(rect.height) },
+        box: boxless ? { x: 0, y: 0, width: 0, height: 0 } :
+          { x: round(rect.x - origin.x), y: round(rect.y - origin.y), width: round(rect.width), height: round(rect.height) },
         // Embedded pictures become fresh blob: URLs on every load; their pixels are compared at level 2.
         style: Object.fromEntries(properties.map((property) => [property,
           style.getPropertyValue(property).replace(/blob:[^")]+/g, "blob:")])),
