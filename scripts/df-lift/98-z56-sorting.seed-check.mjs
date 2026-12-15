@@ -23,6 +23,10 @@ const savedSections = page => page.evaluate(async () => {
 
 async function assertSorting(page, viewport) {
   const list = page.locator(body);
+  // setViewportSize returns before the media-query change handler has rebuilt
+  // the shell and Sorting panel. Wait for the requested variant, not the old
+  // panel (whose script element can be detached before evaluate runs).
+  await list.locator(`[data-ohead][data-df-variant="${viewport}"]`).first().waitFor();
   assert.equal(await list.count(), 1);
   assert.equal(await page.locator("#next-script-panel").evaluate(node => getComputedStyle(node).display), "none");
   const sections = await savedSections(page);
