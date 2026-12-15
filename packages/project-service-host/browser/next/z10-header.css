@@ -1,4 +1,13 @@
-/* Preserve the registered ancestor without adding a box to the lifted nav. */
+/* The registered anchor holds row 1 alone, as a full-width line of the lifted
+   nav's wrapped flex layout (row 1's own flex-basis is 100% of it).
+   r3 draws its window frame 0.375 px below a whole pixel (its gallery text
+   above the frame has fractional line heights), at 1280 and at 1024. Text and
+   borders anti-alias by that fraction, so row 1 sits at the same fraction. The
+   shift is relative: it moves nothing around it, and row 2 keeps r36's place. */
 #next-z10-header {
-  display: contents;
+  display: flex;
+  flex: 0 0 100%;
+  min-width: 0;
+  position: relative;
+  top: 0.375px;
 }

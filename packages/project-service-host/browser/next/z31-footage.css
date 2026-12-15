@@ -1,3 +1,14 @@
+/* r36 excerptStyle clamps narrated headlines to two lines. The lift records
+   display: flow-root but omits the clamp; restore it for both roles. Visual-only
+   footage instead shows the full transcript, so leave those variants alone. */
+#z20-script [data-z31-footage][data-df-lift="z31-footage-narrated"] [data-df-node="0.1.1.0"],
+#z20-script [data-z31-footage][data-df-lift="z31-footage-viewer-narrated"] [data-df-node="0.1.1.0"] {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
 /* r36's hover and focus rules for the Footage card (S03 Integrated Authoring r36.dc.html),
    as DF-30 does for On Camera. The card's ⋯ rests at opacity 0 and shows while the card or
    its row is hovered, while the card has focus (focusCard sets hoverSlot and hoverRow) or

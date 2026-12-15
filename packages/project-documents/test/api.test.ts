@@ -899,3 +899,34 @@ describe("authenticated and bounded project-document API", () => {
     expect((await api(anonymous)).status).toBe(401);
   });
 });
+
+it("refuses new unverified YouTube pins through ordinary API bootstrap and document PUT", async () => {
+  const { api, owner, service, db } = await setup();
+  const projectId = randomUUID();
+  const document = documentFor(projectId);
+  const row = researchOccurrence(990200);
+  document.activeDraft.blocks = [row];
+  const changed = structuredClone(document);
+  const changedRow = changed.activeDraft.blocks[0];
+  if (changedRow?.type !== "visual_only") throw new Error("Expected visual row");
+  const hash = "sha256:" + "a".repeat(64);
+  changedRow.payload.youtubePresentation = { enabled: true,
+    capture: { captureId: researchId(9902010), revisionId: researchId(9902011), rasterDigest: hash },
+    template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash },
+    frames: [], groups: [] };
+  const create = { projectId, title: document.title, clientRequestId: randomUUID() };
+  expect((await api(request("", "POST", "owner", { ...create, document: changed }))).status).toBe(409);
+  expect((await api(request("", "POST", "owner", { ...create, document }))).status).toBe(201);
+  const head = await service.getDocument(projectId, owner);
+  const denied = await api(request(`/${projectId}/document`, "PUT", "owner", {
+    expectedRevision: head.revision, clientMutationId: randomUUID(), document: changed }));
+  expect(denied.status).toBe(409);
+  await db.exec("BEGIN");
+  try {
+    await expect(service.commitLiveDocument(db, projectId, owner.principalId, head.revision, changed))
+      .rejects.toMatchObject({ status: 409 });
+  } finally {
+    await db.exec("ROLLBACK");
+  }
+  expect(await service.getDocument(projectId, owner)).toEqual(head);
+});

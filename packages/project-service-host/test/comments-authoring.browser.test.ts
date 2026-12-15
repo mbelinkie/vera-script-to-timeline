@@ -132,8 +132,29 @@ it("#786 Viewer posts, mentions and replies without changing the script; Editor 
     await post(viewer.page, "Generated Viewer reply", true);
     await viewer.page.reload();
     await saved(viewer.page);
-    await openList(viewer.page);
-    await panel(viewer.page).locator('[data-comment-thread="' + thread.id + '"]').click();
+    const viewerRow = viewer.page.locator('[data-row-id="' + row.id + '"]');
+    const highlighted = viewerRow.locator(".narration-text");
+    // The marker signals that the persisted highlight has been painted; the
+    // actual click must hit the highlighted words, not the marker or list.
+    await viewerRow.getByRole("button", { name: /^Discussion: /u }).waitFor(wait);
+    expect(await viewer.page.locator("#comments-sidebar").isVisible()).toBe(false);
+    expect(await highlighted.evaluate(el => (el as HTMLElement).isContentEditable)).toBe(false);
+    await highlighted.scrollIntoViewIfNeeded();
+    const hit = await highlighted.evaluate(el => {
+      const range = [...(CSS.highlights.get("vera-comments") ?? [])]
+        .find(item => el.contains(item.startContainer) && el.contains(item.endContainer));
+      if (!(range instanceof Range)) throw new Error("Expected persisted Viewer highlight");
+      const rect = [...range.getClientRects()].find(r => r.width > 0 && r.height > 0);
+      if (!rect) throw new Error("Expected visible Viewer highlight geometry");
+      const bounds = el.getBoundingClientRect();
+      return { quote: range.toString(), x: rect.left + rect.width / 2 - bounds.left,
+        y: rect.top + rect.height / 2 - bounds.top };
+    });
+    expect(hit.quote).toBe(row.text);
+    await highlighted.click({ position: { x: hit.x, y: hit.y } });
+    await expect.poll(() => viewer.page.locator("#comments-sidebar").isVisible(), wait).toBe(true);
+    await expect.poll(() => panel(viewer.page).locator(".comments-panel__messages").innerText(), wait)
+      .toContain("Generated Viewer reply");
     const reopened = await panel(viewer.page).locator(".comments-panel__messages").innerText();
     expect(reopened).toContain("Generated Viewer discussion");
     expect(reopened).toContain("Mentions: " + h.actors.editor!.principalId);
@@ -354,15 +375,22 @@ it("#786 block and card discussions navigate Sorting at both widths without disc
       await page.setViewportSize({ width, height: width === 1280 ? 800 : 768 });
       await openList(page);
       await panel(page).locator('[data-comment-thread="' + blockThread.id + '"]').click();
-      expect(await panel(page).locator("[data-discussion-heading]").innerText()).toContain("Whole row");
+      await expect.poll(() => panel(page).locator("[data-discussion-heading]").innerText(), wait)
+        .toBe("Whole row · “hello”");
       expect(await firstRow.getAttribute("class")).not.toContain("sorting-row--collapsed");
       expect(await secondRow.getAttribute("class")).toContain("sorting-row--collapsed");
+      await targetInViewport(firstRow);
+      expect(await order()).toEqual([second.id, first.id]);
+      expect(await page.locator("#sorting-undo").isEnabled()).toBe(true);
       await openList(page);
       await panel(page).locator('[data-comment-thread="' + cardThread.id + '"]').click();
-      expect(await panel(page).locator("[data-discussion-heading]").innerText()).toContain("Visual ·");
+      await expect.poll(() => panel(page).locator("[data-discussion-heading]").innerText(), wait)
+        .toBe("Visual · Footage: Footage");
       expect(await secondRow.getAttribute("class")).not.toContain("sorting-row--collapsed");
       expect(await firstRow.getAttribute("class")).toContain("sorting-row--collapsed");
+      await targetInViewport(card);
       expect(await order()).toEqual([second.id, first.id]);
+      expect(await page.locator("#sorting-undo").isEnabled()).toBe(true);
     }
     expect((await h.documents.getDocument(projectId, h.actors.owner!)).document.activeDraft.blocks.map(block => block.id)).toEqual([first.id, second.id]);
     expect(errors).toEqual([]);

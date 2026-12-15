@@ -864,3 +864,28 @@ describe("#580 strict atomic command gates", () => {
     expect(joined.reshapedTokenIds.get(right!.id)).toEqual([left!.id]);
   });
 });
+
+describe("YouTube presentation follows the saved Research picture through narration clearing", () => {
+  it("preserves exact source word references and immutable pins through clear/restore", async () => {
+    const { boundPrimaryFixture, researchId } = await import("./issue-367-fixture.js");
+    const { doc, row, slot } = boundPrimaryFixture();
+    if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected Research footage");
+    const state = { enabled: false, capture: { captureId: researchId(971001), revisionId: researchId(971002), rasterDigest: "sha256:" + "a".repeat(64) },
+      template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: "sha256:" + "a".repeat(64) },
+      frames: [], groups: [] };
+    slot.payload.youtubePresentation = state;
+    const waiting = row.unattachedVisuals![0]!;
+    waiting.payload.youtubePresentation = structuredClone(state);
+    const clear = applyRowEditV2(doc, 0, { kind: "edit_narration_text", rowId: row.id, startOffset: 0, endOffset: row.text.length, insertedText: "", editId: researchId(971003) });
+    expect(clear.ok, JSON.stringify(clear.diagnostics)).toBe(true);
+    const cleared = clear.document.activeDraft.blocks[0];
+    if (cleared?.type !== "visual_only") throw new Error("Expected cleared row");
+    expect(cleared.payload.youtubePresentation).toEqual(state);
+    expect(cleared.additionalVisuals?.[0]?.payload.youtubePresentation).toEqual(state);
+    const restore = applyRowEditV2(clear.document, 1, { kind: "edit_narration_text", rowId: row.id, startOffset: 0, endOffset: 0, insertedText: "New narration", editId: researchId(971004) });
+    expect(restore.ok, JSON.stringify(restore.diagnostics)).toBe(true);
+    const restored = restore.document.activeDraft.blocks[0];
+    if (restored?.type !== "narration") throw new Error("Expected restored row");
+    expect(restored.unattachedVisuals?.map(visual => visual.payload.youtubePresentation)).toEqual([state, state]);
+  });
+});

@@ -241,11 +241,35 @@ test("Z40 filter and header regions: every state the design shows them in, reach
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
     const plan = stateHook.plan(region);
     assert.deepEqual(plan.query, {});
-    const clicks = [];
-    const page = { locator: selector => ({ click: async () => clicks.push(selector) }) };
+    const clicks = [], steps = [], routes = new Map();
+    const page = {
+      locator: selector => ({ click: async () => clicks.push(selector), waitFor: async () => steps.push("wait " + selector) }),
+      route: async (match, handler) => { routes.set(match, handler); steps.push("route"); },
+      unroute: async match => { assert.ok(routes.delete(match)); steps.push("unroute"); },
+      reload: async () => steps.push("reload"),
+    };
     await plan.setup?.({ page });
-    await plan.restore?.({ page });
     const kind = { "s03.library-quotes": "quotes", "s03.library-footage": "footage" }[region.state];
+    if (region.id === "s03.dfz-z40-header.library-empty") {
+      // The real empty Library, reached as DF-43's seed check reaches it: only
+      // the authorized clips and quotes reads answer with an empty catalog.
+      const at = path => new URL("https://vera.test" + path);
+      const answered = [];
+      for (const path of ["/authoring/research/p1/projects/r1/clips", "/authoring/research/p1/projects/r1/quotes"]) {
+        const hits = [...routes].filter(([match]) => match(at(path)));
+        assert.equal(hits.length, 1, path);
+        await hits[0][1]({ fulfill: async reply => answered.push([reply.status, JSON.parse(reply.body)]) });
+      }
+      assert.deepEqual(answered, [[200, { clips: [] }], [200, { quotes: [], nextOffset: null }]]);
+      for (const path of ["/authoring/research/p1/projects/r1/clips?offset=1", "/authoring/research/p1/projects/r1/quotes/q1/thumbnail",
+        "/authoring/projects/p1", "/next/app.js"]) {
+        assert.equal([...routes].some(([match]) => match(at(path))), false, path);
+      }
+      assert.deepEqual(steps, ["route", "route", "reload", 'wait #next-frame[data-state="ready"]',
+        'wait #next-side-panel [data-fpanel] > [data-z43-status="empty"]']);
+    } else assert.deepEqual(steps.filter(step => !step.startsWith("wait ")), [], region.id);
+    await plan.restore?.({ page });
+    assert.equal(routes.size, 0, "every route is removed again");
     assert.deepEqual(clicks, region.id.includes("-filters.") && kind
       ? ['#next-side-panel [data-q30kind="' + kind + '"]', '#next-side-panel [data-q30kind="all"]'] : []);
   }

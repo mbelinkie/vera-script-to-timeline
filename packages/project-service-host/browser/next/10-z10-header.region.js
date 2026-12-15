@@ -1,5 +1,5 @@
 import { mountHeaderShell } from "./header-shell.js";
-import { headerStyleStates, mountHeader } from "./z10-header.js";
+import { headerStyleStates, mountHeader, releaseHeader } from "./z10-header.js";
 
 export default {
   id: "z10-header",
@@ -11,6 +11,9 @@ export default {
     // After the header's own sheets: the panel and tooltip sit inside row 1.
     "z10-report-base.generated.css",
     "z10-report-tip.generated.css",
+    // Row 1's own tooltips: the gear's and "Not available yet" (z10-row1-tips.js).
+    "z10-gear-tip.generated.css",
+    "z10-na-tip.generated.css",
   ],
   styleStates: ctx => headerStyleStates(ctx.savedProject),
   prepare(ctx) {
@@ -22,4 +25,6 @@ export default {
     ctx.defer(() => host.replaceChildren());
     ctx.defer(mountHeader(host, ctx.savedProject, ctx.compact));
   },
+  // Report a problem outlives remounts; a real teardown ends it.
+  release(ctx) { releaseHeader(ctx.requireSlot("header")); },
 };

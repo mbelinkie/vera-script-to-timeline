@@ -50,7 +50,8 @@ async function assertCards(next, expected, viewport) {
       // Not wired yet: r36's semantics and focus order stay; every control is marked for the
       // "Not available yet" note, and nothing is disabled, editable or linked.
       inert: !el.hasAttribute("aria-disabled") && el.tabIndex === 0 &&
-        [...el.querySelectorAll("button,input,select")].every(node => !node.disabled && node.hasAttribute("data-z32-unwired")) &&
+        // DF-51 wires the card's ⋯ in a writable session (z51-visual-menus.js).
+        [...el.querySelectorAll("button:not([data-vmore]),input,select")].every(node => !node.disabled && node.hasAttribute("data-z32-unwired")) &&
         [...el.querySelectorAll("input")].every(node => node.readOnly) &&
         [...el.querySelectorAll("button")].every(node => node.type === "button") &&
         !el.querySelector("[contenteditable],img,[href],[src]"),
@@ -79,7 +80,8 @@ export default {
     await assertCards(next, expected, viewport);
     const before = requests.length;
     await next.locator(selector).evaluateAll(elements => {
-      for (const el of elements) for (const button of el.querySelectorAll("button")) button.click();
+      // The ⋯ opens DF-51's menu in a writable session (z51-visual-menus.js), so it is not clicked here.
+      for (const el of elements) for (const button of el.querySelectorAll("button:not([data-vmore])")) button.click();
     });
     await assertCards(next, expected, viewport);
     assert.equal(requests.length, before, "inert card actions make no requests");
