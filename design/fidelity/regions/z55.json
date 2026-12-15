@@ -6,94 +6,48 @@
       "kind": "region",
       "status": "pending",
       "authority": "s03-r30",
-      "reference": {
-        "design": "s03-r36",
-        "entry": "default"
-      },
       "viewports": [
         "1280x800",
         "1024x768"
       ],
       "design": {
-        "selector": "[role=\"dialog\"][aria-label=\"Clip player\"]",
-        "window": {
-          "width": 1600,
-          "height": 1000
-        },
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "role": "button",
-              "name": "1024 \u00d7 768",
-              "nth": 0
-            },
-            "viewport": "1024x768"
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-fitem=\"harbor\"] [data-ftitle]"
-            }
-          }
-        ]
+        "selector": "[role=\"dialog\"][aria-label=\"Clip player\"]"
       },
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": ".z55-player"
       },
-      "note": "Native Library title activation of the media-capable harbor clip. Paused, trim controls expanded. Pending actual paired measurements and Producer acceptance; no new lock."
+      "note": "Native Library title activation of the media-capable harbor clip. Paused, trim controls expanded. Pending actual paired measurements and Producer acceptance; no new lock.",
+      "state": "s03.library-player",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      }
     },
     {
       "id": "s03.dfz-z55-player.collapsed",
       "kind": "region",
       "status": "pending",
       "authority": "s03-r30",
-      "reference": {
-        "design": "s03-r36",
-        "entry": "default"
-      },
       "viewports": [
         "1280x800",
         "1024x768"
       ],
       "design": {
-        "selector": "[role=\"dialog\"][aria-label=\"Clip player\"]",
-        "window": {
-          "width": 1600,
-          "height": 1000
-        },
-        "setup": [
-          {
-            "action": "click",
-            "target": {
-              "role": "button",
-              "name": "1024 \u00d7 768",
-              "nth": 0
-            },
-            "viewport": "1024x768"
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[data-fitem=\"harbor\"] [data-ftitle]"
-            }
-          },
-          {
-            "action": "click",
-            "target": {
-              "selector": "[role=\"dialog\"][aria-label=\"Clip player\"] [data-player-trimbtn]"
-            }
-          }
-        ]
+        "selector": "[role=\"dialog\"][aria-label=\"Clip player\"]"
       },
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": ".z55-player"
       },
-      "note": "Native Library title activation of the media-capable harbor clip. Paused, trim controls collapsed. Pending actual paired measurements and Producer acceptance; no new lock."
+      "note": "Native Library title activation of the media-capable harbor clip. Paused, trim controls collapsed. Pending actual paired measurements and Producer acceptance; no new lock.",
+      "state": "s03.library-player-collapsed",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      }
     }
   ]
 }

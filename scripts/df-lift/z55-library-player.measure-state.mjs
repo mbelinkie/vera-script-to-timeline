@@ -18,11 +18,13 @@ export const stateHook = {
         }
       },
       async verify({ page }) {
-        const dialog = page.locator(panel);
-        assert.equal(await dialog.count(), 1);
-        assert.equal(await dialog.locator("[data-player-trimbtn]").getAttribute("aria-expanded"), String(!collapsed));
-        assert.equal(await dialog.locator("video").count(), 0);
-        assert.equal(await dialog.locator("img").evaluate(img => img.complete && img.naturalWidth > 0), true);
+        const wrong = why => { throw new Error("wrong seeded state: " + why); };
+        if (await page.locator(panel).count() !== 1) wrong("expected one clip player");
+        if (await page.locator(panel + " [data-player-trimbtn]").getAttribute("aria-expanded") !== String(!collapsed)) {
+          wrong("trim controls are not " + (collapsed ? "collapsed" : "expanded"));
+        }
+        if (await page.locator(panel + " video").count() !== 0) wrong("player shows a live video, not the paused frame");
+        if (await page.locator(panel + " img").evaluate(img => img.complete && img.naturalWidth > 0) !== true) wrong("paused frame has not decoded");
       },
       async restore({ page }) {
         const dialog = page.locator(panel);
