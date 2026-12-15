@@ -251,6 +251,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
           }
           // Every state owner must return the browser to the default saved page.
           assert.equal(next.url(), url);
+          console.log("Seeded viewport verified:", viewport);
         }
 
         await checks.run("afterAllViewports", ctx);
