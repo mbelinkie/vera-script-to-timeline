@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { mkdtemp, mkdir, writeFile, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { URL, pathToFileURL } from "node:url";
 import { runPremac, mapChangedFiles, routeWarnings, viewportResults, markdownSummary, fontConfig, runSeededBrowser } from "./premac.mjs";
 
 test("fails at seed ownership when a region has no seed check", async t => {
@@ -103,7 +103,7 @@ async function fixture(t, sources = {}) {
   }
   const runs = [], logs = [];
   const options = {
-    root, seedDirectory, browserDirectory, sha: "b".repeat(40),
+    root, seedDirectory, browserDirectory, sha: "b".repeat(40), platform: "linux",
     changedFiles: () => [], getFontConfig: () => "/fixture/fonts.conf",
     runBrowser: async ({ id, config }) => {
       runs.push([id, config]);
@@ -150,6 +150,14 @@ test("explicit selection overrides mapping and invalid selection stops before br
   assert.equal(invalid.steps.length, 2);
   assert.match(invalid.steps[1].reason, /Unknown seed check name/);
   assert.equal(runs.length, 1);
+});
+
+test("selected browser checks reject non-Linux before starting Chromium", async t => {
+  const { options, runs } = await fixture(t);
+  const report = await runPremac({ ...options, requested: ["z10"], platform: "darwin" });
+  assert.equal(report.status, "failed");
+  assert.match(report.steps[2].reason, /requires Linux Chromium/);
+  assert.deepEqual(runs, []);
 });
 
 test("no changed owners skips the browser, but still scans route hygiene", async t => {
@@ -251,6 +259,10 @@ test("real npm wrapper preserves argument and font config, logs exit and rejects
     '  console.error(\'Seed state failure: {"viewport":"1024x768"}\');',
     '  console.error("TimeoutError: page.waitForRequest");',
     '  process.exitCode = 1;',
+    '} else if (id === "z40-library") {',
+    '  console.log("Seeded empty saved project verified: 1280x800");',
+    '  console.log("Seeded empty saved project verified: 1024x768");',
+    '  process.exitCode = 1;',
     '}',
   ].join("\n"));
   const run = id => runSeededBrowser({ root, out, id, config: "/fixture/gate.conf" });
@@ -267,4 +279,7 @@ test("real npm wrapper preserves argument and font config, logs exit and rejects
   assert.equal(falseGreen.status, "failed");
   assert.equal(falseGreen.exitCode, 0);
   assert.match(falseGreen.reason, /missing successful viewport receipts/);
+  const lateFailure = await run("z40-library");
+  assert.equal(lateFailure.status, "failed");
+  assert.equal(lateFailure.exitCode, 1);
 });

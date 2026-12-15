@@ -750,3 +750,10 @@ per-ID/per-size browser results. Per-ID runner logs stay in the same
 directory. Paste `out/premac/summary.md` into the MAC_CAPTURE_READY handoff;
 on failure fix the reported step first. This is a Linux seeded preflight,
 not a replacement for Mac capture or independent visual acceptance.
+
+The one-off TL#1579 historical regression evidence is reproducible with
+`npm run premac:regression` in a managed, unprivileged Linux validation
+checkout containing the two retained Git objects and locked dependencies.
+It leaves the historical commits untouched and prints the reports, runner
+diagnostics and timing into the focused-check log. It is not part of normal
+CI or the builder command.

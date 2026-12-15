@@ -3,7 +3,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { closeSync, openSync } from "node:fs";
 import { access, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { performance } from "node:perf_hooks";
+import { URL, fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { loadSeedChecks, resolveSeedSelection, seedCheckNames } from "./seed-dispatch.mjs";
 
@@ -199,7 +200,7 @@ export async function runPremac({
   root = repositoryRoot, seedDirectory = here, browserDirectory = new URL(nextPath, pathToFileURL(root + "/")),
   sha = git(root, ["rev-parse", "HEAD"]), requested = [],
   changedFiles = () => git(root, ["diff", "--name-only", "-z", "origin/main...HEAD"]).split("\0").filter(Boolean),
-  runBrowser = runSeededBrowser, getFontConfig = fontConfig, log = console.log,
+  runBrowser = runSeededBrowser, getFontConfig = fontConfig, platform = process.platform, log = console.log,
 } = {}) {
   const start = performance.now();
   const out = path.join(root, "out/premac");
@@ -235,7 +236,7 @@ export async function runPremac({
     });
     await runStep("seeded-browser", async current => {
       if (!report.ids.length) { current.status = "skipped"; return; }
-      if (process.platform !== "linux") throw new Error("Seeded pre-Mac check requires Linux Chromium");
+      if (platform !== "linux") throw new Error("Seeded pre-Mac check requires Linux Chromium");
       const config = await getFontConfig(root, out);
       report.fontConfig = config;
       for (const id of report.ids) {
