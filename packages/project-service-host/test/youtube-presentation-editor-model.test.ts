@@ -10,6 +10,7 @@ import { researchCandidate, researchId, researchOccurrence, researchStashFixture
 import { appliedInspectorWidth, preferredInspectorWidth, placementSummary, selectionFromViewport,
   viewportSelection, selectionFromTimeline, reconcileSelection, presentationReadBody,
   matchesPresentationProjection, toggleBody } from "../browser/next/youtube-presentation-model.js";
+import { createPresentationEditorController, type PresentationEditorIntent } from "../browser/next/youtube-presentation-editor.js";
 import { validateTimeline } from "../browser/next/youtube-timeline-model.js";
 import { projectYouTubePresentation, verifiedCapture, type PresentationEvidence } from "../src/youtube-presentation-projection.js";
 import { handleResearchMedia } from "../src/research-media-authoring.js";
@@ -221,5 +222,123 @@ describe("guarded presentation read and immutable capture", () => {
     });
     await expect(post(body, { readCapture: revoke })).rejects.toMatchObject({ status: 403 });
     expect(projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
+  });
+});
+
+
+describe("mounted presentation parent controller", () => {
+  function setup(ready = true, empty = false) {
+    const { head, row, card } = fixture();
+    const raster = captureFixture();
+    row.payload.youtubePresentation = { ...state(), capture: raster.pin,
+      ...(empty ? { frames: [], groups: [] } : {}) };
+    const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence,
+      undefined, ready ? raster : undefined)!;
+    let current = true;
+    const publish = vi.fn(), close = vi.fn(), intent = vi.fn<(value: PresentationEditorIntent) => void>();
+    const controller = createPresentationEditorController({ projection, current: () => current, publish, close, intent });
+    return { projection, controller, publish, close, intent, stale: () => { current = false; } };
+  }
+
+  it("publishes one shared selection for both child snapshots and the inspector, preserving the second box", () => {
+    const { controller, projection, publish } = setup();
+    const saved = projection.saved!;
+    const group = saved.groups[0]!, box = group.boxes[1]!, camera = saved.frames[0]!;
+    expect(controller.snapshot().viewport.imageSrc).toBeNull();
+    controller.capture("blob:synthetic");
+    expect(controller.snapshot().viewport.frames?.[0]?.rect).toEqual({ x: 0, y: 0, width: 640, height: 360 });
+    controller.viewportCallbacks.onSelect({ kind: "highlight", id: box.id });
+    expect(publish.mock.lastCall?.[0]).toMatchObject({
+      selection: { kind: "highlight", id: group.id, boxId: box.id }, item: group,
+      viewport: { selectedHighlightId: box.id, selectedFrameId: null },
+      timeline: { selected: { kind: "highlight", id: group.id }, sourceTimeSeconds: null, playing: false, clockAvailable: false },
+    });
+    controller.timelineCallbacks.onSelect({ kind: "highlight", id: group.id });
+    expect(controller.snapshot().viewport.selectedHighlightId).toBe(box.id);
+    controller.timelineCallbacks.onSelect({ kind: "camera", id: camera.id });
+    expect(controller.snapshot()).toMatchObject({ item: camera,
+      viewport: { selectedHighlightId: null, selectedFrameId: camera.id },
+      timeline: { selected: { kind: "camera", id: camera.id } } });
+    const calls = publish.mock.calls.length;
+    controller.viewportCallbacks.onSelect({ kind: "highlight", id: group.id });
+    expect(publish).toHaveBeenCalledTimes(calls);
+    expect(controller.snapshot().viewport.liveRect).toEqual({ ...projection.staticPreview!.crop,
+      height: projection.staticPreview!.crop.width * 9 / 16 });
+  });
+
+  it("routes exact full-cut word references, rejects excluded/occupied/unknown words, and cancels without writes", () => {
+    const { controller, projection, intent, close } = setup();
+    const before = JSON.stringify(projection);
+    controller.capture("blob:synthetic");
+    const callback = controller.timelineCallbacks.onAdd;
+    callback({ kind: "camera", wordId: anchor(1).ref.tokenId }); // occupied
+    callback({ kind: "highlight", wordId: anchor(0).ref.tokenId }); // excluded
+    callback({ kind: "highlight", wordId: "repeat" }); // label is not an ID
+    expect(intent).not.toHaveBeenCalled();
+    callback({ kind: "highlight", wordId: anchor(1).ref.tokenId });
+    expect(intent).toHaveBeenLastCalledWith({ identity: projection.identity, type: "add", kind: "highlight", anchor: anchor(1) });
+    expect(controller.snapshot().pending?.anchor).toEqual(anchor(1));
+    controller.cancel();
+    expect(intent).toHaveBeenLastCalledWith({ identity: projection.identity, type: "cancel-add", kind: "highlight", anchor: anchor(1) });
+    expect(controller.snapshot().pending).toBeNull();
+    callback({ kind: "camera", wordId: anchor(2).ref.tokenId });
+    expect(controller.snapshot().pending?.anchor).toEqual(anchor(2));
+    controller.done();
+    expect(intent).toHaveBeenLastCalledWith({ identity: projection.identity, type: "cancel-add", kind: "camera", anchor: anchor(2) });
+    expect(close).toHaveBeenCalledTimes(1);
+    callback({ kind: "highlight", wordId: anchor(1).ref.tokenId });
+    controller.done();
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(projection)).toBe(before);
+  });
+
+  it("cancels a versioned geometry sample on Done and ignores stale callbacks and delayed capture", () => {
+    const { controller, projection, intent, close, publish, stale } = setup();
+    controller.capture("blob:synthetic");
+    const frame = projection.saved!.frames[0]!;
+    controller.timelineCallbacks.onSelect({ kind: "camera", id: frame.id });
+    const sample = { phase: "start" as const, pointerId: 1, hit: { kind: "frame" as const, id: frame.id, role: "nw" as const },
+      start: { x: 0, y: 0 }, point: { x: 0, y: 0 }, startScreen: { x: 0, y: 0 }, screenPoint: { x: 0, y: 0 }, scale: 1 };
+    controller.viewportCallbacks.onEditIntent(sample);
+    expect(intent).toHaveBeenLastCalledWith({ identity: projection.identity, type: "geometry",
+      selection: { kind: "camera", id: frame.id }, sample });
+    controller.cancel();
+    expect(intent.mock.lastCall?.[0]).toMatchObject({ type: "geometry", sample: { phase: "cancel" } });
+    stale();
+    const publications = publish.mock.calls.length, intents = intent.mock.calls.length;
+    controller.capture("blob:late");
+    controller.viewportCallbacks.onEditIntent({ ...sample, phase: "end" });
+    controller.timelineCallbacks.onAdd({ kind: "highlight", wordId: anchor(1).ref.tokenId });
+    controller.done();
+    expect(publish).toHaveBeenCalledTimes(publications);
+    expect(intent).toHaveBeenCalledTimes(intents);
+    expect(close).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
+  it("keeps width preference independent of the applied width and resets it; missing capture never enables intents", () => {
+    const { controller, intent } = setup(false);
+    expect(controller.snapshot()).toMatchObject({ viewport: { imageSrc: null, editable: false, frames: [], highlights: [] },
+      timeline: { clockAvailable: false, editable: false } });
+    controller.capture("blob:unverified");
+    controller.timelineCallbacks.onAdd({ kind: "highlight", wordId: anchor(1).ref.tokenId });
+    expect(intent).not.toHaveBeenCalled();
+    expect(controller.snapshot().viewport.imageSrc).toBeNull();
+    expect(controller.setWidth(560)).toBe(560);
+    expect(controller.resize(717)).toBe(409);
+    expect(controller.resize(500)).toBeNull();
+    expect(controller.resize(1000)).toBe(560);
+    expect(controller.setWidth(undefined)).toBe(360);
+    expect(controller.resize(717)).toBe(360);
+  });
+
+  it("keeps a ready empty presentation at the canonical top crop without a fake clock", () => {
+    const { controller, projection } = setup(true, true);
+    controller.capture("blob:synthetic");
+    expect(controller.snapshot()).toMatchObject({
+      selection: null, item: null, viewport: { frames: [], highlights: [], editable: true,
+        liveRect: { x: 0, y: 0, width: projection.pageWidth, height: projection.pageWidth * 9 / 16 } },
+      timeline: { sourceTimeSeconds: null, clockAvailable: false, playing: false, holds: [], highlights: [] },
+    });
   });
 });

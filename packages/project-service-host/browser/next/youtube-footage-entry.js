@@ -1,3 +1,4 @@
+import { mountYouTubePresentationEditor } from "./youtube-presentation-editor.js";
 import { mountOccurrenceFootage } from "../research-panel.js";
 import { cueExcerpt } from "../footage-trim-timing.js";
 import { footageOccurrences } from "./z31-footage-model.js";
@@ -153,7 +154,7 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
       edits.closeFootage(); controller.abort(); node.setAttribute("aria-expanded", "false"); node.focus(); panel.hidden = true;
     }, commit: (basis, command) => edits.trimFootage(basis, command, focus),
     bind: (basis, owner) => edits.bindFootage(basis, owner, focus) });
-  trim.show(card.rowId, card.placementId, selection.trim);
+  if (!selection.editor) trim.show(card.rowId, card.placementId, selection.trim);
   panel.querySelector("[data-occurrence-toggle]").addEventListener("click", event => {
     selection.trim = event.currentTarget.getAttribute("aria-expanded") === "true";
   });
@@ -181,22 +182,38 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     const result = await edits.togglePresentation(card, projection, enabled, focus);
     if (!disposed && !controller.signal.aborted && !result.ok) { refresh(); summary.textContent = result.message; }
   });
-  edit.addEventListener("click", () => {
-    if (!edit.disabled && !controller.signal.aborted && edits.footage === selection) {
-      // Phase 3 mounts the actual editor at this session-only entry point.
-      selection.editor = true;
-      panel.dispatchEvent(new CustomEvent("vera:youtube-presentation-edit", { bubbles: true, detail: { card, projection } }));
-    }
-  });
+  let disposeEditor;
+  const current = () => !disposed && !controller.signal.aborted && edits.footage === selection &&
+    edits.state().save === "saved" && matchesPresentationProjection(edits.state(), card, projection);
+  const closeEditor = () => {
+    disposeEditor?.(); disposeEditor = undefined;
+    selection.editor = false;
+    if (disposed || controller.signal.aborted || edits.footage !== selection) return;
+    trim.show(card.rowId, card.placementId, selection.trim);
+    refresh();
+    if (!edit.disabled) edit.focus({ preventScroll: true });
+  };
+  const openEditor = () => {
+    if (disposeEditor || !current() || !projection.saved?.enabled) return;
+    selection.editor = true;
+    trim.close(false);
+    disposeEditor = mountYouTubePresentationEditor({ frame, card, projection, current, onDone: closeEditor });
+  };
+  edit.addEventListener("click", openEditor);
   const unsubscribe = edits.subscribe(() => {
     if (disposed || controller.signal.aborted) return;
     refresh();
-    trim.update();
+    if (disposeEditor && !current()) closeEditor();
+    if (!disposeEditor) trim.update();
   });
   void edits.presentation(card, controller.signal).then(value => {
     if (disposed || controller.signal.aborted || !value ||
-        !matchesPresentationProjection(edits.state(), card, value)) return;
+        !matchesPresentationProjection(edits.state(), card, value)) {
+      if (!disposed && selection.editor) closeEditor();
+      return;
+    }
     projection = value; entry.hidden = false; refresh();
-  }).catch(() => { /* Non-eligible/denied reads do not expose the toggle. */ });
-  return () => { disposed = true; controller.abort(); unsubscribe(); trim.dispose(); panel.remove(); disposeListeners(); };
+    if (selection.editor) { if (current() && projection.saved?.enabled) openEditor(); else closeEditor(); }
+  }).catch(() => { if (selection.editor && !disposed) closeEditor(); });
+  return () => { disposed = true; disposeEditor?.(); controller.abort(); unsubscribe(); trim.dispose(); panel.remove(); disposeListeners(); };
 }
