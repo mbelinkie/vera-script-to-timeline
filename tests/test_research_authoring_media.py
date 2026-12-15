@@ -63,12 +63,32 @@ def _trailer(clock: Json) -> bytes:
     )
 
 
-def _cut(folder: Path, *, clock: bool) -> str:
+def _cut(folder: Path, *, clock: bool, offset: Json | None = None) -> str:
     """Write a package whose video bytes carry the clock commitment when requested."""
     folder.mkdir(parents=True)
     video = f"{CLIP_ID}.mp4"
     srt = f"{CLIP_ID}.en.srt"
-    body = b"synthetic inspected fixture" + (_trailer(CLOCK) if clock else b"")
+    offset_box = b""
+    if offset is not None:
+        assert clock
+        claims = {
+            "audioStartOffset": offset,
+            "clipId": CLIP_ID,
+            "clipVersion": SNAPSHOT["clipVersion"],
+            "exportStartMs": SNAPSHOT["loggedSelection"]["exportStartMs"],
+            "exportEndMs": SNAPSHOT["loggedSelection"]["exportEndMs"],
+            "projectId": SNAPSHOT["researchProjectId"],
+            "transcriptClockSha256": _trailer(CLOCK)[-32:].hex(),
+        }
+        offset_box = bytes.fromhex("0000003875756964c30e9fa558be458a9873487a4c1824c6")
+        offset_box += hashlib.sha256(
+            json.dumps(claims, sort_keys=True, separators=(",", ":")).encode()
+        ).digest()
+    body = (
+        b"synthetic inspected fixture"
+        + offset_box
+        + (_trailer(CLOCK) if clock else b"")
+    )
     (folder / video).write_bytes(body)
     (folder / srt).write_bytes(b"1\n00:00:00,500 --> 00:00:00,900\nCaption\n")
     digest = hashlib.sha256(body).hexdigest()
@@ -87,6 +107,8 @@ def _cut(folder: Path, *, clock: bool) -> str:
     if clock:
         record["transcriptVersionId"] = CLOCK["transcriptVersionId"]
         record["transcriptClock"] = {**CLOCK, "mediaSha256": digest}
+    if offset is not None:
+        record["audioStartOffset"] = offset
     (folder / f"{CLIP_ID}.json").write_text(json.dumps(record))
     return digest
 
@@ -154,6 +176,54 @@ def test_reads_only_the_exact_version_copy_and_returns_binding_with_verified_clo
     assert result["transcriptClock"]["firstFrame"] == CLOCK["firstFrame"]
     assert result["transcriptClock"]["frameDuration"] == CLOCK["frameDuration"]
     # Nothing is copied, exported, prepared or rewritten.
+    assert _tree(root) == before
+
+
+@pytest.mark.parametrize("case", ["positive", "negative", "missing", "tampered"])
+def test_describe_returns_only_committed_offset_without_changing_plain_resolve(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+) -> None:
+    root = tmp_path / "media"
+    parent = root / "Research Clips" / CLIP_ID / "3"
+    offset = (
+        None
+        if case == "missing"
+        else {"numerator": -1 if case == "negative" else 1, "denominator": 5}
+    )
+    digest = _cut(parent / "placeholder", clock=True, offset=offset)
+    cut = parent / digest
+    (parent / "placeholder").rename(cut)
+    if case == "tampered":
+        manifest = cut / f"{CLIP_ID}.json"
+        record = json.loads(manifest.read_text())
+        record["audioStartOffset"] = {"numerator": 2, "denominator": 5}
+        manifest.write_text(json.dumps(record))
+    monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
+    before = _tree(root)
+    request = {
+        "action": "resolve",
+        "pin": SNAPSHOT,
+        "rowId": CLIP_ID,
+        "payloadId": CLIP_ID,
+        "materialize": False,
+    }
+    code, out = _run(monkeypatch, capsys, root, request=request)
+    assert code == 0
+    plain = json.loads(out)
+    assert set(plain) == {"binding", "descriptor", "sourceFrameMap"}
+    code, out = _run(
+        monkeypatch, capsys, root, request={**request, "includeTranscriptClock": True}
+    )
+    assert code == 0
+    result = json.loads(out)
+    assert result.pop("transcriptClock") == {**CLOCK, "mediaSha256": digest}
+    assert result.pop("audioStartOffset") == (
+        offset if case in {"positive", "negative"} else None
+    )
+    assert result == plain
     assert _tree(root) == before
 
 

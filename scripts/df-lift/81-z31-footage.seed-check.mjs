@@ -2,8 +2,8 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { measureRegions } from "./seed-measure.mjs";
-import { assertUnique, withMeasurementState } from "./measure-region.mjs";
-import { measureReference } from "./measure-seed.mjs";
+import { assertUnique, unreachableReason, withMeasurementState } from "./measure-region.mjs";
+import { measureReference, recordNextRequests } from "./measure-seed.mjs";
 import { footageVariant, stateHook } from "./z31-footage.measure-state.mjs";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 
@@ -85,7 +85,8 @@ async function assertCards(next, saved, viewport, expected) {
     paint: (style => [style.backgroundColor, style.backgroundImage.startsWith('url("data:image/'),
       style.backgroundSize, style.backgroundPosition])(globalThis.getComputedStyle(el.querySelector('[role="img"]'))),
     inert: el.hasAttribute("data-z31-unwired") && !el.hasAttribute("aria-disabled") &&
-      [...el.querySelectorAll("button")].every(b => b.type === "button" && b.hasAttribute("data-z31-unwired") &&
+      // DF-51 wires the card's ⋯ in a writable session (z51-visual-menus.js).
+      [...el.querySelectorAll("button")].every(b => b.type === "button" && (b.hasAttribute("data-vmore") || b.hasAttribute("data-z31-unwired")) &&
         !b.hasAttribute("aria-disabled")),
     more: el.querySelector("[data-vmore]")?.getAttribute("aria-label") ?? null,
     remote: !!el.querySelector("img[src], video, audio, a[href], iframe"),
@@ -144,31 +145,31 @@ export default {
     const markup = await cards.evaluateAll(elements => elements.map(el => el.outerHTML));
     const scroller = next.locator("#next-page-scroller");
     const originalScroll = await scroller.evaluate(el => el.scrollTop);
-    // "Not available yet" shows only on hover or keyboard focus, on the card and on its ⋯.
+    // "Not available yet" shows only on hover or keyboard focus, on the card. Its ⋯ is wired
+    // by DF-51 in a writable session (z51-visual-menus.js), so it has no note.
     const note = locator => locator.evaluate(el => {
       const after = globalThis.getComputedStyle(el, "::after");
       return after.display === "none" ? null : after.content;
     });
     const first = cards.first(), menu = first.locator("[data-vmore]");
     assert.equal(await note(first), null);
-    assert.equal(await note(menu), null);
+    assert.notEqual(await note(menu), '"Not available yet"');
     await first.hover();
     assert.equal(await note(first), '"Not available yet"');
     await menu.hover();
-    assert.equal(await note(menu), '"Not available yet"');
+    assert.notEqual(await note(menu), '"Not available yet"');
     assert.equal(await note(first), null, "one note at a time");
     await next.mouse.move(0, 0);
-    assert.equal(await note(menu), null);
     await first.focus();
     await next.keyboard.press("Tab");
     assert.equal(await menu.evaluate(el => el === document.activeElement), true);
-    assert.equal(await note(menu), '"Not available yet"');
+    assert.notEqual(await note(menu), '"Not available yet"');
     await next.keyboard.press("Shift+Tab");
     assert.equal(await note(first), '"Not available yet"');
     await next.evaluate(() => document.activeElement?.blur());
     for (const card of await cards.all()) {
       await card.click({ force: true });
-      for (const control of await card.locator("button").all()) {
+      for (const control of await card.locator("button:not([data-vmore])").all()) {
         await control.click({ force: true });
         await control.focus();
         await control.press("Enter");
@@ -215,7 +216,7 @@ export default {
   async afterResize(_ctx, _state, handles) {
     await Promise.all(handles.map(handle => handle.dispose()));
   },
-  async perViewportStates({ next, saved, viewport, url, frame, requests, origin, browser, server, inputs, staged, evidence },
+  async perViewportStates({ next, saved, viewport, size, url, frame, requests, origin, browser, server, inputs, staged, evidence, account },
     { expected, regions, allRows }) {
     for (const state of ["default", "thumbs-off", "text-small", "role-viewer", "made-viewer"]) {
       const selected = regions.filter(r => footageVariant(r) === state);
@@ -223,7 +224,7 @@ export default {
       const plan = stateHook.plan(selected[0]);
       if (!plan) {
         for (const region of selected) console.log("Z31 state not reachable:", region.id, viewport,
-          "no authorized viewer receipt; no synthetic substitution");
+          unreachableReason(region) ?? "no authorized viewer receipt; no synthetic substitution");
         continue;
       }
       const query = new URLSearchParams(plan.query);
@@ -236,13 +237,31 @@ export default {
         const logical = region.id.slice("s03.dfz-z31-".length).split(".")[0];
         const oracle = expected.find(card => card.rowId === allRows[logical]);
         assert.ok(oracle, logical);
-        await assertUnique(next, region.app.selector, "live app");
-        const card = next.locator(region.app.selector);
-        assert.equal(await card.getAttribute("data-z31-row"), oracle.rowId);
-        assert.equal(await card.getAttribute("data-z31-placement"), oracle.placementId);
         const ownPlan = stateHook.plan(region);
-        return withMeasurementState(ownPlan, { page: next, viewport }, () =>
-          measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: ownPlan.label }));
+        const compare = async page => {
+          await assertUnique(page, region.app.selector, "live app");
+          const card = page.locator(region.app.selector);
+          assert.equal(await card.getAttribute("data-z31-row"), oracle.rowId);
+          assert.equal(await card.getAttribute("data-z31-placement"), oracle.placementId);
+          return withMeasurementState(ownPlan, { page, viewport }, () =>
+            measureReference({ browser, server, inputs, staged, page, region, viewport, fixture: ownPlan.label }));
+        };
+        if (!ownPlan.signedIn) return compare(next);
+        assert.ok(account, "the canonical seed supplies an authorized account");
+        const page = await browser.newPage({ storageState: account.storageState, viewport: size,
+          deviceScaleFactor: 1, locale: "en-US", timezoneId: "America/New_York", reducedMotion: "reduce" });
+        const recorded = recordNextRequests(page, account.origin);
+        try {
+          await page.goto(account.origin + "/next/?project=" + saved.projectId);
+          await page.locator(frame + '[data-state="ready"]').waitFor({ timeout: 120_000 });
+          await recorded.settled();
+          const receipt = await page.evaluate(async () => (await import("/next/app.js")).currentProject());
+          assert.deepEqual(receipt.head, saved);
+          assert.equal(receipt.headerContext.mode, "account");
+          const result = await compare(page);
+          assert.ok(recorded.requests.every(req => req.method === "GET" && req.url.startsWith(account.origin + "/")));
+          return result;
+        } finally { await page.close(); }
       };
       await measureRegions(capture, selected, viewport, evidence, "Z31 whole-card baseline:");
       assert.ok(requests.every(req => req.method === "GET" && req.url.startsWith(origin + "/")));

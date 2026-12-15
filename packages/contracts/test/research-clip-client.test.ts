@@ -619,6 +619,17 @@ describe("digest-bound Research cut transcript", () => {
         { startFrame: 0, activeStartFrame: 1, endFrame: 3, text: "First" },
         { startFrame: 12, activeStartFrame: 13, endFrame: 15, text: "Second" },
       ],
+      sourceTrackRole: "english_only",
+      wordEvidence: {
+        transcriptVersionId: version, trackId: clock.trackId, trackVersion: clock.trackVersion,
+        firstFrame: clock.firstFrame, frameDuration: clock.frameDuration, frameCount: clock.frameCount,
+        words: [
+          { tokenId: researchId(100), segmentId: pin.loggedSelection.firstSegmentId,
+            text: "First", startMs: 1041, endMs: 1084 },
+          { tokenId: researchId(101), segmentId: pin.loggedSelection.lastSegmentId,
+            text: "Second", startMs: 1510, endMs: 1600 },
+        ],
+      },
     });
   });
   it("aborts a stalled fetch without exposing the caller's abort reason", async () => {
@@ -658,12 +669,52 @@ describe("digest-bound Research cut transcript", () => {
     const partial = workspace();
     partial.english.tokens[0]!.alignmentStatus = "unaligned";
     expect(matchingResearchCutTranscript(partial, pin, clock)).toMatchObject({ precision: "cue" });
+    expect(matchingResearchCutTranscript(partial, pin, clock)).not.toHaveProperty("wordEvidence");
     for (const different of [
       { ...clock, transcriptVersionId: researchId(105) },
+      { ...clock, trackVersion: clock.trackVersion + 1 },
+      { ...clock, trackId: researchId(106) },
       { ...clock, trackContentSha256: "5".repeat(64) },
       { ...clock, alignmentAudioSha256: `sha256:${"6".repeat(64)}` },
       { ...clock, frameCount: 1000 },
     ]) expect(matchingResearchCutTranscript(workspace(), pin, different)).toBeNull();
+  });
+  it("uses the pinned original track rather than a preferred but different English track", () => {
+    const original = workspace();
+    const other = workspace().english;
+    other.track.id = researchId(999);
+    expect(matchingResearchCutTranscript({ ...original, english: other, original: original.english }, pin, clock))
+      .toEqual({ ...matchingResearchCutTranscript(original, pin, clock), sourceTrackRole: "original" });
+    expect(matchingResearchCutTranscript({ ...original, english: other }, pin, clock)).toBeNull();
+    expect(matchingResearchCutTranscript({ ...original, transcriptVersionId: researchId(998) }, pin, clock))
+      .toBeNull();
+  });
+  it("preserves repeated word identity, rejects missing or duplicate IDs and does not estimate timing", () => {
+    const repeated = workspace();
+    repeated.english.tokens[1]!.text = "First";
+    const result = matchingResearchCutTranscript(repeated, pin, clock);
+    expect(result?.precision === "word" && result.wordEvidence.words.map(w => [w.tokenId, w.text]))
+      .toEqual([[researchId(100), "First"], [researchId(101), "First"]]);
+    for (const id of ["", " ", researchId(100)]) {
+      const invalid = workspace();
+      invalid.english.tokens[1]!.id = id;
+      expect(matchingResearchCutTranscript(invalid, pin, clock)).toBeNull();
+    }
+    // Membership alone is not proof of a stable segment identity.
+    const blankSegment = workspace();
+    blankSegment.english.segments[0]!.id = " ";
+    blankSegment.english.tokens[0]!.segmentId = " ";
+    expect(matchingResearchCutTranscript(blankSegment, { ...pin,
+      loggedSelection: { ...pin.loggedSelection, firstSegmentId: " " } }, clock)).toBeNull();
+    const derived = workspace();
+    Object.assign(derived.english.tokens[0]!, { endTiming: "derived" });
+    expect(matchingResearchCutTranscript(derived, pin, clock)?.precision).toBe("cue");
+    const missing = workspace();
+    missing.english.tokens.pop();
+    expect(matchingResearchCutTranscript(missing, pin, clock)?.precision).toBe("cue");
+    const malformed = workspace();
+    malformed.english.tokens[0]!.startMs = 1041.5;
+    expect(matchingResearchCutTranscript(malformed, pin, clock)?.precision).toBe("cue");
   });
   it("keeps acoustic words with a shared frame boundary and falls back for overlapping acoustic times", () => {
     const shared = workspace();
@@ -672,12 +723,17 @@ describe("digest-bound Research cut transcript", () => {
     shared.english.tokens.push({
       ...previous, id: researchId(102), startMs: 1530, endMs: 1566, text: "Next",
     });
-    expect(matchingResearchCutTranscript(shared, pin, clock)).toEqual({
+    expect(matchingResearchCutTranscript(shared, pin, clock)).toMatchObject({
       precision: "word", entries: [
         { startFrame: 0, activeStartFrame: 1, endFrame: 3, text: "First" },
         { startFrame: 12, activeStartFrame: 13, endFrame: 13, text: "Second" },
         { startFrame: 12, activeStartFrame: 13, endFrame: 14, text: "Next" },
       ],
+      wordEvidence: { words: [
+        { tokenId: researchId(100), startMs: 1041 },
+        { tokenId: researchId(101), startMs: 1510 },
+        { tokenId: researchId(102), startMs: 1530 },
+      ] },
     });
     shared.english.tokens[2]!.startMs = 1529;
     expect(matchingResearchCutTranscript(shared, pin, clock)).toMatchObject({ precision: "cue" });

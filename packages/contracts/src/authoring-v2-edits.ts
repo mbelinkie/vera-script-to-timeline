@@ -92,6 +92,11 @@ export function applyVisualSequenceEditV2(
     return failure(document, [diag("SEQUENCE_VERSION_STALE", "The primary sequence changed before this edit.", sourceBlockId)]);
   }
 
+  if (sourceRow.attachedFootage?.clip.payload.youtubePresentation ||
+      ("destinationBlockId" in command && findRow(document, command.destinationBlockId)?.attachedFootage?.clip.payload.youtubePresentation)) {
+    return failure(document, [diag("YOUTUBE_PRESENTATION_REVIEW_REQUIRED",
+      "Place the owned attached footage separately before changing its derived visual.", sourceBlockId)]);
+  }
   const working = structuredClone(document);
   const mutation = applyCommand(working, expectedSequenceVersion, command, projectHoldMs);
   if (mutation.diagnostics.length > 0) return failure(document, mutation.diagnostics);

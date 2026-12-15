@@ -194,6 +194,66 @@
       "--name",
       "z56-sort-body",
       "--shell"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.sorting",
+      "--rules",
+      "2",
+      "--selector",
+      "[data-otoolbar]",
+      "--name",
+      "z56-sort-toolbar-sorting"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.sorting-pending",
+      "--rules",
+      "2",
+      "--selector",
+      "[data-otoolbar]",
+      "--name",
+      "z56-sort-toolbar-sorting-pending"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.sorting",
+      "--rules",
+      "2",
+      "--selector",
+      "[data-ostatusbar]",
+      "--name",
+      "z56-sort-status-sorting"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.sorting-pending",
+      "--rules",
+      "2",
+      "--selector",
+      "[data-ostatusbar]",
+      "--name",
+      "z56-sort-status-sorting-pending"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.sorting",
+      "--rules",
+      "2",
+      "--selector",
+      "[data-oback]",
+      "--name",
+      "z56-sort-back"
     ]
   ]
 }

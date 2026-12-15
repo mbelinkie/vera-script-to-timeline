@@ -884,10 +884,30 @@ export interface ResearchTimedText {
   text: string;
 }
 
-export type ResearchCutTranscript = {
-  precision: "word" | "cue";
-  entries: ResearchTimedText[];
-};
+/** Exact acoustic timing, before frame quantization. End is not a presentation hold end. */
+export interface ResearchAcousticWord {
+  tokenId: string;
+  segmentId: string;
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
+export interface ResearchWordEvidence {
+  transcriptVersionId: string;
+  trackId: string;
+  trackVersion: number;
+  firstFrame: ResearchCutTranscriptClock["firstFrame"];
+  frameDuration: ResearchCutTranscriptClock["frameDuration"];
+  frameCount: number;
+  words: ResearchAcousticWord[];
+}
+
+export type ResearchSourceTrackRole = "original" | "english_only" | "english_with_distinct_original";
+
+export type ResearchCutTranscript =
+  | { precision: "cue"; entries: ResearchTimedText[] }
+  | { precision: "word"; entries: ResearchTimedText[]; wordEvidence: ResearchWordEvidence; sourceTrackRole: ResearchSourceTrackRole };
 
 /** Use source milliseconds only after matching them to this exact verified cut. */
 export function matchingResearchCutTranscript(
@@ -947,7 +967,7 @@ export function matchingResearchCutTranscript(
   const relevantSegments = new Set<string>();
   const allSegments = new Set<string>();
   for (const segment of transcript.segments as unknown[]) {
-    if (!object(segment) || typeof segment.id !== "string" || allSegments.has(segment.id) ||
+    if (!object(segment) || typeof segment.id !== "string" || !segment.id.trim() || allSegments.has(segment.id) ||
         segment.trackId !== selection.trackId || !validInterval(segment)) return null;
     allSegments.add(segment.id);
     const timing = interval(segment);
@@ -960,12 +980,13 @@ export function matchingResearchCutTranscript(
       cues.length === 0 || cues.length > 1000) return null;
 
   const words: ResearchTimedText[] = [];
+  const acousticWords: ResearchAcousticWord[] = [];
   const withTokens = new Set<string>();
   const seenTokens = new Set<string>();
   let previousWordEndMs = 0;
   for (const token of transcript.tokens as unknown[]) {
     if (!object(token) || typeof token.segmentId !== "string" || typeof token.id !== "string" ||
-        seenTokens.has(token.id) || !allSegments.has(token.segmentId)) return null;
+        !token.id.trim() || seenTokens.has(token.id) || !allSegments.has(token.segmentId)) return null;
     seenTokens.add(token.id);
     if (!relevantSegments.has(token.segmentId)) continue;
     if (token.alignmentStatus !== "acoustic" || token.endTiming !== undefined ||
@@ -977,6 +998,8 @@ export function matchingResearchCutTranscript(
     if (timing) {
       if (token.startMs < previousWordEndMs) return { precision: "cue", entries: cues };
       words.push(timing);
+      acousticWords.push({ tokenId: token.id, segmentId: token.segmentId,
+        text: token.text, startMs: token.startMs, endMs: token.endMs });
       previousWordEndMs = token.endMs;
     }
   }
@@ -985,5 +1008,12 @@ export function matchingResearchCutTranscript(
   }
   if ((selection.firstTokenId && !seenTokens.has(selection.firstTokenId)) ||
       (selection.lastTokenId && !seenTokens.has(selection.lastTokenId))) return null;
-  return { precision: "word", entries: words };
+  const originalTrack = object(value.original) && object(value.original.track) ? value.original.track : null;
+  const sourceTrackRole = originalTrack?.id === selection.trackId ? "original"
+    : originalTrack ? "english_with_distinct_original" : "english_only";
+  return { precision: "word", entries: words, sourceTrackRole, wordEvidence: {
+    transcriptVersionId: clock.transcriptVersionId, trackId: clock.trackId, trackVersion: clock.trackVersion,
+    firstFrame: { ...clock.firstFrame }, frameDuration: { ...clock.frameDuration }, frameCount: clock.frameCount,
+    words: acousticWords,
+  } };
 }

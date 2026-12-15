@@ -4,10 +4,11 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import {
-  findPrimaryResearchOwnerV2, parkAttachedFootageForSortingV2, presentAttachedFootageForSortingV2,
+  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, parkAttachedFootageForSortingV2, presentAttachedFootageForSortingV2,
   snapshotResearchCandidateV2, validateScriptDocumentV2,
 } from "@vera/contracts/authoring-v2";
-import { ResearchReadError, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
+import { ResearchReadError, type ResearchCutTranscript, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
+import { presentationTimeBase, type PresentationTime, type ResearchPresentationTiming } from "@vera/contracts/research-presentation-timing";
 import type {
   OccurrenceMediaResolutionV2, ResearchClipSnapshotV2, ResearchFrameBindingV2, RowAudioSourceV2, ScriptDocumentV2, SourceFrameMapV1,
 } from "@vera/contracts/v2";
@@ -112,6 +113,7 @@ export async function resolveResearchMedia(
     sourceFrameMap: SourceFrameMapV1;
     descriptor: OccurrenceMediaResolutionV2;
     transcriptClock?: ResearchCutTranscriptClock | null;
+    audioStartOffset?: PresentationTime | null;
   };
 }
 
@@ -183,6 +185,7 @@ function target(document: ScriptDocumentV2, selector: string, id: string) {
     return {
       rowId: row.id, payloadId: payload.payloadId, pin, bindable: !grouped(row.id),
       binding: payload.frameBinding, range: payload.selectedSourceRange,
+      narrated: true, audioPolicy: payload.audioPolicy, independentDuration: false,
       attach(binding: ResearchFrameBindingV2) {
         if (!sequence || ![row.version, item.version, sequence.version].every(version =>
           Number.isSafeInteger(version + 1))) return false;
@@ -213,6 +216,8 @@ function target(document: ScriptDocumentV2, selector: string, id: string) {
     rowId: row.id, payloadId: row.payload.payloadId, pin: row.researchClip,
     bindable,
     binding: row.frameBinding, range: row.visualOnlyTiming.selectedSourceRange,
+    narrated: !!attachment, audioPolicy: row.payload.audioPolicy,
+    independentDuration: !!(row.visualOnlyTiming.placementDuration || row.visualOnlyTiming.matchAudioDuration),
     attach(binding: ResearchFrameBindingV2) {
       if (!Number.isSafeInteger(row.version + 1) || (attachment &&
         (!sequence || !slot || ![attachment.version, sequence.version, slot.version].every(version =>
@@ -236,6 +241,69 @@ function target(document: ScriptDocumentV2, selector: string, id: string) {
       return true;
     },
   };
+}
+
+function describePresentationTiming(
+  owner: Pick<NonNullable<ReturnType<typeof target>>, "binding" | "range" | "narrated" | "audioPolicy" | "independentDuration">,
+  verified: Awaited<ReturnType<typeof resolveResearchMedia>>,
+  transcript: ResearchCutTranscript | null | undefined,
+): ResearchPresentationTiming {
+  if (!owner.binding || !owner.range) return { status: "unavailable", reason: "unbound_range" };
+  const clock = verified.transcriptClock;
+  if (!clock || owner.binding.loggedStartFrame !== 0 ||
+      clock.frameCount !== owner.binding.loggedEndFrame) return { status: "unavailable", reason: "missing_clock" };
+  if (!transcript) return { status: "unavailable", reason: "unmatched_transcript" };
+  if (transcript.precision === "cue") return { status: "cue_only" };
+  if (!verified.audioStartOffset) return { status: "unavailable", reason: "missing_offset" };
+  try {
+    const sourceBasis = presentationTimeBase(transcript.wordEvidence, verified.audioStartOffset, owner.range);
+    const sourceTrackRole = transcript.sourceTrackRole;
+    const evidence = { sourceBasis, sourceTrackRole };
+    // Evidence describes the pinned source, not project narration or an alternative
+    // spoken track. Never automatically use it when the playback context is ambiguous.
+    if (owner.narrated) return { ...evidence, status: "needs_choice", reason: "narrated_placement" };
+    if (owner.audioPolicy !== "full") return { ...evidence, status: "needs_choice", reason: "source_audio_not_full" };
+    if (owner.independentDuration) return { ...evidence, status: "needs_choice", reason: "independent_playout_duration" };
+    if (sourceTrackRole === "english_with_distinct_original") return { ...evidence, status: "needs_choice", reason: "distinct_original_track" };
+    return { ...evidence, status: "word" };
+  } catch {
+    return { status: "unavailable", reason: "invalid_range" };
+  }
+}
+
+/** Resolve source-clock evidence from the exact saved owner; never accept
+ * browser-supplied timing, materialize media, or select another spoken track. */
+export async function readYouTubePresentationTiming(
+  research: AuthoringResearchAccess, config: ResearchMediaConfig,
+  document: ScriptDocumentV2, rowId: string, payloadId: string, signal: AbortSignal,
+): Promise<ResearchPresentationTiming> {
+  const owner = findYouTubePresentationOwnerV2(document, rowId, payloadId);
+  if (!owner?.frameBinding || !owner.selectedSourceRange || config.projectId !== document.projectId) {
+    return { status: "unavailable", reason: "unbound_range" };
+  }
+  const { researchClip: pin, frameBinding: binding, selectedSourceRange: range } = owner;
+  const authorize = async () => {
+    await research.authorizeTimelineProject(document.projectId, "edit_document");
+    if (!(await research.catalog.projects()).some(project => project.id.toLowerCase() === pin.researchProjectId.toLowerCase())) {
+      throw new ResearchReadError(403, "Research project access was refused.");
+    }
+    if (!isDeepStrictEqual(snapshotResearchCandidateV2(await research.catalog.clip(pin.researchProjectId, pin.clipId)), pin)) {
+      throw new ResearchReadError(409, "The logged clip changed.");
+    }
+  };
+  await authorize();
+  const verified = await resolveResearchMedia(config, pin, rowId, payloadId, false, true, signal);
+  if (!isDeepStrictEqual(binding, verified.binding)) throw new ResearchReadError(409, "The verified binding changed.");
+  const transcript = verified.transcriptClock ?
+    await research.catalog.matchedCutTranscript?.(pin, verified.transcriptClock, signal) : null;
+  await authorize();
+  signal.throwIfAborted();
+  const wordless = owner.row.type === "visual_only" ?
+    [owner.row, ...(owner.row.additionalVisuals ?? [])].find(visual => visual.payload.payloadId === payloadId) : undefined;
+  return describePresentationTiming({
+    binding, range, narrated: owner.row.type === "narration", audioPolicy: owner.payload.audioPolicy,
+    independentDuration: !!(wordless?.visualOnlyTiming.placementDuration || wordless?.visualOnlyTiming.matchAudioDuration),
+  }, verified, transcript);
 }
 
 type SavedHead = { revision: number; digest: string; document: ScriptDocumentV2 };
@@ -304,7 +372,7 @@ export async function handleResearchMedia(
       action: action === "frame" ? "frame" : "preview", ...descriptorInput, binding: verified.binding, startFrame, endFrame,
     }) : undefined;
     const transcriptTiming = verified.transcriptClock && action === "describe"
-      ? await research.catalog.matchedCutTranscript?.(owner.pin, verified.transcriptClock).catch(() => null)
+      ? await research.catalog.matchedCutTranscript?.(owner.pin, verified.transcriptClock, request.signal).catch(() => null)
       : null;
     if (!(await authorizeResearch(owner))) return response(409, { error: "research_pin_changed" });
     const latest = await read();
@@ -317,7 +385,9 @@ export async function handleResearchMedia(
     if (action === "describe" || owner.binding) {
       return response(200, { binding: verified.binding, sourceFrameMap: verified.sourceFrameMap,
         bound: !!owner.binding, bindable: owner.bindable, savedRange: owner.range ?? null,
-        transcriptTiming: transcriptTiming ?? null, revision: head.revision, digest: head.digest });
+        transcriptTiming: transcriptTiming ? { precision: transcriptTiming.precision, entries: transcriptTiming.entries } : null,
+        ...(action === "describe" ? { presentationTiming: describePresentationTiming(owner, verified, transcriptTiming) } : {}),
+        revision: head.revision, digest: head.digest });
     }
     const revision = (head.document.rowEditRevision ?? 0) + 1;
     if (!Number.isSafeInteger(revision) || !owner.attach(verified.binding)) return stale();
