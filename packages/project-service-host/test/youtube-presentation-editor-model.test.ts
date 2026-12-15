@@ -184,12 +184,12 @@ describe("guarded presentation read and immutable capture", () => {
     doc.activeDraft.blocks = [row];
     const head = { document: doc, revision: 4, digest: hash };
     const catalog: AuthoringResearchAccess["catalog"] = {
-      projects: vi.fn(async () => [{ id: researchCandidate().projectId, name: "synthetic" }]),
-      clips: vi.fn(async () => []), clip: vi.fn(async () => researchCandidate()),
+      projects: vi.fn(() => Promise.resolve([{ id: researchCandidate().projectId, name: "synthetic" }])),
+      clips: vi.fn(() => Promise.resolve([])), clip: vi.fn(() => Promise.resolve(researchCandidate())),
     };
-    const authorizeTimelineProject = vi.fn(async (_projectId: string, _action?: string) => {});
+    const authorizeTimelineProject = vi.fn<AuthoringResearchAccess["authorizeTimelineProject"]>(() => Promise.resolve());
     const research = { catalog, authorizeTimelineProject };
-    const projects = vi.fn(async (_request: Request) => Response.json(head));
+    const projects = vi.fn<(request: Request) => Promise<Response>>(() => Promise.resolve(Response.json(head)));
     const config = { projectId: doc.projectId, cwd: "/not-used", mediaRoot: "/not-used", python: "/not-used" };
     const body = { timelineProjectId: doc.projectId, expectedRevision: 4, expectedDigest: hash,
       expectedRowEditRevision: 0, rowId: row.id, payloadId: row.payload.payloadId, action: "presentation" };
@@ -208,7 +208,7 @@ describe("guarded presentation read and immutable capture", () => {
     const raster = captureFixture();
     row.payload.youtubePresentation = { ...pins(), capture: raster.pin, enabled: true, frames: [], groups: [] };
     expect(await (await post()).json()).toMatchObject({ captureStatus: "unavailable", canDisable: true });
-    const readCapture = vi.fn(async () => raster);
+    const readCapture = vi.fn(() => Promise.resolve(raster));
     const ready = await post(body, { readCapture });
     expect(ready.status).toBe(200);
     expect(await ready.json()).toMatchObject({ captureStatus: "ready", capture: { pin: raster.pin } });
@@ -216,9 +216,9 @@ describe("guarded presentation read and immutable capture", () => {
     projects.mockResolvedValueOnce(Response.json(head)).mockResolvedValueOnce(Response.json({ ...head, revision: 5 }));
     expect((await post(body, { readCapture })).status).toBe(409);
     // Revocation while the provider was reading cannot release bytes.
-    const revoke = vi.fn(async () => {
+    const revoke = vi.fn(() => {
       authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
-      return raster;
+      return Promise.resolve(raster);
     });
     await expect(post(body, { readCapture: revoke })).rejects.toMatchObject({ status: 403 });
     expect(projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
@@ -270,7 +270,8 @@ describe("mounted presentation parent controller", () => {
     const { controller, projection, intent, close } = setup();
     const before = JSON.stringify(projection);
     controller.capture("blob:synthetic");
-    const callback = controller.timelineCallbacks.onAdd;
+    const callback = (value: Parameters<typeof controller.timelineCallbacks.onAdd>[0]) =>
+      controller.timelineCallbacks.onAdd(value);
     callback({ kind: "camera", wordId: anchor(1).ref.tokenId }); // occupied
     callback({ kind: "highlight", wordId: anchor(0).ref.tokenId }); // excluded
     callback({ kind: "highlight", wordId: "repeat" }); // label is not an ID
