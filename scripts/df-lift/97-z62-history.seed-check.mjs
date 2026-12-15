@@ -5,6 +5,7 @@ import path from "node:path";
 import { measureReference } from "./measure-seed.mjs";
 import { measureRegions } from "./seed-measure.mjs";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
+import { blankNarrationRow } from "../seed-design-script.mjs";
 import { verifyTemplate } from "./measure-region.mjs";
 import { historyRegionId, historySelector as selector, darkSelectors } from "./z62-history.measure-state.mjs";
 
@@ -179,20 +180,26 @@ async function fixtureRequest(page, pathname, method = "GET", body) {
       body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: response.status, body: await response.json() };
   }, { pathname, method, body });
-  assert.ok(result.status >= 200 && result.status < 300, method + " " + pathname + ": " + result.status);
+  assert.ok(result.status >= 200 && result.status < 300, method + " " + pathname + ": " + result.status + " " + JSON.stringify(result.body));
   return result.body;
 }
 
-async function exerciseHistory({ next, page, origin, frame, viewport, evidence }) {
+// Use the same valid base visual sequence as a newly authored narration row.
+export function disposableHistoryDocument() {
   const id = randomUUID(), sectionId = randomUUID(), rowId = randomUUID(), title = "Z62 disposable history";
-  const projectPath = "/authoring/projects/" + id;
-  const initial = { schemaVersion: "script-document/v2", id: randomUUID(), projectId: id, title,
+  return { schemaVersion: "script-document/v2", id: randomUUID(), projectId: id, title,
     activeDraft: { blocks: [{ type: "section", id: sectionId, title: "History test", orderKey: "1", version: 1 },
-      { type: "narration", id: rowId, orderKey: "2", text: "Original",
-        tokens: [{ id: randomUUID(), value: "Original", startOffset: 0, endOffset: 8 }],
-        overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [], version: 1 }],
+      { ...blankNarrationRow(rowId), id: rowId, orderKey: "2", text: "Original",
+        tokens: [{ id: randomUUID(), value: "Original", startOffset: 0, endOffset: 8 }] }],
       supportingItems: [] }, ideaOutline: [], extras: [], liveHeadSequence: 0, liveStateVector: "",
     liveContentHash: "sha256:" + "0".repeat(64) };
+}
+
+async function exerciseHistory({ next, page, origin, frame, viewport, evidence }) {
+  const initial = disposableHistoryDocument();
+  const { projectId: id, title } = initial;
+  const [sectionId, rowId] = initial.activeDraft.blocks.map(block => block.id);
+  const projectPath = "/authoring/projects/" + id;
   await fixtureRequest(page, "/authoring/projects", "POST", {
     projectId: id, title, clientRequestId: randomUUID(), document: initial,
   });

@@ -1,6 +1,7 @@
 /* global URL */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { execFileSync } from "node:child_process";
 import { loadFidelityInputs, VIEWPORTS } from "../visual-fidelity.mjs";
 import { discoverStateHooks, resolveState, selectPairs } from "./measure-region.mjs";
 import { loadSeedChecks } from "./seed-dispatch.mjs";
@@ -130,4 +131,17 @@ test("seed oracle proves all bounded History continuation pages and their order"
   const cpURL = url.replace("history", "checkpoints");
   assert.deepEqual(await checkpointOracle([response({ projectId, checkpoints: [], nextBeforeCheckpointId: null }, 200, cpURL)], cpURL,
     { ...head, document: { id: projectId } }), { rows: [], nextBeforeCheckpointId: null });
+});
+
+test("disposable History seed passes the actual project creation document gate", () => {
+  execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import assert from "node:assert/strict";
+    import { disposableHistoryDocument } from "./scripts/df-lift/97-z62-history.seed-check.mjs";
+    import { checkedDocument } from "./packages/project-documents/src/model.ts";
+    const fixture = disposableHistoryDocument();
+    assert.deepEqual(checkedDocument(fixture, fixture.projectId).document, fixture);
+    const originalInvalidShape = structuredClone(fixture);
+    delete originalInvalidShape.activeDraft.blocks[1].primaryVisualSequence;
+    assert.throws(() => checkedDocument(originalInvalidShape, fixture.projectId), /Invalid typed authoring document/);
+  `], { cwd: new URL("../../", import.meta.url), stdio: "pipe" });
 });
