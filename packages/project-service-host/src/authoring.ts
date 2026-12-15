@@ -668,7 +668,7 @@ export type AuthoringResearchCatalog = Pick<ResearchClient, "projects" | "clips"
     "musicSelections" | "musicSelection" | "musicPlayback" | "audioSelections" | "audioSelection" | "audioPreparationSelection"> & {
     quotePicture(projectId: string, quote: ResearchQuoteRecord): Promise<ResearchQuotePictureV2 | null>;
     retainedQuotePicture(picture: ResearchQuotePictureV2): Promise<Uint8Array | null>;
-    quoteThumbnail(projectId: string, quote: ResearchQuoteRecord): Promise<{
+    quoteThumbnail(projectId: string, quote: ResearchQuoteRecord, signal?: AbortSignal): Promise<{
       bytes: Uint8Array; mimeType: ResearchQuotePictureV2["original"]["mimeType"];
     } | null>;
   }>;
@@ -1018,7 +1018,8 @@ export function createAuthoringHandler(
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
     const isProblemReport = reportsProblem && request.method === "POST";
     const allowed = historyRoute || accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
-      (route && (request.method === "GET" || route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
+      (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
+        route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
       (BUILD_DISPLAY.test(path) && request.method === "GET" && request.body === null) ||
       (researchRoute && request.method === "GET" && request.body === null));
@@ -1470,6 +1471,8 @@ export function createAuthoringHandler(
       const timelineProjectId = researchRoute[1]!;
       const researchProjectId = researchRoute[2];
       const clipId = researchRoute[3];
+      // Bound the thumbnail catalog read below the browser's 12s limit.
+      const thumbnailSignal = quoteRoute?.[3] ? AbortSignal.any([request.signal, AbortSignal.timeout(8_000)]) : undefined;
       // The browser session proves only that this is the local editor. It never
       // substitutes for a fresh Timeline membership/permission check.
       try {
@@ -1485,7 +1488,8 @@ export function createAuthoringHandler(
       try {
         // Independently recheck Research visibility on EVERY catalog/clip read;
         // neither a UUID supplied by the browser nor a previous list is proof.
-        const visible = await research.catalog.projects();
+        const visible = await (thumbnailSignal ? research.catalog.projects(thumbnailSignal) : research.catalog.projects());
+        thumbnailSignal?.throwIfAborted();
         if (quotePictureRoute) {
           if (!research.catalog.retainedQuotePicture) return researchResponse(503, { error: "research_unavailable" });
           const saved = await projects(new Request(`${origin}/v1/projects/${timelineProjectId.toLowerCase()}/document`, {
@@ -1542,12 +1546,14 @@ export function createAuthoringHandler(
             if (!research.catalog.quote || !research.catalog.quoteThumbnail) {
               return researchResponse(503, { error: "research_unavailable" });
             }
-            const quote = await research.catalog.quote(researchProjectId, quoteId);
+            const quote = await research.catalog.quote(researchProjectId, quoteId, thumbnailSignal);
+            thumbnailSignal?.throwIfAborted();
             if (quote.itemId !== quoteId || quote.researchProjectId !== researchProjectId.toLowerCase()) {
               return researchResponse(404, { error: "research_quote_unavailable" });
             }
             if (quote.itemVersion !== researchNumber) return researchResponse(409, { error: "research_quote_changed" });
-            const image = await research.catalog.quoteThumbnail(researchProjectId, quote);
+            const image = await research.catalog.quoteThumbnail(researchProjectId, quote, thumbnailSignal);
+            thumbnailSignal?.throwIfAborted();
             if (!image) return researchResponse(404, { error: "research_quote_picture_unavailable" });
             return new Response(Buffer.from(image.bytes), { headers: { ...RESEARCH_HEADERS,
               "Content-Type": image.mimeType, "Cross-Origin-Resource-Policy": "same-origin" } });

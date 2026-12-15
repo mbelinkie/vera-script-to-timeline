@@ -311,7 +311,7 @@ export async function serveQaFromEnvironment(
             await retainResearchQuotePicture(retained.picture, retained.bytes);
             return retained.picture;
           },
-          quoteThumbnail: (projectId, quote) => client.readQuotePicture(projectId, quote, true),
+          quoteThumbnail: (projectId, quote, signal) => client.readQuotePicture(projectId, quote, true, signal),
           retainedQuotePicture: readRetainedResearchQuotePicture,
         };
       } catch {
