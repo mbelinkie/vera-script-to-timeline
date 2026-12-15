@@ -34,6 +34,29 @@ export function assertAggregateSource(file, css) {
   if (/@(?:import|namespace|charset)\b|\burl\s*\(/iu.test(css)) {
     throw new Error("Unsupported aggregate CSS: " + file);
   }
+  if (!isSelfContained(css)) throw new Error("Malformed aggregate CSS: " + file);
+}
+
+// A source that ends inside a comment, string or block would swallow the next
+// source's rules once joined, so each source must close everything it opens.
+function isSelfContained(css) {
+  let depth = 0;
+  for (let i = 0; i < css.length; i++) {
+    const c = css[i];
+    if (c === "\\") i++;
+    else if (c === "/" && css[i + 1] === "*") {
+      const end = css.indexOf("*/", i + 2);
+      if (end < 0) return false;
+      i = end + 1;
+    } else if (c === '"' || c === "'") {
+      let j = i + 1;
+      while (j < css.length && css[j] !== c && css[j] !== "\n") j += css[j] === "\\" ? 2 : 1;
+      if (css[j] !== c) return false;
+      i = j;
+    } else if (c === "{" || c === "(" || c === "[") depth++;
+    else if (c === "}" || c === ")" || c === "]") { if (--depth < 0) return false; }
+  }
+  return depth === 0;
 }
 
 const styleDocuments = new WeakMap();

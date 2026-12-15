@@ -189,6 +189,15 @@ test("invalid names and unsupported sheet-local constructs are refused", () => {
   }
 });
 
+test("a source that leaves a comment, string or block open cannot swallow the next source", () => {
+  for (const css of [".a { color: red", "/* open .a { }", '.a::after { content: "x }', ".a { } }", ".a { b: (1 }"]) {
+    assert.throws(() => assertAggregateSource("a.css", css), /Malformed aggregate CSS/);
+  }
+  for (const css of ['.a::after { content: "}" }', "/* { */ .a { b: c }", '.a { content: "\\"" }', "@media (x) { .a { b: c } }"]) {
+    assert.doesNotThrow(() => assertAggregateSource("a.css", css));
+  }
+});
+
 test("pre-reads settle in descriptor order before state styles and mount", async () => {
   const env = fixture(), saved = {}, events = [];
   const get = () => {};
