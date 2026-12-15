@@ -231,9 +231,34 @@ export default {
     const words = spoken(camera);
     const first = 1, last = 2;
     const before = await head();
-    await selectWords(next, camera, first, last);
+    // The saved revision can advance before the asynchronous region redraw and
+    // focus restoration finish. Do not start a native drag on the old prose.
+    await next.waitForFunction(async revision => {
+      const { currentProject } = await import("/next/app.js");
+      return currentProject()?.head.revision === revision;
+    }, before.revision);
+    // Hit the interiors of the target words, not a shared caret boundary where
+    // native hit-testing can choose the previous run. The product must snap the
+    // partial selection to the exact whole words. afterLoad still tests edges.
+    await selectText(next, proseOf(next, camera), words[first].startOffset + 1, words[last].endOffset - 1);
+    await next.locator(toolbar).waitFor();
+    const selected = await next.evaluate(async () => {
+      const { readSelection } = await import("/next/z51-selection-toolbar.js");
+      return readSelection(document.getElementById("z20-script"), document.getSelection())?.target;
+    });
+    assert.deepEqual(selected, { rowId: camera.id, text: camera.text,
+      selection: { start: words[first].startOffset, end: words[last].endOffset } }, "native selection snapped to the exact intended words");
     await openSelectionMenu(next);
-    await act(next, () => next.locator(menu + ' [data-z51-action="select:needfind"]').click());
+    assert.equal((await shown(next)).label, "Add a visual on “the” … “channel”");
+    const [request] = await Promise.all([
+      next.waitForRequest(request => request.method() === "POST" && request.url() === origin + "/authoring/command" &&
+        request.postDataJSON()?.command?.kind === "add_visual_on_selection"),
+      act(next, () => next.locator(menu + ' [data-z51-action="select:needfind"]').click()),
+    ]);
+    const sent = request.postDataJSON().command;
+    assert.equal(sent.blockId, camera.id);
+    assert.equal(sent.startTokenId, words[first].id, "command starts on the first selected word");
+    assert.equal(sent.endTokenId, words[last].id, "command ends on the last selected word");
     const changed = await head();
     const beforeRow = before.document.activeDraft.blocks.find(block => block.id === camera.id);
     const afterRow = changed.document.activeDraft.blocks.find(block => block.id === camera.id);
@@ -241,12 +266,14 @@ export default {
     const additions = afterRow.primaryVisualSequence.slots.filter(slot => !oldIds.has(slot.id) &&
       slot.kind === "content" && slot.payload.pictureKind === "unresolved_visual");
     assert.equal(additions.length, 1);
+    assert.equal(additions[0].id, sent.slotId);
+    assert.equal(additions[0].boundaryBefore.anchor?.tokenId, words[first].id, "saved slot starts on the selected token");
     const projected = projectedCards(changed.document, camera.id).find(card => card.slotId === additions[0].id);
     assert.ok(projected, "saved selection has canonical coverage");
     assert.equal(projected.startTokenIndex, first);
     assert.equal(projected.endTokenIndexExclusive, last + 1);
-    assert.equal(afterRow.tokens[projected.startTokenIndex].id, words[first].id);
-    assert.equal(afterRow.tokens[projected.endTokenIndexExclusive - 1].id, words[last].id);
+    assert.equal(spoken(afterRow)[projected.startTokenIndex].id, words[first].id);
+    assert.equal(spoken(afterRow)[projected.endTokenIndexExclusive - 1].id, words[last].id);
     assert.equal(await undoTitle(next), "Undo Add Need to Find on selected words (Cmd/Ctrl+Z)");
     await act(next, () => next.keyboard.press("ControlOrMeta+z"));
     assert.deepEqual((await head()).document, before.document);
