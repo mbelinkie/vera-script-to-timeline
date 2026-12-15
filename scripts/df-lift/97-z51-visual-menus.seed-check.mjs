@@ -45,6 +45,77 @@ const cameraRow = saved => saved.document.activeDraft.blocks.find(block => block
 const stillRow = saved => saved.document.activeDraft.blocks.find(block => block.type === "narration" &&
   block.primaryVisualSequence?.slots[0]?.payload?.pictureKind === "image" && !block.primaryVisualSequence.slots[0].payload.researchClip);
 
+// Use exactly one physical click, not locator retry on a replaced trigger.
+async function firstClickAfterTyping(next, row, trigger, head) {
+  await trigger.scrollIntoViewIfNeeded();
+  const prose = next.locator(`[data-prose="${row.id}"]`);
+  await prose.evaluate(async el => {
+    el.focus();
+    (await import("/next/z50-typing.js")).placeCaret(el, el.textContent.length);
+  });
+  const box = await trigger.boundingBox();
+  assert.ok(box, "menu trigger is visible before typing");
+  await act(next, async () => {
+    await next.keyboard.type(" z51");
+    await next.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await next.locator(menu).waitFor({ state: "visible" });
+  });
+  assert.equal((await shown(next)).label, "Still Image actions");
+  assert.equal(await trigger.getAttribute("aria-expanded"), "true");
+  assert.equal((await head()).document.activeDraft.blocks.find(block => block.id === row.id).text, row.text + " z51");
+  await next.keyboard.press("Escape");
+  await act(next, () => next.keyboard.press("ControlOrMeta+z"));
+}
+
+function standaloneCards(saved) {
+  const cards = [];
+  for (const row of saved.document.activeDraft.blocks.filter(b => b.type === "visual_only" && b.state !== "excluded")) {
+    [row, ...(row.additionalVisuals ?? [])].forEach((item, index) => {
+      const p = item.payload;
+      const pin = item.researchClip ?? p?.researchClip;
+      const footage = p?.pictureKind === "clip" || p?.pictureKind === "unresolved_visual" && pin?.researchProjectId && pin?.clipId;
+      const graphic = p?.pictureKind === "graphic";
+      const kind = footage ? "Footage" : graphic ? "Graphic" : p?.kind === "undefined" ? "Visual Undefined" :
+        p?.researchQuotePicture ? null : p?.pictureKind === "unresolved_visual" && p.source?.wantedPictureKind !== undefined
+          ? { image: "Still Image", capture: "Web Capture" }[p.source.wantedPictureKind]
+          : { image: "Still Image", capture: "Web Capture", intentional_placeholder: "Onscreen Placeholder",
+            unresolved_visual: "Need to Find" }[p?.pictureKind];
+      if (kind) cards.push({ rowId: row.id, id: footage || graphic ? (index ? p.payloadId : row.id) : p.payloadId, kind });
+    });
+  }
+  return cards;
+}
+
+async function occurrenceMenus(next, saved, rowId, waitingId, head) {
+  const check = async (rowId, id, kind) => {
+    const trigger = next.locator(`#z20-script [data-rowid="${rowId}"] [data-vmore="${id}"]`);
+    assert.deepEqual(await trigger.evaluate(button => [...button.attributes].map(a => a.name).filter(name => /unwired/u.test(name))), []);
+    await trigger.click();
+    assert.equal(await trigger.getAttribute("aria-expanded"), "true");
+    const state = await shown(next);
+    assert.equal(state.label, kind + " actions");
+    assert.equal(state.heading, state.label);
+    assert.ok(!state.items.some(([label]) => label === "Reselect range"));
+    return state;
+  };
+  const waiting = await check(rowId, waitingId, "Onscreen Placeholder");
+  assert.ok(waiting.items.some(([label, action]) => label === "Delete" && action === "delete"));
+  await next.locator(menu + ' [data-z51-action="type"]').click();
+  assert.ok((await shown(next)).items.some(([label, action]) => label === "Visual Undefined" && action === "unwired"));
+  await act(next, () => next.locator(menu + ' [data-z51-action="change:needfind"]').click());
+  const waitingPayload = (await head()).document.activeDraft.blocks.find(b => b.id === rowId).unattachedVisuals.find(v => v.slotId === waitingId).payload;
+  assert.equal(waitingPayload.pictureKind, "unresolved_visual");
+  await act(next, () => next.keyboard.press("ControlOrMeta+z"));
+  assert.deepEqual((await head()).document, saved.document);
+  const standalone = standaloneCards(saved);
+  assert.ok(standalone.length, "seed contains a supported standalone card");
+  for (const { rowId, id, kind } of standalone) {
+    const state = await check(rowId, id, kind);
+    assert.ok(state.items.every(([, action]) => action === "unwired"));
+    await next.keyboard.press("Escape");
+  }
+}
+
 export default {
   id: "z51-visual-menus",
   async afterLoad({ next, saved }) {
@@ -119,6 +190,14 @@ export default {
     const copyId = randomUUID();
     const copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
     copy.id = randomUUID();
+    // A valid source-free waiting occurrence, added only to this disposable copy.
+    const waitingRow = stillRow({ document: copy });
+    const waitingId = randomUUID();
+    waitingRow.unattachedVisuals = [...(waitingRow.unattachedVisuals ?? []), {
+      slotId: waitingId, version: 1, payload: { kind: "visual", payloadId: randomUUID(),
+        pictureKind: "intentional_placeholder", source: { kind: "intentional_placeholder", text: "Z51 waiting fixture" },
+        sourceUsage: null, audioPolicy: "mute", framingPolicy: waitingRow.primaryVisualSequence.slots[0].payload.framingPolicy },
+    }];
     await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
       clientRequestId: randomUUID(), document: copy });
     const original = await fixture(page, `/authoring/projects/${copyId}/document`);
@@ -131,6 +210,10 @@ export default {
     const slotOf = async (rowId, slotId) => (await head()).document.activeDraft.blocks.find(block => block.id === rowId)
       .primaryVisualSequence.slots.find(slot => slot.id === slotId);
     const trigger = next.locator(`#z20-script [data-rowid="${row.id}"] [data-vmore="${still.id}"]`);
+
+    await occurrenceMenus(next, original, row.id, waitingId, head);
+    await firstClickAfterTyping(next, row, trigger, head);
+    assert.deepEqual((await head()).document, original.document);
 
     // Still Image ⋯ → Change type… → Need to Find: the model keeps the slot and its words.
     await trigger.click();

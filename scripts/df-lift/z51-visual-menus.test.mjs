@@ -79,8 +79,8 @@ const document = { projectId: "p", rowEditRevision: 3, activeDraft: { blocks: [r
   { id: "v1", type: "visual_only", state: "active", payloads: [] }] } };
 
 test("a card's ⋯ resolves to its saved row, slot and r36 kind", () => {
-  assert.deepEqual(visualOf(document, "r1", "s1"), { rowId: "r1", slotId: "s1", kind: "placeholder", words: true, cutaway: false, pinned: false });
-  assert.deepEqual(visualOf(document, "r1", "s2"), { rowId: "r1", slotId: "s2", kind: "oc", words: true, cutaway: true, pinned: false });
+  assert.deepEqual(visualOf(document, "r1", "s1"), { rowId: "r1", slotId: "s1", kind: "placeholder", words: true, cutaway: false, pinned: false, placement: "placed" });
+  assert.deepEqual(visualOf(document, "r1", "s2"), { rowId: "r1", slotId: "s2", kind: "oc", words: true, cutaway: true, pinned: false, placement: "placed" });
   assert.equal(visualOf(document, "r1", "missing"), null);
   assert.equal(visualOf(document, "v1", "s1"), null);
 });
@@ -155,4 +155,75 @@ test("the writer saves a visual command as one Undo step with its expected versi
   const refused = await w.visual("r1", { kind: "delete_visual", blockId: "r1", slotId: "refused" }, "Delete Placeholder");
   assert.deepEqual(refused, { ok: false, message: "Keep one visual." });
   assert.equal(w.read().message, "Keep one visual.");
+});
+
+test("waiting cards use the waiting slot ID, never payload ID or narrated words", () => {
+  const payload = { kind: "visual", payloadId: "wp", pictureKind: "intentional_placeholder" };
+  const d = { activeDraft: { blocks: [{ ...row, unattachedVisuals: [
+    { slotId: "w1", version: 1, payload },
+    { slotId: "w2", version: 1, payload: { kind: "visual", pictureKind: "unresolved_visual", researchClip: { researchProjectId: "rp", clipId: "c" } } },
+    { slotId: "w3", version: 1, payload: { kind: "on_camera" } },
+    { slotId: "w4", version: 1, payload: { kind: "visual", pictureKind: "unknown" } },
+  ] }] } };
+  const v = visualOf(d, "r1", "w1");
+  assert.deepEqual(v, { rowId: "r1", slotId: "w1", kind: "placeholder", words: false, cutaway: false, pinned: false, placement: "waiting" });
+  for (const id of ["wp", "w3", "w4", "", undefined]) assert.equal(visualOf(d, "r1", id), null);
+  assert.equal(visualOf(d, "other", "w1"), null);
+  assert.equal(cardMenu(v).label, "Onscreen Placeholder actions");
+  assert.equal(typeMenu(v).items.find(i => i.label === "Visual Undefined").action, null);
+  assert.deepEqual(menuAction("delete", { visual: v }, () => "unused").command,
+    { kind: "delete_visual", blockId: "r1", slotId: "w1" });
+  assert.deepEqual(menuAction("change:needfind", { visual: v }, () => "unused").command,
+    { kind: "change_visual_type", blockId: "r1", slotId: "w1", to: { type: "need_to_find" } });
+  assert.equal(menuAction("change:undefined", { visual: v }, () => "unused"), null);
+  const pin = visualOf(d, "r1", "w2");
+  assert.equal(pin.kind, "clip");
+  assert.equal(pin.pinned, true);
+  assert.ok(!cardMenu(pin).items.some(i => i.label === "Reselect range"));
+  assert.deepEqual(cardMenu(pin).items.filter(i => i.action).map(i => i.action), ["delete"]);
+  assert.equal(menuAction("change:still", { visual: pin }, () => "unused"), null);
+});
+
+test("standalone Z32 primary and additional cards use payload IDs and have no slot mutations", () => {
+  const d = { activeDraft: { blocks: [{ id: "v", type: "visual_only",
+    payload: { kind: "visual", pictureKind: "image", payloadId: "p1" },
+    additionalVisuals: [{ payload: { kind: "visual", pictureKind: "graphic", payloadId: "p2" } }] }] } };
+  const v = visualOf(d, "v", "p1");
+  assert.deepEqual(v, { rowId: "v", slotId: "p1", kind: "still", words: false, cutaway: false, pinned: false, placement: "standalone" });
+  assert.equal(cardMenu(v).label, "Still Image actions");
+  assert.ok(cardMenu(v).items.every(i => i.action === null));
+  assert.ok(!cardMenu(v).items.some(i => i.label === "Reselect range"));
+  assert.ok(typeMenu(v).items.every(i => i.action === null));
+  assert.equal(visualOf(d, "v", "v"), null);
+  assert.equal(visualOf(d, "v", "p2").kind, "graphic");
+  assert.equal(menuAction("delete", { visual: v }, () => "unused"), null);
+  assert.equal(menuAction("change:needfind", { visual: v }, () => "unused"), null);
+});
+
+test("standalone first footage uses row identity and its separate pin; additional cards use payload identity", () => {
+  const d = { activeDraft: { blocks: [{ id: "v", type: "visual_only",
+    payload: { kind: "visual", pictureKind: "unresolved_visual", payloadId: "p1" },
+    researchClip: { researchProjectId: "rp", clipId: "c" },
+    additionalVisuals: [{ payload: { kind: "visual", pictureKind: "clip", payloadId: "p2" } }] }] } };
+  const v = visualOf(d, "v", "v");
+  assert.equal(v.kind, "clip");
+  assert.equal(v.pinned, true);
+  assert.equal(v.words, false);
+  assert.equal(cardMenu(v).label, "Footage actions");
+  assert.equal(visualOf(d, "v", "p1"), null);
+  assert.equal(visualOf(d, "v", "p2").kind, "clip");
+  assert.equal(visualOf(d, "other", "p2"), null);
+});
+
+test("return and overlay IDs do not resolve; unsupported direct picks fail closed", () => {
+  const d = { activeDraft: { blocks: [{ ...row, primaryVisualSequence: { slots: [
+    ...row.primaryVisualSequence.slots, { id: "ret", kind: "return", parentSlotId: "s1" },
+  ] }, overlayEvents: [{ id: "overlay", payload: { kind: "visual", pictureKind: "graphic" } }] }] } };
+  assert.equal(visualOf(d, "r1", "ret"), null);
+  assert.equal(visualOf(d, "r1", "overlay"), null);
+  const oc = visualOf(d, "r1", "s2");
+  assert.equal(menuAction("delete", { visual: oc }, () => "unused"), null);
+  assert.equal(menuAction("change:still", { visual: oc }, () => "unused"), null);
+  assert.equal(menuAction("delete", {}, () => "unused"), null);
+  assert.equal(menuAction("change:still", {}, () => "unused"), null);
 });
