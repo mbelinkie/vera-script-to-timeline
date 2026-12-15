@@ -53,12 +53,13 @@ export class ResearchApi {
 
 /** The design's logged-clip entries, in creation order, with the source file each was logged from. */
 export function footageEntries(seed) {
-  // DF-41 (#1152): keep both Harbor and Marker buoy (Horizon) above the
-  // oldest card in the real newest-first list. Caretaker is the only other
-  // unlabelled clip, so Tide change remains the first logged label. Preserve
-  // the relative order of the other nine clips from the Mac diagnostic.
+  // DF-41 (#1152): posting order decides the app's newest-first list and its
+  // first-logged label colours. This order (Mac measured) keeps the locked card
+  // parts on the design's sub-pixel rows and "Tide change" first-logged. The
+  // design logs an uncaptured clip last in its list; the app cannot, so the
+  // oldest card's whole-card recipe in z41.json sorts oldest first instead.
   // Research still assigns real dates; locked pixels need a fresh Mac check.
-  const keys = ["ctk", "horizon", "harbor", "sensor", "blink", "fog", "ferry", "gulls", "k1", "k2"];
+  const keys = ["horizon", "harbor", "sensor", "blink", "fog", "ferry", "gulls", "k1", "ctk", "k2"];
   const byKey = new Map(seed.library.footage.map(clip => [clip.key, clip]));
   if (seed.library.footage.length !== keys.length || keys.some(key => !byKey.has(key))) {
     throw new Error("Library footage fixture keys changed; revisit DF-41 seed chronology");

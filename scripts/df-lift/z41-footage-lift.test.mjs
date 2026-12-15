@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { loadFidelityInputs } from "../visual-fidelity.mjs";
+import { footageEntries } from "../seed-design-research.mjs";
 
 const next = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
 const recipe = JSON.parse(await readFile(new URL("./regions/z41.lift.json", import.meta.url), "utf8"));
@@ -40,6 +41,14 @@ test("Z41 whole-card comparisons use native rest setup at both sizes, independen
   assert.equal(manifest.schemaVersion, 1);
   const cards = manifest.regions.filter(r => r.id.startsWith("s03.dfz-z41-footage-"));
   assert.equal(cards.length, family.states.length);
+  // The oldest logged clip is the last card in the newest-first list, where the
+  // product footer's shadow paints its bottom rows. The design logs an
+  // uncaptured clip there; the app cannot (label colours follow logging order),
+  // so that one card is captured with the list sorted oldest first.
+  const seed = JSON.parse(await readFile(new URL("../../design/fidelity/seed/harbor-lights.json", import.meta.url)));
+  const bottomTitle = footageEntries(seed)[0].title;
+  const sorted = cards.filter(r => r.app.selector === '[data-z41-card][data-z41-title="' + bottomTitle + '"]');
+  assert.equal(sorted.length, 1, "exactly one whole-card region owns the oldest logged clip");
   for (const [i, member] of family.states.entries()) {
     const region = cards[i];
     const arg = name => member.args[member.args.indexOf(name) + 1];
@@ -66,6 +75,7 @@ test("Z41 whole-card comparisons use native rest setup at both sizes, independen
     assert.match(region.app.selector, /^\[data-z41-card\]\[data-z41-title="/u);
     assert.deepEqual(region.app.setup, [
       ...(state.id === "s03.library-footage" ? [{ action: "click", target: { selector: '#next-side-panel [data-q30kind="footage"]' } }] : []),
+      ...(sorted.includes(region) ? [{ action: "select", target: { selector: "#next-side-panel [data-fp-sort]" }, value: "old" }] : []),
       { action: "reveal", target: { selector: region.app.selector },
         ...(region.id.includes("footage-used-multiple.") ? { center: true } : {}) },
     ]);

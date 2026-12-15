@@ -254,6 +254,13 @@
         "selector": "[data-z41-card][data-z41-title=\"Marker buoy on a settled afternoon\"]",
         "setup": [
           {
+            "action": "select",
+            "target": {
+              "selector": "#next-side-panel [data-fp-sort]"
+            },
+            "value": "old"
+          },
+          {
             "action": "reveal",
             "target": {
               "selector": "[data-z41-card][data-z41-title=\"Marker buoy on a settled afternoon\"]"
@@ -261,7 +268,7 @@
           }
         ]
       },
-      "note": "Whole Library footage card from s03.default. Standalone setup preserves the locked viewport and filter steps, then reveals the whole card by native scrolling without focusing or hovering its controls. The app selector uses the authorized catalog card title, not a prototype key."
+      "note": "Whole Library footage card from s03.default. Standalone setup preserves the locked viewport and filter steps, then reveals the whole card by native scrolling without focusing or hovering its controls. The app selector uses the authorized catalog card title, not a prototype key. It is the oldest logged clip in this seed, so the app sorts oldest first before revealing it: at the bottom of the newest-first list the product footer's shadow paints its last rows."
     },
     {
       "id": "s03.dfz-z41-footage-unlabeled-plain.default",

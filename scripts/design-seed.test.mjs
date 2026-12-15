@@ -89,22 +89,22 @@ test("Library fixtures use fixed 11-character video ids, one per source file", a
   assert.equal(fixtureVideoId("a.mov"), fixtureVideoId("a.mov"));
 });
 
-test("Library fixture logging order keeps Harbor and Marker buoy off the bottom and preserves first-logged label colour", async () => {
+test("Library fixture logging order keeps the locked card parts' positions and preserves first-logged label colour", async () => {
   const { footageEntries } = await import("./seed-design-research.mjs");
   const { sortFootage } = await import("../packages/project-service-host/browser/next/z40-library-filter.js");
   const { labelColors } = await import("../packages/project-service-host/browser/next/z41-library-data.js");
   const originalOrder = seed.library.footage.map(clip => clip.key);
   const entries = footageEntries(seed);
   assert.deepEqual(entries.map(entry => entry.key),
-    ["ctk", "horizon", "harbor", "sensor", "blink", "fog", "ferry", "gulls", "k1", "k2"]);
+    ["horizon", "harbor", "sensor", "blink", "fog", "ferry", "gulls", "k1", "ctk", "k2"]);
   // Research assigns creation times as the seed posts each clip, not the
   // prototype's historical dates. Simulate distinct server-assigned times.
   const cards = entries.map((entry, index) => ({ id: entry.key, clipId: entry.key, title: entry.title,
     labels: (seed.library.clipLabels[entry.key] ?? []).map(key => seed.library.labels.find(label => label.key === key).name),
     loggedAt: new Date(Date.UTC(2026, 11, 14, 0, 0, index)).toISOString() }));
   const newestFirst = sortFootage(cards, "new").map(card => card.id);
-  assert.deepEqual(newestFirst.slice(-3), ["harbor", "horizon", "ctk"]);
-  assert.deepEqual(cards.filter(card => card.labels.length === 0).map(card => card.id), ["ctk", "horizon"]);
+  assert.deepEqual(newestFirst.slice(-3), ["sensor", "harbor", "horizon"]);
+  assert.deepEqual(cards.filter(card => card.labels.length === 0).map(card => card.id), ["horizon", "ctk"]);
   assert.equal(labelColors(cards).get("Tide change"), "oklch(0.56 0.12 235)");
   assert.deepEqual(seed.library.footage.map(clip => clip.key), originalOrder, "the locked seed is not mutated");
 });
