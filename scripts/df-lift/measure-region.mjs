@@ -58,7 +58,7 @@ export function resolveState(region, hooks, { role } = {}) {
   if (isViewerState(region) && role !== "viewer") return null;
   const owners = hooks.filter(h => h.matches(region));
   if (owners.length > 1) throw new Error("ambiguous state hook: " + region.id);
-  const plan = owners.length === 1 ? owners[0].plan(region)
+  const plan = owners.length === 1 ? owners[0].plan(region, { role })
     : region.state === "s03.default" ? { query: {}, label: "live seeded default" } : null;
   if (declared) {
     if (plan) throw new Error("declared unreachable but the seeded app reaches it: " + region.id);
