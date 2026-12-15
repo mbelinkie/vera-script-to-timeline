@@ -11,6 +11,32 @@ const filterStates = new Set(["s03.default", "s03.library-quotes", "s03.library-
   "s03.library-unavailable", "s03.quote-caret", "s03.quote-select"]);
 const header = '#next-side-panel > [data-df-lift="z40-library-header"]';
 
+// Library: empty is reached as DF-43's seed check reaches it: the same
+// authorized catalog routes answer with an empty catalog, so the header is
+// measured above the real empty Library rather than above the seeded cards
+// (the design's header rasterizes differently once nothing scrolls below it).
+const research = (url, suffix) => /^\/authoring\/research\/[^/]+\/projects\/[^/]+/u.test(url.pathname) && suffix(url);
+const emptyRoutes = [
+  [url => research(url, u => u.pathname.endsWith("/clips") && !u.search), { clips: [] }],
+  [url => research(url, u => u.pathname.endsWith("/quotes") && !u.search), { quotes: [], nextOffset: null }],
+];
+const emptyHeader = {
+  query: {},
+  label: "seeded Library header above an empty catalog",
+  async setup({ page }) {
+    for (const [match, body] of emptyRoutes) {
+      await page.route(match, route => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) }));
+    }
+    await page.reload();
+    await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+    await page.locator('#next-side-panel [data-fpanel] > [data-z43-status="empty"]').waitFor({ timeout: 30_000 });
+  },
+  verify: args => verifyTemplate({ ...args, selector: header, template: "z40-library-header" }),
+  async restore({ page }) {
+    for (const [match] of emptyRoutes) await page.unroute(match);
+  },
+};
+
 export const stateHook = {
   matches: region => region.id.startsWith("s03.dfz-z40-library.") ||
     region.id.startsWith("s03.dfz-z40-filters.") || region.id.startsWith("s03.dfz-z40-header."),
@@ -27,6 +53,7 @@ export const stateHook = {
       };
     }
     if (region.id.startsWith("s03.dfz-z40-header.")) {
+      if (region.state === "s03.library-empty") return emptyHeader;
       return {
         query: {},
         label: "seeded Library header",
