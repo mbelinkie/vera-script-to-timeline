@@ -106,6 +106,10 @@ test("all current manifest states resolve through discovered region owners", asy
       await plan.setup({ page });
       await plan.restore({ page });
       assert.deepEqual(clicked, ['#next-side-panel [data-q30kind="quotes"]', '#next-side-panel [data-q30kind="all"]']);
+    } else if (r.id === "s03.dfz-z40-header.library-empty") {
+      // Z40's header over the real empty Library (an empty catalog answer; detail in z40-library.test.mjs).
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.equal(typeof plan.restore, "function", r.id);
     } else if (r.id.startsWith("s03.dfz-z10.report-")) {
       // DF-10: Report a problem is opened on the live header's own controller.
       const shown = [];
@@ -113,6 +117,15 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(shown.length, 1, r.id);
       assert.equal(shown[0].open, !r.id.endsWith(".report-tip.default"), r.id);
       assert.equal(typeof plan.restore, "function");
+    } else if (["s03.dfz-z10.gear-tip.default", "s03.dfz-z10.na-tip.research"].includes(r.id)) {
+      // DF-10: row 1's own tooltips are reached by hovering the control, as the state book does.
+      const hovered = [], moved = [];
+      const page = { locator: selector => ({ hover: async () => { hovered.push(selector); } }),
+        evaluate: async () => null, mouse: { move: async (...at) => moved.push(at) } };
+      await plan.setup({ page });
+      await plan.restore({ page });
+      assert.deepEqual(hovered, ["#next-z10-header " + (r.id.endsWith(".research") ? '[data-mode="research"]' : "[data-gear]")], r.id);
+      assert.equal(moved.length, 1, r.id);
     } else if (r.app.selector !== "#next-z10-header [data-topline1]") assert.equal(plan.setup, undefined, r.id);
     if (r.app.selector === "#next-z10-header [data-topline1]") {
       assert.equal(typeof plan.setup, "function");

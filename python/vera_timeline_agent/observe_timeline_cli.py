@@ -115,6 +115,17 @@ def _item_change(
         for key in _FIELDS
         if key not in unknown and before[key] != after[key]
     }
+    if after.get("offline"):
+        result["offline"] = True
+    old, new = before.get("framing", {}), after.get("framing", {})
+    common = old.keys() & new.keys()
+    if old.keys() != new.keys():
+        unknown.append("framing")
+    if any(old[key] != new[key] for key in common):
+        changes["framing"] = {
+            "before": {key: old[key] for key in common},
+            "after": {key: new[key] for key in common},
+        }
     statuses = []
     if (
         "durationFrames" in changes
@@ -295,11 +306,15 @@ def observe_current(
             for row in rows
             for item in row["items"]
         ),
-        "cannotRead": ["grades", "effects", "media availability and source bytes"],
+        "cannotRead": [
+            "grades",
+            "effects",
+            "source bytes and media availability without a local file path",
+        ],
         "notCompared": [
             "timeline markers",
             "track settings",
-            "clip inspector settings",
+            "inspector settings outside readable framing properties",
         ],
         "rows": rows,
     }

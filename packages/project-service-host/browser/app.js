@@ -1659,6 +1659,7 @@ function saveDocument() {
   documentSaveTask = api(`/${project.projectId}/document`, "PUT", pendingDocument).then((receipt) => {
     documentRevision = receipt.revision;
     documentDigest = receipt.digest;
+    researchPanel?.update();
     captureClipBreakerSaved(pendingDocument.document, receipt.revision, receipt.digest);
     const last = undoStack.at(-1)?.durable;
     if (last && last.document === pendingDocument.document) {
@@ -4943,6 +4944,11 @@ element("script-rows").addEventListener("click", event => {
 researchPanel = mountResearchPanel({
   root: element("footage-panel"),
   onOpen: () => { closeHistory(false); comments?.close(); occurrenceFootage.close(false); },
+  usageBasis: () => ({
+    timelineProjectId: activeProjectId, expectedRevision: documentRevision,
+    expectedDigest: documentDigest, expectedRowEditRevision: editorDocument()?.rowEditRevision ?? 0,
+  }),
+  readOverlap: body => authoringVisualPost("research-footage-overlap", body, 75_000),
   catalog: researchCatalogGet,
   quotesCatalog: researchQuoteCatalogGet,
   quoteThumbnail: researchQuoteThumbnailGet,
