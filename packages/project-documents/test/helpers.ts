@@ -28,6 +28,30 @@ export function documentFor(projectId: string, documentId = randomUUID()): Scrip
   };
 }
 
+/** A realistic long narration script, with unique IDs and real token offsets. */
+export function longDocumentFor(projectId: string): ScriptDocumentV2 {
+  const document = documentFor(projectId);
+  const words = "the harbor gate opened at dawn while the ferry crew argued about a bell nobody could explain and the caretaker wrote every answer into a blue notebook".split(" ");
+  document.activeDraft.blocks = Array.from({ length: 300 }, (_, i): NarrationBlockV2 => {
+    const id = randomUUID();
+    const text = [`Scene ${i}`, ...Array.from({ length: 13 }, (_, j) => words[(i * 7 + j) % words.length]!)].join(" ");
+    return {
+      type: "narration", id, orderKey: `row-${id}`, text,
+      tokens: [...text.matchAll(/\S+/gu)].map(({ 0: value, index }) => ({
+        id: randomUUID(), value, startOffset: index, endOffset: index + value.length,
+      })),
+      primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{
+        id: randomUUID(), kind: "content", relation: { kind: "base" },
+        boundaryBefore: { kind: "row_start" },
+        payload: { kind: "on_camera", presenterChoiceId: null },
+        playoutPolicy: "match_structural_interval", version: 1,
+      }] },
+      overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [], version: 1,
+    };
+  });
+  return document;
+}
+
 /** Real typed narration, primary footage and cited anchors for durable Extras tests. */
 export function extrasDocumentFor(projectId: string) {
   const original = JSON.parse(readFileSync(new URL(

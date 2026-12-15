@@ -2855,7 +2855,7 @@ export interface ManualCompletionItemV2 {
   entity: EntityReferenceV2;
 }
 /**
- * Project settings with optional narration, delivery and still-image crop defaults.
+ * Project settings with optional narration, delivery, still-image crop and highlight appearance defaults.
  */
 export interface AuthoringProjectSettingsV2 {
   schemaVersion: "authoring-project-settings/v2";
@@ -2901,6 +2901,13 @@ export interface AuthoringProjectSettingsV2 {
    */
   quoteTemplateProjectRevisionId?: string;
   framingProfile?: SettingsStillFramingProfileV2;
+  /**
+   * Shared project appearance for YouTube highlights and article Spotlight; absent uses 55% dim and 5 logical page units of Gaussian feather (sigma).
+   */
+  highlightAppearance?: {
+    dimPercent: number;
+    featherPageUnits: number;
+  };
 }
 export interface PresenterStillReference2 {
   mediaReferenceId: string;

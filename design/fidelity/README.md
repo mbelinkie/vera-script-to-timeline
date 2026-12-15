@@ -219,6 +219,34 @@ A `pending` region only reports. Today every region is pending, so the gate
 reports the app's differences and blocks nothing in the app. DF-02 and later
 tickets lock regions one by one.
 
+## Polish list
+
+Rule (Producer, 2026-12-15): when CI is green, visual differences in a
+`pending` region do not block a merge. They go on the polish list, and Zodex
+picks them up a few at a time. A `locked` region still blocks.
+
+Each area has one open issue labelled `polish`. Find a region's issue by its id:
+
+| Issue | Regions |
+| --- | --- |
+| #1590 Header | `s03.header-row*`, `s03.dfz-z10*`, `s03.dfz-z11*`, `s03.project-settings`, `s03.view-settings`, `s03.history`, `s03.build`, `s03.undo-menu`, `s03.dfz-z50-undo*` |
+| #1591 Script page | every other `s03.*` region (script, rows, visual cards, menus, footer, `s03.app-window`) |
+| #1592 Library | `s03.library`, `s03.dfz-z40*` to `s03.dfz-z43*` |
+| #1593 Stash and Extras | `s03.stash`, `s03.dfz-z44*`, `tl1107.*` |
+| #1594 Comments | `s03.comments`, `s03.dfz-z45*`, `s03.dfz-z58*` |
+| #1595 Sort rows | `s03.dfz-z56*` |
+| #1596 Table card and Clip Breaker | `table-card.*`, `clip-breaker.*` |
+| #1597 Prompter, outbound and inbound review | `s04.*`, `s05.*`, `inbound-123.*`, `f19.*` |
+| #1598 Research, page capture and Spotlight | `research-r5*`, `s15.*`, `s16*` |
+| #1599 Graphics, audio and transitions | `s17.*`, `s18.*` |
+
+To add an item, append one line to the issue's checklist (edit the issue body):
+`- [ ] <region id> @ <viewport>: <difference> (PR #, artifact link)`, linking
+the `design-fidelity-<viewport>-<shard>` artifact that shows it. A new area
+gets a new `Polish: <area>` issue and a row here.
+
+Whoever locks a region ticks its polish items in the same PR.
+
 ## Running it
 
 CI runs the `Design fidelity` jobs on every full validation: six shards (each
