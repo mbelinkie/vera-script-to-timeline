@@ -1,5 +1,6 @@
 // DF-51: the selection toolbar has no persistence authority. The owner may
 // hand the immutable text/offset intent to the queued writer (phase 3).
+import { resolveSelection } from "./z51-selection-model.js";
 import { selectedSpokenWords } from "../visual-selection.js";
 import * as shell from "./z51-selection-shell.generated.js";
 import * as strip from "./z51-selection-strip.generated.js";
@@ -102,22 +103,55 @@ export function renderSelectionToolbar(document, viewport, { actions, bad }) {
   return bar;
 }
 
-export function mountSelectionToolbar({ root, scroller, viewport, model, viewer, writable, onAdd }) {
+// Snap the native range without rewriting locked narration markup or counting caps.
+export function snapSelection(prose, selection, words) {
+  const document = prose.ownerDocument;
+  const walker = document.createTreeWalker(prose, 4);
+  const nodes = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.length && !node.parentElement.closest("[data-cap]")) nodes.push(node);
+  }
+  const point = (offset, end) => {
+    for (const node of nodes) {
+      if (offset < node.length || offset === node.length && (end || node === nodes.at(-1))) return [node, offset];
+      offset -= node.length;
+    }
+    return null;
+  };
+  const start = point(words.startOffset, false), end = point(words.endOffset, true);
+  if (!start || !end) return;
+  const reverse = selection.anchorNode === selection.getRangeAt(0).endContainer &&
+    selection.anchorOffset === selection.getRangeAt(0).endOffset;
+  selection.setBaseAndExtent(...(reverse ? end : start), ...(reverse ? start : end));
+}
+
+export function mountSelectionToolbar({ root, scroller, viewport, model, viewer, writable,
+  capture, onAdd, onSelection, onLeave, menuOpen = () => false }) {
   const document = root.ownerDocument;
-  let bar, current;
-  const close = () => { bar?.remove(); bar = undefined; current = undefined; };
-  const refresh = () => {
+  let bar, current, generation = 0, composing = false, disposed = false;
+  const close = () => { generation++; bar?.remove(); bar = undefined; current = undefined; };
+  const refresh = async (focus = false) => {
+    if (disposed || composing || menuOpen()) return;
     const selected = readSelection(root, document.getSelection());
-    if (!selected) { close(); return; }
+    close();
+    const ticket = generation;
+    if (!selected) return;
+    onSelection?.();
+    // Resolve optimistic prose only through the writer's already queued edit.
+    const snapshot = writable && !viewer && selected.target ? await capture(selected.target) : null;
+    if (disposed || generation !== ticket || composing || menuOpen()) return;
+    const live = readSelection(root, document.getSelection());
+    if (!live || JSON.stringify(live.target) !== JSON.stringify(selected.target) || live.bad !== selected.bad) return;
     const blocks = model().activeDraft.blocks;
     const row = blocks.find(block => block.id === selected.target?.rowId);
     const eligible = row?.type === "narration" && row.state === "active" && !row.plainDirection;
-    const words = eligible && row.text === selected.target.text ? selectedSpokenWords(row, selected.target.selection) : null;
+    const words = writable && !viewer ? resolveSelection(model(), snapshot) :
+      eligible && row.text === selected.target.text ? selectedSpokenWords(row, selected.target.selection) : null;
     const bad = selected.bad ?? (!words ? "Select narration words only" : undefined);
     const actions = bad ? [] : selectionActions(blocks, row.id, words, { viewer, writable });
-    close();
     if (!bad && !actions.length) return;
-    current = selected;
+    if (words) snapSelection(selected.prose, document.getSelection(), words);
+    current = { ...selected, snapshot, words };
     bar = renderSelectionToolbar(document, viewport(), { actions, bad });
     const pos = selectionPosition(selected.rect, scroller.getBoundingClientRect(), scroller.scrollTop, scroller.clientWidth);
     Object.assign(bar.style, { top: pos.top + "px", left: pos.left + "px" });
@@ -126,19 +160,76 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
       const button = event.target.closest("[data-cmt-selbtn]");
       if (!button) return;
       event.stopPropagation();
-      if (button.getAttribute("data-cmt-selbtn") === "visual" && writable && !viewer) {
-        onAdd?.(current, button.getBoundingClientRect());
+      if (button.getAttribute("data-cmt-selbtn") === "visual" && writable && !viewer && current?.snapshot) {
+        const trigger = { ...current, rect: button.getBoundingClientRect(), keyboard: event.detail === 0 };
+        // Open/focus the menu before removing the focused toolbar, and preserve
+        // the rect and snapshot even though its button will be detached.
+        onAdd?.(trigger);
+        close();
+        document.getSelection()?.removeAllRanges();
       }
     });
     scroller.append(bar);
+    if (focus) bar.querySelector("[data-cmt-selbtn]")?.focus({ preventScroll: true });
   };
-  const mouseup = event => { if (!bar?.contains(event.target)) refresh(); };
-  const keyup = event => { if (event.shiftKey || event.key === "Shift") refresh(); };
-  document.addEventListener("mouseup", mouseup);
-  document.addEventListener("keyup", keyup);
-  return { close, refresh, dispose() {
+  const inside = target => bar?.contains(target) || target?.closest?.("[data-z51-selection-menu]");
+  const mouseup = event => {
+    if (!inside(event.target) && !menuOpen()) void refresh();
+  };
+  const keyup = event => { if (!inside(event.target) && (event.shiftKey || event.key === "Shift")) void refresh(); };
+  const pointerdown = event => {
+    if (!inside(event.target)) {
+      const owned = bar?.contains(document.activeElement);
+      close();
+      if (owned) onLeave?.();
+    }
+  };
+  const selectionchange = () => {
+    if (document.getSelection()?.isCollapsed && !inside(document.activeElement) && !menuOpen()) close();
+  };
+  const keydown = event => {
+    if (composing || event.isComposing || menuOpen()) return;
+    if (event.key === "Escape" && bar) {
+      const prose = current?.prose;
+      close();
+      document.getSelection()?.removeAllRanges();
+      if (prose?.isContentEditable) prose.focus();
+      event.preventDefault();
+      event.stopPropagation();
+    } else if (event.key === "Tab" && !event.shiftKey && root.contains(event.target) &&
+        (current?.target || readSelection(root, document.getSelection())?.target)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (bar) bar.querySelector("[data-cmt-selbtn]")?.focus({ preventScroll: true });
+      else void refresh(true);
+    } else if (!event.shiftKey && !inside(event.target) &&
+        !["Shift", "Control", "Alt", "Meta"].includes(event.key)) close();
+  };
+  const focusout = event => {
+    if (bar?.contains(event.target) && !inside(event.relatedTarget)) {
+      close();
+      onLeave?.();
+    }
+  };
+  const compositionstart = () => { composing = true; close(); };
+  const compositionend = () => { composing = false; };
+  const input = () => close();
+  const scroll = () => {
+    const owned = bar?.contains(document.activeElement);
     close();
-    document.removeEventListener("mouseup", mouseup);
-    document.removeEventListener("keyup", keyup);
+    if (owned) onLeave?.();
+  };
+  const listeners = { mouseup, keyup, selectionchange, focusout, compositionstart, compositionend, input };
+  for (const [name, fn] of Object.entries(listeners)) document.addEventListener(name, fn);
+  document.addEventListener("pointerdown", pointerdown, true);
+  document.addEventListener("keydown", keydown, true);
+  scroller.addEventListener("scroll", scroll);
+  return { close, refresh, dispose() {
+    disposed = true;
+    close();
+    for (const [name, fn] of Object.entries(listeners)) document.removeEventListener(name, fn);
+    document.removeEventListener("pointerdown", pointerdown, true);
+    document.removeEventListener("keydown", keydown, true);
+    scroller.removeEventListener("scroll", scroll);
   } };
 }

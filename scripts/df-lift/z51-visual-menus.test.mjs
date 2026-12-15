@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addMenu, cardMenu, menuAction, placeMenu, selectionMenu, typeMenu, visualOf } from "../../packages/project-service-host/browser/next/z51-visual-menus.js";
+import { addMenu, cardMenu, menuAction, mountVisualMenus, placeMenu, selectionMenu, typeMenu, visualOf } from "../../packages/project-service-host/browser/next/z51-visual-menus.js";
+import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
 import { captureSelection, resolveSelection, selectionHeading } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 import { createScriptWriter, undoTitle } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 
@@ -375,4 +376,86 @@ test("optimistic capture refuses an intervening queued non-typing action", async
   assert.equal((await prior).ok, true);
   await writer.settled();
   assert.equal(calls.filter(c => c.path === "/authoring/command").length, 2);
+});
+
+// Minimal DOM contract: exercise the actual menu owner without launching a browser.
+test("one menu owner keeps the detached selection rect and dispatches only guarded picks", () => {
+  const listeners = new Map(), calls = [];
+  let active;
+  class Element {
+    constructor(tag, text) { this.tag = tag; this.text = text; this.attrs = {}; this.children = []; this.style = {}; this.scrollHeight = 200; }
+    setAttribute(k, v) { this.attrs[k] = v; }
+    getAttribute(k) { return this.attrs[k] ?? null; }
+    append(...nodes) { for (const n of nodes) { n.parent = this; this.children.push(n); } }
+    remove() { if (this.parent) this.parent.children = this.parent.children.filter(n => n !== this); }
+    contains(node) { return this === node || this.children.some(n => n.contains(node)); }
+    focus() { active = this; }
+    querySelectorAll(selector) {
+      return this.children.flatMap(node => [...(selector === "[role=menuitem]" && node.attrs.role === "menuitem" ? [node] : []),
+        ...node.querySelectorAll(selector)]);
+    }
+    querySelector(selector) { return this.querySelectorAll(selector)[0]; }
+    closest(selector) { return selector.includes("[role=menuitem]") && this.attrs.role === "menuitem" ? this : null; }
+  }
+  const frame = new Element("frame");
+  const doc = { createElementNS: (_, tag) => new Element(tag), createTextNode: text => new Element("#text", text),
+    get activeElement() { return active; }, defaultView: { innerWidth: 1280, innerHeight: 800, navigator: { platform: "MacIntel" } },
+    getElementById: () => null, addEventListener: (name, fn) => listeners.set(name, fn),
+    removeEventListener: name => listeners.delete(name) };
+  const root = { ownerDocument: doc, querySelectorAll: () => [] };
+  const edits = { writable: true, state: () => ({ document: selectionDoc }), leave() {},
+    visual: (...args) => calls.push(args) };
+  const owner = mountVisualMenus({ root, frame, edits, savedDocument: selectionDoc, viewport: () => "1280x800" });
+  const snapshot = captureSelection(selectionDoc, selected);
+  const prose = new Element("prose");
+  const trigger = { snapshot, rect: { left: 150, right: 220, top: 100, bottom: 130 }, prose, keyboard: true };
+  owner.openSelection(trigger);
+  assert.equal(frame.children.length, 1);
+  assert.equal(frame.children[0].style.left, "150px");
+  assert.equal(frame.children[0].style.top, "136px");
+  assert.equal(frame.children[0].attrs["aria-label"], "Add a visual on “fog” … “rolls”");
+  const items = frame.children[0].querySelectorAll("[role=menuitem]");
+  listeners.get("click")({ target: items[0], detail: 1 });
+  assert.deepEqual(calls, []);
+  owner.openSelection(trigger);
+  assert.equal(frame.children.length, 1);
+  const current = frame.children[0].querySelectorAll("[role=menuitem]");
+  edits.writable = false;
+  listeners.get("click")({ target: current[6], detail: 1 });
+  assert.deepEqual(calls, []);
+  edits.writable = true;
+  listeners.get("click")({ target: current[6], detail: 1 });
+  assert.deepEqual(calls, [["r1", selectionIntent(snapshot), undefined, { rowId: "r1", offset: 24 }]]);
+  assert.equal(frame.children.length, 0);
+  owner.openSelection(trigger);
+  listeners.get("keydown")({ key: "Escape", preventDefault() {} });
+  assert.equal(active, prose);
+  assert.equal(frame.children.length, 0);
+  owner();
+  assert.equal(listeners.size, 0);
+});
+
+test("typing redraw is deferred only while focus owns the selected words UI", async () => {
+  const prior = globalThis.CSS;
+  globalThis.CSS = { escape: x => x };
+  try {
+    let redraws = 0;
+    const document = { activeElement: null, querySelector: () => null };
+    const writer = { read: () => ({ document: selectionDoc, writable: true, message: "" }),
+      edit: async () => ({ ok: true }), settled: async () => {},
+      captureSelection: async target => captureSelection(selectionDoc, target) };
+    const edits = createEdits({ document, status: {}, remount: async () => { redraws++; } });
+    edits.attach(writer);
+    assert.deepEqual(await edits.captureSelection(selected), captureSelection(selectionDoc, selected));
+    await edits.type("r1", "before", "after");
+    document.activeElement = { closest: selector => selector.includes("data-cmt-selbar") ? {} : null };
+    await edits.leave(null);
+    assert.equal(redraws, 0);
+    document.activeElement = null;
+    await edits.leave(null);
+    assert.equal(redraws, 1);
+  } finally {
+    if (prior === undefined) delete globalThis.CSS;
+    else globalThis.CSS = prior;
+  }
 });

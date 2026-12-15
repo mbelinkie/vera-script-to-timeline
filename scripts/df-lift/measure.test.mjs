@@ -118,6 +118,9 @@ test("all current manifest states resolve through discovered region owners", asy
       await plan.restore({ page });
       assert.deepEqual(hovered, ["#next-z10-header " + (r.id.endsWith(".research") ? '[data-mode="research"]' : "[data-gear]")], r.id);
       assert.equal(moved.length, 1, r.id);
+    } else if (r.id.startsWith("s03.dfz-z51-selection.")) {
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.deepEqual(plan.query, {}, r.id);
     } else if (r.app.selector !== "#next-z10-header [data-topline1]") assert.equal(plan.setup, undefined, r.id);
     if (r.app.selector === "#next-z10-header [data-topline1]") {
       assert.equal(typeof plan.setup, "function");
@@ -420,4 +423,19 @@ test("revealWhole scrolls an off-screen element whole into view and leaves visib
   assert.deepEqual(visible.scrolls, []);
   await assert.rejects(revealWhole(scrollPage({ height: 500 }).page, "#card", "design"), /design whole region is not inside/);
   await assert.rejects(revealWhole(scrollPage({ count: 2 }).page, "#card", "app"), /matched 2/);
+});
+
+test("selection measurement routes Viewer and invalid states only through a real Viewer role", async () => {
+  const hooks = await discoverStateHooks();
+  const inputs = await loadFidelityInputs();
+  const regions = inputs.regions.regions.filter(r => r.id.startsWith("s03.dfz-z51-selection."));
+  assert.equal(regions.length, 8);
+  for (const r of regions) {
+    const viewer = r.id.endsWith(".role-viewer");
+    assert.equal(!!resolveState(r, hooks, { role: "producer" }), !viewer);
+    const plan = resolveState(r, hooks, { role: "viewer" });
+    assert.equal(typeof plan.setup, "function");
+    assert.deepEqual(plan.query, {});
+    assert.equal(typeof plan.verify, "function");
+  }
 });

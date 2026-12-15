@@ -11,13 +11,18 @@ export default {
   mount(ctx) {
     const viewer = ctx.savedProject.headerContext?.role === "viewer";
     const writable = !!ctx.edits?.writable;
-    const toolbar = mountSelectionToolbar({ root: ctx.requireSlot("z20Root"),
+    let toolbar;
+    const menus = writable && !viewer ? mountVisualMenus({ root: ctx.requireSlot("z20Root"),
+      frame: ctx.frame, edits: ctx.edits, savedDocument: ctx.savedProject.head.document,
+      viewport: ctx.viewport, onOpen: () => toolbar?.close() }) : null;
+    toolbar = mountSelectionToolbar({ root: ctx.requireSlot("z20Root"),
       scroller: ctx.document.getElementById("next-page-scroller"), viewport: ctx.viewport,
-      model: () => ctx.edits?.state()?.document ?? ctx.savedProject.head.document, viewer, writable });
+      model: () => ctx.edits?.state()?.document ?? ctx.savedProject.head.document, viewer, writable,
+      capture: target => ctx.edits.captureSelection(target), onAdd: selected => menus?.openSelection(selected),
+      onSelection: () => menus?.close(), menuOpen: () => menus?.isSelectionOpen(),
+      onLeave: () => ctx.edits?.leave(null) });
     ctx.defer(toolbar.dispose);
-    ctx.onResize(toolbar.close);
-    if (!writable) return;
-    ctx.defer(mountVisualMenus({ root: ctx.requireSlot("z20Root"), frame: ctx.frame, edits: ctx.edits,
-      savedDocument: ctx.savedProject.head.document, viewport: ctx.viewport }));
+    if (menus) ctx.defer(menus);
+    ctx.onResize(() => { toolbar.close(); if (menus?.isSelectionOpen()) menus.close(); });
   },
 };

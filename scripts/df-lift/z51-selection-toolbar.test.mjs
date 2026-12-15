@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { renderSelectionToolbar, selectionActions, selectionPosition, readSelection } from "../../packages/project-service-host/browser/next/z51-selection-toolbar.js";
+import { renderSelectionToolbar, selectionActions, selectionPosition, readSelection, snapSelection } from "../../packages/project-service-host/browser/next/z51-selection-toolbar.js";
 
 const row = { id: "r", type: "narration", state: "active", text: "one two one",
   tokens: [{ value: "one", startOffset: 0, endOffset: 3 }, { value: "two", startOffset: 4, endOffset: 7 },
@@ -101,4 +101,23 @@ test("native range offsets count UTF-16 narration, not cap text, and reject cros
   assert.deepEqual(readSelection(root, selection), { bad: "Select words within one row", rect });
   range.startContainer = range.endContainer = child("", "cap", null);
   assert.equal(readSelection(root, selection), null);
+});
+
+test("native snap keeps reverse direction and skips decorated cap text", () => {
+  const text = (data, cap = false) => ({ length: data.length, parentElement: { closest: () => cap ? {} : null } });
+  const a = text("one "), cap = text("⟦1⟧", true), b = text("two one");
+  const nodes = [a, cap, b];
+  const prose = { ownerDocument: { createTreeWalker() {
+    let i = 0;
+    return { nextNode: () => nodes[i++] };
+  } } };
+  const range = { endContainer: b, endOffset: 2 };
+  const calls = [];
+  const selection = { anchorNode: b, anchorOffset: 2, getRangeAt: () => range,
+    setBaseAndExtent: (...args) => calls.push(args) };
+  snapSelection(prose, selection, { startOffset: 0, endOffset: 7 });
+  assert.deepEqual(calls, [[b, 3, a, 0]]);
+  selection.anchorNode = a;
+  snapSelection(prose, selection, { startOffset: 4, endOffset: 7 });
+  assert.deepEqual(calls[1], [b, 0, b, 3]);
 });

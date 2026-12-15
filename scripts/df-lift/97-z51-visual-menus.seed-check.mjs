@@ -1,5 +1,8 @@
 /* global document, getComputedStyle */
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { selectText } from "./select-text.mjs";
+import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 import { randomUUID } from "node:crypto";
 
 // DF-51 (#1158): the visual menus on the seeded /next/ page, as an enrolled local Producer.
@@ -44,6 +47,32 @@ const cameraRow = saved => saved.document.activeDraft.blocks.find(block => block
   block.primaryVisualSequence.slots.some(slot => slot.payload?.pictureKind === "clip" && slot.payload.researchClip));
 const stillRow = saved => saved.document.activeDraft.blocks.find(block => block.type === "narration" &&
   block.primaryVisualSequence?.slots[0]?.payload?.pictureKind === "image" && !block.primaryVisualSequence.slots[0].payload.researchClip);
+
+const toolbar = "[data-cmt-selbar]";
+const proseOf = (page, row) => page.locator(`#z20-script [data-prose="${row.id}"]`);
+const toolbarKeys = page => page.locator(toolbar + " [data-cmt-selbtn]").evaluateAll(nodes =>
+  nodes.map(node => node.getAttribute("data-cmt-selbtn")));
+const spoken = row => row.tokens.filter(token => token.spoken !== false);
+async function selectWords(next, row, first, last) {
+  const words = spoken(row);
+  await selectText(next, proseOf(next, row), words[first].startOffset, words[last].endOffset);
+  await next.locator(toolbar).waitFor();
+}
+async function openSelectionMenu(next) {
+  await next.locator(toolbar + ' [data-cmt-selbtn="visual"]').click();
+  await next.locator(menu).waitFor();
+  assert.equal(await next.locator(toolbar).count(), 0);
+  assert.equal(await next.evaluate(() => document.getSelection().isCollapsed), true);
+  assert.equal(await next.locator(menu).count(), 1);
+}
+function projectedCards(document, rowId) {
+  const rows = JSON.parse(execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { readFileSync } from "node:fs";
+    import { projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
+    console.log(JSON.stringify(projectPrimarySequenceV2(JSON.parse(readFileSync(0, "utf8"))).rows));
+  `], { cwd: REPOSITORY_ROOT, input: JSON.stringify(document), encoding: "utf8" }));
+  return rows.find(row => row.blockId === rowId).cards;
+}
 
 export default {
   id: "z51-visual-menus",
@@ -106,6 +135,35 @@ export default {
     // A press outside closes it.
     await next.mouse.click(5, 795);
     assert.equal(await next.locator(menu).count(), 0);
+    // The native gesture selects actual model words, not fabricated UI state.
+    await selectWords(next, row, 1, 2);
+    assert.deepEqual(await toolbarKeys(next), ["visual", "comment", "stash"]);
+    assert.equal(await next.locator(toolbar).getAttribute("aria-label"), "Selected words");
+    const inert = next.locator(toolbar + ' [data-cmt-selbtn="comment"]');
+    await inert.click();
+    assert.equal(await next.locator(toolbar).count(), 1);
+    assert.equal(await next.locator(menu).count(), 0);
+    await openSelectionMenu(next);
+    assert.equal((await shown(next)).label, "Add a visual on “the” … “channel”");
+    assert.deepEqual((await shown(next)).items, [
+      ["Footage", "unwired"], ["On Camera", "unwired"], ["Still Image", "unwired"],
+      ["Web Capture", "unwired"], ["Graphic", "unwired"], ["Onscreen Placeholder", "select:placeholder"],
+      ["Need to Find", "select:needfind"], ["Visual Undefined", "select:undefined"]]);
+    await next.locator(menu + " [data-z51-unwired]").nth(1).click();
+    assert.equal(await next.locator(menu).count(), 1);
+    await next.keyboard.press("Home");
+    await next.keyboard.press("End");
+    assert.equal(await next.evaluate(() => document.activeElement?.textContent), "Visual Undefined");
+    await next.keyboard.press("Escape");
+    assert.equal(await next.locator(menu).count(), 0);
+    await selectWords(next, row, 1, 1);
+    await next.keyboard.press("Tab");
+    assert.equal(await next.evaluate(() => document.activeElement?.getAttribute("data-cmt-selbtn")), "visual");
+    await next.keyboard.press("Enter");
+    assert.equal((await shown(next)).label, "Add a visual on “the”");
+    await next.keyboard.press("Tab");
+    assert.equal(await next.locator(menu).count(), 0);
+    await next.mouse.click(5, 795);
     await next.mouse.move(0, 0);
     await next.evaluate(() => document.getElementById("next-page-scroller").scrollTo(0, 0));
   },
@@ -160,6 +218,32 @@ export default {
     assert.equal(await undoTitle(next), "Undo Delete Footage (Cmd/Ctrl+Z)");
     await act(next, () => next.keyboard.press("ControlOrMeta+z"));
     assert.deepEqual((await head()).document, original.document);
+
+    // Add on real selected words and verify the canonical saved coverage,
+    // including the return to the surrounding base; Undo restores all metadata.
+    const words = spoken(camera);
+    const first = 1, last = 2;
+    const before = await head();
+    await selectWords(next, camera, first, last);
+    await openSelectionMenu(next);
+    await act(next, () => next.locator(menu + ' [data-z51-action="select:needfind"]').click());
+    const changed = await head();
+    const beforeRow = before.document.activeDraft.blocks.find(block => block.id === camera.id);
+    const afterRow = changed.document.activeDraft.blocks.find(block => block.id === camera.id);
+    const oldIds = new Set(beforeRow.primaryVisualSequence.slots.map(slot => slot.id));
+    const additions = afterRow.primaryVisualSequence.slots.filter(slot => !oldIds.has(slot.id) &&
+      slot.kind === "content" && slot.payload.pictureKind === "unresolved_visual");
+    assert.equal(additions.length, 1);
+    const projected = projectedCards(changed.document, camera.id).find(card => card.slotId === additions[0].id);
+    assert.ok(projected, "saved selection has canonical coverage");
+    assert.equal(projected.startTokenIndex, first);
+    assert.equal(projected.endTokenIndexExclusive, last + 1);
+    assert.equal(afterRow.tokens[projected.startTokenIndex].id, words[first].id);
+    assert.equal(afterRow.tokens[projected.endTokenIndexExclusive - 1].id, words[last].id);
+    assert.equal(await undoTitle(next), "Undo Add Need to Find on selected words (Cmd/Ctrl+Z)");
+    await act(next, () => next.keyboard.press("ControlOrMeta+z"));
+    assert.deepEqual((await head()).document, before.document);
+    assert.equal(await undoTitle(next), "Nothing to undo in this session");
 
     // A row with no words adds a source-free visual from + Visual.
     const wordless = original.document.activeDraft.blocks.find(block => block.type === "visual_only" && block.state !== "excluded");
