@@ -1831,6 +1831,49 @@ export class CaptureService {
     });
   }
 
+  /** Preview a completed acquisition without selecting it or acknowledging warnings.
+   * Only its requesting principal, with current preview permission and a valid
+   * authored occurrence, may read the candidate. The job/revision link is checked
+   * again by the artifact query. This is not a durable selection grant.
+   */
+  async readAuthoringCandidate(projectId: string, jobId: string, reference: DraftOccurrenceReference,
+    principal: PrincipalRef): Promise<{ revision: CaptureRevisionView; raster: CaptureArtifactRead; provenance: CaptureArtifactRead }> {
+    await this.dependencies.authorization.authorize(projectId, principal, "capture_use_preview");
+    if (reference.projectId !== projectId || reference.kind !== "draft_occurrence") this.notFound();
+    const { job } = await this.getJob(projectId, jobId, principal);
+    if (job.initiatingAuthorization.principal.principalId !== principal.principalId ||
+        job.initiatingAuthorization.principal.principalKind !== principal.principalKind ||
+        job.trigger.kind !== "now" || !job.outputRevisionId ||
+        !["committed_ready", "committed_review_required"].includes(job.state)) this.notFound();
+    const { revision } = await this.getRevision(projectId, job.outputRevisionId, principal);
+    const raster = await this.readRevisionArtifact(projectId, revision.revisionId, reference, principal,
+      this.id(), "capture_raster", jobId);
+    const provenance = await this.readRevisionArtifact(projectId, revision.revisionId, reference, principal,
+      this.id(), "capture_provenance", jobId);
+    return { revision, raster, provenance };
+  }
+
+  /** The saved decision can precede the current document head, but cannot be
+   * borrowed from a different occurrence or revision. Current read authority
+   * and the immutable raster reference are independently checked at use.
+   */
+  async verifyAuthoringUseDecision(projectId: string, revisionId: string, decisionId: string,
+    reference: DraftOccurrenceReference, principal: PrincipalRef): Promise<void> {
+    await this.dependencies.authorization.authorize(projectId, principal, "capture_read");
+    if (reference.projectId !== projectId || reference.kind !== "draft_occurrence") this.notFound();
+    await this.dependencies.references.validate(projectId, reference, "read");
+    const found = await this.dependencies.database.transaction(async client => {
+      return await client.query(
+        `SELECT 1 FROM capture_revision_use_decisions
+          WHERE project_id = $1 AND revision_id = $2 AND decision_id = $3
+            AND context_kind = 'draft_occurrence' AND context_resource_id = $4
+            AND context_occurrence_id = $5 AND decision = 'preview_acknowledged'`,
+        [projectId, revisionId, decisionId, reference.resourceId, reference.occurrenceId],
+      );
+    });
+    if (!found.rows.length) throw new CaptureServiceError("revision_requires_review", "The required use decision does not authorize this occurrence.");
+  }
+
   async readRasterArtifact(
     projectId: string,
     revisionId: string,
@@ -4464,6 +4507,7 @@ export class CaptureService {
     principal: PrincipalRef,
     requestId: string,
     kind: "capture_provenance" | "capture_raster",
+    candidateJobId?: string,
   ): Promise<CaptureArtifactRead> {
     const authorization = await this.dependencies.authorization.authorize(
       projectId,
@@ -4496,7 +4540,13 @@ export class CaptureService {
             WHERE r.project_id = $1 AND r.revision_id = $2
               AND a.kind = $3
               AND (
-                EXISTS (
+                ($8::uuid IS NOT NULL AND EXISTS (
+                  SELECT 1 FROM capture_jobs j
+                   WHERE j.project_id = r.project_id AND j.job_id = $8
+                     AND j.job_id = r.job_id AND j.initiating_principal_id = $9
+                     AND j.state IN ('committed_ready', 'committed_review_required')
+                ))
+                OR EXISTS (
                   SELECT 1
                     FROM capture_revision_protections p
                    WHERE p.project_id = r.project_id
@@ -4540,6 +4590,8 @@ export class CaptureService {
             reference.resourceId,
             digestBytes(referenceVersion(reference)),
             referenceOccurrence(reference),
+            candidateJobId ?? null,
+            principal.principalId,
           ],
         );
         const row = result.rows[0];

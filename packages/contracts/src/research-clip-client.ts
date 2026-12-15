@@ -22,6 +22,10 @@ import {
   UnsupportedKeptStillError, type ResearchStillChoice,
 } from "./research-still-records.js";
 
+import { exactResearchPage, latestResearchPage, pageRevisionPath, MAX_PAGE_RASTER_BYTES,
+  MAX_PAGE_PIXELS, type ResearchPageKey } from "./research-page-records.js";
+export { pageSource, type ResearchPageKey } from "./research-page-records.js";
+
 export type { ResearchAudioChoice, ResearchAudioRole, AudioSelection, VerifiedAudioSelection } from "./research-music-records.js";
 
 export { publicResearchQuote, type ResearchQuoteChoice, type ResearchQuoteRecord } from "./research-quote-records.js";
@@ -251,6 +255,59 @@ export function createResearchClient(options: {
 
   const get = (path: string) => requestJson(path);
 
+  async function boundedPageBody(path: string, mime: string, max: number, signal?: AbortSignal): Promise<Buffer> {
+    const timeout = AbortSignal.timeout(20_000);
+    const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const response = await send(path, mime, undefined, 20_000, stop);
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("Missing Research Page response.");
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      const length = response.headers.get("content-length");
+      if (response.status !== 200 || response.headers.get("content-type")?.split(";")[0] !== mime ||
+          (length !== null && (!/^\d+$/u.test(length) || Number(length) > max))) throw new Error();
+      for (;;) {
+        const part = await abortable(reader.read(), stop);
+        if (part.done) break;
+        size += part.value.byteLength;
+        if (size > max) throw new Error();
+        chunks.push(part.value);
+      }
+      stop.throwIfAborted();
+      if (!size || (length !== null && size !== Number(length))) throw new Error();
+      return Buffer.concat(chunks, size);
+    } catch {
+      throw new Error("Invalid or unavailable bounded Research Page response.");
+    } finally {
+      void reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  }
+  function parsePageJson(bytes: Buffer): unknown {
+    try { return JSON.parse(bytes.toString("utf8")) as unknown; }
+    catch { throw new Error("Research returned invalid Page JSON."); }
+  }
+  async function exactPageRevision(key: ResearchPageKey, signal?: AbortSignal) {
+    const bytes = await boundedPageBody(pageRevisionPath(key), "application/json", 4 * 1024 * 1024, signal);
+    return exactResearchPage(parsePageJson(bytes), key);
+  }
+  async function exactPageRaster(key: ResearchPageKey, signal?: AbortSignal) {
+    const revision = await exactPageRevision(key, signal);
+    if (revision.capture.width > MAX_PAGE_PIXELS / revision.capture.height) throw new Error("Research Page raster exceeds pixel limit.");
+    const bytes = await boundedPageBody(pageRevisionPath(key, true), "image/png", MAX_PAGE_RASTER_BYTES, signal);
+    if ("sha256:" + createHash("sha256").update(bytes).digest("hex") !== revision.capture.rasterDigest) {
+      throw new Error("Pinned Research Page raster changed.");
+    }
+    // The public-page-capture adapter performs strict PNG decoding before use.
+    return { revision, bytes };
+  }
+  async function latestPage(projectId: string, sourceId: string, signal?: AbortSignal) {
+    if (!UUID.test(projectId) || !UUID.test(sourceId)) throw new Error("Invalid Research Page source.");
+    const bytes = await boundedPageBody(`/api/projects/${projectId}/sources/${sourceId}/page`, "application/json", 4 * 1024 * 1024, signal);
+    return latestResearchPage(parsePageJson(bytes), projectId, sourceId);
+  }
+
   const manifest = async (projectId: string, itemId: string) =>
     readKeptStillManifest(await get(`${libraryPath(projectId, "stills", itemId)}/assets`));
 
@@ -471,6 +528,7 @@ export function createResearchClient(options: {
   }
 
   return {
+    exactPageRevision, exactPageRaster, latestPage,
     item,
     matchedClipCues,
     matchedCutTranscript,

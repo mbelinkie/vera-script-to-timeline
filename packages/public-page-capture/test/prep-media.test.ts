@@ -294,3 +294,62 @@ it("prepares a pinned extension passage after recapture without requesting a pub
   expect(service.job).not.toHaveBeenCalled();
   expect(references.validatePicturePin).toHaveBeenCalledWith(PROJECT, prep.reference, { captureId, revisionId });
 });
+
+it("keeps same-byte Research observations in separate verified cache paths and rejects tampering", async () => {
+  const { publishPinnedPageStill } = await import("../src/prep-media.js");
+  const { readPinnedResearchPage } = await import("../src/authoring-capture.js");
+  const { createPage } = await import("@vera/contracts/page-revision");
+  const { pageSource } = await import("@vera/contracts/research-clip-client");
+  const pageId = ARTIFACT;
+  const sourceId = REVISION;
+  const page = (captureId: string, bytes: Buffer) => createPage({
+    pageId, sourceId, capture: { captureId, rasterDigest: hash(bytes), width: 2, height: 2 },
+    savedAt: "2026-12-01T00:00:00.000Z",
+  }).revisions[0]!;
+  const a = page(CAPTURE, raster);
+  const b = page(ACTOR.principalId, raster);
+  const one = pageSource(PROJECT, a), two = pageSource(PROJECT, b);
+  const projectRoot = await root();
+  const first = await publishPinnedPageStill(projectRoot, PROJECT, one, raster);
+  const second = await publishPinnedPageStill(projectRoot, PROJECT, two, raster);
+  expect(first.path).not.toBe(second.path);
+  expect(await publishPinnedPageStill(projectRoot, PROJECT, one, raster)).toEqual({ path: first.path, reused: true });
+  expect(await readPinnedResearchPage({ exactPageRaster: async () => ({ revision: a, bytes: raster }) }, one)).toEqual({ revision: a, bytes: raster });
+  await expect(readPinnedResearchPage({ exactPageRaster: async () => ({ revision: b, bytes: raster }) }, one)).rejects.toThrow("identity changed");
+  const truncated = raster.subarray(0, raster.length - 1);
+  const bad = page(CAPTURE, truncated);
+  await expect(readPinnedResearchPage({ exactPageRaster: async () => ({ revision: bad, bytes: truncated }) },
+    pageSource(PROJECT, bad))).rejects.toThrow("strict verification");
+  await writeFile(first.path, Buffer.alloc(raster.length));
+  await expect(publishPinnedPageStill(projectRoot, PROJECT, one, raster)).rejects.toThrow("immutable byte verification");
+  expect(await readFile(second.path)).toEqual(raster);
+});
+
+it("prepares a saved Research Page through the actual occurrence path without acquisition or latest fallback", async () => {
+  const { createPage, pinNewPlacement } = await import("@vera/contracts/page-revision");
+  const { pageSource } = await import("@vera/contracts/research-clip-client");
+  const document = await authored();
+  const block = document.activeDraft.blocks[0];
+  if (!block || block.type !== "visual_only") throw new Error("fixture");
+  const history = createPage({ pageId: ARTIFACT, sourceId: REVISION, capture: {
+    captureId: CAPTURE, rasterDigest: hash(raster), width: 2, height: 2 }, savedAt: "2026-12-01T00:00:00.000Z" });
+  const revision = history.revisions[0]!;
+  const source = pageSource(PROJECT, revision);
+  block.payload.source = source;
+  block.payload.pagePin = pinNewPlacement(history, { placementId: block.payload.payloadId });
+  block.payload.pageFraming = { startPercent: 0, endPercent: 100, target: { kind: "auto" } };
+  const service = new FakeCaptureService();
+  const exactPageRaster = vi.fn(async () => ({ revision, bytes: raster }));
+  const opts = { ...options(await root(), service, document), researchPages: { exactPageRaster } };
+  const first = await preparePublicWebpageVisuals(document, opts);
+  expect(first.captures[0]).toMatchObject({ status: "ready", selectedPage: source, artifactDigest: hash(raster) });
+  expect(first.document).toEqual(document);
+  expect((await preparePublicWebpageVisuals(document, opts)).captures[0]).toMatchObject({ status: "reused" });
+  expect(exactPageRaster).toHaveBeenCalledTimes(2);
+  expect(service.create).not.toHaveBeenCalled();
+  expect(service.job).not.toHaveBeenCalled();
+  exactPageRaster.mockRejectedValueOnce(new Error("403"));
+  await expect(preparePublicWebpageVisuals(document, opts)).rejects.toThrow("403");
+  block.payload.pagePin = { ...block.payload.pagePin, placementId: ACTOR.principalId };
+  await expect(preparePublicWebpageVisuals(document, opts)).rejects.toThrow("this placement");
+});

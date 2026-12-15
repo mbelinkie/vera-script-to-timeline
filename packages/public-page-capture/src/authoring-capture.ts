@@ -1,0 +1,113 @@
+import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import type { CaptureRevisionView, CreateCaptureRequest, DraftOccurrenceReference, PrincipalRef,
+  PublicPageCaptureProvenanceV1 } from "@vera/contracts";
+import type { LocalPageCaptureIdentityV2, ResearchPageRevisionSourceV2 } from "@vera/contracts/v2";
+import { readPageRevision } from "@vera/contracts/page-revision";
+import { pageSource, type createResearchClient } from "@vera/contracts/research-clip-client";
+import { sha256, stableUuid } from "./crypto.js";
+import { validateProvenance } from "./contracts.js";
+import { CAPTURE_PROFILE_V1, CAPTURE_PROFILE_V2 } from "./profile.js";
+import { verifyPng } from "./raster.js";
+import type { CaptureArtifactRead, CaptureService } from "./service.js";
+
+type AcquirePort = Pick<CaptureService, "createCapture" | "requestCaptureJob">;
+type ReadPort = Pick<CaptureService, "getRevision" | "readRasterArtifact" | "readRestrictedProvenance" | "verifyAuthoringUseDecision">;
+export type ResearchPageReadPort = Pick<ReturnType<typeof createResearchClient>, "exactPageRaster">;
+const commandIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
+
+/** Stable command key, not URL: a fresh manual command is a distinct observation.
+ * Never set conditional selection for an authoring candidate. */
+export async function acquireAuthoringCapture(service: AcquirePort, projectId: string, principal: PrincipalRef,
+  input: { commandId: string; url: string; regionIntent: CreateCaptureRequest["regionIntent"] } |
+    { commandId: string; captureId: string; expectedCaptureRowVersion: number }) {
+  if (!commandIdPattern.test(input.commandId)) throw new Error("Invalid acquisition command identity.");
+  const captureId = "url" in input ? (await service.createCapture({
+    schemaVersion: "public-page-capture-api/v1", messageType: "create_capture", projectId,
+    clientRequestId: randomUUID(), idempotencyKey: stableUuid(["authoring-create", input.commandId]),
+    requestedUrl: input.url, regionIntent: input.regionIntent, acquisitionPolicy: { kind: "now" },
+    captureProfileId: CAPTURE_PROFILE_V2.profileId, captureProfileVersion: CAPTURE_PROFILE_V2.profileVersion,
+  }, principal)).capture.captureId : input.captureId;
+  return (await service.requestCaptureJob({
+    schemaVersion: "public-page-capture-api/v1", messageType: "request_capture_job", projectId, captureId,
+    clientRequestId: randomUUID(), idempotencyKey: stableUuid(["authoring-job", input.commandId]),
+    expectedCaptureRowVersion: "url" in input ? 1 : input.expectedCaptureRowVersion,
+    trigger: { kind: "now", commandId: input.commandId, selectionIntent: { kind: "none" } },
+  }, principal)).job;
+}
+
+function verifiedLocal(projectId: string, revision: CaptureRevisionView, raster: CaptureArtifactRead,
+  provenance: CaptureArtifactRead): LocalPageCaptureIdentityV2 {
+  const profile = [CAPTURE_PROFILE_V1, CAPTURE_PROFILE_V2].find(p => p.profileDigest === revision.profileDigest);
+  const a = revision.artifact, p = revision.provenance;
+  if (!profile || revision.projectId !== projectId || a.projectId !== projectId || p.projectId !== projectId ||
+      a.kind !== "capture_raster" || a.accessClass !== "project_visual" || a.mimeType !== "image/png" ||
+      p.kind !== "capture_provenance" || p.accessClass !== "restricted_provenance" || p.mimeType !== "application/json" ||
+      !a.width || !a.height || a.width !== profile.render.viewportWidth * profile.render.deviceScaleFactor ||
+      a.height !== profile.render.viewportHeight * profile.render.deviceScaleFactor ||
+      !isDeepStrictEqual(a, raster.descriptor) || !isDeepStrictEqual(p, provenance.descriptor) ||
+      raster.bytes.length !== a.byteLength || provenance.bytes.length !== p.byteLength ||
+      sha256(raster.bytes) !== a.digest || sha256(provenance.bytes) !== p.digest ||
+      provenance.bytes.length > 4 * 1024 * 1024) throw new Error("Pinned local capture descriptor mismatch.");
+  const decoded = verifyPng(raster.bytes, { expectedWidth: a.width, expectedHeight: a.height,
+    maxBytes: profile.limits.rasterBytes, maxPixels: profile.limits.outputPixels });
+  const value: unknown = JSON.parse(provenance.bytes.toString("utf8"));
+  validateProvenance(value);
+  const record = value as PublicPageCaptureProvenanceV1;
+  if (record.recordType !== "revision_observation" || record.identity.projectId !== projectId ||
+      record.identity.captureId !== revision.captureId || record.identity.revisionId !== revision.revisionId ||
+      record.identity.jobId !== revision.jobId || record.request.settingsDigest !== revision.settingsDigest ||
+      record.request.captureProfileDigest !== revision.profileDigest || !record.output ||
+      record.output.raster.artifactId !== a.artifactId || record.output.raster.digest !== decoded.digest ||
+      record.output.raster.byteLength !== a.byteLength ||
+      record.output.width !== a.width || record.output.height !== a.height ||
+      record.output.committedAt !== revision.committedAt ||
+      !isDeepStrictEqual(record.honesty.warnings.map(w => w.code).sort(), [...revision.warningCodes].sort()) ||
+      (revision.status === "ready") !== (revision.warningCodes.length === 0)) {
+    throw new Error("Pinned local capture provenance mismatch.");
+  }
+  return { schema: "vera.local-page-capture.v1", projectId, captureId: revision.captureId,
+    revisionId: revision.revisionId, artifactId: a.artifactId, rasterDigest: a.digest, byteLength: a.byteLength,
+    provenanceId: p.artifactId, provenanceDigest: p.digest, profileId: profile.profileId,
+    profileVersion: profile.profileVersion as 1 | 2, profileDigest: revision.profileDigest,
+    settingsDigest: revision.settingsDigest, width: decoded.width, height: decoded.height,
+    viewportWidth: profile.render.viewportWidth, viewportHeight: profile.render.viewportHeight,
+    deviceScaleFactor: profile.render.deviceScaleFactor, region: record.output.capturedRegion,
+    committedAt: revision.committedAt, warningCodes: revision.warningCodes, status: revision.status };
+}
+
+/** Candidate preview returns warnings honestly; no use decision is fabricated. */
+export async function previewAuthoringCapture(service: Pick<CaptureService, "readAuthoringCandidate">,
+  projectId: string, jobId: string, reference: DraftOccurrenceReference, principal: PrincipalRef) {
+  const { revision, raster, provenance } = await service.readAuthoringCandidate(projectId, jobId, reference, principal);
+  return { identity: verifiedLocal(projectId, revision, raster, provenance), bytes: raster.bytes };
+}
+
+export async function readPinnedLocalCapture(service: ReadPort, identity: LocalPageCaptureIdentityV2,
+  reference: DraftOccurrenceReference, principal: PrincipalRef) {
+  if (identity.projectId !== reference.projectId) throw new Error("Foreign pinned capture.");
+  const { revision } = await service.getRevision(identity.projectId, identity.revisionId, principal);
+  if (revision.status === "review_required") {
+    if (!identity.useDecisionId) throw new Error("Pinned capture requires review.");
+    await service.verifyAuthoringUseDecision(identity.projectId, identity.revisionId, identity.useDecisionId, reference, principal);
+  } else if (identity.useDecisionId) throw new Error("Unexpected capture use decision.");
+  const raster = await service.readRasterArtifact(identity.projectId, identity.revisionId, reference, principal);
+  const provenance = await service.readRestrictedProvenance(identity.projectId, identity.revisionId, reference, principal);
+  const observed = verifiedLocal(identity.projectId, revision, raster, provenance);
+  const { useDecisionId, ...saved } = identity;
+  if (!isDeepStrictEqual(observed, saved)) throw new Error("Pinned local capture identity changed.");
+  return raster.bytes;
+}
+
+/** Research supplies the approved revision; verify PNG bytes, not header dimensions. */
+export async function readPinnedResearchPage(client: ResearchPageReadPort, source: ResearchPageRevisionSourceV2,
+  signal?: AbortSignal) {
+  const result = await client.exactPageRaster(source, signal);
+  const revision = readPageRevision(result.revision);
+  const bytes = result.bytes;
+  if (!isDeepStrictEqual(pageSource(source.researchProjectId, revision), source)) throw new Error("Pinned Research Page identity changed.");
+  const decoded = verifyPng(bytes, { expectedWidth: source.width, expectedHeight: source.height,
+    maxBytes: 32 * 1024 * 1024, maxPixels: 3840 * 4320 });
+  if (decoded.digest !== source.rasterDigest) throw new Error("Pinned Research Page raster changed.");
+  return { revision, bytes };
+}

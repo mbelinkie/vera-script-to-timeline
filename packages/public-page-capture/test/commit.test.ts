@@ -40,6 +40,7 @@ import {
   OUTPUT_WIDTH,
 } from "../src/profile.js";
 import { CaptureService } from "../src/service.js";
+import { previewAuthoringCapture, readPinnedLocalCapture } from "../src/authoring-capture.js";
 import { retryPublicPagePicture } from "../src/page-pictures.js";
 
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
@@ -646,6 +647,14 @@ describe("atomic capture commit", () => {
       service.readRasterArtifact(PROJECT_ID, revisionId, target, PRINCIPAL),
     ).rejects.toMatchObject({ code: "resource_not_found" });
 
+    const candidate = await previewAuthoringCapture(service, PROJECT_ID, committed.response.revision.jobId, target, PRINCIPAL);
+    expect(candidate.identity).toMatchObject({ captureId, revisionId, status: "ready",
+      rasterDigest: sha256(rasterBytes), provenanceId: committed.response.revision.provenance.artifactId });
+    expect(candidate.bytes).toEqual(rasterBytes);
+    await expect(previewAuthoringCapture(service, PROJECT_ID, committed.response.revision.jobId, target,
+      { ...PRINCIPAL, principalId: randomUUID() })).rejects.toMatchObject({ code: "resource_not_found" });
+    await expect(readPinnedLocalCapture(service, candidate.identity, target, PRINCIPAL)).rejects.toMatchObject({ code: "resource_not_found" });
+
     const pinRequest = {
       schemaVersion: "public-page-capture-api/v1",
       messageType: "add_explicit_pin",
@@ -687,6 +696,10 @@ describe("atomic capture commit", () => {
       identity: { projectId: PROJECT_ID, revisionId },
       recordType: "revision_observation",
     });
+
+    expect(await readPinnedLocalCapture(service, candidate.identity, target, PRINCIPAL)).toEqual(rasterBytes);
+    await expect(readPinnedLocalCapture(service, { ...candidate.identity, rasterDigest: sha256("wrong") },
+      target, PRINCIPAL)).rejects.toThrow("identity changed");
 
     const selection = await service.selectRevision(
       {
@@ -789,6 +802,13 @@ describe("atomic capture commit", () => {
       requiredUseDecisionId: null,
     } as const;
 
+    const occurrence: DraftOccurrenceReference = { projectId: PROJECT_ID, kind: "draft_occurrence",
+      resourceId: target.resourceId, resourceVersionDigest: target.resourceVersionDigest, occurrenceId: randomUUID() };
+    const preview = await previewAuthoringCapture(service, PROJECT_ID, committed.response.revision.jobId, occurrence, PRINCIPAL);
+    expect(preview.identity).toMatchObject({ status: "review_required", warningCodes: ["blocked_web_font"] });
+    await expect(readPinnedLocalCapture(service, preview.identity, occurrence, PRINCIPAL)).rejects.toThrow("requires review");
+    await expect(readPinnedLocalCapture(service, { ...preview.identity, useDecisionId: randomUUID() },
+      occurrence, PRINCIPAL)).rejects.toMatchObject({ code: "revision_requires_review" });
     expect(committed.response.revision.status).toBe("review_required");
     await expect(service.selectRevision(selection, PRINCIPAL)).rejects.toMatchObject({
       code: "revision_requires_review",
