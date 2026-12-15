@@ -1,4 +1,4 @@
-/* global document, getComputedStyle, localStorage, Node, NodeFilter, window */
+/* global document, getComputedStyle, localStorage, Node, window */
 
 // Browser half of the design-fidelity gate (DF-01, #1109). Renders each
 // locked design and the real app in the pinned Chromium, compares them at
