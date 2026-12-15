@@ -66,17 +66,17 @@ test("authenticated media read checks actor before and after, cut identity, exac
     requests.push([path,init]); init.signal.throwIfAborted();
     assert.equal(init.headers["X-VERA-Session"],"synthetic");
     assert.equal(init.credentials,"same-origin"); assert.equal(init.cache,"no-store"); assert.equal(init.redirect,"error");
-    if(path.endsWith("/access")) return Response.json({actorId:accessActor,role,membershipVersion:1});
+    if(path.endsWith("/access")) return globalThis.Response.json({actorId:accessActor,role,membershipVersion:1});
     assert.equal(path,"/authoring/research-library-media");
-    if(denied) return Response.json({}, {status:403});
+    if(denied) return globalThis.Response.json({}, {status:403});
     const body=JSON.parse(init.body);
     assert.deepEqual(body,{timelineProjectId:projectId,researchProjectId:card.projectId,clipId:card.clipId,clipVersion:5,
       action:body.action,...(body.action==="frame"?{frame:2}:body.action==="preview"?{startFrame:2,endFrame:6}:{})});
-    if(body.action==="describe") return Response.json({...dto,mediaReferenceId:mediaCut});
-    return new Response("synthetic",{headers:{"Content-Type":body.action==="frame"?"image/png":"video/mp4","X-VERA-Library-Cut":mediaCut}});
+    if(body.action==="describe") return globalThis.Response.json({...dto,mediaReferenceId:mediaCut});
+    return new globalThis.Response("synthetic",{headers:{"Content-Type":body.action==="frame"?"image/png":"video/mp4","X-VERA-Library-Cut":mediaCut}});
   };
   const read=createLibraryMediaRead({actorId,role,projectId,card,requestHeaders:{"X-VERA-Session":"synthetic"},request});
-  const signal=new AbortController().signal;
+  const signal=new globalThis.AbortController().signal;
   assert.deepEqual(await read("describe",{},signal),dto);
   assert.equal((await read("frame",{frame:2},signal)).type,"image/png");
   assert.equal((await read("preview",{start:2,end:6},signal)).type,"video/mp4");
@@ -86,7 +86,7 @@ test("authenticated media read checks actor before and after, cut identity, exac
   mediaCut=cut; denied=true; await assert.rejects(read("describe",{},signal),/unavailable/);
   denied=false; accessActor=id(9); await assert.rejects(read("describe",{},signal),/access changed/);
   accessActor=actorId; role="viewer"; await assert.rejects(read("describe",{},signal),/access changed/);
-  role="editor"; const abort=new AbortController(); abort.abort();
+  role="editor"; const abort=new globalThis.AbortController(); abort.abort();
   await assert.rejects(read("describe",{},abort.signal),{name:"AbortError"});
 });
 test("only card body and preview controls activate; nested keyboard actions stay native",()=>{
@@ -104,7 +104,7 @@ test("completed gesture awaits fresh authorization; abandoned or replaced owner 
   const storage=store(), model=createTrimModel(description,key,storage);
   let finish;
   const read=()=>new Promise(resolve=>{finish=resolve;});
-  const abort=new AbortController();
+  const abort=new globalThis.AbortController();
   model.begin();model.update("start",3);
   const cancelled=commitVerifiedTrim({read,card,description,model,signal:abort.signal,isCurrent:()=>false});
   abort.abort();finish(dto);
@@ -112,17 +112,17 @@ test("completed gesture awaits fresh authorization; abandoned or replaced owner 
   assert.equal(storage.writes(),0);
   assert.deepEqual(model.range(),{start:0,end:8});
   model.begin();model.update("end",6);
-  const stale=commitVerifiedTrim({read,card,description,model,signal:new AbortController().signal,isCurrent:()=>true});
+  const stale=commitVerifiedTrim({read,card,description,model,signal:new globalThis.AbortController().signal,isCurrent:()=>true});
   finish({...dto,mediaReferenceId:id(9)});
   await assert.rejects(stale,/cut changed/);
   assert.equal(storage.writes(),0);
   assert.deepEqual(model.range(),{start:0,end:8});
   model.begin();model.update("end",4);
-  await assert.rejects(commitVerifiedTrim({read:async()=>{throw new Error("denied");},card,description,model,signal:new AbortController().signal,isCurrent:()=>true}),/denied/);
+  await assert.rejects(commitVerifiedTrim({read:async()=>{throw new Error("denied");},card,description,model,signal:new globalThis.AbortController().signal,isCurrent:()=>true}),/denied/);
   assert.equal(storage.writes(),0);
   assert.deepEqual(model.range(),{start:0,end:8});
   model.begin();model.update("end",5);
-  const committed=commitVerifiedTrim({read,card,description,model,signal:new AbortController().signal,isCurrent:()=>true});
+  const committed=commitVerifiedTrim({read,card,description,model,signal:new globalThis.AbortController().signal,isCurrent:()=>true});
   finish(dto);assert.equal(await committed,true);
   assert.equal(storage.writes(),1);
   assert.deepEqual(createTrimModel(description,key,storage).range(),{start:0,end:5});
