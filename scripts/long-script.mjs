@@ -7,6 +7,7 @@ import { AppSession, blankNarrationRow, seedId, startHost } from "./seed-design-
 // Whole-document edits and saves have their own larger request ceiling (#1534).
 // Keep DF-80's historical benchmark densities until #1578; exercise dense
 // documents separately for functional persistence without changing the budgets.
+// Issue #1534 was re-scoped on 2026-12-15 (8:05 am): WORDS_PER_ROW[300] stays 11; raising it is #1578.
 export const WORDS_PER_ROW = { 300: 11, 600: 2 };
 const NARRATION = ("the harbor gate opened at dawn while the ferry crew argued about a bell " +
   "nobody could explain and the caretaker wrote every answer into a blue notebook").split(" ");
