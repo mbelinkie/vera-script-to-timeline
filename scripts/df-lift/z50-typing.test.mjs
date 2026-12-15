@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
+import { createEdits, mountWritingInput, writingIntent, replayText, inputRange } from "../../packages/project-service-host/browser/next/z50-typing.js";
 
 function writingGate() {
   let resolve, reject;
@@ -101,3 +101,166 @@ test("unexpected command rejection releases the active transition", async () => 
   await assert.rejects(pending, /unexpected/);
   assert.equal(s.edits.pendingWriting(), null);
 });
+
+// A minimal document double exercises the actual page-owned listeners and the
+// restore callback, including the interval with no mounted prose.
+function routedWriting() {
+  globalThis.CSS ??= { escape: value => value };
+  const command = writingGate(), mount = writingGate(), entered = writingGate();
+  const listeners = new Map(), writes = [], status = {};
+  let writable = true, mounts = 0;
+  let blocks = [{ id: "source", type: "narration", state: "active", text: "old" }];
+  const selection = { removeAllRanges() {}, addRange() {} };
+  const document = {
+    addEventListener(name, fn) { listeners.set(name, fn); },
+    removeEventListener(name) { listeners.delete(name); },
+    getSelection: () => selection,
+    createRange: () => ({ setStart() {}, setEnd() {}, collapse() {} }),
+    createTreeWalker(prose) { let first = true; return { nextNode: () => first ? (first = false, { data: prose.textContent }) : null }; },
+    querySelector(selector) { return mounted.find(prose => selector.includes('"' + prose.id + '"')); },
+    createElement() {
+      const sink = { style: {}, setAttribute() {}, focus() { document.activeElement = sink; fire("focusin", sink); },
+        remove() { if (document.activeElement === sink) document.activeElement = null; } };
+      return sink;
+    },
+    body: { append() {} },
+  };
+  function prose(row) {
+    const node = { id: row.id, textContent: row.text, isContentEditable: true, ownerDocument: document,
+      closest: () => node, getAttribute: () => row.id,
+      focus() { document.activeElement = node; fire("focusin", node); } };
+    return node;
+  }
+  let mounted = blocks.map(prose);
+  const source = document.activeElement = mounted[0];
+  function fire(name, target, extra = {}) {
+    const event = { target, prevented: false, stopped: false,
+      preventDefault() { this.prevented = true; },
+      stopImmediatePropagation() { this.stopped = true; }, ...extra };
+    listeners.get(name)?.(event);
+    return event;
+  }
+  const edits = createEdits({ document, status, remount: async (_model, restore) => {
+    if (++mounts === 1) { entered.resolve(); await mount.promise; }
+    mounted = blocks.map(prose);
+    await restore();
+  } });
+  const writer = {
+    read: () => ({ writable, document: { activeDraft: { blocks } }, undo: [1], redo: [1], message: "" }),
+    structural: () => command.promise,
+    undo: () => command.promise,
+    redo: () => command.promise,
+    edit: async (id, before, after) => {
+      writes.push([id, before, after]);
+      blocks = blocks.map(row => row.id === id ? { ...row, text: after } : row);
+      return { ok: true, row: blocks.find(row => row.id === id), caret: after.length - 2 };
+    },
+  };
+  edits.attach(writer);
+  mountWritingInput(document, edits);
+  return { edits, source, document, status, writes, command, mount, entered, fire,
+    accept() {
+      blocks = [{ id: "source", type: "narration", state: "active", text: "o" },
+        { id: "created", type: "narration", state: "active", text: "ld" }];
+      command.resolve({ ok: true, focus: { rowId: "created", offset: 0 } });
+    }, conflict() { writable = false; } };
+}
+
+test("actual capture routes old prose and remount gap text once to the restored row", async () => {
+  const s = routedWriting();
+  const pending = s.edits.structural("source", { kind: "split", offset: 1 });
+  const other = { closest: () => null };
+  assert.equal(s.fire("beforeinput", other, { inputType: "insertText", data: "wrong" }).prevented, false);
+  assert.equal(s.fire("beforeinput", s.source, { inputType: "insertText", data: "a" }).prevented, true);
+  s.accept();
+  await s.entered.promise;
+  assert.notEqual(s.document.activeElement, s.source);
+  const sink = s.document.activeElement;
+  assert.equal(s.fire("beforeinput", sink, { inputType: "insertText", data: "b" }).prevented, true);
+  s.mount.resolve();
+  await pending;
+  assert.deepEqual(s.writes, [["created", "ld", "ald"], ["created", "ald", "abld"]]);
+  assert.equal(s.edits.hasRetainedInput(), false);
+});
+
+test("focus diversion, conflict and refusal keep pending input copyable without a replay write", async () => {
+  for (const reason of ["focus", "conflict", "refusal"]) {
+    const s = routedWriting();
+    const pending = s.edits.structural("source", { kind: "split", offset: 1 });
+    s.fire("beforeinput", s.source, { inputType: "insertText", data: "keep me" });
+    if (reason === "refusal") s.command.resolve({ ok: false, message: "refused" });
+    else {
+      s.accept();
+      await s.entered.promise;
+      if (reason === "focus") {
+        const field = { closest: () => null };
+        s.document.activeElement = field;
+        s.fire("focusin", field);
+        assert.equal(s.fire("beforeinput", field, { inputType: "insertText", data: "other" }).prevented, false);
+      } else s.conflict();
+      s.mount.resolve();
+    }
+    await pending;
+    assert.deepEqual(s.writes, [], reason);
+    assert.equal(s.edits.hasRetainedInput(), true);
+    assert.match(s.status.textContent, /keep me/u);
+  }
+});
+
+test("composition updates are not replayed; its committed string crosses the remount exactly once", async () => {
+  const s = routedWriting();
+  const pending = s.edits.structural("source", { kind: "split", offset: 1 });
+  s.accept();
+  await s.entered.promise;
+  const sink = s.document.activeElement;
+  s.fire("compositionstart", sink);
+  s.fire("beforeinput", sink, { inputType: "insertCompositionText", data: "n", isComposing: true });
+  s.fire("beforeinput", sink, { inputType: "insertCompositionText", data: "に", isComposing: true });
+  s.mount.resolve();
+  await Promise.resolve();
+  assert.deepEqual(s.writes, []);
+  s.fire("compositionend", sink, { data: "に" });
+  s.fire("beforeinput", sink, { inputType: "insertText", data: "に" });
+  await pending;
+  assert.deepEqual(s.writes, [["created", "ld", "にld"]]);
+});
+
+test("plain replacement uses event data without paste normalization, and deletions preserve scalars", () => {
+  assert.deepEqual(writingIntent({ inputType: "insertReplacementText", data: "  a  b " }), { kind: "text", text: "  a  b " });
+  assert.deepEqual(replayText("x😀y", 3, { kind: "backspace" }), { text: "xy", offset: 1 });
+  assert.deepEqual(replayText("x😀y", 1, { kind: "delete" }), { text: "xy", offset: 1 });
+});
+
+test("explicit target ranges cannot silently fall back to the live selection", () => {
+  const own = {}, outside = {};
+  const live = { startContainer: own, endContainer: own, startOffset: 5, endOffset: 5 };
+  const document = {
+    getSelection: () => ({ rangeCount: 1, getRangeAt: () => live }),
+    createRange: () => ({
+      selectNodeContents() {},
+      setStart(node, offset) { this.startContainer = node; this.startOffset = offset; },
+      setEnd(node, offset) { this.endContainer = node; this.endOffset = offset; },
+      toString() { return "x".repeat(this.endOffset); },
+    }),
+  };
+  const prose = { contains: node => node === own, ownerDocument: document };
+  const explicit = { ...live, startOffset: 1, endOffset: 3 };
+  assert.deepEqual(inputRange(prose, { getTargetRanges: () => [explicit] }), { start: 1, end: 3 });
+  assert.deepEqual(inputRange(prose, { getTargetRanges: () => [] }), { start: 5, end: 5 });
+  assert.equal(inputRange(prose, { getTargetRanges: () => [{ ...explicit, endContainer: outside }] }), null);
+  assert.equal(inputRange(prose, { getTargetRanges: () => [explicit, explicit] }), null);
+});
+
+for (const operation of ["undo", "redo"]) {
+  test("actual keyboard " + operation + " replays only after authoritative focus restoration", async () => {
+    const s = routedWriting();
+    const pending = operation === "undo" ? s.edits.undo("keyboard") : s.edits.redo();
+    s.fire("beforeinput", s.source, { inputType: "insertText", data: "x" });
+    s.accept();
+    await s.entered.promise;
+    assert.deepEqual(s.writes, []);
+    s.mount.resolve();
+    await pending;
+    assert.deepEqual(s.writes, [["created", "ld", "xld"]]);
+  });
+}

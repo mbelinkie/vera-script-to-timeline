@@ -1,4 +1,4 @@
-/* global document, getComputedStyle, DataTransfer, InputEvent */
+/* global document, getComputedStyle, DataTransfer, InputEvent, StaticRange, CompositionEvent */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 
@@ -79,7 +79,10 @@ async function rapidWriting(next, page, copyId, row, original) {
   await caretAt(next, row.id, at);
   await next.route(pattern, delaySplit);
   try {
+    const request = next.waitForRequest(request => request.url().endsWith("/authoring/command") &&
+      request.method() === "POST" && request.postDataJSON().command?.kind === "split_row");
     await next.keyboard.press("Tab");
+    await request;
     await next.keyboard.type("q");
   } finally {
     release();
@@ -108,6 +111,91 @@ async function rapidWriting(next, page, copyId, row, original) {
   assert.equal(head.document.activeDraft.blocks[index + 1].text, "v" + suffix);
   assert.equal(head.document.activeDraft.blocks[index + 1].id, created.id);
   assert.deepEqual(head.document.activeDraft.blocks.slice(index + 2), original.document.activeDraft.blocks.slice(index + 1));
+  await next.keyboard.press("ControlOrMeta+z");
+  await settledAs(next, created.id, suffix);
+  await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [created.id, suffix]);
+  await next.keyboard.press("ControlOrMeta+z");
+  await settledAs(next, row.id, row.text);
+  head = await headOf(page, copyId);
+  assert.deepEqual(head.document, original.document);
+  await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, row.id);
+}
+
+// A replacement's explicit target wins over the live caret. A target outside
+// this prose must not fall back to the live caret or edit another row.
+async function replacementRanges(next, page, copyId, row, original) {
+  await caretAt(next, row.id, row.text.length);
+  const from = await next.evaluate(() => globalThis.z50Edits().revision);
+  await next.evaluate(id => {
+    const prose = document.querySelector(`[data-prose="${id}"]`);
+    const other = [...document.querySelectorAll("[data-prose]")].find(node => node !== prose && node.textContent.length);
+    const node = document.createTreeWalker(other, 4).nextNode();
+    const target = new StaticRange({ startContainer: node, endContainer: node, startOffset: 0, endOffset: 1 });
+    const event = new InputEvent("beforeinput", { inputType: "insertReplacementText", data: "WRONG", bubbles: true, cancelable: true });
+    Object.defineProperty(event, "getTargetRanges", { value: () => [target] });
+    prose.dispatchEvent(event);
+  }, row.id);
+  assert.equal(await next.evaluate(() => globalThis.z50Edits().revision), from);
+  assert.equal(await next.locator(`[data-prose="${row.id}"]`).textContent(), row.text);
+  await next.evaluate(id => {
+    const prose = document.querySelector(`[data-prose="${id}"]`);
+    const node = document.createTreeWalker(prose, 4).nextNode();
+    const target = new StaticRange({ startContainer: node, endContainer: node, startOffset: 0, endOffset: 1 });
+    const event = new InputEvent("beforeinput", { inputType: "insertReplacementText", data: "Q", bubbles: true, cancelable: true });
+    Object.defineProperty(event, "getTargetRanges", { value: () => [target] });
+    prose.dispatchEvent(event);
+  }, row.id);
+  await settledAs(next, row.id, "Q" + row.text.slice(1));
+  let head = await headOf(page, copyId);
+  assert.deepEqual(head.document.activeDraft.blocks.filter(block => block.id !== row.id),
+    original.document.activeDraft.blocks.filter(block => block.id !== row.id));
+  await next.keyboard.press("ControlOrMeta+z");
+  await settledAs(next, row.id, row.text);
+  await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [row.id, row.text]);
+  head = await headOf(page, copyId);
+  assert.deepEqual(head.document, original.document);
+}
+
+// Synthetic composition events on actual prose exercise the route while the
+// real split command is held. Native OS IME remains a final acceptance check.
+async function rapidComposition(next, page, copyId, row, original) {
+  const at = row.tokens[2].startOffset, index = rowIds(original).indexOf(row.id);
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const pattern = "**/authoring/command";
+  const delaySplit = async route => {
+    if (route.request().method() === "POST" && route.request().postDataJSON().command?.kind === "split_row") await held;
+    await route.continue();
+  };
+  await caretAt(next, row.id, at);
+  await next.route(pattern, delaySplit);
+  try {
+    const request = next.waitForRequest(request => request.url().endsWith("/authoring/command") &&
+      request.method() === "POST" && request.postDataJSON().command?.kind === "split_row");
+    await next.keyboard.press("Tab");
+    await request;
+    await next.evaluate(id => {
+      const prose = document.querySelector(`[data-prose="${id}"]`);
+      prose.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      for (const data of ["n", "に"]) prose.dispatchEvent(new InputEvent("beforeinput",
+        { inputType: "insertCompositionText", data, isComposing: true, bubbles: true, cancelable: false }));
+      prose.dispatchEvent(new CompositionEvent("compositionend", { data: "に", bubbles: true }));
+      prose.dispatchEvent(new InputEvent("beforeinput",
+        { inputType: "insertText", data: "に", bubbles: true, cancelable: true }));
+    }, row.id);
+  } finally {
+    release();
+    await next.unroute(pattern, delaySplit);
+  }
+  const suffix = row.text.slice(at);
+  await next.waitForFunction(({ index, suffix }) => {
+    const state = globalThis.z50Edits();
+    return state.save === "saved" && state.document.activeDraft.blocks[index + 1]?.text === "に" + suffix;
+  }, { index, suffix }, { timeout: 15_000 });
+  let head = await headOf(page, copyId);
+  const created = head.document.activeDraft.blocks[index + 1];
+  assert.equal(created.text, "に" + suffix);
+  await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, created.id);
   await next.keyboard.press("ControlOrMeta+z");
   await settledAs(next, created.id, suffix);
   await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [created.id, suffix]);
@@ -285,6 +373,8 @@ export default {
     assert.equal((await undoState(next)).title, "Nothing to undo in this session");
     assert.equal((await undoState(next)).disabled, "true");
     await rapidWriting(next, page, copyId, row, original);
+    await replacementRanges(next, page, copyId, row, original);
+    await rapidComposition(next, page, copyId, row, original);
     await structural(next, page, copyId, row, original);
     await next.goto(origin + "/next/?project=" + seed.document.projectId);
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });

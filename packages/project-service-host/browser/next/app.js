@@ -3,7 +3,7 @@ import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
 import { createRegionRuntime, loadStyles } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
-import { createEdits } from "./z50-typing.js";
+import { createEdits, mountWritingInput } from "./z50-typing.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
@@ -12,6 +12,7 @@ const params = new URLSearchParams(location.search);
 // DF-50: a writable local session types and undoes through one edit controller;
 // every region still renders from the saved project, redrawn after edits.
 const edits = createEdits({ document, status, remount });
+mountWritingInput(document, edits);
 const runtime = createRegionRuntime({ document, frame, status, compact, params, edits }, regions);
 let savedProject;
 let pictures;
@@ -34,7 +35,7 @@ async function remount(scriptDocument, restore) {
   if (next) next.scrollTop = scrollTop;
   // Someone working in an open dialog (writing a problem report) keeps their place: the
   // script's focus target (after an undo or a structural edit) never pulls focus out of it.
-  if (!document.activeElement?.closest?.('[role="dialog"]')) restore();
+  if (!document.activeElement?.closest?.('[role="dialog"]')) await restore();
 }
 
 async function start() {
@@ -72,7 +73,7 @@ async function start() {
     status.textContent = "";
     frame.dataset.state = "ready";
     // Keep unsaved typing from being lost to a reload or a closed tab.
-    addEventListener("beforeunload", event => { if (edits.state() && edits.state().save !== "saved") event.preventDefault(); });
+    addEventListener("beforeunload", event => { if (edits.state() && (edits.state().save !== "saved" || edits.hasRetainedInput())) event.preventDefault(); });
   } catch {
     // A real teardown, not a remount: regions also release what outlives remounts.
     try { runtime.close(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }
