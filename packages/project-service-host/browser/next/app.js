@@ -32,7 +32,9 @@ async function remount(scriptDocument, restore) {
   await runtime.mount({ ...project, pictures, requestHeaders });
   const next = document.getElementById("next-page-scroller");
   if (next) next.scrollTop = scrollTop;
-  restore();
+  // Someone working in an open dialog (writing a problem report) keeps their place: the
+  // script's focus target (after an undo or a structural edit) never pulls focus out of it.
+  if (!document.activeElement?.closest?.('[role="dialog"]')) restore();
 }
 
 async function start() {
@@ -42,11 +44,17 @@ async function start() {
     status.textContent = "Loading project…";
   }
   try {
-    await loadStyles(document, runtime.prepare());
-    if (projectId === null) return;
+    // The region CSS and the project session are independent requests: start both,
+    // and let nothing read or mount until the CSS has settled (a failure still fails closed).
+    const styles = loadStyles(document, runtime.prepare());
+    styles.catch(() => {});
+    if (projectId === null) { await styles; return; }
     let proof = "";
     try { proof = localStorage.getItem("vera.authoring.sessionProof") ?? ""; } catch { /* Account mode does not need local storage. */ }
-    const { savedProject: { pictureHeaders, ...project }, get } = await readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
+    const sessionRead = readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
+    sessionRead.catch(() => {});
+    await styles;
+    const { savedProject: { pictureHeaders, ...project }, get } = await sessionRead;
     await runtime.readRegions(project, get);
     pictures = createCardPictures({ headers: pictureHeaders });
     requestHeaders = { ...pictureHeaders };
@@ -72,7 +80,8 @@ async function start() {
     // Keep unsaved typing from being lost to a reload or a closed tab.
     addEventListener("beforeunload", event => { if (edits.state() && edits.state().save !== "saved") event.preventDefault(); });
   } catch {
-    try { runtime.dispose(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }
+    // A real teardown, not a remount: regions also release what outlives remounts.
+    try { runtime.close(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }
     pictures?.dispose();
     pictures = undefined;
     requestHeaders = undefined;

@@ -28,6 +28,17 @@
   accent-color: #c49b50;
 }
 
+/* r30 sizes Logged by and Label to their longest sample option (105 and 144px
+   at both sizes). The real catalog has no loggers or labels yet, so they hold
+   only "Any ..." and would shrink. Keep the designed widths as a floor; real
+   names longer than that still widen the select as r30 does. */
+#next-side-panel [data-fpanel] [data-fp-logger] {
+  min-width: 105px;
+}
+#next-side-panel [data-fpanel] [data-fp-label] {
+  min-width: 144px;
+}
+
 /* A control that is not wired yet looks exactly as designed. Only on hover or
    keyboard focus does it say so: then, and only then, the control (or the
    wrapper of an input or select, which draw no ::after) becomes the note's

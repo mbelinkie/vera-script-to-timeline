@@ -18,6 +18,7 @@ import type {
   QuoteBoxV2,
   TableV2,
   VisualOnlyBlockV2,
+  StandaloneVisualPayloadV2,
 } from "./generated/contracts-v2.js";
 import type {
   WordBoundaryAnchorV2,
@@ -30,6 +31,7 @@ import { TABLE_FATAL_CODES } from "./ev24-table-codes.js";
 import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { researchStashLocationProblemV2, researchStashSnapshotProblemV2 } from "./research-stash-v2.js";
 import { rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
+import { youtubePresentationStaticProblemsV2 } from "./authoring-v2-youtube-presentation.js";
 import { stashGroupLocationProblemV2 } from "./authoring-v2-stash-groups.js";
 
 type DraftBlock = ScriptDocumentV2["activeDraft"]["blocks"][number];
@@ -105,6 +107,26 @@ function validateDocumentV2(
       });
     }
     matchedCues.add(match.cueId);
+  };
+
+  const validatePresentation = (
+    payload: NarratedVisualPayloadV2 | StandaloneVisualPayloadV2,
+    researchClip: ResearchClipSnapshotV2 | undefined,
+    path: string,
+    blockId: string,
+  ): void => {
+    if (!payload.youtubePresentation) return;
+    const report = (suffix: string, message: string): void => {
+      diagnostics.push({ code: "YOUTUBE_PRESENTATION_INVALID", message,
+        jsonPath: `${path}/youtubePresentation${suffix}`, blockId, entityId: payload.payloadId });
+    };
+    // An unresolved Research clip may retain authored work for explicit review.
+    if (!researchClip || (payload.pictureKind !== "clip" && payload.pictureKind !== "unresolved_visual")) {
+      report("", "YouTube presentation belongs to a Research footage placement.");
+    }
+    for (const problem of youtubePresentationStaticProblemsV2(payload.youtubePresentation)) {
+      report(problem.path, problem.message);
+    }
   };
 
   const addId = (id: string, path: string, owner?: string): void => {
@@ -233,10 +255,17 @@ function validateDocumentV2(
     if (sequence) {
       addId(sequence.id, `${path}/primaryVisualSequence/id`, block.id);
       validateSequence(block, sequence.slots, path, diagnostics, addId);
+      sequence.slots.forEach((slot, slotIndex) => {
+        if (slot.kind === "content" && slot.payload.kind === "visual") {
+          validatePresentation(slot.payload, slot.payload.researchClip,
+            `${path}/primaryVisualSequence/slots/${slotIndex}/payload`, block.id);
+        }
+      });
     }
     (block.unattachedVisuals ?? []).forEach((item, itemIndex) => {
       addId(item.slotId, `${path}/unattachedVisuals/${itemIndex}/slotId`, block.id);
       addId(item.payload.payloadId, `${path}/unattachedVisuals/${itemIndex}/payload/payloadId`, block.id);
+      validatePresentation(item.payload, item.payload.researchClip, `${path}/unattachedVisuals/${itemIndex}/payload`, block.id);
     });
     block.overlayEvents.forEach((event, eventIndex) => {
       const eventPath = `${path}/overlayEvents/${eventIndex}`;
@@ -272,6 +301,7 @@ function validateDocumentV2(
       }
       if (event.table) validateTable(event.table, event.timing, document, block, `${eventPath}/table`, event.id, diagnostics, parkedGap, originalFollowingSection);
       validateQuotePicture(event.payload, `${eventPath}/payload`, block.id, diagnostics);
+      validatePresentation(event.payload, event.payload.researchClip, `${eventPath}/payload`, block.id);
     });
   }
 
@@ -282,8 +312,38 @@ function validateDocumentV2(
   }
 
   // All saved surfaces share identity, but parked authoring problems do not block the Draft.
+  // An attached clip owns its presentation; an exact single-slot mirror
+  // shares those authored IDs, not a second editable placement. All other
+  // ID occurrences (including mismatched mirrors) stay subject to the tree guard.
+  const projectedPresentations = new Set<string>();
+  const registerMirror = (row: DraftBlock, path: string): void => {
+    if (row.type !== "narration" || !row.attachedFootage) return;
+    const clip = row.attachedFootage.clip;
+    const slots = row.primaryVisualSequence?.slots;
+    const slot = slots?.length === 1 ? slots[0] : undefined;
+    if (slot?.kind !== "content" || slot.payload.kind !== "visual" ||
+        slot.relation.kind !== "base" || slot.boundaryBefore.kind !== "row_start" ||
+        slot.playoutPolicy !== "match_structural_interval" || !clip.payload.youtubePresentation ||
+        clip.additionalVisuals?.length || clip.clearedNarration) return;
+    const payload = slot.payload;
+    const range = clip.visualOnlyTiming.selectedSourceRange;
+    if (payload.pictureKind === clip.payload.pictureKind &&
+        payload.audioPolicy === (clip.payload.audioPolicy === "quiet" ? "quiet" : "mute") &&
+        payload.framingPolicy === clip.payload.framingPolicy &&
+        sameAuthoringJsonV2(payload.source, clip.payload.source) &&
+        sameAuthoringJsonV2(payload.researchClip, clip.researchClip) &&
+        sameAuthoringJsonV2(payload.frameBinding, clip.frameBinding) &&
+        sameAuthoringJsonV2(payload.selectedSourceRange, range) &&
+        sameAuthoringJsonV2(payload.sourceUsage, range ? { sourceInFrame: range.startFrame } : null) &&
+        sameAuthoringJsonV2(payload.youtubePresentation, clip.payload.youtubePresentation)) {
+      projectedPresentations.add(`${path}/primaryVisualSequence/slots/0/payload/youtubePresentation`);
+    }
+  };
+  document.activeDraft.blocks.forEach((row, index) => registerMirror(row, `/activeDraft/blocks/${index}`));
+  document.stash?.forEach((bundle, bundleIndex) => bundle.rows.forEach((row, rowIndex) =>
+    registerMirror(row, `/stash/${bundleIndex}/rows/${rowIndex}`)));
   const registerTree = (value: unknown, path: string): void => {
-    if (!value || typeof value !== "object") return;
+    if (!value || typeof value !== "object" || projectedPresentations.has(path)) return;
     for (const [key, child] of Object.entries(value)) {
       const childPath = `${path}/${key}`;
       if ((key === "id" || key === "payloadId") && typeof child === "string") {
@@ -315,7 +375,7 @@ function validateDocumentV2(
       ...item,
       // Parked authoring may be unfinished, but corrupt row intent and wall
       // exclusivity are never safe to import or later place in the Draft.
-      ...(["PLAIN_DIRECTION_INTENT_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE", ...TABLE_FATAL_CODES].includes(item.code) ? {} : { severity: "warning" as const }),
+      ...(["PLAIN_DIRECTION_INTENT_INVALID", "CLEARED_NARRATION_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE", "YOUTUBE_PRESENTATION_INVALID", ...TABLE_FATAL_CODES].includes(item.code) ? {} : { severity: "warning" as const }),
       jsonPath: item.jsonPath.replace("/activeDraft/blocks", `${path}/rows`).replace("/activeDraft/supportingItems", `${path}/supportingItems`),
     })));
   }
@@ -383,6 +443,7 @@ function validateDocumentV2(
   };
   const inspectClip = (row: VisualOnlyBlockV2, path: string): void => {
     registerClip(row, path);
+    validatePresentation(row.payload, row.researchClip, `${path}/payload`, row.id);
     const sourceId = row.payload.source.kind === "media_reference" ? row.payload.source.mediaReferenceId : undefined;
     validateBoundedResearch(row.researchClip, row.frameBinding,
       row.visualOnlyTiming.selectedSourceRange, row.payload.pictureKind, sourceId, path, row.id);
@@ -401,6 +462,7 @@ function validateDocumentV2(
           visual.visualOnlyTiming.selectedSourceRange, visual.payload.pictureKind, mediaReferenceId,
           visualPath, row.id);
         validateAudioMatch(visual.visualOnlyTiming, visual.payload.pictureKind, visualPath, row.id, visual.payload.payloadId);
+        validatePresentation(visual.payload, visual.researchClip, `${visualPath}/payload`, row.id);
       });
     }
     if (row.stashOrigin?.originalAttachedNoteRowId && row.stashOrigin.kind !== "clip") {
@@ -433,6 +495,7 @@ function validateDocumentV2(
         payload.pictureKind !== clip.payload.pictureKind ||
         !sameAuthoringJsonV2(payload.researchClip, clip.researchClip) ||
         !sameAuthoringJsonV2(payload.frameBinding, clip.frameBinding) ||
+        !sameAuthoringJsonV2(payload.youtubePresentation, clip.payload.youtubePresentation) ||
         !sameAuthoringJsonV2(payload.selectedSourceRange, selected) ||
         !sameAuthoringJsonV2(payload.sourceUsage, selected ? { sourceInFrame: selected.startFrame } : null)) {
         reportClip("Active attached footage must have an exact mirror of its owning clip; no alternate media or stale range may be substituted.", `${path}/primaryVisualSequence`, clip.id);
