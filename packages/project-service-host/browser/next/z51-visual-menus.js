@@ -4,6 +4,7 @@
 // Picks go through the page's one writer as the model's own commands, the same the
 // classic editor sends (view.js mountVisualCardMenus). Items the app cannot do yet
 // look as designed and say "Not available yet" on hover or focus (z51-visual-menus.css).
+import { footageCardForNode, footageSelector, footageCardIndex } from "./youtube-footage-entry.js";
 import { cardOwner, z32Kind } from "./z20-card-order.js";
 import * as shell from "./z51-menu.generated.js";
 import * as heading from "./z51-menu-heading.generated.js";
@@ -49,16 +50,16 @@ const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { met
  * not change a pinned Research clip in place (research-choices.ts
  * assertFrozenResearchPinsOnPut). Those items wait, unwired.
  */
-export function cardMenu({ kind, words, pinned }) {
+export function cardMenu({ kind, words, pinned, trim = false, standalone = false }) {
   const visual = kind !== "oc";
   const items = [];
   const named = kind === "clip" || kind === "still";
   if (named) items.push(entry("Rename…", null, "this placement only; the source file keeps its name"));
   if (named && words) items.push(entry("Reselect range", null, "select new words; the current range stays until you confirm"));
-  if (kind === "clip") items.push(entry("Trim"));
+  if (kind === "clip") items.push(entry("Trim", trim ? "trim" : null));
   items.push(entry("Change type…", visual && !pinned ? "type" : null));
   if (STASHABLE.includes(kind)) items.push(entry("Stash"));
-  items.push(entry("Comment"), entry("Delete", visual ? "delete" : null));
+  items.push(entry("Comment"), entry("Delete", visual && !standalone ? "delete" : null));
   return { label: (KIND_NAME[kind] || "Visual") + " actions", items };
 }
 
@@ -128,19 +129,25 @@ const unwiredMark = /^data-z\d+-unwired$/u;
  * regions draw them inert; this region takes them over without redrawing them.
  */
 export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }) {
+  let footageIndex;
   const document = root.ownerDocument;
   const window = document.defaultView;
   const triggers = [];
   for (const button of root.querySelectorAll("[data-vmore], [data-addvisual]")) {
     const rowId = button.closest("[data-rowid]")?.getAttribute("data-rowid");
     const row = savedDocument.activeDraft.blocks.find(block => block.id === rowId);
-    const visual = button.hasAttribute("data-vmore") ? visualOf(savedDocument, rowId, button.getAttribute("data-vmore")) : null;
+    const footage = edits.openFootage && footageCardForNode(savedDocument, button.closest("[data-z31-footage]"), footageIndex ??= footageCardIndex(savedDocument));
+    const trim = !!footageSelector(footage);
+    let visual = button.hasAttribute("data-vmore") ? visualOf(savedDocument, rowId, button.getAttribute("data-vmore")) : null;
+    if (visual && trim) visual = { ...visual, trim: true };
+    if (!visual && trim && footage.kind === "visual_only" && footage.placementId === footage.rowId)
+      visual = { rowId: footage.rowId, slotId: footage.placementId, kind: "clip", trim: true, standalone: true, pinned: true };
     if (!row || (button.hasAttribute("data-vmore") && !visual)) continue;
     for (const { name } of [...button.attributes]) if (unwiredMark.test(name)) button.removeAttribute(name);
     // r36 gives a card's ⋯ aria-expanded, but not + Visual (open or closed); keep its markup.
     const expands = button.hasAttribute("data-vmore");
     if (expands) button.setAttribute("aria-expanded", "false");
-    triggers.push({ button, rowId, visual, expands,
+    triggers.push({ button, rowId, visual, footage, expands,
       wordless: !row.tokens?.some(token => token.spoken !== false) });
   }
   let open = null;
@@ -171,6 +178,11 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }
   const pick = (choice, keyboard) => {
     const { trigger } = open;
     const action = choice.getAttribute("data-z51-action");
+    if (action === "trim" && trigger.footage) {
+      close(false);
+      void edits.openFootage(trigger.footage, true);
+      return;
+    }
     if (action === "type") { show(trigger, typeMenu(trigger.visual), keyboard); return; }
     const picked = menuAction(action, trigger, () => window.crypto.randomUUID());
     if (!picked) return;
@@ -192,6 +204,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }
     if (choice && open.node.contains(choice)) pick(choice, keyboard);
   };
   const pointerdown = (event) => {
+    if (triggers.some(t => t.footage && t.button.contains(event.target)) ||
+        (open?.trigger.footage && open.node.contains(event.target))) event.preventDefault();
     if (open && !open.node.contains(event.target) && !open.trigger.button.contains(event.target)) close(false);
   };
   // r36 menuKey: arrows, Home and End move between items; Escape closes back to the

@@ -156,3 +156,10 @@ test("the writer saves a visual command as one Undo step with its expected versi
   assert.deepEqual(refused, { ok: false, message: "Keep one visual." });
   assert.equal(w.read().message, "Keep one visual.");
 });
+
+test("Trim is wired only when the actual occurrence controller is supported", () => {
+  assert.equal(cardMenu({ kind: "clip", pinned: true, trim: true }).items.find(i => i.label === "Trim").action, "trim");
+  assert.equal(cardMenu({ kind: "clip", pinned: true }).items.find(i => i.label === "Trim").action, null);
+  assert.deepEqual(cardMenu({ kind: "clip", pinned: true, trim: true, standalone: true }).items.filter(i => i.action).map(i => i.action), ["trim"]);
+  assert.equal(menuAction("trim", {}, () => "unused"), null);
+});

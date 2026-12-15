@@ -70,6 +70,8 @@ export function createEdits({ document, status, remount }) {
     for (const listener of listeners) listener(state);
   };
   let restoreTyping;
+  // Session-only selection survives the writer’s region remount.
+  let footage = null;
   const redraw = (focus) => {
     restoreTyping = undefined;
     remounting = remounting.catch(() => undefined).then(() => remount(writer.read().document, () => {
@@ -89,6 +91,30 @@ export function createEdits({ document, status, remount }) {
     state: () => writer?.read(),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     changed: notify,
+    get footage() { return footage; },
+    closeFootage() { footage = null; },
+    async openFootage(card, trim = false) {
+      if (!writer || !edits.writable) return;
+      footage = { card, trim, editor: false };
+      await writer.settled();
+      if (footage?.card === card) await redraw();
+    },
+    presentation: (card, signal) => writer?.presentation(card, signal),
+    async togglePresentation(card, projection, enabled, focus) {
+      const result = await writer.togglePresentation(card, projection, enabled, focus);
+      if (result.ok) await redraw();
+      return result;
+    },
+    async bindFootage(basis, owner, focus) {
+      const result = await writer.bindFootage(basis, owner, focus);
+      if (result.ok) await redraw();
+      return result.ok;
+    },
+    async trimFootage(basis, command, focus) {
+      const result = await writer.trim(basis, command, focus);
+      if (result.ok) await redraw();
+      return result.ok;
+    },
     /** Run one typed change of a row's text through the queue. */
     async type(rowId, before, after) {
       typedSinceMount = true;
@@ -110,7 +136,7 @@ export function createEdits({ document, status, remount }) {
       if (!writer) return;
       await writer.settled();
       const active = editableProse(document.activeElement);
-      if (typedSinceMount && !active) await redraw(focus);
+      if (typedSinceMount && !active && !footage) await redraw(focus);
     },
     /** Tab, Backspace at a row's start, or a paste of several rows: redraw and put the caret where r36 does. */
     async structural(rowId, intent) {
@@ -140,8 +166,8 @@ export function createEdits({ document, status, remount }) {
     async undo(from, steps = 1) {
       if (!writer || writer.read().undo.length < steps) return;
       const result = await writer.undo(steps);
-      if (result.ok) {
-        if (from === "keyboard" && typedSinceMount && restoreTyping?.(result)) {
+      if (result.ok || result.partial) {
+        if (result.ok && from === "keyboard" && typedSinceMount && restoreTyping?.(result)) {
           typedSinceMount = false;
           return;
         }
@@ -152,7 +178,7 @@ export function createEdits({ document, status, remount }) {
     async redo() {
       if (!writer || !writer.read().redo.length) return;
       const result = await writer.redo();
-      if (result.ok) await redraw(result.focus);
+      if (result.ok || result.partial) await redraw(result.focus);
     },
   };
   return edits;
