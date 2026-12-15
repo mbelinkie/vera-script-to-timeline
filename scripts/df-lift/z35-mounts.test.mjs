@@ -178,6 +178,9 @@ test("non-camera return has r36's type name, ordinal and theme; wide uses saved 
 });
 
 test("r36's return names and themes for every visual type", () => {
+  const unresolved = { kind: "visual", pictureKind: "unresolved_visual" };
+  const wanted = wantedPictureKind => ({ kind: "unresolved_visual", wantedPictureKind });
+  const pin = { researchProjectId: "project", clipId: "clip" };
   const cases = [
     [{ kind: "visual", pictureKind: "clip" }, "↩ Footage 2 resumes", "#6b98b5", "#eef7fc"],
     [{ kind: "visual", pictureKind: "image" }, "↩ Still Image 2 resumes", "#4f9aa3", "#ebf7f8"],
@@ -185,6 +188,18 @@ test("r36's return names and themes for every visual type", () => {
     [{ kind: "visual", pictureKind: "graphic" }, "↩ Graphic 2 resumes", "#9879ad", "#f7f0fa"],
     [{ kind: "visual", pictureKind: "intentional_placeholder" }, "↩ Placeholder 2 resumes", "#8b929e", "#f5f6f7"],
     [{ kind: "visual", pictureKind: "unresolved_visual" }, "↩ Need to Find 2 resumes", "#8b929e", "#f5f6f7"],
+    [{ ...unresolved, researchClip: pin }, "↩ Footage 2 resumes", "#6b98b5", "#eef7fc"],
+    [{ ...unresolved, researchClip: pin, source: wanted("image") }, "↩ Footage 2 resumes", "#6b98b5", "#eef7fc"],
+    [{ ...unresolved, researchClip: { researchProjectId: "project" }, source: wanted("image") }, "↩ Still Image 2 resumes", "#4f9aa3", "#ebf7f8"],
+    [{ ...unresolved, researchClip: { ...pin, clipId: "" } }, "↩ Need to Find 2 resumes", "#8b929e", "#f5f6f7"],
+    [{ ...unresolved, researchClip: { clipId: "clip" } }, "↩ Need to Find 2 resumes", "#8b929e", "#f5f6f7"],
+    [{ ...unresolved, researchClip: { ...pin, researchProjectId: 7 } }, "↩ Need to Find 2 resumes", "#8b929e", "#f5f6f7"],
+    [{ ...unresolved, source: wanted("image") }, "↩ Still Image 2 resumes", "#4f9aa3", "#ebf7f8"],
+    [{ ...unresolved, source: wanted("capture") }, "↩ Web Capture 2 resumes", "#4f9aa3", "#ebf7f8"],
+    [{ ...unresolved, source: wanted("clip") }, "↩ Visual 2 resumes", "#c9ab68", "#fff8e7"],
+    [{ ...unresolved, source: wanted("constructor") }, "↩ Visual 2 resumes", "#c9ab68", "#fff8e7"],
+    [{ kind: "visual", pictureKind: "image", researchQuotePicture: {} }, "↩ Visual 2 resumes", "#c9ab68", "#fff8e7"],
+    [{ kind: "visual", pictureKind: "constructor" }, "↩ Visual 2 resumes", "#c9ab68", "#fff8e7"],
     [{ kind: "undefined" }, "↩ Undefined 2 resumes", "#c9cdd3", "#f5f6f7"],
     [{ kind: "visual", pictureKind: "wall_of_text" }, "↩ Visual 2 resumes", "#c9ab68", "#fff8e7"],
   ];

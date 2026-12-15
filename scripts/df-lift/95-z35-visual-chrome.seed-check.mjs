@@ -121,13 +121,30 @@ async function assertRightOrder(next, expected, viewport) {
 }
 
 // r36's chip label (buildItem): SHORT_NAME of the resumed visual and its ordinal.
-const labelFor = (block, card) => {
+export const labelFor = (block, card) => {
   if (card.kind === "on_camera") return "↩ OC resumes";
   const payload = block.primaryVisualSequence.slots.find(slot => slot.id === card.slot).payload;
-  const name = card.kind === "undefined" ? "Undefined" : payload.pictureKind === "clip" ? "Footage" : ({
-    image: "Still Image", capture: "Web Capture", graphic: "Graphic",
-    intentional_placeholder: "Placeholder", unresolved_visual: "Need to Find",
-  })[payload.pictureKind] ?? "Visual";
+  const pin = payload.researchClip;
+  const validId = id => typeof id === "string" && id.length > 0;
+  let name = "Visual";
+  if (card.kind === "undefined") name = "Undefined";
+  else if (payload.kind === "visual") {
+    const picture = payload.pictureKind;
+    if (picture === "clip" || (picture === "unresolved_visual" &&
+        validId(pin?.researchProjectId) && validId(pin?.clipId))) name = "Footage";
+    else if (picture === "graphic") name = "Graphic";
+    else if (!payload.researchQuotePicture) {
+      if (picture === "unresolved_visual" && payload.source?.kind === "unresolved_visual" &&
+          payload.source.wantedPictureKind !== undefined) {
+        name = new Map([["image", "Still Image"], ["capture", "Web Capture"]])
+          .get(payload.source.wantedPictureKind) ?? "Visual";
+      } else {
+        name = new Map([["image", "Still Image"], ["capture", "Web Capture"],
+          ["intentional_placeholder", "Placeholder"], ["unresolved_visual", "Need to Find"]])
+          .get(picture) ?? "Visual";
+      }
+    }
+  }
   return "↩ " + name + " " + (card.ordinal || "") + " resumes";
 };
 
