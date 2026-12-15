@@ -220,6 +220,8 @@ function omitApprovedDesignOptions(design, app, paths) {
   const right = index(app);
   if (left.size !== design.length || right.size !== app.length) return { reason: "duplicate structure path" };
   const parents = new Set();
+  // The design holds an option's text in its span, not on the option itself.
+  const textOf = (rows, option) => rows.get(option + ">span:0")?.text || rows.get(option)?.text;
   for (const path of paths) {
     // The design wraps each option's text in a span. The span is listed too,
     // and only goes with its own listed option.
@@ -231,8 +233,8 @@ function omitApprovedDesignOptions(design, app, paths) {
     const first = parent + ">option:0";
     if (!expected || left.get(parent)?.tag !== "select" || right.get(parent)?.tag !== "select" ||
         right.get(parent)?.aria?.["aria-label"] !== label ||
-        left.get(first)?.tag !== "option" || left.get(first)?.text !== expected ||
-        right.get(first)?.tag !== "option" || right.get(first)?.text !== expected ||
+        left.get(first)?.tag !== "option" || textOf(left, first) !== expected ||
+        right.get(first)?.tag !== "option" || textOf(right, first) !== expected ||
         left.get(option)?.tag !== "option" || (span && (left.get(path)?.tag !== "span" || !paths.includes(option))) ||
         right.has(path)) {
       return { reason: "not an absent sample option: " + path };

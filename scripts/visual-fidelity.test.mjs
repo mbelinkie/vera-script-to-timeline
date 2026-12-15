@@ -168,9 +168,10 @@ test("approved missing sample options preserve all later controls and original c
 });
 
 test("a sample option's text span is omitted only when listed with its option", () => {
-  const { design, app, paths, missing, any } = sampleOptions();
-  const span = option => optionRow(option.path + ">span:0", "span", option.text);
-  const spanned = rows => rows.flatMap(row => row === any || missing.includes(row) ? [row, span(row)] : [row]);
+  const { design, app, paths, missing } = sampleOptions();
+  // As collected: the option has no own text; its span holds it.
+  const spanned = rows => rows.flatMap(row => row.tag === "option" && row.path.endsWith(">option:0") || missing.includes(row) ?
+    [{ ...row, text: "" }, optionRow(row.path + ">span:0", "span", row.text)] : [row]);
   const all = [...paths, ...paths.map(path => path + ">span:0")];
   assert.equal(compareStructure(spanned(design), spanned(app), { omitDesignOptions: all }).match, true);
   assert.equal(compareStructure(spanned(design), spanned(app), { omitDesignOptions: paths }).match, false);
