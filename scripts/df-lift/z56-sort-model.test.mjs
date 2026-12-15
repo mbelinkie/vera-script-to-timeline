@@ -127,3 +127,13 @@ test("every face the excerpt measures is one the region loads before it measures
   assert.ok(seen.size >= 6);
   for (const font of seen) assert.ok(measuredFonts.includes(font), font);
 });
+
+test("excluded narration remains visible and counted in Sorting", () => {
+  const source = doc([section("s", "S"), narration("a", "Active"),
+    { ...narration("b", "Excluded"), state: "excluded" }, footageRow("c", "clip")]);
+  const before = structuredClone(source);
+  const view = sortingView(source);
+  assert.deepEqual(view.sections[0].rows.map(row => row.id), ["a", "b", "c"]);
+  assert.equal(view.sections[0].countLabel, "3 rows");
+  assert.deepEqual(source, before);
+});

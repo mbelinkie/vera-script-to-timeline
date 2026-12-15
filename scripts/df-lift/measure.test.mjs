@@ -81,8 +81,10 @@ test("all current manifest states resolve through discovered region owners", asy
       continue;
     }
     assert.ok(plan, r.id);
-    // Only the saved Comments list opts into the synthetic account.
-    assert.equal(plan.signedIn, r.id === "s03.dfz-z45-comments.comments" ? true : undefined, r.id);
+    // Only the saved Comments list and the Z31 K1/K2 cards (whose `❝ N` marker reads saved
+    // card threads, #1146) opt into the synthetic account.
+    const signedIn = r.id === "s03.dfz-z45-comments.comments" || /^s03\.dfz-z31-k[12]\.default$/u.test(r.id);
+    assert.equal(plan.signedIn, signedIn ? true : undefined, r.id);
     assert.deepEqual(Object.keys(plan).filter(key => !["query", "label", "verify", "setup", "restore", "signedIn", "seedVariant"].includes(key)), [], r.id);
     assert.equal(plan.seedVariant, r.id.startsWith("s03.dfz-z42-") &&
       /\.(quote-gazette|library-unavailable)$/u.test(r.id) ? r.id.split(".").at(-1) : undefined, r.id);
@@ -126,6 +128,11 @@ test("all current manifest states resolve through discovered region owners", asy
       await plan.restore({ page });
       assert.deepEqual(hovered, ["#next-z10-header " + (r.id.endsWith(".research") ? '[data-mode="research"]' : "[data-gear]")], r.id);
       assert.equal(moved.length, 1, r.id);
+    } else if (r.id.startsWith("s03.dfz-z56-") && r.state === "s03.sorting-pending") {
+      assert.deepEqual(plan.query, { "z56-state": "sorting" }, r.id);
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.equal(typeof plan.restore, "function", r.id);
+      assert.match(plan.label, /synthetic pending/u, r.id);
     } else if (r.app.selector !== "#next-z10-header [data-topline1]") assert.equal(plan.setup, undefined, r.id);
     if (r.app.selector === "#next-z10-header [data-topline1]") {
       assert.equal(typeof plan.setup, "function");
@@ -428,4 +435,58 @@ test("revealWhole scrolls an off-screen element whole into view and leaves visib
   assert.deepEqual(visible.scrolls, []);
   await assert.rejects(revealWhole(scrollPage({ height: 500 }).page, "#card", "design"), /design whole region is not inside/);
   await assert.rejects(revealWhole(scrollPage({ count: 2 }).page, "#card", "app"), /matched 2/);
+});
+
+test("Viewer fixture routes only Z35's two exact states and authenticates the saved account receipt", async () => {
+  const { needsViewer, withViewerSession } = await import("./measure-seed.mjs");
+  const { accountStorage } = await import("../seed-design-script.mjs");
+  const projectId = "synthetic-project", saved = { revision: 5, document: { title: "fixture" } };
+  const origin = "http://127.0.0.1:1234";
+  const viewer = { origin: "http://127.0.0.1:1235", actorId: "synthetic-viewer", storageState: { cookies: [] } };
+  const fixture = { origin, viewer, projectId, saved };
+  const region = { id: "s03.dfz-z35-return.role-viewer", state: "s03.role-viewer" };
+  assert.equal(needsViewer(region), true);
+  assert.equal(needsViewer({ ...region, id: "s03.dfz-z35-addzone.role-viewer" }), true);
+  assert.equal(needsViewer({ ...region, id: "s03.dfz-z20-row-frame.role-viewer" }), false);
+  assert.equal(needsViewer({ ...region, state: "s03.default" }), false);
+  const events = [];
+  let role = "viewer", mode = "account", head = saved;
+  const probe = {
+    goto: async url => events.push(url),
+    locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? projectId : "5" }),
+    evaluate: async () => ({ project: { projectId }, head, headerContext: { role, mode } }),
+    close: async () => events.push("page closed"),
+  };
+  const context = { newPage: async () => probe, close: async () => events.push("context closed") };
+  const browser = { newContext: async options => {
+    assert.equal(options.storageState, viewer.storageState);
+    return context;
+  } };
+  const use = async session => {
+    assert.equal(session.role, "viewer");
+    assert.equal(session.origin, viewer.origin);
+    assert.equal(session.context, context);
+    return "captured";
+  };
+  assert.equal(await withViewerSession(browser, fixture, use), "captured");
+  assert.deepEqual(events, [viewer.origin + "/next/?project=" + projectId, "page closed", "context closed"]);
+  for (role of ["producer", "editor", null, undefined]) {
+    await assert.rejects(withViewerSession(browser, fixture, () => assert.fail("wrong role")), /actual Viewer membership/);
+    assert.deepEqual(events.slice(-2), ["page closed", "context closed"]);
+  }
+  role = "viewer"; mode = "local";
+  await assert.rejects(withViewerSession(browser, fixture, use), /account session/);
+  mode = "account"; head = { ...saved, revision: 6 };
+  await assert.rejects(withViewerSession(browser, fixture, use));
+  await assert.rejects(withViewerSession(browser, { ...fixture, viewer: { ...viewer, origin } }, use), /separate/);
+  await assert.rejects(withViewerSession(browser, { ...fixture, viewer: undefined }, use), /separate/);
+  const cookieEvents = [];
+  const storage = await accountStorage({ newContext: async () => ({
+    addCookies: async cookies => cookieEvents.push(cookies),
+    storageState: async () => viewer.storageState,
+    close: async () => cookieEvents.push("closed"),
+  }) }, { ...viewer, cookie: "synthetic" });
+  assert.deepEqual(storage, viewer);
+  assert.deepEqual(cookieEvents, [[{ name: "qa_account", value: "synthetic", url: viewer.origin,
+    httpOnly: true, sameSite: "Strict" }], "closed"]);
 });
