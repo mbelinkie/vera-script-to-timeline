@@ -27,6 +27,8 @@ export function createGraphqlLimiter({
 } = {}) {
   let active = 0;
   const waiting = [];
+  // A refusal pauses every caller, not just the refused one, so the other slots stop probing.
+  let cooldown = null;
   const acquire = () => {
     if (active < concurrency) { active += 1; return Promise.resolve(); }
     return new Promise((resolve) => waiting.push(resolve));
@@ -40,6 +42,7 @@ export function createGraphqlLimiter({
       let failure;
       await acquire();
       try {
+        while (cooldown) await cooldown;
         return await call();
       } catch (error) {
         if (attempt >= delays.length || !isRateLimited(error)) throw error;
@@ -47,7 +50,13 @@ export function createGraphqlLimiter({
       } finally {
         release();
       }
-      await sleep(Math.max(delays[attempt], retryAfterMs(failure)));
+      const wait = Math.max(delays[attempt], retryAfterMs(failure));
+      const pause = Promise.resolve(sleep(wait));
+      if (!cooldown) {
+        const current = pause.finally(() => { if (cooldown === current) cooldown = null; });
+        cooldown = current;
+      }
+      await pause;
     }
   };
 }

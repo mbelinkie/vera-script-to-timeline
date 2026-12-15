@@ -71,3 +71,22 @@ test("rate-limit detection covers GitHub's refusal shapes", () => {
   assert.equal(retryAfterMs({ retryAfter: 3 }), 3_000);
   assert.equal(retryAfterMs(refused("no header")), 0);
 });
+
+test("a refusal pauses other callers until its backoff ends", async () => {
+  let wake;
+  const order = [];
+  const limited = createGraphqlLimiter({ sleep: (ms) => new Promise((resolve) => { wake = () => { order.push(`woke ${ms}`); resolve(); }; }) });
+  let first = true;
+  const refusedCall = limited(async () => {
+    if (first) { first = false; throw refused("secondary rate limit"); }
+    order.push("retried");
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  const other = limited(async () => { order.push("other"); });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(order, []);
+  wake();
+  await Promise.all([refusedCall, other]);
+  assert.deepEqual(order.slice(0, 1), ["woke 2000"]);
+  assert.deepEqual(order.slice(1).sort(), ["other", "retried"]);
+});

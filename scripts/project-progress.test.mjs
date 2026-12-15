@@ -752,3 +752,32 @@ test("dependency reads batch 50 issues per GraphQL call and retry a rate-limited
   assert.deepEqual(result.errors, []);
   assert.equal(result.verified.length, 120);
 });
+
+test("an error on one issue leaves only that row unverified, and an exhausted rate limit stops the pass", async () => {
+  const issues = Array.from({ length: 60 }, (_, index) => ({
+    status: "Ready", labels: ["type:implementation"], "queue Order": index + 1,
+    content: { type: "Issue", number: index + 1, title: `Issue ${index + 1}`,
+      url: `https://github.com/example/roadmap/issues/${index + 1}`, body: "## Dependencies\nNone" },
+  }));
+  const model = buildProgressModel(parseProjectItems({ totalCount: issues.length, items: issues }));
+  const answer = (query) => {
+    const data = {};
+    for (const match of query.matchAll(/(i\d+): repository\(owner:"example",name:"roadmap"\) \{ issue\(number:(\d+)\)/g)) {
+      data[match[1]] = match[2] === "3" ? null : { issue: { url: `https://github.com/example/roadmap/issues/${match[2]}`,
+        body: "## Dependencies\nNone", blockedBy: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] } } };
+    }
+    return data.i2 === null ? { data, errors: [{ type: "NOT_FOUND", path: ["i2", "issue"], message: "Could not resolve" }] } : { data };
+  };
+  const partial = await fetchNativeDependencies("/fixture", [model], {
+    queryGraphql: async (query) => answer(query), graphqlLimit: createGraphqlLimiter({ sleep: async () => {} }) });
+  assert.equal(partial.verified.length, 59);
+  assert.deepEqual(partial.errors, ["Dependency list incomplete for example/roadmap#3."]);
+
+  let calls = 0;
+  const limited = await fetchNativeDependencies("/fixture", [model], {
+    queryGraphql: async () => { calls += 1; throw Object.assign(new Error("Command failed"), { stderr: "API rate limit exceeded" }); },
+    graphqlLimit: createGraphqlLimiter({ sleep: async () => {} }) });
+  assert.equal(calls, 5); // first batch: 1 call + 4 retries; the second batch is not attempted
+  assert.equal(limited.verified.length, 0);
+  assert.equal(limited.errors.length, 2);
+});

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
-import { limitGraphql } from "./github-graphql-limit.mjs";
+import { isRateLimited, limitGraphql } from "./github-graphql-limit.mjs";
 import { parseDependencies } from "./roadmap.mjs";
 
 const execFileAsync = promisify(execFile);
@@ -493,7 +493,18 @@ export async function fetchNativeDependencies(repositoryRoot, models, options = 
     return data;
   });
   const limit = options.graphqlLimit ?? limitGraphql;
-  const fetchGraphql = (query) => limit(() => queryGraphql(query));
+  // Once GitHub keeps refusing after every retry, the rest of this pass fails fast
+  // (rows show as not verified) instead of queueing more doomed calls.
+  let refused = null;
+  const fetchGraphql = async (query) => {
+    if (refused) throw refused;
+    try {
+      return await limit(() => queryGraphql(query));
+    } catch (error) {
+      if (isRateLimited(error)) refused = error;
+      throw error;
+    }
+  };
   // Do not silently claim to have audited issues if a request fails or returns a
   // partial dependency list. 50 issues per document keeps a refresh to a few calls.
   const BATCH_SIZE = 50;
@@ -524,7 +535,12 @@ export async function fetchNativeDependencies(repositoryRoot, models, options = 
       `i${index}: repository(owner:${JSON.stringify(item.owner)},name:${JSON.stringify(item.repo)}) { issue(number:${item.number}) { url body blockedBy(first:50) { totalCount pageInfo { hasNextPage } nodes { url state } } } }`);
     try {
       const data = await fetchGraphql(`query VeraQueueDependencies { ${fields.join(" ")} }`);
-      if (data.errors?.length) throw new Error(data.errors.map((entry) => entry.message).join("; "));
+      // An error tied to one issue (e.g. a transferred issue) leaves only that row unverified below.
+      const rowErrors = (data.errors ?? []).filter((entry) => /^i\d+$/.test(entry?.path?.[0] ?? ""));
+      if (!data.data || rowErrors.length !== (data.errors?.length ?? 0)) {
+        throw new Error(data.errors?.map((entry) => entry.message).join("; ") || "No data");
+      }
+      for (const entry of rowErrors) if (data.data[entry.path[0]]) data.data[entry.path[0]] = null;
       const wanted = new Set();
       for (const [index, item] of batch.entries()) {
         const issue = data.data?.[`i${index}`]?.issue;
