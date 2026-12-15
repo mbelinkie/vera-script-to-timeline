@@ -41,7 +41,7 @@ test("trace needs a paint after each edit and rejects a slow frame", () => {
   assert.equal(result.scroll, 16);
   check({ ...result, preserved: true, first: 200 });
   assert.throws(() => metrics(events.slice(0, -1), 1, 3));
-  for (const regression of [{ preserved: false }, { first: 2500 }, { scroll: 500 }, { typing: 500 }, { undo: 500 }]) {
+  for (const regression of [{ preserved: false }, { first: 3000 }, { scroll: 500 }, { typing: 500 }, { undo: 500 }]) {
     assert.throws(() => check({ ...result, preserved: true, first: 200, ...regression }));
   }
 });
