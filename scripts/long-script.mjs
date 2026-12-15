@@ -73,7 +73,7 @@ async function diagnoseLoad(page, cdp, events, host, projectId, size) {
     await cdp.send("Profiler.enable");
     await cdp.send("Profiler.setSamplingInterval", { interval: 500 });
     await cdp.send("Profiler.start");
-    await cdp.send("Tracing.start", { categories: "devtools.timeline,v8.execute,blink.user_timing" });
+    await cdp.send("Tracing.start", { categories: "devtools.timeline,v8.execute,blink.user_timing,disabled-by-default-blink.debug" });
     await page.goto(host.origin + "/next/?project=" + projectId);
     await page.locator('#next-frame[data-state="ready"]').waitFor();
     await page.waitForFunction(() => globalThis.dfPainted !== undefined);
@@ -86,6 +86,19 @@ async function diagnoseLoad(page, cdp, events, host, projectId, size) {
     }
     const top = Object.entries(totals).sort((a, b) => b[1] - a[1]).slice(0, 20)
       .map(([name, ms]) => name + "=" + ms.toFixed(0) + "ms").join(" ");
+    // Selector stats ride on UpdateLayoutTree when the browser emits them; absent otherwise.
+    const selectors = new Map();
+    for (const e of events.slice(before)) {
+      for (const t of e.args?.selector_stats?.selector_timings ?? []) {
+        const key = t["selector"] + " @" + String(t["style-sheet-id"] ?? "").slice(-6);
+        const row = selectors.get(key) ?? { ms: 0, matches: 0 };
+        row.ms += (t["elapsed"] ?? 0) / 1000; row.matches += t["match-count"] ?? 0;
+        selectors.set(key, row);
+      }
+    }
+    const slow = [...selectors].sort((a, b) => b[1].ms - a[1].ms).slice(0, 10)
+      .map(([k, v]) => k.slice(0, 90) + "=" + v.ms.toFixed(1) + "ms/" + v.matches);
+    console.log(size, "load diagnostic selector stats:", selectors.size ? slow.join(" | ") : "none emitted");
     const { profile } = await cdp.send("Profiler.stop");
     const self = new Map(), byId = new Map(profile.nodes.map(n => [n.id, n]));
     profile.samples.forEach((id, i) => {
