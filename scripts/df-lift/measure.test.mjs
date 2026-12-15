@@ -100,6 +100,12 @@ test("all current manifest states resolve through discovered region owners", asy
       await plan.restore({ page });
       const kind = r.state.slice("s03.library-".length);
       assert.deepEqual(clicked, ['#next-side-panel [data-q30kind="' + kind + '"]', '#next-side-panel [data-q30kind="all"]'], r.id);
+    } else if (r.id === "s03.dfz-z35-addzone.add-visual") {
+      // DF-35: the real + Visual click and restoration are tested in z35-measure-state.test.mjs.
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.equal(typeof plan.restore, "function", r.id);
+      assert.equal(typeof plan.verify, "function", r.id);
+      assert.deepEqual(plan.query, {}, r.id);
     } else if (r.id === "s03.dfz-z40-header.library-empty") {
       // Z40's header over the real empty Library (an empty catalog answer; detail in z40-library.test.mjs).
       assert.equal(typeof plan.setup, "function", r.id);
@@ -111,6 +117,10 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(shown.length, 1, r.id);
       assert.equal(shown[0].open, !r.id.endsWith(".report-tip.default"), r.id);
       assert.equal(typeof plan.restore, "function");
+    } else if (r.id.startsWith("s03.dfz-z43-library.")) {
+      assert.equal(typeof plan.setup, "function");
+      assert.equal(typeof plan.restore, "function");
+      assert.match(plan.label, /authorized seed read variant/);
     } else if (["s03.dfz-z10.gear-tip.default", "s03.dfz-z10.na-tip.research"].includes(r.id)) {
       // DF-10: row 1's own tooltips are reached by hovering the control, as the state book does.
       const hovered = [], moved = [];
@@ -120,11 +130,18 @@ test("all current manifest states resolve through discovered region owners", asy
       await plan.restore({ page });
       assert.deepEqual(hovered, ["#next-z10-header " + (r.id.endsWith(".research") ? '[data-mode="research"]' : "[data-gear]")], r.id);
       assert.equal(moved.length, 1, r.id);
+    } else if (r.id.startsWith("s03.dfz-z51-selection.")) {
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.deepEqual(plan.query, {}, r.id);
     } else if (r.id.startsWith("s03.dfz-z56-") && r.state === "s03.sorting-pending") {
       assert.deepEqual(plan.query, { "z56-state": "sorting" }, r.id);
       assert.equal(typeof plan.setup, "function", r.id);
       assert.equal(typeof plan.restore, "function", r.id);
       assert.match(plan.label, /synthetic pending/u, r.id);
+    } else if (r.id.startsWith("s03.dfz-z55-player.")) {
+      // DF-55: the player is opened by activating the real Library clip title (detail in z55-library-trim.test.mjs).
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.equal(typeof plan.restore, "function", r.id);
     } else if (r.app.selector !== "#next-z10-header [data-topline1]") assert.equal(plan.setup, undefined, r.id);
     if (r.app.selector === "#next-z10-header [data-topline1]") {
       assert.equal(typeof plan.setup, "function");
@@ -433,6 +450,21 @@ test("revealWhole scrolls an off-screen element whole into view and leaves visib
   await assert.rejects(revealWhole(scrollPage({ count: 2 }).page, "#card", "app"), /matched 2/);
 });
 
+test("selection measurement routes Viewer and invalid states only through a real Viewer role", async () => {
+  const hooks = await discoverStateHooks();
+  const inputs = await loadFidelityInputs();
+  const regions = inputs.regions.regions.filter(r => r.id.startsWith("s03.dfz-z51-selection."));
+  assert.equal(regions.length, 8);
+  for (const r of regions) {
+    const viewer = r.id.endsWith(".role-viewer");
+    assert.equal(!!resolveState(r, hooks, { role: "producer" }), !viewer);
+    const plan = resolveState(r, hooks, { role: "viewer" });
+    assert.equal(typeof plan.setup, "function");
+    assert.deepEqual(plan.query, {});
+    assert.equal(typeof plan.verify, "function");
+  }
+});
+
 test("capture setup reveal uses the native whole-card scroll on either side, with no focus or pointer action", async () => {
   const { runStep } = await import("../visual-fidelity-capture.mjs");
   const step = { action: "reveal", target: { selector: "#card" } };
@@ -462,7 +494,7 @@ test("explicit center reveal moves an already visible card away from the scrolle
   await still();
 });
 
-test("Viewer fixture routes only Z35's two exact states and authenticates the saved account receipt", async () => {
+test("Viewer fixture routes only opted-in exact states and authenticates the saved account receipt", async () => {
   const { needsViewer, withViewerSession } = await import("./measure-seed.mjs");
   const { accountStorage } = await import("../seed-design-script.mjs");
   const projectId = "synthetic-project", saved = { revision: 5, document: { title: "fixture" } };
@@ -474,6 +506,12 @@ test("Viewer fixture routes only Z35's two exact states and authenticates the sa
   assert.equal(needsViewer({ ...region, id: "s03.dfz-z35-addzone.role-viewer" }), true);
   assert.equal(needsViewer({ ...region, id: "s03.dfz-z20-row-frame.role-viewer" }), false);
   assert.equal(needsViewer({ ...region, state: "s03.default" }), false);
+  const selectionViewer = { id: "s03.dfz-z51-selection.role-viewer", state: "s03.selected-words-role-viewer" };
+  const selectionInvalid = { id: "s03.dfz-z51-selection.invalid.role-viewer", state: "s03.selected-words-invalid" };
+  assert.equal(needsViewer(selectionViewer), true);
+  assert.equal(needsViewer(selectionInvalid), true);
+  assert.equal(needsViewer({ ...selectionViewer, state: "s03.default" }), false);
+  assert.equal(needsViewer({ ...selectionInvalid, id: selectionViewer.id }), false);
   const events = [];
   let role = "viewer", mode = "account", head = saved;
   const probe = {
@@ -514,4 +552,5 @@ test("Viewer fixture routes only Z35's two exact states and authenticates the sa
   assert.deepEqual(storage, viewer);
   assert.deepEqual(cookieEvents, [[{ name: "qa_account", value: "synthetic", url: viewer.origin,
     httpOnly: true, sameSite: "Strict" }], "closed"]);
+
 });

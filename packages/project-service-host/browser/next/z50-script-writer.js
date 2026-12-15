@@ -8,6 +8,8 @@
 // starts a new row (split_row, join_rows, create_row), and Redo and Undo through
 // an older action follow r36's undoThrough and redo.
 
+import { captureSelection, selectionAction } from "./z51-selection-model.js";
+
 const typingWindowMs = 1000;
 const failedSave = "Couldn’t save the script. Your unsaved changes are still here.";
 const conflictSave = "A newer script was saved elsewhere. Your unsaved changes are still here. Reload to see it.";
@@ -67,7 +69,8 @@ function gapBeside(blocks, rowId, after) {
 export function createScriptWriter({ projectId, head, headers, request = fetch, onChange = () => {},
   now = () => Date.now(), newId = () => crypto.randomUUID() }) {
   let document = head.document, revision = head.revision, digest = head.digest;
-  let queue = Promise.resolve(), pending, queued = 0, restoreLock = null, restoreVerified = false;
+  let queue = Promise.resolve(), pending, queued = 0, restoreLock = null, restoreVerified = false, nonTypingGeneration = 0;
+  const queuedEdits = new Map();
   let saving = null, dirty = false, failure = null, refusal = "";
   let group = null;
   const undo = [], redo = [];
@@ -138,8 +141,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return saving;
   }
 
-  const run = (task) => {
+  const run = (task, isEdit = false) => {
     if (restoreLock) return Promise.resolve({ ok: false, message: "History restore is pending." });
+    if (!isEdit) nonTypingGeneration++;
     queued++;
     const result = queue.then(task).finally(() => { queued--; changed(); });
     queue = result.catch(() => undefined);
@@ -175,7 +179,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     /** Typed text replaces `before` with `after` in one narration row. */
     edit(rowId, before, after, { typing = false } = {}) {
       const at = now();
-      return run(async () => {
+      const result = run(async () => {
         refusal = "";
         const block = blockOf(rowId);
         const edit = textEdit(before, after);
@@ -210,7 +214,30 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         group = kind ? { kind, rowId, start: edit.startOffset, end: edit.startOffset + edit.insertedText.length, at } : null;
         const row = blockOf(rowId);
         return { ok: true, row, caret: Math.min(edit.startOffset + edit.insertedText.length, row.text?.length ?? 0) };
-      });
+      }, true);
+      const record = { after, result, generation: nonTypingGeneration };
+      queuedEdits.set(rowId, record);
+      const clear = () => { if (queuedEdits.get(rowId) === record) queuedEdits.delete(rowId); };
+      void result.then(clear, clear);
+      return result;
+    },
+    /**
+     * Freeze authoritative selection identity now. For optimistic text, wait
+     * only for the already queued matching narration edit, not arbitrary future
+     * changes. Never form an actionable menu from uncommitted token identities.
+     */
+    captureSelection(target) {
+      if (!target || failure === "conflict") return Promise.resolve(null);
+      const copy = { rowId: target.rowId, text: target.text, selection: { ...target.selection } };
+      const edit = queuedEdits.get(copy.rowId);
+      if (!edit) return Promise.resolve(captureSelection(document, copy));
+      if (edit.generation !== nonTypingGeneration || edit.after !== copy.text) {
+        return Promise.resolve(null);
+      }
+      const documentId = document.id;
+      return edit.result.then(result => result.ok && result.row === blockOf(copy.rowId) &&
+        document.id === documentId && failure !== "conflict" && edit.generation === nonTypingGeneration &&
+        !queuedEdits.has(copy.rowId) ? captureSelection(document, copy) : null, () => null);
     },
     /**
      * Tab (`split` at a caret offset), Backspace at a row's start (`join`), or a
@@ -318,10 +345,24 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * (no blockId) against the script's row-edit revision (classic applyBrowserCommand).
      */
     visual(rowId, command, label, focus) {
+      // The menu submits an immutable selection intent, not pre-resolved token
+      // IDs. Copy its inputs before entering the queue, including the range.
+      const selected = command?.kind === "selected_words_visual";
+      const type = selected ? command.type : null;
+      const snapshot = selected && command.snapshot ? { ...command.snapshot, selection: { ...command.snapshot.selection } } : null;
       return run(async () => {
         group = null;
         refusal = "";
         if (failure === "conflict") return { ok: false, message: conflictSave };
+        if (selected || command?.kind === "add_visual_on_selection") {
+          const picked = selected && snapshot?.rowId === rowId ? selectionAction(type, document, snapshot, newId) : null;
+          if (!picked) {
+            refusal = "These selected words changed before the edit was saved.";
+            changed();
+            return { ok: false, message: refusal };
+          }
+          ({ command, label } = picked);
+        }
         const row = blockOf(rowId), rowCommand = command.blockId === undefined;
         if (!row || (!rowCommand && (row.type !== "narration" || !Number.isSafeInteger(row.primaryVisualSequence?.version)))) {
           return { ok: false, message: "This row changed before the edit was saved." };

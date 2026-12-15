@@ -53,6 +53,9 @@ it("loads only authorized saved metadata and narration through the real project 
     expect(withHeader.headerContext).toEqual({ mode: "local", role: "producer", memberCount:
       (await h.auth.listActiveProjectMembers(projectId, h.owner)).length });
     expect(withHeader.head).toEqual(before);
+    const verified = await readProjectSession(projectId, sessionProof, request, { includeHeaderContext: true });
+    expect(verified.actorId).toBe(h.owner.principalId);
+    expect(verified.savedProject).not.toHaveProperty("actorId");
     expect(request.mock.calls.slice(-2).map(([path]) => path)).toEqual([
       "/authoring/projects/" + projectId + "/access", "/authoring/projects/" + projectId + "/members",
     ]);
@@ -69,10 +72,10 @@ it("loads only authorized saved metadata and narration through the real project 
     expect(upstream).not.toHaveBeenCalled();
     await expect(readProject(randomUUID(), sessionProof, request)).rejects.toThrow();
     // The gear uses the verified local enrollment rather than a document writer.
-    const { savedProject: verified } = await readProjectSession(projectId, sessionProof, request,
+    const { savedProject: gearRead } = await readProjectSession(projectId, sessionProof, request,
       { includeHeaderContext: true, includePictureHeaders: true });
-    const controller = createAppearanceSettings({ projectId, role: verified.headerContext.role ?? "",
-      headers: verified.pictureHeaders!, request: async (path, init) => {
+    const controller = createAppearanceSettings({ projectId, role: gearRead.headerContext.role ?? "",
+      headers: gearRead.pictureHeaders!, request: async (path, init) => {
         if (typeof path !== "string") throw new Error("Expected a relative URL string");
         const headers = new Headers(init?.headers);
         headers.set("Sec-Fetch-Site", "same-origin");
@@ -188,6 +191,7 @@ it("keeps optional header context fail-closed on malformed, foreign or refused a
     });
     const loaded = await readProject(projectId, "", request, { includeHeaderContext: true });
     expect(loaded.headerContext).toEqual({ mode: "account", role: null, memberCount: null });
+
     expect(loaded.head).toEqual(head);
     expect(request.mock.calls.some(([path]) => typeof path === "string" && path.endsWith("/members"))).toBe(false);
   }

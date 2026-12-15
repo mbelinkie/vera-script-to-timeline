@@ -1,0 +1,35 @@
+/* r36 Clip player, scoped to the real Library surface. */
+.z55-player {
+  position: fixed; z-index: 82; max-width: calc(100vw - 16px); max-height: calc(100vh - 16px);
+  box-sizing: border-box; overflow-y: auto; display: grid; grid-auto-rows: max-content;
+  align-content: start; gap: 8px; padding: 12px 14px; border: 1px solid #2a2f38;
+  border-radius: 10px; background: #161920; color: #e7e4dd; box-shadow: 0 22px 54px rgb(0 0 0 / 58%);
+  font: 500 12px/1.4 Inter, sans-serif;
+}
+.z55-player [hidden] { display: none; }
+.z55-player button { height: 28px; padding: 0 11px; border: 1px solid #4b515b; border-radius: 6px;
+  background: #222630; color: #e7e4dd; font: 600 12px/1 Inter, sans-serif; cursor: pointer; }
+.z55-player button:focus-visible { outline: 2px solid #f4e1b9; outline-offset: 2px; }
+.z55-player button:disabled { opacity: .5; cursor: default; }
+.z55-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: grab; touch-action: none; font-size: 14px; font-weight: 600; }
+.z55-muted { color: #8b929e; font-size: 11px; overflow-wrap: anywhere; }
+.z55-stage { position: relative; aspect-ratio: 16/9; background: #101318; overflow: hidden; border-radius: 6px; }
+.z55-media, .z55-media img, .z55-media video { width: 100%; height: 100%; object-fit: contain; }
+.z55-time { position: absolute; bottom: 5px; left: 6px; padding: 1px 5px; background: rgb(10 12 16 / 66%); border-radius: 3px; color: #e2e5e8; font: 11px/1.35 monospace; }
+.z55-progress { height: 5px; border-radius: 99px; background: #2a2f38; overflow: hidden; }
+.z55-progress span { display: block; height: 100%; background: #b8933f; }
+.z55-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.z55-player [data-player-trimbtn] { border-color: #c49b50; background: #2a2318; color: #f4e1b9; }
+.z55-readout { font: 11px/1.45 monospace; color: #c3c8d0; }
+.z55-status:empty { display: none; }
+.z55-status { color: #c3c8d0; }
+.z55-controls { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid #2a2f38; }
+.z55-track { position: relative; height: 24px; margin: 0 7px; border-radius: 4px; background: #2a2f38; cursor: crosshair; }
+.z55-selection { position: absolute; top: 4px; bottom: 4px; background: #735b2f; border: 1px solid #c49b50; }
+.z55-player .z55-handle { position: absolute; top: 0; width: 12px; height: 24px; padding: 0; transform: translateX(-50%); border: 1px solid #f4e1b9; background: #c49b50; cursor: ew-resize; touch-action: none; }
+.z55-head { position: absolute; top: 0; bottom: 0; width: 2px; background: #e7e4dd; pointer-events: none; }
+.z55-transcript { max-height: 210px; overflow: auto; padding: 8px; border: 1px solid #2a2f38; border-radius: 6px; background: #101318; }
+.z55-player .z55-transcript button { display: inline; height: auto; padding: 2px 3px; border: 0; background: transparent; color: #8b929e; font-weight: 400; line-height: 1.5; }
+.z55-player .z55-transcript button.z55-in-range { color: #f4e1b9; background: #2a2318; }
+.z55-player .z55-resize { position: absolute; bottom: 3px; right: 3px; padding: 0; width: 17px; height: 17px; border: 0; background: transparent; color: #8b929e; cursor: nwse-resize; touch-action: none; }
+@media (max-width: 1024px) { .z55-player { gap: 6px; padding: 10px 12px; } }
