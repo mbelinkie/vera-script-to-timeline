@@ -14,25 +14,6 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           chromium: "true"
-      - name: Regenerate five new parts under Validate's lift environment
-        run: |
-          mkdir -p ~/.local/share/fonts
-          cp design/fidelity/fonts/Inter.ttc ~/.local/share/fonts/
-          fc-cache -f
-          node --input-type=module <<'EOF'
-          import {executePlan} from "./scripts/df-lift/regenerate.mjs";
-          import {readFileSync} from "node:fs";
-          const {commands} = JSON.parse(readFileSync("scripts/df-lift/regions/z56.lift.json"));
-          executePlan(commands.slice(-5).map(args=>({region:"z56",args})));
-          EOF
-          git diff --stat
-          git diff -- packages/project-service-host/browser/next/z56-sort-\*.generated.\* > "$RUNNER_TEMP/lifts.patch"
-          cat "$RUNNER_TEMP/lifts.patch"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: lifts
-          path: ${{ runner.temp }}/lifts.patch
-          if-no-files-found: error
       - name: Prepare Linux fonts and verify reference
         run: |
           git rev-parse HEAD
@@ -57,6 +38,53 @@ jobs:
           name: sorting
           path: out/fidelity
           if-no-files-found: error
+      - name: Independent raster diagnostic after immutable gate artifact upload
+        run: |
+          node --input-type=module <<'EOF'
+          import { chromium } from "playwright";
+          import { PNG } from "pngjs";
+          import { readFileSync } from "node:fs";
+          import { withSeed, enrolledContext, assertReceipt } from "./scripts/df-lift/measure-seed.mjs";
+          import { VIEWPORTS, compareRgba } from "./scripts/visual-fidelity.mjs";
+          import { LAUNCH_ARGS, screenshotRegion } from "./scripts/visual-fidelity-capture.mjs";
+          import { stateHook } from "./scripts/df-lift/z56-sorting.measure-state.mjs";
+          const {regions} = JSON.parse(readFileSync("design/fidelity/regions/z56.json"));
+          await withSeed(async seed => {
+            const browser = await chromium.launch({args:LAUNCH_ARGS});
+            try {
+              const ctx = await enrolledContext(browser, seed.page);
+              for(const [viewport,size] of Object.entries(VIEWPORTS)) {
+                for(const state of ["s03.sorting","s03.sorting-pending"]) {
+                  const page = await ctx.newPage();
+                  await page.setViewportSize(size);
+                  await page.goto(seed.origin+"/next/?project="+seed.projectId+"&z56-state=sorting");
+                  await assertReceipt(page,seed.projectId,seed.saved);
+                  await page.waitForLoadState("networkidle");
+                  const parts = regions.filter(r=>r.state===state && /-(status|toolbar)\./.test(r.id));
+                  const plan = stateHook.plan(parts[0]),args={page,viewport};
+                  await plan.setup?.(args);
+                  await plan.verify(args);
+                  for(const [x,y] of [[0,0],[(1600-size.width)/2,0],[0,441],[(1600-size.width)/2,441]]) {
+                    // Separate diagnostic after gate upload. Only the page surround changes.
+                    await page.evaluate(([x,y])=>{
+                      document.body.style.paddingLeft=x+"px";
+                      document.body.style.paddingTop=y+"px";
+                    },[x,y]);
+                    const box = await page.locator("#next-frame").boundingBox();
+                    for(const r of parts) {
+                      const ref=PNG.sync.read(readFileSync("out/fidelity/"+viewport+"/"+r.id+"/design.png"));
+                      const shot=PNG.sync.read(await screenshotRegion(page,r.app.selector));
+                      const result=compareRgba(ref,shot);
+                      console.log("Origin probe",viewport,r.id,JSON.stringify(box),result.changedPixels,result.maxChannelDelta);
+                    }
+                  }
+                  await plan.restore?.(args);
+                  await page.close();
+                }
+              }
+            } finally {await browser.close()}
+          });
+          EOF
       - name: Seeded Sorting and row 2 acceptance
         if: always()
         run: npm run df:next-acceptance:only -- z56 z11
