@@ -2083,6 +2083,34 @@ if (command.action === "resolve") {
     expect(await snapshot()).toEqual(before);
     if (location === "export") expect(await readdir(mediaRoot)).toEqual([]);
 
+    // Library media reuses the verified cut without placing or caching it.
+    const identity = { timelineProjectId: TIMELINE_PROJECT, researchProjectId: RESEARCH_PROJECT,
+      clipId: RESEARCH_CLIP, clipVersion: 3 };
+    const library = (action: object) => h.read("research-library-media", {
+      method: "POST", body: { ...identity, ...action },
+    });
+    const description = await library({ action: "describe" });
+    expect(description.status).toBe(200);
+    expect(await description.json()).toMatchObject({ totalFrames: 8, frameRate: { numerator: 24000, denominator: 1001 } });
+    const frame = await library({ action: "frame", frame: 1 });
+    expect(frame.status).toBe(200);
+    const framePixels = execFileSync("ffmpeg", [
+      "-v", "error", "-f", "image2pipe", "-i", "pipe:0", "-frames:v", "1",
+      "-pix_fmt", "rgb24", "-threads", "1", "-f", "rawvideo", "pipe:1",
+    ], { input: Buffer.from(await frame.arrayBuffer()), timeout: 30_000 });
+    expect(framePixels.length).toBe(64 * 64 * 3);
+    expect(framePixels[center + 1]).toBeGreaterThan(170);
+    const preview = await library({ action: "preview", startFrame: 1, endFrame: 3 });
+    expect(preview.status).toBe(200);
+    expect(preview.headers.get("content-type")).toBe("video/mp4");
+    const previewPixels = execFileSync("ffmpeg", [
+      "-v", "error", "-f", "mp4", "-i", "pipe:0", "-map", "0:v:0", "-pix_fmt", "rgb24",
+      "-threads", "1", "-f", "rawvideo", "pipe:1",
+    ], { input: Buffer.from(await preview.arrayBuffer()), timeout: 30_000 });
+    expect(previewPixels.length).toBe(2 * 64 * 64 * 3);
+    expect(previewPixels[center + 1]).toBeGreaterThan(170);
+    expect(previewPixels[64 * 64 * 3 + center + 2]).toBeGreaterThan(170);
+    expect(await snapshot()).toEqual(before);
     // Corrupt and then remove the real package; neither refusal may write anything.
     const manifest = join(cut, `${RESEARCH_CLIP}.json`);
     await writeFile(manifest, "private invalid manifest");
