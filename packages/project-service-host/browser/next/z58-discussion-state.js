@@ -27,18 +27,30 @@ export async function postReply(saved, threadId, draft, { request = fetch, makeI
   if (!body) return { posted: false };
   const client = commentsClient(saved.requestHeaders ?? {}, request);
   const projectId = saved.head.projectId;
-  let posted = false;
-  try {
-    const receipt = await client.submit(projectId, body);
-    posted = receipt?.clientMutationId === body.clientMutationId &&
-      receipt.commentRevision === body.expectedCommentRevision + 1;
-  } catch (error) {
-    // Someone else changed the comments first: read them again, keep the draft.
-    if (error?.status !== 409) return { posted: false };
+  async function submit(expectedCommentRevision, canRetry) {
+    let posted = false, conflict = null;
+    try {
+      const receipt = await client.submit(projectId, { ...body, expectedCommentRevision });
+      posted = receipt?.clientMutationId === body.clientMutationId &&
+        receipt.commentRevision === expectedCommentRevision + 1;
+    } catch (error) {
+      if (error?.status !== 409) return { posted: false };
+      conflict = error.body;
+    }
+    let view;
+    try { view = await client.read(projectId); } catch { return { posted }; }
+    const next = discussions(view, saved.head);
+    // Do not replace the composer with a stale view or one that would close it.
+    if (!next?.openable.has(threadId) || view.commentRevision <= expectedCommentRevision) return { posted };
+    const thread = view.threads.find(item => item.id === threadId);
+    const message = thread.messages.find(item => item.id === body.operation.messageId);
+    if (message) posted = message.body === body.operation.body;
+    else if (canRetry && conflict?.error === "version_conflict" &&
+        view.commentRevision >= conflict.currentCommentRevision) {
+      // A rejected write records no mutation. Reuse both IDs and change only the revision.
+      return submit(view.commentRevision, false);
+    }
+    return { posted, view, discussions: next, panelView: commentPanelView(view, saved.head) };
   }
-  let view;
-  try { view = await client.read(projectId); } catch { return { posted }; }
-  const next = discussions(view, saved.head);
-  if (!next) return { posted };
-  return { posted, view, discussions: next, panelView: commentPanelView(view, saved.head) };
+  return submit(body.expectedCommentRevision, true);
 }

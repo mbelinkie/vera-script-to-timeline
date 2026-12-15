@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { discussionView, openableThreads, replyRequest } from "../../packages/project-service-host/browser/next/z58-discussion-model.js";
 import { commentPanelView } from "../../packages/project-service-host/browser/next/z45-comments-model.js";
 import { renderDiscussion } from "../../packages/project-service-host/browser/next/z58-discussion.js";
+import { postReply } from "../../packages/project-service-host/browser/next/z58-discussion-state.js";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
 const long = "When the harbor bell sounded at dusk the keeper climbed the long stair again to check the light.";
@@ -85,6 +86,37 @@ test("Z58 builds an exact reply operation against the saved comment revision, or
   assert.equal(replyRequest(raw, "missing", "Hi", id), null);
   assert.equal(replyRequest(null, "text", "Hi", id), null);
   assert.equal(replyRequest(raw, "text", "x".repeat(20001), id), null, "longer than the service accepts");
+});
+
+async function conflictingReply(readback) {
+  const posts = [];
+  const ids = ["mutation", "reply"];
+  const request = async (_path, options) => {
+    if (options.method === "GET") return Response.json(readback);
+    posts.push(JSON.parse(options.body));
+    return Response.json({error: "version_conflict", currentCommentRevision: 10}, {status: 409});
+  };
+  const result = await postReply({head, commentDiscussions: {view: raw}}, "text", "Mine",
+    {request, makeId: () => ids.shift()});
+  return {posts, result};
+}
+
+test("Z58 recognizes a committed reply by message ID after a 409 without sending it again", async () => {
+  const saved = {...text, messages: [...text.messages, msg("reply", "Mine")]};
+  const {posts, result} = await conflictingReply({...raw, commentRevision: 10, threads: [saved]});
+  assert.equal(result.posted, true);
+  assert.equal(posts.length, 1);
+  assert.deepEqual(result.view.threads[0].messages, saved.messages);
+});
+
+test("Z58 leaves a failed reply in place when the readback cannot safely refresh its discussion", async () => {
+  for (const view of [raw, null, {...raw, commentRevision: 10, documentRevision: 5},
+    {...raw, commentRevision: 10, threads: [done]}]) {
+    const {posts, result} = await conflictingReply(view);
+    assert.equal(posts.length, 1);
+    assert.equal(result.posted, false);
+    assert.equal(result.view, undefined, "keep the original composer available");
+  }
 });
 
 function fakeNode(tag) {

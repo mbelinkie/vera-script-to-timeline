@@ -28,6 +28,7 @@ function mountDiscussion(ctx) {
   const { document } = ctx;
   const saved = ctx.savedProject;
   const drafts = new Map();
+  const failedReplies = new Map();
   let openId = null, node = null, place = null, sending = false;
   const panel = () => ctx.requireSlot("sidePanel");
   const list = () => panel().querySelector(':scope > [data-df-lift="z45-comments-list"]');
@@ -44,7 +45,17 @@ function mountDiscussion(ctx) {
     clear();
     const view = openId && discussionView(saved.commentDiscussions.view, saved.head, openId);
     if (!view) { openId = null; return; }
-    node = renderDiscussion(document, ctx.viewport(), view, drafts.get(openId)?.text ?? "");
+    const draft = drafts.get(openId);
+    node = renderDiscussion(document, ctx.viewport(), view, draft?.text ?? "");
+    const failed = failedReplies.get(openId);
+    if (failed) {
+      const alert = document.createElement("div");
+      alert.setAttribute("role", "alert");
+      // Keep an intervening edit in the composer and the failed text available to copy.
+      alert.textContent = failed === draft ? "Couldn’t post your reply. Please try again." :
+        "Couldn’t post this reply: " + failed.text;
+      node.querySelector("[data-cmt-composer]").before(alert);
+    }
     node.setAttribute("data-z58-discussion", "");
     // The discussion takes the list's place under the title row (r36 `cmVDisc`).
     list()?.setAttribute("data-z58-hidden", "");
@@ -73,7 +84,10 @@ function mountDiscussion(ctx) {
     try {
       const result = await postReply(saved, id, draft.text);
       // An input event creates a new draft, even if the author retypes the same text.
-      if (result.posted && drafts.get(id) === draft) drafts.delete(id);
+      if (result.posted) {
+        failedReplies.delete(id);
+        if (drafts.get(id) === draft) drafts.delete(id);
+      } else failedReplies.set(id, draft);
       if (result.view) {
         saved.commentDiscussions = result.discussions;
         saved.commentPanelView = result.panelView;
@@ -93,11 +107,20 @@ function mountDiscussion(ctx) {
     const name = control(event.target);
     if (name === "data-cmt-close") back();
     else if (name === "data-cmt-post") void post();
-    else if (name === "data-cmt-discard") { drafts.delete(openId); redraw("data-cmt-composer"); }
+    else if (name === "data-cmt-discard") {
+      drafts.delete(openId);
+      failedReplies.delete(openId);
+      redraw("data-cmt-composer");
+    }
   };
   const input = event => {
     if (control(event.target) !== "data-cmt-composer") return;
-    const had = !!(drafts.get(openId)?.text ?? "").trim();
+    const previous = drafts.get(openId);
+    const had = !!previous?.text.trim();
+    if (previous && failedReplies.get(openId) === previous) {
+      failedReplies.delete(openId);
+      node.querySelector('[role="alert"]')?.remove();
+    }
     drafts.set(openId, { text: event.target.value });
     // Post turns gold and Discard draft appears once there is something to post.
     if (had !== !!event.target.value.trim()) redraw("data-cmt-composer");
