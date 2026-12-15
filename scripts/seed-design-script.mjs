@@ -750,21 +750,37 @@ export async function startHost(env = {}) {
   const secrets = env.VERA_FIDELITY_PEOPLE ? await mkdtemp(path.join(os.tmpdir(), "vera-df03-people-")) : null;
   if (secrets) env = { ...env, VERA_FIDELITY_PEOPLE_FILE: path.join(secrets, "people.json") };
   if (secrets) env.VERA_FIDELITY_ACCOUNT_FILE = path.join(secrets, "account.json");
+  if (secrets && env.VERA_FIDELITY_VIEWER === "1") env.VERA_FIDELITY_VIEWER_FILE = path.join(secrets, "viewer.json");
   const child = spawn(process.execPath, ["--import", "tsx", "packages/project-service-host/test/fidelity-app-host.ts"], {
     cwd: ROOT, stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, ...env },
   });
   const lines = readline.createInterface({ input: child.stdout });
-  const ready = await new Promise((resolve, reject) => {
-    child.once("exit", (code) => reject(new Error(`the fidelity host exited (${code})`)));
-    lines.on("line", (line) => {
-      if (line.startsWith("FIDELITY_APP_READY ")) resolve(JSON.parse(line.slice("FIDELITY_APP_READY ".length)));
-    });
+  const exited = new Promise(resolve => {
+    child.once("close", resolve);
   });
-  let people;
-  if (secrets) {
-    ready.account = JSON.parse(await readFile(env.VERA_FIDELITY_ACCOUNT_FILE, "utf8"));
-    people = JSON.parse(await readFile(env.VERA_FIDELITY_PEOPLE_FILE, "utf8"));
-    await rm(secrets, { recursive: true, force: true });
+  const stop = async () => { child.stdin.end(); await exited; };
+  let ready, people;
+  try {
+    ready = await new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", (code) => reject(new Error(`the fidelity host exited (${code})`)));
+      lines.on("line", (line) => {
+        if (line.startsWith("FIDELITY_APP_READY ")) {
+          try { resolve(JSON.parse(line.slice("FIDELITY_APP_READY ".length))); }
+          catch { reject(new Error("invalid fidelity host readiness receipt")); }
+        }
+      });
+    });
+    if (secrets) {
+      ready.account = JSON.parse(await readFile(env.VERA_FIDELITY_ACCOUNT_FILE, "utf8"));
+      people = JSON.parse(await readFile(env.VERA_FIDELITY_PEOPLE_FILE, "utf8"));
+      if (env.VERA_FIDELITY_VIEWER_FILE) ready.viewer = JSON.parse(await readFile(env.VERA_FIDELITY_VIEWER_FILE, "utf8"));
+    }
+  } catch (error) {
+    await stop();
+    throw error;
+  } finally {
+    if (secrets) await rm(secrets, { recursive: true, force: true });
   }
   // F11: set the host's fixture clock and wait until it answers.
   const clock = (at) => new Promise((resolve, reject) => {
@@ -780,7 +796,7 @@ export async function startHost(env = {}) {
     lines.on("line", listen);
     child.stdin.write(`CLOCK ${at}\n`);
   });
-  return { ...ready, ...(people ? { people } : {}), clock, stop: () => child.stdin.end() };
+  return { ...ready, ...(people ? { people } : {}), clock, stop };
 }
 
 function option(argv, name) {
@@ -788,7 +804,18 @@ function option(argv, name) {
   return index >= 0 ? argv[index + 1] : undefined;
 }
 
-export async function main(argv, { afterSeed } = {}) {
+// Never reuse the producer context or export the raw fixture cookie.
+export async function accountStorage(browser, account) {
+  const context = await browser.newContext();
+  try {
+    await context.addCookies([{ name: "qa_account", value: account.cookie,
+      url: account.origin, httpOnly: true, sameSite: "Strict" }]);
+    return { origin: account.origin, storageState: await context.storageState(),
+      ...(account.actorId ? { actorId: account.actorId } : {}) };
+  } finally { await context.close(); }
+}
+
+export async function main(argv, { afterSeed, viewer: wantViewer = false } = {}) {
   const seed = JSON.parse(await readFile(SEED_FILE, "utf8"));
   const useStandin = argv.includes("--research-standin");
   let researchUrl = option(argv, "--research-url");
@@ -836,7 +863,7 @@ export async function main(argv, { afterSeed } = {}) {
     }
     host = argv.includes("--start-host")
       ? await startHost({ VERA_FIDELITY_PEOPLE: Object.keys(seed.people.members).join(","),
-        ...(timedRun ? { VERA_FIDELITY_CLOCK: "1" } : {}), ...mediaEnv,
+        ...(timedRun ? { VERA_FIDELITY_CLOCK: "1" } : {}), ...(wantViewer ? { VERA_FIDELITY_VIEWER: "1" } : {}), ...mediaEnv,
         ...(researchUrl ? { VERA_RESEARCH_URL: researchUrl, VERA_RESEARCH_BEARER: researchBearer("alex") } : {}) })
       : null;
     const origin = host?.origin ?? option(argv, "--origin");
@@ -952,16 +979,15 @@ export async function main(argv, { afterSeed } = {}) {
     const inventoryOut = option(argv, "--inventory");
     if (inventoryOut) await writeFile(inventoryOut, `${inventoryMarkdown(lines)}\n`);
     report.inventory = lines;
-    let account;
-    if (afterSeed && host?.account) {
-      const context = await browser.newContext();
-      try {
-        await context.addCookies([{ name: "qa_account", value: host.account.cookie,
-          url: host.account.origin, httpOnly: true, sameSite: "Strict" }]);
-        account = { origin: host.account.origin, storageState: await context.storageState() };
-      } finally { await context.close(); }
+    // Grant the opt-in Viewer through the enrolled producer, after the unchanged seed inventory.
+    let account, viewer;
+    if (afterSeed && host?.account) account = await accountStorage(browser, host.account);
+    if (afterSeed && wantViewer) {
+      invariant(host?.viewer, "the seed needs a separate Viewer account");
+      await session.request(`/authoring/projects/${projectId}/members/${host.viewer.actorId}`, "PATCH", { role: "viewer" });
+      viewer = await accountStorage(browser, host.viewer);
     }
-    if (afterSeed) await afterSeed({ page, origin, projectId, saved: savedBack, report, account,
+    if (afterSeed) await afterSeed({ page, origin, projectId, saved: savedBack, report, account, viewer,
       readSaved: () => session.request(`/authoring/projects/${projectId}/document`) });
     const documentOut = option(argv, "--document");
     if (documentOut) await writeFile(documentOut, `${JSON.stringify(savedBack.document, null, 2)}\n`);
@@ -975,7 +1001,7 @@ export async function main(argv, { afterSeed } = {}) {
     return report;
   } finally {
     await browser?.close();
-    host?.stop();
+    await host?.stop();
     await research?.close();
     if (work && !process.env.VERA_DF03_KEEP_WORK) await rm(work, { recursive: true, force: true });
   }

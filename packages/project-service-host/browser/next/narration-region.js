@@ -72,8 +72,11 @@ export function createNarrationRow(document, row, viewport, template = defaultTe
     const wrapper = part(paths[kind][1], {});
     const leaf = part(path, token ? { [path + ":data-w"]: token.id } : { [path + ":data-w"]: "" });
     if (!token) leaf.removeAttribute("data-w");
+    // r36 holds a run's text one span below the word span (word > text span > text).
+    const inner = part(path + ".0", {});
     const node = document.createTextNode(texts[0]);
-    leaf.append(node);
+    inner.append(node);
+    leaf.append(inner);
     wrapper.append(leaf);
     let gapNode = null;
     if (texts[1]) {
@@ -82,7 +85,7 @@ export function createNarrationRow(document, row, viewport, template = defaultTe
       gap.append(gapNode);
       wrapper.append(gap);
     }
-    return { kind, start, end, wrapper, node, gapNode, leaf, token };
+    return { kind, start, end, wrapper, node, gapNode, leaf, inner, token };
   };
   let chunk, chunkKind, offset = 0;
   for (const word of narrationWords(runs)) {
@@ -130,7 +133,7 @@ export function verifyWords(prose,row) {
 // typed stretch sits between an unchanged head and tail: words in the head
 // keep their place, words in the tail shift by the length change.
 function spot(state,piece,a,b) {
-  if (piece.node.parentElement !== piece.leaf) return null;
+  if (piece.node.parentElement !== piece.inner || piece.inner.parentElement !== piece.leaf) return null;
   const saved = state.text.slice(piece.start,piece.end), now = piece.node.textContent;
   const local = [a - piece.start, b - piece.start];
   if (saved === now) return local;
