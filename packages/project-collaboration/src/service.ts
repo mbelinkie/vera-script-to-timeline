@@ -12,7 +12,6 @@ import {
 } from "@vera/project-authorization";
 import {
   checkedDocument,
-  assertFrozenYouTubePresentationsOnPut,
   ProjectDocumentError,
   ProjectDocumentInputError,
   requireUuid,
@@ -449,22 +448,29 @@ export class ProjectCollaborationService {
       stamped.liveContentHash = sha256CanonicalJson(stamped);
       let storable = true;
       try {
-        const checked = checkedDocument(stamped, projectId, basis.documentId);
-        assertFrozenYouTubePresentationsOnPut(basis.document, checked.document);
+        checkedDocument(stamped, projectId, basis.documentId);
       } catch (error) {
-        if (error instanceof ProjectDocumentError && error.status === 409 &&
-            (error.metadata?.operationCode === "YOUTUBE_PRESENTATION_PIN_IMMUTABLE" ||
-             error.metadata?.operationCode === "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED")) {
-          problems.push({ code: String(error.metadata.operationCode),
-            message: "The merged script changes a saved YouTube presentation without verified evidence. Restore the saved presentation before saving." });
-        } else if (!(error instanceof ProjectDocumentInputError)) throw error;
+        if (!(error instanceof ProjectDocumentInputError)) throw error;
         storable = false;
       }
       if (storable) {
-        const receipt = await this.documents.commitLiveDocument(db, projectId, room.lastActor, room.documentRevision, stamped);
-        room.documentRevision = documentRevision = receipt.revision;
-        room.documentDigest = receipt.digest;
-      } else {
+        try {
+          // The document service checks both the locked head and verified
+          // history before writing anything. Use that same authoritative
+          // decision here rather than a head-only duplicate of the guard.
+          const receipt = await this.documents.commitLiveDocument(db, projectId, room.lastActor, room.documentRevision, stamped);
+          room.documentRevision = documentRevision = receipt.revision;
+          room.documentDigest = receipt.digest;
+        } catch (error) {
+          if (!(error instanceof ProjectDocumentError) || error.status !== 409 ||
+              (error.metadata?.operationCode !== "YOUTUBE_PRESENTATION_PIN_IMMUTABLE" &&
+               error.metadata?.operationCode !== "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED")) throw error;
+          problems.push({ code: String(error.metadata.operationCode),
+            message: "The merged script changes a saved YouTube presentation without verified evidence. Restore the saved presentation before saving." });
+          storable = false;
+        }
+      }
+      if (!storable) {
         const found = diagnosticsFor(stamped);
         problems.push(...(found.length ? found : [{ code: "SCRIPT_UNSTORABLE", message: "The merged script cannot be saved yet." }]));
       }

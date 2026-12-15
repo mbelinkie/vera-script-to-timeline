@@ -413,9 +413,21 @@ export function assertNoNewYouTubePresentations(document: ScriptDocumentV2): voi
   }
 }
 
+/** Fingerprint the exact owner, including its Research source. A present owner
+ * without a presentation is distinct from an absent owner. */
+export function youtubePresentationOwnerFingerprint(document: ScriptDocumentV2, payloadId: string): string | undefined {
+  const owner = presentationOwners(document).get(payloadId.toLowerCase());
+  return owner === undefined ? undefined : fingerprint(owner);
+}
+
 /** Ordinary PUT/live ingress can move, trim and copy verified presentation state.
- * Neither is a trusted source of new authored data. */
-export function assertFrozenYouTubePresentationsOnPut(previous: ScriptDocumentV2, next: ScriptDocumentV2): void {
+ * An absent owner may also return exactly as last saved (ordinary deletion Undo).
+ * Neither ingress is a trusted source of new authored data. The history reader
+ * must be server-owned and scoped to this document's verified saved revisions. */
+export async function assertFrozenYouTubePresentationsOnPut(
+  previous: ScriptDocumentV2, next: ScriptDocumentV2,
+  lastSavedOwner: (payloadId: string) => Promise<string | undefined>,
+): Promise<void> {
   const before = presentationOwners(previous);
   const after = presentationOwners(next);
   const copies = new Set([...before.values()].flatMap(owner => owner.state ?
@@ -431,8 +443,16 @@ export function assertFrozenYouTubePresentationsOnPut(previous: ScriptDocumentV2
           fingerprint(old.state.template) !== fingerprint(owner.state.template) ||
           fingerprint(old.source) !== fingerprint(owner.source)) refuse("YOUTUBE_PRESENTATION_PIN_IMMUTABLE");
       if (fingerprint(old.state) !== fingerprint(owner.state)) refuse("YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED");
-    } else if (owner.state && (old || !copies.has(presentationCopyFingerprint(owner.state, owner.source)))) {
-      refuse("YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED");
+    } else if (owner.state) {
+      if (old) refuse("YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED");
+      const historical = await lastSavedOwner(id);
+      // A previously used identity is not a new copy. Never let a different
+      // placement's copy fingerprint authorize replacing its historical state.
+      if (historical !== undefined) {
+        if (historical !== fingerprint(owner)) refuse("YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED");
+      } else if (!copies.has(presentationCopyFingerprint(owner.state, owner.source))) {
+        refuse("YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED");
+      }
     }
   }
 }

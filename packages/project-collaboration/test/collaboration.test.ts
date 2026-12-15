@@ -2,6 +2,8 @@ import { randomUUID } from "node:crypto";
 
 import type { NarrationBlockV2, ScriptDocumentV2, SupportingItemV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { ProjectDocumentError } from "@vera/project-documents";
+import { findYouTubePresentationOwnerV2 } from "@vera/contracts/authoring-v2";
+import { presentationTimeBase } from "@vera/contracts/research-presentation-timing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 
@@ -981,6 +983,70 @@ describe("live collaboration", () => {
       Y.encodeStateAsUpdate(forged, vector), session.status.restoreRevision ?? 0))
       .rejects.toMatchObject({ code: "client_identity_conflict" });
     expect(a.read().forged).toBeUndefined();
+  });
+
+  it("materializes Undo and Redo of a deleted saved YouTube placement", async () => {
+    const h = await harness(["hello world"]);
+    try {
+      const before = await h.documents.getDocument(h.projectId, h.owner);
+      const seed = structuredClone(before.document);
+      const clip = researchOccurrence(990200);
+      seed.activeDraft.blocks.push(clip);
+      await h.documents.putDocument(h.projectId, h.owner, {
+        expectedRevision: before.revision, clientMutationId: randomUUID(), document: seed,
+      });
+      const head = await h.documents.getDocument(h.projectId, h.owner);
+      const placement = findYouTubePresentationOwnerV2(head.document, clip.id, clip.payload.payloadId)!;
+      const hash = "sha256:" + "a".repeat(64);
+      const t = (numerator: number, denominator = 1) => ({ numerator, denominator });
+      const track = { transcriptVersionId: "synthetic-v4", trackId: researchId(710005), trackVersion: 4 };
+      await h.documents.saveYouTubePresentation(h.projectId, h.owner, {
+        expectedRevision: head.revision, expectedDigest: head.digest,
+        expectedRowEditRevision: head.document.rowEditRevision ?? 0, clientMutationId: randomUUID(),
+        command: { kind: "edit_youtube_presentation", rowId: clip.id, payloadId: clip.payload.payloadId,
+          expectedRowVersion: placement.row.version, expectedSequenceVersion: null, expectedSlotVersion: null,
+          edit: { kind: "set_enabled", enabled: true } },
+        evidence: { documentId: head.document.id, rowEditRevision: head.document.rowEditRevision ?? 0,
+          rowId: clip.id, payloadId: clip.payload.payloadId, rowVersion: placement.row.version,
+          sequenceVersion: null, slotVersion: null, researchClip: placement.researchClip,
+          frameBinding: placement.frameBinding!, selectedSourceRange: placement.selectedSourceRange!,
+          capture: { captureId: researchId(990001), revisionId: researchId(990002), rasterDigest: hash },
+          template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash },
+          timing: { status: "word", sourceTrackRole: "original", sourceBasis: presentationTimeBase({
+            ...track, firstFrame: t(1), frameDuration: t(1, 24), frameCount: 108,
+            words: [{ tokenId: "a", segmentId: "one", text: "first", startMs: 1100, endMs: 1200 }],
+          }, t(0), placement.selectedSourceRange!) } },
+      });
+      const saved = await h.documents.getDocument(h.projectId, h.owner);
+      const savedClip = saved.document.activeDraft.blocks.find(row => row.id === clip.id);
+      expect(savedClip).toMatchObject({ payload: { youtubePresentation: { enabled: true } } });
+      const a = client();
+      const la = await link(h.hub, h.projectId, h.owner, a);
+      await settle(la);
+      a.change(root => {
+        const document = (root as unknown as { document: ScriptDocumentV2 }).document;
+        document.activeDraft.blocks = document.activeDraft.blocks.filter(row => row.id !== clip.id);
+      });
+      await settle(la);
+      const deleted = await h.documents.getDocument(h.projectId, h.owner);
+      expect(deleted.document.activeDraft.blocks.some(row => row.id === clip.id)).toBe(false);
+      a.undo();
+      await settle(la);
+      expect((await h.collaboration.flush(h.projectId))?.materialization).toBe("current");
+      const restored = await h.documents.getDocument(h.projectId, h.owner);
+      expect(restored.revision).toBeGreaterThan(deleted.revision);
+      expect(restored.document.activeDraft.blocks.find(row => row.id === clip.id)).toEqual(savedClip);
+      a.redo();
+      await settle(la);
+      expect((await h.collaboration.flush(h.projectId))?.materialization).toBe("current");
+      expect((await h.documents.getDocument(h.projectId, h.owner)).document.activeDraft.blocks
+        .some(row => row.id === clip.id)).toBe(false);
+      a.undo();
+      await settle(la);
+      expect((await h.collaboration.flush(h.projectId))?.materialization).toBe("current");
+      expect((await h.documents.getDocument(h.projectId, h.owner)).document.activeDraft.blocks
+        .find(row => row.id === clip.id)).toEqual(savedClip);
+    } finally { await h.hub.close(); }
   });
 
   it("keeps an unverified live presentation unstorable and recovers after correction", async () => {

@@ -617,4 +617,22 @@ it("persists three independently verified YouTube gestures, refuses raw writes a
     .toEqual({ ...placement.payload.youtubePresentation, enabled: false });
   await service.restoreCheckpoint(projectId, owner, checkpointId, { expectedRevision: disabled.revision, clientMutationId: randomUUID() });
   expect((await reopened.getDocument(projectId, owner)).document).toEqual(head.document);
+  // Ordinary deletion/Undo is not a whole-document checkpoint restore.
+  const restored = await reopened.getDocument(projectId, owner);
+  const deleted = structuredClone(restored.document);
+  deleted.activeDraft.blocks = deleted.activeDraft.blocks.filter(block => block.id !== rows[0]!.id);
+  await service.putDocument(projectId, owner, { expectedRevision: restored.revision,
+    clientMutationId: randomUUID(), document: deleted });
+  const afterDelete = await service.getDocument(projectId, owner);
+  const forged = structuredClone(restored.document);
+  findYouTubePresentationOwnerV2(forged, rows[0]!.id, rows[0]!.payload.payloadId)!
+    .payload.youtubePresentation!.frames[0]!.crop.x = 17;
+  await expect(service.putDocument(projectId, owner, { expectedRevision: afterDelete.revision,
+    clientMutationId: randomUUID(), document: forged })).rejects.toMatchObject({
+    status: 409, metadata: { operationCode: "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED" },
+  });
+  expect(await service.getDocument(projectId, owner)).toEqual(afterDelete);
+  await service.putDocument(projectId, owner, { expectedRevision: afterDelete.revision,
+    clientMutationId: randomUUID(), document: restored.document });
+  expect((await reopened.getDocument(projectId, owner)).document).toEqual(restored.document);
 });

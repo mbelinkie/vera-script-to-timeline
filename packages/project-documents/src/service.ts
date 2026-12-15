@@ -17,6 +17,7 @@ import {
 import {
   assertFrozenQuotePinsOnPut,
   assertFrozenYouTubePresentationsOnPut,
+  youtubePresentationOwnerFingerprint,
   assertNoNewYouTubePresentations,
   checkedDocument,
   checkedSettings,
@@ -842,6 +843,29 @@ export class ProjectDocumentService {
     return verifiedIdeas(projectId, current.document_id, head.rows[0]);
   }
 
+  /** Find the most recent actual owner before the locked head. Text search is
+   * only a candidate filter; the typed, digest-verified revision decides identity.
+   * Page candidates so an absent or forged identity cannot load all history at once. */
+  private async lastSavedYouTubeOwner(db: SqlClient, projectId: string, documentId: string,
+    beforeRevision: number, payloadId: string): Promise<string | undefined> {
+    let before = beforeRevision;
+    for (;;) {
+      const result = await db.query<RevisionRow>(
+        "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+          " WHERE r.project_id=$1 AND r.document_id=$2 AND r.revision < $3" +
+          " AND strpos(lower(r.document_json), $4) > 0 ORDER BY r.revision DESC LIMIT 16",
+        [projectId, documentId, before, payloadId],
+      );
+      for (const row of result.rows) {
+        const saved = verifiedRevision(projectId, row);
+        const owner = youtubePresentationOwnerFingerprint(saved.document, payloadId);
+        if (owner !== undefined) return owner;
+        before = saved.revision;
+      }
+      if (result.rows.length < 16) return undefined;
+    }
+  }
+
   /** Append a new immutable revision before CAS, all in the caller's authorized transaction. */
   private async appendDocumentHead(
     db: SqlClient, projectId: string, current: HeadRow, previousDocument: ScriptDocumentV2,
@@ -852,7 +876,8 @@ export class ProjectDocumentService {
   ): Promise<MutationReceipt> {
     if (!restore) {
       assertFrozenQuotePinsOnPut(previousDocument, next.document);
-      if (!trustedPresentationEdit) assertFrozenYouTubePresentationsOnPut(previousDocument, next.document);
+      if (!trustedPresentationEdit) await assertFrozenYouTubePresentationsOnPut(previousDocument, next.document,
+        payloadId => this.lastSavedYouTubeOwner(db, projectId, current.document_id, expected, payloadId));
     }
     if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Revision exhausted.");
     const revision = expected + 1;
