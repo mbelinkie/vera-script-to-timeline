@@ -516,7 +516,7 @@ export function validateRegionMap(map, references, book = { states: [] }) {
       invariant(allowed.includes(viewport), `${label}: ${reference.id} was not designed at ${viewport}`);
     }
     invariant(region.design && typeof region.design === "object", `${label}: needs a design side`);
-    for (const step of region.design.setup ?? []) validateStep(`${label} design setup`, step);
+    for (const step of region.design.setup ?? []) validateStep(`${label} design setup`, step, region.design.selector);
     if (region.state !== undefined) {
       const state = states.get(region.state);
       invariant(state, `${label}: unknown state ${region.state}`);
@@ -530,6 +530,9 @@ export function validateRegionMap(map, references, book = { states: [] }) {
     }
     if (region.app !== null) {
       invariant(region.app && typeof region.app.state === "string", `${label}: app side needs a state (or null)`);
+      for (const step of region.app.setup ?? []) {
+        if (step.action === "reveal") validateStep(`${label} app setup`, step, region.app.selector);
+      }
     }
     if (region.status === "locked") {
       invariant(region.app !== null, `${label}: a locked region must have an app side`);
@@ -546,7 +549,16 @@ export function validateRegionMap(map, references, book = { states: [] }) {
   return map;
 }
 
-function validateStep(label, step) {
+function validateStep(label, step, revealSelector) {
+  // Only an explicit standalone region setup may reveal its own whole crop.
+  // No arbitrary DOM action, alternate target, or route/state-book behavior.
+  if (step?.action === "reveal" && revealSelector) {
+    invariant(step.target?.selector === revealSelector && Object.keys(step.target).length === 1
+      && step.design === undefined && step.app === undefined, `${label}: reveal needs the exact region selector`);
+    invariant(step.center === undefined || step.center === true, `${label}: reveal center must be true when present`);
+    if (step.viewport) invariant(Object.hasOwn(VIEWPORTS, step.viewport), `${label}: unknown viewport ${step.viewport}`);
+    return;
+  }
   invariant(ROUTE_ACTIONS.has(step?.action), `${label}: unknown action ${step?.action}`);
   if (step.viewport) invariant(Object.hasOwn(VIEWPORTS, step.viewport), `${label}: unknown viewport ${step.viewport}`);
   if (step.action === "press") invariant(typeof step.key === "string", `${label}: press needs a key`);

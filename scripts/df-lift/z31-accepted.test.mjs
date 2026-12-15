@@ -5,7 +5,7 @@
 // locking a z31 region fails here first.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { exceptionsFor, loadFidelityInputs } from "../visual-fidelity.mjs";
+import { compareRgba, exceptionsFor, loadFidelityInputs, maskRectangles } from "../visual-fidelity.mjs";
 
 const APPROVAL = "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690";
 const NRQ30 = "s03.dfz-z31-nrq30.default";
@@ -64,16 +64,17 @@ test("the masks cover only the picture and the headline", () => {
 });
 
 // CI run 48770785934. The size alone never excuses a pixel or a structural difference.
+const pairs = [
+  ["fpr1.default", "1024x768", 226, 140, 233],
+  ["fpr2.default", "1024x768", 226, 163, 233],
+  ["fpr3.default", "1024x768", 226, 163, 233],
+  ["nrq30.default", "1024x768", 204, 143, 126],
+  ["fpr1.default", "1280x800", 297, 132, 248],
+  ["fpr2.default", "1280x800", 297, 155, 248],
+  ["fpr3.default", "1280x800", 297, 155, 248],
+];
+
 test("approved card heights are directional and scoped to the measured viewport", () => {
-  const pairs = [
-    ["fpr1.default", "1024x768", 226, 140, 233],
-    ["fpr2.default", "1024x768", 226, 163, 233],
-    ["fpr3.default", "1024x768", 226, 163, 233],
-    ["nrq30.default", "1024x768", 204, 143, 126],
-    ["fpr1.default", "1280x800", 297, 132, 248],
-    ["fpr2.default", "1280x800", 297, 155, 248],
-    ["fpr3.default", "1280x800", 297, 155, 248],
-  ];
   assert.equal(all.length, z31.length + pairs.length);
   for (const [card, viewport, width, design, app] of pairs) {
     const id = "z31-size-" + card + "-" + viewport;
@@ -88,3 +89,39 @@ test("approved card heights are directional and scoped to the measured viewport"
     assert.deepEqual(allowed.sizes, [{ design: [width, design], app: [width, app] }]);
   }
 });
+
+// Use the actual configured exceptions and the same mask/comparison sequence
+// as the fidelity capture. These synthetic images are not visual evidence.
+const image = (width, height) => ({ width, height, data: new Uint8Array(width * height * 4) });
+
+for (const [card, viewport, width, designHeight, appHeight] of pairs) {
+  test(`${card} ${viewport}: exact size does not excuse strips or corner pixels`, () => {
+    const region = "s03.dfz-z31-" + card;
+    const { sizes, rectangles } = exceptionsFor(inputs.exceptions, region, viewport);
+    const compare = (design, app) => compareRgba(maskRectangles(design, rectangles),
+      maskRectangles(app, rectangles), { sizes, rectangles });
+    const design = image(width, designHeight);
+    const app = image(width, appHeight);
+    const strip = width * Math.abs(appHeight - designHeight);
+    const exact = compare(design, app);
+    assert.equal(exact.geometryMatch, true);
+    assert.deepEqual(exact.acceptedSize, { design: [width, designHeight], app: [width, appHeight] });
+    assert.equal(exact.changedPixels, strip);
+    assert.equal(exact.pixelIdentical, false);
+
+    // RGB changes in the two top corners remain unapproved, not masked.
+    app.data[0] = 1;
+    app.data[(width - 1) * 4] = 1;
+    const corners = compare(design, app);
+    assert.equal(corners.changedPixels, strip + 2);
+    assert.equal(corners.pixelIdentical, false);
+
+    assert.equal(compare(design, image(width, appHeight + 1)).geometryMatch, false);
+    assert.equal(compare(design, image(width + 1, appHeight)).geometryMatch, false);
+    assert.equal(compare(image(width, designHeight + 1), app).geometryMatch, false);
+    assert.equal(compare(app, design).geometryMatch, false);
+    const otherViewport = viewport === "1280x800" ? "1024x768" : "1280x800";
+    const other = exceptionsFor(inputs.exceptions, region, otherViewport);
+    assert.equal(compareRgba(design, app, other).geometryMatch, false);
+  });
+}

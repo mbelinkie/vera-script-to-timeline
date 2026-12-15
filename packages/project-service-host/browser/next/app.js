@@ -46,11 +46,17 @@ async function start() {
   }
   let scriptWriter;
   try {
-    await loadStyles(document, runtime.prepare());
-    if (projectId === null) return;
+    // The region CSS and the project session are independent requests: start both,
+    // and let nothing read or mount until the CSS has settled (a failure still fails closed).
+    const styles = loadStyles(document, runtime.prepare());
+    styles.catch(() => {});
+    if (projectId === null) { await styles; return; }
     let proof = "";
     try { proof = localStorage.getItem("vera.authoring.sessionProof") ?? ""; } catch { /* Account mode does not need local storage. */ }
-    const { savedProject: { pictureHeaders, ...project }, get } = await readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
+    const sessionRead = readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
+    sessionRead.catch(() => {});
+    await styles;
+    const { savedProject: { pictureHeaders, ...project }, get } = await sessionRead;
     await runtime.readRegions(project, get);
     pictures = createCardPictures({ headers: pictureHeaders });
     requestHeaders = { ...pictureHeaders };

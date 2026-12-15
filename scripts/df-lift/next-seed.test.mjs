@@ -184,7 +184,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         const url = origin + "/next/?project=" + projectId;
 
         const ctx = { next, page, origin, url, projectId, saved, report, inputs,
-          browser, server, staged, evidence, requests, frames, responses, frame, viewer, readSaved };
+          browser, server, staged, evidence, requests, frames, responses, frame, account, viewer, readSaved };
         for (const [viewport, { width, height }] of Object.entries(VIEWPORTS)) {
           const size = { width, height };
           await next.setViewportSize({ width, height });
