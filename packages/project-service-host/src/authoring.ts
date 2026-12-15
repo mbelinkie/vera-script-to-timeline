@@ -1027,7 +1027,8 @@ export function createAuthoringHandler(
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
     const isProblemReport = reportsProblem && request.method === "POST";
     const allowed = historyRoute || accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
-      (route && (request.method === "GET" || route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
+      (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
+        route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
       (BUILD_DISPLAY.test(path) && request.method === "GET" && request.body === null) ||
       (researchRoute && request.method === "GET" && request.body === null));
