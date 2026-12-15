@@ -52,6 +52,9 @@ it("loads only authorized saved metadata and narration through the real project 
     expect(withHeader.headerContext).toEqual({ mode: "local", role: "producer", memberCount:
       (await h.auth.listActiveProjectMembers(projectId, h.owner)).length });
     expect(withHeader.head).toEqual(before);
+    const verified = await readProjectSession(projectId, sessionProof, request, { includeHeaderContext: true });
+    expect(verified.actorId).toBe(h.owner.principalId);
+    expect(verified.savedProject).not.toHaveProperty("actorId");
     expect(request.mock.calls.slice(-2).map(([path]) => path)).toEqual([
       "/authoring/projects/" + projectId + "/access", "/authoring/projects/" + projectId + "/members",
     ]);
@@ -164,6 +167,7 @@ it("keeps optional header context fail-closed on malformed, foreign or refused a
     });
     const loaded = await readProject(projectId, "", request, { includeHeaderContext: true });
     expect(loaded.headerContext).toEqual({ mode: "account", role: null, memberCount: null });
+
     expect(loaded.head).toEqual(head);
     expect(request.mock.calls.some(([path]) => typeof path === "string" && path.endsWith("/members"))).toBe(false);
   }

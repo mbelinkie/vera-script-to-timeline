@@ -247,9 +247,10 @@ export async function handleResearchLibraryMedia(
     if (!isDeepStrictEqual(pin, await readCurrent())) throw new ResearchReadError(409, "The logged clip changed.");
     signal.throwIfAborted();
     if (bytes) return new Response(new Uint8Array(bytes), { headers: { ...headers,
+      "X-VERA-Library-Cut": binding.mediaReferenceId,
       "Content-Type": action === "frame" ? "image/png" : "video/mp4" } });
     return reply(200, {
-      clipId, clipVersion, totalFrames: binding.loggedEndFrame,
+      clipId, clipVersion, mediaReferenceId: binding.mediaReferenceId, totalFrames: binding.loggedEndFrame,
       frameRate: { numerator: rate.numerator, denominator: rate.denominator },
       transcriptTiming: transcriptTiming ? { precision: transcriptTiming.precision, entries: transcriptTiming.entries } : null,
     });

@@ -83,7 +83,7 @@ describe("authorized unplaced Library media", () => {
     const desc = await h.read({ ...identity, action: "describe" });
     expect(desc.status).toBe(200);
     expect(await desc.json()).toEqual({ clipId: identity.clipId, clipVersion: identity.clipVersion,
-      totalFrames: 96, frameRate: { numerator: 24000, denominator: 1001 }, transcriptTiming: null });
+      mediaReferenceId: "00000000-0000-4000-8000-000000000001", totalFrames: 96, frameRate: { numerator: 24000, denominator: 1001 }, transcriptTiming: null });
     for (const [body, bytes, mime] of [
       [{ action: "frame", frame: 95 }, png, "image/png"],
       [{ action: "preview", startFrame: 2, endFrame: 96 }, mp4, "video/mp4"],
@@ -91,6 +91,7 @@ describe("authorized unplaced Library media", () => {
       const result = await h.read({ ...identity, ...body });
       expect(result.status).toBe(200);
       expect(result.headers.get("content-type")).toBe(mime);
+      expect(result.headers.get("X-VERA-Library-Cut")).toBe("00000000-0000-4000-8000-000000000001");
       expect(result.headers.get("cache-control")).toBe("no-store");
       expect(result.headers.get("x-content-type-options")).toBe("nosniff");
       expect(result.headers.get("cross-origin-resource-policy")).toBe("same-origin");
