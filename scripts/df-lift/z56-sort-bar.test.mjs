@@ -278,7 +278,19 @@ test("chrome brackets the body, restores hidden nodes on dispose and reacquires 
     assert.ok(root.querySelectorAll("button").length);
     for (const button of root.querySelectorAll("button")) {
       assert.equal(button.getAttribute("data-z56-unwired"), "");
+      const fire = type => button.listeners.get(type)({ type, currentTarget: button });
+      assert.equal(button.getAttribute("aria-description"), null);
+      fire("pointerenter");
       assert.equal(button.getAttribute("aria-description"), "Not available yet");
+      fire("focus");
+      fire("pointerleave");
+      assert.equal(button.getAttribute("aria-description"), "Not available yet");
+      fire("blur");
+      assert.equal(button.getAttribute("aria-description"), null);
+      fire("focus");
+      assert.equal(button.getAttribute("aria-description"), "Not available yet");
+      fire("blur");
+      assert.equal(button.getAttribute("aria-description"), null);
       for (const [type, key] of [["click"], ["keydown", "Enter"], ["keyup", " "], ["keydown", "Tab"]]) {
         let prevented = false, stopped = false;
         root.listeners.get(type)({ type, key, target: button, preventDefault: () => { prevented = true; }, stopPropagation: () => { stopped = true; } });

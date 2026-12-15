@@ -87,7 +87,7 @@ async function assertInert(page) {
   assert.equal(page.url(), url);
 }
 
-// Phase 1 red contract; exercise the real chrome in final seeded acceptance.
+// Compare like interaction states as well as the complete return to rest.
 async function assertChromeInert(page, requests, frames, saved, pending = false) {
   const toolbar = page.locator("#next-sort-toolbar");
   const status = page.locator("#next-sort-status");
@@ -108,17 +108,22 @@ async function assertChromeInert(page, requests, frames, saved, pending = false)
     await page.mouse.move(0, 0);
     await control.evaluate(node => node.blur());
     assert.equal(await note(control), null);
+    assert.equal(await control.getAttribute("aria-description"), null);
     const count = [requests.length, frames.length];
     const chrome = [await toolbar.innerHTML(), await status.innerHTML()];
     await control.hover();
     assert.equal(await note(control), '"Not available yet"');
+    assert.equal(await control.getAttribute("aria-description"), "Not available yet");
+    const described = [await toolbar.innerHTML(), await status.innerHTML()];
     await control.click({ force: true });
+    assert.deepEqual([await toolbar.innerHTML(), await status.innerHTML()], described);
     await page.mouse.move(0, 0);
     await control.focus();
     await page.keyboard.press("Tab");
     await page.keyboard.press("Shift+Tab");
     assert.equal(await control.evaluate(node => document.activeElement === node), true);
     assert.equal(await note(control), '"Not available yet"');
+    assert.equal(await control.getAttribute("aria-description"), "Not available yet");
     await page.keyboard.press("Enter");
     await page.keyboard.press("Space");
     await settle();
@@ -126,6 +131,9 @@ async function assertChromeInert(page, requests, frames, saved, pending = false)
     assert.deepEqual([requests.length, frames.length], count);
     assert.equal(page.url(), address);
     assert.deepEqual(await receipt(), before);
+    assert.deepEqual([await toolbar.innerHTML(), await status.innerHTML()], described);
+    await control.evaluate(node => node.blur());
+    assert.equal(await control.getAttribute("aria-description"), null);
     assert.deepEqual([await toolbar.innerHTML(), await status.innerHTML()], chrome);
   }
 }

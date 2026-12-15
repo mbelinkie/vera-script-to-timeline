@@ -10,7 +10,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 26658efbe2ef90cbb49823cce6ddf2abddc74c08
           persist-credentials: false
       - uses: ./.github/actions/setup
         with:
@@ -39,9 +38,79 @@ jobs:
           name: sorting
           path: out/fidelity
           if-no-files-found: error
+      - name: Inspect frame geometry, computed shadows and real Viewer membership
+        if: always()
+        run: |
+          node --input-type=module <<'EOF'
+          import { chromium } from "playwright";
+          import assert from "node:assert/strict";
+          import { withSeed, enrolledContext, withViewerSession, assertReceipt } from "./scripts/df-lift/measure-seed.mjs";
+          import { loadFidelityInputs, stageDesign, designSideOf, REPOSITORY_ROOT, VIEWPORTS } from "./scripts/visual-fidelity.mjs";
+          import { openDesign, settle, startStaticServer, STAGING_ROOT, LAUNCH_ARGS } from "./scripts/visual-fidelity-capture.mjs";
+          import { stateHook } from "./scripts/df-lift/z56-sorting.measure-state.mjs";
+          const inputs = await loadFidelityInputs();
+          const design = inputs.references.designs.find(d => d.id === "s03-r36");
+          const staged = new Map([[design.id, await stageDesign(design, {stagingRoot: STAGING_ROOT})]]);
+          const snapshot = (page, side, regions) => page.evaluate(({ selectors, side }) => {
+            const boxes = {};
+            for (const selector of selectors) {
+              const n = document.querySelector(selector);
+              if (!n) continue;
+              const css = getComputedStyle(n), rect = n.getBoundingClientRect();
+              boxes[selector] = {x:rect.x, y:rect.y, w:rect.width, h:rect.height, display:css.display, shadow:css.boxShadow, overflow:css.overflow, background:css.backgroundColor, text: n.matches("[data-ostatusbar],[data-otoolbar]") ? n.innerText : undefined};
+            }
+            return boxes;
+          }, {side, selectors:[side==="app"?"#next-frame":"[data-frame]", "#next-footer", "[data-otoolbar]", "[data-ostatusbar]", "[data-oback]", "[data-oselmark]", ...regions.map(r=>r[side].selector)]});
+          await withSeed(async seed => {
+            const server = await startStaticServer(REPOSITORY_ROOT);
+            const browser = await chromium.launch({args:LAUNCH_ARGS});
+            try {
+              console.log("Chromium", browser.version());
+              const ctx = await enrolledContext(browser, seed.page);
+              for (const [viewport,size] of Object.entries(VIEWPORTS)) {
+                const app = await ctx.newPage();
+                await app.setViewportSize(size);
+                await app.goto(seed.origin+"/next/?project="+seed.projectId+"&z56-state=sorting");
+                await assertReceipt(app, seed.projectId, seed.saved);
+                await app.waitForLoadState("networkidle");
+                for (const state of ["s03.sorting","s03.sorting-pending"]) {
+                  const regions = inputs.regions.regions.filter(r=>stateHook.matches(r)&&r.state===state);
+                  const side = designSideOf(regions[0],inputs.states);
+                  const ref = await openDesign(browser,server,inputs.references,staged,side,viewport,"[data-frame]");
+                  await settle(ref.page,"[data-frame]");
+                  const plan = stateHook.plan(regions[0]), args = {page:app,viewport};
+                  await plan.setup?.(args);
+                  await plan.verify(args);
+                  console.log(viewport,state,"design", JSON.stringify(await snapshot(ref.page,"design",regions)));
+                  console.log(viewport,state,"app", JSON.stringify(await snapshot(app,"app",regions)));
+                  await plan.restore?.(args);
+                  await ref.context.close();
+                }
+                await app.close();
+              }
+              await ctx.close();
+              await withViewerSession(browser,seed,async ({context,origin})=>{
+                const viewer = await context.newPage();
+                for (const size of Object.values(VIEWPORTS)) {
+                  await viewer.setViewportSize(size);
+                  for (const query of ["","&z56-state=sorting"]) {
+                    await viewer.goto(origin+"/next/?project="+seed.projectId+query);
+                    const saved = await assertReceipt(viewer,seed.projectId,seed.saved);
+                    assert.equal(saved.headerContext.role,"viewer");
+                    assert.equal(await viewer.locator("[data-oback],[data-otosort],#next-sort-body,#next-sort-toolbar,#next-sort-status").count(),0);
+                  }
+                }
+                console.log("Viewer denied Sorting chrome at both sizes and URLs");
+              });
+            } finally { await browser.close(); await server.close(); }
+          },{viewer:true});
+          EOF
       - name: Seeded Sorting and row 2 acceptance
         if: always()
         run: npm run df:next-acceptance:only -- z56 z11
       - name: Recipe drift
         if: always()
         run: node scripts/df-lift/regenerate.mjs --region z56 --check
+      - name: Focused unit tests
+        if: always()
+        run: node --test scripts/df-lift/{z56-sort-bar,z56-sort-model,z11-row2,z11-library-counts,z11-selected-tab,measure}.test.mjs

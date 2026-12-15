@@ -138,9 +138,21 @@ export function mountSortChrome(document, viewport, delta) {
 // Buttons stay focusable, including aria-disabled ones. Block native and
 // delegated activation, without changing the captured enabled appearance.
 export function guardSortChrome(root) {
+  // The description belongs to the hover/focus hint. Keep it while either
+  // interaction is active, including when a pointer leaves a focused button.
+  const hints = new AbortController();
   for (const control of root.querySelectorAll("button")) {
     control.setAttribute("data-z56-unwired", "");
-    control.setAttribute("aria-description", "Not available yet");
+    let hovered = false, focused = false;
+    const describe = ({ type }) => {
+      if (type === "focus" || type === "blur") focused = type === "focus";
+      else hovered = type === "pointerenter";
+      if (hovered || focused) control.setAttribute("aria-description", "Not available yet");
+      else control.removeAttribute("aria-description");
+    };
+    for (const type of ["pointerenter", "pointerleave", "focus", "blur"]) {
+      control.addEventListener(type, describe, { signal: hints.signal });
+    }
   }
   const stop = event => {
     if (!event.target.closest?.("[data-z56-unwired]")) return;
@@ -149,7 +161,10 @@ export function guardSortChrome(root) {
     event.stopPropagation();
   };
   for (const name of ["click", "keydown", "keyup"]) root.addEventListener(name, stop);
-  return () => { for (const name of ["click", "keydown", "keyup"]) root.removeEventListener(name, stop); };
+  return () => {
+    hints.abort();
+    for (const name of ["click", "keydown", "keyup"]) root.removeEventListener(name, stop);
+  };
 }
 
 const markers = ["data-orow", "data-ogutter", "data-oselmark", "data-ohandle", "data-oslot", "data-obody", "data-otext",
