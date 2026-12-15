@@ -254,7 +254,7 @@ export function mountLibraryPlayer(ctx) {
         if (gesture) { gesture = null; state.model?.cancel(); draw(); clamp(); seek(position); }
         else close();
       } else if (event.key === " " && event.target === panel) { event.preventDefault(); togglePlayback(); }
-      else if ((event.target === panel || event.target === play) && ["ArrowLeft","ArrowRight","i","o"].includes(event.key.toLowerCase()) && state.model && !pending) {
+      else if ((event.target === panel || event.target === play) && ["arrowleft","arrowright","i","o"].includes(event.key.toLowerCase()) && state.model && !pending) {
         event.preventDefault();
         if (event.key.toLowerCase() === "i") { if (presented !== null) change("start", presented); }
         else if (event.key.toLowerCase() === "o") { if (presented !== null) change("end", presented + 1); }

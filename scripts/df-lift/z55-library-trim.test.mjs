@@ -127,3 +127,19 @@ test("completed gesture awaits fresh authorization; abandoned or replaced owner 
   assert.equal(storage.writes(),1);
   assert.deepEqual(createTrimModel(description,key,storage).range(),{start:0,end:5});
 });
+
+test("seed request recorder only admits exact read-only Library media POSTs", async () => {
+  const { isNextLibraryRead } = await import("./measure-seed.mjs");
+  const origin = "http://127.0.0.1:12345";
+  const body = { timelineProjectId: projectId, researchProjectId: card.projectId, clipId: card.clipId, clipVersion: 5 };
+  const request = (data, path = "/authoring/research-library-media", method = "POST") => ({
+    method: () => method, url: () => origin + path, postData: () => JSON.stringify(data),
+  });
+  for (const action of [{ action: "describe" }, { action: "frame", frame: 0 }, { action: "preview", startFrame: 2, endFrame: 3 }])
+    assert.equal(isNextLibraryRead(request({ ...body, ...action }), origin), true);
+  for (const action of [{ action: "commit" }, { action: "frame", frame: -1 }, { action: "preview", startFrame: 2, endFrame: 2 },
+    { action: "describe", binding: {} }, { action: "preview", startFrame: 2, endFrame: 3, mediaPath: "bad" }])
+    assert.equal(isNextLibraryRead(request({ ...body, ...action }), origin), false);
+  assert.equal(isNextLibraryRead(request({ ...body, action: "describe", clipId: "bad" }), origin), false);
+  assert.equal(isNextLibraryRead(request({ ...body, action: "describe" }, "/authoring/research-trim"), origin), false);
+});
