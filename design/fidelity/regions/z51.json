@@ -207,6 +207,198 @@
         ]
       },
       "note": "Change type… from the second row's first Still Image card: every other type (r36 \"vtype\")."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z51-selection.middle",
+      "state": "s03.selected-words-middle",
+      "design": {
+        "selector": "[data-cmt-selbar]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-cmt-selbar]"
+      },
+      "note": "Middle words; pending real seeded comparison."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z51-selection.start",
+      "state": "s03.selected-words-start",
+      "design": {
+        "selector": "[data-cmt-selbar]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-cmt-selbar]"
+      },
+      "note": "First words; pending real seeded comparison."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z51-selection.end",
+      "state": "s03.selected-words-end",
+      "design": {
+        "selector": "[data-cmt-selbar]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-cmt-selbar]"
+      },
+      "note": "Last words; pending real seeded comparison."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z51-selection.whole",
+      "state": "s03.selected-words-whole",
+      "design": {
+        "selector": "[data-cmt-selbar]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-cmt-selbar]"
+      },
+      "note": "Whole row; pending real seeded comparison."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z51-selection.role-viewer",
+      "state": "s03.selected-words-role-viewer",
+      "design": {
+        "selector": "[data-cmt-selbar]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-cmt-selbar]"
+      },
+      "note": "Viewer selected words; pending real seeded comparison."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z51-selection.invalid.role-viewer",
+      "state": "s03.selected-words-invalid",
+      "design": {
+        "selector": "[data-cmt-selbar]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-cmt-selbar]"
+      },
+      "note": "Cross-row selection in the reference Viewer; pending real seeded Viewer comparison."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z51-selection.menu",
+      "state": "s03.selected-words-menu",
+      "design": {
+        "selector": "[data-menu-pop]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-menu-pop]"
+      },
+      "note": "Selection visual menu; pending real seeded comparison."
+    },
+    {
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z51-selection.menu-single",
+      "state": "s03.selected-words-menu-single",
+      "design": {
+        "selector": "[data-menu-pop]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-menu-pop]"
+      },
+      "note": "Single word visual menu; pending real seeded comparison."
     }
   ]
 }

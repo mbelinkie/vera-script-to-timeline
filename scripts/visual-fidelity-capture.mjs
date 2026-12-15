@@ -16,6 +16,7 @@ import { pathToFileURL, URL } from "node:url";
 
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
+import { selectText } from "./df-lift/select-text.mjs";
 import { revealWhole } from "./df-lift/measure-region.mjs";
 
 import {
@@ -259,7 +260,10 @@ export async function runStep(page, step, side, viewport) {
   }
   if (!target) return "unmapped";
   const locator = targetLocator(page, target);
-  if (step.action === "click") await locator.click();
+  if (step.action === "select-text") {
+    await selectText(page, locator, step.start, step.end, step.endTarget ? targetLocator(page, step.endTarget) : undefined);
+  }
+  else if (step.action === "click") await locator.click();
   else if (step.action === "hover") await locator.hover();
   else if (step.action === "focus") await locator.focus();
   // A design whose harness picks states from a <select> (TL1104 r2): keys on a
