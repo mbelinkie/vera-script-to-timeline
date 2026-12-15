@@ -194,7 +194,7 @@ async function previewFixture() {
     prose, doc, caps, calls, start, last, point,
     count: () => prose.querySelectorAll("[data-w]").length,
     press: edge => caps[edge].listeners.get("pointerdown")(event()),
-    move(i) { const p = point(i) ?? (i === 4 ? { node: last.nodes[0], offset: 0 } : null); assert.ok(p); doc.hit = { node: p.node, offset: p.offset + 1 };
+    move(i) { const p = point(i) ?? (i === 4 ? { node: last.nodes[0].nodes[0], offset: 0 } : null); assert.ok(p); doc.hit = { node: p.node, offset: p.offset + 1 };
       doc.listeners.get("pointermove")(event({ clientX: (p.offset + 1) * 10 + 1, clientY: 5 })); },
     release: () => doc.listeners.get("pointerup")(event()),
     cancel: () => doc.listeners.get("keydown")(event({ key: "Escape" })),
@@ -207,7 +207,7 @@ test("a missing second endpoint rolls back only the new split, never an invisibl
   const f = await previewFixture();
   try {
     f.press("start");
-    f.last.nodes[0].text = ""; // no live word, not a valid edited endpoint
+    f.last.nodes[0].nodes[0].text = ""; // no live word, not a valid edited endpoint
     assert.doesNotThrow(() => f.move(1));
     assert.equal(f.count(), 2);
     assert.equal(f.caps.start.nextElementSibling, f.start);
@@ -236,7 +236,7 @@ test("a failed later preview retains the last shown range for drop", async () =>
     f.move(1);
     const shown = f.caps.start.nextElementSibling;
     assert.equal(shown.dataset.w, uid(11));
-    f.last.nodes[0].text = "";
+    f.last.nodes[0].nodes[0].text = "";
     assert.doesNotThrow(() => f.move(2));
     assert.equal(f.caps.start.nextElementSibling, shown);
     assert.equal(f.count(), 3, "the prior split survives, the new one is rolled back");
@@ -251,7 +251,7 @@ test("Escape and pointercancel restore original caps, runs, typed text and focus
   for (const cancel of ["cancel", "cancelPointer"]) {
     const f = await previewFixture();
     try {
-      f.last.nodes[0].text = "ecqho";
+      f.last.nodes[0].nodes[0].text = "ecqho";
       const text = f.prose.textContent;
       f.press("start");
       f.move(1); f.move(2); f.move(4); // a one-word range is legal
@@ -272,7 +272,7 @@ test("cancel restores the original cap positions even if a saved endpoint no lon
   try {
     f.press("start");
     f.move(1);
-    f.last.nodes[0].text = "";
+    f.last.nodes[0].nodes[0].text = "";
     f.cancel();
     assert.equal(f.caps.start.nextElementSibling, f.start);
     assert.equal(f.last.nextElementSibling, f.caps.end);

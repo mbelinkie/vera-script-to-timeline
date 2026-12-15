@@ -283,7 +283,7 @@ test("live hit testing and materialization map edited word and shifted neighbors
     try {
       const leaf = wordElement(prose,"1",undo);
       assert.equal(leaf?.textContent,replacement);
-      assert.equal(selection.anchorNode.parentElement,leaf);
+      assert.equal(selection.anchorNode.parentElement.parentElement,leaf);
       assert.equal(selection.anchorOffset,2);
       checkHit(prose,selection.anchorNode,2,"1");
       assert.equal(wordElement(prose,"2",undo)?.textContent,"Hi");

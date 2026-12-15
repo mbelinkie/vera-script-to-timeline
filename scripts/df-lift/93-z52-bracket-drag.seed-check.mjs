@@ -81,7 +81,7 @@ async function typedDragCases(context) {
         for (const bracket of all) {
           const a = bracket.startTokenIndex, b = bracket.endTokenIndexExclusive;
           const slot = row.primaryVisualSequence.slots.find(s => s.id === bracket.slotId);
-          if (slot?.payload?.pictureKind !== "still" || b - a < 4 ||
+          if (slot?.payload?.pictureKind !== "image" || b - a < 4 ||
               all.some(other => other !== bracket && other.startTokenIndex < b && other.endTokenIndexExclusive > a) ||
               ![a, a + 1, a + 2, b - 1].every(i => /^[a-z]{3,}$/iu.test(spoken[i].value))) continue;
           const prose = next.locator(`[data-prose="${row.id}"][contenteditable=true]`);

@@ -52,10 +52,14 @@ export async function typeInside(next, prose, row, token) {
   }, token);
   await next.keyboard.type("q");
   const expected = row.text.slice(0, token.startOffset + 1) + "q" + row.text.slice(token.startOffset + 1);
-  await next.waitForFunction(async before => {
-    const state = (await import("/next/app.js")).currentEdits();
+  // Evaluate a synchronous predicate: an async one returns a truthy Promise and
+  // would end the wait before the save lands.
+  const app = await next.evaluateHandle(() => import("/next/app.js"));
+  await next.waitForFunction(([app, before]) => {
+    const state = app.currentEdits();
     return state.message || state.save === "saved" && state.revision > before;
-  }, before, { timeout: 15_000 });
+  }, [app, before], { timeout: 15_000 });
+  await app.dispose();
   assert.equal(await next.evaluate(async () => (await import("/next/app.js")).currentEdits().message), "");
   assert.equal(await prose.textContent(), expected);
   assert.ok(await handle.evaluate(el => el.isConnected && document.activeElement === el),
