@@ -3858,8 +3858,27 @@ describe("range-aware Library footage counts (#919, #997)", () => {
           expectedSlotVersion: null, edit },
       } });
     };
+    const readPresentation = () => h.read("research-media", { method: "POST", body: {
+      timelineProjectId: TIMELINE_PROJECT, expectedRevision: f.head.revision,
+      expectedDigest: f.head.digest, expectedRowEditRevision: f.head.document.rowEditRevision ?? 0,
+      rowId: row.id, payloadId: row.payload.payloadId, action: "presentation",
+    } });
     const bytes = await cut.snapshot();
+    const before = await readPresentation();
+    expect(before.status).toBe(200);
+    expect(await before.json()).toMatchObject({
+      identity: { rowId: row.id, payloadId: row.payload.payloadId, revision: f.head.revision, digest: f.head.digest },
+      saved: null, canEnable: true, captureStatus: "unavailable", capture: null,
+      timeline: { footage: { startSeconds: 1.5 }, words: [{ id: tokenId, text: "Again" }] },
+      staticPreview: { crop: { x: 0, y: 0, width: 1280 } },
+    });
     expect((await post({ kind: "set_enabled", enabled: true })).status).toBe(200);
+    const enabled = await readPresentation();
+    expect(enabled.status).toBe(200);
+    expect(await enabled.json()).toMatchObject({
+      saved: { enabled: true, ...pins, frames: [], groups: [] }, canDisable: true, canEnable: false,
+      captureStatus: "unavailable", resolution: { status: "ready" },
+    });
     const word = { ref: { transcriptVersionId: clock.transcriptVersionId, trackId: clock.trackId,
       trackVersion: clock.trackVersion, tokenId }, text: "Again", ordinal: 0 };
     const frame = { id: researchId(990003), first: word, last: word, crop: { x: 0, y: 0, width: 640 }, outgoing: "ease" };

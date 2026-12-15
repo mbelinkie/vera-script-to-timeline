@@ -810,11 +810,9 @@ export type TransitionEvidenceConfig = Pick<ResearchMediaConfig, "projectId" | "
 
 /** A server-owned selection from the existing capture/template system.
  * No implementation may take these pins from the gesture request. */
-export type YouTubePresentationHostPort = {
+export type YouTubePresentationHostPort = import("./youtube-presentation-projection.js").PresentationReadPort & {
   save: (projectId: string, input: YouTubePresentationSave) =>
     ReturnType<ProjectDocumentService["saveYouTubePresentation"]>;
-  selectedPins?: (document: ScriptDocumentV2, rowId: string, payloadId: string) =>
-    Promise<Pick<TrustedYouTubePresentationV2, "capture" | "template"> | undefined>;
 };
 
 /** Same-origin access to only the single-writer project/document routes. */
@@ -1075,7 +1073,7 @@ export function createAuthoringHandler(
     if (isResearchMedia) {
       if (!researchMedia || !research) return researchResponse(404, { error: "research_media_unconfigured" });
       try {
-        return await handleResearchMedia(request, researchMedia, research, projects, authorization);
+        return await handleResearchMedia(request, researchMedia, research, projects, authorization, youtubePresentation);
       } catch (error) {
         request.signal.throwIfAborted();
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });

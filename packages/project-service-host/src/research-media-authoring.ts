@@ -16,6 +16,8 @@ import type {
 import { ProjectAuthError } from "@vera/project-authorization";
 
 import type { AuthoringResearchAccess } from "./authoring.js";
+import { presentationOwner, projectYouTubePresentation,
+  type PresentationEvidence, type PresentationReadPort } from "./youtube-presentation-projection.js";
 
 export interface ResearchMediaConfig {
   projectId: string;
@@ -271,26 +273,29 @@ function describePresentationTiming(
   }
 }
 
+async function authorizePresentationPin(research: AuthoringResearchAccess,
+  projectId: string, pin: ResearchClipSnapshotV2): Promise<void> {
+  await research.authorizeTimelineProject(projectId, "edit_document");
+  if (!(await research.catalog.projects()).some(project => project.id.toLowerCase() === pin.researchProjectId.toLowerCase())) {
+    throw new ResearchReadError(403, "Research project access was refused.");
+  }
+  if (!isDeepStrictEqual(snapshotResearchCandidateV2(await research.catalog.clip(pin.researchProjectId, pin.clipId)), pin)) {
+    throw new ResearchReadError(409, "The logged clip changed.");
+  }
+}
+
 /** Resolve source-clock evidence from the exact saved owner; never accept
  * browser-supplied timing, materialize media, or select another spoken track. */
-export async function readYouTubePresentationTiming(
+async function readYouTubePresentationEvidence(
   research: AuthoringResearchAccess, config: ResearchMediaConfig,
   document: ScriptDocumentV2, rowId: string, payloadId: string, signal: AbortSignal,
-): Promise<ResearchPresentationTiming> {
+): Promise<PresentationEvidence> {
   const owner = findYouTubePresentationOwnerV2(document, rowId, payloadId);
   if (!owner?.frameBinding || !owner.selectedSourceRange || config.projectId !== document.projectId) {
-    return { status: "unavailable", reason: "unbound_range" };
+    return { timing: { status: "unavailable", reason: "unbound_range" }, footage: null };
   }
   const { researchClip: pin, frameBinding: binding, selectedSourceRange: range } = owner;
-  const authorize = async () => {
-    await research.authorizeTimelineProject(document.projectId, "edit_document");
-    if (!(await research.catalog.projects()).some(project => project.id.toLowerCase() === pin.researchProjectId.toLowerCase())) {
-      throw new ResearchReadError(403, "Research project access was refused.");
-    }
-    if (!isDeepStrictEqual(snapshotResearchCandidateV2(await research.catalog.clip(pin.researchProjectId, pin.clipId)), pin)) {
-      throw new ResearchReadError(409, "The logged clip changed.");
-    }
-  };
+  const authorize = () => authorizePresentationPin(research, document.projectId, pin);
   await authorize();
   const verified = await resolveResearchMedia(config, pin, rowId, payloadId, false, true, signal);
   if (!isDeepStrictEqual(binding, verified.binding)) throw new ResearchReadError(409, "The verified binding changed.");
@@ -300,21 +305,110 @@ export async function readYouTubePresentationTiming(
   signal.throwIfAborted();
   const wordless = owner.row.type === "visual_only" ?
     [owner.row, ...(owner.row.additionalVisuals ?? [])].find(visual => visual.payload.payloadId === payloadId) : undefined;
-  return describePresentationTiming({
+  const timing = describePresentationTiming({
     binding, range, narrated: owner.row.type === "narration", audioPolicy: owner.payload.audioPolicy,
     independentDuration: !!(wordless?.visualOnlyTiming.placementDuration || wordless?.visualOnlyTiming.matchAudioDuration),
   }, verified, transcript);
+  // Derive the full logged span from the same rational evidence, not the
+  // first spoken word or the current trim. Preserve leading silence.
+  let footage: PresentationEvidence["footage"] = null;
+  if ((timing.status === "word" || timing.status === "needs_choice") &&
+      transcript?.precision === "word" && verified.audioStartOffset) {
+    try {
+      const full = presentationTimeBase(transcript.wordEvidence, verified.audioStartOffset, {
+        startFrame: 0, durationFrames: binding.loggedEndFrame,
+      }).playerRange;
+      footage = { startSeconds: full.start.numerator / full.start.denominator,
+        endSeconds: full.end.numerator / full.end.denominator };
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      // An unrepresentable full-cut clock cannot support a timeline, even if
+      // the selected range alone is representable. Preserve the old edit API.
+    }
+  }
+  const rate = verified.sourceFrameMap.decodedPackageFrameRate;
+  const durationSeconds = rate && rate.numerator > 0 && rate.denominator > 0 ?
+    range.durationFrames * rate.denominator / rate.numerator : NaN;
+  return { timing, footage, ...(Number.isFinite(durationSeconds) && durationSeconds > 0 ? { durationSeconds } : {}) };
+}
+
+export async function readYouTubePresentationTiming(
+  research: AuthoringResearchAccess, config: ResearchMediaConfig,
+  document: ScriptDocumentV2, rowId: string, payloadId: string, signal: AbortSignal,
+): Promise<ResearchPresentationTiming> {
+  return (await readYouTubePresentationEvidence(research, config, document, rowId, payloadId, signal)).timing;
 }
 
 type SavedHead = { revision: number; digest: string; document: ScriptDocumentV2 };
 
+/** Read-only action of the existing authenticated occurrence media route.
+ * No client-supplied pin, path, timing, or provider identity is accepted. */
+async function handlePresentationRead(request: Request, value: Record<string, unknown>,
+  config: ResearchMediaConfig, research: AuthoringResearchAccess,
+  projects: (request: Request) => Promise<Response>, authorization: string, port: PresentationReadPort) {
+  const keys = ["timelineProjectId", "rowId", "payloadId", "expectedRevision", "expectedDigest",
+    "expectedRowEditRevision", "action"];
+  if (Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key)) ||
+      typeof value.rowId !== "string" || !uuid.test(value.rowId) ||
+      typeof value.payloadId !== "string" || !uuid.test(value.payloadId) ||
+      typeof value.timelineProjectId !== "string" || !uuid.test(value.timelineProjectId) ||
+      !Number.isSafeInteger(value.expectedRevision) || Number(value.expectedRevision) < 0 ||
+      !Number.isSafeInteger(value.expectedRowEditRevision) || Number(value.expectedRowEditRevision) < 0 ||
+      typeof value.expectedDigest !== "string" || !digest.test(value.expectedDigest)) {
+    return response(400, { error: "invalid_request" });
+  }
+  if (value.timelineProjectId !== config.projectId) return response(404, { error: "research_media_unconfigured" });
+  const url = new URL(`/v1/projects/${config.projectId}/document`, request.url);
+  const read = () => projects(new Request(url, { headers: { authorization }, signal: request.signal }));
+  const matches = (head: SavedHead) => head.document?.projectId === config.projectId &&
+    head.revision === value.expectedRevision && head.digest === value.expectedDigest &&
+    (head.document.rowEditRevision ?? 0) === value.expectedRowEditRevision;
+  const stale = () => response(409, { error: "research_media_stale" });
+  try {
+    await research.authorizeTimelineProject(config.projectId, "edit_document");
+    const result = await read();
+    if (!result.ok) return result;
+    const head = await result.json() as SavedHead;
+    if (!matches(head) || !validateScriptDocumentV2(head.document).valid) return stale();
+    const owner = presentationOwner(head.document, value.rowId, value.payloadId);
+    if (!owner) return response(404, { error: "research_occurrence_unavailable" });
+    await authorizePresentationPin(research, config.projectId, owner.researchClip);
+    const evidence = await readYouTubePresentationEvidence(research, config, head.document,
+      value.rowId, value.payloadId, request.signal);
+    const pins = owner.payload.youtubePresentation ??
+      (evidence.timing.status === "word" ? await port.selectedPins?.(head.document, value.rowId, value.payloadId) : undefined);
+    const raster = pins && owner.payload.youtubePresentation?.enabled ?
+      await port.readCapture?.(head.document, value.rowId, value.payloadId, pins.capture, request.signal) : undefined;
+    const projection = projectYouTubePresentation(head, value.rowId, value.payloadId, evidence, pins, raster);
+    // Provider reads can be slow. Recheck BOTH authorities and saved basis
+    // before releasing any projection or capture bytes.
+    await authorizePresentationPin(research, config.projectId, owner.researchClip);
+    const latest = await read();
+    if (!latest.ok) return latest;
+    if (!matches(await latest.json() as SavedHead)) return stale();
+    request.signal.throwIfAborted();
+    return response(200, projection);
+  } catch (error) {
+    request.signal.throwIfAborted();
+    if (error instanceof ProjectAuthError) throw error;
+    if (error instanceof ResearchReadError) {
+      return response(error.status === 401 ? 403 : error.status, { error: "youtube_presentation_evidence_unavailable" });
+    }
+    return response(422, { error: "youtube_presentation_evidence_unavailable" });
+  }
+}
+
 export async function handleResearchMedia(
   request: Request, config: ResearchMediaConfig, research: AuthoringResearchAccess,
-  projects: (request: Request) => Promise<Response>, authorization: string,
+  projects: (request: Request) => Promise<Response>, authorization: string, presentation?: PresentationReadPort,
 ) {
   const input: unknown = await request.json().catch(() => null);
   if (!input || typeof input !== "object" || Array.isArray(input)) return response(400, { error: "invalid_request" });
   const value = input as Record<string, unknown>;
+  if (value.action === "presentation") {
+    if (!presentation) return response(503, { error: "youtube_presentation_unavailable" });
+    return handlePresentationRead(request, value, config, research, projects, authorization, presentation);
+  }
   const selector = Object.hasOwn(value, "payloadId") ? "payloadId" : "clipRowId";
   const id = value[selector];
   const action = value.action;
