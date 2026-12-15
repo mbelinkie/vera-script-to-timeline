@@ -66,7 +66,12 @@ export interface PagePlacementPin {
 }
 
 export class PageRevisionError extends Error {
-  constructor(readonly code: "invalid" | "unsupported_schema", message: string) { super(message); }
+  readonly code: "invalid" | "unsupported_schema";
+
+  constructor(code: "invalid" | "unsupported_schema", message: string) {
+    super(message);
+    this.code = code;
+  }
 }
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
