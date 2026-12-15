@@ -250,7 +250,8 @@ export async function startQaServer(
     server = await listenQaHttp(config.bindHost, config.port,
       async (request) => await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ?? await handleApi(request),
       createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host,
-        ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }) }));
+        ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }) }),
+      accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody);
     if (idleFailed) throw new QaStartupRefusal();
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };
   } catch {
@@ -318,7 +319,7 @@ export async function serveQaFromEnvironment(
             await retainResearchQuotePicture(retained.picture, retained.bytes);
             return retained.picture;
           },
-          quoteThumbnail: (projectId, quote) => client.readQuotePicture(projectId, quote, true),
+          quoteThumbnail: (projectId, quote, signal) => client.readQuotePicture(projectId, quote, true, signal),
           retainedQuotePicture: readRetainedResearchQuotePicture,
         };
       } catch {

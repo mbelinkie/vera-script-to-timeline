@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
-import { MAX_PROJECT_API_BODY_BYTES } from "@vera/project-documents";
+import { MAX_PROJECT_API_BODY_BYTES, MAX_SCRIPT_SAVE_BODY_BYTES } from "@vera/project-documents";
 
 const SAFE_HEADERS = {
   "Cache-Control": "no-store",
@@ -35,8 +35,17 @@ function validRequestTarget(target: string | undefined): target is string {
   return true;
 }
 
+/** Only the two exact raw authoring save targets carry full documents. */
+function requestBodyLimit(method: string | undefined, target: string): number {
+  if ((method === "POST" && target === "/authoring/command") ||
+      (method === "PUT" && /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document$/u.test(target))) {
+    return MAX_SCRIPT_SAVE_BODY_BYTES;
+  }
+  return MAX_PROJECT_API_BODY_BYTES;
+}
+
 /** Consume stream in bounded memory; never rely only on Content-Length. */
-function readBoundedBody(req: IncomingMessage): Promise<Buffer | null> {
+function readBoundedBody(req: IncomingMessage, maxBytes: number): Promise<Buffer | null> {
   return new Promise((resolve, reject) => {
     const parts: Buffer[] = [];
     let bytes = 0;
@@ -49,7 +58,7 @@ function readBoundedBody(req: IncomingMessage): Promise<Buffer | null> {
     const onData = (chunk: Buffer | string) => {
       const part = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
       bytes += part.byteLength;
-      if (bytes > MAX_PROJECT_API_BODY_BYTES) {
+      if (bytes > maxBytes) {
         req.pause();
         cleanup();
         resolve(null);
@@ -92,7 +101,12 @@ async function writeWebResponse(out: ServerResponse, response: Response, signal:
 export function createQaHttpListener(
   expectedPort: number,
   handler: (request: Request) => Promise<Response>,
+  canReadLargeBody?: (request: Request) => boolean | Promise<boolean>,
 ): (incoming: IncomingMessage, outgoing: ServerResponse) => void {
+  // An enrolled browser can still be a viewer without a write lease. Bound
+  // simultaneous enlarged buffers across sessions, through handler completion.
+  const maxLargeBodies = 2;
+  let largeBodies = 0;
   return (incoming, outgoing) => {
     void (async () => {
       const controller = new AbortController();
@@ -102,6 +116,8 @@ export function createQaHttpListener(
       };
       incoming.once("aborted", abort);
       outgoing.once("close", onResponseClose);
+      let largeBodyReserved = false;
+      let largeBodyBusy = false;
       try {
         if (incoming.aborted || outgoing.destroyed) return;
         const hostHeaders = incoming.rawHeaders.filter((h, i) =>
@@ -119,17 +135,7 @@ export function createQaHttpListener(
           fail(outgoing, 400, "invalid_request");
           return;
         }
-        if (length !== undefined && Number(length) > MAX_PROJECT_API_BODY_BYTES) {
-          fail(outgoing, 413, "request_too_large");
-          return;
-        }
-        const body = await readBoundedBody(incoming);
-        if (controller.signal.aborted || outgoing.destroyed) return;
-        if (body === null) { fail(outgoing, 413, "request_too_large"); return; }
-        if (body.length > 0 && (incoming.method === "GET" || incoming.method === "HEAD")) {
-          fail(outgoing, 400, "invalid_request");
-          return;
-        }
+        let maxBytes = requestBodyLimit(incoming.method, incoming.url);
         const headers = new Headers();
         for (let i = 0; i < incoming.rawHeaders.length; i += 2) {
           const key = incoming.rawHeaders[i];
@@ -137,7 +143,47 @@ export function createQaHttpListener(
           if (key && value !== undefined && !HOP_HEADERS.has(key.toLowerCase()) &&
               key.toLowerCase() !== "host") headers.append(key, value);
         }
-        const request = new Request(`http://127.0.0.1:${expectedPort}${incoming.url}`, {
+        const url = `http://127.0.0.1:${expectedPort}${incoming.url}`;
+        // A large upload must not allocate the enlarged body buffer before
+        // the existing browser/session boundary has been checked. Ordinary
+        // small requests retain their original handler and error ordering.
+        if (maxBytes === MAX_SCRIPT_SAVE_BODY_BYTES &&
+            (length === undefined || Number(length) <= maxBytes)) {
+          if (length !== undefined && Number(length) <= MAX_PROJECT_API_BODY_BYTES) {
+            maxBytes = MAX_PROJECT_API_BODY_BYTES;
+          } else {
+            const authorized = canReadLargeBody && await canReadLargeBody(new Request(url, {
+              method: incoming.method ?? "GET", headers, signal: controller.signal,
+            }));
+            if (controller.signal.aborted || outgoing.destroyed) return;
+            if (!authorized) maxBytes = MAX_PROJECT_API_BODY_BYTES;
+            else if (largeBodies >= maxLargeBodies) {
+              // Small chunked requests may still proceed at the ordinary cap.
+              maxBytes = MAX_PROJECT_API_BODY_BYTES;
+              largeBodyBusy = true;
+            } else {
+              largeBodies++;
+              largeBodyReserved = true;
+            }
+          }
+        }
+        if (length !== undefined && Number(length) > maxBytes) {
+          if (largeBodyBusy) fail(outgoing, 503, "service_unavailable");
+          else fail(outgoing, 413, "request_too_large");
+          return;
+        }
+        const body = await readBoundedBody(incoming, maxBytes);
+        if (controller.signal.aborted || outgoing.destroyed) return;
+        if (body === null) {
+          if (largeBodyBusy) fail(outgoing, 503, "service_unavailable");
+          else fail(outgoing, 413, "request_too_large");
+          return;
+        }
+        if (body.length > 0 && (incoming.method === "GET" || incoming.method === "HEAD")) {
+          fail(outgoing, 400, "invalid_request");
+          return;
+        }
+        const request = new Request(url, {
           method: incoming.method ?? "GET",
           headers,
           signal: controller.signal,
@@ -155,6 +201,7 @@ export function createQaHttpListener(
           fail(outgoing, 503, "service_unavailable");
         }
       } finally {
+        if (largeBodyReserved) largeBodies--;
         incoming.off("aborted", abort);
         outgoing.off("close", onResponseClose);
       }
@@ -169,11 +216,12 @@ export async function listenQaHttp(
   handler: (request: Request) => Promise<Response>,
   /** Optional WebSocket upgrade handler. Without one, every upgrade is dropped. */
   onUpgrade?: (request: IncomingMessage, socket: Duplex, head: Buffer) => void,
+  canReadLargeBody?: (request: Request) => boolean | Promise<boolean>,
 ): Promise<Server> {
   if (bindHost !== "127.0.0.1" || !Number.isSafeInteger(port) || port < 1024 || port > 65535) {
     throw new QaHttpRefusal();
   }
-  const server = createServer(createQaHttpListener(port, handler));
+  const server = createServer(createQaHttpListener(port, handler, canReadLargeBody));
   server.headersTimeout = 10_000;
   server.requestTimeout = 15_000;
   server.keepAliveTimeout = 3_000;
