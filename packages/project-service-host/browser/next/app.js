@@ -1,3 +1,4 @@
+import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCardPictures } from "./card-pictures.js";
 import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
@@ -17,6 +18,8 @@ let savedProject;
 let pictures;
 // The verified read's request headers, for regions that call the host (Report a problem).
 let requestHeaders;
+let actorId;
+let appearanceSettings;
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 
@@ -29,7 +32,7 @@ async function remount(scriptDocument, restore) {
   runtime.dispose();
   await runtime.loadStateStyles(project);
   savedProject = project;
-  await runtime.mount({ ...project, pictures, requestHeaders });
+  await runtime.mount({ ...project, pictures, requestHeaders, actorId, appearanceSettings });
   const next = document.getElementById("next-page-scroller");
   if (next) next.scrollTop = scrollTop;
   // Someone working in an open dialog (writing a problem report) keeps their place: the
@@ -44,17 +47,25 @@ async function start() {
     status.textContent = "Loading project…";
   }
   try {
-    await loadStyles(document, runtime.prepare());
-    if (projectId === null) return;
+    // The region CSS and the project session are independent requests: start both,
+    // and let nothing read or mount until the CSS has settled (a failure still fails closed).
+    const styles = loadStyles(document, runtime.prepare());
+    styles.catch(() => {});
+    if (projectId === null) { await styles; return; }
     let proof = "";
     try { proof = localStorage.getItem("vera.authoring.sessionProof") ?? ""; } catch { /* Account mode does not need local storage. */ }
-    const { savedProject: { pictureHeaders, ...project }, get } = await readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
+    const sessionRead = readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
+    sessionRead.catch(() => {});
+    await styles;
+    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor } = await sessionRead;
     await runtime.readRegions(project, get);
     pictures = createCardPictures({ headers: pictureHeaders });
     requestHeaders = { ...pictureHeaders };
+    actorId = verifiedActor;
     // Only an enrolled local Editor or Producer writes here; account sessions
     // write through live collaboration, which /next/ does not join yet.
     const context = project.headerContext;
+    if (context?.role) appearanceSettings = createAppearanceSettings({ projectId, headers: requestHeaders, role: context.role });
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
       edits.attach(createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
         onChange: state => {
@@ -64,7 +75,7 @@ async function start() {
         } }));
     }
     await runtime.loadStateStyles(project);
-    const settled = runtime.mount({ ...project, pictures, requestHeaders });
+    const settled = runtime.mount({ ...project, pictures, requestHeaders, actorId, appearanceSettings });
     savedProject = project;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
@@ -76,9 +87,12 @@ async function start() {
   } catch {
     // A real teardown, not a remount: regions also release what outlives remounts.
     try { runtime.close(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }
+    appearanceSettings?.dispose();
+    appearanceSettings = undefined;
     pictures?.dispose();
     pictures = undefined;
     requestHeaders = undefined;
+    actorId = undefined;
     savedProject = undefined;
     delete frame.dataset.projectId;
     delete frame.dataset.revision;
