@@ -164,7 +164,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }
     node.style.maxHeight = place.maxHeight + "px";
     node.style.visibility = "visible";
     if (trigger.expands) trigger.button.setAttribute("aria-expanded", "true");
-    open = { trigger, node };
+    const at = trigger.button.getBoundingClientRect();
+    open = { trigger, node, at: { left: at.left, top: at.top } };
     if (keyboard) node.querySelector("[role=menuitem]")?.focus();
   };
   const pick = (choice, keyboard) => {
@@ -207,13 +208,23 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }
       : event.key === "ArrowDown" ? (index + 1) % items.length : index <= 0 ? items.length - 1 : index - 1;
     items[next].focus();
   };
+  // r36 onScroll closes an open menu when the script scrolls, rather than leave it floating.
+  // Scroll events arrive a frame late, so a scroll that brought the trigger into view
+  // before the menu opened still fires afterwards; close only once the trigger has moved.
+  const scroll = (event) => {
+    if (!open || open.node.contains(event.target)) return;
+    const now = open.trigger.button.getBoundingClientRect();
+    if (Math.abs(now.left - open.at.left) > 0.5 || Math.abs(now.top - open.at.top) > 0.5) close(false);
+  };
   document.addEventListener("click", click);
   document.addEventListener("pointerdown", pointerdown, true);
   document.addEventListener("keydown", keydown);
+  document.addEventListener("scroll", scroll, true);
   return () => {
     close(false);
     document.removeEventListener("click", click);
     document.removeEventListener("pointerdown", pointerdown, true);
     document.removeEventListener("keydown", keydown);
+    document.removeEventListener("scroll", scroll, true);
   };
 }
