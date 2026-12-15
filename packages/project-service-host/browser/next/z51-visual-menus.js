@@ -6,6 +6,7 @@
 // look as designed and say "Not available yet" on hover or focus (z51-visual-menus.css).
 import { footageCardForNode, footageSelector, footageCardIndex } from "./youtube-footage-entry.js";
 import { cardOwner, z32Kind } from "./z20-card-order.js";
+import { resolveSelection, selectionHeading, selectionTypeAvailable } from "./z51-selection-model.js";
 import * as shell from "./z51-menu.generated.js";
 import * as heading from "./z51-menu-heading.generated.js";
 import * as item from "./z51-menu-item.generated.js";
@@ -76,6 +77,12 @@ export function addMenu({ wordless }) {
     type === "clip" ? "choose from clips logged in VERA Research" : type === "undefined" ? "choose the type later" : undefined)) };
 }
 
+/** r36 "addsel": the selection heading and the three source-free picks. */
+export function selectionMenu(words, shortcut) {
+  return { label: selectionHeading(words), items: ADD_ORDER.map(type => entry(KIND_NAME[type],
+    selectionTypeAvailable(type) ? "select:" + type : null, type === "clip" ? shortcut : undefined)) };
+}
+
 /** A wired pick as the model's command and r36's Undo label; null when it only opens another menu. */
 export function menuAction(action, { visual, rowId }, newId) {
   if (action === "delete") {
@@ -128,7 +135,7 @@ const unwiredMark = /^data-z\d+-unwired$/u;
  * Wire every card ⋯ and + Visual in a writable session. The card and add-zone
  * regions draw them inert; this region takes them over without redrawing them.
  */
-export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }) {
+export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen }) {
   let footageIndex;
   const document = root.ownerDocument;
   const window = document.defaultView;
@@ -151,29 +158,34 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }
       wordless: !row.tokens?.some(token => token.spoken !== false) });
   }
   let open = null;
-  const close = (restore) => {
+  const close = (restore, leave = true) => {
     if (!open) return;
-    open.node.remove();
-    if (open.trigger.expands) open.trigger.button.setAttribute("aria-expanded", "false");
-    if (restore) open.trigger.button.focus();
+    const { node, trigger } = open;
     open = null;
+    if (trigger.expands) trigger.button.setAttribute("aria-expanded", "false");
+    if (restore) (trigger.prose ?? trigger.button)?.focus();
+    node.remove();
+    if (trigger.snapshot && leave) void edits.leave(null);
   };
   const show = (trigger, menu, keyboard) => {
-    open?.node.remove();
+    close(false, false);
+    if (!trigger.snapshot) onOpen?.();
     const node = renderMenu(document, viewport(), menu);
     node.style.visibility = "hidden";
     frame.append(node);
     const scroller = document.getElementById("next-page-scroller")?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
-    const place = placeMenu({ trigger: trigger.button.getBoundingClientRect(), height: node.scrollHeight, scroller,
+    const place = placeMenu({ trigger: (trigger.rect ?? trigger.button.getBoundingClientRect()), height: node.scrollHeight, scroller,
       viewport: { width: window.innerWidth, height: window.innerHeight }, align: trigger.visual ? "right" : "left" });
     node.style.left = place.left + "px";
     node.style.top = place.top + "px";
     node.style.maxHeight = place.maxHeight + "px";
     node.style.visibility = "visible";
     if (trigger.expands) trigger.button.setAttribute("aria-expanded", "true");
-    const at = trigger.button.getBoundingClientRect();
+    if (trigger.snapshot) node.setAttribute("data-z51-selection-menu", "");
+    const at = trigger.rect ?? trigger.button.getBoundingClientRect();
     open = { trigger, node, at: { left: at.left, top: at.top } };
-    if (keyboard) node.querySelector("[role=menuitem]")?.focus();
+    if (keyboard) node.querySelector("[role=menuitem]")?.focus({ preventScroll: true });
+    else if (trigger.snapshot) { node.tabIndex = -1; node.focus({ preventScroll: true }); }
   };
   const pick = (choice, keyboard) => {
     const { trigger } = open;
@@ -184,6 +196,14 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }
       return;
     }
     if (action === "type") { show(trigger, typeMenu(trigger.visual), keyboard); return; }
+    if (trigger.snapshot) {
+      const type = action?.startsWith("select:") ? action.slice(7) : null;
+      if (!selectionTypeAvailable(type) || !edits.writable) return;
+      close(false, false);
+      void edits.visual(trigger.rowId, { kind: "selected_words_visual", type, snapshot: trigger.snapshot },
+        undefined, { rowId: trigger.rowId, offset: trigger.words.endOffset });
+      return;
+    }
     const picked = menuAction(action, trigger, () => window.crypto.randomUUID());
     if (!picked) return;
     close(false);
@@ -204,14 +224,14 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }
     if (choice && open.node.contains(choice)) pick(choice, keyboard);
   };
   const pointerdown = (event) => {
-    if (triggers.some(t => t.footage && t.button.contains(event.target)) ||
+    if (triggers.some(t => t.footage && t.button?.contains(event.target)) ||
         (open?.trigger.footage && open.node.contains(event.target))) event.preventDefault();
-    if (open && !open.node.contains(event.target) && !open.trigger.button.contains(event.target)) close(false);
+    if (open && !open.node.contains(event.target) && !open.trigger.button?.contains(event.target)) close(false);
   };
   // r36 menuKey: arrows, Home and End move between items; Escape closes back to the
   // trigger. Tab leaves the menu and closes it, as a menu does (WAI-ARIA menu button).
   const keydown = (event) => {
-    if (!open) return;
+    if (!open || event.isComposing) return;
     if (event.key === "Escape") { event.preventDefault(); close(true); return; }
     if (event.key === "Tab") { close(false); return; }
     if (!/^(ArrowDown|ArrowUp|Home|End)$/u.test(event.key)) return;
@@ -227,18 +247,40 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }
   // before the menu opened still fires afterwards; close only once the trigger has moved.
   const scroll = (event) => {
     if (!open || open.node.contains(event.target)) return;
+    if (open.trigger.snapshot) {
+      if (event.target === document.getElementById("next-page-scroller")) close(false);
+      return;
+    }
     const now = open.trigger.button.getBoundingClientRect();
     if (Math.abs(now.left - open.at.left) > 0.5 || Math.abs(now.top - open.at.top) > 0.5) close(false);
   };
   document.addEventListener("click", click);
   document.addEventListener("pointerdown", pointerdown, true);
   document.addEventListener("keydown", keydown);
+  const focusout = event => {
+    if (open?.trigger.snapshot && open.node.contains(event.target) &&
+        !open.node.contains(event.relatedTarget)) close(false);
+  };
   document.addEventListener("scroll", scroll, true);
-  return () => {
-    close(false);
+  document.addEventListener("focusout", focusout);
+  const dispose = () => {
+    close(false, false);
+    document.removeEventListener("focusout", focusout);
     document.removeEventListener("click", click);
     document.removeEventListener("pointerdown", pointerdown, true);
     document.removeEventListener("keydown", keydown);
     document.removeEventListener("scroll", scroll, true);
   };
+  // Keep the existing callable disposer API; expose the same single owner.
+  dispose.openSelection = ({ snapshot, rect, prose, keyboard }) => {
+    if (!edits.writable) return false;
+    const words = resolveSelection(edits.state().document, snapshot);
+    if (!words) return false;
+    const shortcut = /Mac/u.test(window.navigator.platform) ? "⌘⇧F" : "Ctrl+Shift+F";
+    show({ snapshot, words, rect, prose, rowId: snapshot.rowId }, selectionMenu(words, shortcut), keyboard);
+    return true;
+  };
+  dispose.close = () => close(false);
+  dispose.isSelectionOpen = () => !!open?.trigger.snapshot;
+  return dispose;
 }

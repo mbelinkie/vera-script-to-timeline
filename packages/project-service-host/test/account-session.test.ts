@@ -1,7 +1,32 @@
 import { randomUUID } from "node:crypto";
 import { expect, it } from "vitest";
 import { CollaborationClient, connectCollaborationSocket } from "@vera/project-collaboration";
+import { MAX_PROJECT_API_BODY_BYTES } from "@vera/project-documents";
 import { accountFixture } from "./account-fixture.js";
+
+it("admits large account saves only with a verified session and CSRF, without bypassing edit authorization", async () => {
+  const h = await accountFixture();
+  try {
+    const payload = "{}" + " ".repeat(MAX_PROJECT_API_BODY_BYTES);
+    const route = `/authoring/projects/${h.projectId}/document`;
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    for (const [method, path] of [["POST", "/authoring/command"], ["PUT", route]] as const) {
+      for (const headers of [{ cookie: "forged" }, { "x-vera-csrf": "forged" }, { origin: "https://evil.test" }]) {
+        const denied = await h.request(path, "owner", {
+          method, headers: { "content-type": "application/json", ...headers }, body: payload,
+        });
+        expect(denied.status).toBe(413);
+        expect(await denied.json()).toEqual({ error: "request_too_large" });
+      }
+      const admitted = await h.request(path, "owner", {
+        method, headers: { "content-type": "application/json" }, body: payload,
+      });
+      expect(admitted.status).toBe(403);
+      expect(await admitted.json()).toEqual({ error: "write_session_required" });
+    }
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+  } finally { await h.stop(); }
+}, 90_000);
 
 it("isolates identities over real HTTP, rejects forgery/CSRF/cross-origin, and promptly revokes live sockets", async () => {
   const h = await accountFixture();

@@ -6,6 +6,8 @@
 import { pasteBlocks, undoTitle } from "./z50-script-writer.js";
 
 export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text";
+// Only the transient selected-words controls may defer a typing redraw.
+export const selectionControl = target => target?.closest?.("[data-cmt-selbar], [data-z51-selection-menu]");
 const navigationKeys = new Set(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End", "PageUp", "PageDown"]);
 
 const editableProse = (target) => {
@@ -89,6 +91,7 @@ export function createEdits({ document, status, remount }) {
     attach(next) { writer = next; notify(); },
     get writable() { return !!writer && writer.read().writable; },
     state: () => writer?.read(),
+    captureSelection: target => writer?.captureSelection(target) ?? Promise.resolve(null),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     changed: notify,
     get footage() { return footage; },
@@ -136,7 +139,7 @@ export function createEdits({ document, status, remount }) {
       if (!writer) return;
       await writer.settled();
       const active = editableProse(document.activeElement);
-      if (typedSinceMount && !active && !footage) await redraw(focus);
+      if (typedSinceMount && !active && !footage && !selectionControl(document.activeElement)) await redraw(focus);
     },
     /** Tab, Backspace at a row's start, or a paste of several rows: redraw and put the caret where r36 does. */
     async structural(rowId, intent) {
@@ -291,10 +294,16 @@ export function mountTyping(root, edits, footer) {
   };
   const keydown = (event) => {
     const prose = editableProse(event.target);
+    if (event.defaultPrevented || event.isComposing || composing) return;
     if (prose && event.key === "Escape") { event.preventDefault(); prose.blur(); return; }
     const plain = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !event.isComposing && !composing;
     const range = prose && plain && (event.key === "Tab" || event.key === "Backspace") ? selectionOffsets(prose, document.getSelection()) : null;
     if (range && event.key === "Tab") {
+      if (range.start !== range.end) {
+        const button = document.querySelector("[data-cmt-selbar] [data-cmt-selbtn]");
+        if (button) { event.preventDefault(); button.focus(); }
+        return;
+      }
       // Tab: the words from the caret on start a new row below (r36 r11ProseKey).
       event.preventDefault();
       void edits.structural(prose.getAttribute("data-prose"), { kind: "split", offset: range.start });
@@ -320,7 +329,7 @@ export function mountTyping(root, edits, footer) {
     edits.boundary();
     if (editableProse(event.relatedTarget)) return;
     note.remove();
-    void edits.leave(null);
+    if (!selectionControl(event.relatedTarget)) void edits.leave(null);
   };
   const listeners = { beforeinput, input, compositionstart, compositionend, keydown, pointerdown, focusin, focusout };
   for (const [name, listener] of Object.entries(listeners)) root.addEventListener(name, listener);
