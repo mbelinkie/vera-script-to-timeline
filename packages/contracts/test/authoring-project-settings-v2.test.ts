@@ -102,6 +102,19 @@ describe("authoring project settings v2 schema", () => {
       { ...profile, extra: true },
     ]) invalid({ presenterStill: still, framingProfile: candidate });
   });
+  it("accepts only a complete, closed integer highlight appearance pair", () => {
+    for (const appearance of [
+      { dimPercent: 55, featherPageUnits: 5 },
+      { dimPercent: 0, featherPageUnits: 0 },
+      { dimPercent: 100, featherPageUnits: 40 },
+    ]) valid({ highlightAppearance: appearance });
+    for (const appearance of [
+      null, [], {}, { dimPercent: 55 }, { featherPageUnits: 5 },
+      { dimPercent: 55, featherPageUnits: 5, extra: true },
+      ...[-1, 101, 55.5, "55", null, NaN, Infinity].map(dimPercent => ({ dimPercent, featherPageUnits: 5 })),
+      ...[-1, 41, 5.5, "5", null, NaN, Infinity].map(featherPageUnits => ({ dimPercent: 55, featherPageUnits })),
+    ]) invalid({ highlightAppearance: appearance });
+  });
   it("rejects explicit null, unknown root fields and malformed identity", () => {
     for (const key of ["narrationPace", "narratorVoice", "videoFormat", "imageBackground", "framingProfile", "presenterStill", "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars"]) invalid({ [key]: null });
     invalid({ unknown: true });

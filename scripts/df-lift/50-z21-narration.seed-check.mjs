@@ -70,7 +70,9 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
           const {node,offset} = locateWord(el,id);
           const word = node.parentElement;
           const end = offset + value.length;
-          const gap = word.nextElementSibling;
+          // The text sits in r36's text span inside the word span; a split word's
+          // trailing space is the word span's next sibling.
+          const gap = word.parentElement.nextElementSibling;
           const space = node.data[end] === " " ? getComputedStyle(word) :
             gap && /^ +$/u.test(gap.textContent) ? getComputedStyle(gap) : null;
           return {

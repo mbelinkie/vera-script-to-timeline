@@ -46,6 +46,7 @@ export type NarratedVisualPayloadV2 = {
 } & {
   kind: "visual";
   payloadId: string;
+  youtubePresentation?: YouTubePresentationV2;
   /**
    * Optional name for this visual placement only, never the referenced media source.
    */
@@ -212,6 +213,7 @@ export type StandaloneVisualPayloadV2 = {
 } & {
   kind: "visual";
   payloadId: string;
+  youtubePresentation?: YouTubePresentationV2;
   /**
    * Optional name for this visual placement only, never the referenced media source.
    */
@@ -1025,6 +1027,81 @@ export interface WordAudibleEndAnchor {
   affinity: "after";
   quotedWord: string;
   anchorVersion: number;
+}
+/**
+ * Optional placement-owned authored presentation. Absence is off; disabling retains all state. Existing selectedSourceRange remains the only trim authority.
+ */
+export interface YouTubePresentationV2 {
+  enabled: boolean;
+  capture: YouTubePresentationCapturePinV2;
+  template: YouTubePresentationTemplatePinV2;
+  /**
+   * @minItems 0
+   * @maxItems 500
+   */
+  frames: YouTubePresentationFrameV2[];
+  /**
+   * @minItems 0
+   * @maxItems 500
+   */
+  groups: YouTubePresentationHighlightV2[];
+}
+export interface YouTubePresentationCapturePinV2 {
+  captureId: string;
+  revisionId: string;
+  rasterDigest: string;
+}
+export interface YouTubePresentationTemplatePinV2 {
+  projectRevisionId: string;
+  packageDigest: string;
+}
+export interface YouTubePresentationFrameV2 {
+  id: string;
+  first: YouTubePresentationWordV2;
+  last: YouTubePresentationWordV2;
+  crop: YouTubePresentationCropV2;
+  outgoing: "ease" | "linear" | "cut";
+}
+export interface YouTubePresentationWordV2 {
+  ref: YouTubePresentationWordRefV2;
+  text: string;
+  /**
+   * Original zero-based order in the full verified logged cut; integrity witness only, never a playback clock or a fallback word selector.
+   */
+  ordinal: number;
+}
+export interface YouTubePresentationWordRefV2 {
+  transcriptVersionId: string;
+  trackId: string;
+  trackVersion: number;
+  tokenId: string;
+}
+export interface YouTubePresentationCropV2 {
+  x: number;
+  y: number;
+  width: number;
+}
+/**
+ * Absent off word means the highlight remains on through the end.
+ */
+export interface YouTubePresentationHighlightV2 {
+  id: string;
+  on: YouTubePresentationWordV2;
+  off?: YouTubePresentationWordV2;
+  fadeInSeconds: number;
+  fadeOutSeconds: number;
+  /**
+   * @minItems 1
+   * @maxItems 100
+   */
+  boxes: [YouTubePresentationBoxV2, ...YouTubePresentationBoxV2[]];
+}
+export interface YouTubePresentationBoxV2 {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 export interface MediaReferenceSource {
   kind: "media_reference";
@@ -2778,7 +2855,7 @@ export interface ManualCompletionItemV2 {
   entity: EntityReferenceV2;
 }
 /**
- * Project settings with optional narration, delivery and still-image crop defaults.
+ * Project settings with optional narration, delivery, still-image crop and highlight appearance defaults.
  */
 export interface AuthoringProjectSettingsV2 {
   schemaVersion: "authoring-project-settings/v2";
@@ -2824,6 +2901,13 @@ export interface AuthoringProjectSettingsV2 {
    */
   quoteTemplateProjectRevisionId?: string;
   framingProfile?: SettingsStillFramingProfileV2;
+  /**
+   * Shared project appearance for YouTube highlights and article Spotlight; absent uses 55% dim and 5 logical page units of Gaussian feather (sigma).
+   */
+  highlightAppearance?: {
+    dimPercent: number;
+    featherPageUnits: number;
+  };
 }
 export interface PresenterStillReference2 {
   mediaReferenceId: string;
