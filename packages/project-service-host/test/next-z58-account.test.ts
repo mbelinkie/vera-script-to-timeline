@@ -179,9 +179,11 @@ async function replyLoop(fault?: "failed" | "rejected") {
           // Only disrupt the read after the real third POST. The service still saves the reply.
           await page.route("**/comments", async route => {
             if (fault === "failed") return await route.fulfill({ status: 503 });
-            const response = await route.fetch();
+            const response = await h.request(commentPath);
+            expect(response.status).toBe(200);
             const view = await response.json() as CommentPayload;
-            await route.fulfill({ response, json: { ...view, documentRevision: view.documentRevision! + 1 } });
+            expect(view).toMatchObject({ commentRevision: 7, documentRevision: before.revision });
+            await route.fulfill({ status: 200, json: { ...view, documentRevision: before.revision + 1 } });
           }, { times: 1 });
         }
         await composer.fill(sent);
@@ -278,7 +280,8 @@ async function replyLoop(fault?: "failed" | "rejected") {
 }
 
 async function withDiscussion(run: (page: Page,
-  compete: (revision: number, body: string) => Promise<void>) => Promise<void>) {
+  compete: (revision: number, body: string) => Promise<void>,
+  request: Awaited<ReturnType<typeof accountFixture>>["request"]) => Promise<void>) {
   const h = await accountFixture();
   try {
     const row = h.document.activeDraft.blocks[0]!;
@@ -301,7 +304,7 @@ async function withDiscussion(run: (page: Page,
           expectedCommentRevision, clientMutationId: randomUUID(),
           operation: { kind: "reply", threadId, messageId: randomUUID(), body, mentionActorIds: [] },
         });
-      });
+      }, h.request);
     } finally { await browser.close(); }
   } finally { await h.stop(); }
 }
@@ -353,10 +356,11 @@ it("retries a stale discussion reply once and shows the draft if both writes con
 }, 90_000);
 
 it("replays the exact request when Post is pressed again after losing the receipt", async () => {
-  await withDiscussion(async (page, compete) => {
+  await withDiscussion(async (page, compete, request) => {
     const composer = page.locator("[data-cmt-composer]");
     const post = page.locator("[data-cmt-post]");
     const attempts: CommentPayload[] = [];
+    let lostReceipt: unknown;
     await page.route("**/comments/operations", async route => {
       attempts.push(route.request().postDataJSON() as CommentPayload);
       if (attempts.length === 1) {
@@ -364,7 +368,11 @@ it("replays the exact request when Post is pressed again after losing the receip
         await compete(1, "Other");
       }
       if (attempts.length === 2) {
-        await route.fetch();
+        const sent = route.request();
+        const committed = await request(new URL(sent.url()).pathname, "owner", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: sent.postData(),
+        });
+        lostReceipt = await committed.json();
         return await route.abort();
       }
       await route.continue();
@@ -373,6 +381,8 @@ it("replays the exact request when Post is pressed again after losing the receip
     await post.click();
     const alert = page.locator("[data-z58-discussion] [role=alert]");
     await alert.waitFor({ state: "visible" });
+    expect(lostReceipt).toMatchObject({ clientMutationId: attempts[1]!.clientMutationId,
+      duplicateDelivery: false, commentRevision: 3 });
     expect(await composer.inputValue()).toBe("Once");
     const [response] = await Promise.all([page.waitForResponse("**/comments/operations"), post.click()]);
     expect(attempts[2]).toEqual(attempts[1]);
