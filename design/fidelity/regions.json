@@ -2992,7 +2992,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
-      "note": "Full representative saved prose, including camera/cutaway/return. Pending on the Producer (#1142): saved spacing is kept (pre-wrap, r36 collapses it), and whether DF-22's accepted visible estimated-start bracket and inert bracket marks also apply here, where the bracket moves every line after it and the 1024x768 height."
+      "note": "Full representative saved prose, including camera/cutaway/return. Pending on the Producer (#1142): saved spacing is kept (pre-wrap, r36 collapses it), and whether DF-22's accepted visible estimated-start bracket and inert bracket marks also apply here, where the bracket moves every line after it and makes the paragraph 387x209 instead of r36's 387x183 at 1024x768."
     },
     {
       "id": "s03.dfz-z21-prose.text-small",
@@ -3016,7 +3016,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
-      "note": "Full representative saved prose, including camera/cutaway/return. Pending on the Producer (#1142): saved spacing is kept (pre-wrap, r36 collapses it), and whether DF-22's accepted visible estimated-start bracket and inert bracket marks also apply here, where the bracket moves every line after it and the 1024x768 height."
+      "note": "Full representative saved prose, including camera/cutaway/return. Pending on the Producer (#1142): saved spacing is kept (pre-wrap, r36 collapses it), and whether DF-22's accepted visible estimated-start bracket and inert bracket marks also apply here, where the bracket moves every line after it and makes the paragraph 387x209 instead of r36's 387x183 at 1024x768."
     },
     {
       "id": "s03.dfz-z21-prose.thumbs-off",
@@ -3040,7 +3040,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
-      "note": "Full representative saved prose, including camera/cutaway/return. Pending on the Producer (#1142): saved spacing is kept (pre-wrap, r36 collapses it), and whether DF-22's accepted visible estimated-start bracket and inert bracket marks also apply here, where the bracket moves every line after it and the 1024x768 height."
+      "note": "Full representative saved prose, including camera/cutaway/return. Pending on the Producer (#1142): saved spacing is kept (pre-wrap, r36 collapses it), and whether DF-22's accepted visible estimated-start bracket and inert bracket marks also apply here, where the bracket moves every line after it and makes the paragraph 387x209 instead of r36's 387x183 at 1024x768."
     },
     {
       "id": "s03.dfz-z35-return.default",
