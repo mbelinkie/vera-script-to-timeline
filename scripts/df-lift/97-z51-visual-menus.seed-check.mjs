@@ -106,6 +106,11 @@ export default {
     // A press outside closes it.
     await next.mouse.click(5, 795);
     assert.equal(await next.locator(menu).count(), 0);
+    // So does scrolling the script (r36 onScroll), rather than leaving it floating.
+    await add.click();
+    assert.equal(await next.locator(menu).count(), 1);
+    await next.evaluate(() => { const scroller = document.getElementById("next-page-scroller"); scroller.scrollTop += 40; });
+    await next.waitForFunction(selector => !document.querySelector(selector), menu);
     await next.mouse.move(0, 0);
     await next.evaluate(() => document.getElementById("next-page-scroller").scrollTo(0, 0));
   },
