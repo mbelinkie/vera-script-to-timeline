@@ -87,6 +87,8 @@ test("route hygiene matches receiver, pattern, handler and step, or an actual on
   ].join("\n");
   assert.deepEqual(routeWarnings(source, file).map(w => [w.file, w.line]), [7, 9, 11, 12, 13, 16, 22].map(line => [file, line]));
   assert.deepEqual(routeWarnings('async function clean(next) { await next.route("x", () => {}, { times: 1 }); }', file), []);
+  assert.equal(routeWarnings('async function first(next, h) { await next.route("x", h); } async function later(next, h) { await next.unroute("x", h); }', file).length, 1);
+  assert.equal(routeWarnings('async function wrongPage(next, page, h) { await next.route("x", h); await page.unroute("x", h); }', file).length, 1);
 });
 
 async function fixture(t, sources = {}) {

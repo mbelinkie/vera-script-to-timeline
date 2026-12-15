@@ -21,6 +21,8 @@ async function exists(file) {
   catch (error) { if (error.code === "ENOENT") return false; throw error; }
 }
 
+assert.ok(await exists(path.join(root, "node_modules")), "Require locked installed dependencies");
+
 async function execute(cwd, args) {
   const began = performance.now();
   console.log("SHA", git(cwd, "rev-parse", "HEAD"), "command: npm run premac", ...args);
@@ -35,6 +37,10 @@ async function execute(cwd, args) {
     const output = await readFile(path.join(cwd, browser.log), "utf8");
     log += output;
     console.log("Runner log tail:\n" + output.split("\n").slice(-60).join("\n"));
+    if (browser.status === "failed") {
+      console.log("Historical interaction diagnostics:\n" + output.split("\n")
+        .filter(line => /waitForRequest|Route is already handled|Seed state failure/iu.test(line)).join("\n"));
+    }
   }
   return { code: child.status, report, log };
 }
