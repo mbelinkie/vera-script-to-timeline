@@ -371,6 +371,7 @@
     "scripts/df-lift/z72-lower-third.test.mjs",
     "scripts/fast-workspace-tests.test.mjs",
     "scripts/github-graphql-limit.test.mjs",
+    "scripts/history-timezone.test.mjs",
     "scripts/issue-policy.test.mjs",
     "scripts/long-script.test.mjs",
     "scripts/prep-board.test.mjs",
