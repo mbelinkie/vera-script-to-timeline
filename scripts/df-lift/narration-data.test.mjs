@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { URL, URLSearchParams } from "node:url";
 import { narrationRuns, onCameraTokenIds, savedNarrationRows, spokenBoundary } from "../../packages/project-service-host/browser/next/narration-data.js";
 import { narrationTemplate, createNarrationRow } from "../../packages/project-service-host/browser/next/narration-region.js";
 import { stateHook } from "./narration-region.measure-state.mjs";
