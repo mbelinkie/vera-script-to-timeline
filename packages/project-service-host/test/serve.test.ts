@@ -28,7 +28,7 @@ import { boundPrimaryFixture, researchCandidate, researchId, researchNote, resea
 import { parseQaConfig, type QaConfig } from "../src/qa-config.js";
 import { type QaPgPool } from "../src/pg-pool.js";
 import { startQaServer, QaStartupRefusal, type QaRunningServer } from "../src/serve.js";
-import { createAuthoringHandler, type AuthoringResearchCatalog, type TransitionEvidenceConfig } from "../src/authoring.js";
+import { createAuthoringHandler, type AuthoringResearchCatalog, type TransitionEvidenceConfig, type YouTubePresentationHostPort } from "../src/authoring.js";
 import { listenQaHttp } from "../src/http.js";
 import { ProjectCollaborationService } from "@vera/project-collaboration";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
@@ -1425,7 +1425,7 @@ function fakeResearchCatalog() {
 }
 
 async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "http://127.0.0.1:38429",
-  omitMembers = false, separateSavedHead = false) {
+  omitMembers = false, separateSavedHead = false, youtubePresentation?: YouTubePresentationHostPort) {
   const fake = fakeResearchCatalog();
   const authorizeTimelineProject = vi.fn((id: string, action: "view_document" | "edit_document" = "view_document") =>
     id === TIMELINE_PROJECT && (action === "view_document" || action === "edit_document")
@@ -1441,7 +1441,7 @@ async function researchBrowserRequests(media?: ResearchMediaConfig, origin = "ht
   if (omitMembers) delete catalog.members;
   const host = createAuthoringHandler(origin, `Bearer ${privateToken}`, projects, {
     catalog, authorizeTimelineProject,
-  }, false, authorizeTimelineProject, media, undefined, undefined, separateSavedHead ? readSavedHead : undefined);
+  }, false, authorizeTimelineProject, media, undefined, undefined, separateSavedHead ? readSavedHead : undefined, youtubePresentation);
   const browser = async (path: string, opts: {
     method?: "GET" | "POST" | "PUT" | "DELETE"; session?: string; launch?: string;
     origin?: string; site?: string; marker?: string; body?: unknown; signal?: AbortSignal;
@@ -3817,6 +3817,60 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     h.fake.state.selectionOverride = range(1550, 1600);
   }
 
+  it("accepts a saved YouTube gesture only with the verified cut and trusted selected pins", async () => {
+    const cut = await pinnedCut();
+    const f = fixture({ trims: 1 }, cut.proof.binding);
+    const row = f.trimmed[0]!;
+    row.payload.audioPolicy = "full";
+    const initial = checkedDocument(f.doc, TIMELINE_PROJECT);
+    f.head.document = initial.document;
+    f.head.digest = initial.digest;
+    const hash = "sha256:" + "a".repeat(64);
+    const pins = { capture: { captureId: researchId(990001), revisionId: researchId(990002), rasterDigest: hash },
+      template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash } };
+    const save: YouTubePresentationHostPort["save"] = (_projectId, input) => {
+      const result = applyRowEditV2(f.head.document, input.expectedRowEditRevision, input.command,
+        undefined, undefined, [], undefined, undefined, undefined, input.evidence);
+      expect(result.ok, JSON.stringify(result.diagnostics)).toBe(true);
+      const next = checkedDocument(result.document, TIMELINE_PROJECT);
+      f.head.document = next.document;
+      f.head.digest = next.digest;
+      f.head.revision++;
+      return Promise.resolve({ ...f.head, clientMutationId: input.clientMutationId, duplicateDelivery: false });
+    };
+    const h = await researchBrowserRequests(cut.config, undefined, false, false,
+      { save, selectedPins: () => Promise.resolve(pins) });
+    h.projects.mockImplementation(() => Promise.resolve(Response.json(f.head)));
+    h.fake.state.clipExtras = { version: OLD_VERSION };
+    confirmTranscript(h);
+    h.fake.state.selectionOverride = undefined;
+    const workspace = h.fake.state.transcriptOverride as { english: { tokens: unknown[] } };
+    const tokenId = researchId(919905);
+    workspace.english.tokens = [{ id: tokenId, segmentId: researchCandidate().selection.lastSegmentId,
+      startMs: 2010, endMs: 2040, text: "Again", alignmentStatus: "acoustic" }];
+    const post = (edit: unknown) => {
+      const savedRow = f.head.document.activeDraft.blocks[0]!;
+      return h.read("youtube-presentation", { method: "POST", body: {
+        timelineProjectId: TIMELINE_PROJECT, expectedRevision: f.head.revision,
+        expectedDigest: f.head.digest, expectedRowEditRevision: f.head.document.rowEditRevision ?? 0,
+        clientMutationId: randomUUID(), command: { kind: "edit_youtube_presentation", rowId: row.id,
+          payloadId: row.payload.payloadId, expectedRowVersion: savedRow.version, expectedSequenceVersion: null,
+          expectedSlotVersion: null, edit },
+      } });
+    };
+    const bytes = await cut.snapshot();
+    expect((await post({ kind: "set_enabled", enabled: true })).status).toBe(200);
+    const word = { ref: { transcriptVersionId: clock.transcriptVersionId, trackId: clock.trackId,
+      trackVersion: clock.trackVersion, tokenId }, text: "Again", ordinal: 0 };
+    const frame = { id: researchId(990003), first: word, last: word, crop: { x: 0, y: 0, width: 640 }, outgoing: "ease" };
+    expect((await post({ kind: "set_authored", frames: [frame], groups: [] })).status).toBe(200);
+    expect(f.head.document.activeDraft.blocks[0]).toMatchObject({
+      payload: { youtubePresentation: { ...pins, enabled: true, frames: [frame], groups: [] } },
+    });
+    expect(await cut.snapshot()).toEqual(bytes);
+    expect(h.projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
+  });
+
   it.each([false, true])("describes exact saved presentation timing with legacy offset=%s", async legacy => {
     const cut = await pinnedCut(legacy);
     const { h, f } = await overlapSetup({ trims: 1 }, cut.config, cut.proof.binding);
@@ -4315,4 +4369,61 @@ it("forwards only exact revisioned settings PATCH after local browser proof", as
   expect(forwarded.method).toBe("PATCH");
   expect(forwarded.headers.get("authorization")).toBe("Bearer " + privateToken);
   expect(await forwarded.json()).toEqual(body);
+});
+
+it("fences saved YouTube gestures by role, exact request and current saved head", async () => {
+  const origin = "http://127.0.0.1:38429";
+  const { doc } = researchStashFixture();
+  const row = researchOccurrence(990100);
+  doc.activeDraft.blocks = [row];
+  const hash = "sha256:" + "a".repeat(64);
+  row.payload.youtubePresentation = { enabled: true,
+    capture: { captureId: researchId(990001), revisionId: researchId(990002), rasterDigest: hash },
+    template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash }, frames: [], groups: [] };
+  const head = { projectId: doc.projectId, document: doc, revision: 3, digest: checkedDocument(doc, doc.projectId).digest };
+  const projects = vi.fn(() => Promise.resolve(Response.json(head)));
+  let denied = false;
+  const authorize = vi.fn(() => denied ? Promise.reject(new ProjectAuthError("action_not_allowed", 403)) : Promise.resolve());
+  const save = vi.fn((_projectId: string, input: import("@vera/project-documents").YouTubePresentationSave) => {
+    const result = applyRowEditV2(doc, input.expectedRowEditRevision, input.command);
+    expect(result.ok).toBe(true);
+    return Promise.resolve({ projectId: doc.projectId, revision: 4, clientMutationId: input.clientMutationId,
+      digest: checkedDocument(result.document, doc.projectId).digest, document: result.document, duplicateDelivery: false });
+  });
+  const host = createAuthoringHandler(origin, "Bearer synthetic", projects, undefined, false, authorize,
+    undefined, undefined, undefined, projects, { save });
+  const post = (path: string, body: unknown, proof?: string) => host.handle(new Request(origin + "/authoring/" + path, {
+    method: "POST", headers: { "Content-Type": "application/json", "X-VERA-Authoring": "1",
+      "Sec-Fetch-Site": "same-origin", ...(proof ? { "X-VERA-Session": proof } : { "X-VERA-Launch": host.launchCode }) },
+    body: JSON.stringify(body),
+  }));
+  const enrolled = await post("session", {});
+  const { sessionProof } = await enrolled!.json() as { sessionProof: string };
+  const input = { timelineProjectId: doc.projectId, expectedRevision: head.revision, expectedDigest: head.digest,
+    expectedRowEditRevision: 0, clientMutationId: randomUUID(), command: { kind: "edit_youtube_presentation",
+      rowId: row.id, payloadId: row.payload.payloadId, expectedRowVersion: row.version, expectedSequenceVersion: null,
+      expectedSlotVersion: null, edit: { kind: "set_enabled", enabled: false } } };
+  const request = (body: unknown) => post("youtube-presentation", body, sessionProof);
+  denied = true;
+  const readsBeforeDenial = projects.mock.calls.length;
+  expect((await request(input))?.status).toBe(403);
+  expect(projects.mock.calls.length).toBe(readsBeforeDenial);
+  denied = false;
+  authorize.mockImplementationOnce(() => Promise.resolve());
+  authorize.mockImplementationOnce(() => Promise.reject(new ProjectAuthError("action_not_allowed", 403)));
+  expect((await request(input))?.status).toBe(403);
+  projects.mockImplementationOnce(() => Promise.resolve(Response.json(head)));
+  projects.mockImplementationOnce(() => Promise.resolve(Response.json({ ...head, revision: head.revision + 1 })));
+  expect((await request(input))?.status).toBe(409);
+  expect((await request({ ...input, expectedDigest: hash }))?.status).toBe(409);
+  expect((await request({ ...input, evidence: {} }))?.status).toBe(400);
+  expect((await request({ ...input, command: { ...input.command, capture: {} } }))?.status).toBe(400);
+  expect(save).not.toHaveBeenCalled();
+  const reply = await request(input);
+  expect(reply?.status).toBe(200);
+  expect(save).toHaveBeenCalledTimes(1);
+  expect(save.mock.calls[0]?.[1]).not.toHaveProperty("evidence");
+  const saved = await reply!.json() as { document: ScriptDocumentV2 };
+  expect(saved.document.activeDraft.blocks[0]).toMatchObject({ payload: { youtubePresentation: {
+    ...row.payload.youtubePresentation, enabled: false } } });
 });
