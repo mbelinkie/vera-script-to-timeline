@@ -132,11 +132,14 @@ async function sessionRole(context, origin, projectId, saved) {
   } finally { await page.close(); }
 }
 
-// #1555 opts in only its two Viewer crops. Other pending Viewer states
-// keep their existing unreachable behavior until their own fixtures are enrolled.
+// Only explicitly enrolled region/state pairs use the separate Viewer session.
 export function needsViewer(region) {
-  return isViewerState(region) && region.state === "s03.role-viewer" &&
-    ["s03.dfz-z35-return.role-viewer", "s03.dfz-z35-addzone.role-viewer"].includes(region.id);
+  return isViewerState(region) && (
+    (region.state === "s03.role-viewer" &&
+      ["s03.dfz-z35-return.role-viewer", "s03.dfz-z35-addzone.role-viewer"].includes(region.id)) ||
+    (region.id === "s03.dfz-z51-selection.role-viewer" && region.state === "s03.selected-words-role-viewer") ||
+    (region.id === "s03.dfz-z51-selection.invalid.role-viewer" && region.state === "s03.selected-words-invalid")
+  );
 }
 
 export async function withViewerSession(browser, { viewer, origin, projectId, saved }, use) {
