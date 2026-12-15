@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
-import { chromium, type Request } from "playwright";
+import { chromium, type Page, type Request } from "playwright";
 import { expect, it } from "vitest";
 import { ProjectCommentService } from "@vera/project-documents";
 import { accountFixture } from "./account-fixture.js";
@@ -277,7 +277,8 @@ async function replyLoop(fault?: "failed" | "rejected") {
   } finally { await h.stop(); }
 }
 
-it("retries a stale discussion reply once and shows the draft if both writes conflict", async () => {
+async function withDiscussion(run: (page: Page,
+  compete: (revision: number, body: string) => Promise<void>) => Promise<void>) {
   const h = await accountFixture();
   try {
     const row = h.document.activeDraft.blocks[0]!;
@@ -295,101 +296,90 @@ it("retries a stale discussion reply once and shows the draft if both writes con
         url: h.origin, httpOnly: true, sameSite: "Strict" }]);
       await page.goto(h.origin + "/next/?project=" + h.projectId + "&z11-state=comments");
       await page.locator(`[data-cmt-item="${threadId}"]`).click();
-      const composer = page.locator("[data-cmt-composer]");
-      const attempts: CommentPayload[] = [];
-      const statuses: number[] = [];
-      page.on("response", response => {
-        if (response.url().endsWith("/comments/operations")) statuses.push(response.status());
+      await run(page, async (expectedCommentRevision, body) => {
+        await service.applyOperation(h.projectId, h.actors.owner!, {
+          expectedCommentRevision, clientMutationId: randomUUID(),
+          operation: { kind: "reply", threadId, messageId: randomUUID(), body, mentionActorIds: [] },
+        });
       });
-      // Advance the real service revision immediately before selected browser writes.
-      await page.route("**/comments/operations", async route => {
-        const body = route.request().postDataJSON() as CommentPayload;
-        attempts.push(body);
-        if ([1, 3, 4].includes(attempts.length)) {
-          await service.applyOperation(h.projectId, h.actors.owner!, {
-            expectedCommentRevision: body.expectedCommentRevision!, clientMutationId: randomUUID(),
-            operation: { kind: "reply", threadId, messageId: randomUUID(), body: "Other reply", mentionActorIds: [] },
-          });
-        }
-        if (attempts.length === 1) {
-          await composer.fill("Editing the next reply");
-          await composer.fill("Mine");
-        }
-        await route.continue();
-      });
-      await composer.fill("Mine");
-      await composer.press("Control+Enter");
-      const messages = page.locator("[data-cmt-msgs]");
-      await expect.poll(() => lines(messages)).toEqual(["First", "Other reply", "Mine"]);
-      expect(statuses).toEqual([409, 200]);
-      expect(attempts[1]).toEqual({ ...attempts[0], expectedCommentRevision: 2 });
-      expect(await composer.inputValue()).toBe("Mine");
-
-      await composer.fill("Keep this draft");
-      await composer.press("Control+Enter");
-      const alert = page.locator("[data-z58-discussion] [role=alert]");
-      await alert.waitFor({ state: "visible", timeout: 10_000 });
-      expect(await alert.innerText()).toContain("Couldn’t post");
-      expect(await composer.inputValue()).toBe("Keep this draft");
-      expect(statuses).toEqual([409, 200, 409, 409]);
-      expect(attempts[3]).toEqual({ ...attempts[2], expectedCommentRevision: 4 });
-      await composer.press("Control+Enter");
-      await expect.poll(() => lines(messages)).toEqual(["First", "Other reply", "Mine", "Other reply", "Other reply", "Keep this draft"]);
-      expect(statuses).toEqual([409, 200, 409, 409, 200]);
-      expect(attempts[4]).toEqual({ ...attempts[3], expectedCommentRevision: 5 });
-      expect(await alert.count()).toBe(0);
-      expect(await composer.inputValue()).toBe("");
     } finally { await browser.close(); }
   } finally { await h.stop(); }
+}
+
+it("retries a stale discussion reply once and shows the draft if both writes conflict", async () => {
+  await withDiscussion(async (page, compete) => {
+    const composer = page.locator("[data-cmt-composer]");
+    const attempts: CommentPayload[] = [];
+    const statuses: number[] = [];
+    page.on("response", response => {
+      if (response.url().endsWith("/comments/operations")) statuses.push(response.status());
+    });
+    // Advance the real service revision immediately before selected browser writes.
+    await page.route("**/comments/operations", async route => {
+      const body = route.request().postDataJSON() as CommentPayload;
+      attempts.push(body);
+      if ([1, 3, 4].includes(attempts.length)) {
+        await compete(body.expectedCommentRevision!, "Other reply");
+      }
+      if (attempts.length === 1) {
+        await composer.fill("Editing the next reply");
+        await composer.fill("Mine");
+      }
+      await route.continue();
+    });
+    await composer.fill("Mine");
+    await composer.press("Control+Enter");
+    const messages = page.locator("[data-cmt-msgs]");
+    await expect.poll(() => lines(messages)).toEqual(["First", "Other reply", "Mine"]);
+    expect(statuses).toEqual([409, 200]);
+    expect(attempts[1]).toEqual({ ...attempts[0], expectedCommentRevision: 2 });
+    expect(await composer.inputValue()).toBe("Mine");
+
+    await composer.fill("Keep this draft");
+    await composer.press("Control+Enter");
+    const alert = page.locator("[data-z58-discussion] [role=alert]");
+    await alert.waitFor({ state: "visible", timeout: 10_000 });
+    expect(await alert.innerText()).toContain("Couldn’t post");
+    expect(await composer.inputValue()).toBe("Keep this draft");
+    expect(statuses).toEqual([409, 200, 409, 409]);
+    expect(attempts[3]).toEqual({ ...attempts[2], expectedCommentRevision: 4 });
+    await composer.press("Control+Enter");
+    await expect.poll(() => lines(messages)).toEqual(["First", "Other reply", "Mine", "Other reply", "Other reply", "Keep this draft"]);
+    expect(statuses).toEqual([409, 200, 409, 409, 200]);
+    expect(attempts[4]).toEqual({ ...attempts[3], expectedCommentRevision: 5 });
+    expect(await alert.count()).toBe(0);
+    expect(await composer.inputValue()).toBe("");
+  });
 }, 90_000);
 
 it("replays the exact request when Post is pressed again after losing the receipt", async () => {
-  const h = await accountFixture();
-  try {
-    const threadId = randomUUID();
-    const service = new ProjectCommentService(h.pool, h.auth);
-    await service.applyOperation(h.projectId, h.actors.owner!, {
-      expectedCommentRevision: 0, clientMutationId: randomUUID(),
-      operation: { kind: "create", threadId, messageId: randomUUID(), body: "First",
-        mentionActorIds: [], anchor: { kind: "block", blockId: h.document.activeDraft.blocks[0]!.id } },
+  await withDiscussion(async (page, compete) => {
+    const composer = page.locator("[data-cmt-composer]");
+    const post = page.locator("[data-cmt-post]");
+    const attempts: CommentPayload[] = [];
+    await page.route("**/comments/operations", async route => {
+      attempts.push(route.request().postDataJSON() as CommentPayload);
+      if (attempts.length === 1) {
+        // Even after an automatic retry, replay must keep the revision that actually committed.
+        await compete(1, "Other");
+      }
+      if (attempts.length === 2) {
+        await route.fetch();
+        return await route.abort();
+      }
+      await route.continue();
     });
-    const browser = await chromium.launch();
-    try {
-      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-      await page.context().addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
-        url: h.origin, httpOnly: true, sameSite: "Strict" }]);
-      await page.goto(h.origin + "/next/?project=" + h.projectId + "&z11-state=comments");
-      await page.locator(`[data-cmt-item="${threadId}"]`).click();
-      const composer = page.locator("[data-cmt-composer]");
-      const post = page.locator("[data-cmt-post]");
-      const attempts: CommentPayload[] = [];
-      await page.route("**/comments/operations", async route => {
-        attempts.push(route.request().postDataJSON() as CommentPayload);
-        if (attempts.length === 1) {
-          // Even after an automatic retry, replay must keep the revision that actually committed.
-          await service.applyOperation(h.projectId, h.actors.owner!, {
-            expectedCommentRevision: 1, clientMutationId: randomUUID(),
-            operation: { kind: "reply", threadId, messageId: randomUUID(), body: "Other", mentionActorIds: [] },
-          });
-        }
-        if (attempts.length === 2) {
-          await route.fetch();
-          return await route.abort();
-        }
-        await route.continue();
-      });
-      await composer.fill("Once");
-      await post.click();
-      const alert = page.locator("[data-z58-discussion] [role=alert]");
-      await alert.waitFor({ state: "visible" });
-      expect(await composer.inputValue()).toBe("Once");
-      const [response] = await Promise.all([page.waitForResponse("**/comments/operations"), post.click()]);
-      expect(attempts[2]).toEqual(attempts[1]);
-      expect(await response.json()).toMatchObject({ duplicateDelivery: true, commentRevision: 3 });
-      await expect.poll(() => lines(page.locator("[data-cmt-msgs]"))).toEqual(["First", "Other", "Once"]);
-      expect(attempts).toHaveLength(3);
-      expect(await composer.inputValue()).toBe("");
-      expect(await alert.count()).toBe(0);
-    } finally { await browser.close(); }
-  } finally { await h.stop(); }
+    await composer.fill("Once");
+    await post.click();
+    const alert = page.locator("[data-z58-discussion] [role=alert]");
+    await alert.waitFor({ state: "visible" });
+    expect(await composer.inputValue()).toBe("Once");
+    const [response] = await Promise.all([page.waitForResponse("**/comments/operations"), post.click()]);
+    expect(attempts[2]).toEqual(attempts[1]);
+    expect(await response.json()).toMatchObject({ duplicateDelivery: true, commentRevision: 3 });
+    await expect.poll(() => lines(page.locator("[data-cmt-msgs]"))).toEqual(["First", "Other", "Once"]);
+    expect(attempts).toHaveLength(3);
+    expect(await composer.inputValue()).toBe("");
+    expect(await alert.count()).toBe(0);
+  });
 }, 90_000);

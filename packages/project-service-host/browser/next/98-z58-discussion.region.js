@@ -45,16 +45,23 @@ function mountDiscussion(ctx) {
     clear();
     const view = openId && discussionView(saved.commentDiscussions.view, saved.head, openId);
     if (!view) { openId = null; return; }
+    const confirmed = saved.commentDiscussions.confirmed?.filter(reply => reply.threadId === openId) ?? [];
+    for (const reply of confirmed) view.entries.push({ system: false, body: reply.body });
     const draft = drafts.get(openId);
     node = renderDiscussion(document, ctx.viewport(), view, draft?.text ?? "");
-    const failed = failedReplies.get(openId);
-    if (failed) {
+    const notify = text => {
       const alert = document.createElement("div");
       alert.setAttribute("role", "alert");
-      // Keep an intervening edit in the composer and the failed text available to copy.
-      alert.textContent = failed === draft ? "Couldn’t post your reply. Please try again." :
-        "Couldn’t post this reply: " + failed.text;
+      alert.textContent = text;
       node.querySelector("[data-cmt-composer]").before(alert);
+      return alert;
+    };
+    if (confirmed.length) notify("Reply saved. Couldn’t refresh the discussion. Reload to see the latest comments.");
+    const failed = failedReplies.get(openId);
+    if (failed) {
+      // Keep an intervening edit in the composer and the failed text available to copy.
+      notify(failed === draft ? "Couldn’t post your reply. Please try again." :
+        "Couldn’t post this reply: " + failed.text).setAttribute("data-z58-failed", "");
     }
     node.setAttribute("data-z58-discussion", "");
     // The discussion takes the list's place under the title row (r36 `cmVDisc`).
@@ -82,14 +89,17 @@ function mountDiscussion(ctx) {
     if (sending || !id || !draft?.text.trim()) return;
     sending = true;
     try {
-      const result = await postReply(saved, id, draft.text);
+      const result = await postReply(saved, id, draft.text, { retry: draft.retry });
       // An input event creates a new draft, even if the author retypes the same text.
       if (result.posted) {
-        failedReplies.delete(id);
+        if (failedReplies.get(id) === draft) failedReplies.delete(id);
         if (drafts.get(id) === draft) drafts.delete(id);
-      } else failedReplies.set(id, draft);
+      } else {
+        draft.retry = result.retry;
+        failedReplies.set(id, draft);
+      }
+      if (result.discussions) saved.commentDiscussions = result.discussions;
       if (result.view) {
-        saved.commentDiscussions = result.discussions;
         saved.commentPanelView = result.panelView;
         // Z45 lists the saved threads again; the discussion keeps the list's place.
         ctx.frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
@@ -108,8 +118,8 @@ function mountDiscussion(ctx) {
     if (name === "data-cmt-close") back();
     else if (name === "data-cmt-post") void post();
     else if (name === "data-cmt-discard") {
+      if (failedReplies.get(openId) === drafts.get(openId)) failedReplies.delete(openId);
       drafts.delete(openId);
-      failedReplies.delete(openId);
       redraw("data-cmt-composer");
     }
   };
@@ -119,7 +129,7 @@ function mountDiscussion(ctx) {
     const had = !!previous?.text.trim();
     if (previous && failedReplies.get(openId) === previous) {
       failedReplies.delete(openId);
-      node.querySelector('[role="alert"]')?.remove();
+      node.querySelector("[data-z58-failed]")?.remove();
     }
     drafts.set(openId, { text: event.target.value });
     // Post turns gold and Discard draft appears once there is something to post.
