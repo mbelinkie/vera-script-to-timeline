@@ -98,6 +98,14 @@ async function exerciseChips(page, traffic, verify) {
     menus: await page.locator("[data-menu-pop], [data-addmenu]").count(),
   });
   const settle = settled;
+  let phase = "scroll";
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Network.enable");
+  cdp.on("Network.requestWillBeSent", event => {
+    const { type, stack } = event.initiator;
+    const caller = stack?.callFrames.slice(0, 5).map(f => [f.functionName, f.lineNumber]);
+    console.log("[DEBUG-1555] read", phase, event.type, new URL(event.request.url).pathname, type, caller);
+  });
   try {
     const chips = page.locator("[data-z35-return]");
     assert.ok(await chips.count() > 0, "the real seed contains a return chip");
@@ -106,15 +114,18 @@ async function exerciseChips(page, traffic, verify) {
       const chip = chips.nth(i);
       const label = chip.getByText(/^↩ .* resumes$/u);
       assert.equal(await label.count(), 1, "click real visible chip text, not its insertion gap");
+      phase = "scroll";
       await label.scrollIntoViewIfNeeded();
       await settle();
       const before = await snapshot();
       assert.equal(before.menus, 0);
+      phase = "click";
       await label.click();
       await settle();
       assertInertSnapshot(before, await snapshot());
       assert.equal(await chip.evaluate(node => node.contains(document.activeElement)), false,
         "pointer does not focus the read-only chip");
+      phase = "enter";
       await page.keyboard.press("Enter");
       await settle();
       assertInertSnapshot(before, await snapshot());
@@ -122,6 +133,7 @@ async function exerciseChips(page, traffic, verify) {
         "Enter does not focus the read-only chip");
       // Recheck the actual saved receipt and DOM before ending the interaction
       // window, so late traffic during the verification also fails the check.
+      phase = "verify";
       await verify();
       assertInertSnapshot(before, await snapshot());
     }
@@ -202,6 +214,7 @@ export default {
         await exerciseChips(page, traffic, verify);
         assert.deepEqual(errors, []);
       } catch (error) {
+        console.log("[DEBUG-1555] traffic", traffic.requests.map(r => [r.method, new URL(r.url).pathname]));
         console.error("Z35 Viewer failure diagnostics:", viewport, reload ? "reload" : "fresh", diagnostics());
         throw error;
       } finally { await page.close(); }

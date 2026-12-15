@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [viewer, full]
+        scope: [viewer, full, measure]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -33,10 +33,13 @@ jobs:
           cp design/fidelity/fonts/no-hinting.conf ~/.config/fontconfig/conf.d/99-fidelity-no-hinting.conf
           fc-cache -f
           fc-match -v "Inter:weight=600" | grep -q "hintstyle: 0" || { echo "hinting is still on"; exit 1; }
-      - name: Run Harbor Lights seed
+      - name: Run Harbor Lights seed or measure Z35
         run: |
-          if [ "${{ matrix.scope }}" = viewer ]; then
-            npm run df:next-acceptance:only -- z35-viewer
-          else
-            npm run df:next-acceptance
-          fi
+          case "${{ matrix.scope }}" in
+            viewer) npm run df:next-acceptance:only -- z35-viewer ;;
+            full) npm run df:next-acceptance ;;
+            measure)
+              npx eslint scripts/design-seed.test.mjs
+              node scripts/df-lift/measure.mjs --region s03.dfz-z35-return.role-viewer,s03.dfz-z35-addzone.role-viewer,s03.dfz-z35-return.default,s03.dfz-z35-addzone.default
+              ;;
+          esac
