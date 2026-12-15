@@ -875,6 +875,16 @@ export function createAuthoringHandler(
   // Keep the enrolled browser working after host restart. Tie it to the
   // configured identity and port without giving the browser the API token.
   const browserProof = createHmac("sha256", authorization).update(`vera-authoring:${origin}`).digest();
+  const sameOriginBrowser = (request: Request) => {
+    const suppliedOrigin = request.headers.get("origin");
+    return request.headers.get("sec-fetch-site") === "same-origin" &&
+      request.headers.get("x-vera-authoring") === "1" &&
+      (suppliedOrigin === null || suppliedOrigin === origin);
+  };
+  // Transport pre-check for oversized local saves; the ordinary handler
+  // still enforces the same proof and all command/document authorization.
+  const canReadLargeBody = (request: Request) => !trustedAccountBrowser &&
+    sameOriginBrowser(request) && matchesProof(request.headers.get("x-vera-session"), browserProof);
   const footageUndoProof = (projectId: string, originalRevision: number, replacementDigest: string) =>
     createHmac("sha256", authorization).update(JSON.stringify([
       "vera-footage-undo", origin, projectId, originalRevision, replacementDigest,
@@ -1033,10 +1043,7 @@ export function createAuthoringHandler(
 
     // Cross-origin browser code cannot set this header without a successful
     // CORS preflight. Fetch Metadata also excludes other sites and local ports.
-    const suppliedOrigin = request.headers.get("origin");
-    if (request.headers.get("sec-fetch-site") !== "same-origin" ||
-        request.headers.get("x-vera-authoring") !== "1" ||
-        (suppliedOrigin !== null && suppliedOrigin !== origin)) {
+    if (!sameOriginBrowser(request)) {
       return isPrompterExport ? prompterReply({ error: "same_origin_required" }, 403) :
         Response.json({ error: "same_origin_required" }, { status: 403 });
     }
@@ -2528,5 +2535,5 @@ export function createAuthoringHandler(
       body: request.body ? await request.arrayBuffer() : null,
     }));
   };
-  return { launchCode: launchProof.toString("hex"), handle };
+  return { launchCode: launchProof.toString("hex"), handle, canReadLargeBody };
 }

@@ -155,6 +155,25 @@ export function createAccountAuthoringHandler(
   const assets = createAuthoringHandler(origin, "unused-account-assets", projects);
   const collaboration = mode.sessions && createBrowserCollaboration(origin, mode, auth);
   let collaborationBundle: Promise<string> | undefined;
+  const sameOriginBrowser = (request: Request) => {
+    const suppliedOrigin = request.headers.get("origin");
+    return new URL(request.url).origin === origin &&
+      request.headers.get("sec-fetch-site") === "same-origin" &&
+      request.headers.get("x-vera-authoring") === "1" &&
+      (suppliedOrigin === null || suppliedOrigin === origin) &&
+      (request.method === "GET" || suppliedOrigin === origin);
+  };
+  // Header-only admission to the larger transport budget. Do not replace
+  // the gateway's independent session, CSRF, lease and live-head checks.
+  const canReadLargeBody = async (request: Request) => {
+    if (!sameOriginBrowser(request)) return false;
+    try {
+      const { session } = await verifiedSession(request, origin, mode, auth);
+      return matches(request.headers.get("x-vera-csrf"), session.csrfToken);
+    } catch {
+      return false;
+    }
+  };
   const handle = async (request: Request): Promise<Response | undefined> => {
     const url = new URL(request.url);
     const account = url.pathname === "/authoring/account";
@@ -191,10 +210,7 @@ export function createAccountAuthoringHandler(
     const apiPath = reportsProblem ? PROBLEM_REPORT_API_PATH : "/v1" + url.pathname.slice("/authoring".length);
     const comments = PROJECT_COMMENTS_PATH.test(apiPath);
     const history = isHistoryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
-    if (url.origin !== origin || (url.search && !comments && !history) || request.headers.get("sec-fetch-site") !== "same-origin" ||
-        request.headers.get("x-vera-authoring") !== "1" ||
-        (request.headers.get("origin") !== null && request.headers.get("origin") !== origin) ||
-        (request.method !== "GET" && request.headers.get("origin") !== origin)) {
+    if ((url.search && !comments && !history) || !sameOriginBrowser(request)) {
       return reply(403, { error: "same_origin_required" });
     }
     if ((account && request.method !== "GET") ||
@@ -284,5 +300,5 @@ export function createAccountAuthoringHandler(
     }
     return response;
   };
-  return { handle: handleNoStore, browserUpgrade: collaboration?.upgrade };
+  return { handle: handleNoStore, browserUpgrade: collaboration?.upgrade, canReadLargeBody };
 }
