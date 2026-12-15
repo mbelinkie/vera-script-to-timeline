@@ -159,7 +159,20 @@ export default {
   async afterLoad({ browser, viewer, origin, projectId, saved, readSaved, viewport, size, reload }, { expected, regions }) {
     await withViewerSession(browser, { viewer, origin, projectId, saved }, async session => {
       const page = await session.context.newPage();
+      const start = Date.now();
+      const elapsed = () => Date.now() - start;
       const traffic = recordNextRequests(page, session.origin);
+      page.on("request", request => {
+        if (["fetch", "font", "image"].includes(request.resourceType()))
+          console.log("[DEBUG-1555] begin", elapsed(), request.resourceType(), new URL(request.url()).pathname);
+      });
+      for (const event of ["requestfailed", "requestfinished"]) page.on(event, request => {
+        if (["fetch", "font", "image"].includes(request.resourceType()))
+          console.log("[DEBUG-1555]", event, elapsed(), new URL(request.url()).pathname, request.failure()?.errorText);
+      });
+      page.on("response", response => {
+        if (response.status() >= 400) console.log("[DEBUG-1555] response", elapsed(), response.status(), new URL(response.url()).pathname);
+      });
       const errors = [];
       page.on("pageerror", error => errors.push(error.message));
       // Keep only path/method/status; never log cookies, headers, bodies or query strings.
@@ -193,6 +206,7 @@ export default {
           await page.evaluate(() => document.fonts.ready);
           await page.locator("[data-z35-return]").first().waitFor({ timeout: 30_000 });
           await page.locator("[data-z35-addzone]").first().waitFor({ timeout: 30_000 });
+          console.log("[DEBUG-1555] ready", elapsed(), diagnostics());
           await traffic.settled();
           await inspectViewer(page, expected, viewport);
           for (const region of regions) {

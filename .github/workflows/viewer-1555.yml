@@ -7,6 +7,10 @@ permissions:
 jobs:
   seed:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [control, release]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,9 +33,9 @@ jobs:
           cp design/fidelity/fonts/no-hinting.conf ~/.config/fontconfig/conf.d/99-fidelity-no-hinting.conf
           fc-cache -f
           fc-match -v "Inter:weight=600" | grep -q "hintstyle: 0" || { echo "hinting is still on"; exit 1; }
-      - name: Measure pending Viewer chip and check all four Z35 regions
+      - name: Check denied picture response lifetime
         run: |
-          npx eslint scripts/design-seed.test.mjs
-          node scripts/df-lift/measure.mjs --region s03.dfz-z35-return.role-viewer
-          npm run fidelity:gate -- --region s03.dfz-z35-return.role-viewer,s03.dfz-z35-addzone.role-viewer,s03.dfz-z35-return.default,s03.dfz-z35-addzone.default
-          find out/fidelity -name metrics.json -exec jq -c '{region,viewport,status,app:(.app|{measured,pass,summary,structure,exceptionsApplied})}' {} \;
+          if [ "${{ matrix.mode }}" = release ]; then
+            sed -i 's/if (!response.ok || !pictureTypes.has(type)) return null;/if (!response.ok || !pictureTypes.has(type)) { await response.body?.cancel(); return null; }/' packages/project-service-host/browser/next/card-pictures.js
+          fi
+          npm run df:next-acceptance:only -- z35-viewer
