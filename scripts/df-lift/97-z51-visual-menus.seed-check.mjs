@@ -135,6 +135,12 @@ export default {
     // A press outside closes it.
     await next.mouse.click(5, 795);
     assert.equal(await next.locator(menu).count(), 0);
+    // So does scrolling the script (r36 onScroll), rather than leaving it floating.
+    await add.click();
+    assert.equal(await next.locator(menu).count(), 1);
+    await next.evaluate(() => { const scroller = document.getElementById("next-page-scroller"); scroller.scrollTop += 40; });
+    await next.waitForFunction(selector => !document.querySelector(selector), menu);
+    await next.evaluate(() => document.getElementById("next-page-scroller").scrollTo(0, 0));
     // The native gesture selects actual model words, not fabricated UI state.
     await selectWords(next, row, 1, 2);
     assert.deepEqual(await toolbarKeys(next), ["visual", "comment", "stash"]);
@@ -164,6 +170,7 @@ export default {
     await next.keyboard.press("Tab");
     assert.equal(await next.locator(menu).count(), 0);
     await next.mouse.click(5, 795);
+
     await next.mouse.move(0, 0);
     await next.evaluate(() => document.getElementById("next-page-scroller").scrollTo(0, 0));
   },

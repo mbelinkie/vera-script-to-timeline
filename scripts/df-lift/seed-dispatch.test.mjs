@@ -125,3 +125,44 @@ test("region filter selects named checks, rejects unknown or empty, keeps the fu
   await assert.rejects(loadSeedChecks(url, pathToFileURL(browser + sep), { only: ["beta"] }), /do not match/);
   assert.deepEqual(await seedCheckIds(url), ["alpha-one", "beta", "gamma"]);
 });
+
+test("Z35 requires its exact supplemental seed and existing primary owner even under a filter", async t => {
+  const primary = "95-z35-visual-chrome.seed-check.mjs";
+  const supplement = "96-z35-viewer.seed-check.mjs";
+  const unrelated = "10-first.seed-check.mjs";
+  const owner = "95-z35-visual-chrome.region.js";
+  const other = "10-first.region.js";
+  assertSeedOwners([primary, supplement, unrelated], [owner, other]);
+  assert.throws(() => assertSeedOwners([primary, unrelated], [owner, other]), /Supplemental/);
+  assert.throws(() => assertSeedOwners([supplement, unrelated], [owner, other]), /Supplemental/);
+  assert.throws(() => assertSeedOwners([primary, supplement, unrelated], [other]), /Supplemental/);
+  assert.throws(() => assertSeedOwners([supplement, unrelated], [other]), /Supplemental/);
+  assert.throws(() => assertSeedOwners([primary, unrelated, "97-z35-viewer.seed-check.mjs"], [owner, other]), /Supplemental/);
+  assert.throws(() => assertSeedOwners([primary, supplement, unrelated, "97-extra.seed-check.mjs"], [owner, other]), /do not match/);
+
+  const directory = await mkdtemp(join(tmpdir(), "df-seed-supplement-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const browser = await mkdtemp(join(tmpdir(), "df-seed-supplement-browser-"));
+  t.after(() => rm(browser, { recursive: true, force: true }));
+  const url = pathToFileURL(directory + sep);
+  const browserURL = pathToFileURL(browser + sep);
+  for (const [name, id] of [[primary, "z35-visual-chrome"], [supplement, "z35-viewer"], [unrelated, "first"]]) {
+    await writeFile(new URL(name, url), `export default { id: "${id}", afterLoad() {} };`);
+  }
+  for (const name of [owner, other]) await writeFile(join(browser, name), "");
+  assert.deepEqual((await loadSeedChecks(url, browserURL)).map(check => check.id),
+    ["first", "z35-visual-chrome", "z35-viewer"]);
+  assert.deepEqual((await loadSeedChecks(url, browserURL, { only: ["z35-viewer"] })).map(check => check.id), ["z35-viewer"]);
+  assert.throws(() => resolveSeedSelection(["z35-visual-chrome", "z35-viewer"], ["z35"]), /Ambiguous/);
+  await rm(new URL(primary, url));
+  await assert.rejects(loadSeedChecks(url, browserURL, { only: ["first"] }), /Supplemental/);
+});
+
+test("the actual full acceptance inventory includes the Z35 Viewer check", async () => {
+  const ids = await seedCheckIds(new URL(".", import.meta.url));
+  assert.ok(ids.includes("z35-visual-chrome"));
+  assert.ok(ids.includes("z35-viewer"));
+  const { default: viewer } = await import("./96-z35-viewer.seed-check.mjs");
+  assert.equal(viewer.id, "z35-viewer");
+  assert.equal(typeof viewer.afterLoad, "function");
+});

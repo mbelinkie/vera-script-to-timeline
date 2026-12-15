@@ -427,9 +427,11 @@ test("one menu owner keeps the detached selection rect and dispatches only guard
     closest(selector) { return selector.includes("[role=menuitem]") && this.attrs.role === "menuitem" ? this : null; }
   }
   const frame = new Element("frame");
+  const scroller = new Element("scroller");
+  scroller.getBoundingClientRect = () => ({ top: 0, bottom: 800 });
   const doc = { createElementNS: (_, tag) => new Element(tag), createTextNode: text => new Element("#text", text),
     get activeElement() { return active; }, defaultView: { innerWidth: 1280, innerHeight: 800, navigator: { platform: "MacIntel" } },
-    getElementById: () => null, addEventListener: (name, fn) => listeners.set(name, fn),
+    getElementById: id => id === "next-page-scroller" ? scroller : null, addEventListener: (name, fn) => listeners.set(name, fn),
     removeEventListener: name => listeners.delete(name) };
   const root = { ownerDocument: doc, querySelectorAll: () => [] };
   const edits = { writable: true, state: () => ({ document: selectionDoc }), leave() {},
@@ -461,6 +463,11 @@ test("one menu owner keeps the detached selection rect and dispatches only guard
   owner.openSelection(trigger);
   listeners.get("keydown")({ key: "Escape", preventDefault() {} });
   assert.equal(active, prose);
+  assert.equal(frame.children.length, 0);
+  owner.openSelection(trigger);
+  listeners.get("scroll")({ target: frame.children[0] });
+  assert.equal(frame.children.length, 1);
+  listeners.get("scroll")({ target: scroller });
   assert.equal(frame.children.length, 0);
   owner();
   assert.equal(listeners.size, 0);

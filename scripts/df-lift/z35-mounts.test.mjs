@@ -132,7 +132,7 @@ test("OC return chip binds r36's labels, presenter picture and framing from save
 });
 
 test("viewer and unknown roles get no editing chrome; only the real role chooses it", () => {
-  for (const role of ["viewer", null]) {
+  for (const role of ["viewer", null, undefined, "unknown"]) {
     const f = fixture();
     const mounted = mount(f, select(role));
     assert.equal(f.root.querySelectorAll("button").length, 0);
@@ -140,7 +140,22 @@ test("viewer and unknown roles get no editing chrome; only the real role chooses
     const chip = f.root.querySelector("[data-z35-return]");
     assert.match(chip.textContent, /↩ OC resumesFraming:Tight/);
     assert.equal(chip.children[1].children[1].getAttribute("aria-label"), "Configured presenter, Tight framing");
-    assert.equal(f.root.querySelectorAll("[data-z35-addzone]").length, 2);
+    const zones = f.root.querySelectorAll("[data-z35-addzone]");
+    assert.equal(zones.length, 2);
+    assert.deepEqual(z35StyleStates(select(role)).map(template => template.name), ["z35-return-viewer", "z35-addzone-viewer"]);
+    for (const viewport of ["1280x800", "1024x768"]) {
+      mounted.resize(viewport);
+      for (const [node, template] of [[chip, "z35-return-viewer"], ...zones.map(zone => [zone, "z35-addzone-viewer"])]) {
+        assert.equal(node.getAttribute("data-df-lift"), template);
+        assert.equal(node.getAttribute("data-df-variant"), viewport);
+        for (const selector of ["button", "a", "input", "select", "textarea", "[tabindex]", "[contenteditable]", "[data-addvisual]", "[data-frame]"]) {
+          assert.equal(node.querySelectorAll(selector).length, 0, role + ": " + selector);
+          if (selector.startsWith("[")) assert.equal(node.hasAttribute(selector.slice(1, -1)), false);
+        }
+      }
+      assert.equal(f.root.querySelector("[data-z35-return]"), chip);
+      assert.deepEqual(f.root.querySelectorAll("[data-z35-addzone]"), zones);
+    }
     mounted.dispose();
   }
   const f = fixture();

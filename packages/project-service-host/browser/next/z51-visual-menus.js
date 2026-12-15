@@ -175,7 +175,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     node.style.visibility = "visible";
     if (trigger.expands) trigger.button.setAttribute("aria-expanded", "true");
     if (trigger.snapshot) node.setAttribute("data-z51-selection-menu", "");
-    open = { trigger, node };
+    const at = trigger.rect ?? trigger.button.getBoundingClientRect();
+    open = { trigger, node, at: { left: at.left, top: at.top } };
     if (keyboard) node.querySelector("[role=menuitem]")?.focus({ preventScroll: true });
     else if (trigger.snapshot) { node.tabIndex = -1; node.focus({ preventScroll: true }); }
   };
@@ -227,24 +228,34 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       : event.key === "ArrowDown" ? (index + 1) % items.length : index <= 0 ? items.length - 1 : index - 1;
     items[next].focus();
   };
+  // r36 onScroll closes an open menu when the script scrolls, rather than leave it floating.
+  // Scroll events arrive a frame late, so a scroll that brought the trigger into view
+  // before the menu opened still fires afterwards; close only once the trigger has moved.
+  const scroll = (event) => {
+    if (!open || open.node.contains(event.target)) return;
+    if (open.trigger.snapshot) {
+      if (event.target === document.getElementById("next-page-scroller")) close(false);
+      return;
+    }
+    const now = open.trigger.button.getBoundingClientRect();
+    if (Math.abs(now.left - open.at.left) > 0.5 || Math.abs(now.top - open.at.top) > 0.5) close(false);
+  };
   document.addEventListener("click", click);
   document.addEventListener("pointerdown", pointerdown, true);
   document.addEventListener("keydown", keydown);
-  const scroller = document.getElementById("next-page-scroller");
-  const scroll = () => { if (open?.trigger.snapshot) close(false); };
   const focusout = event => {
     if (open?.trigger.snapshot && open.node.contains(event.target) &&
         !open.node.contains(event.relatedTarget)) close(false);
   };
-  scroller?.addEventListener("scroll", scroll);
+  document.addEventListener("scroll", scroll, true);
   document.addEventListener("focusout", focusout);
   const dispose = () => {
     close(false, false);
-    scroller?.removeEventListener("scroll", scroll);
     document.removeEventListener("focusout", focusout);
     document.removeEventListener("click", click);
     document.removeEventListener("pointerdown", pointerdown, true);
     document.removeEventListener("keydown", keydown);
+    document.removeEventListener("scroll", scroll, true);
   };
   // Keep the existing callable disposer API; expose the same single owner.
   dispose.openSelection = ({ snapshot, rect, prose, keyboard }) => {
