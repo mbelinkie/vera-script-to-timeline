@@ -125,7 +125,7 @@ describe("saved YouTube presentation per placement", () => {
     const { doc, row, slot } = boundPrimaryFixture();
     if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected visual");
     const source = waiting ? row.unattachedVisuals![0]! : { slotId: slot.id, payload: slot.payload };
-    const state = presentation();
+    const state = { ...authored(), enabled: false };
     source.payload.youtubePresentation = state;
     const result = applyRowEditV2(doc, 0, { kind: "stash_visual", rowId: row.id, slotId: source.slotId,
       bundleId: researchId(920001), stashRowId: researchId(920002), sectionId: null, parentRowId: null, afterRowId: null });
@@ -150,12 +150,13 @@ describe("saved YouTube presentation per placement", () => {
     const note = researchMirroredNote(920100);
     const slot = note.primaryVisualSequence!.slots[0]!;
     if (slot.kind !== "content" || slot.payload.kind !== "visual") throw new Error("Expected mirror");
-    const state = presentation();
+    const state = { ...authored(), enabled: false };
     note.attachedFootage!.clip.payload.youtubePresentation = state;
-    slot.payload.youtubePresentation = structuredClone(state);
+    const mirror = structuredClone(state);
+    slot.payload.youtubePresentation = mirror;
     doc.activeDraft.blocks = [note];
     expect(validateScriptDocumentV2(doc).diagnostics).toEqual([]);
-    slot.payload.youtubePresentation.frames[0]!.crop.x = 20;
+    mirror.frames[0]!.crop.x = 20;
     expectRejected(doc);
   });
   it("rejects an ordinary non-Research clip owner", () => {
