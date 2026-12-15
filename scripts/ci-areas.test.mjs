@@ -86,6 +86,13 @@ test("service-host tests run only the service-host jobs, except the design jobs'
   }
 });
 
+test("the QA backup and restore scripts run the service-host tests, and other shell scripts everything", () => {
+  for (const file of ["scripts/stt-qa-backup.sh", "scripts/stt-qa-restore.sh"]) {
+    assert.deepEqual(areasForPaths([file]), only("service_host"), file);
+  }
+  assert.deepEqual(areasForPaths(["scripts/review.sh"]), ALL);
+});
+
 test("shared config, lockfiles, CI and test infrastructure run everything", () => {
   for (const file of [
     ".github/workflows/validate.yml",

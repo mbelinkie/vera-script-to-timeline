@@ -69,9 +69,13 @@ export const RULES = Object.freeze([
   { pattern: /^(tests|fixtures|integrations|experiments|tools|out|output)\//, areas: PYTHON },
   { pattern: /^scripts\/(word-timing\/|[^/]+\.py$)/, areas: PYTHON },
 
-  // Workspaces and scripts only the always-run TypeScript job tests.
+  // The QA backup and restore operators, run by the service-host tests.
+  { pattern: /^scripts\/stt-qa-[^/]+\.sh$/, areas: Object.freeze(["service_host"]) },
+
+  // Workspaces and Node scripts only the always-run TypeScript job tests.
+  // Other shell scripts are unknown paths: they run everything.
   { pattern: /^packages\/(public-page-capture|spotlight-evidence|spotlight-matte|tooling-smoke)\//, areas: NONE },
-  { pattern: /^scripts\/[^/]+\.(mjs|sh|swift)$/, areas: NONE },
+  { pattern: /^scripts\/[^/]+\.mjs$/, areas: NONE },
 
   // Prose. Runtime and locked-design Markdown are handled before these rules.
   { pattern: /^docs\/.+\.md$/, areas: NONE },
