@@ -106,7 +106,7 @@ export async function measureReference({ browser, server, inputs, staged, page, 
   }
 }
 
-async function assertReceipt(page, projectId, saved) {
+export async function assertReceipt(page, projectId, saved) {
   const frame = page.locator("#next-frame");
   await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
   assert.equal(await frame.getAttribute("data-project-id"), projectId);
@@ -114,6 +114,36 @@ async function assertReceipt(page, projectId, saved) {
   const receipt = await page.evaluate(async () => (await import("/next/app.js")).currentProject());
   assert.equal(receipt.project.projectId, projectId);
   assert.deepEqual(receipt.head, saved);
+}
+
+// A region may opt into a separately saved fixture on the existing enrolled seed
+// page. Cache the promise (including refusal) per host, never a mutable active ID.
+export function createFixtureSelector({ page, projectId, saved, readSaved }) {
+  const base = { projectId, saved, readSaved };
+  const fixtures = new Map();
+  return async plan => {
+    if (Object.hasOwn(plan?.query ?? {}, "project")) throw Error("state query cannot select a project");
+    if (plan?.provisionFixture === undefined) return base;
+    if (plan.signedIn || typeof plan.provisionFixture !== "function") throw Error("invalid enrolled fixture plan");
+    if (!fixtures.has(plan.provisionFixture)) {
+      fixtures.set(plan.provisionFixture, Promise.resolve().then(async () => {
+        const selected = await plan.provisionFixture(page, { baseProjectId: projectId });
+        assert.ok(selected?.projectId && selected.projectId !== projectId, "fixture must be a separate saved project");
+        assert.equal(selected.saved?.projectId, selected.projectId);
+        assert.equal(selected.saved.document?.projectId, selected.projectId);
+        assert.ok(Number.isSafeInteger(selected.saved.revision) && selected.saved.revision >= 0);
+        assert.match(selected.saved.digest, /^sha256:[a-f0-9]{64}$/u);
+        assert.equal(typeof selected.readSaved, "function");
+        const verifySaved = async () => {
+          assert.deepEqual(await selected.readSaved(), selected.saved, "fixture head is unchanged");
+          assert.deepEqual(await readSaved(), saved, "fixture must not change the base seed");
+        };
+        await verifySaved();
+        return { ...selected, verifySaved };
+      }));
+    }
+    return fixtures.get(plan.provisionFixture);
+  };
 }
 
 // The enrolled session's real project role, read the way the page reads it.
@@ -134,6 +164,7 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
   let run;
   await withSeed(async ({ page, origin, projectId, saved, readSaved, account }) => {
     assert.equal(saved.document.title, "Harbor Lights Explainer");
+    const selectFixture = createFixtureSelector({ page, projectId, saved, readSaved });
     const staged = new Map();
     for (const { region } of pairs) {
       const side = designSideOf(region, inputs.states);
@@ -150,6 +181,7 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
         try {
           const role = await sessionRole(context, origin, projectId, saved);
           run = await measurePairs(pairs, hooks, async ({ region, viewport }, plan) => {
+            const selected = await selectFixture(plan);
             const captureOrigin = plan.signedIn ? account.origin : origin;
             const next = plan.signedIn
               ? await browser.newPage({ storageState: account.storageState, deviceScaleFactor: 1,
@@ -161,16 +193,17 @@ export async function measureSeededPairs(inputs, pairs, hooks) {
             try {
               await next.setViewportSize(VIEWPORTS[viewport]);
               const url = new URL("/next/", captureOrigin);
-              url.searchParams.set("project", projectId);
+              url.searchParams.set("project", selected.projectId);
               for (const [key, value] of Object.entries(plan.query ?? {})) url.searchParams.set(key, value);
               await next.goto(url.href);
-              await assertReceipt(next, projectId, saved);
+              await assertReceipt(next, selected.projectId, selected.saved);
               const result = await withMeasurementState(plan, { page: next, viewport }, () =>
                 measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
-              await assertReceipt(next, projectId, saved);
+              await assertReceipt(next, selected.projectId, selected.saved);
               assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === captureOrigin),
                 "next loads only same-origin GETs");
               assert.deepEqual(errors, []);
+              if (plan.provisionFixture) await selected.verifySaved();
               return result;
             } finally { await next.close(); }
           }, { role });

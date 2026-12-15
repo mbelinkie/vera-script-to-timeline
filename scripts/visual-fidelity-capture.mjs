@@ -16,6 +16,8 @@ import { pathToFileURL, URL } from "node:url";
 
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
+import { assertReceipt, createFixtureSelector, recordNextRequests } from "./df-lift/measure-seed.mjs";
+import assert from "node:assert/strict";
 
 import {
   REPOSITORY_ROOT,
@@ -167,8 +169,9 @@ export async function startSeededApp(seedRun) {
   const held = new Promise((resolve) => { release = resolve; });
   let opened;
   const ready = new Promise((resolve, reject) => { opened = { resolve, reject }; });
-  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account }) => {
-    opened.resolve({ origin, projectId, account, revision: saved.revision, storageState: await page.context().storageState() });
+  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account, readSaved }) => {
+    const selectFixture = createFixtureSelector({ page, projectId, saved, readSaved });
+    opened.resolve({ origin, projectId, account, revision: saved.revision, selectFixture, storageState: await page.context().storageState() });
     await held;
   })).then(() => opened.reject(new Error("the seed finished without opening the project")),
     (error) => opened.reject(error));
@@ -183,6 +186,7 @@ export function appHostsFor(regions) {
 }
 
 export function nextProjectUrl(app, query = {}) {
+  if (Object.hasOwn(query, "project")) throw Error("state query cannot select a project");
   const url = new URL("/next/", app.origin);
   url.searchParams.set("project", app.projectId);
   for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
@@ -516,7 +520,15 @@ export async function captureState(page, screenSelector, regions) {
   return { screen, captures };
 }
 
+export async function selectNextCaptureApp(app, plan) {
+  if (plan?.provisionFixture === undefined) return app;
+  if (plan.signedIn || !app.selectFixture) throw Error("selected fixture needs the enrolled seed");
+  const selected = await app.selectFixture(plan);
+  return { ...app, projectId: selected.projectId, revision: selected.saved.revision, selected };
+}
+
 async function openApp(browser, appStorage, app, region, viewportName, plan) {
+  if (region.app.state === "next-project") app = await selectNextCaptureApp(app, plan);
   const viewport = VIEWPORTS[viewportName];
   if (plan?.signedIn) {
     if (!app.account) throw new Error("signed-in capture needs the seeded account");
@@ -527,13 +539,14 @@ async function openApp(browser, appStorage, app, region, viewportName, plan) {
   const page = await context.newPage();
   const log = { errors: [], blocked: new Set(), unmapped: new Set() };
   watchPage(page, log);
+  const selectedTraffic = app.selected ? recordNextRequests(page, app.origin) : null;
   try {
     await openAppState(page, app, region, viewport, viewportName, plan);
   } catch (error) {
     await context.close().catch(() => undefined);
     throw error;
   }
-  return { context, page, log };
+  return { context, page, log, selected: app.selected, selectedTraffic };
 }
 
 // #1384, #1394: /next/ waits for the visible Library's chained Research reads or, on
@@ -555,6 +568,7 @@ async function openAppState(page, app, region, viewport, viewportName, plan) {
     // Card pictures arrive after the frame is ready. Wait until their reads finish; captureSide then
     // waits for identical paints. (Not requestAnimationFrame: under the gate's page clock it can stall.)
     await page.waitForLoadState("networkidle", { timeout: 60_000 });
+    if (app.selected) await assertReceipt(page, app.selected.projectId, app.selected.saved);
     await plan?.setup?.({ page, viewport: viewportName });
     await plan?.verify?.({ page, viewport: viewportName });
   } else if (region.app.state === "home") {
@@ -1107,6 +1121,12 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
         try {
           opened = await openApp(browser, regionStorage, regionApp, region, viewportName, plan);
           appCapture = await captureSide(opened.page, region, "app", viewportName);
+          if (opened.selected) {
+            await assertReceipt(opened.page, opened.selected.projectId, opened.selected.saved);
+            assert.ok(opened.selectedTraffic.requests.every(req => req.method === "GET" && new URL(req.url).origin === regionApp.origin),
+              "selected capture loads only same-origin GETs");
+            await opened.selected.verifySaved();
+          }
         } finally {
           await opened?.context.close().catch(() => undefined);
         }

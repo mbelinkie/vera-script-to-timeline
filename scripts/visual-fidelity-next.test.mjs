@@ -10,7 +10,7 @@ import { chromium } from "playwright";
 import { PNG } from "pngjs";
 import { setImmediate as tick } from "node:timers/promises";
 import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS } from "../packages/project-service-host/browser/next/z11-library-counts.js";
-import { LAUNCH_ARGS, compareCaptures, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
+import { LAUNCH_ARGS, compareCaptures, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
 import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
 
 const seeded = { origin: "http://127.0.0.1:41234", projectId: "c7120289-0914-5a17-a07c-00c5e7ce3dff", saved: { revision: 119 } };
@@ -354,4 +354,23 @@ test("a capture comparison uses the exception's approved size; the diff image st
   const wrong = compareCaptures(design, capture(flat(4, 4)), { sizes: [size], rectangles: [strip] });
   assert.equal(wrong.pass, false, "any other size fails");
   assert.deepEqual([...wrong.images.diff.data.subarray(8 * 4, 9 * 4)], [55, 114, 220, 255], "a rejected size still shows its extra rows");
+});
+
+test("gate selects isolated saved fixture before navigation, without replacing the base app", async () => {
+  const make = projectId => ({ projectId, revision: 0, digest: "sha256:" + "b".repeat(64), document: { projectId } });
+  const base = make(seeded.projectId), saved = make("selected");
+  const app = await startSeededApp(async afterSeed => afterSeed({ ...seeded, saved: base,
+    readSaved: async () => base, page: fakePage({ cookies: [] }) }));
+  try {
+    const plan = { provisionFixture: async () => ({ projectId: "selected", saved, readSaved: async () => saved }) };
+    const picked = await selectNextCaptureApp(app, plan);
+    assert.equal(picked.projectId, "selected");
+    assert.equal(picked.selected.saved, saved);
+    assert.equal(new URL(nextProjectUrl(picked)).searchParams.get("project"), "selected");
+    assert.equal(await selectNextCaptureApp(app, {}), app);
+    assert.equal(app.projectId, seeded.projectId);
+    await assert.rejects(selectNextCaptureApp(app, { provisionFixture: async () => { throw Error("403"); } }), /403/);
+    await assert.rejects(selectNextCaptureApp(app, { ...plan, signedIn: true }), /enrolled seed/);
+    assert.throws(() => nextProjectUrl(picked, { project: seeded.projectId }), /cannot select/);
+  } finally { await app.stop(); }
 });

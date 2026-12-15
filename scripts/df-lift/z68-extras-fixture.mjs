@@ -83,5 +83,5 @@ export async function provisionZ68Fixture(page, { baseProjectId } = {}) {
   assert.equal(saved.revision, created.documentRevision);
   assert.match(created.documentDigest, /^sha256:[a-f0-9]{64}$/u);
   assert.equal(saved.digest, created.documentDigest);
-  return { projectId: document.projectId, saved };
+  return { projectId: document.projectId, saved, readSaved: () => request(`/authoring/projects/${document.projectId}/document`) };
 }
