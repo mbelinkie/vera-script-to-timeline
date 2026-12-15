@@ -738,7 +738,7 @@ The check runs in this order, stopping on the first failure:
    warnings in changed seed-check files fail the command. This is a static
    heuristic, not proof that an asynchronous handler was released correctly.
 
-The preflight uses the final gate`s `FONTCONFIG_FILE` when supplied,
+The preflight uses the final gate's `FONTCONFIG_FILE` when supplied,
 otherwise an existing `out/z35-fonts.conf`. On a fresh Linux checkout it
 generates `out/premac/fonts.conf` using the checked-in Inter font and
 `design/fidelity/fonts/no-hinting.conf` plus the Linux system fonts,
