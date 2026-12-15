@@ -98,14 +98,6 @@ async function exerciseChips(page, traffic, verify) {
     menus: await page.locator("[data-menu-pop], [data-addmenu]").count(),
   });
   const settle = settled;
-  let phase = "scroll";
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Network.enable");
-  cdp.on("Network.requestWillBeSent", event => {
-    const { type, stack } = event.initiator;
-    const caller = stack?.callFrames.slice(0, 5).map(f => [f.functionName, f.lineNumber]);
-    console.log("[DEBUG-1555] read", phase, event.type, new URL(event.request.url).pathname, type, caller);
-  });
   try {
     const chips = page.locator("[data-z35-return]");
     assert.ok(await chips.count() > 0, "the real seed contains a return chip");
@@ -114,18 +106,18 @@ async function exerciseChips(page, traffic, verify) {
       const chip = chips.nth(i);
       const label = chip.getByText(/^↩ .* resumes$/u);
       assert.equal(await label.count(), 1, "click real visible chip text, not its insertion gap");
-      phase = "scroll";
       await label.scrollIntoViewIfNeeded();
       await settle();
       const before = await snapshot();
       assert.equal(before.menus, 0);
-      phase = "click";
       await label.click();
       await settle();
       assertInertSnapshot(before, await snapshot());
       assert.equal(await chip.evaluate(node => node.contains(document.activeElement)), false,
         "pointer does not focus the read-only chip");
-      phase = "enter";
+      await chip.focus();
+      assert.equal(await chip.evaluate(node => node.contains(document.activeElement)), false,
+        "the read-only chip cannot take programmatic focus");
       await page.keyboard.press("Enter");
       await settle();
       assertInertSnapshot(before, await snapshot());
@@ -133,10 +125,14 @@ async function exerciseChips(page, traffic, verify) {
         "Enter does not focus the read-only chip");
       // Recheck the actual saved receipt and DOM before ending the interaction
       // window, so late traffic during the verification also fails the check.
-      phase = "verify";
       await verify();
       assertInertSnapshot(before, await snapshot());
     }
+  } catch (error) {
+    // Finished requests have already left the pending-read diagnostics.
+    const paths = [...requests, ...frames].map(({ method, url }) => ({ method, path: new URL(url).pathname }));
+    console.error("Z35 Viewer interaction traffic:", JSON.stringify(paths));
+    throw error;
   } finally { page.off("framenavigated", onNavigation); }
 }
 
@@ -159,20 +155,7 @@ export default {
   async afterLoad({ browser, viewer, origin, projectId, saved, readSaved, viewport, size, reload }, { expected, regions }) {
     await withViewerSession(browser, { viewer, origin, projectId, saved }, async session => {
       const page = await session.context.newPage();
-      const start = Date.now();
-      const elapsed = () => Date.now() - start;
       const traffic = recordNextRequests(page, session.origin);
-      page.on("request", request => {
-        if (["fetch", "font", "image"].includes(request.resourceType()))
-          console.log("[DEBUG-1555] begin", elapsed(), request.resourceType(), new URL(request.url()).pathname);
-      });
-      for (const event of ["requestfailed", "requestfinished"]) page.on(event, request => {
-        if (["fetch", "font", "image"].includes(request.resourceType()))
-          console.log("[DEBUG-1555]", event, elapsed(), new URL(request.url()).pathname, request.failure()?.errorText);
-      });
-      page.on("response", response => {
-        if (response.status() >= 400) console.log("[DEBUG-1555] response", elapsed(), response.status(), new URL(response.url()).pathname);
-      });
       const errors = [];
       page.on("pageerror", error => errors.push(error.message));
       // Keep only path/method/status; never log cookies, headers, bodies or query strings.
@@ -206,7 +189,6 @@ export default {
           await page.evaluate(() => document.fonts.ready);
           await page.locator("[data-z35-return]").first().waitFor({ timeout: 30_000 });
           await page.locator("[data-z35-addzone]").first().waitFor({ timeout: 30_000 });
-          console.log("[DEBUG-1555] ready", elapsed(), diagnostics());
           await traffic.settled();
           await inspectViewer(page, expected, viewport);
           for (const region of regions) {
@@ -228,7 +210,6 @@ export default {
         await exerciseChips(page, traffic, verify);
         assert.deepEqual(errors, []);
       } catch (error) {
-        console.log("[DEBUG-1555] traffic", traffic.requests.map(r => [r.method, new URL(r.url).pathname]));
         console.error("Z35 Viewer failure diagnostics:", viewport, reload ? "reload" : "fresh", diagnostics());
         throw error;
       } finally { await page.close(); }

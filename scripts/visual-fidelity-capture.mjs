@@ -282,14 +282,7 @@ export async function screenshotRegion(page, selector) {
   const options = { animations: "disabled", caret: "hide", scale: "css" };
   if (!selector) return page.screenshot(options);
   const clip = await regionClip(page, selector);
-  const t = Date.now();
-  try {
-    return await page.screenshot({ ...options, clip, fullPage: true });
-  } finally {
-    if (Date.now() - t > 1000) console.log("[DEBUG-1555] capture", new URL(page.url()).pathname, selector,
-      clip, Date.now() - t, page.context().browser().contexts().length,
-      await page.evaluate(() => [document.fonts.status, document.visibilityState, document.getAnimations().length]).catch(() => "unavailable"));
-  }
+  return page.screenshot({ ...options, clip, fullPage: true });
 }
 
 /** The region's pixels cut from the screen's image, or null when it reaches outside the screen. */
