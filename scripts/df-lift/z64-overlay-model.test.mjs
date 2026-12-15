@@ -68,3 +68,108 @@ test("Z64 toast variants require caller text and only the actionable shape inclu
     }
   }
 });
+
+import { createToastClock, toastCanUndo, toastClock, toastDelay, holdToast, resumeToast } from "../../packages/project-service-host/browser/next/z64-overlay-model.js";
+import { renderToast } from "../../packages/project-service-host/browser/next/z64-toast.js";
+
+test("toast counts active time; refusal persists; resume gives at least one second", () => {
+  let c = toastClock("action", 0);
+  assert.equal(toastDelay(c, 5900), 100);
+  c = holdToast(c, 5900);
+  assert.equal(toastDelay(c, 9000), null);
+  c = resumeToast(c, 9000);
+  assert.equal(toastDelay(c, 9000), 1000);
+  assert.equal(toastDelay(c, 10000), 0);
+  assert.equal(toastDelay(toastClock("refusal", 0), 999999), null);
+});
+
+test("independent holds, stale callbacks, replacement and remount disposal", () => {
+  let now = 0, expired = 0;
+  const jobs = [];
+  const clock = createToastClock({ now: () => now, schedule: (fn, delay) => {
+    jobs.push({ fn, delay, cancelled: false }); return jobs.length - 1;
+  }, cancel: i => { jobs[i].cancelled = true; }, expire: () => { expired++; } });
+  clock.show("action");
+  assert.equal(jobs[0].delay, 6000);
+  now = 2000;
+  clock.hold("pointer", true);
+  clock.hold("focus", true);
+  assert.equal(jobs[0].cancelled, true);
+  jobs[0].fn();
+  assert.equal(expired, 0);
+  clock.hold("pointer", false);
+  assert.equal(jobs.length, 1);
+  now = 9000;
+  clock.hold("focus", false);
+  assert.equal(jobs[1].delay, 4000);
+  clock.show("ordinary");
+  jobs[1].fn();
+  assert.equal(expired, 0);
+  clock.clear();
+  jobs[2].fn();
+  assert.equal(expired, 0);
+  clock.show("refusal");
+  assert.equal(jobs.length, 3);
+  clock.show("action");
+  jobs[3].fn();
+  assert.equal(expired, 1);
+});
+
+test("only the exact still-writable newest action offers Undo", () => {
+  const receipt = { kind: "action", undoToken: 7 };
+  const state = { writable: true, undoEpoch: 7, undo: [{ label: "Same" }] };
+  assert.equal(toastCanUndo(receipt, state), true);
+  assert.equal(toastCanUndo(receipt, { ...state, undoEpoch: 8 }), false);
+  assert.equal(toastCanUndo(receipt, { ...state, writable: false }), false);
+  assert.equal(toastCanUndo(receipt, { ...state, undo: [] }), false);
+  assert.equal(toastCanUndo({ ...receipt, kind: "refusal" }, state), false);
+  assert.equal(toastCanUndo(null, state), false);
+  const rendered = renderToast(dom, sizes[0], { kind: "ordinary", message: "Action undone." }, false);
+  assert.ok(walk(rendered).some(n => n.text === "Action undone."));
+  assert.equal(walk(rendered).filter(n => n.tag === "button").length, 1);
+});
+
+test("mounted toast dismisses, releases subscriptions, and ignores detached-node events after remount", async () => {
+  const { mountToast } = await import("../../packages/project-service-host/browser/next/z64-toast.js");
+  const makeNode = tag => ({
+    tag, attrs: {}, children: [], events: {},
+    setAttribute(key, value) { this.attrs[key] = value; },
+    append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } },
+    remove() { if (this.parent) this.parent.children = this.parent.children.filter(n => n !== this); this.parent = null; },
+    addEventListener(name, fn) { this.events[name] = fn; },
+    querySelector(selector) { return walk(this).find(n => Object.hasOwn(n.attrs ?? {}, selector.slice(1, -1))); },
+    closest(selector) { return Object.hasOwn(this.attrs, selector.slice(1, -1)) ? this : null; },
+  });
+  const document = { createElementNS: (_, tag) => makeNode(tag), createTextNode: text => ({ text }) };
+  const frame = makeNode("div");
+  const receiptListeners = new Set(), stateListeners = new Set(), undone = [];
+  const state = { writable: true, undoEpoch: 7, undo: [{ label: "Same" }] };
+  const edits = {
+    state: () => state,
+    subscribeReceipt(fn) { receiptListeners.add(fn); return () => receiptListeners.delete(fn); },
+    subscribe(fn) { stateListeners.add(fn); return () => stateListeners.delete(fn); },
+    undoAction(token) { undone.push(token); },
+  };
+  const mount = () => mountToast({ document, frame, edits, viewport: () => sizes[0], onResize() {} });
+  const show = () => { for (const fn of receiptListeners) fn({ kind: "action", message: "Stashed row.", undoToken: 7 }); };
+  const cleanup = mount();
+  show();
+  const old = frame.children[0];
+  old.events.click({ target: old.querySelector("[data-cmt-toast-x]") });
+  assert.equal(frame.children.length, 0);
+  show();
+  cleanup();
+  assert.equal(frame.children.length, 0);
+  assert.equal(receiptListeners.size, 0);
+  assert.equal(stateListeners.size, 0);
+  const cleanup2 = mount();
+  show();
+  old.events.click({ target: old.querySelector("[data-cmt-undo]") });
+  assert.equal(frame.children.length, 1);
+  assert.deepEqual(undone, []);
+  const current = frame.children[0];
+  current.events.click({ target: current.querySelector("[data-cmt-undo]") });
+  assert.deepEqual(undone, [7]);
+  assert.equal(frame.children.length, 0);
+  cleanup2();
+});

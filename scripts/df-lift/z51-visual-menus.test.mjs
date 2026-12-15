@@ -137,7 +137,7 @@ test("the writer saves a visual command as one Undo step with its expected versi
     headers: {}, request, newId: () => "x" });
   const focus = { selector: "#z20-script [data-addvisual=\"r1\"]" };
   const result = await w.visual("r1", { kind: "delete_visual", blockId: "r1", slotId: "s1" }, "Delete Placeholder", focus);
-  assert.deepEqual(result, { ok: true, focus });
+  assert.deepEqual(result, { ok: true, focus, undoToken: w.read().undoEpoch });
   assert.deepEqual(calls[0], { path: "/authoring/command", body: { document,
     command: { kind: "delete_visual", blockId: "r1", slotId: "s1" }, expectedSequenceVersion: 7 } });
   assert.equal(undoTitle(w.read()), "Undo Delete Placeholder (Cmd/Ctrl+Z)");
