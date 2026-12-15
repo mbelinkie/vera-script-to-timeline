@@ -1,5 +1,6 @@
 import { readdir } from "node:fs/promises";
 import { regionEntries } from "./region-index.mjs";
+import { shardKeys } from "./shard.mjs";
 
 const stages = ["setup", "afterLoad", "beforeResize", "resized", "afterResize", "measureDefault",
   "perViewportStates", "afterAllViewports", "afterStates", "empty", "denied", "deniedVariants"];
@@ -82,7 +83,8 @@ export async function seedCheckIds(directory) {
   return seedCheckNames(entries).map(seedIdOf);
 }
 
-export async function loadSeedChecks(directory, browserDirectory, { only } = {}) {
+// shard: { index, total } (DF_NEXT_SEED_SHARD in CI) keeps every N-th check after validation and `only`.
+export async function loadSeedChecks(directory, browserDirectory, { only, shard = null } = {}) {
   const entries = await readdir(directory, { withFileTypes: true });
   const names = seedCheckNames(entries.map(entry => entry.name));
   if (browserDirectory) assertSeedOwners(names, await readdir(browserDirectory));
@@ -97,11 +99,15 @@ export async function loadSeedChecks(directory, browserDirectory, { only } = {})
     checks.push(check);
   }
   validateChecks(checks);
-  if (only == null) return checks;
+  if (only == null && !shard) return checks;
   // Filter only after the full owner check and full validation above; drops unnamed checks' hooks.
-  const wanted = new Set(resolveSeedSelection(checks.map(check => check.id), only));
-  const filtered = checks.filter(check => wanted.has(check.id));
-  console.log("Seed checks loaded (filtered): " + filtered.map(check => check.id).join(", "));
+  const wanted = only == null ? null : new Set(resolveSeedSelection(checks.map(check => check.id), only));
+  const selected = wanted ? checks.filter(check => wanted.has(check.id)) : checks;
+  const mine = new Set(shardKeys(selected.map(check => check.id), shard));
+  const filtered = selected.filter(check => mine.has(check.id));
+  if (!filtered.length) throw new Error("No seed checks in this selection/shard");
+  console.log("Seed checks loaded (filtered" + (shard ? ", shard " + shard.index + "/" + shard.total : "") + "): " +
+    filtered.map(check => check.id).join(", "));
   return filtered;
 }
 

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { selectLibraryProject, savedLibraryUses, footageCatalogCards, readFootageCatalog, labelColors, loggedDate } from "../../packages/project-service-host/browser/next/z41-library-data.js";
-import { renderFootageCard, mountLibraryFootage } from "../../packages/project-service-host/browser/next/z41-library-footage.js";
+import { renderFootageCard, mountLibraryFootage, ownedLibraryCard } from "../../packages/project-service-host/browser/next/z41-library-footage.js";
 import { readProject, readProjectSession } from "../../packages/project-service-host/browser/next/read-project.js";
 import seedCheck from "./97-z41-library-footage.seed-check.mjs";
 import descriptor from "../../packages/project-service-host/browser/next/97-z41-library-footage.region.js";
@@ -335,4 +335,18 @@ test("refresh only usage counts from saved document, never expand authorized cat
   assert.equal(catalog.cards[0].scriptCount, 2);
   assert.deepEqual(refreshLibraryUses(refreshed, doc), catalog);
   assert.equal(refreshLibraryUses(undefined, next), undefined);
+});
+
+test("preview wiring binds only actual card and leaves nested actions unwired", () => {
+  const card = footageCatalogCards(a, [clip])[0];
+  const root = renderFootageCard(document, "1280x800", card, labelColors([card]), true);
+  assert.equal(ownedLibraryCard(root), card);
+  root.setAttribute("data-z41-card", "tampered");
+  assert.equal(ownedLibraryCard(root), card);
+  assert.equal(ownedLibraryCard(new Node("div")), undefined);
+  assert.equal(root.attrs.tabindex, "0");
+  for (const node of walk(root).filter(n => n.tag === "button")) {
+    const enabled = Object.hasOwn(node.attrs, "data-fthumb") || Object.hasOwn(node.attrs, "data-ftitle");
+    assert.equal(Object.hasOwn(node.attrs, "data-z41-unwired"), !enabled);
+  }
 });
