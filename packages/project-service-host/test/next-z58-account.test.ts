@@ -204,6 +204,7 @@ it("opens a saved discussion, keeps a draft, and posts a real reply at both size
       }
       // Three real mutations, not three matching strings or an implicit retry.
       expect(writes).toHaveLength(3);
+      console.log("[DEBUG-1562] browser", JSON.stringify([...trace.values()]));
       const submitted = writes.map(({ method, url, body }, index) => {
         expect(method).toBe("POST");
         expect(new URL(url).pathname).toBe(commentPath + "/operations");

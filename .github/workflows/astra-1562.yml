@@ -1,0 +1,27 @@
+name: DF-58 reply evidence
+on:
+  push:
+    branches: [astra/1562-df-58-reply]
+permissions:
+  contents: read
+jobs:
+  reply:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          chromium: "true"
+      - name: Exercise DF-58 in 20 fresh processes
+        run: |
+          failures=0
+          for i in {1..20}; do
+            echo "::group::DF-58 run $i/20"
+            VITEST_MAX_WORKERS=1 npm run test -w @vera/project-service-host -- test/next-z58-account.test.ts || failures=$((failures+1))
+            echo "::endgroup::"
+            echo "$i runs, $failures failed"
+          done
+          test "$failures" -eq 0
