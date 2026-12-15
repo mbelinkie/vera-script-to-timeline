@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import http from "node:http";
+import { URL } from "node:url";
 import { test } from "node:test";
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
