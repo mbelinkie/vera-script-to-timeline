@@ -309,6 +309,6 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         assert.deepEqual(await readSaved(), saved, "next never changes the saved document");
       } finally { await context.close(); }
     } finally { await browser.close(); await server.close(); }
-  }, { viewer: loadedChecks.some(check => check.id === "z35-viewer") });
+  }, { viewer: loadedChecks.some(check => ["z35-viewer", "z21-narration"].includes(check.id)) });
   console.log("Seeded next inventory:", JSON.stringify(report.inventory));
 });

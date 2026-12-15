@@ -3091,6 +3091,30 @@
       "note": "Full representative saved prose, including camera/cutaway/return. Pending on the Producer (#1142): saved spacing is kept (pre-wrap, r36 collapses it), and whether DF-22's accepted visible estimated-start bracket and inert bracket marks also apply here, where the bracket moves every line after it and makes the paragraph 387x209 instead of r36's 387x183 at 1024x768."
     },
     {
+      "id": "s03.dfz-z21-prose.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.role-viewer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-occ][data-logical=\"nrq30\"] [data-prose]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
+      },
+      "note": "Full representative saved prose in the real read-only Viewer account, using the default prose template. Pending on the same two Producer decisions (#1142): saved spacing and visible estimated-start bracket/inert marks. Viewer differences must be measured before locking."
+    },
+    {
       "id": "s03.dfz-z35-return.default",
       "kind": "region",
       "status": "locked",

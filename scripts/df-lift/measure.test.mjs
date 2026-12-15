@@ -422,7 +422,7 @@ test("revealWhole scrolls an off-screen element whole into view and leaves visib
   await assert.rejects(revealWhole(scrollPage({ count: 2 }).page, "#card", "app"), /matched 2/);
 });
 
-test("Viewer fixture routes only Z35's two exact states and authenticates the saved account receipt", async () => {
+test("Viewer fixture routes only the three enrolled Z35 and Z21 states and authenticates the saved account receipt", async () => {
   const { needsViewer, withViewerSession } = await import("./measure-seed.mjs");
   const { accountStorage } = await import("../seed-design-script.mjs");
   const projectId = "synthetic-project", saved = { revision: 5, document: { title: "fixture" } };
@@ -432,6 +432,7 @@ test("Viewer fixture routes only Z35's two exact states and authenticates the sa
   const region = { id: "s03.dfz-z35-return.role-viewer", state: "s03.role-viewer" };
   assert.equal(needsViewer(region), true);
   assert.equal(needsViewer({ ...region, id: "s03.dfz-z35-addzone.role-viewer" }), true);
+  assert.equal(needsViewer({ ...region, id: "s03.dfz-z21-prose.role-viewer" }), true);
   assert.equal(needsViewer({ ...region, id: "s03.dfz-z20-row-frame.role-viewer" }), false);
   assert.equal(needsViewer({ ...region, state: "s03.default" }), false);
   const events = [];
