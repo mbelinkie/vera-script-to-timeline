@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { availableMusicFrames } from "@vera/contracts/row-audio-music";
 import {
   applyRowEditV2, roleLessRowAudioRoleV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
-  findPrimaryResearchOwnerV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
+  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
@@ -29,12 +29,12 @@ import {
   insertResearchStillBrowserV2, type ResearchStillBrowserInsertV2,
 } from "@vera/contracts/research-still-browser-insert";
 import { ProjectAuthError } from "@vera/project-authorization";
-import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
+import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type YouTubePresentationSave, type ProjectDocumentService } from "@vera/project-documents";
 import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
 import { resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
-import { handleResearchMedia, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
+import { handleResearchMedia, readYouTubePresentationTiming, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
 import { serveNextAsset } from "./next-assets.js";
@@ -808,6 +808,15 @@ export type TransitionEvidenceConfig = Pick<ResearchMediaConfig, "projectId" | "
   resolveTarget?: (document: ScriptDocumentV2) => TransitionBuildTargetV2 | undefined;
 };
 
+/** A server-owned selection from the existing capture/template system.
+ * No implementation may take these pins from the gesture request. */
+export type YouTubePresentationHostPort = {
+  save: (projectId: string, input: YouTubePresentationSave) =>
+    ReturnType<ProjectDocumentService["saveYouTubePresentation"]>;
+  selectedPins?: (document: ScriptDocumentV2, rowId: string, payloadId: string) =>
+    Promise<Pick<TrustedYouTubePresentationV2, "capture" | "template"> | undefined>;
+};
+
 /** Same-origin access to only the single-writer project/document routes. */
 export function createAuthoringHandler(
   origin: string,
@@ -824,6 +833,7 @@ export function createAuthoringHandler(
   // The authenticated saved-document read WITHOUT the host's flush-before-read wrapper. A Library
   // count must never turn a pending live edit into a saved revision as a side effect.
   readSavedHead: (request: Request) => Promise<Response> = projects,
+  youtubePresentation?: YouTubePresentationHostPort,
 ) {
   const resolveTransitionTarget = (document: ScriptDocumentV2) => {
     try {
@@ -998,6 +1008,7 @@ export function createAuthoringHandler(
     const isPriorUse = path === "/research-clip-prior-use" && request.method === "POST";
     const isResearchReplace = path === "/research-replace" && request.method === "POST";
     const isResearchReplaceUndo = path === "/research-replace/undo" && request.method === "POST";
+    const isYouTubePresentation = path === "/youtube-presentation" && request.method === "POST";
     const isTrim = path === "/research-trim" && request.method === "POST";
     const isTrimTiming = path === "/research-trim-timing" && request.method === "POST";
     const isCommand = path === "/command" && request.method === "POST";
@@ -1021,7 +1032,7 @@ export function createAuthoringHandler(
       (BUILD_DISPLAY.test(path) && request.method === "GET" && request.body === null) ||
       (researchRoute && request.method === "GET" && request.body === null));
     if ((!allowed && !isProblemReport && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
-        !isResearchMedia && !isPriorUse && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isTrim && !isTrimTiming &&
+        !isResearchMedia && !isPriorUse && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isYouTubePresentation && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||
         (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
@@ -1047,7 +1058,7 @@ export function createAuthoringHandler(
       const mutates = request.method !== "GET" && !isProjection && !isPrompterExport && !isVisualPreview;
       if (startsSession) return Response.json({ error: "not_found" }, { status: 404 });
       if (mutates && (isCommand || isVisualCommand || isExtrasOperation || isSortingTrial ||
-          isResearchInsert || isResearchClipAudio || isResearchClipAudioPrepare || isResearchAudio || isStillInsert || isQuoteInsert || isQuoteBoxEdit || isQuoteDisplayDefault)) {
+          isYouTubePresentation || isResearchInsert || isResearchClipAudio || isResearchClipAudioPrepare || isResearchAudio || isStillInsert || isQuoteInsert || isQuoteBoxEdit || isQuoteDisplayDefault)) {
         const body = await request.clone().json().catch(() => null) as { document?: { projectId?: string }; timelineProjectId?: string } | null;
         const projectId = sortingRoute?.[1] ?? /\/projects\/([^/]+)/u.exec(path)?.[1] ??
           body?.document?.projectId ?? body?.timelineProjectId;
@@ -1148,6 +1159,71 @@ export function createAuthoringHandler(
           return researchResponse(403, { error: "You no longer have access to this Library clip." });
         }
         return researchResponse(422, { error: "Verified media for this Library clip is unavailable." });
+      }
+    }
+    if (isYouTubePresentation) {
+      const body: unknown = await request.json().catch(() => null);
+      if (!record(body) || !exact(body, ["timelineProjectId", "expectedRevision", "expectedDigest",
+        "expectedRowEditRevision", "clientMutationId", "command"]) || !uuid(body.timelineProjectId) ||
+        !uuid(body.clientMutationId) || !revision(body.expectedRevision) || !revision(body.expectedRowEditRevision) ||
+        typeof body.expectedDigest !== "string" || !SAVED_DIGEST.test(body.expectedDigest) ||
+        !validYouTubePresentationCommandV2(body.command) || !uuid(body.command.rowId) || !uuid(body.command.payloadId)) {
+        return researchResponse(400, { error: "invalid_youtube_presentation" });
+      }
+      if (!authorizeTimelineProject || !youtubePresentation) return researchResponse(503, { error: "youtube_presentation_unavailable" });
+      const projectId = body.timelineProjectId;
+      const command = body.command;
+      const read = () => projects(new Request(`${origin}/v1/projects/${projectId}/document`, { headers: { authorization } }));
+      const stale = () => researchResponse(409, { error: "youtube_presentation_stale" });
+      const matches = (head: unknown): head is DocumentView => record(head) && head.projectId === projectId &&
+        head.revision === body.expectedRevision && head.digest === body.expectedDigest &&
+        validateScriptDocumentV2(head.document).valid &&
+        (head.document as ScriptDocumentV2).projectId === projectId &&
+        ((head.document as ScriptDocumentV2).rowEditRevision ?? 0) === body.expectedRowEditRevision;
+      try {
+        await authorizeTimelineProject(projectId, "edit_document");
+        const saved = await read();
+        if (!saved.ok) return saved;
+        const head: unknown = await saved.json();
+        if (!matches(head)) return stale();
+        const owner = findYouTubePresentationOwnerV2(head.document, command.rowId, command.payloadId);
+        if (!owner || owner.row.version !== command.expectedRowVersion ||
+            (owner.sequence?.version ?? null) !== command.expectedSequenceVersion ||
+            (owner.slot?.version ?? null) !== command.expectedSlotVersion) return stale();
+        let evidence: TrustedYouTubePresentationV2 | undefined;
+        if (command.edit.kind !== "set_enabled" || command.edit.enabled) {
+          if (!research || !researchMedia || !owner.frameBinding || !owner.selectedSourceRange) {
+            return researchResponse(422, { error: "youtube_presentation_evidence_unavailable" });
+          }
+          const existing = owner.payload.youtubePresentation;
+          const pins = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
+          if (!pins) return researchResponse(422, { error: "youtube_presentation_selection_unavailable" });
+          const timing = await readYouTubePresentationTiming(research, researchMedia, head.document,
+            command.rowId, command.payloadId, request.signal);
+          evidence = { documentId: head.document.id, rowEditRevision: body.expectedRowEditRevision,
+            rowId: command.rowId, payloadId: command.payloadId, rowVersion: owner.row.version,
+            sequenceVersion: owner.sequence?.version ?? null, slotVersion: owner.slot?.version ?? null,
+            researchClip: owner.researchClip, frameBinding: owner.frameBinding,
+            selectedSourceRange: owner.selectedSourceRange, capture: pins.capture, template: pins.template, timing };
+        }
+        await authorizeTimelineProject(projectId, "edit_document");
+        const latest = await read();
+        if (!latest.ok) return latest;
+        if (!matches(await latest.json())) return stale();
+        request.signal.throwIfAborted();
+        const result = await youtubePresentation.save(projectId, {
+          expectedRevision: body.expectedRevision, expectedDigest: body.expectedDigest,
+          expectedRowEditRevision: body.expectedRowEditRevision, clientMutationId: body.clientMutationId,
+          command, ...(evidence ? { evidence } : {}),
+        });
+        lastSplit = null;
+        return researchResponse(200, result);
+      } catch (error) {
+        if (error instanceof ProjectAuthError || error instanceof ProjectDocumentError) {
+          return researchResponse(error.status, { error: error.code });
+        }
+        if (error instanceof ResearchReadError) return researchResponse(error.status === 401 ? 403 : error.status, { error: "youtube_presentation_evidence_unavailable" });
+        return researchResponse(422, { error: "youtube_presentation_evidence_unavailable" });
       }
     }
     if (isTrim || isTrimTiming) {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 
-import { previewSecondaryTimingReconcileV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
 import { replaceResearchClipV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import type { TemplateLibraryService } from "@vera/contracts/template-library";
@@ -16,6 +16,9 @@ import {
 
 import {
   assertFrozenQuotePinsOnPut,
+  assertFrozenYouTubePresentationsOnPut,
+  youtubePresentationOwnerFingerprint,
+  assertNoNewYouTubePresentations,
   checkedDocument,
   checkedSettings,
   checkedStoredSettings,
@@ -318,6 +321,15 @@ export interface FootageReplacementSave {
   clientMutationId: string;
   edit: { kind: "replace"; verified: VerifiedFootageReplacementV2 } |
     { kind: "undo"; originalRevision: number };
+}
+/** Internal host port only: never parsed from public API JSON. */
+export interface YouTubePresentationSave {
+  expectedRevision: number;
+  expectedDigest: string;
+  expectedRowEditRevision: number;
+  clientMutationId: string;
+  command: YouTubePresentationCommandV2;
+  evidence?: TrustedYouTubePresentationV2;
 }
 export interface ExtrasOperationInput {
   expectedRevision: number;
@@ -831,14 +843,42 @@ export class ProjectDocumentService {
     return verifiedIdeas(projectId, current.document_id, head.rows[0]);
   }
 
+  /** Find the most recent actual owner before the locked head. Text search is
+   * only a candidate filter; the typed, digest-verified revision decides identity.
+   * Page candidates so an absent or forged identity cannot load all history at once. */
+  private async lastSavedYouTubeOwner(db: SqlClient, projectId: string, documentId: string,
+    beforeRevision: number, payloadId: string): Promise<string | undefined> {
+    let before = beforeRevision;
+    for (;;) {
+      const result = await db.query<RevisionRow>(
+        "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+          " WHERE r.project_id=$1 AND r.document_id=$2 AND r.revision < $3" +
+          " AND strpos(lower(r.document_json), $4) > 0 ORDER BY r.revision DESC LIMIT 16",
+        [projectId, documentId, before, payloadId],
+      );
+      for (const row of result.rows) {
+        const saved = verifiedRevision(projectId, row);
+        const owner = youtubePresentationOwnerFingerprint(saved.document, payloadId);
+        if (owner !== undefined) return owner;
+        before = saved.revision;
+      }
+      if (result.rows.length < 16) return undefined;
+    }
+  }
+
   /** Append a new immutable revision before CAS, all in the caller's authorized transaction. */
   private async appendDocumentHead(
     db: SqlClient, projectId: string, current: HeadRow, previousDocument: ScriptDocumentV2,
     expected: number, actor: string, mutationId: string, requestDigest: string,
     next: { document: ScriptDocumentV2; documentJson: string; digest: string },
     restore?: { checkpointId: string; sourceRevision: number; sourceDigest: string },
+    trustedPresentationEdit = false,
   ): Promise<MutationReceipt> {
-    if (!restore) assertFrozenQuotePinsOnPut(previousDocument, next.document);
+    if (!restore) {
+      assertFrozenQuotePinsOnPut(previousDocument, next.document);
+      if (!trustedPresentationEdit) await assertFrozenYouTubePresentationsOnPut(previousDocument, next.document,
+        payloadId => this.lastSavedYouTubeOwner(db, projectId, current.document_id, expected, payloadId));
+    }
     if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Revision exhausted.");
     const revision = expected + 1;
     await db.query(
@@ -1205,6 +1245,7 @@ export class ProjectDocumentService {
     const requestId = requireUuid(input.clientRequestId);
     const title = requireTitle(input.title);
     const document = checkedDocument(input.document, projectId);
+    assertNoNewYouTubePresentations(document.document);
     const settings = input.settings === undefined ? undefined : checkedSettings(input.settings, projectId);
     const createDigest = fingerprint({ projectId, title, document: document.document, settings: settings?.settings ?? null });
     const creator = actorId(principal);
@@ -1762,6 +1803,53 @@ export class ProjectDocumentService {
       return await this.appendDocumentHead(db, projectId, current, previousDocument,
         expected, actor, mutationId, requestDigest, document);
     }, sessionId);
+  }
+
+  /** Host-only saved-head gesture, re-evaluated against the locked document. */
+  async saveYouTubePresentation(
+    projectIdInput: string, principal: PrincipalRef, input: YouTubePresentationSave,
+    guard?: (db: SqlClient) => Promise<void>,
+  ): Promise<MutationReceipt & { document: ScriptDocumentV2 }> {
+    const projectId = requireUuid(projectIdInput);
+    const mutationId = requireUuid(input.clientMutationId);
+    const expected = requireRevision(input.expectedRevision);
+    const rowRevision = requireRevision(input.expectedRowEditRevision);
+    if (!validYouTubePresentationCommandV2(input.command)) throw new ProjectDocumentInputError("Invalid presentation gesture.");
+    const requestDigest = fingerprint({ operation: "youtube_presentation", expected,
+      expectedDigest: input.expectedDigest, rowRevision, command: input.command });
+    return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
+      await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
+      const prior = await db.query<MutationRow>(
+        "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions " +
+          "WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3", [projectId, actor, mutationId]);
+      if (prior.rows[0]) {
+        if (prior.rows[0].request_digest !== requestDigest) throw reused();
+        const saved = await this.selectRevision(db, projectId, int(prior.rows[0].revision));
+        if (saved.digest !== prior.rows[0].content_digest) throw unavailable();
+        return { projectId, clientMutationId: mutationId, revision: saved.revision,
+          digest: saved.digest, document: saved.document, duplicateDelivery: true };
+      }
+      await guard?.(db);
+      const head = await db.query<HeadRow>(
+        "SELECT document_id,revision::text,document_json,content_digest " +
+          "FROM stt_document_heads WHERE project_id=$1 FOR UPDATE", [projectId]);
+      const current = head.rows[0];
+      if (!current) throw missing();
+      if (sha256(current.document_json) !== current.content_digest) throw unavailable();
+      const priorHead = viewDocument(projectId, current);
+      try { checkedDocument(priorHead.document, projectId, current.document_id); } catch { throw unavailable(); }
+      if (priorHead.revision !== expected || priorHead.digest !== input.expectedDigest ||
+          (priorHead.document.rowEditRevision ?? 0) !== rowRevision) throw conflict();
+      const result = applyRowEditV2(priorHead.document, rowRevision, input.command,
+        undefined, undefined, [], undefined, undefined, undefined, input.evidence);
+      if (!result.ok) throw new ProjectDocumentError("version_conflict", 409,
+        { operationCode: result.diagnostics[0]?.code ?? "YOUTUBE_PRESENTATION_INVALID" });
+      const next = checkedDocument(result.document, projectId, current.document_id);
+      assertFrozenResearchPinsOnPut(priorHead.document, next.document);
+      const receipt = await this.appendDocumentHead(db, projectId, current, priorHead.document,
+        expected, actor, mutationId, requestDigest, next, undefined, true);
+      return { ...receipt, document: next.document };
+    });
   }
 
   /** Host-only command. The caller verifies Research and signs the exact replacement's Undo. */

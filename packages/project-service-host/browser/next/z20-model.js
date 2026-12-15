@@ -22,9 +22,45 @@ export function z20RowName(text, others) {
     while (index < own.length && index < other.length && other[index] === own[index]) index++;
     if (index > shared) shared = index;
   }
+  return nameWithShared(own, shared);
+}
+
+function nameWithShared(own, shared) {
   if (shared < 5 || shared >= own.length) return opening(own);
   return trimEnd(own.slice(0, 3).join(" ")) + "… " + trimEnd(own.slice(shared, shared + 5).join(" ")) +
     (own.length > shared + 5 ? "…" : "");
+}
+
+// Each prefix records whether it occurs under more than one saved row ID.
+// An active row must exclude every occurrence of its own ID, including Stash.
+function prefixIndex(pool) {
+  const root = new Map();
+  for (const { id, words: tokens } of pool) {
+    let children = root;
+    for (const token of tokens) {
+      let node = children.get(token);
+      if (!node) {
+        node = { id, multiple: false, children: new Map() };
+        children.set(token, node);
+      } else if (node.id !== id) {
+        node.multiple = true;
+      }
+      children = node.children;
+    }
+  }
+  return root;
+}
+
+function sharedPrefix(root, id, tokens) {
+  let children = root;
+  let shared = 0;
+  for (const token of tokens) {
+    const node = children.get(token);
+    if (!node || (!node.multiple && node.id === id)) break;
+    shared++;
+    children = node.children;
+  }
+  return shared;
 }
 
 export function z20Blocks(document) {
@@ -52,11 +88,14 @@ export function z20Blocks(document) {
   }
   const stashed = (Array.isArray(document.stash) ? document.stash : [])
     .flatMap(bundle => Array.isArray(bundle?.rows) ? bundle.rows : []);
-  const pool = [...result.filter(item => item.kind === "row"), ...stashed]
-    .map(row => ({ id: row?.id, words: words(row?.text) }));
+  const active = result.filter(item => item.kind === "row")
+    .map(row => ({ id: row.id, words: words(row.text) }));
+  const byId = new Map(active.map(row => [row.id, row.words]));
+  const prefixes = prefixIndex([...active, ...stashed.map(row => ({ id: row?.id, words: words(row?.text) }))]);
   for (const item of result) {
     if (item.kind !== "row") continue;
-    item.name = z20RowName(item.text, pool.filter(other => other.id !== item.id).map(other => other.words));
+    const own = byId.get(item.id);
+    item.name = nameWithShared(own, sharedPrefix(prefixes, item.id, own));
     delete item.text;
   }
   return result;
