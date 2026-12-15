@@ -103,10 +103,95 @@ class MediaReferenceSource(TypedDict):
     mediaReferenceId: EntityId
 
 
-class CaptureRevisionSource(TypedDict):
-    kind: Literal["capture_revision"]
+class PageRasterRectV2(TypedDict):
+    x: NonNegativeSafeInteger
+    y: NonNegativeSafeInteger
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+
+
+type WarningCode = str
+
+
+class LocalPageCaptureIdentityV2(TypedDict):
+    schema: Literal["vera.local-page-capture.v1"]
+    projectId: EntityId
     captureId: EntityId
     revisionId: EntityId
+    artifactId: EntityId
+    rasterDigest: ContentHash
+    byteLength: PositiveSafeInteger
+    provenanceId: EntityId
+    provenanceDigest: ContentHash
+    profileId: EntityId
+    profileVersion: Literal[1, 2]
+    profileDigest: ContentHash
+    settingsDigest: ContentHash
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+    viewportWidth: PositiveSafeInteger
+    viewportHeight: PositiveSafeInteger
+    deviceScaleFactor: float
+    region: PageRasterRectV2
+    committedAt: str
+    warningCodes: list[WarningCode]
+    status: Literal["ready", "review_required"]
+    useDecisionId: NotRequired[EntityId]
+
+
+class ResearchPageRevisionSourceV2(TypedDict):
+    kind: Literal["research_page_revision"]
+    researchProjectId: EntityId
+    sourceId: EntityId
+    pageId: EntityId
+    revision: PositiveSafeInteger
+    revisionHash: ContentHash
+    captureId: EntityId
+    rasterDigest: ContentHash
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+
+
+class PagePlacementPinV2(TypedDict):
+    schema: Literal["vera.page-placement-pin.v1"]
+    placementId: EntityId
+    pageId: EntityId
+    revision: PositiveSafeInteger
+    revisionHash: ContentHash
+    captureId: EntityId
+    cuedGroupIds: list[EntityId]
+    placementVersion: PositiveSafeInteger
+
+
+class Change(TypedDict):
+    groupId: EntityId
+    direction: Literal["on", "off"]
+
+
+class PageSpotlightCueV2(TypedDict):
+    id: EntityId
+    anchor: WordInpointAnchor
+    changes: list[Change]
+
+
+class Target(TypedDict):
+    kind: Literal["auto"]
+
+
+class Target1(TypedDict):
+    kind: Literal["group"]
+    groupId: EntityId
+
+
+class Target2(TypedDict):
+    kind: Literal["box"]
+    rect: PageRasterRectV2
+
+
+class PageFramingV2(TypedDict):
+    startPercent: float
+    endPercent: float
+    target: Target | Target1 | Target2
 
 
 class GraphicRevisionSource(TypedDict):
@@ -599,14 +684,11 @@ type BoundaryBefore = (
 )
 
 
-type SourceReference = (
-    MediaReferenceSource
-    | CaptureRevisionSource
-    | GraphicRevisionSource
-    | UnresolvedVisualSource
-    | IntentionalPlaceholderSource
-    | UrlSource
-)
+class CaptureRevisionSource(TypedDict):
+    kind: Literal["capture_revision"]
+    captureId: EntityId
+    revisionId: EntityId
+    identity: NotRequired[LocalPageCaptureIdentityV2]
 
 
 class ReturnSlot(TypedDict):
@@ -672,55 +754,6 @@ type DisplayAttachment = TextAnchorRange | PointAnchor
 type SupportingItemPlacement = (
     UnplacedPlacement | RangePlacement | PointPlacement | TimedPlacement
 )
-
-
-class SupportingItemV2(TypedDict):
-    id: EntityId
-    version: EntityVersion
-    orderKey: str
-    role: Literal[
-        "picture", "audio_cue", "citation", "editor_note", "draft_note", "reference"
-    ]
-    content: str
-    pictureKind: NotRequired[
-        Literal[
-            "unresolved_visual",
-            "clip",
-            "image",
-            "capture",
-            "graphic",
-            "intentional_placeholder",
-        ]
-    ]
-    source: NotRequired[SourceReference]
-    placement: SupportingItemPlacement
-    displayAttachment: NotRequired[DisplayAttachment]
-
-
-class StandaloneVisualPayloadV2(TypedDict):
-    kind: Literal["visual"]
-    payloadId: EntityId
-    displayName: NotRequired[str]
-    pictureKind: Literal[
-        "clip",
-        "image",
-        "capture",
-        "graphic",
-        "intentional_placeholder",
-        "unresolved_visual",
-        "wall_of_text",
-    ]
-    source: SourceReference | WallOfTextSource
-    audioPolicy: Literal["mute", "quiet", "full"]
-    framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
-    imageMotion: NotRequired[ImageMotionV1]
-
-
-class VisualOnlyAdditionalV2(TypedDict):
-    payload: StandaloneVisualPayloadV2
-    visualOnlyTiming: VisualOnlyTimingV2
-    researchClip: NotRequired[ResearchClipSnapshotV2]
-    frameBinding: NotRequired[ResearchFrameBindingV2]
 
 
 class StashOriginV2(TypedDict):
@@ -835,6 +868,17 @@ class ScriptSettings(TypedDict):
     transitionMenu: NotRequired[list[TransitionMenuItem]]
 
 
+type SourceReference = (
+    MediaReferenceSource
+    | CaptureRevisionSource
+    | ResearchPageRevisionSourceV2
+    | GraphicRevisionSource
+    | UnresolvedVisualSource
+    | IntentionalPlaceholderSource
+    | UrlSource
+)
+
+
 class NarratedVisualPayloadV2(TypedDict):
     kind: Literal["visual"]
     payloadId: EntityId
@@ -850,6 +894,9 @@ class NarratedVisualPayloadV2(TypedDict):
     source: SourceReference
     sourceUsage: SourceUsage | None
     audioPolicy: Literal["mute", "quiet"]
+    pagePin: NotRequired[PagePlacementPinV2]
+    pageCues: NotRequired[list[PageSpotlightCueV2]]
+    pageFraming: NotRequired[PageFramingV2]
     framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
     imageMotion: NotRequired[ImageMotionV1]
     researchClip: NotRequired[ResearchClipSnapshotV2]
@@ -887,6 +934,29 @@ class PrimaryVisualSequence(TypedDict):
     version: EntityVersion
 
 
+class SupportingItemV2(TypedDict):
+    id: EntityId
+    version: EntityVersion
+    orderKey: str
+    role: Literal[
+        "picture", "audio_cue", "citation", "editor_note", "draft_note", "reference"
+    ]
+    content: str
+    pictureKind: NotRequired[
+        Literal[
+            "unresolved_visual",
+            "clip",
+            "image",
+            "capture",
+            "graphic",
+            "intentional_placeholder",
+        ]
+    ]
+    source: NotRequired[SourceReference]
+    placement: SupportingItemPlacement
+    displayAttachment: NotRequired[DisplayAttachment]
+
+
 class OverlayEventV2(TypedDict):
     id: EntityId
     payload: NarratedVisualPayloadV2
@@ -907,17 +977,31 @@ class DirectionBlock(TypedDict):
     version: EntityVersion
 
 
-class VisualOnlyBlockV2(TypedDict):
-    type: Literal["visual_only"]
-    id: EntityId
-    orderKey: str
+class StandaloneVisualPayloadV2(TypedDict):
+    kind: Literal["visual"]
+    payloadId: EntityId
+    displayName: NotRequired[str]
+    pictureKind: Literal[
+        "clip",
+        "image",
+        "capture",
+        "graphic",
+        "intentional_placeholder",
+        "unresolved_visual",
+        "wall_of_text",
+    ]
+    source: SourceReference | WallOfTextSource
+    audioPolicy: Literal["mute", "quiet", "full"]
+    pagePin: NotRequired[PagePlacementPinV2]
+    pageCues: NotRequired[list[PageSpotlightCueV2]]
+    pageFraming: NotRequired[PageFramingV2]
+    framingPolicy: NotRequired[Literal["contain", "cover", "native"]]
+    imageMotion: NotRequired[ImageMotionV1]
+
+
+class VisualOnlyAdditionalV2(TypedDict):
     payload: StandaloneVisualPayloadV2
     visualOnlyTiming: VisualOnlyTimingV2
-    additionalVisuals: NotRequired[list[VisualOnlyAdditionalV2]]
-    clearedNarration: NotRequired[ClearedNarration]
-    stashChecklist: NotRequired[StashChecklistV2]
-    stashOrigin: NotRequired[StashOriginV2]
-    version: EntityVersion
     researchClip: NotRequired[ResearchClipSnapshotV2]
     frameBinding: NotRequired[ResearchFrameBindingV2]
 
@@ -941,6 +1025,21 @@ class RowAudioSpanIntentV2(TypedDict):
     settings: Settings
     timing: NotRequired[MusicCueTimingV2]
     review: NotRequired[RowAudioReviewV2]
+
+
+class VisualOnlyBlockV2(TypedDict):
+    type: Literal["visual_only"]
+    id: EntityId
+    orderKey: str
+    payload: StandaloneVisualPayloadV2
+    visualOnlyTiming: VisualOnlyTimingV2
+    additionalVisuals: NotRequired[list[VisualOnlyAdditionalV2]]
+    clearedNarration: NotRequired[ClearedNarration]
+    stashChecklist: NotRequired[StashChecklistV2]
+    stashOrigin: NotRequired[StashOriginV2]
+    version: EntityVersion
+    researchClip: NotRequired[ResearchClipSnapshotV2]
+    frameBinding: NotRequired[ResearchFrameBindingV2]
 
 
 class AttachedFootageV2(TypedDict):

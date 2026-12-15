@@ -18,6 +18,7 @@ import type {
   QuoteBoxV2,
   TableV2,
   VisualOnlyBlockV2,
+  StandaloneVisualPayloadV2,
 } from "./generated/contracts-v2.js";
 import type {
   WordBoundaryAnchorV2,
@@ -31,6 +32,8 @@ import { sameAuthoringJsonV2 } from "./authoring-v2-json.js";
 import { researchStashLocationProblemV2, researchStashSnapshotProblemV2 } from "./research-stash-v2.js";
 import { rowTransitionDividerV2 } from "./authoring-v2-row-transitions.js";
 import { stashGroupLocationProblemV2 } from "./authoring-v2-stash-groups.js";
+
+import { pagePlacementProblem } from "./authoring-v2-page.js";
 
 type DraftBlock = ScriptDocumentV2["activeDraft"]["blocks"][number];
 type PointAnchor = NonNullable<TimedPlacement["start"]>;
@@ -66,6 +69,29 @@ function validateDocumentV2(
   }
   const document = input;
   const diagnostics: AuthoringDiagnosticV2[] = [];
+  // All schema-validated visual payloads, including parked/attached rows and
+  // secondary standalone pictures. No server-side evidence is inferred here.
+  const inspectPages = (value: unknown, path: string, row?: NarrationBlockV2): void => {
+    if (Array.isArray(value)) {
+      value.forEach((child, index) => inspectPages(child, `${path}/${index}`, row));
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    const object = value as Record<string, unknown>;
+    if (object.type === "narration") row = object as unknown as NarrationBlockV2;
+    else if (object.type === "visual_only") row = undefined;
+    if (object.kind === "visual" && typeof object.payloadId === "string") {
+      const payload = object as unknown as NarratedVisualPayloadV2 | StandaloneVisualPayloadV2;
+      const error = pagePlacementProblem(payload, document.projectId);
+      if (error) diagnostics.push({ code: "PAGE_PLACEMENT_INVALID", message: error, jsonPath: path, entityId: payload.payloadId });
+      if (payload.pageCues?.some(cue => !row || wordIndexV2(cue.anchor, row) === null)) {
+        diagnostics.push({ code: "PAGE_CUE_ANCHOR_INVALID", message: "Page cues must name a current spoken word in their narration row.", jsonPath: `${path}/pageCues`, entityId: payload.payloadId });
+      }
+    }
+    for (const [key, child] of Object.entries(object)) inspectPages(child, `${path}/${key}`, row);
+  };
+  inspectPages(document, "");
+
   const ids = new Map<string, string>();
   const blocksById = new Map<string, DraftBlock>();
   const overlayIds = new Set(

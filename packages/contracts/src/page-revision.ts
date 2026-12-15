@@ -859,6 +859,8 @@ export interface ExplicitApply {
    */
   expectedPin: { revision: number; revisionHash: string; placementVersion: number; cuedGroupIds: readonly string[] };
   toRevision: number;
+  /** Exact immutable target reviewed by the author, not just its ordinal. */
+  toRevisionHash: string;
   authorized: boolean;
   /** Required when the target revision belongs to a different capture: the exact pair reviewed. */
   comparison?: { fromCaptureId: string; toCaptureId: string } | undefined;
@@ -887,7 +889,10 @@ export function applyRevisionToPlacement(history: PageHistory, pin: PagePlacemen
   if (!Array.isArray(apply.expectedPin.cuedGroupIds) || apply.expectedPin.cuedGroupIds.length !== pin.cuedGroupIds.length ||
       !pin.cuedGroupIds.every((id, i) => id === apply.expectedPin.cuedGroupIds[i])) return { ok: false, reason: "stale_pin" };
   const target = history.revisions[apply.toRevision - 1];
-  if (!target) return { ok: false, reason: "unknown_revision" };
+  if (!target || target.revision !== apply.toRevision || target.pageId !== current.pageId ||
+      target.sourceId !== current.sourceId || target.revisionHash !== apply.toRevisionHash) {
+    return { ok: false, reason: "unknown_revision" };
+  }
   if (target.revision === pin.revision) return { ok: false, reason: "already_pinned" };
   if (target.capture.captureId !== current.capture.captureId &&
       (apply.comparison?.fromCaptureId !== current.capture.captureId || apply.comparison.toCaptureId !== target.capture.captureId)) {

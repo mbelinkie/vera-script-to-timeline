@@ -36,6 +36,7 @@
     "./shoot-registration": "./src/shoot-registration.ts",
     "./presenter-framing": "./src/presenter-framing.ts",
     "./presenter-framing-request": "./src/presenter-framing-request.ts",
+    "./authoring-v2-page": "./src/authoring-v2-page.ts",
     "./page-revision": "./src/page-revision.ts",
     "./transition-menu-v2": "./src/transition-menu-v2.ts"
   },
