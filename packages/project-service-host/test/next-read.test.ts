@@ -73,6 +73,7 @@ it("loads only authorized saved metadata and narration through the real project 
       { includeHeaderContext: true, includePictureHeaders: true });
     const controller = createAppearanceSettings({ projectId, role: verified.headerContext.role ?? "",
       headers: verified.pictureHeaders!, request: async (path, init) => {
+        if (typeof path !== "string") throw new Error("Expected a relative URL string");
         const headers = new Headers(init?.headers);
         headers.set("Sec-Fetch-Site", "same-origin");
         headers.set("Origin", origin);
@@ -297,14 +298,14 @@ it("account settings PATCH is producer-only without a document lease, with CSRF 
     expect((await patch(0, "highlightAppearance", custom)).status).toBe(200);
     expect((await patch(0, "hideEncodedBars", true)).status).toBe(200);
     expect((await patch(0, "highlightAppearance", null)).status).toBe(409);
-    const view = await (await h.request(path)).json();
+    const view: unknown = await (await h.request(path)).json();
     expect(view).toMatchObject({ settingsRevision: 2, settings: { highlightAppearance: custom, hideEncodedBars: true },
       effective: { highlightAppearance: custom } });
     expect((await patch(2, "highlightAppearance", null)).status).toBe(200);
-    const reset = await (await h.request(path)).json();
+    const reset: unknown = await (await h.request(path)).json();
     expect(reset).toMatchObject({ settingsRevision: 3, settings: { hideEncodedBars: true },
       effective: { highlightAppearance: { dimPercent: 55, featherPageUnits: 5 } } });
-    expect(reset.settings).not.toHaveProperty("highlightAppearance");
+    expect(reset).not.toHaveProperty("settings.highlightAppearance");
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
     const documentWrite = await h.request(path.replace("/settings", "/document"), "owner", { method: "PUT",
       headers: { "Content-Type": "application/json" }, body: "{}" });

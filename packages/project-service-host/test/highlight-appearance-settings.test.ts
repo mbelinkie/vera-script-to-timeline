@@ -57,7 +57,7 @@ describe("project Highlight appearance gear", () => {
     expect(controller.state()).toMatchObject({ draft: defaults, message: "Defaults restored." });
     expect(request.mock.calls.map(([path, init]) => [path, init?.method])).toEqual(
       ["GET", "PATCH", "GET", "GET", "PATCH", "GET"].map(method => ["/authoring/projects/" + projectId + "/settings", method]));
-    expect(JSON.parse(String(request.mock.calls[4]?.[1]?.body))).toEqual(appearancePatch(1, null, mutationId));
+    expect(request.mock.calls[4]?.[1]?.body).toBe(JSON.stringify(appearancePatch(1, null, mutationId)));
   });
   it("preserves draft on conflict and requires an explicit resolution before another write", async () => {
     const { controller, request } = setup();
@@ -71,7 +71,7 @@ describe("project Highlight appearance gear", () => {
     expect(controller.state().draft).toEqual(custom);
     request.mockResolvedValueOnce(receipt(2, custom)).mockResolvedValueOnce(view(2, custom));
     await controller.save();
-    expect(JSON.parse(String(request.mock.calls[3]?.[1]?.body))).toEqual(appearancePatch(1, custom, mutationId));
+    expect(request.mock.calls[3]?.[1]?.body).toBe(JSON.stringify(appearancePatch(1, custom, mutationId)));
   });
   it("never writes for read-only roles, invalid drafts, or failed reads", async () => {
     for (const role of ["editor", "viewer", "unknown"]) {
