@@ -1,3 +1,4 @@
+/* global setImmediate */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { headerModel, headerLabels } from "../../packages/project-service-host/browser/next/z10-header-model.js";
@@ -12,7 +13,7 @@ const fakeDocument = {
   createTextNode: (text) => ({ text }),
   createElementNS(namespace, tag) {
     return {
-      namespace, tag, ownerDocument: fakeDocument, attrs: {}, children: [],
+      namespace, tag, ownerDocument: fakeDocument, attrs: {}, children: [], style: {},
       setAttribute(key, value) { this.attrs[key] = value; },
       getAttribute(key) { return this.attrs[key] ?? null; },
       hasAttribute(key) { return Object.hasOwn(this.attrs, key); },
@@ -342,4 +343,78 @@ test("account and gated tooltip measurement hooks accept only approved tuples", 
     assert.equal(hook.plan({ ...region, id: "unrelated" }), null);
     assert.equal(hook.plan({ ...region, state: "tl1104.unsupported" }), null);
   }
+});
+
+
+// Direct request-port regression, no browser or real session required.
+test("account sign-out request rejects redirect and duplicate or stale completion", async () => {
+  const { createAccountController } = await import("../../packages/project-service-host/browser/next/z10-account.js");
+  const proof = { "X-VERA-Authoring": "1", "X-VERA-CSRF": "fake-csrf" };
+  let saved = { ...receipt({ mode: "account", role: "viewer" }), requestHeaders: proof };
+  const navigations = [], requests = [];
+  const controller = createAccountController({ document: fakeDocument, receipt: () => saved,
+    request: (path, options) => new Promise(resolve => requests.push({ path, options, resolve })),
+    navigate: path => navigations.push(path) });
+  const row = renderHeader(fakeDocument, "1280x800", headerModel(saved));
+  const wrap = row.querySelector('[data-popwrap="acct"]');
+  controller.attach(wrap, "1280x800");
+  const click = wrap.listeners.get("click");
+  const press = selector => click({ target: { closest: s => s === selector ? {} : null } });
+  const trigger = "[data-acct-btn]", signout = "[data-acct-signout]";
+  const settle = async (request, response) => { request.resolve(response); await new Promise(resolve => setImmediate(resolve)); };
+  try {
+    press(signout); assert.equal(requests.length, 0, "closed menu refuses activation");
+    press(trigger);
+    saved = { ...saved, requestHeaders: {} };
+    press(signout); assert.equal(requests.length, 0, "receipt rechecked on activation");
+    saved = { ...saved, requestHeaders: { ...proof, "X-Untrusted": "not forwarded" } };
+    press(signout); press(signout);
+    assert.equal(requests.length, 1, "single-flight even when events are dispatched");
+    const { path, options } = requests[0];
+    assert.equal(path, "/authoring/account/sign-out");
+    assert.equal(options.method, "POST");
+    assert.deepEqual(options.headers, proof);
+    assert.equal(options.credentials, "same-origin");
+    assert.equal(options.cache, "no-store");
+    assert.equal(options.redirect, "error");
+    await settle(requests[0], { ok: true, redirected: true });
+    assert.deepEqual(navigations, [], "even a successful redirected response must not navigate");
+    assert.ok(wrap.querySelector("[data-acct-error]"));
+    press(signout);
+    await settle(requests[1], { ok: false, redirected: false });
+    assert.deepEqual(navigations, [], "failed response must not navigate");
+    press(signout);
+    await settle(requests[2], { ok: true, redirected: false });
+    assert.deepEqual(navigations, ["/"]);
+    press(trigger); press(signout);
+    assert.equal(requests.length, 3, "successful session cannot sign out twice");
+  } finally { controller.dispose(); }
+  const replacement = createAccountController({ document: fakeDocument, receipt: () => saved,
+    request: (path, options) => new Promise(resolve => requests.push({ path, options, resolve })),
+    navigate: path => navigations.push(path) });
+  replacement.attach(wrap, "1280x800");
+  const activate = wrap.listeners.get("click");
+  activate({ target: { closest: s => s === trigger ? {} : null } });
+  activate({ target: { closest: s => s === signout ? {} : null } });
+  assert.equal(requests.length, 4);
+  replacement.dispose();
+  assert.equal(requests[3].options.signal.aborted, true);
+  await settle(requests[3], { ok: true, redirected: false });
+  assert.deepEqual(navigations, ["/"], "disposed mount ignores late successful response");
+  fakeDocument.activeElement = null;
+});
+
+test("gated Authoring activation prevents only click Enter and Space", async () => {
+  const { wireRowTips } = await import("../../packages/project-service-host/browser/next/z10-row1-tips.js");
+  const row = renderHeader(fakeDocument, "1280x800", { ...producer, authoringUnavailable: true });
+  const cleanup = wireRowTips({ document: fakeDocument, host: row, row, viewport: "1280x800" });
+  try {
+    for (const gated of [true, false]) for (const key of [undefined, "Enter", " ", "Tab"]) {
+      let prevented = 0;
+      const event = { key, target: { closest: selector => gated && selector === "[data-authoring-unavailable]" ? {} : null },
+        preventDefault: () => prevented++ };
+      row.listeners.get(key === undefined ? "click" : "keydown")(event);
+      assert.equal(prevented, gated && key !== "Tab" ? 1 : 0);
+    }
+  } finally { cleanup(); }
 });

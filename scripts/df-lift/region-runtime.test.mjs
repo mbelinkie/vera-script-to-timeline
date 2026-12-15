@@ -1,3 +1,4 @@
+/* global URL, EventTarget, URLSearchParams, Event, setImmediate, Response */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
@@ -41,7 +42,8 @@ test("registry rejects duplicate IDs, order and CSS, malformed CSS and missing m
   const a = descriptor("a", 10), b = descriptor("b", 20);
   for (const invalid of [[], [a, { ...b, id: "a" }], [a, { ...b, styleOrder: 10 }],
     [a, { ...b, styles: a.styles }], [{ ...a, styles: ["../escape.css"] }],
-    [{ ...a, mount: undefined }], [{ ...a, read: true }], [{ ...a, styles: [] }]]) {
+    [{ ...a, mount: undefined }], [{ ...a, read: true }], [{ ...a, styles: [] }],
+    [{ ...a, persistOnScriptRemount: "true" }]]) {
     assert.throws(() => orderedStyles(invalid));
   }
   assert.deepEqual(orderedStyles([b, a]), ["a.css", "b.css"]);
@@ -341,4 +343,37 @@ test("failed or cancelled script redraw cleans and releases the retained header 
       ...(failure === "mount" ? ["script mounted 2", "script cleaned 2"] : []),
       "header cleaned", "header released"], failure);
   }
+});
+
+
+test("closing after remounted owners start reads invalidates the redraw and releases all owners", async () => {
+  const env = fixture(), events = [];
+  env.document = styleDocument();
+  let context, finishRead;
+  const header = { ...descriptor("header", 10, ctx => {
+    context = ctx;
+    ctx.defer(() => events.push("header cleaned"));
+  }), persistOnScriptRemount: true, release: () => events.push("header released") };
+  const script = descriptor("script", 20, ctx => {
+    const revision = ctx.savedProject.head.revision;
+    events.push("script mounted " + revision);
+    ctx.defer(() => events.push("script cleaned " + revision));
+    if (revision === 2) return new Promise(resolve => { finishRead = resolve; });
+  });
+  const runtime = createRegionRuntime(env, [header, script]);
+  await installStyles(env.document, loadStyles, runtime.prepare());
+  const saved = { head: { revision: 1 } };
+  await runtime.mount(saved);
+  assert.throws(() => context.defer(() => {}), /during region mount/);
+  const redraw = runtime.remount({ ...saved, head: { revision: 2 } });
+  await tick();
+  assert.deepEqual(events, ["script mounted 1", "script cleaned 1", "script mounted 2"]);
+  const rejected = assert.rejects(redraw, /cancelled/);
+  runtime.close();
+  finishRead();
+  await rejected;
+  assert.equal(context.savedProject, undefined);
+  await assert.rejects(runtime.remount(saved), /cannot remount/);
+  assert.deepEqual(events, ["script mounted 1", "script cleaned 1", "script mounted 2",
+    "script cleaned 2", "header cleaned", "header released"]);
 });

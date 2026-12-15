@@ -1,6 +1,6 @@
 // Report a problem (#1138): every lifted panel state binds, and the controller
 // opens, sends to #1396's endpoint and shows each r3 state in a real browser.
-/* global document, window, Event, InputEvent, CompositionEvent */
+/* global document, window, Event, InputEvent, CompositionEvent, URLSearchParams */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";

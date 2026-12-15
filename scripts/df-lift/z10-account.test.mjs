@@ -1,5 +1,5 @@
 // Account menu uses the verified receipt, never a role, sample identity or local proof.
-/* global document, window, getComputedStyle, MouseEvent */
+/* global document, window, getComputedStyle, MouseEvent, URL */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { headerModel } from "../../packages/project-service-host/browser/next/z10-header-model.js";
@@ -18,6 +18,9 @@ test("only a verified account receipt enables sign out, independent of role", ()
   for (const saved of [
     receipt("local", "producer", proof), receipt(undefined, "producer", proof),
     receipt("account", "viewer", {}), receipt("account", "viewer", { ...proof, "X-VERA-CSRF": "" }),
+    receipt("account", "viewer", { ...proof, "X-VERA-CSRF": "  " }),
+    receipt("account", "viewer", { ...proof, "X-VERA-CSRF": 1 }),
+    receipt("account", "viewer", { ...proof, "X-VERA-CSRF": null }),
     receipt("account", "viewer", { ...proof, "X-VERA-Authoring": "0" }),
     receipt("account", "viewer", { ...proof, "X-VERA-Session": "local-proof" }),
   ]) assert.equal(headerModel(saved).canSignOut, false);
