@@ -1729,14 +1729,14 @@ describe("same-origin, independently authorized Research catalog", () => {
     const path = `${base}/${RESEARCH_PROJECT}/quotes?offset=0`;
     const first = await h.read(path);
     expect(first.status).toBe(200);
-    const body = await first.json();
+    const body = await first.json() as { quotes: unknown[] };
     expect(body).toMatchObject({ quotes: [{ loggerName: "Dana Pell", logger, sourceKind: "offline", sourceSubtype: "book", italicSpan: { start: 0, end: "A synthetic source".length } }] });
     expect(JSON.stringify(body)).not.toContain(RESEARCH_SECRET);
     expect(h.fake.calls.filter(call => call.pathname === memberPath)).toHaveLength(1);
     h.fake.state.membersStatus = 403;
     const second = await h.read(path);
     expect(second.status).toBe(200);
-    expect((await second.json()).quotes[0]).not.toHaveProperty("loggerName");
+    expect((await second.json() as { quotes: unknown[] }).quotes[0]).not.toHaveProperty("loggerName");
     h.fake.state.visible = false;
     const denied = await h.read(path);
     expect(denied.status).toBe(403);
