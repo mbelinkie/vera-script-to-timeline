@@ -40,7 +40,11 @@ export async function pendingFixtureInPage({ action, viewport }, deps) {
         typeof note.text === "string" && note.text.trim());
     check(row, "saved fixture has no unchecked named note");
     row.stashChecklist = { ...row.stashChecklist, completed: true };
-    const delta = noteCompletionDelta(before, proposed, "Checked " + row.text.replace(/\s+/gu, " ").trim());
+    // r36 stName(e, 40), cmQ and srtCommit: derive the preview copy from the
+    // actual saved note, not from the reference sample.
+    const note = row.text.replace(/\s+/gu, " ").trim();
+    const label = note.length > 40 ? note.slice(0, 39).trimEnd() + "…" : note;
+    const delta = noteCompletionDelta(before, proposed, `Checked “${label}”. Pending until you accept.`);
     check(delta.changedIds?.length === 1 && delta.changedIds[0] === row.id, "expected exactly one saved note delta");
     const model = sortingBarModel(delta);
     const pendingToolbar = renderSortToolbar(doc, viewport, delta);

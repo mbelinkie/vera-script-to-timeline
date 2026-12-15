@@ -363,7 +363,7 @@ test("pending fixture uses authorized note delta, restores the same mounted chro
       assert.equal(doc.getElementById("next-sort-toolbar"), chrome.toolbar);
     }
     saved.headerContext.role = "producer";
-    assert.deepEqual(await apply("setup"), { changedId: "actual", status: "Checked Actual saved note" });
+    assert.deepEqual(await apply("setup"), { changedId: "actual", status: "Checked “Actual saved note”. Pending until you accept." });
     const pendingToolbar = doc.getElementById("next-sort-toolbar");
     const pendingStatus = doc.getElementById("next-sort-status");
     assert.notEqual(pendingToolbar, chrome.toolbar);
@@ -384,6 +384,12 @@ test("pending fixture uses authorized note delta, restores the same mounted chro
     assert.equal(pendingToolbar.listeners.size, 0);
     assert.equal(pendingStatus.listeners.size, 0);
     await apply("restore");
+    const actualNote = saved.head.document.stash[0].rows[2];
+    actualNote.text = "  A long   actual saved note with more than forty characters.  ";
+    assert.deepEqual(await apply("setup"), { changedId: "actual",
+      status: "Checked “A long actual saved note with more than…”. Pending until you accept." });
+    await apply("restore");
+    actualNote.text = "Actual saved note";
     await apply("setup");
     saved.headerContext.role = "viewer";
     await assert.rejects(apply("restore"), /role changed/);
