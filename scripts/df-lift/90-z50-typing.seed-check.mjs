@@ -59,6 +59,65 @@ const caretAt = (next, rowId, offset) => next.evaluate(async ([rowId, offset]) =
 const focusedRow = next => next.evaluate(() => document.activeElement?.getAttribute("data-prose"));
 const rowIds = head => head.document.activeDraft.blocks.map(block => block.id);
 
+// Hold the actual structural POST until the following native key has arrived.
+// Waiting for a new revision or new focus before typing would hide the race.
+async function rapidWriting(next, page, copyId, row, original) {
+  const at = row.tokens[2].startOffset;
+  const index = rowIds(original).indexOf(row.id);
+  const suffix = row.text.slice(at);
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  let intercepted = false;
+  const pattern = "**/authoring/command";
+  const delaySplit = async route => {
+    if (route.request().method() === "POST" && route.request().postDataJSON().command?.kind === "split_row") {
+      intercepted = true;
+      await held;
+    }
+    await route.continue();
+  };
+  await caretAt(next, row.id, at);
+  await next.route(pattern, delaySplit);
+  try {
+    await next.keyboard.press("Tab");
+    await next.keyboard.type("q");
+  } finally {
+    release();
+    await next.unroute(pattern, delaySplit);
+  }
+  await next.waitForFunction(({ index, suffix, length }) => {
+    const state = globalThis.z50Edits();
+    const rows = state.document.activeDraft.blocks;
+    return state.save === "saved" && rows.length === length + 1 && rows[index + 1]?.text === "q" + suffix;
+  }, { index, suffix, length: rowIds(original).length }, { timeout: 15_000 });
+  assert.equal(intercepted, true);
+  let head = await headOf(page, copyId);
+  const created = head.document.activeDraft.blocks[index + 1];
+  assert.equal(created.text, "q" + suffix);
+  assert.notEqual(created.id, row.id);
+  assert.deepEqual(head.document.activeDraft.blocks.slice(0, index), original.document.activeDraft.blocks.slice(0, index));
+  assert.deepEqual(head.document.activeDraft.blocks.slice(index + 2), original.document.activeDraft.blocks.slice(index + 1));
+  await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, created.id);
+
+  // Undo the typed q and immediately replace it at the restored caret.
+  // No wait for revision, mount, or selection between the two keyboard actions.
+  await next.keyboard.press("ControlOrMeta+z");
+  await next.keyboard.type("v");
+  await settledAs(next, created.id, "v" + suffix);
+  head = await headOf(page, copyId);
+  assert.equal(head.document.activeDraft.blocks[index + 1].text, "v" + suffix);
+  assert.equal(head.document.activeDraft.blocks[index + 1].id, created.id);
+  assert.deepEqual(head.document.activeDraft.blocks.slice(index + 2), original.document.activeDraft.blocks.slice(index + 1));
+  await next.keyboard.press("ControlOrMeta+z");
+  await settledAs(next, created.id, suffix);
+  await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [created.id, suffix]);
+  await next.keyboard.press("ControlOrMeta+z");
+  await settledAs(next, row.id, row.text);
+  head = await headOf(page, copyId);
+  assert.deepEqual(head.document, original.document);
+  await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, row.id);
+}
+
 async function structural(next, page, copyId, row, original) {
   const blocks = () => original.document.activeDraft.blocks;
   const at = row.tokens[2].startOffset;
@@ -225,6 +284,7 @@ export default {
     assert.equal(await next.locator(`[data-prose="${row.id}"]`).textContent(), row.text);
     assert.equal((await undoState(next)).title, "Nothing to undo in this session");
     assert.equal((await undoState(next)).disabled, "true");
+    await rapidWriting(next, page, copyId, row, original);
     await structural(next, page, copyId, row, original);
     await next.goto(origin + "/next/?project=" + seed.document.projectId);
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });

@@ -70,6 +70,27 @@ export function createEdits({ document, status, remount }) {
     for (const listener of listeners) listener(state);
   };
   let restoreTyping;
+  // One writing handoff belongs to one source row, writer and operation.
+  // Acquire before the first await; the old prose can receive input until
+  // the authoritative focus is mounted. Region disposal does not own it.
+  let writing = null;
+  const runWriting = async (rowId, operation) => {
+    if (writing) return { ok: false, message: "A writing transition is already in progress." };
+    const owner = writer;
+    const handoff = rowId == null ? null : { token: Object.freeze({ rowId }), owner, inputs: [] };
+    writing = handoff;
+    try {
+      const result = await operation(owner);
+      // A replaced writer must never receive input from an older operation.
+      if (handoff && writing === handoff && writer === owner) {
+        return { ...result, bufferedInputs: handoff.inputs.slice() };
+      }
+      return result;
+    } finally {
+      if (writing === handoff) writing = null;
+    }
+  };
+  const activeRow = () => editableProse(document.activeElement)?.getAttribute("data-prose");
   const redraw = (focus) => {
     restoreTyping = undefined;
     remounting = remounting.catch(() => undefined).then(() => remount(writer.read().document, () => {
@@ -84,7 +105,14 @@ export function createEdits({ document, status, remount }) {
   };
   const edits = {
     onTypingUndo(restore) { restoreTyping = restore; },
-    attach(next) { writer = next; notify(); },
+    attach(next) { writing = null; writer = next; notify(); },
+    pendingWriting: () => writing?.token ?? null,
+    queueWritingInput(token, rowId, input) {
+      if (!writing || writing.token !== token || token.rowId !== rowId ||
+          writing.owner !== writer || !writer.read().writable) return false;
+      writing.inputs.push({ ...input });
+      return true;
+    },
     get writable() { return !!writer && writer.read().writable; },
     state: () => writer?.read(),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
@@ -113,11 +141,14 @@ export function createEdits({ document, status, remount }) {
       if (typedSinceMount && !active) await redraw(focus);
     },
     /** Tab, Backspace at a row's start, or a paste of several rows: redraw and put the caret where r36 does. */
-    async structural(rowId, intent) {
-      typedSinceMount = true;
-      const result = await writer.structural(rowId, intent);
-      if (result.ok) await redraw(result.focus);
-      return result;
+    structural(rowId, intent) {
+      if (!writer) return Promise.resolve({ ok: false });
+      return runWriting(rowId, async owner => {
+        typedSinceMount = true;
+        const result = await owner.structural(rowId, intent);
+        if (result.ok && writer === owner) await redraw(result.focus);
+        return result;
+      });
     },
     /** A whole-row action (DF-57): redraw every region, then focus `after`. */
     async action(command, label, { undoFocus = null, after = null } = {}) {
@@ -139,20 +170,26 @@ export function createEdits({ document, status, remount }) {
     /** `steps` from the recent-actions menu undoes every action through that one. */
     async undo(from, steps = 1) {
       if (!writer || writer.read().undo.length < steps) return;
-      const result = await writer.undo(steps);
-      if (result.ok) {
-        if (from === "keyboard" && typedSinceMount && restoreTyping?.(result)) {
-          typedSinceMount = false;
-          return;
+      return runWriting(from === "keyboard" ? activeRow() : null, async owner => {
+        const result = await owner.undo(steps);
+        if (result.ok && writer === owner) {
+          if (from === "keyboard" && typedSinceMount && restoreTyping?.(result)) {
+            typedSinceMount = false;
+            return result;
+          }
+          await redraw(from === "keyboard" ? result.focus
+            : { selector: "#next-z11-row2 " + (from === "menu" ? "[data-undomenu]" : "[data-undo]") });
         }
-        await redraw(from === "keyboard" ? result.focus
-          : { selector: "#next-z11-row2 " + (from === "menu" ? "[data-undomenu]" : "[data-undo]") });
-      }
+        return result;
+      });
     },
     async redo() {
       if (!writer || !writer.read().redo.length) return;
-      const result = await writer.redo();
-      if (result.ok) await redraw(result.focus);
+      return runWriting(activeRow(), async owner => {
+        const result = await owner.redo();
+        if (result.ok && writer === owner) await redraw(result.focus);
+        return result;
+      });
     },
   };
   return edits;
