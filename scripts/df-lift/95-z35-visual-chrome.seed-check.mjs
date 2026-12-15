@@ -6,6 +6,7 @@ import { seedId } from "../seed-design-script.mjs";
 import { projectReturnCards } from "../../packages/project-service-host/browser/next/z35-data.js";
 import { measureReference } from "./measure-seed.mjs";
 import { measureRegions } from "./seed-measure.mjs";
+import { withMeasurementState } from "./measure-region.mjs";
 import { stateHook, z35RegionPrefix } from "./z35-visual-chrome.measure-state.mjs";
 
 const owned = "[data-z35-return], [data-z35-addzone]";
@@ -392,8 +393,11 @@ export default {
   },
   async perViewportStates({ next, saved, viewport, url, frame, requests, origin,
     browser, server, inputs, staged, evidence }, { expected, regions }) {
-    const capture = region => measureReference({ browser, server, inputs, staged,
-      page: next, region, viewport, fixture: stateHook.plan(region).label });
+    const capture = region => {
+      const plan = stateHook.plan(region);
+      return withMeasurementState(plan, { page: next, viewport }, () =>
+        measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
+    };
     try {
       // Locally equivalent states still exercise real saved rows, rather than
       // inventing separate templates or treating missing action menus as pixels.
@@ -402,9 +406,9 @@ export default {
         await ready(next, frame);
         await assertChrome(next, saved, expected, viewport);
       }
-      // Viewer chrome follows only the real role (the seed is a producer), and
-      // add-visual has no seeded way to reach it, so only the default is live.
-      for (const state of ["default"]) {
+      // Viewer chrome follows only the real role (the seed is a producer).
+      // The open zone is exercised via the same hook as standalone measurement.
+      for (const state of ["default", "add-visual"]) {
         const selected = regions.filter(region => region.state === "s03." + state);
         const plan = stateHook.plan(selected[0]);
         const target = new URL(url);
@@ -420,10 +424,16 @@ export default {
           assert.deepEqual(receipt.head, saved);
         }
         for (const region of selected) {
-          await stateHook.plan(region).verify({ page: next, viewport });
           assert.ok(await next.locator(region.app.selector).isVisible());
         }
         await measureRegions(capture, selected, viewport, evidence, "Z35 seeded regional measurement:");
+        const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
+        assert.deepEqual(receipt.head, saved, "capture and restore leave the saved revision unchanged");
+        assert.equal(await next.locator("[data-menu-pop]").count(), 0, "capture restores the closed menu");
+        if (state === "add-visual") {
+          assert.equal(await next.locator(selected[0].app.selector + " [data-addvisual]").evaluate(node =>
+            getComputedStyle(node).opacity), "0.24", "+ Visual returns to rest");
+        }
         assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
       }
     } finally {
