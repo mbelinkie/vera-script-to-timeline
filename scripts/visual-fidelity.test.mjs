@@ -407,6 +407,14 @@ test("state book: every state names an accepted design, an entry, the design tha
   assert.throws(() => validateStateBook(book([bookState({ name: "" })]), references), /plain name/);
   assert.doesNotThrow(() => validateStateBook(book([bookState({ setup: [{ action: "select", value: "a", target: { selector: "select" } }] })]), references));
   assert.throws(() => validateStateBook(book([bookState({ setup: [{ action: "select", target: { selector: "select" } }] })]), references), /select needs the option value/);
+  const text = { action: "select-text", target: { selector: "[data-prose]" }, start: 7, end: 18 };
+  for (const setup of [text, { ...text, end: "end" }, { ...text, end: 2, endTarget: { selector: "[data-prose]", nth: 1 } }]) {
+    assert.doesNotThrow(() => validateStateBook(book([bookState({ setup: [setup] })]), references));
+  }
+  for (const setup of [{ ...text, start: -1 }, { ...text, end: 1.5 }, { ...text, end: 7 }, { ...text, target: undefined },
+    { ...text, endTarget: {} }]) {
+    assert.throws(() => validateStateBook(book([bookState({ setup: [setup] })]), references));
+  }
   assert.throws(() => validateStateBook(book([bookState({ window: { width: 1.5, height: 2 } })]), references), /whole width/);
   assert.throws(() => validateStateBook(book([bookState({ setup: [{ action: "drag" }] })]), references));
 });

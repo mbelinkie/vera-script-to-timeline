@@ -1,3 +1,4 @@
+import { mountSelectionToolbar, selectionStyles } from "./z51-selection-toolbar.js";
 import { mountVisualMenus } from "./z51-visual-menus.js";
 
 // DF-51: the visual menus (card ⋯, Change type, + Visual). Only a writable local
@@ -6,9 +7,16 @@ export default {
   id: "z51-visual-menus",
   styleOrder: 151,
   styles: ["z51-menu.generated.css", "z51-menu-heading.generated.css", "z51-menu-item-meta.generated.css",
-    "z51-menu-item.generated.css", "z51-visual-menus.css"],
+    "z51-menu-item.generated.css", "z51-visual-menus.css", ...selectionStyles, "z51-selection-toolbar.css"],
   mount(ctx) {
-    if (!ctx.edits?.writable) return;
+    const viewer = ctx.savedProject.headerContext?.role === "viewer";
+    const writable = !!ctx.edits?.writable;
+    const toolbar = mountSelectionToolbar({ root: ctx.requireSlot("z20Root"),
+      scroller: ctx.document.getElementById("next-page-scroller"), viewport: ctx.viewport,
+      model: () => ctx.edits?.state()?.document ?? ctx.savedProject.head.document, viewer, writable });
+    ctx.defer(toolbar.dispose);
+    ctx.onResize(toolbar.close);
+    if (!writable) return;
     ctx.defer(mountVisualMenus({ root: ctx.requireSlot("z20Root"), frame: ctx.frame, edits: ctx.edits,
       savedDocument: ctx.savedProject.head.document, viewport: ctx.viewport }));
   },

@@ -470,7 +470,7 @@ export async function stageDesign(design, { root = REPOSITORY_ROOT, stagingRoot 
 // ---------------------------------------------------------------------------
 // Region map and exception list (plan 5.1)
 
-const ROUTE_ACTIONS = new Set(["click", "hover", "press", "focus", "select"]);
+const ROUTE_ACTIONS = new Set(["click", "hover", "press", "focus", "select", "select-text"]);
 
 function validateTarget(label, target) {
   invariant(target && typeof target === "object", `${label}: target must be an object`);
@@ -551,6 +551,14 @@ function validateStep(label, step) {
   if (step.viewport) invariant(Object.hasOwn(VIEWPORTS, step.viewport), `${label}: unknown viewport ${step.viewport}`);
   if (step.action === "press") invariant(typeof step.key === "string", `${label}: press needs a key`);
   if (step.action === "select") invariant(typeof step.value === "string" && step.value.length > 0, `${label}: select needs the option value`);
+  if (step.action === "select-text") {
+    invariant(step.target !== undefined, `${label}: select-text needs a prose target`);
+    invariant(Number.isSafeInteger(step.start) && step.start >= 0 &&
+      (step.end === "end" || Number.isSafeInteger(step.end) && step.end >= 0),
+      `${label}: select-text needs nonnegative UTF-16 offsets (or end)`);
+    if (step.endTarget !== undefined) validateTarget(`${label} end`, step.endTarget);
+    else invariant(step.end === "end" || step.end > step.start, `${label}: select-text must be nonempty`);
+  }
   if (step.design !== undefined) validateTarget(`${label} design`, step.design);
   if (step.app !== undefined && step.app !== null) validateTarget(`${label} app`, step.app);
   if (step.target !== undefined) validateTarget(label, step.target);
