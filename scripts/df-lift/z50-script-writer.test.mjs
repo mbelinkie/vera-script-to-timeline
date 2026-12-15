@@ -371,3 +371,29 @@ test("DF-53 catalog replaced while Research response is in flight refuses the re
   assert.deepEqual(w.read().document, f.document);
   assert.deepEqual(w.read().undo, []);
 });
+
+test("DF-53 Attach revalidates the waiting occurrence and exact word selection in the queue", async () => {
+  const f = dragFixture();
+  f.b.unattachedVisuals = [{ slotId: dragId(60), version: 1, payload: dragPicture(61) }];
+  const intent = { kind: "attach", source: captureNarratedCard(f.document, f.b.id, dragId(60), dragId(61)), target: f.copy.target };
+  const { w, calls } = dragWriter(f, body => {
+    const next = structuredClone(body.document);
+    const b = next.activeDraft.blocks[1];
+    const item = b.unattachedVisuals.pop();
+    b.primaryVisualSequence.slots.push({ id: item.slotId, kind: "content", version: 2, payload: item.payload });
+    b.version++; b.primaryVisualSequence.version++;
+    return success(next);
+  });
+  assert.equal((await w.drag({ ...intent, source: f.move.source })).ok, false);
+  assert.equal(calls.length, 0);
+  assert.equal((await w.drag(intent)).ok, true);
+  await w.settled();
+  assert.deepEqual(calls[0].body.command, { kind: "attach_visual_to_words", blockId: f.b.id,
+    slotId: dragId(60), startTokenId: dragId(22), endTokenId: dragId(22) });
+  assert.equal(calls[0].body.expectedSequenceVersion, 7);
+  assert.equal(calls.length, 2);
+  assert.equal((await w.drag(intent)).ok, false);
+  assert.equal(calls.length, 2);
+  await w.undo(); await w.settled();
+  assert.deepEqual(w.read().document, f.document);
+});

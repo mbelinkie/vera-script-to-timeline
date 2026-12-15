@@ -515,3 +515,16 @@ test("Viewer fixture routes only Z35's two exact states and authenticates the sa
   assert.deepEqual(cookieEvents, [[{ name: "qa_account", value: "synthetic", url: viewer.origin,
     httpOnly: true, sameSite: "Strict" }], "closed"]);
 });
+
+test("held-pointer preview and cancel use real mouse and keyboard, not page scripts", async () => {
+  const { runStep } = await import("../visual-fidelity-capture.mjs");
+  const calls = [];
+  const locator = { nth: () => locator, scrollIntoViewIfNeeded: async () => calls.push("scroll"),
+    boundingBox: async () => ({ x: 10, y: 20, width: 100, height: 80 }) };
+  const page = { locator: selector => { assert.equal(selector, "#card"); return locator; },
+    mouse: { move: async (...args) => calls.push(["move", ...args]), down: async () => calls.push("down"), up: async () => calls.push("up") },
+    keyboard: { press: async key => calls.push(key) } };
+  assert.equal(await runStep(page, { action: "pointer-preview", target: { selector: "#card" }, x: .1, y: .5, dx: 24, dy: 24 }, "design", "1280x800"), "done");
+  assert.equal(await runStep(page, { action: "pointer-cancel" }, "design", "1280x800"), "done");
+  assert.deepEqual(calls, ["scroll", ["move", 20, 60], "down", ["move", 44, 84, { steps: 4 }], "Escape", "up"]);
+});

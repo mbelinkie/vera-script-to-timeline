@@ -607,3 +607,16 @@ test("#1449: a compact size and its strip mask belong to one region at one viewp
     assert.throws(() => list({ size: { ...size, app } }), /whole-pixel/);
   }
 });
+
+test("held-pointer route is bounded and never accepted as a state-book fixture", async () => {
+  const { validateRegionPointerStep } = await import("./visual-fidelity.mjs");
+  const step = { action: "pointer-preview", target: { selector: "#card" }, x: .05, y: .5, dx: 24, dy: 24 };
+  assert.equal(validateRegionPointerStep("route", step), true);
+  assert.equal(validateRegionPointerStep("route", { action: "pointer-cancel" }), true);
+  assert.equal(validateRegionPointerStep("route", { action: "click" }), false);
+  for (const invalid of [{ ...step, dx: 0, dy: 0 }, { ...step, x: 1 }, { ...step, dx: 101 },
+    { ...step, target: null }, { action: "pointer-cancel", target: { selector: "#card" } }]) {
+    assert.throws(() => validateRegionPointerStep("route", invalid));
+  }
+  assert.throws(() => validateStateBook({ schemaVersion: 1, states: [bookState({ setup: [step] })] }, fixtureReferences()), /unknown action pointer-preview/);
+});

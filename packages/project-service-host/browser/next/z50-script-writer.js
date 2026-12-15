@@ -8,7 +8,7 @@
 // starts a new row (split_row, join_rows, create_row), and Redo and Undo through
 // an older action follow r36's undoThrough and redo.
 
-import { planCardMove, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
+import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
 
 const typingWindowMs = 1000;
 const failedSave = "Couldn’t save the script. Your unsaved changes are still here.";
@@ -347,6 +347,16 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
               : { expectedSequenceVersion: intent.source.sequenceVersion };
             next = await apply(before, command, extra);
             label = command.kind === "reorder_visual_only" ? "Reorder cards" : "Move card";
+          } else if (intent?.kind === "attach") {
+            const row = resolveMoveCard(before, intent.source);
+            const placement = resolveWordDrop(before, intent.target);
+            if (!row || intent.source.occurrence !== "waiting" || placement?.rowId !== row.id) {
+              return refuse("The visual or selected words changed. Choose them again.");
+            }
+            next = await apply(before, { kind: "attach_visual_to_words", blockId: row.id,
+              slotId: intent.source.slotId, startTokenId: placement.startTokenId, endTokenId: placement.endTokenId },
+              { expectedSequenceVersion: intent.source.sequenceVersion });
+            label = "Attach visual to words";
           } else if (intent?.kind === "library-selected" || intent?.kind === "library-unattached") {
             const identity = resolveLibraryCard(before, libraryCatalog(), intent.source);
             const placement = intent.kind === "library-selected"
