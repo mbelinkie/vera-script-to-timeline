@@ -33,11 +33,18 @@ export async function selectText(page, locator, startOffset, endOffset, endLocat
     const scroller = element.closest("[data-scroller]");
     if (!scroller) return;
     const rect = scroller.getBoundingClientRect();
-    const top = Math.max(0, rect.top) + 12;
-    const bottom = Math.min(window.innerHeight, rect.bottom) - 12;
+    // Chromium autoscrolls a native drag whose pointer is near a scroller edge, which
+    // moves the text out from under the pointer mid-gesture. Keep both carets well
+    // inside the scroller, centring them when they fit.
+    const top = Math.max(0, rect.top), bottom = Math.min(window.innerHeight, rect.bottom);
     const lowest = Math.max(start.y, end.y), highest = Math.min(start.y, end.y);
-    if (lowest > bottom) scroller.scrollTop += lowest - bottom;
-    else if (highest < top) scroller.scrollTop -= top - highest;
+    const guard = 96;
+    if (lowest - highest <= bottom - top - 2 * guard) {
+      if (highest < top + guard || lowest > bottom - guard) {
+        scroller.scrollTop += (highest + lowest) / 2 - (top + bottom) / 2;
+      }
+    } else if (lowest > bottom - 12) scroller.scrollTop += lowest - (bottom - 12);
+    else if (highest < top + 12) scroller.scrollTop -= top + 12 - highest;
   }, { start, end });
   start = await point(locator, startOffset, false);
   end = await point(last, endOffset, true);
