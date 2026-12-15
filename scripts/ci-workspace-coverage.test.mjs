@@ -77,10 +77,10 @@ test("main runs coalesce by ref and only PR runs cancel in progress (#1420)", ()
 
 test("timezones is an independent PR job, without Chromium or suppressed failures", () => {
   const timezones = job("timezones");
-  assert.match(timezones, /^    if: \$\{\{ github\.event_name == 'pull_request' \}\}$/m);
-  assert.match(timezones, /^    runs-on: ubuntu-24\.04$/m);
-  assert.match(timezones, /^      - uses: \.\/\.github\/actions\/setup$/m);
-  assert.match(timezones, /^        run: npm run test:timezones$/m);
+  assert.match(timezones, /^ {4}if: \$\{\{ github\.event_name == 'pull_request' \}\}$/m);
+  assert.match(timezones, /^ {4}runs-on: ubuntu-24\.04$/m);
+  assert.match(timezones, /^ {6}- uses: \.\/\.github\/actions\/setup$/m);
+  assert.match(timezones, /^ {8}run: npm run test:timezones$/m);
   assert.doesNotMatch(timezones, /\bneeds:|chromium:\s*["']?true|continue-on-error|\|\|\s*true/);
   assert.doesNotMatch(job("result"), /\btimezones\b/);
 });

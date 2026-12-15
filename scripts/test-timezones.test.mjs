@@ -107,14 +107,38 @@ test("all zones and later suites run despite bad exits, signal, missing or malfo
     /Pacific\/Chatham \| FAIL/u]) assert.match(output, pattern);
 });
 
-test("unavailable exit status and spawn error cannot pass with a good-looking report", () => {
-  for (const status of [null, undefined, 2]) {
+test("bad or unavailable exit status, signal and spawn error independently cannot pass with a good-looking report", () => {
+  for (const [child, diagnostic] of [
+    [{ status: null }, "exit status null"],
+    [{ status: undefined }, "exit status undefined"],
+    [{ status: 2 }, "exit status 2"],
+    [{ status: 0, signal: "SIGTERM" }, "signal SIGTERM"],
+    [{ status: 0, error: new Error("synthetic spawn failure") }, "spawn error: synthetic spawn failure"],
+  ]) {
     const result = runTimezones({ root, plan: { skipped: [], suites: [nodeSuite("one")] }, write: () => {},
       spawn: (_command, args, options) => args[0] === "-e"
         ? { status: 0, stdout: JSON.stringify({ zone: options.env.TZ, offset: 0 }) }
-        : { status, stdout: tap, error: new Error("synthetic spawn failure") } });
+        : { ...child, stdout: tap } });
     assert.equal(result.ok, false);
-    assert.ok(result.results.every(zone => zone.suites[0].problems.some(problem => problem.includes("spawn error"))));
+    assert.ok(result.results.every(zone => !zone.ok && zone.suites[0].problems.includes(diagnostic)));
+  }
+});
+
+test("a bad zone probe alone fails that zone even when all suites pass", () => {
+  for (const probe of [
+    { status: 0, stdout: '{"zone":"UTC","offset":0}' },
+    { status: 0, stdout: '{"zone":"America/New_York","offset":null}' },
+    { status: 1, stdout: '{"zone":"America/New_York","offset":300}' },
+    { status: 0, stdout: "not JSON" },
+  ]) {
+    const result = runTimezones({ root, plan: { skipped: [], suites: [nodeSuite("one")] }, write: () => {},
+      spawn: (_command, args, options) => args[0] !== "-e" ? { status: 0, stdout: tap }
+        : options.env.TZ === "America/New_York" ? probe
+          : { status: 0, stdout: JSON.stringify({ zone: options.env.TZ, offset: 0 }) } });
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.results.map(zone => [zone.zone, zone.ok, zone.suites[0].ok]), [
+      ["UTC", true, true], ["America/New_York", false, true], ["Pacific/Chatham", true, true],
+    ]);
   }
 });
 
