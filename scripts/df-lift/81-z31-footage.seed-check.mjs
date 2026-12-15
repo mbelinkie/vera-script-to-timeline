@@ -150,7 +150,8 @@ export default {
     // by DF-51 in a writable session (z51-visual-menus.js), so it has no note.
     const note = locator => locator.evaluate(el => {
       const after = globalThis.getComputedStyle(el, "::after");
-      return after.display === "none" ? null : after.content;
+      // A wired card (no data-z31-unwired) generates no ::after at all: content "none" is no note.
+      return after.display === "none" || after.content === "none" ? null : after.content;
     });
     const first = cards.first(), menu = first.locator("[data-vmore]");
     assert.equal(await note(first), null);
