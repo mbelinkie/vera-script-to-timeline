@@ -4,3 +4,19 @@
   height: 0;
   z-index: 85;
 }
+
+[data-z62-comparison] {
+  border: 1px solid #d8d2c8;
+  border-radius: 6px;
+  padding: 10px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+[data-z62-comparison] h3,
+[data-z62-comparison] h4 {
+  font-size: 13px;
+  margin: 8px 0 4px;
+}
+[data-z62-comparison] p {
+  margin: 4px 0;
+}

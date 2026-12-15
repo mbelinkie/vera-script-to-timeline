@@ -1,0 +1,185 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { comparisonBasis, savedBasis, checkpointIntent, matchesCheckpointReceipt,
+  createCheckpointSession, compareSaved } from "../../packages/project-service-host/browser/next/z62-history-actions.js";
+
+const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
+const [projectId, documentId, checkpointId, mutationId, rowId] = [1,2,3,4,5].map(id);
+const digest = n => "sha256:" + String(n).repeat(64);
+const document = text => ({ projectId, id: documentId, activeDraft: {
+  blocks: [{ id: rowId, type: "narration", text }], supportingItems: [],
+} });
+const rev = (revision, text) => ({ projectId, revision, digest: digest(revision), document: document(text),
+  attribution: { revision, digest: digest(revision) } });
+const before = rev(1, "The original narration");
+const after = rev(2, "The changed narration");
+const saved = { project: { projectId }, head: after, headerContext: { mode: "local", role: "editor" },
+  requestHeaders: { "X-VERA-Authoring": "1", "X-VERA-Session": "a".repeat(64) } };
+const writer = { writable: true, save: "saved", revision: 2, digest: after.digest, document: after.document };
+const checkpoint = { projectId, documentId, checkpointId, name: "Cut for Dana", sourceRevision: 1,
+  sourceDigest: before.digest, createdBy: id(7), createdAt: "2026-12-15T00:00:00Z", approval: null };
+const detail = { ...checkpoint, document: before.document };
+const diff = { projectId, from: before.attribution, to: after.attribution, totalChanges: 1,
+  truncated: false, changes: [{ surface: "draft_block", entityId: rowId, kind: "modified", fields: ["text"] }] };
+const response = (body, status = 200) => ({ status, ok: status >= 200 && status < 300, json: async () => body });
+const receipt = body => ({ ...checkpoint, ...body, document: after.document,
+  sourceDigest: after.digest, duplicateDelivery: false });
+const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
+
+function fixture(overrides = {}) {
+  const calls = [], session = createCheckpointSession();
+  let current = true, state = writer, refreshes = 0, ids = 0;
+  const controller = new AbortController();
+  const opts = { saved, state: () => state, current: () => current, signal: controller.signal, name: " Cut for Dana ",
+    makeId: () => [checkpointId, mutationId, id(8), id(9)][ids++],
+    refresh: async () => { refreshes++; return true; },
+    request: async (path, options) => { calls.push({ path, options }); return response(receipt(JSON.parse(options.body))); },
+    ...overrides };
+  return { opts, calls, session, submit: () => session.submit(opts), invalidate: () => { current = false; },
+    setState: next => { state = next; }, abort: () => controller.abort(), refreshes: () => refreshes, ids: () => ids };
+}
+
+test("only acknowledged local writers can create; read-only roles can compare their authorized saved head", () => {
+  const basis = savedBasis(saved, writer);
+  assert.deepEqual(basis, { projectId, documentId, revision: 2, digest: after.digest });
+  for (const invalid of [null, {...writer, save:"saving"}, {...writer, save:"failed"},
+    {...writer, writable:false}, {...writer, revision:3}, {...writer, digest:before.digest},
+    {...writer, document:{...writer.document,id:id(8)}}]) assert.equal(savedBasis(saved, invalid), null);
+  for (const role of ["viewer","researcher",null]) {
+    const readOnly = {...saved,headerContext:{mode:"local",role}};
+    assert.equal(savedBasis(readOnly, writer), null);
+    assert.deepEqual(comparisonBasis(readOnly, undefined), basis);
+  }
+  assert.equal(savedBasis({...saved,headerContext:{mode:"account",role:"producer"}},writer),null);
+  assert.equal(comparisonBasis(saved,{...writer,save:"saving"}),null);
+  for (const name of ["", "   ", "a\u0000b", "x".repeat(121), null])
+    assert.equal(checkpointIntent(basis,name,()=>assert.fail("invalid name allocated an ID")),null);
+  const ids = [checkpointId,mutationId];
+  assert.deepEqual(checkpointIntent(basis,"  Cut for Dana  ",()=>ids.shift()),
+    {checkpointId,clientMutationId:mutationId,name:"Cut for Dana",sourceRevision:2});
+});
+
+test("create posts only the immutable intent and validates a real receipt before refresh", async () => {
+  const f = fixture();
+  assert.equal(await f.submit(), true);
+  assert.equal(f.refreshes(), 1);
+  assert.equal(f.session.snapshot().pending, null);
+  const [{path,options}] = f.calls;
+  assert.equal(path,"/authoring/projects/"+projectId+"/checkpoints");
+  assert.equal(options.method,"POST");
+  assert.equal(options.headers["X-VERA-Session"],"a".repeat(64));
+  assert.equal(options.headers["Content-Type"],"application/json");
+  assert.deepEqual(JSON.parse(options.body), {checkpointId,clientMutationId:mutationId,name:"Cut for Dana",sourceRevision:2});
+  const attempt = {basis:savedBasis(saved,writer),body:JSON.parse(options.body)};
+  for (const patch of [{projectId:id(9)}, {checkpointId:id(9)}, {clientMutationId:id(9)}, {name:"different"},
+    {sourceRevision:1}, {sourceDigest:before.digest}, {documentId:id(9)}, {document:before.document && {...before.document,projectId:id(9)}},
+    {duplicateDelivery:"true"}, {approval:{approvedBy:"x",approvedAt:"2026-01-01"}}, {createdBy:""}])
+    assert.equal(matchesCheckpointReceipt(saved,attempt,{...receipt(attempt.body),...patch}),false);
+  assert.equal(matchesCheckpointReceipt(saved,attempt,{...receipt(attempt.body),duplicateDelivery:true}),true);
+});
+
+test("lost response retries the very same body, not a new name or key; busy attempts are refused", async () => {
+  const f = fixture();
+  const sent = [], held = deferred();
+  f.opts.request = async (_, options) => { sent.push(options.body); return sent.length === 1 ? held.promise :
+    response({...receipt(JSON.parse(options.body)),duplicateDelivery:true}); };
+  const first = f.submit();
+  assert.equal(f.session.snapshot().busy,true);
+  assert.equal(await f.submit(),false);
+  held.resolve(response(null,503));
+  assert.equal(await first,false);
+  assert.match(f.session.snapshot().error,/uncertain/);
+  const pending = f.session.snapshot().pending;
+  assert.ok(Object.isFrozen(pending.body));
+  f.opts.name = "different name";
+  assert.equal(await f.submit(),true);
+  assert.equal(sent[0],sent[1]);
+  assert.equal(f.ids(),2);
+  assert.equal(f.refreshes(),1);
+});
+
+test("invalid, denied and dirty paths cannot falsely acknowledge or allocate a mutation", async () => {
+  for (const patch of [{name:" "},{saved:{...saved,headerContext:{mode:"local",role:"viewer"}}},
+    {saved:{...saved,requestHeaders:{}}},{state:()=>({...writer,save:"saving"})}]) {
+    const f = fixture(patch);
+    assert.equal(await f.submit(),false);
+    assert.equal(f.calls.length,0); assert.equal(f.ids(),0);
+  }
+  for (const status of [403,409]) {
+    const f = fixture({request:async()=>response(null,status)});
+    assert.equal(await f.submit(),false);
+    assert.equal(f.session.snapshot().pending,null);
+    assert.match(f.session.snapshot().error,/rejected/);
+    assert.equal(f.refreshes(),0);
+  }
+  const f = fixture({refresh:async()=>false});
+  assert.equal(await f.submit(),true);
+  assert.match(f.session.snapshot().error,/saved; History could not be refreshed/);
+  assert.equal(f.session.snapshot().pending,null);
+});
+
+test("foreign receipt and stale mount or writer response retain uncertain intent without acknowledgement", async () => {
+  for (const stale of ["foreign","mount","dirty","closed"]) {
+    const f = fixture();
+    const held = deferred();
+    f.opts.request = async () => held.promise;
+    const pending = f.submit();
+    if (stale === "mount") f.invalidate();
+    if (stale === "dirty") f.setState({...writer,save:"saving"});
+    if (stale === "closed") f.abort();
+    held.resolve(response({...receipt(f.session.snapshot().pending.body),...(stale==="foreign"?{projectId:id(9)}:{})}));
+    assert.equal(await pending,false);
+    assert.equal(f.refreshes(),0);
+    assert.ok(f.session.snapshot().pending);
+    assert.equal(f.session.snapshot().busy,false);
+  }
+});
+
+function comparisonFixture({ selected = checkpoint, modify = (_, value) => value, ...overrides } = {}) {
+  const calls = [];
+  const opts = { saved, state:()=>writer, checkpoint:selected, current:()=>true,
+    signal:new AbortController().signal, request:async(path,options)=>{
+      calls.push({path,options});
+      const suffix=path.split("/authoring/projects/"+projectId)[1];
+      const values = { ["/checkpoints/"+selected.checkpointId]: {...selected,document:selected.sourceRevision===2?after.document:before.document},
+        "/history/1":before,"/history/2":after,
+        "/history/compare?fromRevision=1&toRevision=2":diff,
+        "/history/compare?fromRevision=2&toRevision=2":{...diff,from:after.attribution,changes:[],totalChanges:0} };
+      assert.ok(Object.hasOwn(values,suffix),suffix);
+      return response(modify(suffix,structuredClone(values[suffix])));
+    }, ...overrides };
+  return {calls,opts, run:()=>compareSaved(opts)};
+}
+
+test("saved-to-saved comparison displays actual prose using exact revisions and never mutates head", async () => {
+  const original=structuredClone(saved);
+  const f=comparisonFixture();
+  const result=await f.run();
+  assert.deepEqual(result,{fromRevision:1,toRevision:2,totalChanges:1,truncated:false,changes:[
+    {heading:"Modified Row 1",fields:["Prose"],prose:{before:{text:"The original narration",truncated:false},
+      after:{text:"The changed narration",truncated:false}}}
+  ]});
+  assert.equal(f.calls.length,4);
+  assert.ok(f.calls.every(c=>c.options.method==="GET" && c.options.body===undefined));
+  assert.deepEqual(saved,original);
+  const same=await comparisonFixture({selected:{...checkpoint,sourceRevision:2,sourceDigest:after.digest}}).run();
+  assert.deepEqual(same,{fromRevision:2,toRevision:2,totalChanges:0,truncated:false,changes:[]});
+});
+
+test("comparison rejects dirty, foreign, denied, stale and mismatched exact saved evidence", async () => {
+  for (const opts of [{selected:{...checkpoint,projectId:id(9)}},{state:()=>({...writer,save:"saving"})},{current:()=>false}]) {
+    const f=comparisonFixture(opts); await assert.rejects(f.run()); assert.equal(f.calls.length,0);
+  }
+  for (const [path, patch] of [["/checkpoints/"+checkpointId,{sourceDigest:after.digest}],
+    ["/history/2",{digest:before.digest}],["/history/1",{projectId:id(9)}],
+    ["/history/compare?fromRevision=1&toRevision=2",{to:before.attribution}],
+    ["/history/compare?fromRevision=1&toRevision=2",{totalChanges:2,truncated:true}],
+    ["/history/compare?fromRevision=1&toRevision=2",{changes:[{...diff.changes[0],entityId:id(9)}]}]]) {
+    await assert.rejects(comparisonFixture({modify:(suffix,value)=>suffix===path?{...value,...patch}:value}).run());
+  }
+  await assert.rejects(comparisonFixture({request:async()=>response(null,403)}).run());
+  const held=deferred(); let active=true;
+  const f=comparisonFixture({current:()=>active,request:async()=>held.promise});
+  const result=f.run(); active=false; held.resolve(response(detail));
+  await assert.rejects(result);
+});

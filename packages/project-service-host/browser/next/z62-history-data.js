@@ -7,7 +7,7 @@ const revisionNumber = value => Number.isSafeInteger(value) && value >= 0;
 const matches = (pattern, value) => typeof value === "string" && pattern.test(value);
 const nonempty = value => typeof value === "string" && value.trim().length > 0;
 
-function currentProjectId(saved) {
+export function currentProjectId(saved) {
   const projectId = saved?.project?.projectId;
   const head = saved?.head;
   return matches(id, projectId) && head?.projectId === projectId &&
@@ -106,30 +106,38 @@ export function projectCheckpointPage(body, saved, revisions = [], beforeCheckpo
   return { status: "available", checkpoints, nextBeforeCheckpointId: body.nextBeforeCheckpointId };
 }
 
-// Reuse verified project-session headers; keep both lists atomic on denied/stale read.
-export async function readHistory(saved, request, headers, signal, current = () => true) {
+// A scoped transport for authorized history operations; no caller-provided project path.
+export function historyTransport(saved, request, headers, signal, current = () => true) {
   const projectId = currentProjectId(saved);
-  const active = () => current() && !signal.aborted;
-  if (!projectId || !active()) return unavailable("No current saved project");
-  const mode = saved.headerContext?.mode;
-  if (headers?.["X-VERA-Authoring"] !== "1" ||
+  const mode = saved?.headerContext?.mode;
+  if (!projectId || headers?.["X-VERA-Authoring"] !== "1" ||
       (mode === "local" ? !matches(/^[0-9a-f]{64}$/u, headers["X-VERA-Session"]) :
-        mode !== "account" || !nonempty(headers["X-VERA-CSRF"]))) {
-    return unavailable("History session unavailable");
-  }
-  const path = "/authoring/projects/" + projectId;
-  const get = async suffix => {
+        mode !== "account" || !nonempty(headers["X-VERA-CSRF"]))) return null;
+  return async (suffix, body) => {
+    const active = () => current() && !signal.aborted;
     if (!active()) throw Error("Session changed");
-    const response = await request(path + suffix, {
-      method: "GET", headers: { ...headers }, credentials: "same-origin", cache: "no-store",
-      redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
+    const writing = body !== undefined;
+    const response = await request("/authoring/projects/" + projectId + suffix, {
+      method: writing ? "POST" : "GET",
+      headers: { ...headers, ...(writing ? { "Content-Type": "application/json" } : {}) },
+      ...(writing ? { body: JSON.stringify(body) } : {}),
+      credentials: "same-origin", cache: "no-store", redirect: "error",
+      signal: writing ? AbortSignal.timeout(12_000) : AbortSignal.any([signal, AbortSignal.timeout(12_000)]),
     });
     if (!active()) throw Error("Session changed");
-    if (!response.ok) throw Error("History read returned HTTP " + response.status);
-    const body = await response.json();
+    if (!response.ok) throw Object.assign(Error("History returned HTTP " + response.status), { status: response.status });
+    const value = await response.json();
     if (!active()) throw Error("Session changed");
-    return body;
+    return value;
   };
+}
+
+// Reuse verified project-session headers; keep both lists atomic on denied/stale read.
+export async function readHistory(saved, request, headers, signal, current = () => true) {
+  const active = () => current() && !signal.aborted;
+  if (!currentProjectId(saved) || !active()) return unavailable("No current saved project");
+  const get = historyTransport(saved, request, headers, signal, current);
+  if (!get) return unavailable("History session unavailable");
   try {
     const revisions = [], checkpoints = [];
     let nextBeforeRevision = null, nextBeforeCheckpointId = null;
@@ -155,4 +163,16 @@ export async function readHistory(saved, request, headers, signal, current = () 
   } catch {
     return unavailable("History read failed");
   }
+}
+
+// Detail and create receipts must identify the exact immutable source; the
+// summary's project identity comes from its enclosing page.
+export function matchesCheckpointDetail(saved, row, detail) {
+  if (!row || row.projectId !== currentProjectId(saved) || detail?.projectId !== row.projectId ||
+      detail.checkpointId !== row.checkpointId || detail.documentId !== row.documentId ||
+      detail.document?.id !== row.documentId || detail.document?.projectId !== row.projectId ||
+      detail.sourceRevision !== row.sourceRevision || detail.sourceDigest !== row.sourceDigest ||
+      detail.name !== row.name || detail.createdBy !== row.createdBy || detail.createdAt !== row.createdAt) return false;
+  return projectCheckpointPage({ projectId: detail.projectId, checkpoints: [detail],
+    nextBeforeCheckpointId: null }, saved).status === "available";
 }

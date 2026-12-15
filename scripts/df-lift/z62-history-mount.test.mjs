@@ -239,3 +239,72 @@ test("writer advancing during a read invalidates the captured saved head", async
   assert.equal(f.root(), null);
   f.dispose();
 });
+
+test("actual mount binds saved writer controls, retains name on resize, retries and renders exact comparison", async () => {
+  const f = fixture();
+  const documentId = "12345678-1234-1234-1234-123456789def";
+  const digest = "sha256:" + "b".repeat(64);
+  const rowId = "12345678-1234-1234-1234-123456789dea";
+  const document = { projectId, id: documentId, activeDraft: { blocks: [{id:rowId,type:"narration",text:"Saved narration"}], supportingItems:[] } };
+  const head = {projectId,document,revision:4,digest};
+  f.ctx.savedProject = {...saved,head,headerContext:{mode:"local",role:"editor"}};
+  let state = {...head,writable:true,save:"saved"};
+  let onWriterChange;
+  f.ctx.edits = {state:()=>state,subscribe:fn=>{onWriterChange=fn; return ()=>{};}};
+  const calls = [], checkpoints = [];
+  let posts=0;
+  const revision = {revision:4,expectedRevision:3,digest,actorId:"saved-actor",clientMutationId:"mutation",
+    createdAt:"2026-12-15T00:00:00Z",restoreOrigin:null};
+  const reply = (body,status=200) => ({status,ok:status===200,json:async()=>body});
+  f.ctx.document.defaultView.fetch = async (path,options) => {
+    calls.push({path,options});
+    const suffix=path.split("/authoring/projects/"+projectId)[1];
+    if (options.method==="POST") {
+      posts++;
+      const body=JSON.parse(options.body);
+      if (posts===1) return reply(null,503);
+      const checkpoint={checkpointId:body.checkpointId,sourceRevision:body.sourceRevision,name:body.name,
+        sourceDigest:digest,documentId,createdBy:"saved-actor",createdAt:revision.createdAt,approval:null};
+      checkpoints.push(checkpoint);
+      return reply({...checkpoint,projectId,document,clientMutationId:body.clientMutationId,duplicateDelivery:true});
+    }
+    if (suffix==="/history?limit=20") return reply({projectId,revisions:[revision],nextBeforeRevision:null});
+    if (suffix==="/checkpoints?limit=20") return reply({projectId,checkpoints,nextBeforeCheckpointId:null});
+    if (suffix==="/checkpoints/"+checkpoints[0]?.checkpointId) return reply({...checkpoints[0],projectId,document});
+    if (suffix==="/history/4") return reply({...head,attribution:revision});
+    if (suffix==="/history/compare?fromRevision=4&toRevision=4") return reply({projectId,from:revision,to:revision,changes:[],totalChanges:0,truncated:false});
+    assert.fail("Unexpected path "+path);
+  };
+  const activate = (node,event) => node.events.find(([name])=>name===event)[1]();
+  const settle = () => new Promise(resolve=>setImmediate(resolve));
+  await mountZ62(f.ctx);
+  let input=f.root().querySelector("input");
+  assert.equal(input.attrs.disabled,undefined);
+  assert.equal(f.root().querySelector("[data-r32cp-save]").attrs.disabled,undefined);
+  input.value="Named cut"; activate(input,"input");
+  f.resize("1024x768");
+  assert.equal(f.root().querySelector("input").value,"Named cut");
+  assert.equal(calls.length,2);
+  state={...state,save:"saving"}; onWriterChange();
+  assert.equal(f.root().querySelector("[data-r32cp-save]").attrs.disabled,"");
+  state={...state,save:"saved"}; onWriterChange();
+  activate(f.root().querySelector("[data-r32cp-save]"),"click");
+  await settle();
+  assert.match(f.root().textContent,/delivery is uncertain/);
+  assert.match(f.root().textContent,/Retry save/);
+  f.resize("1280x800");
+  activate(f.root().querySelector("[data-r32cp-save]"),"click");
+  await settle();
+  const writes=calls.filter(call=>call.options.method==="POST");
+  assert.equal(writes.length,2);
+  assert.equal(writes[0].options.body,writes[1].options.body);
+  assert.equal(f.root().querySelector("input").value,"");
+  assert.match(f.root().textContent,/Named cut/);
+  assert.equal(f.root().querySelector("[data-r32cp-restore]").attrs.disabled,"");
+  await activate(f.root().querySelector("[data-r32cp-compare]"),"click");
+  assert.match(f.root().textContent,/Compare saved revision 4 with saved revision 4/);
+  assert.match(f.root().textContent,/No changes between these saved revisions/);
+  assert.equal(calls.filter(call=>call.options.method==="POST").length,2);
+  assert.deepEqual(state,{...head,writable:true,save:"saved"});
+  f.dispose();
+});
