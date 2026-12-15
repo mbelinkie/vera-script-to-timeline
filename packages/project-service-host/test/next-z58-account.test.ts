@@ -33,7 +33,12 @@ function commentEvidence(body: CommentPayload | null, threadId: string) {
 // r36's discussion view, and a reply is posted through the comment operations.
 // The seeded gate browser is a local enrollment and cannot read comments, so
 // this account session is where the discussion is rendered.
-it("opens a saved discussion, keeps a draft, and posts a real reply at both sizes", async () => {
+it("opens a saved discussion, keeps a draft, and posts a real reply at both sizes", () => replyLoop(), 180_000);
+
+it.each(["failed", "rejected"] as const)("shows the saved third reply after a %s readback",
+  fault => replyLoop(fault), 180_000);
+
+async function replyLoop(fault?: "failed" | "rejected") {
   const h = await accountFixture();
   try {
     const row = h.document.activeDraft.blocks[0];
@@ -170,6 +175,15 @@ it("opens a saved discussion, keeps a draft, and posts a real reply at both size
       await item.click();
       const expectedMessages = ["Do we have a shot of this?", "Not yet.", "Agreed."];
       for (const [sent, draft] of [["Second reply", "New unsent draft"], ["Third reply", "Third reply"]] as const) {
+        if (fault && sent === "Third reply") {
+          // Only disrupt the read after the real third POST. The service still saves the reply.
+          await page.route("**/comments", async route => {
+            if (fault === "failed") return await route.fulfill({ status: 503 });
+            const response = await route.fetch();
+            const view = await response.json() as CommentPayload;
+            await route.fulfill({ response, json: { ...view, documentRevision: view.documentRevision! + 1 } });
+          }, { times: 1 });
+        }
         await composer.fill(sent);
         let release!: () => void;
         const blocked = new Promise<void>(resolve => { release = resolve; });
@@ -198,9 +212,21 @@ it("opens a saved discussion, keeps a draft, and posts a real reply at both size
             .catch(() => ({ unavailable: true }));
           const dom = await discussion.locator("[data-cmt-msgs]").innerText({ timeout: 1000 }).catch(() => null);
           console.error("Z58 reply evidence", JSON.stringify({ sent, draft, expectedMessages,
-            network: [...trace.values()], persisted, dom, pageErrorCount: errors.length }));
+            network: [...trace.values()], persisted, dom, pageErrorCount: errors.length,
+            composer: await composer.inputValue({ timeout: 1000 }).catch(() => null),
+            alerts: await discussion.locator('[role="alert"]').allTextContents() }));
           throw error;
         }
+      }
+      if (fault) {
+        const alert = discussion.locator('[role="alert"]');
+        expect(await alert.isVisible()).toBe(true);
+        expect(await alert.innerText()).toContain("Reply saved");
+        expect(await alert.innerText()).toContain("refresh");
+        await composer.press("Escape");
+        await item.click();
+        expect(await lines(discussion.locator("[data-cmt-msgs]"))).toEqual(expectedMessages);
+        expect(await composer.inputValue()).toBe("Third reply");
       }
       // Three real mutations, not three matching strings or an implicit retry.
       expect(writes).toHaveLength(3);
@@ -249,7 +275,7 @@ it("opens a saved discussion, keeps a draft, and posts a real reply at both size
     } finally { await browser.close(); }
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
   } finally { await h.stop(); }
-}, 180_000);
+}
 
 it("retries a stale discussion reply once and shows the draft if both writes conflict", async () => {
   const h = await accountFixture();
@@ -310,8 +336,60 @@ it("retries a stale discussion reply once and shows the draft if both writes con
       await composer.press("Control+Enter");
       await expect.poll(() => lines(messages)).toEqual(["First", "Other reply", "Mine", "Other reply", "Other reply", "Keep this draft"]);
       expect(statuses).toEqual([409, 200, 409, 409, 200]);
+      expect(attempts[4]).toEqual({ ...attempts[3], expectedCommentRevision: 5 });
       expect(await alert.count()).toBe(0);
       expect(await composer.inputValue()).toBe("");
+    } finally { await browser.close(); }
+  } finally { await h.stop(); }
+}, 90_000);
+
+it("replays the exact request when Post is pressed again after losing the receipt", async () => {
+  const h = await accountFixture();
+  try {
+    const threadId = randomUUID();
+    const service = new ProjectCommentService(h.pool, h.auth);
+    await service.applyOperation(h.projectId, h.actors.owner!, {
+      expectedCommentRevision: 0, clientMutationId: randomUUID(),
+      operation: { kind: "create", threadId, messageId: randomUUID(), body: "First",
+        mentionActorIds: [], anchor: { kind: "block", blockId: h.document.activeDraft.blocks[0]!.id } },
+    });
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await page.context().addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
+        url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+      await page.goto(h.origin + "/next/?project=" + h.projectId + "&z11-state=comments");
+      await page.locator(`[data-cmt-item="${threadId}"]`).click();
+      const composer = page.locator("[data-cmt-composer]");
+      const post = page.locator("[data-cmt-post]");
+      const attempts: CommentPayload[] = [];
+      await page.route("**/comments/operations", async route => {
+        attempts.push(route.request().postDataJSON() as CommentPayload);
+        if (attempts.length === 1) {
+          // Even after an automatic retry, replay must keep the revision that actually committed.
+          await service.applyOperation(h.projectId, h.actors.owner!, {
+            expectedCommentRevision: 1, clientMutationId: randomUUID(),
+            operation: { kind: "reply", threadId, messageId: randomUUID(), body: "Other", mentionActorIds: [] },
+          });
+        }
+        if (attempts.length === 2) {
+          await route.fetch();
+          return await route.abort();
+        }
+        await route.continue();
+      });
+      await composer.fill("Once");
+      await post.click();
+      const alert = page.locator("[data-z58-discussion] [role=alert]");
+      await alert.waitFor({ state: "visible" });
+      expect(await composer.inputValue()).toBe("Once");
+      const [response] = await Promise.all([page.waitForResponse("**/comments/operations"), post.click()]);
+      expect(attempts[2]).toEqual(attempts[1]);
+      expect(await response.json()).toMatchObject({ duplicateDelivery: true, commentRevision: 3 });
+      await expect.poll(() => lines(page.locator("[data-cmt-msgs]"))).toEqual(["First", "Other", "Once"]);
+      expect(attempts).toHaveLength(3);
+      expect(await composer.inputValue()).toBe("");
+      expect(await alert.count()).toBe(0);
     } finally { await browser.close(); }
   } finally { await h.stop(); }
 }, 90_000);
