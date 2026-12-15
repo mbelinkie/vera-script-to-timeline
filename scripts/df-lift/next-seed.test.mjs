@@ -14,6 +14,7 @@ import { LAUNCH_ARGS,
 
 import { enrolledContext, measureReference, recordNextRequests, withSeed } from "./measure-seed.mjs";
 import { loadSeedChecks, createSeedDispatcher, parseSeedSelection } from "./seed-dispatch.mjs";
+import { parseShard } from "./shard.mjs";
 
 const frame = "#next-frame";
 
@@ -105,7 +106,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
   await mkdir(evidence, { recursive: true });
   const loadedChecks = await loadSeedChecks(new URL(".", import.meta.url),
     new URL("../../packages/project-service-host/browser/next/", import.meta.url),
-    { only: parseSeedSelection(process.env.DF_NEXT_ACCEPTANCE_ONLY) });
+    { only: parseSeedSelection(process.env.DF_NEXT_ACCEPTANCE_ONLY), shard: parseShard(process.env.DF_NEXT_SEED_SHARD) });
   const report = await withSeed(async ({ page, origin, projectId, saved, report, readSaved, account, viewer }) => {
     assert.equal(saved.document.title, "Harbor Lights Explainer");
     assertCutaway(saved, report);
@@ -184,7 +185,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         const url = origin + "/next/?project=" + projectId;
 
         const ctx = { next, page, origin, url, projectId, saved, report, inputs,
-          browser, server, staged, evidence, requests, frames, responses, frame, viewer, readSaved };
+          browser, server, staged, evidence, requests, frames, responses, frame, account, viewer, readSaved };
         for (const [viewport, { width, height }] of Object.entries(VIEWPORTS)) {
           const size = { width, height };
           await next.setViewportSize({ width, height });
@@ -250,6 +251,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
           }
           // Every state owner must return the browser to the default saved page.
           assert.equal(next.url(), url);
+          console.log("Seeded viewport verified:", viewport);
         }
 
         await checks.run("afterAllViewports", ctx);

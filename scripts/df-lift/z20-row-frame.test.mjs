@@ -185,3 +185,45 @@ test("Z20 seeded measurement logs bounded differences and preserves full evidenc
     assert.deepEqual(JSON.parse(body), { ...expected, structure: { ...expected.structure, differences: differences.slice(0, 10) } });
   }
 });
+
+test("Z20 prefix index matches the pairwise naming oracle across active and stashed identities", async () => {
+  const { z20Blocks, z20RowName } = await import("../../packages/project-service-host/browser/next/z20-model.js");
+  const tokens = (text) => String(text ?? "").replace(/\[[^\]]*\]/gu, " ").trim().split(/\s+/u).filter(Boolean);
+  const row = (id, text, type = "narration") => ({ id, type, text });
+  const shared = "one two three four five";
+  const check = (blocks, stash) => {
+    const doc = { activeDraft: { blocks }, stash };
+    const before = structuredClone(doc);
+    const active = blocks.filter((block) => block.type !== "section");
+    const pool = [...active, ...stash.flatMap((bundle) => Array.isArray(bundle?.rows) ? bundle.rows : [])];
+    const actual = z20Blocks(doc).filter((block) => block.kind === "row");
+    assert.deepEqual(actual.map(({ id, name }) => [id, name]), active.map(({ id, text }) =>
+      [id, z20RowName(text, pool.filter((other) => other?.id !== id).map((other) => tokens(other?.text)))]));
+    assert.deepEqual(doc, before);
+    return actual.map(({ name }) => name);
+  };
+  // A same-ID stashed duplicate must not force the opening fallback.
+  assert.deepEqual(check([row("a", shared + " six seven")], [
+    { rows: [row("a", shared + " six seven"), row("a", shared + " six seven"), row("b", shared + " other")] },
+  ]), ["one two three… six seven"]);
+  assert.deepEqual(check([
+    row("a", shared), row("b", shared + " six"), row("c", shared + " six"),
+    row("d", "ONE two three four five six"), row("e", "[Beat] one  two three four five, six"),
+    row("f", "[silent]", "direction"), row("g", undefined, "visual_only"),
+    row("h", "zero one two three four five six"), row("i", "zero one two three four;"),
+  ], [null, { rows: [null, { text: "zero one two three four five other" }] }, { rows: "invalid" }]),
+  ["one two three four five", "one two three four five…", "one two three four five…",
+    "ONE two three four five…", "one two three four five…", "New empty row", "New empty row",
+    "zero one two… six", "zero one two three four"]);
+  let seed = 1535;
+  const random = (n) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % n;
+  };
+  const vocabulary = ["a", "b", "C", "d,", "e", "f", "g", "h", "[beat]"];
+  const many = Array.from({ length: 600 }, (_, index) => row("r" + index,
+    Array.from({ length: random(12) }, () => vocabulary[random(vocabulary.length)]).join(" ")));
+  const stash = [{ rows: many.filter((_, i) => i % 3 === 0).map((r, i) =>
+    row(i % 2 ? r.id : "stash" + i, r.text + " extra")) }];
+  check(many, stash);
+});

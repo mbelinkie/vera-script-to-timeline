@@ -156,6 +156,61 @@ class ImageMotionV14(TypedDict):
 type ImageMotionV1 = ImageMotionV13 | ImageMotionV14
 
 
+class YouTubePresentationCapturePinV2(TypedDict):
+    captureId: EntityId
+    revisionId: EntityId
+    rasterDigest: ContentHash
+
+
+class YouTubePresentationTemplatePinV2(TypedDict):
+    projectRevisionId: str
+    packageDigest: ContentHash
+
+
+class YouTubePresentationWordRefV2(TypedDict):
+    transcriptVersionId: str
+    trackId: str
+    trackVersion: PositiveSafeInteger
+    tokenId: str
+
+
+class YouTubePresentationWordV2(TypedDict):
+    ref: YouTubePresentationWordRefV2
+    text: str
+    ordinal: NonNegativeSafeInteger
+
+
+class YouTubePresentationCropV2(TypedDict):
+    x: float
+    y: float
+    width: float
+
+
+class YouTubePresentationFrameV2(TypedDict):
+    id: EntityId
+    first: YouTubePresentationWordV2
+    last: YouTubePresentationWordV2
+    crop: YouTubePresentationCropV2
+    outgoing: Literal["ease", "linear", "cut"]
+
+
+class YouTubePresentationBoxV2(TypedDict):
+    id: EntityId
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+class YouTubePresentationHighlightV2(TypedDict):
+    id: EntityId
+    on: YouTubePresentationWordV2
+    off: NotRequired[YouTubePresentationWordV2]
+    fadeInSeconds: float
+    fadeOutSeconds: float
+    boxes: list[YouTubePresentationBoxV2]
+
+
 class SelectedSourceRange(TypedDict):
     startFrame: NonNegativeSafeInteger
     durationFrames: PositiveSafeInteger
@@ -609,6 +664,14 @@ type SourceReference = (
 )
 
 
+class YouTubePresentationV2(TypedDict):
+    enabled: bool
+    capture: YouTubePresentationCapturePinV2
+    template: YouTubePresentationTemplatePinV2
+    frames: list[YouTubePresentationFrameV2]
+    groups: list[YouTubePresentationHighlightV2]
+
+
 class ReturnSlot(TypedDict):
     id: EntityId
     kind: Literal["return"]
@@ -700,6 +763,7 @@ class SupportingItemV2(TypedDict):
 class StandaloneVisualPayloadV2(TypedDict):
     kind: Literal["visual"]
     payloadId: EntityId
+    youtubePresentation: NotRequired[YouTubePresentationV2]
     displayName: NotRequired[str]
     pictureKind: Literal[
         "clip",
@@ -838,6 +902,7 @@ class ScriptSettings(TypedDict):
 class NarratedVisualPayloadV2(TypedDict):
     kind: Literal["visual"]
     payloadId: EntityId
+    youtubePresentation: NotRequired[YouTubePresentationV2]
     displayName: NotRequired[str]
     pictureKind: Literal[
         "unresolved_visual",
