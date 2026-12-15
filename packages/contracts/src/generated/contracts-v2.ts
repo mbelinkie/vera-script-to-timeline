@@ -411,6 +411,10 @@ export type OccurrenceMediaResolutionV2 = {
         blockId: string;
       };
   mediaReferenceId: string;
+  /**
+   * Exact independently verified saved Page identity, not merely equal raster bytes.
+   */
+  selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
   sourceSnapshot: {
     system: "research" | "local_import" | "captured_frame" | "graphic_asset";
     snapshotId: string;
@@ -432,6 +436,10 @@ export type PreparedMediaBindingV1 = {
 } & {
   requirementKey: string;
   mode: "verified_reuse" | "derived_cfr";
+  /**
+   * Exact independently verified saved Page identity, not merely equal raster bytes.
+   */
+  selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
   originalSource: {
     mediaReferenceId: string;
     contentHash: string;
@@ -2449,6 +2457,10 @@ export interface TimelineManifestV2 {
 export interface VisualManifestSourceV2 {
   id: string;
   mediaReferenceId: string;
+  /**
+   * Exact independently verified saved Page identity, not merely equal raster bytes.
+   */
+  selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
   originalHash: string;
   originalProbeHash: string;
   deliveredHash: string;

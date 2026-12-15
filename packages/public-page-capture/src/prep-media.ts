@@ -13,11 +13,12 @@ import { join, resolve } from "node:path";
 import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
 import type {
   LocalPageCaptureIdentityV2, ResearchPageRevisionSourceV2, NarratedVisualPayloadV2,
-  ScriptDocumentV2,
+  ScriptDocumentV2, OccurrenceMediaResolutionV2,
   StandaloneVisualPayloadV2,
 } from "@vera/contracts/v2";
 
-import { pagePlacementProblem } from "@vera/contracts/authoring-v2-page";
+import { isDeepStrictEqual } from "node:util";
+import { pagePlacementProblem, selectedPageIdentity } from "@vera/contracts/authoring-v2-page";
 
 import { readPinnedLocalCapture, readPinnedResearchPage, type ResearchPageReadPort } from "./authoring-capture.js";
 import { canonicalJson, type JsonValue, stableUuid } from "./crypto.js";
@@ -45,6 +46,7 @@ export interface WebpageCaptureResult {
   readonly artifactDigest: string | null;
   /** Coordinates on the unscaled PNG, measured from its top-left corner. */
   readonly highlightRects?: readonly PictureRect[];
+  readonly owner?: OccurrenceMediaResolutionV2["owner"];
   readonly selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
 }
 
@@ -172,11 +174,16 @@ export class ProjectWebpageStillStore {
 export async function publishPinnedPageStill(projectRoot: string, projectId: string,
   identity: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2, bytes: Buffer) {
   if (!projectRoot.startsWith("/") || digest(bytes) !== identity.rasterDigest) throw new Error("Invalid pinned Page still.");
-  const root = join(projectRoot, "Pinned Page Captures");
-  await mkdir(root, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "EEXIST") throw error;
-  });
-  if (!(await lstat(root)).isDirectory()) throw new Error("Unsafe pinned Page cache root.");
+  // Keep the new pin cache under the existing independently authorized
+  // project Media root. Legacy URL and supplied-picture storage is unchanged.
+  const mediaRoot = join(projectRoot, "Media");
+  const root = join(mediaRoot, "Pinned Page Captures");
+  for (const directory of [mediaRoot, root]) {
+    await mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+    if (!(await lstat(directory)).isDirectory()) throw new Error("Unsafe pinned Page cache root.");
+  }
   const key = digest(canonicalJson([projectId, identity] as unknown as JsonValue)).slice(7);
   const directory = join(root, key);
   const path = join(directory, "capture.png");
@@ -331,7 +338,7 @@ export async function preparePublicWebpageVisuals(
   const document = structuredClone(authored);
   const store = new ProjectWebpageStillStore(options.projectRoot);
   const captures: WebpageCaptureResult[] = [];
-  const preparePayload = async (payload: VisualPayload): Promise<void> => {
+  const preparePayload = async (payload: VisualPayload, owner: OccurrenceMediaResolutionV2["owner"]): Promise<void> => {
     if (payload.pictureKind !== "capture") return;
     const source = payload.source;
     if (source.kind === "research_page_revision" || (source.kind === "capture_revision" && source.identity)) {
@@ -362,7 +369,7 @@ export async function preparePublicWebpageVisuals(
       captures.push({ payloadId: payload.payloadId, label: "Pinned Page", status: still.reused ? "reused" : "ready",
         reason: null, rasterPath: still.path, captureId: identity.captureId,
         revisionId: "revisionId" in identity ? identity.revisionId : null, artifactDigest: identity.rasterDigest,
-        selectedPage: identity });
+        selectedPage: identity, owner });
       return;
     }
     if (source.kind === "capture_revision" && options.suppliedPictures?.captureIds.has(source.captureId)) {
@@ -396,13 +403,43 @@ export async function preparePublicWebpageVisuals(
     }
   };
   for (const block of document.activeDraft.blocks) {
-    if (block.type === "visual_only") await preparePayload(block.payload);
+    if (block.type === "visual_only") {
+      const owner = { kind: "visual_only_block", blockId: block.id } as const;
+      await preparePayload(block.payload, owner);
+      for (const visual of block.additionalVisuals ?? []) {
+        if (selectedPageIdentity(visual.payload)) await preparePayload(visual.payload, owner);
+      }
+    }
     if (block.type === "narration" && block.state === "active") {
       for (const slot of block.primaryVisualSequence?.slots ?? []) {
-        if (slot.kind === "content" && slot.payload.kind === "visual") await preparePayload(slot.payload);
+        if (slot.kind === "content" && slot.payload.kind === "visual") await preparePayload(slot.payload, { kind: "primary_slot", sequenceId: block.primaryVisualSequence!.id, slotId: slot.id });
       }
-      for (const overlay of block.overlayEvents) await preparePayload(overlay.payload);
+      for (const overlay of block.overlayEvents) await preparePayload(overlay.payload, { kind: "overlay_event", blockId: block.id, overlayEventId: overlay.id });
     }
   }
   return { document, captures };
+}
+
+/** Attach a verified Page observation to an independently qualified source
+ * descriptor. The trusted host must supply the descriptor from its real still
+ * probe; this adapter does not invent a source snapshot, frame map or receipt.
+ * The ordinary preparation stage independently rechecks the file and probe.
+ */
+export async function bindVerifiedPageOccurrence(
+  capture: WebpageCaptureResult, descriptor: OccurrenceMediaResolutionV2,
+): Promise<OccurrenceMediaResolutionV2> {
+  const page = capture.selectedPage;
+  if (!page || !capture.owner || !capture.rasterPath ||
+      (capture.status !== "ready" && capture.status !== "reused") ||
+      capture.payloadId !== descriptor.payloadId || !isDeepStrictEqual(capture.owner, descriptor.owner) ||
+      capture.artifactDigest !== page.rasterDigest || descriptor.sourceSnapshot.contentHash !== page.rasterDigest ||
+      (descriptor.sourceSnapshot.system !== "local_import" && descriptor.sourceSnapshot.system !== "captured_frame") ||
+      (descriptor.selectedPage && !isDeepStrictEqual(descriptor.selectedPage, page))) {
+    throw new Error("Verified Page occurrence or qualified source identity mismatch.");
+  }
+  const bytes = await readFile(capture.rasterPath);
+  if (`sha256:${createHash("sha256").update(bytes).digest("hex")}` !== page.rasterDigest) {
+    throw new Error("Verified Page raster changed before binding.");
+  }
+  return { ...descriptor, selectedPage: structuredClone(page) };
 }

@@ -1,4 +1,4 @@
-import type { NarratedVisualPayloadV2, StandaloneVisualPayloadV2, PageRasterRectV2 } from "./generated/contracts-v2.js";
+import type { NarratedVisualPayloadV2, StandaloneVisualPayloadV2, PageRasterRectV2, LocalPageCaptureIdentityV2, ResearchPageRevisionSourceV2 } from "./generated/contracts-v2.js";
 import type { PagePlacementPin, PageRevision } from "./page-revision.js";
 import type { SpotlightCue } from "./authoring-v2-spotlight-cues.js";
 
@@ -79,4 +79,10 @@ export function pagePlacementProblem(payload: Visual, projectId: string): string
     return "Saved Page cues need distinct cue IDs, words and group changes.";
   }
   return undefined;
+}
+
+/** A legacy URL/capture has no explicit saved revision identity. */
+export function selectedPageIdentity(payload: Visual): LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2 | undefined {
+  const source = payload.source;
+  return source.kind === "research_page_revision" ? source : source.kind === "capture_revision" ? source.identity : undefined;
 }

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { AuthorizationDecisionRef, PrincipalRef } from "@vera/contracts";
-import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { CompilerDependenciesV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PNG } from "pngjs";
@@ -12,7 +12,7 @@ import { PNG } from "pngjs";
 /* eslint-disable @typescript-eslint/require-await -- Async fakes match the service's asynchronous authorization ports. */
 
 import { inspectPublicUrl } from "../src/policy.js";
-import { preparePublicWebpageVisuals, ProjectWebpageStillStore, type WebpagePrepMediaOptions } from "../src/prep-media.js";
+import { bindVerifiedPageOccurrence, preparePublicWebpageVisuals, ProjectWebpageStillStore, type WebpagePrepMediaOptions } from "../src/prep-media.js";
 import { intakeSuppliedPicture, ProjectSuppliedPictureStore } from "../src/supplied-picture.js";
 import { CAPTURE_PROFILE_V2 } from "../src/profile.js";
 
@@ -313,6 +313,7 @@ it("keeps same-byte Research observations in separate verified cache paths and r
   const first = await publishPinnedPageStill(projectRoot, PROJECT, one, raster);
   const second = await publishPinnedPageStill(projectRoot, PROJECT, two, raster);
   expect(first.path).not.toBe(second.path);
+  expect(first.path.startsWith(join(projectRoot, "Media", "Pinned Page Captures") + "/")).toBe(true);
   expect(await publishPinnedPageStill(projectRoot, PROJECT, one, raster)).toEqual({ path: first.path, reused: true });
   expect(await readPinnedResearchPage({ exactPageRaster: async () => ({ revision: a, bytes: raster }) }, one)).toEqual({ revision: a, bytes: raster });
   await expect(readPinnedResearchPage({ exactPageRaster: async () => ({ revision: b, bytes: raster }) }, one)).rejects.toThrow("identity changed");
@@ -344,6 +345,17 @@ it("prepares a saved Research Page through the actual occurrence path without ac
   const first = await preparePublicWebpageVisuals(document, opts);
   expect(first.captures[0]).toMatchObject({ status: "ready", selectedPage: source, artifactDigest: hash(raster) });
   expect(first.document).toEqual(document);
+  const fixture = JSON.parse(await readFile(new URL("../../../tests/data/authoring_v2/issue_173/compiler/visual-only-capture-still-25fps-default.input.golden.json", import.meta.url), "utf8")) as { dependencies: CompilerDependenciesV2 };
+  const descriptor = fixture.dependencies.occurrenceResolutions[0]!;
+  descriptor.sourceSnapshot.contentHash = hash(raster);
+  const bound = await bindVerifiedPageOccurrence(first.captures[0]!, descriptor);
+  expect(bound).toEqual({ ...descriptor, selectedPage: source });
+  await expect(bindVerifiedPageOccurrence(first.captures[0]!, { ...descriptor, payloadId: ACTOR.principalId })).rejects.toThrow("identity mismatch");
+  await expect(bindVerifiedPageOccurrence(first.captures[0]!, { ...descriptor, selectedPage: { ...source, revision: 2 } })).rejects.toThrow("identity mismatch");
+  await writeFile(first.captures[0]!.rasterPath!, Buffer.alloc(raster.length));
+  await expect(bindVerifiedPageOccurrence(first.captures[0]!, descriptor)).rejects.toThrow("raster changed");
+  await writeFile(first.captures[0]!.rasterPath!, raster);
+
   expect((await preparePublicWebpageVisuals(document, opts)).captures[0]).toMatchObject({ status: "reused" });
   expect(exactPageRaster).toHaveBeenCalledTimes(2);
   expect(service.create).not.toHaveBeenCalled();
