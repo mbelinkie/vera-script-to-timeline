@@ -385,6 +385,27 @@ async function saveIntegrity(next, page, origin, copyId) {
   }
 }
 
+// A narration row the model can clear to a visual-only row: several plain still
+// pictures, no notes or footage. Research stills cannot become standalone visual-only
+// pictures (the schema refuses them), so the seeded copy swaps them for plain stills.
+const clearable = block => block.type === "narration" &&
+  block.state === "active" && !block.plainDirection && block.text &&
+  !block.attachedFootage && !block.notes?.length && !block.overlayEvents?.length &&
+  !block.annotations?.length && !block.performanceBeats?.length &&
+  block.primaryVisualSequence?.slots.filter(slot => slot.kind === "content" &&
+    slot.payload.kind === "visual" && slot.payload.pictureKind === "image").length >= 2 &&
+  block.primaryVisualSequence.slots.every(slot => slot.kind !== "content" ||
+    slot.playoutPolicy === "match_structural_interval" &&
+    (slot.payload.kind === "visual" && slot.payload.pictureKind === "image" ||
+     slot.payload.kind === "on_camera" && slot.payload.presenterChoiceId === null));
+const plainStills = block => {
+  for (const slot of block.primaryVisualSequence.slots) {
+    if (slot.kind === "content" && slot.payload.kind === "visual") {
+      delete slot.payload.researchStill;
+      delete slot.payload.showResearchStillCredit;
+    }
+  }
+};
 // D135: only model-cleared narration may be restored by text. While the
 // original editor is focused, the host's actual command retains picture IDs.
 // After a remount this visual-only row has no prose mount; Undo still restores
@@ -393,16 +414,7 @@ async function clearedWriting(next, page, origin, copyId) {
   const probe = await next.context().newPage();
   try {
     const original = await headOf(page, copyId);
-    const row = original.document.activeDraft.blocks.find(block => block.type === "narration" &&
-      block.state === "active" && !block.plainDirection && block.text &&
-      !block.attachedFootage && !block.notes?.length && !block.overlayEvents?.length &&
-      !block.annotations?.length && !block.performanceBeats?.length &&
-      block.primaryVisualSequence?.slots.filter(slot => slot.kind === "content" &&
-        slot.payload.kind === "visual" && slot.payload.pictureKind === "image").length >= 2 &&
-      block.primaryVisualSequence.slots.every(slot => slot.kind !== "content" ||
-        slot.playoutPolicy === "match_structural_interval" &&
-        (slot.payload.kind === "visual" && slot.payload.pictureKind === "image" ||
-         slot.payload.kind === "on_camera" && slot.payload.presenterChoiceId === null)));
+    const row = original.document.activeDraft.blocks.find(clearable);
     assert.ok(row, "seed needs a model-eligible multi-picture narration row");
     await probe.goto(origin + "/next/?project=" + copyId);
     await probe.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
@@ -457,6 +469,9 @@ export default {
     const copyId = randomUUID();
     const copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
     copy.id = randomUUID();
+    // Make one multi-picture row clearable (see `clearable`), as the D135 check needs.
+    const eligible = copy.activeDraft.blocks.find(clearable);
+    if (eligible) plainStills(eligible);
     await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
       clientRequestId: randomUUID(), document: copy });
     const original = await fixture(page, `/authoring/projects/${copyId}/document`);
