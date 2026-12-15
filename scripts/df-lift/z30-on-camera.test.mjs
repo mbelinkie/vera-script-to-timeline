@@ -214,13 +214,36 @@ test("mount uses saved identity, sorted sibling cue order, inert framing, stable
   m.dispose(); m.dispose();
   assert.deepEqual(f.second.right.children,[f.second.strip,sibling]);
   assert.deepEqual(f.first.right.children,[f.first.strip]);
-  const v = mountCamera(f.root,f.saved,"1280x800",true);
-  assert.equal(f.first.right.children[1].querySelectorAll("button").length,0);
-  assert.equal(f.first.right.children[1].querySelector("[data-r32framing]").textContent,"Framing: Tight");
-  assert.equal(picture(f.first.right.children[1]).style.backgroundImage,'url("' + PRESENTER.tight + '")');
-  v.dispose();
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const v = mountCamera(f.root, f.saved, viewport, true);
+    for (const [card, framing, label, key] of [
+      [f.first.right.children[1], "tight", "Tight", "oc-a:0"],
+      [f.second.right.children[1], "wide", "Wide", "oc-b:2"],
+    ]) {
+      assert.equal(card.getAttribute("data-z30-card"), key);
+      assert.equal(card.getAttribute("data-z30-framing"), framing);
+      assert.equal(card.getAttribute("data-df-lift"), "z30-oc-viewer-" + framing);
+      assert.equal(card.getAttribute("data-df-variant"), viewport);
+      assert.deepEqual(card.querySelectorAll("[data-r32framing]").map(n => n.textContent), ["Framing: " + label]);
+      for (const selector of ["button", "[data-frame]", "[data-vmore]", "[data-z30-unwired]", "[tabindex]"]) {
+        assert.equal(card.querySelectorAll(selector).length, 0, selector);
+      }
+      assert.deepEqual([card.getAttribute("role"), card.getAttribute("tabindex"), card.getAttribute("aria-expanded")],
+        ["button", "0", "false"]);
+      assert.equal(picture(card).style.backgroundImage, 'url("' + PRESENTER[framing] + '")');
+      const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
+      v.resize(alternate);
+      assert.equal(card.getAttribute("data-df-variant"), alternate);
+      v.resize(viewport);
+    }
+    v.dispose();
+    assert.deepEqual(f.second.right.children,[f.second.strip,sibling]);
+    assert.deepEqual(f.first.right.children,[f.first.strip]);
+  }
   assert.equal(cameraViewer({headerContext:{role:"viewer"}}),true);
-  assert.equal(cameraViewer({headerContext:{role:"producer"}}),false);
+  for (const receipt of [{}, {headerContext:{}}, {headerContext:{role:"producer"}}, {headerContext:{role:"editor"}}]) {
+    assert.equal(cameraViewer(receipt), false);
+  }
 });
 test("identity failure and mount failure roll back all owned cards", () => {
   for (const corrupt of [
