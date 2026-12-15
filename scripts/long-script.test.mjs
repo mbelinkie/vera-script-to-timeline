@@ -107,3 +107,11 @@ test("loaded script paint must be at most 2000 ms for both sizes", () => {
     assert.throws(() => check({ ...healthy, first: 2001 }), /first exceeded 2000 ms/);
   }
 });
+
+test("report mode lists an over-budget timing instead of failing, and still enforces Undo", () => {
+  const healthy = { size: 600, preserved: true, typing: 20, scroll: 16, undo: 10 };
+  assert.deepEqual(check({ ...healthy, first: 2000 }, "report"), []);
+  assert.deepEqual(check({ ...healthy, first: 2283 }, "report"), ["first exceeded 2000 ms at 600 rows (2283 ms)"]);
+  assert.throws(() => check({ ...healthy, first: 2283 }), /first exceeded 2000 ms/);
+  assert.throws(() => check({ ...healthy, preserved: false, first: 200 }, "report"), /Undo replaced an unchanged row/);
+});
