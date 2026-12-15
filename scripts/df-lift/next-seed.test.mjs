@@ -103,7 +103,10 @@ async function actualFonts(page) {
 test("real seeded Harbor Lights loads read-only in next at both locked sizes", { timeout: 3_600_000 }, async () => {
   const evidence = path.join(REPOSITORY_ROOT, "out", "df-lift", "next-seeded");
   await mkdir(evidence, { recursive: true });
-  const report = await withSeed(async ({ page, origin, projectId, saved, report, readSaved, account }) => {
+  const loadedChecks = await loadSeedChecks(new URL(".", import.meta.url),
+    new URL("../../packages/project-service-host/browser/next/", import.meta.url),
+    { only: parseSeedSelection(process.env.DF_NEXT_ACCEPTANCE_ONLY) });
+  const report = await withSeed(async ({ page, origin, projectId, saved, report, readSaved, account, viewer }) => {
     assert.equal(saved.document.title, "Harbor Lights Explainer");
     assertCutaway(saved, report);
     assert.equal(report.allRows.nrq30, seedId("row", "nrq30"));
@@ -113,9 +116,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
     const region = inputs.regions.regions.find((item) => item.id === "s03.dfz-next-frame.default");
     assert.ok(region);
 
-    const checks = createSeedDispatcher(await loadSeedChecks(new URL(".", import.meta.url),
-      new URL("../../packages/project-service-host/browser/next/", import.meta.url),
-      { only: parseSeedSelection(process.env.DF_NEXT_ACCEPTANCE_ONLY) }));
+    const checks = createSeedDispatcher(loadedChecks);
     await checks.setup({ saved, report, inputs, region });
     const design = inputs.references.designs.find((item) => item.id === region.reference.design);
     const staged = new Map([[design.id, await stageDesign(design, { stagingRoot: STAGING_ROOT })]]);
@@ -183,7 +184,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         const url = origin + "/next/?project=" + projectId;
 
         const ctx = { next, page, origin, url, projectId, saved, report, inputs,
-          browser, server, staged, evidence, requests, frames, responses, frame, account };
+          browser, server, staged, evidence, requests, frames, responses, frame, account, viewer, readSaved };
         for (const [viewport, { width, height }] of Object.entries(VIEWPORTS)) {
           const size = { width, height };
           await next.setViewportSize({ width, height });
@@ -308,6 +309,6 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         assert.deepEqual(await readSaved(), saved, "next never changes the saved document");
       } finally { await context.close(); }
     } finally { await browser.close(); await server.close(); }
-  });
+  }, { viewer: loadedChecks.some(check => check.id === "z35-viewer") });
   console.log("Seeded next inventory:", JSON.stringify(report.inventory));
 });
