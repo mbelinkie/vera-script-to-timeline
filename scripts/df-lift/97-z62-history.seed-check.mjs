@@ -195,6 +195,22 @@ export function disposableHistoryDocument() {
     liveContentHash: "sha256:" + "0".repeat(64) };
 }
 
+// Playwright's APIRequestContext is not Chromium: explicitly forward the
+// intercepted browser's enrollment headers and same-origin Fetch Metadata,
+// as in the existing account History lost-response acceptance test.
+export async function fetchRestoreForLostResponse(route, origin) {
+  const request = route.request();
+  assert.equal(new URL(request.url()).origin, origin);
+  assert.equal(request.method(), "POST");
+  const headers = await request.allHeaders();
+  assert.equal(headers["x-vera-authoring"], "1");
+  assert.ok(headers["x-vera-session"], "the real browser supplied its enrollment proof");
+  assert.ok(headers.origin === undefined || headers.origin === origin);
+  assert.ok(headers["sec-fetch-site"] === undefined || headers["sec-fetch-site"] === "same-origin");
+  const real = await route.fetch({ headers: { ...headers, "sec-fetch-site": "same-origin" } });
+  return { status: real.status(), receipt: await real.json() };
+}
+
 async function exerciseHistory({ next, page, origin, frame, viewport, evidence }) {
   const initial = disposableHistoryDocument();
   const { projectId: id, title } = initial;
@@ -287,13 +303,12 @@ async function exerciseHistory({ next, page, origin, frame, viewport, evidence }
     let delivered;
     await editor.route(restoreURL, async route => {
       if (delivered) { await route.continue(); return; }
-      const real = await route.fetch();
-      delivered = { status: real.status(), receipt: await real.json() };
+      delivered = await fetchRestoreForLostResponse(route, origin);
       await route.abort("failed");
     });
     await confirm.click();
     await root.getByText("Restore delivery or readback is uncertain. Retry the same restore; editing remains paused.", { exact: true }).waitFor();
-    assert.equal(delivered?.status, 200);
+    assert.equal(delivered?.status, 200, "intercepted restore must actually commit: " + (delivered?.receipt?.error ?? "no error code"));
     assert.equal(delivered.receipt.duplicateDelivery, false);
     assert.equal(await root.locator("[data-r32hist-close]").isEnabled(), false);
     assert.equal(await editor.evaluate(async () => (await import("/next/app.js")).currentEdits().restoreLocked), true);

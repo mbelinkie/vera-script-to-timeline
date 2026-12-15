@@ -6,7 +6,7 @@ import { loadFidelityInputs, VIEWPORTS } from "../visual-fidelity.mjs";
 import { discoverStateHooks, resolveState, selectPairs } from "./measure-region.mjs";
 import { loadSeedChecks } from "./seed-dispatch.mjs";
 import { historyRegionId, historySelector, darkSelectors } from "./z62-history.measure-state.mjs";
-import { checkpointOracle, historyOracle } from "./97-z62-history.seed-check.mjs";
+import { checkpointOracle, historyOracle, fetchRestoreForLostResponse } from "./97-z62-history.seed-check.mjs";
 
 test("Z62 owns the complete locked History region and the exact selected measure plan", async () => {
   const inputs = await loadFidelityInputs();
@@ -144,4 +144,28 @@ test("disposable History seed passes the actual project creation document gate",
     delete originalInvalidShape.activeDraft.blocks[1].primaryVisualSequence;
     assert.throws(() => checkedDocument(originalInvalidShape, fixture.projectId), /Invalid typed authoring document/);
   `], { cwd: new URL("../../", import.meta.url), stdio: "pipe" });
+});
+
+test("lost-response setup forwards original enrolled browser headers and returns the real receipt", async () => {
+  const origin = "http://localhost:12345";
+  const headers = { "x-vera-authoring": "1", "x-vera-session": "synthetic-proof",
+    "content-type": "application/json", origin };
+  const receipt = { revision: 3, duplicateDelivery: false };
+  const calls = [];
+  const route = {
+    request: () => ({ url: () => origin + "/authoring/projects/p/checkpoints/c/restore",
+      method: () => "POST", allHeaders: async () => headers }),
+    fetch: async options => {
+      calls.push(options);
+      // Model the host rejecting APIRequestContext's missing Fetch Metadata.
+      const accepted = options?.headers?.["sec-fetch-site"] === "same-origin" &&
+        options.headers["x-vera-session"] === headers["x-vera-session"];
+      return { status: () => accepted ? 200 : 403, json: async () => accepted ? receipt : { error: "same_origin_required" } };
+    },
+  };
+  assert.deepEqual(await fetchRestoreForLostResponse(route, origin), { status: 200, receipt });
+  assert.deepEqual(calls, [{ headers: { ...headers, "sec-fetch-site": "same-origin" } }]);
+  headers["sec-fetch-site"] = "cross-site";
+  await assert.rejects(fetchRestoreForLostResponse(route, origin));
+  assert.equal(calls.length, 1, "cross-site requests are not rewritten and sent");
 });
