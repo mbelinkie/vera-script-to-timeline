@@ -17,9 +17,18 @@ export function seedCheckNames(names) {
   return selected;
 }
 
+// Exact supplemental coverage for a second, independently authorized session.
+const supplements = new Map([["96-z35-viewer.seed-check.mjs", "z35-visual-chrome"]]);
+
 export function assertSeedOwners(seedNames, browserNames) {
-  const seeds = seedCheckNames(seedNames).map(name => name.slice(3, -".seed-check.mjs".length)).sort();
+  const names = seedCheckNames(seedNames);
+  const seeds = names.filter(name => !supplements.has(name)).map(seedIdOf).sort();
   const owners = regionEntries(browserNames).map(name => name.slice(3, -".region.js".length)).sort();
+  for (const [name, owner] of supplements) {
+    if (names.includes(name) !== (seeds.includes(owner) && owners.includes(owner))) {
+      throw new Error("Supplemental seed check and primary owner must coexist: " + name + " / " + owner);
+    }
+  }
   if (JSON.stringify(seeds) !== JSON.stringify(owners)) {
     throw new Error("Seed check owners do not match browser regions: " + seeds.join(", ") + " vs " + owners.join(", "));
   }
