@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { measureRegions } from "./seed-measure.mjs";
-import { assertUnique, withMeasurementState } from "./measure-region.mjs";
+import { assertUnique, unreachableReason, withMeasurementState } from "./measure-region.mjs";
 import { measureReference, recordNextRequests } from "./measure-seed.mjs";
 import { footageVariant, stateHook } from "./z31-footage.measure-state.mjs";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
@@ -223,7 +223,7 @@ export default {
       const plan = stateHook.plan(selected[0]);
       if (!plan) {
         for (const region of selected) console.log("Z31 state not reachable:", region.id, viewport,
-          "no authorized viewer receipt; no synthetic substitution");
+          unreachableReason(region) ?? "no authorized viewer receipt; no synthetic substitution");
         continue;
       }
       const query = new URLSearchParams(plan.query);

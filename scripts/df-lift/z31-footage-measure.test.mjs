@@ -23,11 +23,13 @@ test("Z31 manifest declares six complete default cards and honest supported/unre
     assert.match(r.app.selector, /^#z20-script > \[data-z20-kind="row"\] > \[data-z20-mount="right"\] > \[data-z31-footage\]/u);
     const plan = resolveState(r, [stateHook]);
     const variant = footageVariant(r);
-    if (variant.endsWith("viewer")) assert.equal(plan, null);
+    if (variant !== "default") {
+      assert.equal(plan, null, r.id + " must not capture the default as another state");
+      if (!variant.endsWith("viewer")) assert.match(r.app.unreachable, /Footage.*View settings.*#1168/u);
+    }
     else {
       assert.equal(typeof plan.verify, "function");
-      assert.deepEqual(plan.query, variant === "thumbs-off" ? { thumbs: "0" }
-        : variant === "text-small" ? { text: "small" } : {});
+      assert.deepEqual(plan.query, {});
       const signedIn = /-k[12]\.default$/u.test(r.id);
       assert.equal(Boolean(plan.signedIn), signedIn, "only saved card-thread fixtures use the account");
       const template = r.id.includes("-nrq30.") ? "z31-footage-narrated"
