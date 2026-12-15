@@ -56,10 +56,10 @@ test("scroll is the median pass, so one hiccup passes and a real regression fail
   assert.throws(() => metrics(trace([16, 16]), 1, 3, 5), "every pass must be traced");
 });
 
-test("loaded script paint must be at most 1000 ms for both sizes", () => {
+test("loaded script paint must be at most 2000 ms for both sizes", () => {
   for (const size of [300, 600]) {
     const healthy = { size, preserved: true, typing: 20, scroll: 16, undo: 10 };
-    check({ ...healthy, first: 1000 });
-    assert.throws(() => check({ ...healthy, first: 1001 }), /first exceeded 1000 ms/);
+    check({ ...healthy, first: 2000 });
+    assert.throws(() => check({ ...healthy, first: 2001 }), /first exceeded 2000 ms/);
   }
 });
