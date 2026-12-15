@@ -407,8 +407,35 @@ test("state book: every state names an accepted design, an entry, the design tha
   assert.throws(() => validateStateBook(book([bookState({ name: "" })]), references), /plain name/);
   assert.doesNotThrow(() => validateStateBook(book([bookState({ setup: [{ action: "select", value: "a", target: { selector: "select" } }] })]), references));
   assert.throws(() => validateStateBook(book([bookState({ setup: [{ action: "select", target: { selector: "select" } }] })]), references), /select needs the option value/);
+  const text = { action: "select-text", target: { selector: "[data-prose]" }, start: 7, end: 18 };
+  for (const setup of [text, { ...text, end: "end" }, { ...text, end: 2, endTarget: { selector: "[data-prose]", nth: 1 } }]) {
+    assert.doesNotThrow(() => validateStateBook(book([bookState({ setup: [setup] })]), references));
+  }
+  for (const setup of [{ ...text, start: -1 }, { ...text, end: 1.5 }, { ...text, end: 7 }, { ...text, target: undefined },
+    { ...text, endTarget: {} }]) {
+    assert.throws(() => validateStateBook(book([bookState({ setup: [setup] })]), references));
+  }
   assert.throws(() => validateStateBook(book([bookState({ window: { width: 1.5, height: 2 } })]), references), /whole width/);
   assert.throws(() => validateStateBook(book([bookState({ setup: [{ action: "drag" }] })]), references));
+});
+
+test("native reveal is opt-in region setup for the exact whole crop, not a state or route action", () => {
+  const references = fixtureReferences();
+  const reveal = selector => ({ action: "reveal", target: { selector } });
+  const design = { selector: "[data-row]", setup: [reveal("[data-row]")] };
+  const app = { state: "next-project", selector: "#row", setup: [reveal("#row")] };
+  const validate = overrides => validateRegionMap({ schemaVersion: 1, regions: [region({ design, app, ...overrides })] }, references);
+  assert.doesNotThrow(() => validate({}));
+  assert.doesNotThrow(() => validate({ app: { ...app, setup: [{ ...reveal("#row"), center: true }] } }));
+  assert.throws(() => validate({ app: { ...app, setup: [{ ...reveal("#row"), center: "yes" }] } }), /reveal center/);
+  assert.throws(() => validate({ design: { ...design, setup: [reveal("[data-row] button")] } }), /reveal needs the exact region selector/);
+  assert.throws(() => validate({ app: { ...app, setup: [reveal("#other")] } }), /reveal needs the exact region selector/);
+  assert.throws(() => validate({ design: { ...design, setup: [{ action: "reveal" }] } }), /reveal needs the exact region selector/);
+  assert.throws(() => validate({ app: { ...app, setup: [{ action: "reveal", target: { selector: "#row", nth: 1 } }] } }), /reveal needs the exact region selector/);
+  assert.throws(() => validate({ design: { ...design, setup: [{ ...reveal("[data-row]"), app: { selector: "#other" } }] } }), /reveal needs the exact region selector/);
+  assert.throws(() => validate({ app: { ...app, setup: [{ ...reveal("#row"), viewport: "other" }] } }), /unknown viewport/);
+  assert.throws(() => validate({ routes: [{ name: "reveal", steps: [reveal("#row")] }] }), /unknown action reveal/);
+  assert.throws(() => validateStateBook({ schemaVersion: 1, states: [bookState({ setup: [reveal("[data-row]")] })] }, references), /unknown action reveal/);
 });
 
 test("a region in a state takes its design, window and setup from that state", () => {
