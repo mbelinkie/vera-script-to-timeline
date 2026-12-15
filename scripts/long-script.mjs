@@ -59,11 +59,90 @@ export function check(result) {
   assert.equal(result.preserved, true, "Undo replaced an unchanged row");
   // "first" (until the script is painted) measured 1.44-1.70 s on CI runners at 300 and 600
   // rows, mostly one style recalculation across ~21,600 elements and 138 stylesheets.
-  // TEMPORARY (Producer, 2026-12-14): 2.5 s while slow runners put even the fastest of three
-  // loads at 2.46 s. #1535 (getting it under 1 s) restores the 2000 ms limit.
-  for (const [name, limit] of Object.entries({ typing: 100, scroll: 65, undo: 250, first: 2500 })) {
+  // #1535 asks for loaded-script paint within 1 s at both sizes. This PR measures 1.2-1.6 s on CI
+  // (fastest of three loads), so the enforced limit is the original 2 s, which tightens #1563's
+  // temporary 2.5 s. Reaching 1 s needs a generator change (see the held follow-up issue).
+  for (const [name, limit] of Object.entries({ typing: 100, scroll: 65, undo: 250, first: 2000 })) {
     assert.ok(result[name] <= limit, name + " exceeded " + limit + " ms");
   }
+}
+
+// Selector stats make style recalculation far slower, so they get their own load: only the
+// per-selector attempt and match counts are used, never the timings of this load.
+async function selectorStats(page, cdp, events, host, projectId) {
+  const before = events.length;
+  try {
+    await cdp.send("Tracing.start", { categories: "devtools.timeline,disabled-by-default-blink.debug" });
+    await page.goto(host.origin + "/next/?project=" + projectId, { timeout: 120000 });
+    await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 120000 });
+    const complete = new Promise(resolve => cdp.once("Tracing.tracingComplete", resolve));
+    await cdp.send("Tracing.end");
+    await complete;
+    const rows = new Map();
+    let sample;
+    for (const e of events.slice(before)) {
+      for (const t of e.args?.selector_stats?.selector_timings ?? []) {
+        sample ??= t;
+        const key = String(t.selector ?? t["selector"]);
+        const row = rows.get(key) ?? { attempts: 0, matches: 0, fastReject: 0 };
+        row.attempts += Number(t["match_attempts"] ?? 0); row.matches += Number(t["match_count"] ?? 0);
+        row.fastReject += Number(t["fast_reject_count"] ?? 0);
+        rows.set(key, row);
+      }
+    }
+    const worst = [...rows].sort((a, b) => b[1].attempts - a[1].attempts).slice(0, 15)
+      .map(([k, v]) => k.slice(0, 100) + " attempts=" + v.attempts + " matches=" + v.matches + " fastReject=" + v.fastReject);
+    console.log("selector stats sample:", JSON.stringify(sample ?? null));
+    console.log("selector stats (300 rows, most match attempts):", rows.size ? worst.join(" | ") : "none emitted");
+  } catch (error) {
+    console.log("selector stats failed:", error.message);
+  } finally { events.length = before; }
+}
+
+// Diagnostic only, after every budget measurement: one more traced load, summarised so a
+// miss can be traced to its cause. It never feeds the budgets (events is restored).
+async function diagnoseLoad(page, cdp, events, host, projectId, size) {
+  const before = events.length;
+  try {
+    await cdp.send("Profiler.enable");
+    await cdp.send("Profiler.setSamplingInterval", { interval: 500 });
+    await cdp.send("Profiler.start");
+    await cdp.send("Tracing.start", { categories: "devtools.timeline,v8.execute,blink.user_timing" });
+    await page.goto(host.origin + "/next/?project=" + projectId);
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await page.waitForFunction(() => globalThis.dfPainted !== undefined);
+    const complete = new Promise(resolve => cdp.once("Tracing.tracingComplete", resolve));
+    await cdp.send("Tracing.end");
+    await complete;
+    const totals = {};
+    for (const e of events.slice(before)) {
+      if (e.ph === "X" && e.dur) totals[e.name] = (totals[e.name] ?? 0) + e.dur / 1000;
+    }
+    const top = Object.entries(totals).sort((a, b) => b[1] - a[1]).slice(0, 20)
+      .map(([name, ms]) => name + "=" + ms.toFixed(0) + "ms").join(" ");
+    const { profile } = await cdp.send("Profiler.stop");
+    const self = new Map(), byId = new Map(profile.nodes.map(n => [n.id, n]));
+    profile.samples.forEach((id, i) => {
+      const { functionName, url, lineNumber } = byId.get(id).callFrame;
+      const key = (functionName || "(anon)") + " " + url.split("/").slice(-2).join("/") + ":" + lineNumber;
+      self.set(key, (self.get(key) ?? 0) + (profile.timeDeltas[i] ?? 0) / 1000);
+    });
+    const hot = [...self].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, ms]) => k + "=" + ms.toFixed(0) + "ms");
+    const counts = await page.evaluate(() => {
+      const rules = sheet => { try { return sheet.cssRules.length; } catch { return -1; } };
+      return {
+        elements: document.getElementsByTagName("*").length, sheets: document.styleSheets.length,
+        adopted: document.adoptedStyleSheets.length, painted: globalThis.dfPainted,
+        rules: [...document.styleSheets, ...document.adoptedStyleSheets].map(rules),
+        resources: performance.getEntriesByType("resource").length,
+      };
+    });
+    console.log(size, "load diagnostic (traced, not scored)", JSON.stringify(counts), top);
+    console.log(size, "load diagnostic CPU self time:", hot.join(" | "));
+    if (size === 300) await selectorStats(page, cdp, events, host, projectId);
+  } catch (error) {
+    console.log(size, "load diagnostic failed:", error.message);
+  } finally { events.length = before; }
 }
 
 async function run(browser, host, session, size) {
@@ -145,6 +224,7 @@ async function run(browser, host, session, size) {
   // Exercise the retained input handler, including its saved-text basis.
   await page.keyboard.press("x");
   await saved(row.text + "x");
+  if (process.env.DF_LOAD_DIAGNOSTIC) await diagnoseLoad(page, cdp, events, host, projectId, size);
   await page.close();
   if (process.env.DF_TRACE) await writeFile(process.env.DF_TRACE + size + ".json", JSON.stringify(events));
   const result = { preserved, first: Math.min(...firstLoads), firstLoads, ...metrics(events, word.length, frames, passes) };

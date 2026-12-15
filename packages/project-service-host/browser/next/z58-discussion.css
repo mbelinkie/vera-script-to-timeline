@@ -6,6 +6,15 @@
   display: none;
 }
 
+#next-side-panel [data-z58-discussion] [role="alert"] {
+  color: #9c2b24;
+  font: 500 12px/1.4 Inter, sans-serif;
+  max-height: 5.6em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 /* The lift caught r36's own focus (the composer in Reply typed, Reopen after
    Resolve); focus is drawn here instead, where the reader's focus is. */
 #next-side-panel [data-z58-discussion] [data-cmt-composer],

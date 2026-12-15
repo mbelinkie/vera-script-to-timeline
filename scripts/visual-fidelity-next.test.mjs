@@ -18,16 +18,20 @@ const fakePage = (state) => ({ context: () => ({ storageState: async () => state
 
 test("seeds once and keeps the seeded host open until the gate stops it", async () => {
   const account = { origin: "http://127.0.0.1:41235", storageState: { cookies: [] } };
+  const viewer = { origin: "http://127.0.0.1:41236", actorId: "fixture-viewer", storageState: { cookies: [] } };
   const events = [];
-  const seedRun = async (afterSeed) => {
+  const seedRun = async (afterSeed, options) => {
+    assert.deepEqual(options, { viewer: true });
     events.push("seeding");
-    await afterSeed({ ...seeded, account, page: fakePage({ origins: [{ origin: seeded.origin, localStorage: [] }] }) });
+    await afterSeed({ ...seeded, account, viewer, page: fakePage({ origins: [{ origin: seeded.origin, localStorage: [] }] }) });
     events.push("host closed");
     return { projectId: seeded.projectId };
   };
-  const app = await startSeededApp(seedRun);
+  const app = await startSeededApp(seedRun, { viewer: true });
   assert.equal(app.origin, seeded.origin);
   assert.deepEqual(app.account, account);
+  assert.deepEqual(app.viewer, viewer);
+  assert.deepEqual(app.saved, seeded.saved);
   assert.equal(app.projectId, seeded.projectId);
   assert.equal(app.revision, 119);
   assert.deepEqual(app.storageState, { origins: [{ origin: seeded.origin, localStorage: [] }] });
@@ -373,4 +377,46 @@ test("gate selects isolated saved fixture before navigation, without replacing t
     await assert.rejects(selectNextCaptureApp(app, { ...plan, signedIn: true }), /enrolled seed/);
     assert.throws(() => nextProjectUrl(picked, { project: seeded.projectId }), /cannot select/);
   } finally { await app.stop(); }
+});
+
+test("Viewer gate routing requires a separate verified account and leaves other regions unchanged", async () => {
+  const { captureAccount, viewerCaptureSession } = await import("./visual-fidelity-capture.mjs");
+  const region = { id: "s03.dfz-z35-return.role-viewer", state: "s03.role-viewer", app: { state: "next-project" } };
+  const viewer = { origin: "http://127.0.0.1:41236", actorId: "fixture-viewer", storageState: { cookies: [] } };
+  const account = { origin: "http://127.0.0.1:41235", storageState: { cookies: [] } };
+  const app = { ...seeded, viewer, account };
+  const hook = { matches: r => r.id === region.id, plan: () => ({ query: {}, label: "viewer" }) };
+  const never = () => assert.fail("must not capture");
+  assert.equal((await captureRegionApp(region, never, [hook])).measured, false);
+  assert.equal(await captureAccount(app, region, {}), viewer);
+  assert.equal(await captureAccount(app, { ...region, id: "default" }, { signedIn: true }), account);
+  assert.equal(await captureAccount(app, { ...region, id: "default" }, {}), null);
+  await assert.rejects(captureAccount({ ...app, viewer: undefined }, region, {}), /separate/);
+  await assert.rejects(captureAccount(app, region, { signedIn: true }), /Producer/);
+  await assert.rejects(captureAccount(app, region, { provisionFixture: async () => assert.fail("must not provision") }), /enrolled seed/);
+  let role = "viewer", closed = 0;
+  const browser = { newContext: async ({ storageState }) => {
+    assert.equal(storageState, viewer.storageState);
+    return { close: async () => closed++, newPage: async () => ({
+      goto: async url => assert.equal(url, viewer.origin + "/next/?project=" + seeded.projectId),
+      locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? seeded.projectId : "119" }),
+      evaluate: async () => ({ project: { projectId: seeded.projectId }, head: seeded.saved, headerContext: { mode: "account", role } }),
+      close: async () => closed++,
+    }) };
+  } };
+  const session = r => viewerCaptureSession(browser, app, r);
+  assert.deepEqual(await captureRegionApp(region, async plan => {
+    assert.equal(plan.label, "viewer");
+    return { measured: true, pass: true };
+  }, [hook], undefined, session), { measured: true, pass: true });
+  assert.equal(closed, 2);
+  role = "producer";
+  const refused = await captureRegionApp(region, never, [hook], undefined, session);
+  assert.equal(refused.captureFailed, true);
+  assert.match(refused.reason, /actual Viewer membership/);
+  assert.equal(closed, 4);
+  assert.equal(await session({ ...region, id: "s03.dfz-z20-row-frame.role-viewer" }), undefined);
+  assert.equal(closed, 4);
+  assert.equal(blockingFailures([{ region: region.id, viewport: "1280x800", status: "locked",
+    selfCheck: { pass: true }, app: refused }]).length, 1);
 });

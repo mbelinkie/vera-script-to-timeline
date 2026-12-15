@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import {
-  findPrimaryResearchOwnerV2, parkAttachedFootageForSortingV2, presentAttachedFootageForSortingV2,
+  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, parkAttachedFootageForSortingV2, presentAttachedFootageForSortingV2,
   snapshotResearchCandidateV2, validateScriptDocumentV2,
 } from "@vera/contracts/authoring-v2";
 import { ResearchReadError, type ResearchCutTranscript, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
@@ -244,7 +244,7 @@ function target(document: ScriptDocumentV2, selector: string, id: string) {
 }
 
 function describePresentationTiming(
-  owner: NonNullable<ReturnType<typeof target>>,
+  owner: Pick<NonNullable<ReturnType<typeof target>>, "binding" | "range" | "narrated" | "audioPolicy" | "independentDuration">,
   verified: Awaited<ReturnType<typeof resolveResearchMedia>>,
   transcript: ResearchCutTranscript | null | undefined,
 ): ResearchPresentationTiming {
@@ -269,6 +269,41 @@ function describePresentationTiming(
   } catch {
     return { status: "unavailable", reason: "invalid_range" };
   }
+}
+
+/** Resolve source-clock evidence from the exact saved owner; never accept
+ * browser-supplied timing, materialize media, or select another spoken track. */
+export async function readYouTubePresentationTiming(
+  research: AuthoringResearchAccess, config: ResearchMediaConfig,
+  document: ScriptDocumentV2, rowId: string, payloadId: string, signal: AbortSignal,
+): Promise<ResearchPresentationTiming> {
+  const owner = findYouTubePresentationOwnerV2(document, rowId, payloadId);
+  if (!owner?.frameBinding || !owner.selectedSourceRange || config.projectId !== document.projectId) {
+    return { status: "unavailable", reason: "unbound_range" };
+  }
+  const { researchClip: pin, frameBinding: binding, selectedSourceRange: range } = owner;
+  const authorize = async () => {
+    await research.authorizeTimelineProject(document.projectId, "edit_document");
+    if (!(await research.catalog.projects()).some(project => project.id.toLowerCase() === pin.researchProjectId.toLowerCase())) {
+      throw new ResearchReadError(403, "Research project access was refused.");
+    }
+    if (!isDeepStrictEqual(snapshotResearchCandidateV2(await research.catalog.clip(pin.researchProjectId, pin.clipId)), pin)) {
+      throw new ResearchReadError(409, "The logged clip changed.");
+    }
+  };
+  await authorize();
+  const verified = await resolveResearchMedia(config, pin, rowId, payloadId, false, true, signal);
+  if (!isDeepStrictEqual(binding, verified.binding)) throw new ResearchReadError(409, "The verified binding changed.");
+  const transcript = verified.transcriptClock ?
+    await research.catalog.matchedCutTranscript?.(pin, verified.transcriptClock, signal) : null;
+  await authorize();
+  signal.throwIfAborted();
+  const wordless = owner.row.type === "visual_only" ?
+    [owner.row, ...(owner.row.additionalVisuals ?? [])].find(visual => visual.payload.payloadId === payloadId) : undefined;
+  return describePresentationTiming({
+    binding, range, narrated: owner.row.type === "narration", audioPolicy: owner.payload.audioPolicy,
+    independentDuration: !!(wordless?.visualOnlyTiming.placementDuration || wordless?.visualOnlyTiming.matchAudioDuration),
+  }, verified, transcript);
 }
 
 type SavedHead = { revision: number; digest: string; document: ScriptDocumentV2 };
