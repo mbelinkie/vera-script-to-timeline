@@ -1101,6 +1101,10 @@
         },
         "useDecisionId": {
           "$ref": "#/$defs/EntityId"
+        },
+        "selectionReferenceDigest": {
+          "description": "Exact previously authorized draft reference version under which the capture selection was protected.",
+          "$ref": "#/$defs/ContentHash"
         }
       }
     },

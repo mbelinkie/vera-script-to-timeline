@@ -982,6 +982,7 @@ export function createAuthoringHandler(
     const sortingRoute = SORTING_TRIAL.exec(path);
     const isSortingTrial = !!sortingRoute && request.method === "POST";
     const isExtrasOperation = EXTRAS.test(path) && request.method === "POST";
+    const isPageAuthoring = /^\/projects\/[0-9a-f-]{36}\/document\/page-authoring\/(?:compare|operations|acquire|job|preview)$/iu.test(path) && request.method === "POST";
     const startsSession = path === "/session" && request.method === "POST";
     const isResearchMedia = path === "/research-media" && request.method === "POST";
     const isResearchOverlap = path === "/research-footage-overlap" && request.method === "POST";
@@ -1005,7 +1006,7 @@ export function createAuthoringHandler(
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
     const isProblemReport = reportsProblem && request.method === "POST";
-    const allowed = historyRoute || accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const allowed = isPageAuthoring || historyRoute || accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
       (BUILD_DISPLAY.test(path) && request.method === "GET" && request.body === null) ||
@@ -2440,7 +2441,11 @@ export function createAuthoringHandler(
     const headers = new Headers({ authorization });
     const contentType = request.headers.get("content-type");
     if (contentType) headers.set("content-type", contentType);
-    return await projects(new Request(`${origin}/v1${path}${historyRoute ? url.search : ""}`, {
+    if (isPageAuthoring && trustedAccountBrowser) {
+      const lease = request.headers.get("x-vera-write-session");
+      if (lease) headers.set("x-vera-write-session", lease);
+    }
+    return await projects(new Request(`${origin}/v1${path}${historyRoute || isPageAuthoring ? url.search : ""}`, {
       method: request.method,
       headers,
       body: request.body ? await request.arrayBuffer() : null,

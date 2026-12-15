@@ -40,7 +40,7 @@ import {
   OUTPUT_WIDTH,
 } from "../src/profile.js";
 import { CaptureService } from "../src/service.js";
-import { previewAuthoringCapture, readPinnedLocalCapture } from "../src/authoring-capture.js";
+import { previewAuthoringCapture, readPinnedLocalCapture, stageAuthoringCapture } from "../src/authoring-capture.js";
 import { retryPublicPagePicture } from "../src/page-pictures.js";
 
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
@@ -847,6 +847,24 @@ describe("atomic capture commit", () => {
     ).toMatchObject({
       rows: [{ decisions: 1, selections: 1, protections: 1 }],
     });
+    const input = { commandId: randomUUID(), jobId: committed.response.revision.jobId,
+      revisionId, rasterDigest: preview.identity.rasterDigest, expectedPreviousSelectionId: null,
+      acknowledgeWarnings: true };
+    await expect(stageAuthoringCapture(service, PRINCIPAL, occurrence, { ...input, acknowledgeWarnings: false }))
+      .rejects.toMatchObject({ code: "revision_requires_review" });
+    expect(await service.getAuthoringSelectionHead(PROJECT_ID, occurrence, PRINCIPAL)).toBeNull();
+    const saved = await stageAuthoringCapture(service, PRINCIPAL, occurrence, input);
+    expect(saved).toMatchObject({ revisionId, selectionReferenceDigest: occurrence.resourceVersionDigest,
+      status: "review_required" });
+    expect(saved.useDecisionId).toBeDefined();
+    const selectedHead = await service.getAuthoringSelectionHead(PROJECT_ID, occurrence, PRINCIPAL);
+    expect(selectedHead).not.toBeNull();
+    expect(await stageAuthoringCapture(service, PRINCIPAL, occurrence, input)).toEqual(saved);
+    expect(await service.getAuthoringSelectionHead(PROJECT_ID, occurrence, PRINCIPAL)).toBe(selectedHead);
+    const reloaded = { ...occurrence, resourceVersionDigest: sha256("later saved document") };
+    expect(await readPinnedLocalCapture(service, saved, reloaded, PRINCIPAL)).toEqual(preview.bytes);
+    await expect(readPinnedLocalCapture(service, saved, { ...reloaded, occurrenceId: randomUUID() }, PRINCIPAL))
+      .rejects.toMatchObject({ code: "revision_requires_review" });
   }, 90_000);
 
   it("publishes terminal evidence without creating a revision", async () => {

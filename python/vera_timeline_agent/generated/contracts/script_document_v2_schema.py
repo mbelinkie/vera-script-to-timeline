@@ -137,6 +137,7 @@ class LocalPageCaptureIdentityV2(TypedDict):
     warningCodes: list[WarningCode]
     status: Literal["ready", "review_required"]
     useDecisionId: NotRequired[EntityId]
+    selectionReferenceDigest: NotRequired[ContentHash]
 
 
 class ResearchPageRevisionSourceV2(TypedDict):

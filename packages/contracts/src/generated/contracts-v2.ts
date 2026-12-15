@@ -1072,6 +1072,10 @@ export interface LocalPageCaptureIdentityV2 {
   warningCodes: string[];
   status: "ready" | "review_required";
   useDecisionId?: string;
+  /**
+   * Exact previously authorized draft reference version under which the capture selection was protected.
+   */
+  selectionReferenceDigest?: string;
 }
 export interface PageRasterRectV2 {
   x: number;

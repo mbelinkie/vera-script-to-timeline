@@ -6,13 +6,15 @@ import type { LocalPageCaptureIdentityV2, ResearchPageRevisionSourceV2 } from "@
 import { readPageRevision } from "@vera/contracts/page-revision";
 import { pageSource, type createResearchClient } from "@vera/contracts/research-clip-client";
 import { sha256, stableUuid } from "./crypto.js";
+import { CaptureServiceError } from "./errors.js";
 import { validateProvenance } from "./contracts.js";
 import { CAPTURE_PROFILE_V1, CAPTURE_PROFILE_V2 } from "./profile.js";
 import { verifyPng } from "./raster.js";
 import type { CaptureArtifactRead, CaptureService } from "./service.js";
 
 type AcquirePort = Pick<CaptureService, "createCapture" | "requestCaptureJob">;
-type ReadPort = Pick<CaptureService, "getRevision" | "readRasterArtifact" | "readRestrictedProvenance" | "verifyAuthoringUseDecision">;
+type ReadPort = Pick<CaptureService, "getRevision" | "readRasterArtifact" | "readRestrictedProvenance" | "verifyAuthoringUseDecision"> &
+  Partial<Pick<CaptureService, "validateAuthoringReference">>;
 export type ResearchPageReadPort = Pick<ReturnType<typeof createResearchClient>, "exactPageRaster">;
 const commandIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 
@@ -83,6 +85,44 @@ export async function previewAuthoringCapture(service: Pick<CaptureService, "rea
   return { identity: verifiedLocal(projectId, revision, raster, provenance), bytes: raster.bytes };
 }
 
+/** Stage the selected immutable raster against an existing authorized
+ * reference before the document CAS. Failed document writes can leave a
+ * protected observation, never a changed saved placement. */
+export async function stageAuthoringCapture(service: Pick<CaptureService,
+  "readAuthoringCandidate" | "recordRevisionUseDecision" | "selectRevision"> & ReadPort,
+  principal: PrincipalRef, reference: DraftOccurrenceReference, input: {
+    commandId: string; jobId: string; revisionId: string; rasterDigest: string;
+    acknowledgeWarnings: boolean; expectedPreviousSelectionId: string | null;
+  }): Promise<LocalPageCaptureIdentityV2> {
+  const { projectId } = reference;
+  const candidate = await previewAuthoringCapture(service, projectId, input.jobId, reference, principal);
+  const identity = candidate.identity;
+  if (identity.revisionId !== input.revisionId || identity.rasterDigest !== input.rasterDigest)
+    throw new CaptureServiceError("version_conflict", "The reviewed capture identity changed.");
+  let useDecisionId: string | undefined;
+  if (identity.status === "review_required") {
+    if (!input.acknowledgeWarnings) throw new CaptureServiceError("revision_requires_review", "Capture warnings must be acknowledged.");
+    const receipt = await service.recordRevisionUseDecision({
+      schemaVersion: "public-page-capture-api/v1", messageType: "record_revision_use_decision",
+      projectId, revisionId: identity.revisionId, clientRequestId: randomUUID(),
+      idempotencyKey: stableUuid(["page-authoring-review", input.commandId]),
+      context: reference, decision: "preview_acknowledged",
+    }, principal);
+    useDecisionId = receipt.effectId;
+  }
+  await service.selectRevision({
+    schemaVersion: "public-page-capture-api/v1", messageType: "select_revision",
+    projectId, revisionId: identity.revisionId, clientRequestId: randomUUID(),
+    idempotencyKey: stableUuid(["page-authoring-select", input.commandId]),
+    target: reference, expectedPreviousSelectionId: input.expectedPreviousSelectionId,
+    reason: "manual", requiredUseDecisionId: useDecisionId ?? null,
+  }, principal);
+  const saved = { ...identity, selectionReferenceDigest: reference.resourceVersionDigest,
+    ...(useDecisionId && { useDecisionId }) };
+  await readPinnedLocalCapture(service, saved, reference, principal);
+  return saved;
+}
+
 export async function readPinnedLocalCapture(service: ReadPort, identity: LocalPageCaptureIdentityV2,
   reference: DraftOccurrenceReference, principal: PrincipalRef) {
   if (identity.projectId !== reference.projectId) throw new Error("Foreign pinned capture.");
@@ -91,10 +131,20 @@ export async function readPinnedLocalCapture(service: ReadPort, identity: LocalP
     if (!identity.useDecisionId) throw new Error("Pinned capture requires review.");
     await service.verifyAuthoringUseDecision(identity.projectId, identity.revisionId, identity.useDecisionId, reference, principal);
   } else if (identity.useDecisionId) throw new Error("Unexpected capture use decision.");
-  const raster = await service.readRasterArtifact(identity.projectId, identity.revisionId, reference, principal);
-  const provenance = await service.readRestrictedProvenance(identity.projectId, identity.revisionId, reference, principal);
+  // A selection belongs to the immutable pre-save draft version. A later
+  // document save is not a new capture selection; reauthorize the new visible
+  // occurrence AND read through the exact original protected reference.
+  let selectedReference = reference;
+  if (identity.selectionReferenceDigest && identity.selectionReferenceDigest !== reference.resourceVersionDigest) {
+    if (!service.validateAuthoringReference) throw new Error("Current Page reference verification unavailable.");
+    await service.validateAuthoringReference(identity.projectId, reference, principal);
+    selectedReference = { ...reference, resourceVersionDigest: identity.selectionReferenceDigest };
+  }
+  const raster = await service.readRasterArtifact(identity.projectId, identity.revisionId, selectedReference, principal);
+  const provenance = await service.readRestrictedProvenance(identity.projectId, identity.revisionId, selectedReference, principal);
   const observed = verifiedLocal(identity.projectId, revision, raster, provenance);
-  const { useDecisionId, ...saved } = identity;
+  const { useDecisionId, selectionReferenceDigest, ...saved } = identity;
+  void useDecisionId; void selectionReferenceDigest;
   if (!isDeepStrictEqual(observed, saved)) throw new Error("Pinned local capture identity changed.");
   return raster.bytes;
 }

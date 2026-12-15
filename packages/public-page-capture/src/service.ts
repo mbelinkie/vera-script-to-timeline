@@ -1874,6 +1874,31 @@ export class CaptureService {
     if (!found.rows.length) throw new CaptureServiceError("revision_requires_review", "The required use decision does not authorize this occurrence.");
   }
 
+  /** Reauthorize the current saved occurrence before reading a historical
+   * selection reference. Both references still pass the normal read boundary. */
+  async validateAuthoringReference(projectId: string, reference: DraftOccurrenceReference,
+    principal: PrincipalRef): Promise<void> {
+    await this.dependencies.authorization.authorize(projectId, principal, "capture_read");
+    if (reference.projectId !== projectId || reference.kind !== "draft_occurrence") this.notFound();
+    await this.dependencies.references.validate(projectId, reference, "read");
+  }
+
+  /** Candidate comparison supplies the exact previous selection CAS, not a
+   * latest raster fallback. The selection command checks it again. */
+  async getAuthoringSelectionHead(projectId: string, reference: DraftOccurrenceReference,
+    principal: PrincipalRef): Promise<string | null> {
+    await this.validateAuthoringReference(projectId, reference, principal);
+    return this.dependencies.database.transaction(async client => {
+      const result = await client.query<{ selection_id: string }>(
+        `SELECT selection_id FROM capture_revision_selections
+           WHERE project_id=$1 AND target_kind='draft_occurrence' AND target_resource_id=$2
+             AND target_version_digest=$3 AND target_occurrence_id=$4
+           ORDER BY target_sequence DESC LIMIT 1`,
+        [projectId, reference.resourceId, digestBytes(referenceVersion(reference)), reference.occurrenceId]);
+      return result.rows[0]?.selection_id ?? null;
+    });
+  }
+
   async readRasterArtifact(
     projectId: string,
     revisionId: string,

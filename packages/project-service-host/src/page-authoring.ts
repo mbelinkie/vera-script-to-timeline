@@ -1,0 +1,87 @@
+import type { PrincipalRef, CaptureJobView } from "@vera/contracts";
+import { pageSource, ResearchReadError, type createResearchClient } from "@vera/contracts/research-clip-client";
+import { ProjectDocumentError, type PageAuthoringPort } from "@vera/project-documents";
+import { ProjectAuthError } from "@vera/project-authorization";
+import { readPinnedResearchPage, readPinnedLocalCapture, stageAuthoringCapture, CaptureServiceError,
+  acquireAuthoringCapture, previewAuthoringCapture, retryPublicPagePicture,
+  type CaptureService } from "@vera/public-page-capture";
+
+type ResearchClient = Pick<ReturnType<typeof createResearchClient>, "latestPage" | "exactPageRaster">;
+export interface PageAuthoringInfrastructure {
+  /** Must resolve a fresh credential for the supplied authenticated actor, never a shared host bearer. */
+  researchFor?: (principal: PrincipalRef) => Promise<ResearchClient>;
+  capture?: CaptureService;
+}
+async function checked<T>(work: () => Promise<T>): Promise<T> {
+  try { return await work(); }
+  catch (error) {
+    if (error instanceof ProjectDocumentError || error instanceof ProjectAuthError) throw error;
+    if (error instanceof ResearchReadError || error instanceof CaptureServiceError) {
+      const code = error instanceof CaptureServiceError ? error.code : "research_read_refused";
+      if (error.status === 401 || error.status === 403) throw new ProjectAuthError("action_not_allowed", 403);
+      if (error.status === 404) throw new ProjectDocumentError("not_found", 404, { operationCode: code });
+      if (error.status === 409) throw new ProjectDocumentError("version_conflict", 409, { operationCode: code });
+      if (error.status === 400 || error.status === 422 || error.status === 413)
+        throw new ProjectDocumentError("invalid_request", 400, { operationCode: code });
+    }
+    throw new ProjectDocumentError("service_unavailable", 503);
+  }
+}
+export function createPageAuthoringPort(infra: PageAuthoringInfrastructure): PageAuthoringPort {
+  return {
+    capture: (principal, reference, command) => checked(async () => {
+      const service = infra.capture;
+      if (!service) throw new Error("No capture authority.");
+      const projectId = reference.projectId;
+      await service.validateAuthoringReference(projectId, reference, principal);
+      const ownedJob = async (jobId: string) => {
+        const { job } = await service.getJob(projectId, jobId, principal);
+        if (job.initiatingAuthorization.principal.principalId !== principal.principalId ||
+            job.initiatingAuthorization.principal.principalKind !== principal.principalKind ||
+            job.trigger.kind !== "now" || job.trigger.selectionIntent.kind !== "none")
+          throw new ProjectDocumentError("not_found", 404);
+        return job;
+      };
+      const status = async (job: CaptureJobView) => {
+        const { capture } = await service.getCapture(projectId, job.captureId, principal);
+        return { jobId: job.jobId, captureId: job.captureId, state: job.state, revisionId: job.outputRevisionId,
+          captureRowVersion: capture.rowVersion, ...(job.failureRecovery && { failureRecovery: job.failureRecovery }) };
+      };
+      if (command.kind === "acquire" || command.kind === "refresh")
+        return status(await acquireAuthoringCapture(service, projectId, principal, command));
+      if (command.kind === "retry") {
+        await ownedJob(command.jobId);
+        return status(await retryPublicPagePicture(service, projectId, principal, command.jobId, command.expectedCaptureRowVersion));
+      }
+      const job = await ownedJob(command.jobId);
+      if (command.kind === "job") return status(job);
+      const candidate = await previewAuthoringCapture(service, projectId, command.jobId, reference, principal);
+      return { ...await status(job), identity: candidate.identity, rasterBase64: candidate.bytes.toString("base64"),
+        expectedPreviousSelectionId: await service.getAuthoringSelectionHead(projectId, reference, principal) };
+    }),
+    readResearch: (principal, key) => checked(async () => {
+      if (!infra.researchFor) throw new Error("No Research Page authority.");
+      const client = await infra.researchFor(principal);
+      const result = await client.exactPageRaster(key);
+      return (await readPinnedResearchPage({ exactPageRaster: async () => result },
+        pageSource(key.researchProjectId, result.revision))).revision;
+    }),
+    latestResearch: (principal, key) => checked(async () => {
+      if (!infra.researchFor) throw new Error("No Research Page authority.");
+      const client = await infra.researchFor(principal);
+      const latest = await client.latestPage(key.researchProjectId, key.sourceId);
+      if (!latest || latest.pageId !== key.pageId || latest.sourceId !== key.sourceId ||
+          latest.revision !== key.revision || latest.revisionHash !== key.revisionHash)
+        throw new ProjectDocumentError("version_conflict", 409);
+      return (await readPinnedResearchPage(client, pageSource(key.researchProjectId, latest))).revision;
+    }),
+    verifyLocal: (principal, reference, identity) => checked(async () => {
+      if (!infra.capture) throw new Error("No capture authority.");
+      await readPinnedLocalCapture(infra.capture, identity, reference, principal);
+    }),
+    stageLocal: (principal, reference, operation) => checked(async () => {
+      if (!infra.capture) throw new Error("No capture authority.");
+      return stageAuthoringCapture(infra.capture, principal, reference, { commandId: operation.clientMutationId, ...operation.command });
+    }),
+  };
+}
