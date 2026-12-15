@@ -26,6 +26,7 @@ const cases = [
   ["outer-command-path", http, 'target === "/authoring/command"', 'target.startsWith("/authoring/command")', "http", nearMiss, /expected[\s\S]*413/],
   ["outer-put-method", http, 'method === "PUT" &&', 'true &&', "http", nearMiss, /expected[\s\S]*413/],
   ["outer-admission", http, "if (!authorized) maxBytes", "if (false && !authorized) maxBytes", "http", admission, /expected[\s\S]*413/],
+  ["outer-concurrent-admission", http, "largeBodies >= maxLargeBodies", "largeBodies > maxLargeBodies", "http", "bounds concurrent enlarged saves", /expected[\s\S]*503/],
   ["local-proof", "project-service-host/src/authoring.ts", 'sameOriginBrowser(request) && matchesProof(request.headers.get("x-vera-session"), browserProof)', "sameOriginBrowser(request)", "http", admission, /expected[\s\S]*413/],
   ["account-csrf", "project-service-host/src/account-session.ts", 'return matches(request.headers.get("x-vera-csrf"), session.csrfToken);', "return Boolean(session);", "account-session", "admits large account saves only", /expected[\s\S]*413/],
   ["inner-declared-overflow", api, "Number(length) > maxBytes", "Number(length) > Number.MAX_SAFE_INTEGER", "api", inner, /expected[\s\S]*400/],

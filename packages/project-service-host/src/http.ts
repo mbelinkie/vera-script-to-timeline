@@ -103,6 +103,10 @@ export function createQaHttpListener(
   handler: (request: Request) => Promise<Response>,
   canReadLargeBody?: (request: Request) => boolean | Promise<boolean>,
 ): (incoming: IncomingMessage, outgoing: ServerResponse) => void {
+  // An enrolled browser can still be a viewer without a write lease. Bound
+  // simultaneous enlarged buffers across sessions, through handler completion.
+  const maxLargeBodies = 2;
+  let largeBodies = 0;
   return (incoming, outgoing) => {
     void (async () => {
       const controller = new AbortController();
@@ -112,6 +116,8 @@ export function createQaHttpListener(
       };
       incoming.once("aborted", abort);
       outgoing.once("close", onResponseClose);
+      let largeBodyReserved = false;
+      let largeBodyBusy = false;
       try {
         if (incoming.aborted || outgoing.destroyed) return;
         const hostHeaders = incoming.rawHeaders.filter((h, i) =>
@@ -151,15 +157,28 @@ export function createQaHttpListener(
             }));
             if (controller.signal.aborted || outgoing.destroyed) return;
             if (!authorized) maxBytes = MAX_PROJECT_API_BODY_BYTES;
+            else if (largeBodies >= maxLargeBodies) {
+              // Small chunked requests may still proceed at the ordinary cap.
+              maxBytes = MAX_PROJECT_API_BODY_BYTES;
+              largeBodyBusy = true;
+            } else {
+              largeBodies++;
+              largeBodyReserved = true;
+            }
           }
         }
         if (length !== undefined && Number(length) > maxBytes) {
-          fail(outgoing, 413, "request_too_large");
+          if (largeBodyBusy) fail(outgoing, 503, "service_unavailable");
+          else fail(outgoing, 413, "request_too_large");
           return;
         }
         const body = await readBoundedBody(incoming, maxBytes);
         if (controller.signal.aborted || outgoing.destroyed) return;
-        if (body === null) { fail(outgoing, 413, "request_too_large"); return; }
+        if (body === null) {
+          if (largeBodyBusy) fail(outgoing, 503, "service_unavailable");
+          else fail(outgoing, 413, "request_too_large");
+          return;
+        }
         if (body.length > 0 && (incoming.method === "GET" || incoming.method === "HEAD")) {
           fail(outgoing, 400, "invalid_request");
           return;
@@ -182,6 +201,7 @@ export function createQaHttpListener(
           fail(outgoing, 503, "service_unavailable");
         }
       } finally {
+        if (largeBodyReserved) largeBodies--;
         incoming.off("aborted", abort);
         outgoing.off("close", onResponseClose);
       }

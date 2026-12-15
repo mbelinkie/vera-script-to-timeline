@@ -391,6 +391,42 @@ describe("restricted Node HTTP to Web Request bridge", () => {
       expect(handler).toHaveBeenCalledTimes(2);
     }, 120_000);
 
+  it("bounds concurrent enlarged saves across routes without blocking ordinary small requests", async () => {
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const handler = vi.fn(async (request: Request) => {
+      if (request.headers.get("x-test-hold")) await held;
+      if (request.headers.get("x-test-fail")) throw new Error("synthetic handler failure");
+      return Response.json({ bytes: (await request.arrayBuffer()).byteLength });
+    });
+    const { port } = await listener(handler, () => true);
+    const payload = Buffer.alloc(MAX_PROJECT_API_BODY_BYTES + 1);
+    const declared = { "Content-Length": String(payload.length) };
+    const chunked = { "Transfer-Encoding": "chunked" };
+    const active = [
+      rawRequest(port, "/authoring/command", [payload], { ...declared, "x-test-hold": "1" }),
+      rawRequest(port, documentPath, [payload], { ...chunked, "x-test-hold": "1" }, "PUT"),
+    ];
+    try {
+      await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
+      for (const headers of [declared, chunked]) {
+        expect(await rawRequest(port, "/authoring/command", [payload], headers))
+          .toMatchObject({ status: 503, text: '{"error":"service_unavailable"}' });
+      }
+      expect(handler).toHaveBeenCalledTimes(2);
+      expect((await rawRequest(port, "/authoring/command", [Buffer.from("{}")],
+        { "Content-Length": "2" })).status).toBe(200);
+      expect((await rawRequest(port, documentPath, [Buffer.from("{}")], chunked, "PUT")).status).toBe(200);
+    } finally {
+      release();
+      await Promise.all(active);
+    }
+    expect((await rawRequest(port, "/authoring/command", [payload],
+      { ...declared, "x-test-fail": "1" })).status).toBe(503);
+    expect((await rawRequest(port, documentPath, [payload], declared, "PUT")).status).toBe(200);
+    expect((await rawRequest(port, "/authoring/command", [payload], chunked)).status).toBe(200);
+  }, 120_000);
+
   it("retains the default ceiling for all non-exact script save methods and targets", async () => {
     const handler = vi.fn(() => Promise.resolve(new Response("unexpected")));
     const { port } = await listener(handler, () => true);
