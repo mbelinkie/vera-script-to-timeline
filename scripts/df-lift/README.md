@@ -703,3 +703,57 @@ lists the loaded checks.
 
 **Rule: phase handoffs declare `npm run df:next-acceptance:only -- <own region ids>`;
 the final handoff declares the full `npm run df:next-acceptance`.**
+
+## Before asking for a Mac check
+
+On the clean, committed Linux candidate, with the locked dependencies and
+pinned Chromium installed, run:
+
+    npm run premac
+    npm run premac -- z50
+    npm run premac -- z35-visual-chrome z35-viewer
+
+Without arguments, the command prints the region-to-seed mapping from
+the committed changes in `git diff --name-only origin/main...HEAD`. Fetch
+main first. Explicit full seed IDs (or unambiguous short IDs) override
+automatic browser selection; use the full Z35 IDs because the primary and
+Viewer supplement share a prefix. Shared changes without a region-specific
+filename may require explicitly naming the affected seeds. A no-ID result
+skips Chromium, rather than claiming that any browser test ran.
+
+The check runs in this order, stopping on the first failure:
+
+1. Load and validate **all** seed owners against `browser/next/`, even
+   when only one region is selected.
+2. Map committed region files, region-owned browser files, lift recipes,
+   seed checks and focused tests to their owner IDs.
+3. Run `df:next-acceptance:only` once per selected ID, sequentially.
+   The existing runner covers 1280x800 and 1024x768, including reload and
+   cross-size resize. It must exit zero and emit the successful receipts
+   for both sizes. A failure preserves the subprocess log and any available
+   per-size evidence; an unobserved size is not marked passed.
+4. Scan every seed-check file for `page.route` or `next.route`
+   registrations without matching later cleanup in the same step/function
+   or an explicit `{ times: 1 }`. Existing warnings are informational;
+   warnings in changed seed-check files fail the command. This is a static
+   heuristic, not proof that an asynchronous handler was released correctly.
+
+The preflight uses the final gate's `FONTCONFIG_FILE` when supplied,
+otherwise an existing `out/z35-fonts.conf`. On a fresh Linux checkout it
+generates `out/premac/fonts.conf` using the checked-in Inter font and
+`design/fidelity/fonts/no-hinting.conf` plus the Linux system fonts,
+without installing or modifying user fonts.
+
+The JSON report at `out/premac/report.json` records the exact HEAD SHA,
+selected IDs, mapping, step status and elapsed time, route warnings, and
+per-ID/per-size browser results. Per-ID runner logs stay in the same
+directory. Paste `out/premac/summary.md` into the MAC_CAPTURE_READY handoff;
+on failure fix the reported step first. This is a Linux seeded preflight,
+not a replacement for Mac capture or independent visual acceptance.
+
+The one-off TL#1579 historical regression evidence is reproducible with
+`npm run premac:regression` in a managed, unprivileged Linux validation
+checkout containing the two retained Git objects and locked dependencies.
+It leaves the historical commits untouched and prints the reports, runner
+diagnostics and timing into the focused-check log. It is not part of normal
+CI or the builder command.
