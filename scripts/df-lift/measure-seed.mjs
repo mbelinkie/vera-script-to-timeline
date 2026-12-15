@@ -95,7 +95,11 @@ export async function measureReference({ browser, server, inputs, staged, page, 
       throw Error("locked design screen does not settle: " + region.id);
     }
     const stillDesign = await reveal(opened.page, region.design.selector, "design");
-    const stillApp = await reveal(page, region.app.selector, "app");
+    // Match the standalone gate's explicit center reveal for edge-aligned cards.
+    const centered = region.app.setup?.some(step => step.action === "reveal" && step.center === true &&
+      (!step.viewport || step.viewport === viewport));
+    const stillApp = centered ? await reveal(page, region.app.selector, "app", { center: true })
+      : await reveal(page, region.app.selector, "app");
     const result = await measure({ designPage: opened.page, appPage: page, region, viewport, fixture,
       designReadySelector: stateFrame });
     await stillDesign();
