@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createScriptWriter, textEdit, undoTitle } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 
+import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
+
 const projectId = "11111111-2222-4333-8444-555555555555";
 const row = (id, text) => ({ id, type: "narration", state: "active", text });
 const doc = (...rows) => ({ projectId, activeDraft: { blocks: rows } });
@@ -206,4 +208,28 @@ test("restore refuses an unacknowledged failed save", async () => {
   const state = w.read();
   assert.equal(state.save, "failed");
   assert.equal(w.beginRestore({ projectId, documentId: document.id, revision: state.revision, digest: state.digest }, {}), false);
+});
+
+test("restore admission refuses IME composition and unfinished redraw", async () => {
+  const state = { document: {}, writable: true, undo: [], redo: [] };
+  let admitted = 0, finishRedraw, startRedraw;
+  const entered = new Promise(resolve => { startRedraw = resolve; });
+  const edits = createEdits({ document: {}, status: {}, remount: () => {
+    startRedraw();
+    return new Promise(resolve => { finishRedraw = resolve; });
+  } });
+  edits.attach({ read: () => state, beginRestore: () => { admitted++; return true; },
+    action: async () => ({ ok: true }) });
+  edits.composition(true);
+  assert.equal(edits.beginRestore({}, {}), false);
+  assert.equal(admitted, 0);
+  edits.composition(false);
+  const action = edits.action({}, "redraw");
+  await entered;
+  assert.equal(edits.beginRestore({}, {}), false);
+  assert.equal(admitted, 0);
+  finishRedraw();
+  await action;
+  assert.equal(edits.beginRestore({}, {}), true);
+  assert.equal(admitted, 1);
 });

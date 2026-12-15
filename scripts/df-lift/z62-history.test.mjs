@@ -1,3 +1,4 @@
+/* global URLSearchParams, AbortController, AbortSignal */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { requestedFloat, mountZ70 } from "../../packages/project-service-host/browser/next/z70-dark-panel.js";

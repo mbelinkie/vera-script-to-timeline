@@ -1,4 +1,4 @@
-/* global document */
+/* global document, URL, structuredClone */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import path from "node:path";

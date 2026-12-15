@@ -1,3 +1,4 @@
+/* global URL */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadFidelityInputs, VIEWPORTS } from "../visual-fidelity.mjs";

@@ -1,3 +1,4 @@
+/* global URLSearchParams, URL, setImmediate */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import region, { mountZ62 } from "../../packages/project-service-host/browser/next/97-z62-history.region.js";

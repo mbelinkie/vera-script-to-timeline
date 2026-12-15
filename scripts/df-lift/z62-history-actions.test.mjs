@@ -1,3 +1,4 @@
+/* global AbortController, structuredClone */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { comparisonBasis, savedBasis, checkpointIntent, matchesCheckpointReceipt,

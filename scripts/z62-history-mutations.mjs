@@ -61,6 +61,10 @@ const cases = [
   // conjunct alone can be distinguished by a reachable writer state.
   unit(writer, "queued || saving || dirty || pending || failure) return false;", "queued || saving || dirty) return false;",
     "z50-script-writer", "restore refuses an unacknowledged"),
+  unit(next + "z50-typing.js", "!composing && !redraws && !!writer?.beginRestore(basis, token)", "!redraws && !!writer?.beginRestore(basis, token)",
+    "z50-script-writer", "restore admission refuses IME"),
+  unit(next + "z50-typing.js", "!composing && !redraws && !!writer?.beginRestore(basis, token)", "!composing && !!writer?.beginRestore(basis, token)",
+    "z50-script-writer", "restore admission refuses IME"),
   server(host + "authoring.ts",
     'if (!trustedAccountBrowser && (startsSession || !matchesProof(request.headers.get("x-vera-session"), browserProof)))',
     'if (!restoreRoute && !trustedAccountBrowser && (startsSession || !matchesProof(request.headers.get("x-vera-session"), browserProof)))',
