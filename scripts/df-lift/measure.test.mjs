@@ -111,6 +111,10 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(shown.length, 1, r.id);
       assert.equal(shown[0].open, !r.id.endsWith(".report-tip.default"), r.id);
       assert.equal(typeof plan.restore, "function");
+    } else if (r.id.startsWith("s03.dfz-z43-library.")) {
+      assert.equal(typeof plan.setup, "function");
+      assert.equal(typeof plan.restore, "function");
+      assert.match(plan.label, /authorized seed read variant/);
     } else if (["s03.dfz-z10.gear-tip.default", "s03.dfz-z10.na-tip.research"].includes(r.id)) {
       // DF-10: row 1's own tooltips are reached by hovering the control, as the state book does.
       const hovered = [], moved = [];
