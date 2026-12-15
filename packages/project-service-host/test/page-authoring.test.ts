@@ -1,7 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { PNG } from "pngjs";
 import { expect, it, vi } from "vitest";
 import { createPage } from "@vera/contracts/page-revision";
-import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { LeaseAssignment, LeaseProof, PublicPageCaptureProvenanceV1, StagedObjectDescriptor } from "@vera/contracts";
+import type { DocumentView, PageForwardCommand } from "@vera/project-documents";
+import { applyPublicCaptureMigration, CAPTURE_PROFILE_V2, CapabilitySigner, CaptureService,
+  CaptureServiceError, captureConfigurationVersionId, canonicalJson, type JsonValue, MemoryImmutableObjectStore,
+  OUTPUT_HEIGHT, OUTPUT_WIDTH, PooledCaptureDatabase, readPinnedLocalCapture, RestrictedRequestCipher, sha256 } from "@vera/public-page-capture";
+import type { PageAuthoringInfrastructure } from "../src/page-authoring.js";
+import type { LocalPageCaptureIdentityV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { accountFixture } from "./account-fixture.js";
 
 it("routes strict Page commands through authenticated account host and verifies actual Research raster bytes", async () => {
@@ -57,3 +65,318 @@ it("routes strict Page commands through authenticated account host and verifies 
     expect((await post("editor", input)).status).toBe(403);
   } finally { await h.stop(); }
 }, 90_000);
+
+// Synthetic external observation, real lease/staging/commit and immutable raster verification.
+const FIXTURE = JSON.parse(readFileSync(new URL(
+  "../../../tests/data/issue_39_public_page_capture/provenance-revision-observation.json", import.meta.url), "utf8")) as PublicPageCaptureProvenanceV1;
+function raster(red = 255): Buffer {
+  const png = new PNG({ width: OUTPUT_WIDTH, height: OUTPUT_HEIGHT, colorType: 6 });
+  png.data.fill(255);
+  png.data[0] = red;
+  return PNG.sync.write(png, { colorType: 6 });
+}
+
+function proof(assignment: LeaseAssignment, attemptId: string | null, workerId: string): LeaseProof {
+  return {
+    workerInstallationId: workerId,
+    jobId: assignment.jobId,
+    leaseId: assignment.leaseId,
+    leaseEpoch: assignment.leaseEpoch,
+    attemptId,
+    leaseCapability: assignment.leaseCapability,
+  };
+}
+
+function provenanceBytes(
+  assignment: LeaseAssignment,
+  attemptId: string,
+  revisionId: string,
+  rasterBytes: Buffer,
+  workerId: string,
+): Buffer {
+  const value = structuredClone(FIXTURE);
+  value.identity = {
+    projectId: assignment.projectId,
+    captureId: assignment.captureId,
+    configurationVersionId: captureConfigurationVersionId(
+      assignment.projectId,
+      assignment.captureId,
+      assignment.configurationVersion,
+    ),
+    jobId: assignment.jobId,
+    leaseEpoch: assignment.leaseEpoch,
+    attemptId,
+    revisionId,
+  };
+  value.request.captureProfileId = "vera-public-page-capture-v2";
+  value.request.settingsDigest = assignment.settingsDigest;
+  value.request.captureProfileDigest = assignment.profile.profileDigest;
+  value.runtime.installationId = workerId;
+  value.output!.raster = {
+    artifactId: randomUUID(),
+    digest: sha256(rasterBytes),
+    byteLength: rasterBytes.byteLength,
+    mediaType: "image/png",
+  };
+  value.output!.width = OUTPUT_WIDTH as 3840;
+  value.output!.height = OUTPUT_HEIGHT as 2160;
+  value.output!.capturedRegion = {
+    x: 0,
+    y: 0,
+    width: OUTPUT_WIDTH,
+    height: OUTPUT_HEIGHT,
+  };
+  value.honesty.warnings = [];
+  value.honesty.classification = "complete";
+  value.honesty.partialReason = null;
+  if (value.change) value.change.reviewRequired = false;
+  return Buffer.from(canonicalJson(value as unknown as JsonValue), "utf8");
+}
+
+async function stageForCommit(
+  service: CaptureService,
+  rasterBytes: Buffer,
+  workerId: string,
+  jobId: string,
+): Promise<{
+  readonly assignment: LeaseAssignment;
+  readonly proof: LeaseProof;
+  readonly request: Parameters<CaptureService["commitAttempt"]>[0];
+}> {
+  const claimed = await service.claimLease({
+    schemaVersion: "public-page-capture-worker/v1",
+    messageType: "claim_lease",
+    clientRequestId: randomUUID(),
+    workerInstallationId: workerId,
+    supportedProfileDigests: [CAPTURE_PROFILE_V2.profileDigest],
+  });
+  expect(claimed.assignment.jobId).toBe(jobId);
+  const started = await service.startAttempt({
+    schemaVersion: "public-page-capture-worker/v1",
+    messageType: "start_attempt",
+    clientRequestId: randomUUID(),
+    lease: proof(claimed.assignment, null, workerId),
+    cleanProfileId: randomUUID(),
+    browserBuild: "chromium-test-1",
+    adapterVersion: CAPTURE_PROFILE_V2.adapterVersion,
+    securityPolicyVersion: CAPTURE_PROFILE_V2.securityPolicyVersion,
+  });
+  const lease = proof(claimed.assignment, started.attemptId, workerId);
+  const grants = await service.requestStagingGrants({
+    schemaVersion: "public-page-capture-worker/v1",
+    messageType: "request_staging_grants",
+    clientRequestId: randomUUID(),
+    lease,
+    purposes: ["raster", "provenance"],
+  });
+  const stagedRaster = await service.stageObject(
+    grants.grants[0].rawGrant,
+    workerId,
+    rasterBytes,
+  );
+  const revisionId = randomUUID();
+  const stagedProvenance = await service.stageObject(
+    grants.grants[1].rawGrant,
+    workerId,
+    provenanceBytes(
+      claimed.assignment,
+      started.attemptId,
+      revisionId,
+      rasterBytes,
+      workerId,
+    ),
+  );
+  const rasterDescriptor: StagedObjectDescriptor = {
+    stagingObjectId: stagedRaster.stagingObjectId,
+    grantId: stagedRaster.grantId,
+    purpose: "raster",
+    digest: stagedRaster.digest,
+    byteLength: stagedRaster.byteLength,
+    mimeType: "image/png",
+    width: OUTPUT_WIDTH,
+    height: OUTPUT_HEIGHT,
+    encoding: "png",
+    color: "srgb",
+    alpha: "opaque",
+  };
+  const provenanceDescriptor: StagedObjectDescriptor = {
+    stagingObjectId: stagedProvenance.stagingObjectId,
+    grantId: stagedProvenance.grantId,
+    purpose: "provenance",
+    digest: stagedProvenance.digest,
+    byteLength: stagedProvenance.byteLength,
+    mimeType: "application/json",
+    encoding: "json",
+  };
+  const request: Parameters<CaptureService["commitAttempt"]>[0] = {
+    schemaVersion: "public-page-capture-worker/v1",
+    messageType: "commit_attempt",
+    clientRequestId: randomUUID(),
+    lease,
+    commitNonce: claimed.assignment.commitNonce,
+    raster: rasterDescriptor,
+    provenanceObject: provenanceDescriptor,
+    warningCodes: [],
+    reviewClassification: "ready",
+  };
+  return { assignment: claimed.assignment, proof: lease, request };
+}
+
+it("acquires, previews and places a local URL, then explicitly switches recapture and undoes across reload", async () => {
+  const infrastructure: PageAuthoringInfrastructure = {};
+  const h = await accountFixture(false, undefined, undefined, undefined, undefined, infrastructure);
+  try {
+    await applyPublicCaptureMigration(h.db);
+    await h.db.query("UPDATE public_page_capture_settings SET enabled=true WHERE setting_name='public_page_capture_execution'");
+    const workerId = randomUUID(), occurrenceId = randomUUID(), siblingId = randomUUID();
+    const document = structuredClone(h.document);
+    for (const id of [occurrenceId, siblingId]) {
+      document.activeDraft.blocks.push({ type: "visual_only", id: randomUUID(), orderKey: id === occurrenceId ? "zzzy" : "zzzz", version: 1,
+        payload: { kind: "visual", payloadId: id, pictureKind: "capture", audioPolicy: "mute", framingPolicy: "contain",
+          source: { kind: "url", url: "https://capture.example.org/story?edition=public" } },
+        visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 } });
+    }
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: 0, clientMutationId: randomUUID(), document });
+    // Synthetic reference authority recognizes actual saved fixture snapshots,
+    // including historical versions required for Undo. Authorization is real.
+    const known = new Map<string, ScriptDocumentV2>();
+    const saved = async () => {
+      const head = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      known.set(head.document.liveContentHash, head.document);
+      return head;
+    };
+    const service = new CaptureService({
+      authorization: h.auth, database: new PooledCaptureDatabase(h.pool),
+      objects: new MemoryImmutableObjectStore(), capabilities: new CapabilitySigner(Buffer.alloc(32, 2)),
+      cipher: new RestrictedRequestCipher(Buffer.alloc(32, 1)), denialFingerprintKey: Buffer.alloc(32, 3),
+      workerAuthorization: { authorize: id => id === workerId ? Promise.resolve() : Promise.reject(new Error("Unknown worker")) },
+      references: { validate: (project, reference) => {
+        const snapshot = known.get(reference.resourceVersionDigest);
+        if (project !== h.projectId || reference.projectId !== project || reference.kind !== "draft_occurrence" ||
+            snapshot?.id !== reference.resourceId ||
+            !snapshot.activeDraft.blocks.some(b => b.type === "visual_only" && b.payload.payloadId === reference.occurrenceId))
+          return Promise.reject(new CaptureServiceError("resource_not_found", "Unknown fixture reference"));
+        return Promise.resolve();
+      } },
+      now: () => new Date("2026-09-08T16:00:05.000Z"),
+    });
+    infrastructure.capture = service;
+    const initial = await saved();
+    const writeSessionId = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
+    const base = `/authoring/projects/${h.projectId}/document`;
+    const post = (route: string, head: DocumentView, command: unknown, who = "editor", clientMutationId?: string) =>
+      h.request(`${base}/page-authoring/${route}`, who, { method: "POST",
+        headers: { "content-type": "application/json", "x-vera-write-session": writeSessionId },
+        body: JSON.stringify({ occurrenceId, expectedRevision: head.revision, expectedDigest: head.digest, command, ...(clientMutationId && { clientMutationId }) }) });
+    const acquire = { kind: "acquire", commandId: randomUUID(), url: "https://capture.example.org/story?edition=public",
+      regionIntent: { kind: "full_viewport" } };
+    const denied = await post("acquire", initial, { ...acquire, commandId: randomUUID(), url: "http://127.0.0.1/private" });
+    expect(denied.status).toBe(400);
+    expect(await denied.json()).toMatchObject({ operationCode: "capture_request_denied" });
+    expect((await post("acquire", initial, acquire, "viewer")).status).toBe(403);
+    expect((await post("acquire", initial, acquire, "outsider")).status).toBe(403);
+    // Exercise error mapping at the injected capture-service boundary. The
+    // real queue accepts work independently of worker availability.
+    const fault = vi.spyOn(service, "requestCaptureJob").mockRejectedValueOnce(
+      new CaptureServiceError("capture_worker_unavailable", "Unavailable", true));
+    const unavailable = await post("acquire", initial, acquire);
+    fault.mockRestore();
+    expect(unavailable.status).toBe(503);
+    expect(await unavailable.json()).toMatchObject({ error: "service_unavailable", operationCode: "capture_worker_unavailable" });
+    expect(await saved()).toEqual(initial);
+    const response = await post("acquire", initial, acquire);
+    expect(response.status).toBe(200);
+    const job = await response.json() as { jobId: string; captureId: string; state: string };
+    expect(job.state).toBe("queued");
+    const replay = await post("acquire", initial, acquire);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toMatchObject({ jobId: job.jobId, captureId: job.captureId });
+    const queued = await post("job", initial, { kind: "job", jobId: job.jobId });
+    expect(queued.status).toBe(200);
+    expect(await queued.json()).toMatchObject({ state: "queued", revisionId: null });
+    expect((await post("preview", initial, { kind: "preview", jobId: job.jobId })).status).not.toBe(200);
+    const publish = async (jobId: string, red: number) => {
+      const bytes = raster(red);
+      const staged = await stageForCommit(service, bytes, workerId, jobId);
+      return { revision: (await service.commitAttempt(staged.request)).revision, bytes };
+    };
+    const first = await publish(job.jobId, 255);
+    const preview = async (head: DocumentView, jobId: string, published: typeof first) => {
+      const status = await post("job", head, { kind: "job", jobId });
+      expect(status.status).toBe(200);
+      expect(await status.json()).toMatchObject({ state: "committed_ready", revisionId: published.revision.revisionId });
+      const result = await post("preview", head, { kind: "preview", jobId });
+      expect(result.status).toBe(200);
+      const candidate = await result.json() as { identity: LocalPageCaptureIdentityV2; rasterBase64: string;
+        expectedPreviousSelectionId: string | null; captureRowVersion: number };
+      expect(candidate.identity).toMatchObject({ projectId: h.projectId, captureId: job.captureId,
+        revisionId: published.revision.revisionId, rasterDigest: sha256(published.bytes), profileVersion: 2, status: "ready" });
+      expect(Buffer.from(candidate.rasterBase64, "base64").equals(published.bytes)).toBe(true);
+      return candidate;
+    };
+    const one = await preview(initial, job.jobId, first);
+    expect(await saved()).toEqual(initial);
+    const command = (jobId: string, candidate: typeof one): Extract<PageForwardCommand, { kind: "insert_local" }> => ({
+      kind: "insert_local", jobId, revisionId: candidate.identity.revisionId, rasterDigest: candidate.identity.rasterDigest,
+      expectedPreviousSelectionId: candidate.expectedPreviousSelectionId, acknowledgeWarnings: false,
+      framing: { startPercent: 0, endPercent: 100, target: { kind: "auto" } },
+    });
+    const insert = command(job.jobId, one);
+    const placed = await post("operations", initial, insert, "editor", randomUUID());
+    expect(placed.status).toBe(200);
+    const afterFirst = await saved();
+    const payload = (head: DocumentView, id: string) => {
+      const block = head.document.activeDraft.blocks.find(b => b.type === "visual_only" && b.payload.payloadId === id);
+      if (block?.type !== "visual_only") throw new Error("Missing test occurrence");
+      return block.payload;
+    };
+    const identity = (head: DocumentView) => {
+      const source = payload(head, occurrenceId).source;
+      if (source.kind !== "capture_revision" || !source.identity) throw new Error("Missing pinned capture");
+      return source.identity;
+    };
+    expect(identity(afterFirst)).toMatchObject(one.identity);
+    expect(payload(afterFirst, siblingId)).toEqual(payload(initial, siblingId));
+    const reload = async (expected: DocumentView) => {
+      await h.restart();
+      const response = await h.request(base, "editor");
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ revision: expected.revision, document: expected.document });
+    };
+    await reload(afterFirst);
+    const refresh = await post("acquire", afterFirst, { kind: "refresh", commandId: randomUUID(),
+      captureId: job.captureId, expectedCaptureRowVersion: one.captureRowVersion });
+    expect(refresh.status).toBe(200);
+    const secondJob = await refresh.json() as { jobId: string; captureId: string };
+    expect(secondJob.captureId).toBe(job.captureId);
+    expect(secondJob.jobId).not.toBe(job.jobId);
+    const second = await publish(secondJob.jobId, 64);
+    const two = await preview(afterFirst, secondJob.jobId, second);
+    expect(two.identity.revisionId).not.toBe(one.identity.revisionId);
+    expect(two.identity.rasterDigest).not.toBe(one.identity.rasterDigest);
+    expect(await saved()).toEqual(afterFirst);
+    const switchCommand = command(secondJob.jobId, two);
+    const mutationId = randomUUID();
+    expect((await post("operations", afterFirst, { ...switchCommand, rasterDigest: one.identity.rasterDigest }, "editor", randomUUID())).status).toBe(409);
+    expect(await saved()).toEqual(afterFirst);
+    const switched = await post("operations", afterFirst, switchCommand, "editor", mutationId);
+    expect(switched.status).toBe(200);
+    const afterSecond = await saved();
+    expect(identity(afterSecond)).toMatchObject(two.identity);
+    expect(payload(afterSecond, siblingId)).toEqual(payload(initial, siblingId));
+    const replaySwitch = await post("operations", afterFirst, switchCommand, "editor", mutationId);
+    expect(replaySwitch.status).toBe(200);
+    expect(await saved()).toEqual(afterSecond);
+    const undo = { kind: "undo", originalRevision: afterFirst.revision,
+      originalMutationId: mutationId, originalCommand: switchCommand };
+    expect((await post("operations", afterSecond, undo, "editor", randomUUID())).status).toBe(200);
+    const restored = await saved();
+    expect(identity(restored)).toEqual(identity(afterFirst));
+    expect(payload(restored, siblingId)).toEqual(payload(initial, siblingId));
+    const ref = { projectId: h.projectId, kind: "draft_occurrence" as const, resourceId: restored.document.id,
+      resourceVersionDigest: restored.document.liveContentHash, occurrenceId };
+    expect((await readPinnedLocalCapture(service, identity(restored), ref, h.actors.editor!)).equals(first.bytes)).toBe(true);
+    expect((await readPinnedLocalCapture(service, identity(afterSecond), ref, h.actors.editor!)).equals(second.bytes)).toBe(true);
+    await reload(restored);
+  } finally { await h.stop(); }
+}, 120_000);

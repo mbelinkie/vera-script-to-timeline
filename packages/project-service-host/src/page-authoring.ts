@@ -21,6 +21,8 @@ async function checked<T>(work: () => Promise<T>): Promise<T> {
       if (error.status === 401 || error.status === 403) throw new ProjectAuthError("action_not_allowed", 403);
       if (error.status === 404) throw new ProjectDocumentError("not_found", 404, { operationCode: code });
       if (error.status === 409) throw new ProjectDocumentError("version_conflict", 409, { operationCode: code });
+      if (error instanceof CaptureServiceError && error.code === "capture_worker_unavailable")
+        throw new ProjectDocumentError("service_unavailable", 503, { operationCode: code });
       if (error.status === 400 || error.status === 422 || error.status === 413)
         throw new ProjectDocumentError("invalid_request", 400, { operationCode: code });
     }
