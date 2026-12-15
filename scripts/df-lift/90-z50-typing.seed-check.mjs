@@ -59,35 +59,58 @@ const caretAt = (next, rowId, offset) => next.evaluate(async ([rowId, offset]) =
 const focusedRow = next => next.evaluate(() => document.activeElement?.getAttribute("data-prose"));
 const rowIds = head => head.document.activeDraft.blocks.map(block => block.id);
 
+export async function typeDuringHeldSplit(next, timeoutMs = 30_000) {
+  let release, observe, timeout;
+  const held = new Promise(resolve => { release = resolve; });
+  const observed = new Promise(resolve => { observe = resolve; });
+  let released = false;
+  const pattern = "**/authoring/command";
+  const handled = new WeakSet();
+  const handlers = [];
+  const delaySplit = route => {
+    if (handled.has(route)) return;
+    handled.add(route);
+    const task = (async () => {
+      if (route.request().method() === "POST" && route.request().postDataJSON().command?.kind === "split_row") {
+        // The route itself is the observation: a separate request event may
+        // not be delivered while the request is intercepted.
+        observe();
+        if (!released) await held;
+      }
+      await route.continue();
+    })();
+    handlers.push(task);
+    return task;
+  };
+  await next.route(pattern, delaySplit);
+  try {
+    await next.keyboard.press("Tab");
+    await Promise.race([observed, new Promise((_, reject) => {
+      timeout = setTimeout(() => reject(new Error("Z50 split_row POST was not intercepted after Tab")), timeoutMs);
+    })]);
+    await next.keyboard.type("q");
+    return true;
+  } finally {
+    clearTimeout(timeout);
+    released = true;
+    release();
+    // Do not let unroute take over a route whose continuation is still pending.
+    // Drain even if a handler fails, and never suppress its error.
+    const results = await Promise.allSettled(handlers);
+    await next.unroute(pattern, delaySplit);
+    const failed = results.find(result => result.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+}
+
 // Hold the actual structural POST until the following native key has arrived.
 // Waiting for a new revision or new focus before typing would hide the race.
 async function rapidWriting(next, page, copyId, row, original) {
   const at = row.tokens[2].startOffset;
   const index = rowIds(original).indexOf(row.id);
   const suffix = row.text.slice(at);
-  let release;
-  const held = new Promise(resolve => { release = resolve; });
-  let intercepted = false;
-  const pattern = "**/authoring/command";
-  const delaySplit = async route => {
-    if (route.request().method() === "POST" && route.request().postDataJSON().command?.kind === "split_row") {
-      intercepted = true;
-      await held;
-    }
-    await route.continue();
-  };
   await caretAt(next, row.id, at);
-  await next.route(pattern, delaySplit);
-  try {
-    const request = next.waitForRequest(request => request.url().endsWith("/authoring/command") &&
-      request.method() === "POST" && request.postDataJSON().command?.kind === "split_row");
-    await next.keyboard.press("Tab");
-    await request;
-    await next.keyboard.type("q");
-  } finally {
-    release();
-    await next.unroute(pattern, delaySplit);
-  }
+  const intercepted = await typeDuringHeldSplit(next);
   await next.waitForFunction(({ index, suffix, length }) => {
     const state = globalThis.z50Edits();
     const rows = state.document.activeDraft.blocks;

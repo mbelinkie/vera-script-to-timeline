@@ -301,3 +301,83 @@ test("refused ordinary input remains copyable and does not restore focus to a st
   assert.equal(edits.hasRetainedInput(), true);
   assert.match(status.textContent, /attempted/u);
 });
+
+// Simulate a route being intercepted before Playwright publishes the request,
+// and unroute taking ownership of a handler that has not yet completed.
+function splitRoutePage({ publishRequest = false, typeError = null, sendSplit = true, duplicateRoute = false } = {}) {
+  let handler, requestResolve, pending, handled = false, routeError;
+  const calls = [];
+  const request = { method: () => "POST", url: () => "http://local/authoring/command",
+    postDataJSON: () => ({ command: { kind: "split_row" } }) };
+  const route = { request: () => request, continue: async () => {
+    if (handled) throw new Error("Route is already handled!");
+    await new Promise(resolve => setImmediate(resolve));
+    if (handled) throw new Error("Route was taken over before continuation completed!");
+    handled = true;
+    calls.push("continue");
+  } };
+  const page = {
+    route: async (_pattern, fn) => { handler = fn; },
+    waitForRequest: () => publishRequest ? new Promise(resolve => { requestResolve = resolve; })
+      : new Promise((_, reject) => setImmediate(() => reject(new Error("request event not published while held")))),
+    unroute: async (_pattern, fn) => {
+      assert.equal(fn, handler);
+      calls.push("unroute");
+      if (pending && !handled) handled = true;
+    },
+    keyboard: {
+      press: async key => {
+        assert.equal(key, "Tab");
+        calls.push("Tab");
+        if (sendSplit) {
+          const tasks = [handler(route)];
+          if (duplicateRoute) tasks.push(handler(route));
+          pending = Promise.all(tasks).catch(error => { routeError = error; });
+          requestResolve?.(request);
+        }
+      },
+      type: async key => {
+        assert.equal(key, "q");
+        assert.equal(handled, false, "the split must still be held when typing");
+        calls.push("q");
+        if (typeError) throw typeError;
+      },
+    },
+  };
+  return { page, calls, finished: async () => { await pending; assert.equal(routeError, undefined); } };
+}
+
+test("rapid-writing seed observes the actual held route and drains it before removal", async () => {
+  const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
+  const s = splitRoutePage();
+  assert.equal(await typeDuringHeldSplit(s.page), true);
+  await s.finished();
+  assert.deepEqual(s.calls, ["Tab", "q", "continue", "unroute"]);
+});
+
+test("rapid-writing seed releases and drains the held route even when typing fails", async () => {
+  const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
+  const error = new Error("keyboard failed");
+  const s = splitRoutePage({ publishRequest: true, typeError: error });
+  await assert.rejects(typeDuringHeldSplit(s.page), error);
+  await s.finished();
+  assert.deepEqual(s.calls, ["Tab", "q", "continue", "unroute"]);
+});
+
+
+test("rapid-writing seed times out without typing when no structural POST arrives", async () => {
+  const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
+  const s = splitRoutePage({ sendSplit: false });
+  await assert.rejects(typeDuringHeldSplit(s.page, 5), /split_row POST was not intercepted/);
+  await s.finished();
+  assert.deepEqual(s.calls, ["Tab", "unroute"]);
+});
+
+
+test("rapid-writing seed never continues the same intercepted route twice", async () => {
+  const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
+  const s = splitRoutePage({ duplicateRoute: true });
+  assert.equal(await typeDuringHeldSplit(s.page), true);
+  await s.finished();
+  assert.deepEqual(s.calls, ["Tab", "q", "continue", "unroute"]);
+});
