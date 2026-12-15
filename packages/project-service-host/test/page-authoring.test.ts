@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { createPage } from "@vera/contracts/page-revision";
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { accountFixture } from "./account-fixture.js";
 
 it("routes strict Page commands through authenticated account host and verifies actual Research raster bytes", async () => {
@@ -43,13 +44,14 @@ it("routes strict Page commands through authenticated account host and verifies 
     await h.restart();
     const reloaded = await h.request(`/authoring/projects/${h.projectId}/document`, "editor");
     expect(reloaded.status).toBe(200);
-    expect(await reloaded.json()).toMatchObject({ revision: before.revision + 1, document: {
-      activeDraft: { blocks: expect.arrayContaining([expect.objectContaining({ payload: expect.objectContaining({
-        payloadId: occurrenceId, source: { kind: "research_page_revision", researchProjectId, sourceId, pageId,
-          revision: revision.revision, revisionHash: revision.revisionHash, captureId: revision.capture.captureId,
-          rasterDigest: revision.capture.rasterDigest, width: 1, height: 1 },
-        pageFraming: input.command.framing,
-      }) })]) },
+    const saved = await reloaded.json() as { revision: number; document: ScriptDocumentV2 };
+    expect(saved.revision).toBe(before.revision + 1);
+    const block = saved.document.activeDraft.blocks.find(b => b.type === "visual_only" && b.payload.payloadId === occurrenceId);
+    expect(block).toMatchObject({ payload: {
+      payloadId: occurrenceId, source: { kind: "research_page_revision", researchProjectId, sourceId, pageId,
+        revision: revision.revision, revisionHash: revision.revisionHash, captureId: revision.capture.captureId,
+        rasterDigest: revision.capture.rasterDigest, width: 1, height: 1 },
+      pageFraming: input.command.framing,
     } });
     await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.editor!.principalId, "viewer");
     expect((await post("editor", input)).status).toBe(403);

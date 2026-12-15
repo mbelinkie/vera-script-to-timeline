@@ -180,6 +180,16 @@ it("CAS switches one Page, preserves historical/sibling pins, rejects bypass, an
     expect((await post("/operations", { ...operation, command: { ...operation.command,
       target: { ...key(second), revisionHash: hash("f") } } })).status).not.toBe(200);
     expect((await post("/operations", { ...operation, expectedDigest: hash("a") })).status).toBe(409);
+    // Current actor authorization is also checked at the locked storage seam.
+    const { writeSessionId: _lease, ...withoutLease } = operation;
+    void _lease;
+    await expect(h.service.applyPageOperation(projectId, h.viewer, withoutLease,
+      { current: first, target: second })).rejects.toMatchObject({ status: 403 });
+    expect(await head()).toEqual(before);
+    // A stale digest must also fail at the locked storage seam after preflight.
+    await expect(h.service.applyPageOperation(projectId, h.editor, { ...operation,
+      expectedDigest: hash("a") }, { current: first, target: second })).rejects.toMatchObject({ status: 409 });
+    expect(await head()).toEqual(before);
     const comparison = await post("/compare", { occurrenceId: operation.occurrenceId, expectedRevision: before.revision,
       expectedDigest: before.digest, writeSessionId: lease, target: key(second) });
     expect(comparison.status).toBe(200);
