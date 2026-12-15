@@ -196,9 +196,14 @@ export default {
     await next.locator("#next-footer .z50-foot-note").waitFor({ state: "detached" });
     await next.waitForFunction(id => !document.activeElement?.closest?.(`[data-prose="${id}"]`), row.id);
     // Redrawn from the saved document: the typed word has its own token.
-    await next.waitForFunction(id => [...document.querySelectorAll(`[data-prose="${id}"] [data-w]`)].at(-1)?.textContent === "x", row.id, { timeout: 15_000 });
+    const last = head.document.activeDraft.blocks.find(block => block.id === row.id).tokens.at(-1);
+    assert.equal(last.value,"x");
+    await next.waitForFunction(async ({id,last}) => {
+      const { locateWord } = await import("/next/narration-region.js");
+      const point = locateWord(document.querySelector(`[data-prose="${id}"]`),last.id);
+      return point?.node.data.slice(point.offset) === "x";
+    }, {id:row.id,last}, {timeout:15_000});
     assert.equal(await next.locator(`[data-prose="${row.id}"]`).textContent(), row.text + " ahoy\nx");
-    assert.equal(await next.locator(`[data-prose="${row.id}"] [data-w]`).last().textContent(), "x");
 
     // Undo from the button: "x" goes; focus stays on Undo, which now names the break.
     await next.locator("#next-z11-row2 [data-undo]").click();

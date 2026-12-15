@@ -16,6 +16,8 @@ import { pathToFileURL, URL } from "node:url";
 
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
+import { selectText } from "./df-lift/select-text.mjs";
+import { revealWhole } from "./df-lift/measure-region.mjs";
 
 import {
   REPOSITORY_ROOT,
@@ -161,16 +163,16 @@ async function startAppHost() {
  * callback hands the gate the origin, the project and the enrolled browser storage, then holds the
  * host open until stop().
  */
-export async function startSeededApp(seedRun) {
+export async function startSeededApp(seedRun, { viewer: wantViewer = false } = {}) {
   const run = seedRun ?? (await import("./df-lift/measure-seed.mjs")).withSeed;
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   let opened;
   const ready = new Promise((resolve, reject) => { opened = { resolve, reject }; });
-  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account }) => {
-    opened.resolve({ origin, projectId, account, revision: saved.revision, storageState: await page.context().storageState() });
+  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account, viewer }) => {
+    opened.resolve({ origin, projectId, account, viewer, saved, revision: saved.revision, storageState: await page.context().storageState() });
     await held;
-  })).then(() => opened.reject(new Error("the seed finished without opening the project")),
+  }, { viewer: wantViewer })).then(() => opened.reject(new Error("the seed finished without opening the project")),
     (error) => opened.reject(error));
   const app = await ready;
   return { ...app, stop: async () => { release(); await finished; } };
@@ -193,17 +195,17 @@ export function nextProjectUrl(app, query = {}) {
  * How /next/ reaches a region's state: the same df-lift state hooks `node scripts/df-lift/measure.mjs`
  * uses (scripts/df-lift/*.measure-state.mjs). Null when the seeded project cannot reach it, with the reason.
  */
-export async function nextStatePlan(region, hooks) {
+export async function nextStatePlan(region, hooks, session) {
   const { discoverStateHooks, resolveState, unreachableReason } = await import("./df-lift/measure-region.mjs");
-  const plan = resolveState(region, hooks ?? await discoverStateHooks());
+  const plan = resolveState(region, hooks ?? await discoverStateHooks(), session);
   return plan ? { plan } : { plan: null, reason: unreachableReason(region) ??
     `the seeded /next/ cannot reach state ${region.state ?? "(none)"} yet (no df-lift state hook)` };
 }
 
 // State resolution is part of the app capture, not a group-level prerequisite.
-export async function captureRegionApp(region, measure, hooks, finalize) {
+export async function captureRegionApp(region, measure, hooks, finalize, sessionForRegion) {
   const result = await captureAppSide(async () => {
-    const nextState = region.app?.state === "next-project" ? await nextStatePlan(region, hooks) : null;
+    const nextState = region.app?.state === "next-project" ? await nextStatePlan(region, hooks, await sessionForRegion?.(region)) : null;
     if (nextState && !nextState.plan) return { measured: false, reason: nextState.reason };
     return measure(nextState?.plan);
   });
@@ -243,7 +245,7 @@ function targetLocator(page, target) {
   return locator.nth(target.nth ?? 0);
 }
 
-async function runStep(page, step, side, viewport) {
+export async function runStep(page, step, side, viewport) {
   if (step.viewport && step.viewport !== viewport) return "skipped";
   const target = side === "design" ? step.design ?? step.target : step.app === undefined ? step.target : step.app;
   if (step.action === "press") {
@@ -251,9 +253,17 @@ async function runStep(page, step, side, viewport) {
     else await page.keyboard.press(step.key);
     return "done";
   }
+  if (step.action === "reveal") {
+    // Native whole-element scroll; do not synthesize keyboard or pointer input.
+    await revealWhole(page, target?.selector, side, { center: step.center === true });
+    return "done";
+  }
   if (!target) return "unmapped";
   const locator = targetLocator(page, target);
-  if (step.action === "click") await locator.click();
+  if (step.action === "select-text") {
+    await selectText(page, locator, step.start, step.end, step.endTarget ? targetLocator(page, step.endTarget) : undefined);
+  }
+  else if (step.action === "click") await locator.click();
   else if (step.action === "hover") await locator.hover();
   else if (step.action === "focus") await locator.focus();
   // A design whose harness picks states from a <select> (TL1104 r2): keys on a
@@ -516,12 +526,35 @@ export async function captureState(page, screenSelector, regions) {
   return { screen, captures };
 }
 
-async function openApp(browser, appStorage, app, region, viewportName, plan) {
-  const viewport = VIEWPORTS[viewportName];
+// Probe the real account before resolving a Viewer state. The actual capture
+// opens a fresh isolated context with that same storage and verifies again.
+export async function viewerCaptureSession(browser, app, region) {
+  const { needsViewer, withViewerSession } = await import("./df-lift/measure-seed.mjs");
+  if (!needsViewer(region) || !app.viewer) return undefined;
+  return withViewerSession(browser, app, ({ role }) => ({ role }));
+}
+
+export async function captureAccount(app, region, plan) {
+  const { needsViewer } = await import("./df-lift/measure-seed.mjs");
+  if (needsViewer(region)) {
+    if (!app.viewer?.storageState || !app.viewer.actorId || app.viewer.origin === app.origin)
+      throw new Error("Viewer capture needs a separate seeded account");
+    if (plan?.signedIn) throw new Error("Viewer capture cannot use the Producer account");
+    return app.viewer;
+  }
   if (plan?.signedIn) {
     if (!app.account) throw new Error("signed-in capture needs the seeded account");
-    appStorage = app.account.storageState;
-    app = { ...app, origin: app.account.origin };
+    return app.account;
+  }
+  return null;
+}
+
+async function openApp(browser, appStorage, app, region, viewportName, plan) {
+  const viewport = VIEWPORTS[viewportName];
+  const account = await captureAccount(app, region, plan);
+  if (account) {
+    appStorage = account.storageState;
+    app = { ...app, origin: account.origin };
   }
   const context = await newAppPageContext(browser, appStorage);
   const page = await context.newPage();
@@ -940,7 +973,8 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       appStorage = await enrollAppStorage(browser, app);
     }
     if (verification.pass && hosts.next) {
-      nextApp = await startSeededApp();
+      const { needsViewer } = await import("./df-lift/measure-seed.mjs");
+      nextApp = await startSeededApp(undefined, { viewer: work.some(({ groups }) => groups.some(group => group.regions.some(needsViewer))) });
       nextStorage = await enrollAppStorage(browser, nextApp);
     }
     for (const { viewportName, groups } of work) {
@@ -1106,7 +1140,13 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
         let appCapture;
         try {
           opened = await openApp(browser, regionStorage, regionApp, region, viewportName, plan);
+          const { needsViewer, assertReceipt } = await import("./df-lift/measure-seed.mjs");
+          if (needsViewer(region)) await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
           appCapture = await captureSide(opened.page, region, "app", viewportName);
+          if (needsViewer(region)) {
+            await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
+            await plan.verify({ page: opened.page, viewport: viewportName });
+          }
         } finally {
           await opened?.context.close().catch(() => undefined);
         }
@@ -1125,7 +1165,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           log: { errors: opened.log.errors },
           evidence: { bytes: appCapture.base.bytes, ...comparison.images },
         };
-      }, undefined, result => writeAppEvidence(regionPath, result));
+      }, undefined, result => writeAppEvidence(regionPath, result), region => viewerCaptureSession(browser, regionApp, region));
       const result = {
         region: region.id,
         kind: region.kind,

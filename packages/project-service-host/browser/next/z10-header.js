@@ -8,6 +8,9 @@ import * as longTitle from "./z10-header-authoring-long-name.generated.js";
 import * as demoted from "./z10-header-other-demoted.generated.js";
 import { headerLabels, headerModel } from "./z10-header-model.js";
 import { createReportController, reportTemplates } from "./z10-report.js";
+import { wireRowTips } from "./z10-row1-tips.js";
+
+import { attachAppearanceGear } from "./highlight-appearance-settings.js";
 
 const templates = {
   "authoring-editor": editor, "authoring-producer": producer,
@@ -132,8 +135,12 @@ export function renderHeader(document, viewport, model, state = headerState(mode
 const reports = new WeakMap();
 /** The mounted header's Report a problem controller (measurement and tests). */
 export function headerReport(host) { return reports.get(host)?.report; }
+/** The live gear attachment, kept separate from synthetic presentation fixtures. */
+export function headerGear(host) { return reports.get(host)?.gear; }
+/** Row tooltip listeners must follow the rendered row, including fixture restoration. */
+export function headerRowTips(host) { return reports.get(host)?.tips; }
 
-export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)")) {
+export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)"), appearanceSettings) {
   const model = headerModel(receipt);
   let entry = reports.get(host);
   if (!entry) {
@@ -145,14 +152,56 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
   }
   entry.receipt = receipt;
   const { report } = entry;
+  let detachGear;
+  const gear = {
+    detach() { detachGear?.(); detachGear = undefined; },
+    attach(wrap) {
+      gear.detach();
+      if (appearanceSettings) detachGear = attachAppearanceGear(wrap, appearanceSettings);
+    },
+  };
+  entry.gear = gear;
+  let unwireTips;
+  const tips = {
+    detach() { unwireTips?.(); unwireTips = undefined; },
+    attach(row, viewport) {
+      tips.detach();
+      unwireTips = wireRowTips({ document: host.ownerDocument, host, row, viewport });
+    },
+  };
+  entry.tips = tips;
   const render = () => {
+    gear.detach();
     const viewport = media.matches ? "1024x768" : "1280x800";
+    tips.detach();
     report.detach();
-    host.replaceChildren(renderHeader(host.ownerDocument, viewport, model));
+    const row = renderHeader(host.ownerDocument, viewport, model);
+    host.replaceChildren(row);
     report.attach(host.querySelector('[data-popwrap="report"]'), viewport);
+    gear.attach(host.querySelector('[data-popwrap="settings"]'));
+    tips.attach(row, viewport);
   };
   render();
   report.start();
   media.addEventListener("change", render);
-  return () => { media.removeEventListener("change", render); report.detach(); host.replaceChildren(); };
+  return () => {
+    media.removeEventListener("change", render);
+    tips.detach();
+    report.detach();
+    gear.detach();
+    host.replaceChildren();
+  };
+}
+
+/**
+ * A real teardown (the page's load-error path), not a remount: end Report a problem
+ * for this host, cancelling any send in flight and releasing its page listeners.
+ */
+export function releaseHeader(host) {
+  const entry = reports.get(host);
+  entry?.tips?.detach();
+  entry?.gear?.detach();
+  entry?.report.dispose();
+  reports.delete(host);
+  host.replaceChildren();
 }
