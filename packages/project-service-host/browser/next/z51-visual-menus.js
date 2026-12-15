@@ -1,3 +1,4 @@
+import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 // DF-51 (#1158): add, change type and delete a visual from S03 r29's menus, as r36
 // carries them. Every menu is r36's one popover ([data-menu-pop], lifted: its box,
 // heading and two item shapes); only its heading and items change (r36 baseVals).
@@ -145,13 +146,17 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }
   }
   let open = null;
   const close = (restore) => {
+    releaseOverlay(document, close);
     if (!open) return;
-    open.node.remove();
-    if (open.trigger.expands) open.trigger.button.setAttribute("aria-expanded", "false");
-    if (restore) open.trigger.button.focus();
+    const { node, trigger } = open;
     open = null;
+    node.remove();
+    if (trigger.expands) trigger.button.setAttribute("aria-expanded", "false");
+    if (restore) trigger.button.focus();
   };
   const show = (trigger, menu, keyboard) => {
+    claimOverlay(document, close);
+    if (open && open.trigger !== trigger && open.trigger.expands) open.trigger.button.setAttribute("aria-expanded", "false");
     open?.node.remove();
     const node = renderMenu(document, viewport(), menu);
     node.style.visibility = "hidden";
@@ -196,9 +201,9 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport }
   // r36 menuKey: arrows, Home and End move between items; Escape closes back to the
   // trigger. Tab leaves the menu and closes it, as a menu does (WAI-ARIA menu button).
   const keydown = (event) => {
-    if (!open) return;
-    if (event.key === "Escape") { event.preventDefault(); close(true); return; }
-    if (event.key === "Tab") { close(false); return; }
+    if (!open || !(open.node.contains(event.target) || open.trigger.button.contains(event.target))) return;
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); return; }
+    if (event.key === "Tab") { close(true); return; }
     if (!/^(ArrowDown|ArrowUp|Home|End)$/u.test(event.key)) return;
     const items = [...open.node.querySelectorAll("[role=menuitem]")];
     event.preventDefault();
