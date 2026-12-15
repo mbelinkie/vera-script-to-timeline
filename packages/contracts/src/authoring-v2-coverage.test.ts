@@ -176,6 +176,33 @@ describe("direct coverage edits", () => {
     expect(slots(next).find(s => s.id === id(201))).toMatchObject({ payload: waiting(201).payload, relation: { kind: "sequential" } });
   });
 
+  it("attaches a separate cutaway sequentially rather than making its parent return twice", () => {
+    const r = row();
+    const original = withSlots(r, [
+      content(r, 200, picture(300)),
+      content(r, 201, picture(301), 2, id(200)),
+      { id: id(205), kind: "return", parentSlotId: id(200), inpoint: anchor(r, 4), version: 1 },
+    ], [waiting(202)]);
+    valid(original);
+    const result = success(attachVisualV2(original, id(202), token(r, 6), token(r, 6)));
+    const next = apply(original, result, id(202));
+    expect(owners(next)).toEqual([id(200), id(200), id(201), id(201), id(200), id(200), id(202), "OC"]);
+    expect(slots(next)[2]).toEqual(slots(original)[2]);
+    expect(slots(next)[3]).toMatchObject({ id: id(202), relation: { kind: "sequential" }, payload: waiting(202).payload });
+    expect(result.unattached).toEqual([]);
+  });
+
+  it("refuses spoken ranges on a wordless row without losing its waiting visual", () => {
+    const r = row(10, []);
+    const original = withSlots(r, [content(r, 200, picture(300))], [waiting(201)]);
+    const before = structuredClone(original);
+    refused(setVisualRangeV2(original, id(200), id(999), id(999)), "RANGE_OUTSIDE_ROW", id(200));
+    refused(attachVisualV2(original, id(201), id(999), id(999)), "RANGE_OUTSIDE_ROW", id(201));
+    const multiple = withSlots(r, [content(r, 200, picture(300)), content(r, 202, picture(302))]);
+    refused(removeVisualV2(multiple, id(200)), "RANGE_SEQUENCE_UNRESOLVED", id(200));
+    expect(original).toEqual(before);
+  });
+
   it("reframes a camera passage and its return, leaving the visual intact", () => {
     const r = { ...row(), unattachedVisuals: [waiting(200)] };
     const placed = apply(r, success(attachVisualV2(r, id(200), token(r, 2), token(r, 4))), id(200));
@@ -431,6 +458,18 @@ describe("reconcileNarrationTextCoverageV2", () => {
     expect(owners(next)).toEqual([id(200), id(200), id(201), id(201), id(201), id(201), id(200), id(200), id(200)]);
     expect(slots(next)[2]).toEqual(slots(original)[2]);
     expect(slots(next)[1]).toEqual(slots(original)[1]);
+  });
+
+  it("keeps newly inserted words immediately before a nested return with the cutaway", () => {
+    const r = row();
+    const original = withSlots(r, [
+      content(r, 200, picture(300)), content(r, 201, picture(301), 2, id(200)),
+      { id: id(205), kind: "return", parentSlotId: id(200), inpoint: anchor(r, 5), version: 1 },
+    ]);
+    valid(original);
+    const next = reconcile(original, splice(original, 5, 0, ["new"]));
+    expect(owners(next)).toEqual([id(200), id(200), id(201), id(201), id(201), id(201), id(200), id(200), id(200)]);
+    expect(slots(next)[2]).toEqual(slots(original)[2]);
   });
 
   it("preserves an On Camera return across an insertion before the cutaway", () => {
