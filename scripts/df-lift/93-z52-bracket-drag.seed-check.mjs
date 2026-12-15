@@ -1,4 +1,4 @@
-/* global document, getComputedStyle */
+/* global NodeFilter, document, getComputedStyle */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { bracketEndpoints } from "../../packages/project-service-host/browser/next/z22-data.js";
@@ -77,7 +77,21 @@ export default {
     assert.ok(row, "the seed has a still bracket over three words");
     const spoken = row.tokens.filter(token => token.spoken !== false);
     const cap = `[data-prose="${row.id}"] [data-z22-cap="start"][data-z22-slot="${bracket.slotId}"]`;
-    const word = i => next.locator(`[data-prose="${row.id}"] [data-w="${spoken[i].id}"]`);
+    const wordCenter = i => next.locator(`[data-prose="${row.id}"]`).evaluate((prose,token) => {
+      const walker = document.createTreeWalker(prose,NodeFilter.SHOW_TEXT);
+      let start = token.startOffset;
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (start >= node.length) { start -= node.length; continue; }
+        const range = document.createRange();
+        range.setStart(node,start);
+        range.setEnd(node,start+token.value.length);
+        if (range.toString() !== token.value) throw new Error("wrong drag target");
+        const box = range.getClientRects()[0];
+        return [box.x+box.width/2, box.y+box.height/2];
+      }
+      throw new Error("no drag target");
+    }, spoken[i]);
     const wash = next.locator(`[data-z52-wash="${bracket.slotId}"]`);
     await next.setViewportSize({ width: 1280, height: 800 });
     await next.goto(origin + "/next/?project=" + copyId);
@@ -93,10 +107,12 @@ export default {
     assert.equal(await wash.count(), 0);
 
     // Drag start and move: the bracket follows the word under the pointer; nothing is saved yet.
+    const paragraph = next.locator(`[data-prose="${row.id}"]`);
+    const beforeDrag = await paragraph.locator("span").count();
     const startAt = await center(next.locator(cap));
     await next.mouse.move(...startAt);
     await next.mouse.down();
-    await next.mouse.move(...await center(word(bracket.startTokenIndex + 1)), { steps: 4 });
+    await next.mouse.move(...await wordCenter(bracket.startTokenIndex + 1), { steps: 4 });
     const index = id => spoken.findIndex(token => token.id === id);
     assert.equal(index(await startWord(next, cap)), bracket.startTokenIndex + 1, JSON.stringify(bracket));
     assert.equal(await wash.count(), 1);
@@ -105,13 +121,14 @@ export default {
     await next.mouse.up();
     assert.equal(await startWord(next, cap), spoken[bracket.startTokenIndex].id);
     assert.deepEqual((await fixture(page, `/authoring/projects/${copyId}/document`)).document, original.document);
+    assert.equal(await paragraph.locator("span").count(), beforeDrag, "Escape restores merged runs");
     assert.equal(await undoTitle(next), "Nothing to undo in this session");
 
     // Drop: one saved set_visual_range, one Undo step.
     await saved(next, async () => {
       await next.mouse.move(...await center(next.locator(cap)));
       await next.mouse.down();
-      await next.mouse.move(...await center(word(bracket.startTokenIndex + 2)), { steps: 4 });
+      await next.mouse.move(...await wordCenter(bracket.startTokenIndex + 2), { steps: 4 });
       await next.mouse.up();
     });
     let head = await fixture(page, `/authoring/projects/${copyId}/document`);
@@ -139,6 +156,54 @@ export default {
     assert.deepEqual(head.document, original.document);
     assert.equal(await undoTitle(next), "Nothing to undo in this session");
     assert.equal(await startWord(next, cap), spoken[bracket.startTokenIndex].id);
+
+    // Typed but not yet redrawn (DF-50 redraws when focus leaves the script): a drag
+    // still lands on the word under the pointer, also past the typed letters in the same run.
+    const typedAfter = spoken[bracket.startTokenIndex + 1];
+    await paragraph.evaluate((prose,token) => {
+      const walker = document.createTreeWalker(prose,NodeFilter.SHOW_TEXT);
+      let at = token.endOffset;
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (at > node.length) { at -= node.length; continue; }
+        prose.focus();
+        document.getSelection().collapse(node,at);
+        return;
+      }
+      throw new Error("no caret target");
+    }, typedAfter);
+    await next.keyboard.type("zq");
+    const typed = await paragraph.textContent();
+    assert.ok(typed.includes(typedAfter.value + "zq"), typed);
+    const shifted = await paragraph.evaluate((prose,value) => {
+      const walker = document.createTreeWalker(prose,NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const node = walker.currentNode, at = node.data.indexOf(value + "zq");
+        if (at < 0) continue;
+        // The next word after the typed letters and the space.
+        const rest = node.data.slice(at + value.length + 2), skip = rest.length - rest.trimStart().length;
+        const word = /^\S+/u.exec(rest.trimStart());
+        if (!word) break;
+        const range = document.createRange();
+        range.setStart(node,at + value.length + 2 + skip);
+        range.setEnd(node,at + value.length + 2 + skip + word[0].length);
+        const box = range.getClientRects()[0];
+        return [box.x+box.width/2, box.y+box.height/2];
+      }
+      return null;
+    }, typedAfter.value);
+    await next.mouse.move(...await center(next.locator(cap)));
+    await next.mouse.down();
+    await next.mouse.move(...await wordCenter(bracket.startTokenIndex + 1), { steps: 4 });
+    assert.equal(index(await startWord(next, cap)), bracket.startTokenIndex + 1, "drag after typing");
+    if (shifted) {
+      await next.mouse.move(...shifted, { steps: 4 });
+      assert.equal(index(await startWord(next, cap)), bracket.startTokenIndex + 2, "drag past typed letters");
+    }
+    await next.keyboard.press("Escape");
+    await next.mouse.up();
+    assert.equal(await startWord(next, cap), spoken[bracket.startTokenIndex].id);
+    assert.equal(await paragraph.textContent(), typed, "Escape keeps the typed letters");
     await next.goto(origin + "/next/?project=" + seed.document.projectId);
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
   },

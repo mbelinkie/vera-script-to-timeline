@@ -30,6 +30,7 @@ import {
 } from "@vera/contracts/research-still-browser-insert";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
+import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
 import { resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
@@ -984,6 +985,7 @@ export function createAuthoringHandler(
     const startsSession = path === "/session" && request.method === "POST";
     const isResearchMedia = path === "/research-media" && request.method === "POST";
     const isResearchOverlap = path === "/research-footage-overlap" && request.method === "POST";
+    const isPriorUse = path === "/research-clip-prior-use" && request.method === "POST";
     const isResearchReplace = path === "/research-replace" && request.method === "POST";
     const isResearchReplaceUndo = path === "/research-replace/undo" && request.method === "POST";
     const isTrim = path === "/research-trim" && request.method === "POST";
@@ -1009,7 +1011,7 @@ export function createAuthoringHandler(
       (BUILD_DISPLAY.test(path) && request.method === "GET" && request.body === null) ||
       (researchRoute && request.method === "GET" && request.body === null));
     if ((!allowed && !isProblemReport && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
-        !isResearchMedia && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isTrim && !isTrimTiming &&
+        !isResearchMedia && !isPriorUse && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||
         (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
@@ -1072,6 +1074,7 @@ export function createAuthoringHandler(
         return researchResponse(503, { error: "research_media_unavailable" });
       }
     }
+    if (isPriorUse) return await handleResearchClipPriorUse(request, research, readSavedHead, authorization);
     if (isResearchOverlap) {
       if (!research) return researchResponse(503, { error: "research_unavailable" });
       // Trimmed occurrences require read-only verification of the exact pinned cut and offset.

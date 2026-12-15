@@ -2829,6 +2829,54 @@
       "note": "DF-10 (#1138) Report a problem panel on the live seeded header; the measurement opens it with the design's state data (typed text, send outcome, offline)."
     },
     {
+      "id": "s03.dfz-z10.gear-tip.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.gear-tooltip",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-gear-tip]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-gear-tip]"
+      },
+      "note": "DF-10 (#1138) the gear's Project settings tooltip on the live seeded header (hover)."
+    },
+    {
+      "id": "s03.dfz-z10.na-tip.research",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.authoring-not-available-tip",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "#na-tip"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header #na-tip"
+      },
+      "note": "DF-10 (#1138) r3's Not available yet tooltip, hung from the mode switch; /next/ shows it on hover or focus of Research, which is not wired yet."
+    },
+    {
       "id": "s03.dfz-z20-section.default",
       "kind": "region",
       "status": "locked",
