@@ -204,9 +204,9 @@ test("region mounts only an owned floating panel, resizes and disposes without d
   assert.deepEqual(frame.children, [row]);
 });
 
-test("only the two explicit float values are recognized", () => {
+test("only the three explicit float values are recognized", () => {
   for (const [query, expected] of [["", null], ["float=", null], ["float=music", "music"],
-    ["float=lower-third", "lower-third"], ["float=unknown", null], ["z11-state=stash", null]]) {
+    ["float=lower-third", "lower-third"], ["float=history", "history"], ["float=unknown", null], ["z11-state=stash", null]]) {
     assert.equal(requestedFloat(new URLSearchParams(query)), expected);
   }
 });

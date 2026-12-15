@@ -11,7 +11,7 @@
       "viewports": ["1280x800", "1024x768"],
       "design": {"selector": "#r32-history"},
       "app": {"state": "next-project", "title": "Harbor Lights Explainer", "selector": "[data-z62-history]"},
-      "note": "Whole light History dialog, populated only from the saved revision history read. Named checkpoints are not returned by that read; controls are inert."
+      "note": "Whole light History dialog, populated from authorized saved revision and checkpoint lists. Mutation controls are deferred to later phases."
     }
   ]
 }

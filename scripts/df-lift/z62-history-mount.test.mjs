@@ -4,11 +4,13 @@ import region, { mountZ62 } from "../../packages/project-service-host/browser/ne
 import { mountHistory, renderHistory } from "../../packages/project-service-host/browser/next/z62-history.js";
 
 const projectId = "12345678-1234-1234-1234-123456789abc";
-const saved = { project: { projectId }, head: { revision: 4 }, headerContext: { mode: "local" } };
+const headers = { "X-VERA-Authoring": "1", "X-VERA-Session": "a".repeat(64) };
+const saved = { requestHeaders: headers, project: { projectId }, head: { revision: 4 }, headerContext: { mode: "local" } };
 const available = { status: "available", revisions: [
   { revision: 4, actorId: "saved-actor", createdAt: "2026-12-01T00:00:00Z", restoreOrigin: { sourceRevision: 2 } },
   { revision: 3, actorId: "other-actor", createdAt: "2026-11-30T00:00:00Z", restoreOrigin: null },
-] };
+], checkpoints: [{ checkpointId: "real-checkpoint", name: "<Real checkpoint>", sourceRevision: 3,
+  createdBy: "real-actor", createdAt: "2026-12-01T00:00:00Z", approval: null }] };
 const unavailable = { status: "unavailable", revisions: [], reason: "private diagnostic" };
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { resolve, promise }; };
 
@@ -41,7 +43,8 @@ function fixture(float = "history") {
     createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag),
     createTextNode: textContent => ({ textContent }),
     defaultView: {
-      localStorage: { getItem: key => { assert.equal(key, "vera.authoring.sessionProof"); return "a".repeat(64); } },
+      location: { href: "http://localhost/next/?project=" + projectId + "&float=history" },
+      history: { replaceState: (_, __, url) => { document.defaultView.location.href = String(url); } },
       fetch: (...args) => { requests.push(args); throw Error("unexpected request"); },
     },
   };
@@ -77,9 +80,9 @@ test("both variants bind only real saved revisions and inert checkpoint controls
       assert.equal(root.attrs["data-z62-history"], result.status);
       assert.deepEqual(root.querySelectorAll("[data-z62-revision]").map(n => n.attrs["data-z62-revision"]),
         result.revisions.map(n => String(n.revision)));
-      assert.equal(root.querySelectorAll("[data-r32cp]").length, 0);
+      assert.equal(root.querySelectorAll("[data-r32cp]").length, result.checkpoints?.length ?? 0);
       assert.equal(root.querySelectorAll("form").length, 0);
-      assert.match(root.textContent, /Named checkpoints not loaded/);
+      if (result === available) assert.match(root.textContent, /<Real checkpoint>/);
       if (result === available) {
         assert.match(root.textContent, /Revision 4 · saved-actor · 2026-12-01T00:00:00Z/);
         assert.match(root.textContent, /Restored from revision 2/);
@@ -89,8 +92,9 @@ test("both variants bind only real saved revisions and inert checkpoint controls
         assert.doesNotMatch(root.textContent, /private diagnostic|saved-actor/);
       } else assert.match(root.textContent, /No saved revisions/);
       const controls = root.querySelectorAll("button, input");
-      assert.equal(controls.length, 5);
+      assert.equal(controls.length, result === available ? 5 : 3);
       for (const c of controls) {
+        if (Object.hasOwn(c.attrs, "data-r32hist-close")) continue;
         assert.equal(c.attrs.disabled, "");
         assert.equal(c.attrs["aria-disabled"], "true");
         assert.equal(c.attrs.tabindex, "-1");
@@ -110,7 +114,7 @@ test("read promise gates mounting, resize uses latest viewport and cached data; 
   const load = async () => {
     loads++;
     return { mountHistory: (...args) => mountHistory(...args, async (receipt, request, proof, abort, current) => {
-      reads++; signal = abort; assert.equal(receipt, saved); assert.equal(proof, "a".repeat(64)); assert.ok(current());
+      reads++; signal = abort; assert.equal(receipt, saved); assert.deepEqual(proof, headers); assert.ok(current());
       return pending.promise;
     }) };
   };
@@ -177,10 +181,10 @@ test("unavailable and thrown reads render an explicit status; existing dark floa
 test("actual lazy owner wires the saved receipt to the two read-only GETs, and control activation adds none", async () => {
   const f = fixture();
   const digest = "sha256:" + "b".repeat(64);
-  f.ctx.savedProject = { ...saved, head: { ...saved.head, projectId, digest, document: { projectId } } };
+  f.ctx.savedProject = { ...saved, head: { ...saved.head, projectId, digest, document: { projectId, id: projectId } } };
   f.ctx.document.defaultView.fetch = async (path, options) => {
     f.requests.push({ path, options });
-    if (path === "/authoring/account") return { status: 404, ok: false, json: async () => ({ mode: "local" }) };
+    if (path.endsWith("/checkpoints?limit=20")) return { status: 200, ok: true, json: async () => ({ projectId, checkpoints: [], nextBeforeCheckpointId: null }) };
     assert.equal(path, "/authoring/projects/" + projectId + "/history?limit=20");
     return { status: 200, ok: true, json: async () => ({
       projectId, nextBeforeRevision: null, revisions: [{
@@ -194,7 +198,7 @@ test("actual lazy owner wires the saved receipt to the two read-only GETs, and c
   await mountZ62(f.ctx);
   assert.equal(f.root().attrs["data-z62-history"], "available");
   assert.deepEqual(f.root().querySelectorAll("[data-z62-revision]").map(n => n.attrs["data-z62-revision"]), ["4"]);
-  assert.deepEqual(f.requests.map(r => r.path), ["/authoring/account", "/authoring/projects/" + projectId + "/history?limit=20"]);
+  assert.deepEqual(f.requests.map(r => r.path), ["/authoring/projects/" + projectId + "/history?limit=20", "/authoring/projects/" + projectId + "/checkpoints?limit=20"]);
   assert.ok(f.requests.every(r => r.options.method === "GET"));
   assert.equal(f.requests[1].options.headers["X-VERA-Session"], "a".repeat(64));
   assert.equal(f.ctx.frame.children[0].attrs["data-z62-anchor"], "1");
@@ -203,4 +207,35 @@ test("actual lazy owner wires the saved receipt to the two read-only GETs, and c
   assert.equal(f.requests.length, 2);
   f.dispose();
   assert.deepEqual(f.ctx.frame.children, [sibling]);
+});
+
+test("close removes only the selected History float without a reload or another read", async () => {
+  const f = fixture();
+  await mountZ62(f.ctx, async () => ({ mountHistory: (...args) => mountHistory(...args, async () => available) }));
+  const close = f.root().querySelector("[data-r32hist-close]");
+  close.events.find(([name]) => name === "click")[1]();
+  assert.equal(f.root(), null);
+  assert.equal(f.ctx.params.has("float"), false);
+  assert.equal(new URL(f.ctx.document.defaultView.location.href).searchParams.get("project"), projectId);
+  f.resize("1024x768");
+  assert.equal(f.root(), null);
+  assert.deepEqual(f.requests, []);
+  f.dispose();
+});
+
+test("writer advancing during a read invalidates the captured saved head", async () => {
+  const f = fixture(), pending = deferred();
+  const receipt = { ...saved, head: { ...saved.head, digest: "digest", document: { projectId, id: projectId } } };
+  f.ctx.savedProject = receipt;
+  let state = { revision: receipt.head.revision, digest: receipt.head.digest, document: receipt.head.document };
+  f.ctx.edits = { state: () => state };
+  const ready = mountZ62(f.ctx, async () => ({
+    mountHistory: (...args) => mountHistory(...args, async () => pending.promise),
+  }));
+  await Promise.resolve();
+  state = { ...state, revision: state.revision + 1 };
+  pending.resolve(available);
+  await ready;
+  assert.equal(f.root(), null);
+  f.dispose();
 });

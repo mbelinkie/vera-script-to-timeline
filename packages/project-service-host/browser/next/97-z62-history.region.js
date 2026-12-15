@@ -10,8 +10,14 @@ export function mountZ62(ctx, load = () => import("./z62-history.js")) {
   }
   owners.add(frame);
   const controller = new AbortController();
-  const current = () => !controller.signal.aborted && ctx.savedProject === saved &&
-    ctx.params.get("project") === saved.project.projectId && requestedFloat(ctx.params) === "history";
+  const current = () => {
+    const state = ctx.edits?.state();
+    return !controller.signal.aborted && ctx.savedProject === saved &&
+      ctx.params.get("project") === saved.project.projectId && requestedFloat(ctx.params) === "history" &&
+      (!state || (state.revision === saved.head.revision && state.digest === saved.head.digest &&
+        state.document?.projectId === saved.project.projectId &&
+        state.document?.id === saved.head.document?.id));
+  };
   ctx.defer(() => {
     controller.abort();
     owners.delete(frame);

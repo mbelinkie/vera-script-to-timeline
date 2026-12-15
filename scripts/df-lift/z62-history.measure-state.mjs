@@ -9,7 +9,7 @@ export const stateHook = {
   plan(region) {
     return {
       query: { float: "history" },
-      label: "live seeded saved revision history (read-only)",
+      label: "live seeded saved revision and checkpoint history",
       async verify({ page, viewport }) {
         await verifyTemplate({ page, viewport, selector: region.app.selector, template: "z62-history" });
         const root = page.locator(region.app.selector);
