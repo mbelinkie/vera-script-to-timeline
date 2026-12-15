@@ -44,6 +44,8 @@ export default {
   id: "z68-extras",
   async afterLoad({ next }) { assert.equal(await next.locator(selector).count(), 0); },
   async afterStates({ next, page, origin, projectId, saved, frame, url, browser, requests }) {
+    // Earlier checks in a shard (e.g. z52's drag writes) share this log; judge only our own requests.
+    const firstOwnRequest = requests.length;
     // Provision only through the enrolled seed page, never through /next/.
     const fixture = await provisionZ68Fixture(page, { baseProjectId: projectId });
     const selectedUrl = new URL(url);
@@ -146,7 +148,7 @@ export default {
         assert.ok(deniedRequests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
         assert.ok(!deniedRequests.some(req => req.url.includes("/authoring/projects/")));
       } finally { await anonymous.close(); }
-      assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
+      assert.ok(requests.slice(firstOwnRequest).every(req => req.method === "GET" && new URL(req.url).origin === origin));
       assert.deepEqual(await fixture.readSaved(), fixture.saved);
     } finally {
       await next.goto(url);
