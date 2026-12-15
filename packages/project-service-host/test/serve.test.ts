@@ -1271,6 +1271,7 @@ function fakeResearchCatalog() {
   const state = { visible: true, failStatus: 0, offline: false, stillVersion: 3, quoteVersion: 7,
     extraVisibleProjects: [] as Array<{ id: string; name: string }>,
     quoteDisplayText: "This is the spoken quotation.", quoteImage: "none",
+    quoteAttachmentStatus: 0, quoteThumbnailStatus: 0, quoteThumbnailStalled: false, quoteProject: RESEARCH_PROJECT,
     stillProject: RESEARCH_PROJECT, missingStill: false, corruptThumbnail: false, oversizedStill: false,
     transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false,
     // #919: a revised current range and a fuller transcript workspace than the cue-only default.
@@ -1301,7 +1302,7 @@ function fakeResearchCatalog() {
     if (state.clipStatus && (pathname === `${project}/clips` || pathname === `${project}/clips/${RESEARCH_CLIP}`)) {
       return Promise.resolve(new Response(null, { status: state.clipStatus }));
     }
-    const quote = { kind: "quote", id: RESEARCH_QUOTE, projectId: RESEARCH_PROJECT,
+    const quote = { kind: "quote", id: RESEARCH_QUOTE, projectId: state.quoteProject,
       sourceId: RESEARCH_QUOTE_SOURCE, version: state.quoteVersion, content: {
         text: "This is the longer original quotation.", latestDisplayText: state.quoteDisplayText,
         speaker: "Sam Producer", hidden: RESEARCH_SECRET,
@@ -1352,11 +1353,20 @@ function fakeResearchCatalog() {
     }));
     if (pathname.includes("/library-reference-pictures/")) {
       const picture = `${project}/library-reference-pictures/source/${RESEARCH_QUOTE_SOURCE}`;
+      if (pathname === `${project}/library-reference-pictures/quote/${RESEARCH_QUOTE}` && state.quoteAttachmentStatus) {
+        return Promise.resolve(new Response(RESEARCH_SECRET, { status: state.quoteAttachmentStatus }));
+      }
       if (state.quoteImage === "none" || !pathname.startsWith(picture)) {
         return Promise.resolve(new Response(null, { status: 404 }));
       }
       if (pathname === picture) return Promise.resolve(Response.json({ revisionId: RESEARCH_QUOTE_PICTURE,
         assets: { original: keptStillAsset, thumbnail: keptStillAsset } }));
+      if (pathname === `${picture}/thumbnail` && state.quoteThumbnailStalled) {
+        return new Promise<Response>(() => undefined);
+      }
+      if (pathname === `${picture}/thumbnail` && state.quoteThumbnailStatus) {
+        return Promise.resolve(new Response(RESEARCH_SECRET, { status: state.quoteThumbnailStatus }));
+      }
       return Promise.resolve(new Response(state.quoteImage === "valid" ? thumbnailBytes : Buffer.alloc(thumbnailBytes.length),
         { headers: { "Content-Type": "image/webp" } }));
     }
@@ -1418,8 +1428,8 @@ function fakeResearchCatalog() {
     ...client,
     quotePicture: async (projectId: string, quote: Awaited<ReturnType<typeof client.quote>>) =>
       (await client.readQuotePicture(projectId, quote))?.picture ?? null,
-    quoteThumbnail: (projectId: string, quote: Awaited<ReturnType<typeof client.quote>>) =>
-      client.readQuotePicture(projectId, quote, true),
+    quoteThumbnail: (projectId: string, quote: Awaited<ReturnType<typeof client.quote>>, signal?: AbortSignal) =>
+      client.readQuotePicture(projectId, quote, true, signal),
     retainedQuotePicture: vi.fn(() => Promise.resolve(thumbnailBytes)),
   }, state, calls };
 }
@@ -2083,6 +2093,34 @@ if (command.action === "resolve") {
     expect(await snapshot()).toEqual(before);
     if (location === "export") expect(await readdir(mediaRoot)).toEqual([]);
 
+    // Library media reuses the verified cut without placing or caching it.
+    const identity = { timelineProjectId: TIMELINE_PROJECT, researchProjectId: RESEARCH_PROJECT,
+      clipId: RESEARCH_CLIP, clipVersion: 3 };
+    const library = (action: object) => h.read("research-library-media", {
+      method: "POST", body: { ...identity, ...action },
+    });
+    const description = await library({ action: "describe" });
+    expect(description.status).toBe(200);
+    expect(await description.json()).toMatchObject({ totalFrames: 8, frameRate: { numerator: 24000, denominator: 1001 } });
+    const frame = await library({ action: "frame", frame: 1 });
+    expect(frame.status).toBe(200);
+    const framePixels = execFileSync("ffmpeg", [
+      "-v", "error", "-f", "image2pipe", "-i", "pipe:0", "-frames:v", "1",
+      "-pix_fmt", "rgb24", "-threads", "1", "-f", "rawvideo", "pipe:1",
+    ], { input: Buffer.from(await frame.arrayBuffer()), timeout: 30_000 });
+    expect(framePixels.length).toBe(64 * 64 * 3);
+    expect(framePixels[center + 1]).toBeGreaterThan(170);
+    const preview = await library({ action: "preview", startFrame: 1, endFrame: 3 });
+    expect(preview.status).toBe(200);
+    expect(preview.headers.get("content-type")).toBe("video/mp4");
+    const previewPixels = execFileSync("ffmpeg", [
+      "-v", "error", "-f", "mp4", "-i", "pipe:0", "-map", "0:v:0", "-pix_fmt", "rgb24",
+      "-threads", "1", "-f", "rawvideo", "pipe:1",
+    ], { input: Buffer.from(await preview.arrayBuffer()), timeout: 30_000 });
+    expect(previewPixels.length).toBe(2 * 64 * 64 * 3);
+    expect(previewPixels[center + 1]).toBeGreaterThan(170);
+    expect(previewPixels[64 * 64 * 3 + center + 2]).toBeGreaterThan(170);
+    expect(await snapshot()).toEqual(before);
     // Corrupt and then remove the real package; neither refusal may write anything.
     const manifest = join(cut, `${RESEARCH_CLIP}.json`);
     await writeFile(manifest, "private invalid manifest");
@@ -2561,9 +2599,87 @@ describe("protected Research quote placement", () => {
     };
     expect(await place()).toContain(RESEARCH_QUOTE_PICTURE);
     h.fake.state.quoteImage = "corrupted";
-    expect((await h.read(preview)).status).toBe(404);
+    expect((await h.read(preview)).status).toBe(503);
     expect(await place()).not.toContain(RESEARCH_QUOTE_PICTURE);
   });
+
+  it("maps actual upstream thumbnail failure, absence, refusal and recovery without exposing restricted bytes", async () => {
+    const h = await researchBrowserRequests();
+    const { state, calls } = h.fake;
+    const preview = `${base}/${RESEARCH_QUOTE}/thumbnail?version=7`;
+    const pictureCalls = () => calls.filter(({ pathname }) => pathname.includes("/library-reference-pictures/"));
+    const refuse = async (status: number, error: string, path = preview) => {
+      const response = await h.read(path);
+      expect(response.status).toBe(status);
+      expect(response.headers.get("content-type")).toContain("application/json");
+      expect(await response.json()).toEqual({ error });
+    };
+    await refuse(404, "research_quote_picture_unavailable");
+    state.quoteImage = "valid";
+    state.quoteThumbnailStatus = 503;
+    await refuse(503, "research_unavailable");
+    const list = await h.read(`${base}?offset=0`);
+    expect(list.status).toBe(200);
+    expect(await list.json()).toMatchObject({ quotes: [{ itemId: RESEARCH_QUOTE,
+      displayText: state.quoteDisplayText, sourceTitle: "A synthetic source" }], nextOffset: null });
+    // A missing advertised asset is a failed retrieval, not an absent picture.
+    state.quoteThumbnailStatus = 404;
+    await refuse(503, "research_unavailable");
+    state.quoteThumbnailStatus = 0;
+    // A failed higher-priority lookup may still resolve a verified source picture.
+    state.quoteAttachmentStatus = 503;
+    const recovered = await h.read(preview);
+    expect(recovered.status).toBe(200);
+    expect(recovered.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+    expect(Buffer.from(await recovered.arrayBuffer())).toEqual(thumbnailBytes);
+    for (const status of [401, 403]) {
+      calls.length = 0;
+      state.quoteAttachmentStatus = status;
+      await refuse(403, "research_project_forbidden");
+      expect(pictureCalls()).toHaveLength(1);
+      expect(pictureCalls()[0]!.pathname).toContain(`/quote/${RESEARCH_QUOTE}`);
+    }
+    state.quoteAttachmentStatus = 0;
+    state.quoteThumbnailStatus = 403;
+    await refuse(403, "research_project_forbidden");
+    state.quoteThumbnailStatus = 0;
+    calls.length = 0;
+    h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    await refuse(403, "action_not_allowed");
+    expect(calls).toHaveLength(0);
+    state.visible = false;
+    await refuse(403, "research_project_forbidden");
+    expect(calls.map(({ pathname }) => pathname)).toEqual(["/api/projects"]);
+    state.visible = true;
+    calls.length = 0;
+    await refuse(409, "research_quote_changed", preview.replace("version=7", "version=6"));
+    expect(pictureCalls()).toHaveLength(0);
+    state.quoteProject = OTHER_RESEARCH_PROJECT;
+    await refuse(503, "research_unavailable");
+    expect(pictureCalls()).toHaveLength(0);
+    state.quoteProject = RESEARCH_PROJECT;
+    const restored = await h.read(preview);
+    expect(restored.status).toBe(200);
+    expect(Buffer.from(await restored.arrayBuffer())).toEqual(thumbnailBytes);
+    expect(calls.every(({ method, redirect }) => method === "GET" && redirect === "manual")).toBe(true);
+    expect(h.projects).not.toHaveBeenCalled();
+  });
+
+  it("returns a sanitized 503 before the browser deadline for a stalled upstream thumbnail", async () => {
+    const h = await researchBrowserRequests();
+    const preview = `${base}/${RESEARCH_QUOTE}/thumbnail?version=7`;
+    h.fake.state.quoteImage = "valid";
+    h.fake.state.quoteThumbnailStalled = true;
+    const response = await h.read(preview);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: "research_unavailable" });
+    expect(h.fake.calls.filter(({ pathname }) => pathname.includes("/library-reference-pictures/")))
+      .toHaveLength(3); // absent quote, source manifest, stalled asset; no recheck
+    h.fake.state.quoteThumbnailStalled = false;
+    const recovered = await h.read(preview);
+    expect(recovered.status).toBe(200);
+    expect(Buffer.from(await recovered.arrayBuffer())).toEqual(thumbnailBytes);
+  }, 11_000);
 
   it("reads a placed picture by its saved payload and checks Research access again", async () => {
     const h = await researchBrowserRequests();
@@ -4342,6 +4458,33 @@ exec ${quote(cut.config.python)} "$@"
     expect(h.fake.calls.every(call => (call.method ?? "GET") === "GET")).toBe(true);
     expect(f.head).toEqual(saved);
   }, 120_000);
+});
+
+it("forwards only exact revisioned settings PATCH after local browser proof", async () => {
+  const projectId = randomUUID();
+  const origin = "http://127.0.0.1:38429";
+  const path = "/projects/" + projectId + "/settings";
+  const projects = vi.fn<(request: Request) => Promise<Response>>();
+  const { host, sessionProof } = await authoringRequests(projects);
+  const body = { baseSettingsRevision: 0, setting: "highlightAppearance", value: { dimPercent: 0, featherPageUnits: 0 }, clientMutationId: randomUUID() };
+  const request = (target = path, headers = {}, method = "PATCH") => host.handle(new Request(origin + "/authoring" + target, {
+    method, headers: { "X-VERA-Authoring": "1", "Sec-Fetch-Site": "same-origin", "X-VERA-Session": sessionProof,
+      Origin: origin, "Content-Type": "application/json", ...headers }, body: JSON.stringify(body),
+  }));
+  expect((await request(path, { "X-VERA-Session": "bad" }))?.status).toBe(401);
+  expect((await request(path, { Origin: "https://wrong.test" }))?.status).toBe(403);
+  for (const target of [path + "?x=1", path + "/extra", path.replace("/settings", "/document"), path.replace("/settings", "/quote-template-options")]) {
+    expect((await request(target))?.status).toBe(404);
+  }
+  expect((await request(path, {}, "POST"))?.status).toBe(404);
+  expect(projects).not.toHaveBeenCalled();
+  projects.mockResolvedValueOnce(Response.json({ error: "conflict" }, { status: 409 }));
+  expect((await request())?.status).toBe(409);
+  const forwarded = projects.mock.calls[0]![0];
+  expect(forwarded.url).toBe(origin + "/v1" + path);
+  expect(forwarded.method).toBe("PATCH");
+  expect(forwarded.headers.get("authorization")).toBe("Bearer " + privateToken);
+  expect(await forwarded.json()).toEqual(body);
 });
 
 it("fences saved YouTube gestures by role, exact request and current saved head", async () => {

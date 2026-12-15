@@ -34,7 +34,7 @@ import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
 import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
 import { resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
-import { handleResearchMedia, readYouTubePresentationTiming, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
+import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationTiming, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
 import { serveNextAsset } from "./next-assets.js";
@@ -668,7 +668,7 @@ export type AuthoringResearchCatalog = Pick<ResearchClient, "projects" | "clips"
     "musicSelections" | "musicSelection" | "musicPlayback" | "audioSelections" | "audioSelection" | "audioPreparationSelection"> & {
     quotePicture(projectId: string, quote: ResearchQuoteRecord): Promise<ResearchQuotePictureV2 | null>;
     retainedQuotePicture(picture: ResearchQuotePictureV2): Promise<Uint8Array | null>;
-    quoteThumbnail(projectId: string, quote: ResearchQuoteRecord): Promise<{
+    quoteThumbnail(projectId: string, quote: ResearchQuoteRecord, signal?: AbortSignal): Promise<{
       bytes: Uint8Array; mimeType: ResearchQuotePictureV2["original"]["mimeType"];
     } | null>;
   }>;
@@ -875,6 +875,16 @@ export function createAuthoringHandler(
   // Keep the enrolled browser working after host restart. Tie it to the
   // configured identity and port without giving the browser the API token.
   const browserProof = createHmac("sha256", authorization).update(`vera-authoring:${origin}`).digest();
+  const sameOriginBrowser = (request: Request) => {
+    const suppliedOrigin = request.headers.get("origin");
+    return request.headers.get("sec-fetch-site") === "same-origin" &&
+      request.headers.get("x-vera-authoring") === "1" &&
+      (suppliedOrigin === null || suppliedOrigin === origin);
+  };
+  // Transport pre-check for oversized local saves; the ordinary handler
+  // still enforces the same proof and all command/document authorization.
+  const canReadLargeBody = (request: Request) => !trustedAccountBrowser &&
+    sameOriginBrowser(request) && matchesProof(request.headers.get("x-vera-session"), browserProof);
   const footageUndoProof = (projectId: string, originalRevision: number, replacementDigest: string) =>
     createHmac("sha256", authorization).update(JSON.stringify([
       "vera-footage-undo", origin, projectId, originalRevision, replacementDigest,
@@ -994,6 +1004,7 @@ export function createAuthoringHandler(
     const isExtrasOperation = EXTRAS.test(path) && request.method === "POST";
     const startsSession = path === "/session" && request.method === "POST";
     const isResearchMedia = path === "/research-media" && request.method === "POST";
+    const isResearchLibraryMedia = path === "/research-library-media" && request.method === "POST";
     const isResearchOverlap = path === "/research-footage-overlap" && request.method === "POST";
     const isPriorUse = path === "/research-clip-prior-use" && request.method === "POST";
     const isResearchReplace = path === "/research-replace" && request.method === "POST";
@@ -1017,12 +1028,13 @@ export function createAuthoringHandler(
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
     const isProblemReport = reportsProblem && request.method === "POST";
     const allowed = historyRoute || accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
-      (route && (request.method === "GET" || route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
+      (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
+        route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
       (BUILD_DISPLAY.test(path) && request.method === "GET" && request.body === null) ||
       (researchRoute && request.method === "GET" && request.body === null));
     if ((!allowed && !isProblemReport && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
-        !isResearchMedia && !isPriorUse && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isYouTubePresentation && !isTrim && !isTrimTiming &&
+        !isResearchMedia && !isResearchLibraryMedia && !isPriorUse && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isYouTubePresentation && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||
         (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
@@ -1032,10 +1044,7 @@ export function createAuthoringHandler(
 
     // Cross-origin browser code cannot set this header without a successful
     // CORS preflight. Fetch Metadata also excludes other sites and local ports.
-    const suppliedOrigin = request.headers.get("origin");
-    if (request.headers.get("sec-fetch-site") !== "same-origin" ||
-        request.headers.get("x-vera-authoring") !== "1" ||
-        (suppliedOrigin !== null && suppliedOrigin !== origin)) {
+    if (!sameOriginBrowser(request)) {
       return isPrompterExport ? prompterReply({ error: "same_origin_required" }, 403) :
         Response.json({ error: "same_origin_required" }, { status: 403 });
     }
@@ -1071,6 +1080,10 @@ export function createAuthoringHandler(
     }
     if (isExtrasOperation && request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       return Response.json({ error: "invalid_request" }, { status: 400 });
+    }
+    if (isResearchLibraryMedia) {
+      if (!research) return researchResponse(503, { error: "research_unavailable" });
+      return handleResearchLibraryMedia(request, research, researchMedia);
     }
     if (isResearchMedia) {
       if (!researchMedia || !research) return researchResponse(404, { error: "research_media_unconfigured" });
@@ -1465,6 +1478,8 @@ export function createAuthoringHandler(
       const timelineProjectId = researchRoute[1]!;
       const researchProjectId = researchRoute[2];
       const clipId = researchRoute[3];
+      // Bound the thumbnail catalog read below the browser's 12s limit.
+      const thumbnailSignal = quoteRoute?.[3] ? AbortSignal.any([request.signal, AbortSignal.timeout(8_000)]) : undefined;
       // The browser session proves only that this is the local editor. It never
       // substitutes for a fresh Timeline membership/permission check.
       try {
@@ -1480,7 +1495,8 @@ export function createAuthoringHandler(
       try {
         // Independently recheck Research visibility on EVERY catalog/clip read;
         // neither a UUID supplied by the browser nor a previous list is proof.
-        const visible = await research.catalog.projects();
+        const visible = await (thumbnailSignal ? research.catalog.projects(thumbnailSignal) : research.catalog.projects());
+        thumbnailSignal?.throwIfAborted();
         if (quotePictureRoute) {
           if (!research.catalog.retainedQuotePicture) return researchResponse(503, { error: "research_unavailable" });
           const saved = await projects(new Request(`${origin}/v1/projects/${timelineProjectId.toLowerCase()}/document`, {
@@ -1537,12 +1553,14 @@ export function createAuthoringHandler(
             if (!research.catalog.quote || !research.catalog.quoteThumbnail) {
               return researchResponse(503, { error: "research_unavailable" });
             }
-            const quote = await research.catalog.quote(researchProjectId, quoteId);
+            const quote = await research.catalog.quote(researchProjectId, quoteId, thumbnailSignal);
+            thumbnailSignal?.throwIfAborted();
             if (quote.itemId !== quoteId || quote.researchProjectId !== researchProjectId.toLowerCase()) {
               return researchResponse(404, { error: "research_quote_unavailable" });
             }
             if (quote.itemVersion !== researchNumber) return researchResponse(409, { error: "research_quote_changed" });
-            const image = await research.catalog.quoteThumbnail(researchProjectId, quote);
+            const image = await research.catalog.quoteThumbnail(researchProjectId, quote, thumbnailSignal);
+            thumbnailSignal?.throwIfAborted();
             if (!image) return researchResponse(404, { error: "research_quote_picture_unavailable" });
             return new Response(Buffer.from(image.bytes), { headers: { ...RESEARCH_HEADERS,
               "Content-Type": image.mimeType, "Cross-Origin-Resource-Policy": "same-origin" } });
@@ -2522,5 +2540,5 @@ export function createAuthoringHandler(
       body: request.body ? await request.arrayBuffer() : null,
     }));
   };
-  return { launchCode: launchProof.toString("hex"), handle };
+  return { launchCode: launchProof.toString("hex"), handle, canReadLargeBody };
 }

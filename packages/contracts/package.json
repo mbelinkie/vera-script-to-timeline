@@ -37,7 +37,9 @@
     "./presenter-framing": "./src/presenter-framing.ts",
     "./presenter-framing-request": "./src/presenter-framing-request.ts",
     "./page-revision": "./src/page-revision.ts",
-    "./transition-menu-v2": "./src/transition-menu-v2.ts"
+    "./transition-menu-v2": "./src/transition-menu-v2.ts",
+    "./highlight-appearance": "./src/highlight-appearance.ts",
+    "./youtube-presentation-evaluator": "./src/youtube-presentation-evaluator.ts"
   },
   "scripts": {
     "lint": "eslint src test --max-warnings=0",
