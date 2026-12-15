@@ -631,6 +631,15 @@ export class ProjectCollaborationService {
    * Call inside the transaction that consumes the saved head, before taking
    * the document lock. Live writes take these same locks in the same order.
    */
+  async assertNoLiveRoom(db: SqlClient, projectIdInput: string): Promise<void> {
+    const projectId = requireUuid(projectIdInput);
+    // Same SERIALIZABLE transaction as restore; room creation reads and locks
+    // the saved head before inserting. Its read/write dependency on that head
+    // and this predicate read prevent a concurrent first room from slipping in.
+    const stored = await db.query("SELECT project_id FROM stt_live_heads WHERE project_id=$1 FOR UPDATE", [projectId]);
+    if (stored.rows.length) throw new ProjectDocumentError("version_conflict", 409, { liveHead: "room_exists" });
+  }
+
   async assertSavedHead(db: SqlClient, basis: SavedHeadBasis): Promise<void> {
     const projectId = requireUuid(basis.projectId);
     const loaded = await this.load(db, projectId, false);

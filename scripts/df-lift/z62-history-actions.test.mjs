@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { comparisonBasis, savedBasis, checkpointIntent, matchesCheckpointReceipt,
-  createCheckpointSession, compareSaved } from "../../packages/project-service-host/browser/next/z62-history-actions.js";
+  createCheckpointSession, compareSaved, createRestoreSession, restoreIntent, matchesRestoreReceipt, matchesRestoredHead } from "../../packages/project-service-host/browser/next/z62-history-actions.js";
 
 const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const [projectId, documentId, checkpointId, mutationId, rowId] = [1,2,3,4,5].map(id);
@@ -182,4 +182,88 @@ test("comparison rejects dirty, foreign, denied, stale and mismatched exact save
   const f=comparisonFixture({current:()=>active,request:async()=>held.promise});
   const result=f.run(); active=false; held.resolve(response(detail));
   await assert.rejects(result);
+});
+
+const restored = { projectId, revision: 3, digest: before.digest, clientMutationId: mutationId, duplicateDelivery: false };
+const restoredHead = { ...before, revision: 3 };
+const restoredRevision = { ...restoredHead, attribution: { revision: 3, digest: before.digest,
+  expectedRevision: 2, clientMutationId: mutationId,
+  restoreOrigin: { checkpointId, sourceRevision: 1, sourceDigest: before.digest } } };
+
+function restoreFixture() {
+  const session = createRestoreSession(), calls = [];
+  let token, reloads = 0, ids = 0, state = writer;
+  const edits = {
+    beginRestore(basis, attempt) {
+      if (token && token !== attempt) return false;
+      token = attempt; state = {...writer, writable:false, restoreLocked:true}; return true;
+    },
+    releaseRestore(attempt) { if (token !== attempt) return false; token = null; state = writer; return true; },
+    completeRestore(attempt) { return token === attempt; },
+  };
+  const opts = { saved, state: () => state, checkpoint, edits, signal: new AbortController().signal,
+    current: () => true, makeId: () => { ids++; return mutationId; }, reload: () => { reloads++; },
+    request: async (path, options) => {
+      calls.push({path, options});
+      if (path.endsWith("/restore")) return response(restored);
+      if (path.endsWith("/document")) return response(restoredHead);
+      if (path.endsWith("/history/3")) return response(restoredRevision);
+      return response(detail);
+    } };
+  return { session, opts, calls, submit: () => session.submit(opts), reloads: () => reloads, ids: () => ids };
+}
+
+test("restore is exact and checks the receipt, current head and immutable provenance", async () => {
+  const attempt = restoreIntent(savedBasis(saved,writer), checkpoint, () => mutationId);
+  assert.deepEqual(attempt.body, {expectedRevision:2,clientMutationId:mutationId});
+  assert.ok(Object.isFrozen(attempt.body));
+  assert.equal(restoreIntent(attempt.basis, {...checkpoint,projectId:id(99)}, () => mutationId),null);
+  for (const patch of [{projectId:id(99)},{clientMutationId:id(99)},{revision:4},{digest:after.digest},{duplicateDelivery:"yes"}])
+    assert.equal(matchesRestoreReceipt(attempt,{...restored,...patch}),false);
+  assert.equal(matchesRestoredHead(attempt, restored, restoredHead, restoredRevision, detail),true);
+  assert.equal(matchesRestoredHead(attempt, restored, {...restoredHead, document:after.document}, restoredRevision, detail),false);
+  assert.equal(matchesRestoredHead(attempt, restored, restoredHead,
+    {...restoredRevision,attribution:{...restoredRevision.attribution,restoreOrigin:null}},detail),false);
+  const f = restoreFixture();
+  assert.equal(await f.submit(),true);
+  assert.equal(f.reloads(),1);
+  assert.equal(f.opts.state().writable,false);
+  assert.deepEqual(f.calls.map(c => c.options.method),["GET","POST","GET","GET"]);
+  assert.deepEqual(JSON.parse(f.calls[1].options.body), attempt.body);
+});
+
+test("wrong receipt retains writer lock and exact mutation for retry, only verified readback reloads", async () => {
+  const f = restoreFixture();
+  const send = f.opts.request;
+  const bodies = [];
+  f.opts.request = async (path, options) => {
+    if (path.endsWith("/restore")) {
+      bodies.push(options.body);
+      return response(bodies.length === 1 ? {...restored,digest:after.digest} : {...restored,duplicateDelivery:true});
+    }
+    return send(path,options);
+  };
+  assert.equal(await f.submit(),false);
+  assert.match(f.session.snapshot().error,/uncertain/);
+  assert.equal(f.opts.state().restoreLocked,true);
+  assert.equal(f.reloads(),0);
+  assert.equal(await f.submit(),true);
+  assert.equal(f.ids(),1);
+  assert.equal(bodies[0],bodies[1]);
+  assert.equal(f.reloads(),1);
+});
+
+test("definitive initial CAS rejection unlocks; ambiguous delivery followed by denial does not", async () => {
+  const f = restoreFixture(), send = f.opts.request;
+  f.opts.request = (path, options) => path.endsWith("/restore") ? response(null,409) : send(path,options);
+  assert.equal(await f.submit(),false);
+  assert.equal(f.session.snapshot().pending,null);
+  assert.equal(f.opts.state().writable,true);
+  let count = 0;
+  f.opts.request = (path,options) => path.endsWith("/restore") ? response(null, ++count === 1 ? 503 : 403) : send(path,options);
+  assert.equal(await f.submit(),false);
+  assert.equal(await f.submit(),false);
+  assert.ok(f.session.snapshot().pending);
+  assert.equal(f.opts.state().restoreLocked,true);
+  assert.equal(f.reloads(),0);
 });

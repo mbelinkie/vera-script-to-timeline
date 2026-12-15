@@ -130,3 +130,93 @@ export async function compareSaved({ saved, state, checkpoint, request, signal, 
   if (!active() || signal.aborted) throw Error("Saved comparison unavailable");
   return { ...result, fromRevision: checkpoint.sourceRevision, toRevision: basis.revision };
 }
+
+export function restoreIntent(basis, checkpoint, makeId = () => crypto.randomUUID()) {
+  if (!selectedCheckpoint(basis, checkpoint)) return null;
+  const clientMutationId = makeId();
+  if (!uuid.test(clientMutationId)) return null;
+  return Object.freeze({ basis, checkpoint: Object.freeze({ ...checkpoint }),
+    body: Object.freeze({ expectedRevision: basis.revision, clientMutationId }) });
+}
+
+export function matchesRestoreReceipt(attempt, receipt) {
+  return !!attempt && receipt?.projectId === attempt.basis.projectId &&
+    receipt.clientMutationId === attempt.body.clientMutationId &&
+    receipt.revision === attempt.body.expectedRevision + 1 &&
+    receipt.digest === attempt.checkpoint.sourceDigest &&
+    typeof receipt.duplicateDelivery === "boolean";
+}
+
+export function matchesRestoredHead(attempt, receipt, head, revision, detail) {
+  const matches = value => value?.projectId === attempt.basis.projectId &&
+    value.document?.id === attempt.basis.documentId &&
+    value.document?.projectId === attempt.basis.projectId &&
+    value.revision === receipt.revision && value.digest === receipt.digest;
+  const attribution = revision?.attribution;
+  const origin = attribution?.restoreOrigin;
+  return matchesRestoreReceipt(attempt, receipt) && matches(head) && matches(revision) &&
+    JSON.stringify(head.document) === JSON.stringify(detail?.document) &&
+    JSON.stringify(revision.document) === JSON.stringify(detail?.document) &&
+    attribution?.revision === receipt.revision && attribution.digest === receipt.digest &&
+    attribution.expectedRevision === attempt.basis.revision &&
+    attribution.clientMutationId === attempt.body.clientMutationId &&
+    origin?.checkpointId === attempt.checkpoint.checkpointId &&
+    origin.sourceRevision === attempt.checkpoint.sourceRevision && origin.sourceDigest === receipt.digest;
+}
+
+// Own the intent outside the transient view. Never unlock an ambiguous write;
+// exact replay and verified readback are the only successful exit.
+export function createRestoreSession() {
+  let pending = null, busy = false, error = "", uncertain = false;
+  const listeners = new Set();
+  const notify = () => { for (const fn of listeners) fn(); };
+  return {
+    snapshot: () => ({ pending, busy, error }),
+    subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
+    async submit({ saved, state, checkpoint, request, signal, current, edits, reload, makeId }) {
+      if (busy || !current() || signal.aborted) return false;
+      const basis = pending ? comparisonBasis(saved, state()) : savedBasis(saved, state());
+      if (!basis || !edits?.beginRestore || !edits?.releaseRestore || !edits?.completeRestore ||
+          saved.headerContext.mode !== "local" || !["producer", "editor"].includes(saved.headerContext.role)) return false;
+      const attempt = pending ?? restoreIntent(basis, checkpoint, makeId);
+      if (!attempt || attempt.basis.projectId !== basis.projectId || attempt.basis.documentId !== basis.documentId ||
+          attempt.basis.revision !== basis.revision || attempt.basis.digest !== basis.digest) return false;
+      const active = () => current() && !!comparisonBasis(saved, state()) && state()?.restoreLocked === true;
+      const get = historyTransport(saved, request, saved.requestHeaders, signal, active);
+      if (!get) return false;
+      // Set session state before beginRestore notifies the edit listeners.
+      pending = attempt; busy = true; error = "";
+      if (!edits.beginRestore(basis, attempt)) {
+        if (!uncertain) pending = null;
+        busy = false; notify(); return false;
+      }
+      notify();
+      let sent = false, acknowledged = false;
+      try {
+        const path = "/checkpoints/" + attempt.checkpoint.checkpointId;
+        const detail = await get(path);
+        if (!matchesCheckpointDetail(saved, attempt.checkpoint, detail)) throw Error("Checkpoint changed");
+        sent = true;
+        const receipt = await get(path + "/restore", attempt.body);
+        if (!matchesRestoreReceipt(attempt, receipt)) throw Error("Unexpected restore receipt");
+        acknowledged = true;
+        const [head, revision] = await Promise.all([get("/document"), get("/history/" + receipt.revision)]);
+        if (!active() || !matchesRestoredHead(attempt, receipt, head, revision, detail) || !edits.completeRestore(attempt)) throw Error("Restore readback differs");
+        // Do not release even on success: the old writer and Undo must never
+        // write after restore. Reload the same URL with the authoritative head.
+        reload();
+        return true;
+      } catch (failure) {
+        if (!uncertain && (!sent || (!acknowledged && [400, 401, 403, 404, 409, 422].includes(failure?.status)))) {
+          pending = null;
+          edits.releaseRestore(attempt);
+          error = "Restore rejected. Review the saved revision before trying again.";
+        } else {
+          uncertain = true;
+          error = "Restore delivery or readback is uncertain. Retry the same restore; editing remains paused.";
+        }
+        return false;
+      } finally { busy = false; notify(); }
+    },
+  };
+}

@@ -166,3 +166,44 @@ test("plain-direction and inactive rows are refused before any request", async (
   assert.equal((await w.edit("r2", "is green.", "is green!")).ok, false);
   assert.equal(fake.calls.length, 0);
 });
+
+test("restore barrier refuses queued and dirty writers, freezes every mutation until verified reload", async () => {
+  const document = { ...doc(row("r1", "The harbor light")), id: "doc" };
+  const { w, fake } = writer({}, document);
+  const basis = () => ({ projectId, documentId: document.id, revision: w.read().revision, digest: w.read().digest });
+  const token = {};
+  const queued = w.edit("r1", "The harbor light", "The harbor lights");
+  assert.equal(w.beginRestore(basis(), token), false);
+  await queued;
+  await w.settled();
+  assert.equal(w.beginRestore({ ...basis(), digest: "wrong" }, token), false);
+  assert.equal(w.beginRestore(basis(), token), true);
+  assert.equal(w.read().writable, false);
+  assert.equal(w.read().restoreLocked, true);
+  assert.equal(w.beginRestore(basis(), {}), false);
+  const calls = fake.calls.length;
+  for (const result of await Promise.all([
+    w.edit("r1", "The harbor lights", "different"),
+    w.structural("r1", {kind:"split",offset:2}),
+    w.action({kind:"anything"}, "Action"), w.visual("r1", {}, "Visual"), w.undo(), w.redo(),
+  ])) assert.equal(result.ok, false);
+  await w.retry();
+  assert.equal(fake.calls.length, calls);
+  assert.equal(w.releaseRestore({}), false);
+  assert.equal(w.beginRestore(basis(), token), true);
+  assert.equal(w.completeRestore(token), true);
+  assert.equal(w.read().restoreVerified, true);
+  assert.equal(w.read().writable, false);
+  assert.equal((await w.undo()).ok, false);
+  assert.equal(fake.calls.length, calls);
+});
+
+test("restore refuses an unacknowledged failed save", async () => {
+  const document = { ...doc(row("r1", "The harbor light")), id: "doc" };
+  const { w } = writer({ failSave: 1 }, document);
+  await w.edit("r1", "The harbor light", "The harbor lights");
+  await w.settled();
+  const state = w.read();
+  assert.equal(state.save, "failed");
+  assert.equal(w.beginRestore({ projectId, documentId: document.id, revision: state.revision, digest: state.digest }, {}), false);
+});

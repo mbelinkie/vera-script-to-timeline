@@ -78,7 +78,10 @@ async function start() {
     status.textContent = "";
     frame.dataset.state = "ready";
     // Keep unsaved typing from being lost to a reload or a closed tab.
-    addEventListener("beforeunload", event => { if (edits.state() && edits.state().save !== "saved") event.preventDefault(); });
+    addEventListener("beforeunload", event => {
+      const state = edits.state();
+      if (state && (state.save !== "saved" || (state.restoreLocked && !state.restoreVerified))) event.preventDefault();
+    });
   } catch {
     // A real teardown, not a remount: regions also release what outlives remounts.
     try { runtime.close(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }

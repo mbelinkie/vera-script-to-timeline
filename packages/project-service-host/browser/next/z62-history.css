@@ -20,3 +20,16 @@
 [data-z62-comparison] p {
   margin: 4px 0;
 }
+
+[data-z62-restore-confirmation] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid #d8d2c8;
+  border-radius: 6px;
+  padding: 10px;
+}
+[data-z62-restore-confirmation] > [role="status"] {
+  flex-basis: 100%;
+}

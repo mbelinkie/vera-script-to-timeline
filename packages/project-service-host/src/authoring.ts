@@ -970,8 +970,8 @@ export function createAuthoringHandler(
     const accountRoute = /^\/projects\/[0-9a-f-]{36}\/(?:access|write-session|members(?:\/[0-9a-f-]{36})?)$/iu.test(path);
 
     const historyRoute = isHistoryBrowserRoute(path, request.method);
-    const accountRestore = trustedAccountBrowser && request.method === "POST" &&
-      /^\/projects\/[0-9a-f-]{36}\/checkpoints\/[0-9a-f-]{36}\/restore$/iu.test(path);
+    const restoreRoute = request.method === "POST" &&
+      /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/checkpoints\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/restore$/iu.test(path);
     const route = PROJECT.exec(path);
     const visualHoldDefault = request.method === "GET" ? VISUAL_HOLD_DEFAULT.exec(path) : null;
     const stillRoute = RESEARCH_STILLS.exec(path);
@@ -1016,7 +1016,7 @@ export function createAuthoringHandler(
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
     const isProblemReport = reportsProblem && request.method === "POST";
-    const allowed = historyRoute || accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const allowed = historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
       (BUILD_DISPLAY.test(path) && request.method === "GET" && request.body === null) ||
@@ -1045,6 +1045,17 @@ export function createAuthoringHandler(
     if (!trustedAccountBrowser && (startsSession || !matchesProof(request.headers.get("x-vera-session"), browserProof))) {
       return isPrompterExport ? prompterReply({ error: "authoring_browser_required" }, 401) :
         Response.json({ error: "authoring_browser_required" }, { status: 401 });
+    }
+    if (restoreRoute && !trustedAccountBrowser) {
+      // Local enrollment is not a live write session. Do not accept a browser
+      // supplied live basis or session; the API applies the durable room guard.
+      if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+        return Response.json({ error: "invalid_request" }, { status: 400 });
+      const body: unknown = await request.clone().json().catch(() => null);
+      if (!record(body) || !exact(body, ["expectedRevision", "clientMutationId"]) ||
+          !Number.isSafeInteger(body.expectedRevision) || Number(body.expectedRevision) < 0 ||
+          !uuid(body.clientMutationId))
+        return Response.json({ error: "invalid_request" }, { status: 400 });
     }
     if (trustedAccountBrowser) {
       // Even pure command previews must check current membership before computing edits.

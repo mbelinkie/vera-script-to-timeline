@@ -97,15 +97,18 @@ export function createProjectApiWiring(
     // document dependency and must not force a revision on every keystroke.
     const accessProbe = request.method === "GET" &&
       /^\/v1\/projects\/[^/]+\/access$/u.test(new URL(request.url).pathname);
-    if (!accessProbe && collaboration.hasPending(projectId)) {
+    // Restore must never materialize pending edits before its guard can refuse.
+    const restore = request.method === "POST" && /\/checkpoints\/[^/]+\/restore$/u.test(pathname);
+    if (!accessProbe && !restore && collaboration.hasPending(projectId)) {
       const scoped = request.method !== "GET" &&
-        /\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(new URL(request.url).pathname);
+        /\/document(?:\/extras-operations)?$/u.test(pathname);
       const body = scoped ? await request.clone().json().catch(() => null) as { liveHead?: unknown } | null : null;
       if (!body?.liveHead) await collaboration.flush(projectId).catch(() => undefined);
     }
+    const localRestore = restore && !(await request.clone().json().catch(() => null) as { liveHead?: unknown } | null)?.liveHead;
     const response = await route(request);
     // A save or membership change made here reaches the people editing live.
-    if (request.method !== "GET" && response.ok && collaboration.isActive(projectId)) {
+    if (request.method !== "GET" && !localRestore && response.ok && collaboration.isActive(projectId)) {
       await live.revalidate(projectId).catch(() => undefined);
       await collaboration.flush(projectId).catch(() => undefined);
     }
@@ -194,7 +197,8 @@ export async function startQaServer(
       ...(researchChoices && { researchChoices }),
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
-      savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis) });
+      savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis),
+      noLiveRestoreGuard: (db, projectId) => collaboration.assertNoLiveRoom(db, projectId) });
     const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);
     const route = (request: Request): Promise<Response> => {
       const path = new URL(request.url).pathname;

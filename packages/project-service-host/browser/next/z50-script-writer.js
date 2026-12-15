@@ -67,7 +67,7 @@ function gapBeside(blocks, rowId, after) {
 export function createScriptWriter({ projectId, head, headers, request = fetch, onChange = () => {},
   now = () => Date.now(), newId = () => crypto.randomUUID() }) {
   let document = head.document, revision = head.revision, digest = head.digest;
-  let queue = Promise.resolve(), pending;
+  let queue = Promise.resolve(), pending, queued = 0, restoreLock = null, restoreVerified = false;
   let saving = null, dirty = false, failure = null, refusal = "";
   let group = null;
   const undo = [], redo = [];
@@ -78,9 +78,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   });
   const read = () => ({
     document, revision, digest, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
-    save: failure ?? (saving || dirty || pending ? "saving" : "saved"),
+    save: failure ?? (saving || dirty || pending || queued ? "saving" : "saved"),
     message: failure === "conflict" ? conflictSave : failure === "failed" ? failedSave : refusal,
-    writable: failure !== "conflict",
+    writable: failure !== "conflict" && !restoreLock,
+    restoreLocked: !!restoreLock, restoreVerified,
   });
   const changed = () => onChange(read());
   const apply = async (current, command, extra = {}) => {
@@ -138,13 +139,39 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   }
 
   const run = (task) => {
-    const result = queue.then(task);
+    if (restoreLock) return Promise.resolve({ ok: false, message: "History restore is pending." });
+    queued++;
+    const result = queue.then(task).finally(() => { queued--; changed(); });
     queue = result.catch(() => undefined);
     return result;
   };
 
   return {
     read,
+    // Synchronous admission closes the gap between checking the saved head and
+    // enqueueing an edit. The opaque token is retained through uncertain delivery.
+    beginRestore(basis, token) {
+      if (!token || basis?.projectId !== projectId || basis.documentId !== document.id ||
+          basis.revision !== revision || basis.digest !== digest ||
+          queued || saving || dirty || pending || failure) return false;
+      if (restoreLock) return restoreLock === token;
+      restoreLock = token;
+      group = null;
+      changed();
+      return true;
+    },
+    releaseRestore(token) {
+      if (!restoreLock || restoreLock !== token) return false;
+      restoreLock = null;
+      restoreVerified = false;
+      changed();
+      return true;
+    },
+    completeRestore(token) {
+      if (!restoreLock || restoreLock !== token) return false;
+      restoreVerified = true;
+      return true;
+    },
     /** Typed text replaces `before` with `after` in one narration row. */
     edit(rowId, before, after, { typing = false } = {}) {
       const at = now();
@@ -332,7 +359,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     /** A typing boundary (focus left the row, or the caret moved by hand). */
     boundary() { group = null; },
     retry() {
-      if (failure !== "failed") return Promise.resolve();
+      if (restoreLock || failure !== "failed") return Promise.resolve();
       failure = null;
       return save();
     },

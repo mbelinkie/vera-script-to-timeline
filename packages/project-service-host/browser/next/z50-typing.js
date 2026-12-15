@@ -61,7 +61,7 @@ export function placeCaret(prose, offset) {
  * region from a document; `restore()` then returns focus where it belongs.
  */
 export function createEdits({ document, status, remount }) {
-  let writer = null, typedSinceMount = false, remounting = Promise.resolve();
+  let writer = null, typedSinceMount = false, remounting = Promise.resolve(), composing = false, redraws = 0;
   const listeners = new Set();
   const notify = () => {
     const state = writer?.read();
@@ -72,13 +72,14 @@ export function createEdits({ document, status, remount }) {
   let restoreTyping;
   const redraw = (focus) => {
     restoreTyping = undefined;
+    redraws++;
     remounting = remounting.catch(() => undefined).then(() => remount(writer.read().document, () => {
       if (focus?.rowId !== undefined) {
         const prose = document.querySelector(`[data-prose="${CSS.escape(focus.rowId)}"]`);
         if (prose?.isContentEditable) { prose.focus(); placeCaret(prose, focus.offset); return; }
       }
       if (focus?.selector) document.querySelector(focus.selector)?.focus();
-    }));
+    })).finally(() => { redraws--; });
     typedSinceMount = false;
     return remounting;
   };
@@ -89,8 +90,15 @@ export function createEdits({ document, status, remount }) {
     state: () => writer?.read(),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     changed: notify,
+    composition(active) { composing = active; },
+    beginRestore(basis, token) {
+      return !composing && !redraws && !!writer?.beginRestore(basis, token);
+    },
+    releaseRestore(token) { return writer?.releaseRestore(token) ?? false; },
+    completeRestore(token) { return writer?.completeRestore(token) ?? false; },
     /** Run one typed change of a row's text through the queue. */
     async type(rowId, before, after) {
+      if (!writer || writer.read().restoreLocked) return { ok: false };
       typedSinceMount = true;
       const result = await writer.edit(rowId, before, after, { typing: true });
       const prose = document.querySelector(`[data-prose="${CSS.escape(rowId)}"]`);
@@ -110,10 +118,11 @@ export function createEdits({ document, status, remount }) {
       if (!writer) return;
       await writer.settled();
       const active = editableProse(document.activeElement);
-      if (typedSinceMount && !active) await redraw(focus);
+      if (typedSinceMount && !active && !writer.read().restoreLocked) await redraw(focus);
     },
     /** Tab, Backspace at a row's start, or a paste of several rows: redraw and put the caret where r36 does. */
     async structural(rowId, intent) {
+      if (!writer || writer.read().restoreLocked) return { ok: false };
       typedSinceMount = true;
       const result = await writer.structural(rowId, intent);
       if (result.ok) await redraw(result.focus);
@@ -121,7 +130,7 @@ export function createEdits({ document, status, remount }) {
     },
     /** A whole-row action (DF-57): redraw every region, then focus `after`. */
     async action(command, label, { undoFocus = null, after = null } = {}) {
-      if (!writer) return { ok: false };
+      if (!writer || writer.read().restoreLocked) return { ok: false };
       const result = await writer.action(command, label, undoFocus);
       if (result.ok) await redraw(after);
       return result;
@@ -132,6 +141,7 @@ export function createEdits({ document, status, remount }) {
      * puts the bracket back where it was saved.
      */
     async visual(rowId, command, label, focus) {
+      if (!writer || writer.read().restoreLocked) return { ok: false };
       const result = await writer.visual(rowId, command, label, focus);
       await redraw(focus);
       return result;
@@ -227,6 +237,7 @@ export function mountTyping(root, edits, footer) {
   const beforeinput = (event) => {
     const prose = editableProse(event.target);
     if (!prose) return;
+    if (!edits.writable) { event.preventDefault(); return; }
     if (!typed.size && !composing) {
       const walker = document.createTreeWalker(prose, 4 /* SHOW_TEXT */);
       const texts = [];
@@ -257,15 +268,17 @@ export function mountTyping(root, edits, footer) {
     const prose = editableProse(event.target);
     if (prose && !composing) flush(prose);
   };
-  const compositionstart = () => { composing = true; };
+  const compositionstart = () => { composing = true; edits.composition(true); };
   const compositionend = (event) => {
     composing = false;
+    edits.composition(false);
     const prose = editableProse(event.target);
     if (prose) flush(prose);
   };
   const keydown = (event) => {
     const prose = editableProse(event.target);
     if (prose && event.key === "Escape") { event.preventDefault(); prose.blur(); return; }
+    if (prose && !edits.writable && ["Tab", "Backspace", "Delete", "Enter"].includes(event.key)) { event.preventDefault(); return; }
     const plain = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !event.isComposing && !composing;
     const range = prose && plain && (event.key === "Tab" || event.key === "Backspace") ? selectionOffsets(prose, document.getSelection()) : null;
     if (range && event.key === "Tab") {
@@ -300,6 +313,7 @@ export function mountTyping(root, edits, footer) {
   for (const [name, listener] of Object.entries(listeners)) root.addEventListener(name, listener);
   return () => {
     edits.onTypingUndo(undefined);
+    edits.composition(false);
     for (const [name, listener] of Object.entries(listeners)) root.removeEventListener(name, listener);
     note.remove();
   };

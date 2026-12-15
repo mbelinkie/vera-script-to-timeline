@@ -308,3 +308,76 @@ test("actual mount binds saved writer controls, retains name on resize, retries 
   assert.deepEqual(state,{...head,writable:true,save:"saved"});
   f.dispose();
 });
+
+test("mounted Restore asks before posting, locks close/edits across resize and reloads only exact replay", async () => {
+  const f = fixture(), { createScriptWriter } = await import("../../packages/project-service-host/browser/next/z50-script-writer.js");
+  const documentId = "12345678-1234-1234-1234-123456789def";
+  const checkpointId = "12345678-1234-1234-1234-123456789dea";
+  const digest = "sha256:" + "b".repeat(64), sourceDigest = "sha256:" + "a".repeat(64);
+  const document = { projectId, id: documentId, title:"Later", activeDraft:{blocks:[],supportingItems:[]} };
+  const source = {...document,title:"Original"};
+  const head = {projectId,document,revision:4,digest};
+  f.ctx.savedProject = {...saved,head,headerContext:{mode:"local",role:"editor"}};
+  const listeners = new Set(), writes = [], calls = [];
+  let reloads = 0;
+  const writer = createScriptWriter({projectId,head,headers,
+    request:async()=>assert.fail("Restore must not issue an ordinary writer request"),
+    onChange:()=>{ for (const listener of listeners) listener(); }});
+  f.ctx.edits = { state:writer.read, beginRestore:writer.beginRestore, releaseRestore:writer.releaseRestore,
+    completeRestore:writer.completeRestore, subscribe:fn=>{listeners.add(fn);return()=>listeners.delete(fn);} };
+  f.ctx.document.defaultView.location.reload = () => { reloads++; };
+  const revision = {revision:4,expectedRevision:3,digest,actorId:"saved-actor",clientMutationId:"mutation",
+    createdAt:"2026-12-15T00:00:00Z",restoreOrigin:null};
+  const checkpoint = {checkpointId,sourceRevision:3,name:"Original cut",sourceDigest,documentId,
+    createdBy:"saved-actor",createdAt:revision.createdAt,approval:null};
+  const reply = (body,status=200) => ({status,ok:status===200,json:async()=>body});
+  const held = deferred();
+  let restored;
+  f.ctx.document.defaultView.fetch = async (path,options) => {
+    calls.push(path);
+    const suffix=path.split("/authoring/projects/"+projectId)[1];
+    if (suffix==="/history?limit=20") return reply({projectId,revisions:[revision],nextBeforeRevision:null});
+    if (suffix==="/checkpoints?limit=20") return reply({projectId,checkpoints:[checkpoint],nextBeforeCheckpointId:null});
+    if (suffix==="/checkpoints/"+checkpointId) return reply({...checkpoint,projectId,document:source});
+    if (suffix==="/checkpoints/"+checkpointId+"/restore") {
+      writes.push(options.body);
+      const body=JSON.parse(options.body);
+      restored={projectId,revision:5,digest:sourceDigest,clientMutationId:body.clientMutationId,duplicateDelivery:true};
+      return writes.length===1 ? held.promise : reply(restored);
+    }
+    if (suffix==="/document") return reply({projectId,revision:5,digest:sourceDigest,document:source});
+    if (suffix==="/history/5") return reply({projectId,revision:5,digest:sourceDigest,document:source,
+      attribution:{...revision,revision:5,expectedRevision:4,digest:sourceDigest,clientMutationId:restored.clientMutationId,
+        restoreOrigin:{checkpointId,sourceRevision:3,sourceDigest}}});
+    assert.fail("Unexpected path "+path);
+  };
+  const click = selector => f.root().querySelector(selector).events.find(([name])=>name==="click")[1]();
+  await mountZ62(f.ctx);
+  assert.equal(f.root().querySelector("[data-r32cp-restore]").attrs.disabled,undefined);
+  click("[data-r32cp-restore]");
+  assert.match(f.root().textContent,/Restore “Original cut”/);
+  assert.equal(writes.length,0);
+  click("[data-z62-restore-cancel]");
+  assert.equal(f.root().querySelector("[data-z62-restore-confirm]"),null);
+  click("[data-r32cp-restore]");
+  const first = click("[data-z62-restore-confirm]");
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(writes.length,1);
+  assert.equal(writer.read().restoreLocked,true);
+  assert.equal(f.root().querySelector("[data-r32hist-close]").attrs.disabled,"");
+  click("[data-r32hist-close]");
+  assert.ok(f.root());
+  assert.equal((await writer.undo()).ok,false);
+  f.resize("1024x768");
+  held.resolve(reply(null,503));
+  await first;
+  assert.match(f.root().textContent,/Retry restore/);
+  assert.equal(reloads,0);
+  await click("[data-z62-restore-confirm]");
+  assert.equal(writes.length,2);
+  assert.equal(writes[0],writes[1]);
+  assert.equal(reloads,1);
+  assert.equal(writer.read().restoreVerified,true);
+  assert.equal(writer.read().writable,false);
+  f.dispose();
+});
