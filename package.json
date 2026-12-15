@@ -19,6 +19,7 @@
     "df:gate-report": "node scripts/df-lift/gate-report.mjs",
     "df:next-acceptance": "node --test scripts/df-lift/next-seed.test.mjs",
     "df:next-acceptance:only": "node scripts/df-lift/next-acceptance-only.mjs",
+    "premac": "node scripts/df-lift/premac.mjs",
     "df:lift": "node scripts/df-lift/cli.mjs",
     "fidelity:verify": "node scripts/visual-fidelity.mjs verify",
     "fidelity:gate": "node scripts/visual-fidelity.mjs gate --evidence out/fidelity",
