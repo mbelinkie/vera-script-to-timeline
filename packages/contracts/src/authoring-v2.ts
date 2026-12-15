@@ -547,6 +547,10 @@ export {
   presentAttachedFootageForSortingV2,
   type RowEditCommandV2,
   type TableHighlightCommandV2,
+  type YouTubePresentationCommandV2,
+  type TrustedYouTubePresentationV2,
+  validYouTubePresentationCommandV2,
+  findYouTubePresentationOwnerV2,
   validTableHighlightCommandV2,
   transitionUseSnapshotsV2,
   type TransitionMenuCommandV2,
@@ -589,3 +593,11 @@ export {
   type SpotlightState,
   type SpotlightTransition,
 } from "./authoring-v2-spotlight-cues.js";
+
+export {
+  adaptYouTubePresentationV2, resolveYouTubePresentationV2, lookupWord, sameWordRef,
+} from "./authoring-v2-youtube-presentation.js";
+export type {
+  AdaptedYouTubePresentationV2, YouTubePresentationResolutionV2, YouTubePresentationReviewV2,
+  YouTubePresentationReviewReasonV2, YouTubePresentationWordLookupV2, YouTubePresentationLabelV2,
+} from "./authoring-v2-youtube-presentation.js";
