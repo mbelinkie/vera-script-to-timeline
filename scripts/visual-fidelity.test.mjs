@@ -419,6 +419,25 @@ test("state book: every state names an accepted design, an entry, the design tha
   assert.throws(() => validateStateBook(book([bookState({ setup: [{ action: "drag" }] })]), references));
 });
 
+test("native reveal is opt-in region setup for the exact whole crop, not a state or route action", () => {
+  const references = fixtureReferences();
+  const reveal = selector => ({ action: "reveal", target: { selector } });
+  const design = { selector: "[data-row]", setup: [reveal("[data-row]")] };
+  const app = { state: "next-project", selector: "#row", setup: [reveal("#row")] };
+  const validate = overrides => validateRegionMap({ schemaVersion: 1, regions: [region({ design, app, ...overrides })] }, references);
+  assert.doesNotThrow(() => validate({}));
+  assert.doesNotThrow(() => validate({ app: { ...app, setup: [{ ...reveal("#row"), center: true }] } }));
+  assert.throws(() => validate({ app: { ...app, setup: [{ ...reveal("#row"), center: "yes" }] } }), /reveal center/);
+  assert.throws(() => validate({ design: { ...design, setup: [reveal("[data-row] button")] } }), /reveal needs the exact region selector/);
+  assert.throws(() => validate({ app: { ...app, setup: [reveal("#other")] } }), /reveal needs the exact region selector/);
+  assert.throws(() => validate({ design: { ...design, setup: [{ action: "reveal" }] } }), /reveal needs the exact region selector/);
+  assert.throws(() => validate({ app: { ...app, setup: [{ action: "reveal", target: { selector: "#row", nth: 1 } }] } }), /reveal needs the exact region selector/);
+  assert.throws(() => validate({ design: { ...design, setup: [{ ...reveal("[data-row]"), app: { selector: "#other" } }] } }), /reveal needs the exact region selector/);
+  assert.throws(() => validate({ app: { ...app, setup: [{ ...reveal("#row"), viewport: "other" }] } }), /unknown viewport/);
+  assert.throws(() => validate({ routes: [{ name: "reveal", steps: [reveal("#row")] }] }), /unknown action reveal/);
+  assert.throws(() => validateStateBook({ schemaVersion: 1, states: [bookState({ setup: [reveal("[data-row]")] })] }, references), /unknown action reveal/);
+});
+
 test("a region in a state takes its design, window and setup from that state", () => {
   const references = fixtureReferences();
   const book = { schemaVersion: 1, states: [bookState({ viewports: ["1280x800"] }), bookState({ id: "s03.default", setup: [] })] };

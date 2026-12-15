@@ -3,10 +3,13 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { describe, expect, it } from "vitest";
+import { researchId, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 
 import {
+  assertFrozenYouTubePresentationsOnPut,
+  youtubePresentationOwnerFingerprint,
   checkedDocument,
   checkedSettings,
   checkedStoredSettings,
@@ -38,6 +41,35 @@ function draft(projectId: string): ScriptDocumentV2 {
 }
 
 describe("project storage typed boundary", () => {
+  it("restores only the exact last saved owner, not a forged or rekeyed historical presentation", async () => {
+    const previous = draft(randomUUID());
+    const historical = structuredClone(previous);
+    const clip: VisualOnlyBlockV2 = researchOccurrence(991100);
+    const hash = "sha256:" + "a".repeat(64);
+    clip.payload.youtubePresentation = { enabled: false, frames: [], groups: [],
+      capture: { captureId: researchId(991001), revisionId: researchId(991002), rasterDigest: hash },
+      template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash } };
+    historical.activeDraft.blocks.push(clip);
+    const lookup = (id: string) => Promise.resolve(youtubePresentationOwnerFingerprint(historical, id));
+    await expect(assertFrozenYouTubePresentationsOnPut(previous, historical, lookup)).resolves.toBeUndefined();
+    const altered = structuredClone(historical);
+    const row = altered.activeDraft.blocks[0];
+    if (row?.type !== "visual_only") throw new Error("Missing fixture");
+    row.payload.youtubePresentation!.enabled = true;
+    await expect(assertFrozenYouTubePresentationsOnPut(previous, altered, lookup)).rejects.toMatchObject({
+      status: 409, metadata: { operationCode: "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED" },
+    });
+    row.payload.youtubePresentation!.enabled = false;
+    row.payload.payloadId = randomUUID();
+    await expect(assertFrozenYouTubePresentationsOnPut(previous, altered, lookup)).rejects.toMatchObject({
+      status: 409, metadata: { operationCode: "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED" },
+    });
+    // A genuinely new copy of a current verified presentation remains legal.
+    altered.activeDraft.blocks.unshift(clip);
+    row.id = randomUUID();
+    await expect(assertFrozenYouTubePresentationsOnPut(historical, altered, lookup)).resolves.toBeUndefined();
+  });
+
   it("roundtrips independent names for two placements of one still without touching their source", () => {
     const projectId = randomUUID();
     const input = draft(projectId);
