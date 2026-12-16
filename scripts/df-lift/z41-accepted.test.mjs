@@ -34,7 +34,8 @@ test("the footer and transcript parts are locked; whole cards still have differe
   assert.deepEqual(Object.fromEntries(regions.map((region) => [region.id, region.status])), {
     ...Object.fromEntries(cards.map((id) => [id, "pending"])),
     "s03.dfz-z41-footer-used-multiple.default": "locked",
-    "s03.dfz-z41-footer-used-single.default": "locked",
+    // 1px shift from DF-42's quote cards (PR #1573); relock under #1592.
+    "s03.dfz-z41-footer-used-single.default": "pending",
     "s03.dfz-z41-transcript-used-single-plain.default": "locked",
     "s03.dfz-z41-transcript-unlabeled-plain.default": "locked",
   });

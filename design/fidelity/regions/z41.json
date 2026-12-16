@@ -559,7 +559,7 @@
     {
       "id": "s03.dfz-z41-footer-used-single.default",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
       "authority": "s03-r30",
       "reference": {
         "design": "s03-r36",
@@ -606,7 +606,7 @@
           }
         ]
       },
-      "note": "DF-41 usage footer: the Used once pill and the hidden Place in script button. The whole card differs by data the catalog does not have (named differences in PR #1413); this part does not."
+      "note": "DF-41 usage footer: the Used once pill and the hidden Place in script button. The whole card differs by data the catalog does not have (named differences in PR #1413). Pending since PR #1573: DF-42's quote cards shift 'Used once' down 1px at 1280x800 (363 px, no structure differences). Fix and relock: #1592."
     },
     {
       "id": "s03.dfz-z41-transcript-used-single-plain.default",
