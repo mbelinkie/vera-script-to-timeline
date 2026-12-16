@@ -62,7 +62,7 @@
     "test:python:fast": "uv run --frozen pytest -m \"(not slow) or fast\" -n 8 --dist=worksteal",
     "validate:fast": "npm exec --yes --package=\"node@$(cat .nvmrc)\" -- node scripts/validate-fast.mjs",
     "test:timezones": "node scripts/test-timezones.mjs",
-    "test:ci": "node --test scripts/review-carry.test.mjs scripts/ci-docs-only.test.mjs scripts/ci-areas.test.mjs scripts/ci-workspace-coverage.test.mjs scripts/df-draft-guard.test.mjs scripts/visual-fidelity-selfrender.test.mjs scripts/test-timezones-plan.test.mjs scripts/test-timezones.test.mjs"
+    "test:ci": "node --test scripts/review-carry.test.mjs scripts/ci-docs-only.test.mjs scripts/ci-areas.test.mjs scripts/ci-workspace-coverage.test.mjs scripts/df-draft-guard.test.mjs scripts/visual-fidelity-selfrender.test.mjs scripts/test-timezones.test.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

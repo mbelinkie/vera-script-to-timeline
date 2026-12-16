@@ -66,3 +66,11 @@ test("new root tests fail closed until reviewed, and stale inventory fails close
   writeFileSync(path, JSON.stringify({ workspaces: {}, root: ["scripts/unknown.test.mjs", "scripts/missing.test.mjs"] }));
   assert.throws(() => buildTimezonePlan(scratch), /stale=scripts\/missing\.test\.mjs/u);
 });
+
+test("audited discovery includes the two new units without recursion and lists real skips", () => {
+  const plan = buildTimezonePlan(root);
+  const rootSuite = plan.suites.find(suite => suite.id === "root");
+  for (const file of ["scripts/test-timezones-plan.test.mjs", "scripts/test-timezones.test.mjs"]) assert.ok(rootSuite.files.includes(file));
+  assert.ok(plan.skipped.some(entry => entry.file.endsWith("design-seed-app.test.mjs")));
+  assert.equal(plan.suites.find(suite => suite.id === "root/lift").expectedExcluded.length, 3);
+});

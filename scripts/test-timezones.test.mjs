@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { URL, fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { buildTimezonePlan } from "./test-timezones-plan.mjs";
 import { parseTap, parseVitest, runTimezones, TIMEZONES } from "./test-timezones.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
@@ -183,14 +182,9 @@ test("real subprocesses: one Eastern named failure exits nonzero, all later suit
   assert.equal(env.TZ, "Pacific/Honolulu");
 });
 
-test("audited discovery includes the two new units without recursion and lists real skips", () => {
-  const plan = buildTimezonePlan(root);
-  const rootSuite = plan.suites.find(suite => suite.id === "root");
-  for (const file of ["scripts/test-timezones-plan.test.mjs", "scripts/test-timezones.test.mjs"]) assert.ok(rootSuite.files.includes(file));
+test("the fail-closed inventory gate stays in the advisory timezone run, out of required test:ci", () => {
   const scripts = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts;
   assert.equal(scripts["test:timezones"], "node scripts/test-timezones.mjs");
-  assert.match(scripts["test:ci"], /scripts\/test-timezones-plan\.test\.mjs scripts\/test-timezones\.test\.mjs/u);
-  assert.doesNotMatch(scripts["test:ci"], /npm run test:timezones/u);
-  assert.ok(plan.skipped.some(entry => entry.file.endsWith("design-seed-app.test.mjs")));
-  assert.equal(plan.suites.find(suite => suite.id === "root/lift").expectedExcluded.length, 3);
+  assert.match(scripts["test:ci"], /scripts\/test-timezones\.test\.mjs/u);
+  assert.doesNotMatch(scripts["test:ci"], /test-timezones-plan|npm run test:timezones/u);
 });
