@@ -10,7 +10,7 @@ import { REPOSITORY_ROOT, loadFidelityInputs } from "../visual-fidelity.mjs";
 function assertGateAppDiagnostic(region, app) {
   // The generic gate uses the producer seed, not a real viewer session.
   // Require the exact refusal for these two states and actual captures for
-  // all six reachable states. A capture error is not a viewer refusal.
+  // all reachable states. A capture error is not a viewer refusal.
   if (region.id.endsWith(".role-viewer") || region.id.endsWith(".made-viewer")) {
     assert.deepEqual(app, { measured: false,
       reason: `the seeded /next/ cannot reach state ${region.state} yet (no df-lift state hook)` });
@@ -37,10 +37,10 @@ test("Z10 gate diagnostic distinguishes viewer refusal from capture failures", a
   }
 });
 
-test("Z10 gate covers all eight regions at both sizes", { timeout: 900_000 }, async () => {
+test("Z10 gate covers all registered header regions at both sizes", { timeout: 900_000 }, async () => {
   const ids = headerFixtureKeys.map((state) => "s03.dfz-z10.header-row1." + state);
   const inputs = await loadFidelityInputs();
-  assert.equal(ids.length, 8);
+  assert.equal(ids.length, 12);
   const viewports = ["1280x800", "1024x768"];
   const parent = path.join(REPOSITORY_ROOT, "out", "fidelity");
   await mkdir(parent, { recursive: true });
@@ -50,7 +50,7 @@ test("Z10 gate covers all eight regions at both sizes", { timeout: 900_000 }, as
     { cwd: REPOSITORY_ROOT, stdio: "inherit", timeout: 870_000 });
   assert.ifError(run.error);
   const report = JSON.parse(await readFile(path.join(evidence, "report.json"), "utf8"));
-  assert.equal(report.results.length, 16);
+  assert.equal(report.results.length, ids.length * viewports.length);
   const markdown = ["## Z10 regional fidelity evidence", "",
     "Gate diagnostics from the seeded /next/ project. Only role-producer is live; the presence-jonah fixture shares its r3 reference but has explicit synthetic presence. Other reachable states are synthetic presentations; the two viewer states are refused by the producer seed.", ""];
   for (const id of ids) {

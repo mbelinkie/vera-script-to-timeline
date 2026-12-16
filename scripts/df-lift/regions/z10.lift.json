@@ -15,6 +15,7 @@
         {"name": "other-demoted", "args": ["--state","tl1104.other-demoted"]}
       ]
     },
+    ["--design","tl1104-shell-r3","--state","tl1104.authoring-not-available","--selector","[data-topline1]","--name","z10-header-authoring-not-available"],
     ["--design","tl1104-shell-r3","--state","tl1104.report-tooltip","--selector","[data-report-tip]","--name","z10-report-tip"],
     {
       "family": "z10-report",
@@ -28,6 +29,7 @@
         {"name": "offline", "args": ["--state","tl1104.report-offline"]}
       ]
     },
+    ["--design","tl1104-shell-r3","--state","tl1104.account-menu","--selector","[data-pop=\"acct\"]","--name","z10-account"],
     ["--design","tl1104-shell-r3","--state","tl1104.gear-tooltip","--selector","[data-gear-tip]","--name","z10-gear-tip"],
     ["--design","tl1104-shell-r3","--state","tl1104.authoring-not-available-tip","--selector","#na-tip","--name","z10-na-tip"]
   ]
