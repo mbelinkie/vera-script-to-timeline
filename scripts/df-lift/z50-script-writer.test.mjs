@@ -219,7 +219,7 @@ test("restore admission refuses IME composition and unfinished redraw", async ()
     return new Promise(resolve => { finishRedraw = resolve; });
   } });
   edits.attach({ read: () => state, beginRestore: () => { admitted++; return true; },
-    action: async () => ({ ok: true }) });
+    action: async () => ({ ok: true }), settled: async () => {} });
   edits.composition(true);
   assert.equal(edits.beginRestore({}, {}), false);
   assert.equal(admitted, 0);
@@ -232,4 +232,50 @@ test("restore admission refuses IME composition and unfinished redraw", async ()
   await action;
   assert.equal(edits.beginRestore({}, {}), true);
   assert.equal(admitted, 1);
+});
+
+const replaceLast = (rowId, text) => ({ kind: "edit_narration_text", rowId, startOffset: 0, endOffset: 100, insertedText: text });
+
+test("queued Undo receipt never undoes a newer same-label action", async () => {
+  const { w, fake } = writer();
+  const a = await w.action(replaceLast("r1", "A"), "Same action", null);
+  await w.settled();
+  const bPending = w.action(replaceLast("r2", "B"), "Same action", null);
+  const stalePending = w.undoAction(a.undoToken);
+  const b = await bPending;
+  assert.notEqual(a.undoToken, b.undoToken);
+  assert.deepEqual(await stalePending, { ok: false });
+  await w.settled();
+  assert.deepEqual(w.read().document.activeDraft.blocks.map(x => x.text), ["A", "B"]);
+  assert.equal(fake.calls.filter(x => x.method === "PUT").length, 2);
+  assert.equal((await w.undoAction(b.undoToken)).ok, true);
+  assert.deepEqual(await w.undoAction(b.undoToken), { ok: false });
+  await w.settled();
+  assert.deepEqual(w.read().document.activeDraft.blocks.map(x => x.text), ["A", "is green."]);
+  assert.equal(fake.calls.filter(x => x.method === "PUT").length, 3);
+  assert.equal(fake.calls.at(-1).body.document.activeDraft.blocks[1].text, "is green.");
+});
+
+test("history changes, conflict and writer replacement invalidate action receipts", async () => {
+  const { w } = writer();
+  const a = await w.action(replaceLast("r1", "A"), "Action", null);
+  await w.edit("r1", "A", "Ax", { typing: true });
+  const epoch = w.read().undoEpoch;
+  await w.edit("r1", "Ax", "Axy", { typing: true });
+  assert.notEqual(w.read().undoEpoch, epoch);
+  assert.equal((await w.undoAction(a.undoToken)).ok, false);
+  await w.undo();
+  await w.redo();
+  assert.equal((await w.undoAction(a.undoToken)).ok, false);
+  const other = writer().w;
+  await other.action(replaceLast("r1", "Other"), "Action", null);
+  assert.equal((await other.undoAction(a.undoToken)).ok, false);
+  const conflict = writer({ conflict: true });
+  const c = await conflict.w.action(replaceLast("r1", "Conflict"), "Action", null);
+  await conflict.w.settled();
+  const calls = conflict.fake.calls.length;
+  assert.equal(conflict.w.read().save, "conflict");
+  assert.equal((await conflict.w.undoAction(c.undoToken)).ok, false);
+  assert.equal(conflict.fake.calls.length, calls);
+  assert.equal(conflict.w.read().document.activeDraft.blocks[0].text, "Conflict");
 });
