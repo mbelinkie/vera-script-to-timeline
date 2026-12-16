@@ -306,13 +306,36 @@ export default {
           } finally { await classic.close(); }
           // The row, not the card box or a screenshot mask, supplies the corner tint.
           const card = page.locator(region.app.selector);
-          const rowTint = () => card.evaluate(el => globalThis.getComputedStyle(el.closest("[data-rowband]")).backgroundColor);
+          const appearance = () => card.evaluate(el => {
+            const row = el.closest("[data-rowband]");
+            const cell = el.parentElement;
+            const style = globalThis.getComputedStyle(el);
+            const cellStyle = globalThis.getComputedStyle(cell);
+            const box = el.getBoundingClientRect(), backing = row.getBoundingClientRect();
+            return {
+              tint: globalThis.getComputedStyle(row).backgroundColor,
+              cellBackground: cellStyle.backgroundColor,
+              cellBottomBorder: cellStyle.borderBottomWidth,
+              cardBackground: style.backgroundColor,
+              radius: style.borderRadius,
+              borderBottomWidth: style.borderBottomWidth,
+              geometry: [box.width, box.height, box.bottom - backing.bottom],
+            };
+          });
+          await page.mouse.move(0, 0);
+          const rest = await appearance();
+          assert.equal(rest.tint, "rgba(0, 0, 0, 0)", "resting row has no hover tint");
+          assert.equal(rest.cellBackground, "rgba(0, 0, 0, 0)", "right cell exposes the row tint at corners and bottom");
+          assert.equal(rest.cellBottomBorder, "0px", "right cell adds no contrasting bottom border");
+          assert.equal(rest.radius, "8px", "card keeps its rounded corners");
+          const tinted = { ...rest, tint: "rgb(253, 253, 252)" };
           await card.hover();
-          assert.equal(await rowTint(), "rgb(253, 253, 252)", "standalone hover tint");
+          assert.deepEqual(await appearance(), tinted, "hover tints the backing without changing card geometry or fill");
           await page.mouse.move(0, 0);
           await card.focus();
-          assert.equal(await rowTint(), "rgb(253, 253, 252)", "standalone focus tint");
+          assert.deepEqual(await appearance(), tinted, "focus uses the same backing without changing geometry or fill");
           await card.evaluate(el => el.blur());
+          assert.deepEqual(await appearance(), rest, "leaving hover and focus restores the resting appearance");
           const result = await compare(page);
           assert.ok(recorded.requests.every(req => req.method === "GET" && req.url.startsWith(account.origin + "/")));
           return result;
