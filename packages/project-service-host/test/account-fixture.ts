@@ -30,7 +30,7 @@ interface QaAuthoringFixture {
 /** Synthetic credentials never accepted outside this disposable harness. */
 export async function accountFixture(unconfigured = false, collaborationMaterializeDelayMs?: number,
   researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture,
-  problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure) {
+  problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string) {
   const db = new PGlite(); await db.waitReady;
   let previous = Promise.resolve();
   const pool: QaPgPool = { connect: async () => {
@@ -93,6 +93,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       ...(researchChoiceReadPort && { researchChoiceReadPort }),
       ...(problemReports && { problemReports }),
       ...(pageAuthoring && { pageAuthoring }),
+      ...(countdownRoot && { countdownRoot }),
       // The fixture owns the disposable DB; stopping a host must not destroy it.
       createPool: () => ({ ...pool, close: () => Promise.resolve() }), migrate: async () => {
       if (!migrate) return [];

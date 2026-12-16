@@ -176,7 +176,7 @@ test("Z41 skips full catalogs for hidden Stash and Comments but a real Viewer ke
   for (const state of ["stash", "comments"]) {
     const savedProject = { project: { projectId: t }, head: { document: doc }, headerContext: { role: "producer" } };
     const paths = [];
-    await descriptor.read({ savedProject, params: new URLSearchParams(`z11-state=${state}`) }, async path => {
+    await descriptor.read({ savedProject, params: new URLSearchParams(`panel=${state}`) }, async path => {
       paths.push(path);
       throw new Error("hidden Library must not request the clip catalog");
     });
@@ -188,7 +188,7 @@ test("Z41 skips full catalogs for hidden Stash and Comments but a real Viewer ke
   const paths = [];
   let release;
   const held = new Promise(resolve => { release = resolve; });
-  const reading = descriptor.read({ savedProject, params: new URLSearchParams("z11-state=stash") }, async path => {
+  const reading = descriptor.read({ savedProject, params: new URLSearchParams("panel=stash") }, async path => {
     paths.push(path);
     if (path.endsWith("/projects")) return response({ projects: [{ id: a }] });
     return await held;

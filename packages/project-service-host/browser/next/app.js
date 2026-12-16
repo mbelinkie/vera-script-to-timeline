@@ -1,3 +1,4 @@
+import { createCountdownSettings } from "./countdown-settings.js";
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCardPictures } from "./card-pictures.js";
 import { readProjectSession } from "./read-project.js";
@@ -24,6 +25,7 @@ let pictures;
 let requestHeaders;
 let actorId;
 let appearanceSettings;
+let countdownSettings;
 let sortTrial;
 let scriptWriter;
 export function currentProject() { return savedProject; }
@@ -37,7 +39,7 @@ async function remount(scriptDocument, restore) {
   const project = { ...savedProject, head: { ...savedProject.head, document: scriptDocument,
     revision: state.revision, digest: state.digest } };
   try {
-    await runtime.remount({ ...project, pictures, requestHeaders, actorId, appearanceSettings, sortTrial });
+    await runtime.remount({ ...project, pictures, requestHeaders, actorId, appearanceSettings, countdownSettings, sortTrial });
     savedProject = project;
   } catch {
     failProject();
@@ -75,7 +77,11 @@ async function start() {
     // Only an enrolled local Editor or Producer writes here; account sessions
     // use live collaboration for presence only on this saved snapshot.
     const context = project.headerContext;
-    if (context?.role) appearanceSettings = createAppearanceSettings({ projectId, headers: requestHeaders, role: context.role });
+    if (context?.role) {
+      const options = { projectId, headers: requestHeaders, role: context.role };
+      appearanceSettings = createAppearanceSettings(options);
+      countdownSettings = createCountdownSettings(options);
+    }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
       const writer = scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
         libraryCatalog: () => (savedProject ?? project).libraryFootage,
@@ -101,7 +107,7 @@ async function start() {
       }
     });
     await runtime.loadStateStyles(project);
-    const settled = runtime.mount({ ...project, pictures, requestHeaders, actorId, membershipVersion, appearanceSettings, sortTrial });
+    const settled = runtime.mount({ ...project, pictures, requestHeaders, actorId, membershipVersion, appearanceSettings, countdownSettings, sortTrial });
     savedProject = project;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
@@ -126,6 +132,8 @@ function failProject() {
   sortTrial = undefined;
   appearanceSettings?.dispose();
   appearanceSettings = undefined;
+  countdownSettings?.dispose();
+  countdownSettings = undefined;
   pictures?.dispose();
   pictures = undefined;
   requestHeaders = undefined;

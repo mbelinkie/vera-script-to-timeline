@@ -10,7 +10,7 @@ export const stateHook = {
     if (region.id === prefix + "empty") return null;
     if (!["controls", "unsectioned", "openings", "ending"].includes(region.id.slice(prefix.length))) return null;
     return {
-      query: { "z11-state": "stash" },
+      query: { "panel": "stash" },
       label: "seeded read-only Stash",
       async verify(args) {
         await verifyTemplate({ ...args, selector: root, template: "z44-stash-populated" });

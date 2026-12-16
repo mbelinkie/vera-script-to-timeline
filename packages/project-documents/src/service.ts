@@ -689,12 +689,36 @@ export interface ProjectQuoteTemplates {
     ReturnType<ListQuoteTemplates> | Promise<ReturnType<ListQuoteTemplates>>;
 }
 
+export interface ProjectCountdownVerifier {
+  verify(projectId: string, actorId: string | undefined,
+    reference: NonNullable<AuthoringProjectSettingsV2["wallOfTextCountdown"]>): boolean | Promise<boolean>;
+}
+
 export class ProjectDocumentService {
   constructor(
     private readonly pool: SqlPool,
     private readonly auth: ProjectAuthorizationService,
     private readonly quoteTemplates?: ProjectQuoteTemplates,
+    private readonly countdownVerifier?: ProjectCountdownVerifier,
   ) {}
+
+  private async assertCountdown(projectId: string, actor: string, next: ProjectSettings | undefined,
+    previous?: ProjectSettings | null): Promise<void> {
+    const reference = next?.schemaVersion === "authoring-project-settings/v2" ? next.wallOfTextCountdown : undefined;
+    if (!reference) return;
+    const prior = previous?.schemaVersion === "authoring-project-settings/v2" ? previous.wallOfTextCountdown : undefined;
+    if (prior && fingerprint(prior) === fingerprint(reference)) return;
+    // Another Producer may choose the thumbnail of an already attached asset,
+    // but may not adopt a different actor's unreferenced upload.
+    const asset = { ...reference };
+    delete asset.thumbnailFrame;
+    const oldAsset = prior && { ...prior };
+    if (oldAsset) delete oldAsset.thumbnailFrame;
+    const sameAsset = oldAsset && fingerprint(asset) === fingerprint(oldAsset);
+    if (!await this.countdownVerifier?.verify(projectId, sameAsset ? undefined : actor, reference)) {
+      throw new ProjectDocumentInputError("Countdown asset is unavailable for this project.");
+    }
+  }
 
   private async selectableQuoteTemplates(projectId: string, actor: string): Promise<SelectableQuoteTemplate[]> {
     const result = await this.quoteTemplates?.listSelectableQuoteTemplates({ id: actor, grants: [
@@ -1284,6 +1308,7 @@ export class ProjectDocumentService {
       }
       assertPageWrites(undefined, document.document);
       await this.assertQuoteDefault(projectId, creator, settings?.settings);
+      await this.assertCountdown(projectId, creator, settings?.settings);
       await db.query(
         "INSERT INTO stt_projects(id,title,created_by,client_create_request_id,create_request_digest) " +
           "VALUES($1,$2,$3,$4,$5)",
@@ -2358,6 +2383,7 @@ export class ProjectDocumentService {
           ...(current ? { currentDigest: current.content_digest } : {}) });
       }
       await this.assertQuoteDefault(projectId, actor, settings.settings);
+      await this.assertCountdown(projectId, actor, settings.settings, current ? verifiedSettingsRow(projectId, current) : null);
       if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
       const revision = expected + 1;
       await this.appendSettings(db, projectId, current, revision, expected, actor, mutationId, requestDigest, settings);
@@ -2408,6 +2434,7 @@ export class ProjectDocumentService {
       if (headRevision >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
       const revision = headRevision + 1;
       const next = mergedSettings(headDoc, projectId, current?.settings_id ?? randomUUID(), revision, key, value);
+      await this.assertCountdown(projectId, actor, next.settings, headDoc);
       await this.appendSettings(db, projectId, current, revision, base, actor, mutationId, requestDigest, next);
       return { projectId, clientMutationId: mutationId, settingsRevision: revision,
         digest: next.digest, setting: key, value: settingValue(next.settings, key), duplicateDelivery: false };
