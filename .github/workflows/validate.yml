@@ -350,10 +350,11 @@ jobs:
   fidelity-r30-r36:
     # DF-02 (#1110): r30 and r36 rendered in the same states, compared region
     # by region and element by element. It reports; it fails only on a
-    # drifted design file or a state it cannot reach.
+    # drifted design file or a state it cannot reach. It compares two designs,
+    # not the app, so pull requests skip it to free runners; main still runs it.
     name: Design fidelity (r30 versus r36)
     needs: classify
-    if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' }}
+    if: ${{ github.event_name != 'pull_request' && needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -389,7 +390,7 @@ jobs:
     # shards' reports. Download the c0-sheet artifact and open index.html.
     name: Design fidelity (C0 sheet)
     needs: [classify, fidelity, fidelity-r30-r36]
-    if: ${{ always() && needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' }}
+    if: ${{ always() && github.event_name != 'pull_request' && needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -496,14 +497,19 @@ jobs:
             elif [ "$1" = false ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then [ "$2" = skipped ]
             else false; fi
           }
+          # The two design reports run on main only: skipped on a pull request.
+          report() { # result
+            if [ "$GITHUB_EVENT_NAME" = pull_request ]; then [ "$1" = skipped ]
+            else expect "$RUN_DESIGN" "$1"; fi
+          }
           case "$ROUTE" in
             docs) [ "$DOCS" = success ] ;;
             full) [ "$CHECKS" = success ] &&
                   expect "$RUN_SERVICE_HOST" "$SERVICE_HOST" &&
                   expect "$RUN_PYTHON" "$PYTHON" &&
                   expect "$RUN_DESIGN" "$FIDELITY" &&
-                  expect "$RUN_DESIGN" "$REVISIONS" &&
-                  expect "$RUN_DESIGN" "$C0" &&
+                  report "$REVISIONS" &&
+                  report "$C0" &&
                   expect "$RUN_DESIGN" "$LIFT" &&
                   expect "$RUN_DESIGN" "$SEED" ;;
             *) exit 1 ;;
