@@ -6,8 +6,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { REPOSITORY_ROOT, VIEWPORTS, loadFidelityInputs } from "../visual-fidelity.mjs";
 
-test("Z21 gate measures all three regions at both sizes", { timeout: 900_000 }, async () => {
-  const ids = ["default", "text-small", "thumbs-off"].map(state => "s03.dfz-z21-prose." + state);
+test("Z21 gate measures all four regions at both sizes", { timeout: 900_000 }, async () => {
+  const ids = ["default", "text-small", "thumbs-off", "role-viewer"].map(state => "s03.dfz-z21-prose." + state);
   const viewports = Object.keys(VIEWPORTS);
   const { regions } = await loadFidelityInputs();
   const parent = path.join(REPOSITORY_ROOT, "out", "fidelity");

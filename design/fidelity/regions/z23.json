@@ -440,6 +440,257 @@
         ]
       },
       "note": "The bed's end cap after its last covered word. s03.default, no state: the setup repeats the state book's 1024 control, then focuses a neighbouring row's comment button (and scrolls with the arrow keys) to bring the part whole into view without touching it. The app's setup does the same with the seeded rows' own comment buttons."
+    },
+    {
+      "id": "s03.dfz-z23-music-face.audio-visual-only",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.audio-visual-only",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"s02\"] [data-leftcell] > [data-bed-face-wrap]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"s02\"] [data-leftcell] > [data-bed-face-wrap]"
+            },
+            "center": true
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block] > [data-z20-mount=\"left\"] > [data-z23-face=\"4162da9c-317a-5c67-bd4b-6af4994b0eb0\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "#z20-script > [data-z20-block] > [data-z20-mount=\"left\"] > [data-z23-face=\"4162da9c-317a-5c67-bd4b-6af4994b0eb0\"]"
+            },
+            "center": true
+          }
+        ]
+      },
+      "note": "The second bed's face in its first row, over the visuals-only row (s02 to s03), on the separate two-bed seed."
+    },
+    {
+      "id": "s03.dfz-z23-music-spine.audio-visual-only",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.audio-visual-only",
+      "viewports": [
+        "1280x800"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"s02\"] [data-leftcell] > [data-bed-spine]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"s02\"] [data-leftcell] > [data-bed-spine]"
+            },
+            "center": true
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block] > [data-z20-mount=\"left\"] > [data-z23-part=\"spine\"][data-z23-bed=\"4162da9c-317a-5c67-bd4b-6af4994b0eb0\"][data-z23-row=\"16db493b-95f3-59b8-ad72-6f8c775a9010\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "#z20-script > [data-z20-block] > [data-z20-mount=\"left\"] > [data-z23-part=\"spine\"][data-z23-bed=\"4162da9c-317a-5c67-bd4b-6af4994b0eb0\"][data-z23-row=\"16db493b-95f3-59b8-ad72-6f8c775a9010\"]"
+            },
+            "center": true
+          }
+        ]
+      },
+      "note": "The second bed's spine in its first row, over the visuals-only row (s02 to s03), on the separate two-bed seed. 1280 only: at 1024 the design's spine is not whole inside its scroller, so a reveal cannot show it."
+    },
+    {
+      "id": "s03.dfz-z23-music-tick-start.audio-visual-only",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.audio-visual-only",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"s02\"] [data-leftcell] > [data-bed-tick=\"start\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"s02\"] [data-leftcell] > [data-bed-tick=\"start\"]"
+            },
+            "center": true
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block] > [data-z20-mount=\"left\"] > [data-z23-part=\"tick-start\"][data-z23-bed=\"4162da9c-317a-5c67-bd4b-6af4994b0eb0\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "#z20-script > [data-z20-block] > [data-z20-mount=\"left\"] > [data-z23-part=\"tick-start\"][data-z23-bed=\"4162da9c-317a-5c67-bd4b-6af4994b0eb0\"]"
+            },
+            "center": true
+          }
+        ]
+      },
+      "note": "The second bed's start tick, over the visuals-only row (s02 to s03), on the separate two-bed seed."
+    },
+    {
+      "id": "s03.dfz-z23-music-cap-start.audio-visual-only",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.audio-visual-only",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"s02\"] [data-prose] [data-bed-cap$=\"-s\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"s02\"] [data-prose] [data-bed-cap$=\"-s\"]"
+            },
+            "center": true
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block] > [data-z20-mount=\"left\"] > [data-prose] [data-z23-cap=\"s\"][data-z23-bed=\"4162da9c-317a-5c67-bd4b-6af4994b0eb0\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "#z20-script > [data-z20-block] > [data-z20-mount=\"left\"] > [data-prose] [data-z23-cap=\"s\"][data-z23-bed=\"4162da9c-317a-5c67-bd4b-6af4994b0eb0\"]"
+            },
+            "center": true
+          }
+        ]
+      },
+      "note": "The second bed's start cap, over the visuals-only row (s02 to s03), on the separate two-bed seed."
+    },
+    {
+      "id": "s03.dfz-z23-music-tick-end.audio-visual-only",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.audio-visual-only",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"s03\"] [data-leftcell] > [data-bed-tick=\"end\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"s03\"] [data-leftcell] > [data-bed-tick=\"end\"]"
+            },
+            "center": true
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block] > [data-z20-mount=\"left\"] > [data-z23-part=\"tick-end\"][data-z23-bed=\"4162da9c-317a-5c67-bd4b-6af4994b0eb0\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "#z20-script > [data-z20-block] > [data-z20-mount=\"left\"] > [data-z23-part=\"tick-end\"][data-z23-bed=\"4162da9c-317a-5c67-bd4b-6af4994b0eb0\"]"
+            },
+            "center": true
+          }
+        ]
+      },
+      "note": "The second bed's end tick, over the visuals-only row (s02 to s03), on the separate two-bed seed."
+    },
+    {
+      "id": "s03.dfz-z23-music-cap-end.audio-visual-only",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.audio-visual-only",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-scroller] [data-occ][data-logical=\"s03\"] [data-prose] [data-bed-cap$=\"-e\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "[data-scroller] [data-occ][data-logical=\"s03\"] [data-prose] [data-bed-cap$=\"-e\"]"
+            },
+            "center": true
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block] > [data-z20-mount=\"left\"] > [data-prose] [data-z23-cap=\"e\"][data-z23-bed=\"4162da9c-317a-5c67-bd4b-6af4994b0eb0\"]",
+        "setup": [
+          {
+            "action": "reveal",
+            "target": {
+              "selector": "#z20-script > [data-z20-block] > [data-z20-mount=\"left\"] > [data-prose] [data-z23-cap=\"e\"][data-z23-bed=\"4162da9c-317a-5c67-bd4b-6af4994b0eb0\"]"
+            },
+            "center": true
+          }
+        ]
+      },
+      "note": "The second bed's end cap, over the visuals-only row (s02 to s03), on the separate two-bed seed."
     }
   ]
 }
