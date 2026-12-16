@@ -129,3 +129,36 @@ it.each([" ", "  "])("ends a spacing claim when its words cease to be adjacent (
   expect(result.visibleReferences.flatMap(ref => ref.parts.filter(p => p.state === "current").map(() => ref.actorId)))
     .toEqual(["C"]);
 });
+
+it("keeps a word with its writer when a live keystroke next to it merges and then splits it back", () => {
+  const word = (id: string, value: string) => ({ id, value, owner: "" });
+  const credited = (records: ContributionRecord[], text: ContributionText) => {
+    const result = project(records, text);
+    return {
+      current: (result.visibleReferences.flatMap(ref => ref.parts
+        .filter(part => part.state === "current" && part.part.startsWith("word:")).map(part => [ref.actorId, part.part]))).sort(),
+      // Alex's transient merged word is his own replaced edit; Edgar's word is never lost.
+      edgarLost: result.overwrittenSummaries.some(summary => summary.actorId === "Edgar") ||
+        result.removedSummaries.some(summary => summary.actorId === "Edgar"),
+    };
+  };
+  // Typing "x" before "now", then Backspace: "now" returns with its original ID.
+  const now = snapshot([word("n", "now")]);
+  const merged = snapshot([word("x", "xnow")]);
+  expect(credited([edit(1, "Edgar", snapshot([]), now, "live"), edit(2, "Alex", now, merged, "live"),
+    edit(3, "Alex", merged, now, "live")], now)).toEqual({ current: [["Edgar", "word:n"]], edgarLost: false });
+  // Deleting and retyping the space between two of Edgar's words.
+  const both = snapshot([word("g", "go"), word("n", "now")]);
+  const joined = snapshot([word("g", "gonow")]);
+  expect(credited([edit(1, "Edgar", snapshot([]), both, "live"), edit(2, "Alex", both, joined, "live"),
+    edit(3, "Alex", joined, both, "live")], both)).toEqual({ current: [["Edgar", "word:g"], ["Edgar", "word:n"]], edgarLost: false });
+  // Typing "right" then Space just before "now".
+  const typed = snapshot([word("r", "rightnow")]);
+  const spaced = snapshot([word("r", "right"), word("n", "now")]);
+  expect(credited([edit(1, "Edgar", snapshot([]), now, "live"), edit(2, "Alex", now, typed, "live"),
+    edit(3, "Alex", typed, spaced, "live")], spaced)).toEqual({ current: [["Alex", "word:r"], ["Edgar", "word:n"]], edgarLost: false });
+  // A different word under the returning ID is Alex's own edit.
+  const changed = snapshot([word("n", "new")]);
+  expect(credited([edit(1, "Edgar", snapshot([]), now, "live"), edit(2, "Alex", now, merged, "live"),
+    edit(3, "Alex", merged, changed, "live")], changed).current).toEqual([["Alex", "word:n"]]);
+});

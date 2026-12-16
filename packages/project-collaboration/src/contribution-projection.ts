@@ -264,11 +264,22 @@ interface Occurrence {
   value: string;
   /** A later version of its stream gave this word another ID. Nothing proves where it went, so it is unknown. */
   rekeyed?: true;
+  /** Records whose ending of this occurrence was undone when the same ID and word came back. */
+  revivedFrom?: Set<string>;
+  /** The records that brought this occurrence back. */
+  revivedBy?: ContributionRecord[];
 }
 interface Lineage {
   /** The text the previous record in this stream left. A different `beforeText` value breaks the chain. */
   value: string;
   byToken: Map<string, Occurrence>;
+  /**
+   * Occurrences this chain ended, by token ID, with the record that ended them.
+   * Live word IDs come from a word's first character, so a keystroke beside a
+   * word (type then Backspace, or delete then retype a space) ends it and then
+   * brings back the same ID and word. That is the original word, not new typing.
+   */
+  ended: Map<string, { occ: Occurrence; by: string }>;
 }
 /**
  * Walk one stream's records for a target in position order, carrying each
@@ -311,7 +322,19 @@ function traceOccurrences(lineages: Map<string, Lineage>, key: string, record: C
     if (!paired.has(token) && !removedTokens.has(token)) beforeOccurrence.get(token)!.rekeyed = true;
   }
   const started = new Map<Token, Occurrence>();
+  const revived = new Set<Token>();
+  const ended: Lineage["ended"] = chained ? new Map(previous.ended) : new Map();
   for (const token of diff.added) {
+    const prior = ended.get(token.id);
+    ended.delete(token.id);
+    if (prior && prior.occ.value === tokenValue(after!, token)) {
+      prior.occ.tokenId = token.id;
+      (prior.occ.revivedFrom ??= new Set()).add(prior.by);
+      (prior.occ.revivedBy ??= []).push(record);
+      afterOccurrence.set(token, prior.occ);
+      revived.add(token);
+      continue;
+    }
     started.set(token, { id: "occ:" + id + ":" + token.id, tokenId: token.id, value: tokenValue(after!, token) });
     afterOccurrence.set(token, started.get(token)!);
   }
@@ -320,10 +343,16 @@ function traceOccurrences(lineages: Map<string, Lineage>, key: string, record: C
       afterOccurrence.set(token, { id: "base:" + stream + ":" + id + ":" + token.id, tokenId: token.id, value: tokenValue(after!, token) });
     }
   }
+  // Only a word whose characters survived inside another word (a merge) can come
+  // back under its ID. A deleted word that is retyped gets new IDs live.
+  for (const token of diff.removed) {
+    const value = tokenValue(before!, token);
+    if (diff.added.some(next => tokenValue(after!, next).includes(value))) ended.set(token.id, { occ: beforeOccurrence.get(token)!, by: id });
+  }
   if (after) {
-    lineages.set(key, { value: after.value, byToken: new Map([...afterOccurrence].map(([token, occ]) => [token.id, occ])) });
+    lineages.set(key, { value: after.value, ended, byToken: new Map([...afterOccurrence].map(([token, occ]) => [token.id, occ])) });
   } else lineages.delete(key);
-  return { ended: (token: Token) => beforeOccurrence.get(token)!, started, before: beforeOccurrence, after: afterOccurrence };
+  return { ended: (token: Token) => beforeOccurrence.get(token)!, started, revived, before: beforeOccurrence, after: afterOccurrence };
 }
 interface Unit {
   id: string;
@@ -477,6 +506,7 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
   const currentText = current?.text;
   const currentTokens = currentText ? tokensById(currentText) : new Map<string, Token>();
   for (const token of added) {
+    if (trace.revived.has(token)) continue;
     const occ = trace.started.get(token);
     add("word:" + token.id, "unknown", null, false, occ);
     const part = parts.at(-1)!;
@@ -572,7 +602,11 @@ function collectUnits(records: readonly ContributionRecord[], current: ReadonlyM
     for (const part of parts) unit.parts.push(part);
     units.set(id, unit);
   }
-  for (const unit of units.values()) for (const part of unit.parts) part.finalize?.();
+  for (const unit of units.values()) {
+    // An ending later undone by the same word returning is not a removal.
+    unit.parts = unit.parts.filter(part => !(part.historical && part.occ?.revivedFrom?.has(recordId(part.record))));
+    for (const part of unit.parts) part.finalize?.();
+  }
   // An ordinary join matters only if it competes with an earlier spacing
   // claim. Otherwise a deletion would also look like a new text edit.
   if (![...units.values()].some(unit => unit.parts.some(part => part.ordinaryJoin))) return [...units.values()];
@@ -649,7 +683,10 @@ function resolveLatest(units: Unit[]): void {
     for (const part of inserted) {
       if (part.view.state === "overwritten" || part.occ!.rekeyed) continue;
       const tokenId = part.occ!.tokenId;
-      if ((insertedBy.get(tokenId) ?? []).some(other => other.op !== part.op && before(part.record, other.record)) ||
+      // A merge that the same word later split back out of does not replace it.
+      const undone = (other: WorkPart) => part.occ!.revivedBy?.some(revival =>
+        operation(revival) === other.op || before(other.record, revival)) ?? false;
+      if ((insertedBy.get(tokenId) ?? []).some(other => other.op !== part.op && before(part.record, other.record) && !undone(other)) ||
           !part.verified && (endedBy.get(tokenId) ?? []).some(removal => removal.occ!.value === part.occ!.value &&
             removal.record.sourceCursor.stream !== part.record.sourceCursor.stream && before(part.record, removal.record))) overwrite(part);
     }
