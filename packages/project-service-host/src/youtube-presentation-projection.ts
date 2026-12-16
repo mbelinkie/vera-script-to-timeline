@@ -61,6 +61,8 @@ export type YouTubePresentationProjection = {
   canEnable: boolean;
   canDisable: boolean;
   durationSeconds: number | null;
+  /** Exact saved occurrence range on the verified decoded frame clock. */
+  trimRange: { min: number; max: number; start: number; end: number; mediaReferenceId: string } | null;
 };
 
 export function projectYouTubePresentation(head: PresentationHead, rowId: string, payloadId: string,
@@ -102,6 +104,13 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
     });
     if (timeline) staticPreview = evaluateYouTubePresentation(input, use.startSeconds);
   }
+  const binding = owner.frameBinding;
+  const range = owner.selectedSourceRange;
+  const trimRange = binding && range && timing.status === "word" && timeline ? {
+    min: binding.loggedStartFrame, max: binding.loggedEndFrame,
+    start: range.startFrame, end: range.startFrame + range.durationFrames,
+    mediaReferenceId: binding.mediaReferenceId,
+  } : null;
   const capture = validCandidate ? verifiedCapture(pins?.capture, raster) : null;
   return {
     identity: { projectId: head.document.projectId, documentId: head.document.id, revision: head.revision,
@@ -110,7 +119,7 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
       sequenceVersion: owner.sequence?.version ?? null, slotVersion: owner.slot?.version ?? null,
       researchProjectId: owner.researchClip.researchProjectId, clipId: owner.researchClip.clipId,
       clipVersion: owner.researchClip.clipVersion },
-    saved, timing, resolution, timeline, staticPreview,
+    saved, timing, resolution, timeline, staticPreview, trimRange,
     pageWidth: PAGE_WIDTH, pageHeight: PAGE_HEIGHT, capture,
     captureStatus: capture ? "ready" as const : pins ? "unavailable" as const : "selection_unavailable" as const,
     canEnable: !saved?.enabled && owner.payload.pictureKind === "clip" && !!owner.frameBinding &&
