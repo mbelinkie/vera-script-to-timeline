@@ -1,0 +1,9 @@
+/* DF-13 (#1137): the empty status line holds the place of r36's 30 px window strip. Its
+   default paragraph margins (two em, 32 px) made every row below it 2 px short, so the page
+   scroller was 608 px tall instead of r36's 610 px (580 px at 1024 × 768). Comments (z45)
+   and Sorting (z56) already reserve the strip this way; this is the same rule for every
+   state. A status with text (loading, a failed read) keeps its margins. */
+#next-status:empty {
+  margin-block: 0;
+  flex: 0 0 var(--titlebar-h);
+}

@@ -1,3 +1,4 @@
+import { createPageAuthoringPort, type PageAuthoringInfrastructure } from "./page-authoring.js";
 import { execFile, execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import type { Server } from "node:http";
@@ -15,7 +16,8 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
 import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
-  type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type ResearchAuthorizedReadPort, SubtitleCopyService } from "@vera/project-documents";
+  type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type ResearchAuthorizedReadPort, SubtitleCopyService,
+  PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { createAccountAuthoringHandler, type AccountMode } from "./account-session.js";
@@ -66,6 +68,9 @@ export interface QaHostInfrastructure {
   researchCatalog?: AuthoringResearchCatalog;
   /** Independent per-principal Research read boundary, not the host catalog bearer. */
   researchChoiceReadPort?: ResearchAuthorizedReadPort;
+  /** Exact capture and per-principal Research verification; absent fails closed. */
+  pageAuthoringPort?: PageAuthoringPort;
+  pageAuthoring?: PageAuthoringInfrastructure;
   researchMedia?: ResearchMediaConfig;
   /** Optional trusted capture/template selection port; no client-supplied pins. */
   youtubePresentationSelection?: NonNullable<YouTubePresentationHostPort["selectedPins"]>;
@@ -190,8 +195,10 @@ export async function startQaServer(
     await collaboration.recover();
     const researchChoices = infrastructure.researchChoiceReadPort
       ? new ResearchChoiceReadService(documents, infrastructure.researchChoiceReadPort) : undefined;
+    const pagePort = infrastructure.pageAuthoringPort ?? (infrastructure.pageAuthoring ? createPageAuthoringPort(infrastructure.pageAuthoring) : undefined);
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
       ...(researchChoices && { researchChoices }),
+      ...(pagePort && { pageAuthoring: new PageAuthoringService(documents, pagePort, (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)) }),
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis) });
@@ -243,7 +250,8 @@ export async function startQaServer(
     server = await listenQaHttp(config.bindHost, config.port,
       async (request) => await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ?? await handleApi(request),
       createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host,
-        ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }) }));
+        ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }) }),
+      accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody);
     if (idleFailed) throw new QaStartupRefusal();
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };
   } catch {
@@ -311,7 +319,7 @@ export async function serveQaFromEnvironment(
             await retainResearchQuotePicture(retained.picture, retained.bytes);
             return retained.picture;
           },
-          quoteThumbnail: (projectId, quote) => client.readQuotePicture(projectId, quote, true),
+          quoteThumbnail: (projectId, quote, signal) => client.readQuotePicture(projectId, quote, true, signal),
           retainedQuotePicture: readRetainedResearchQuotePicture,
         };
       } catch {

@@ -21,6 +21,7 @@ it("serves the independent shell, module, CSS and the bundled Inter faces withou
   expect(shell?.headers.get("content-type")).toBe("text/html; charset=utf-8");
   expect(shell?.headers.get("content-security-policy")).toContain("default-src 'none'; script-src 'self'");
   expect(shell?.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+  expect(shell?.headers.get("content-security-policy")).toContain("media-src blob:;");
   expect(shell?.headers.get("x-content-type-options")).toBe("nosniff");
   expect(shell?.headers.get("cross-origin-resource-policy")).toBe("same-origin");
   expect(shell?.headers.get("referrer-policy")).toBe("no-referrer");
@@ -28,7 +29,9 @@ it("serves the independent shell, module, CSS and the bundled Inter faces withou
   expect(html).toContain('src="./app.js"');
   expect(html).toContain('id="next-frame"');
   expect(html).toContain('href="./foundation-frame.generated.css"');
-  for (const [path, mime] of [["app.js", "text/javascript"], ["read-project.js", "text/javascript"], ["font.css", "text/css"], ["foundation-frame.generated.css", "text/css"]]) {
+  expect(html).toContain('href="./frame.css"');
+  for (const [path, mime] of [["app.js", "text/javascript"], ["read-project.js", "text/javascript"], ["font.css", "text/css"],
+    ["foundation-frame.generated.css", "text/css"], ["frame.css", "text/css"]]) {
     const response = await get("/next/" + path);
     expect(response?.status).toBe(200);
     expect(response?.headers.get("content-type")).toBe(mime + "; charset=utf-8");

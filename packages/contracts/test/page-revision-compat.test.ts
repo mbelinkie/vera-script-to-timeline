@@ -76,7 +76,9 @@ describe("frozen origin/main compatibility", () => {
           const input = expectedRefusals.has(c.name)
             ? { ...c.input, expectedPin: { ...c.input.expectedPin, cuedGroupIds: [...before.cuedGroupIds] } }
             : c.input;
-          expect(applyRevisionToPlacement(history(c.from), before, input)).toEqual(c.expected);
+          const h = history(c.from);
+          const toRevisionHash = h.revisions[input.toRevision - 1]?.revisionHash ?? "";
+          expect(applyRevisionToPlacement(h, before, { ...input, toRevisionHash })).toEqual(c.expected);
           break;
         }
       }

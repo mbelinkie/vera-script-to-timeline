@@ -222,9 +222,13 @@ class MediaStagePort:
                 if descriptor.get("payloadId") == item.get("payloadId")
                 and descriptor.get("mediaReferenceId") == item.get("mediaReferenceId")
             ]
-            if (
-                len(matches) != 1
-                or matches[0].get("sourceSnapshot", {}).get("system") != "local_import"
+            if len(matches) != 1 or (
+                matches[0].get("sourceSnapshot", {}).get("system") != "local_import"
+                and not (
+                    matches[0].get("sourceSnapshot", {}).get("system")
+                    == "captured_frame"
+                    and matches[0].get("selectedPage")
+                )
             ):
                 continue
             descriptor = matches[0]
