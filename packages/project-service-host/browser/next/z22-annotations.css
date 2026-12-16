@@ -1,6 +1,21 @@
 /* The lifted inline cap's glyph is display chrome, not saved narration text.
    Native inline layout follows the real token edge at every wrap and resize. */
 [data-z22-cap]::after { content: attr(data-z22-glyph); }
+/* Viewer clip-close glyph uses the captured r36 counter style (both sizes in
+   z22-clip-cap-close-base.generated.css). Set it on the generated content as
+   well as the inert shell so surrounding narration cannot supply body type. */
+[data-z22-cap="end"][data-df-lift="z22-clip-cap-close-viewer"][data-df-node="0"],
+[data-z22-cap="end"][data-df-lift="z22-clip-cap-close-viewer"][data-df-node="0"]::after {
+  font-family: ui-monospace, Menlo, monospace;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 13.5px;
+  color: rgb(36, 79, 105);
+  text-align: center;
+}
+/* Only the genuine Viewer prose mount removes the lifted textbox role.
+   Match r36's paragraph cursor without collapsing its saved whitespace. */
+[data-df-family="z21-prose"][data-df-node="0"][data-prose]:not([role]) { cursor: text; }
 [data-z22-cap][data-z22-slot][data-df-family],
 [data-z22-cap][data-z22-slot][data-df-family]::before,
 [data-z22-highlight][data-cmt-hl][data-df-lift] { cursor: default; }

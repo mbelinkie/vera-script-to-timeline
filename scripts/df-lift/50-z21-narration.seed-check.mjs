@@ -215,6 +215,7 @@ async function assertWhitespaceLayout(next, viewport) {
 async function assertViewerClipCaps(page, region, saved) {
   const target = page.locator(region.app.selector);
   assert.equal(await target.count(), 1);
+  assert.equal(await target.evaluate(node => getComputedStyle(node).cursor), "text");
   const rowId = await target.getAttribute("data-prose");
   const row = saved.document.activeDraft.blocks.find(block => block.id === rowId);
   assert.ok(row, "representative prose belongs to a saved row");
@@ -233,7 +234,7 @@ async function assertViewerClipCaps(page, region, saved) {
       edge: node.dataset.z22Cap, slot: node.dataset.z22Slot, token: node.dataset.z22Token,
       ordinal: Number(node.dataset.z22Ordinal), glyph: glyph.content,
       font: glyph.fontFamily, size: glyph.fontSize, weight: glyph.fontWeight,
-      color: glyph.color, align: glyph.textAlign,
+      color: glyph.color, align: glyph.textAlign, lineHeight: glyph.lineHeight,
       tag: node.tagName, focusable: node.tabIndex >= 0,
       pointer: getComputedStyle(node).pointerEvents,
     };
@@ -248,6 +249,7 @@ async function assertViewerClipCaps(page, region, saved) {
   assert.match(close.font, /monospace|Menlo/iu, "actual closing glyph uses lifted monospace");
   assert.equal(close.size, "13.5px");
   assert.equal(close.weight, "600");
+  assert.equal(close.lineHeight, "13.5px");
   assert.equal(close.color, "rgb(36, 79, 105)");
   assert.equal(close.align, "center");
 }
