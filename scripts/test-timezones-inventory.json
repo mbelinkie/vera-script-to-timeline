@@ -406,6 +406,8 @@
     "scripts/df-lift/z51-selection-toolbar.test.mjs",
     "scripts/df-lift/z51-visual-menus.test.mjs",
     "scripts/df-lift/z52-bracket-drag.test.mjs",
+    "scripts/df-lift/z53-card-drag-lifecycle.test.mjs",
+    "scripts/df-lift/z53-card-drag.test.mjs",
     "scripts/df-lift/z55-library-trim.test.mjs",
     "scripts/df-lift/z56-sort-actions.test.mjs",
     "scripts/df-lift/z56-sort-bar.test.mjs",
