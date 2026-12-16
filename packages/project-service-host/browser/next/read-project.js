@@ -62,7 +62,7 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
         Number.isSafeInteger(member.membershipVersion) && member.membershipVersion > 0;
       if (validMember(access) && (identity.mode === "local" || access.actorId === identity.actorId)) {
         actorId = access.actorId;
-        membershipVersion = access.membershipVersion;
+        if (identity.mode === "account" && identity.scriptPresence !== false) membershipVersion = access.membershipVersion;
         headerContext.role = access.role;
         if (access.role === "producer") {
           const rosterResponse = await get(path + "/members");
