@@ -171,3 +171,11 @@ test("the actual full acceptance inventory includes the Z35 Viewer check", async
   assert.equal(viewer.id, "z35-viewer");
   assert.equal(typeof viewer.afterLoad, "function");
 });
+
+test("the YouTube load-time assertion precedes the Z31 footage interactions", async () => {
+  const ids = await seedCheckIds(new URL(".", import.meta.url));
+  const entry = ids.indexOf("youtube-footage-entry");
+  const footage = ids.indexOf("z31-footage");
+  assert.ok(entry >= 0 && footage >= 0 && entry < footage,
+    "the fresh-load panel absence assertion must run before Z31 opens and hides a panel");
+});
