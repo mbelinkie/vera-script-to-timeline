@@ -18,7 +18,10 @@ const header = '#next-side-panel > [data-df-lift="z40-library-header"]';
 const research = (url, suffix) => /^\/authoring\/research\/[^/]+\/projects\/[^/]+/u.test(url.pathname) && suffix(url);
 const emptyRoutes = [
   [url => research(url, u => u.pathname.endsWith("/clips") && !u.search), { clips: [] }],
-  [url => research(url, u => u.pathname.endsWith("/quotes") && !u.search), { quotes: [], nextOffset: null }],
+  // Z43 reads the first page bare and Z42 asks for it as ?offset=0; the empty
+  // card shows only when both lists settle empty.
+  [url => research(url, u => u.pathname.endsWith("/quotes") && ["", "?offset=0"].includes(u.search)),
+    { quotes: [], nextOffset: null }],
 ];
 const emptyHeader = {
   query: {},

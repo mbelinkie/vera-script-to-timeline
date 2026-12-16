@@ -1511,7 +1511,7 @@ const mediaUnavailable = error => {
   }
 };
 
-export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, mediaRequest, bind, excerpt }) {
+export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, mediaRequest, bind, excerpt, findCard, onClose }) {
   const find = name => root.querySelector(`[data-occurrence-${name}]`);
   const toggle = find("toggle");
   const controls = root.querySelector("#occurrence-trim-controls");
@@ -1558,6 +1558,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
 
   const win = root.ownerDocument.defaultView;
   function cardFor(entry) {
+    if (findCard) return findCard(entry);
     return [...root.ownerDocument.querySelectorAll("[data-footage-placement]")].find(node =>
       node.dataset.footagePlacement === entry.placementId &&
       node.closest("[data-row-id]")?.dataset.rowId === entry.rowId);
@@ -1697,7 +1698,8 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     root.style.removeProperty("max-width");
     root.hidden = true;
     if (!restoreFocus || !prior) return;
-    cardFor(prior)?.querySelector("[data-inspect-footage]")?.focus();
+    if (onClose) onClose(prior);
+    else cardFor(prior)?.querySelector("[data-inspect-footage]")?.focus();
   }
 
   const whole = () => interval?.start === interval?.min && interval?.end === interval?.max;
@@ -1905,15 +1907,15 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     render();
   }
 
-  function show(rowId, placementId) {
+  function show(rowId, placementId, trim = false) {
     close(false);
     const current = getDocument();
     occurrence = occurrenceFor(current, rowId, placementId);
     if (!occurrence?.snapshot) return;
-    openTrim = false;
+    openTrim = trim;
     selected = { rowId, placementId };
     root.hidden = false;
-    toggle.setAttribute("aria-expanded", "false");
+    toggle.setAttribute("aria-expanded", String(openTrim));
     feedback.textContent = "";
     find("preview-title").textContent = occurrence.snapshot.video.title;
     model = current;
@@ -2167,5 +2169,8 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       setAtPlayhead(event.key.toLowerCase() === "i" ? "in" : "out");
     }
   });
-  return { show, close, update, observeCards(editor) { observeCards(editor, true); } };
+  return { show, close, update, observeCards(editor) { observeCards(editor, true); }, dispose() {
+    close(false); cardScope?.controller.abort(); cardObserver.disconnect();
+    win.removeEventListener("resize", position);
+  } };
 }
