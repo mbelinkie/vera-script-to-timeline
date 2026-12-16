@@ -234,6 +234,22 @@ test("edited bracket endpoints retain their owned leaf and undo preserves text",
   }
 });
 
+test("a new word typed beside a bracket endpoint keeps the endpoint resolvable and hittable", async () => {
+  const { wordElement } = await import("../../packages/project-service-host/browser/next/narration-region.js");
+  for (const [edge,type] of [["start", word => "and " + word], ["end", word => word + " and"]]) {
+    const {root,prose,saved} = fixture();
+    const mounted = mountAnnotations(root,saved,"1280x800");
+    const id = root.querySelectorAll("[data-z22-cap]").find(cap => cap.dataset.z22Cap === edge).dataset.z22Token;
+    const leaf = wordElement(prose,id);
+    const node = leaf.children[0].nodes[0];
+    const word = node.textContent;
+    node.text = type(word);
+    assert.equal(wordElement(prose,id),leaf,edge);
+    checkHit(prose,node,node.textContent.indexOf(word)+1,id);
+    mounted.dispose();
+  }
+});
+
 function liveFixture() {
   const text = " 😀 Hi there Hi";
   const tokens = [...text.matchAll(/[a-z]+/giu)].map(({0:value,index},i) => ({

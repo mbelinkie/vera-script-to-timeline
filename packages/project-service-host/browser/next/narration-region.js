@@ -156,8 +156,14 @@ function spot(state,piece,a,b,editedWord = false) {
   if (local[0] < 0 || local[1] > saved.length || local[0] >= local[1]) return null;
   // The split leaf already owns this exact token, even if its letters changed.
   if (editedWord && piece.token) {
-    return piece.token.startOffset === a && piece.token.endOffset === b && singleWord(now)
-      ? [0,now.length] : null;
+    if (piece.token.startOffset !== a || piece.token.endOffset !== b) return null;
+    if (singleWord(now)) return [0,now.length];
+    // A new word typed beside it: the saved word is still whole at one end of
+    // the node (which holds no gap). Not head/tail: "and alpha" shares "a".
+    const word = state.text.slice(a,b), joins = /[\p{L}\p{N}]/u;
+    if (now.startsWith(word) && !joins.test(now.charAt(word.length))) return [0,word.length];
+    const from = now.length - word.length;
+    return now.endsWith(word) && !joins.test(now.charAt(from - 1)) ? [from,now.length] : null;
   }
   if (saved === now) return local;
   let head = 0;
@@ -199,7 +205,7 @@ export function wordElement(prose,id,undo) {
   const {startOffset:start,endOffset:end} = token;
   const old = pieces.find(p => p.start <= start && p.end >= end);
   if (!old || !ownsPiece(prose,old)) return null;
-  if (old.token) return old.token.id === id && singleWord(old.node.textContent) ? old.leaf : null;
+  if (old.token) return old.token.id === id && spot(state,old,start,end,true) ? old.leaf : null;
   const at = spot(state,old,start,end,true);
   if (!at) return null;
   const now = old.node.textContent;
