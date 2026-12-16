@@ -748,26 +748,113 @@ test("retry holds the original mutation, drains newer dirty text and never repor
   assert.equal(w.read().document.activeDraft.blocks[0].text, "firstxy");
 });
 
-test("an automatic retry on a newer edit is saving while held, not a second retry affordance", async () => {
-  const { w, puts, changes, put, reply } = controlledSaveWriter();
+test("background retries keep failure visible across typing until acknowledged", async t => {
+  const { w, puts, changes, status, put, reply } = controlledSaveWriter();
+  t.after(() => { for (const attempt of puts) reply(attempt, 503); });
   await w.edit("r1", "first", "firstx");
   const first = await put(0);
   reply(first, 503);
   await w.settled();
   assert.equal(w.read().save, "failed");
-  await w.edit("r1", "firstx", "firstxy");
-  const second = await put(1);
-  const during = w.read();
-  assert.deepEqual(second.body, first.body);
-  reply(second, 200, 5);
-  const third = await put(2);
-  reply(third, 200, 6);
-  await w.settled();
-  assert.equal(during.save, "saving");
+  const from = changes.length;
+  let previous = "firstx";
+  for (const [index, suffix] of ["y", "z"].entries()) {
+    const next = previous + suffix;
+    await w.edit("r1", previous, next, { typing: true });
+    const attempt = await put(index + 1);
+    assert.deepEqual(attempt.body, first.body);
+    assert.equal(w.read().save, "failed");
+    assert.equal(w.read().document.activeDraft.blocks[0].text, next);
+    assert.match(status.textContent, /unsaved changes/);
+    reply(attempt, 503);
+    await w.settled();
+    previous = next;
+  }
   assert.equal(puts.length, 3);
-  assert.equal(third.body.expectedRevision, 5);
-  assert.ok(!changes.slice(0, -1).some(state => state.save === "saved"));
+  assert.ok(changes.slice(from).every(state => state.save === "failed"));
+  assert.equal(w.read().revision, 4);
+  await w.edit("r1", previous, previous + "!");
+  const recovery = await put(3);
+  assert.deepEqual(recovery.body, first.body);
+  assert.equal(w.read().save, "failed");
+  assert.ok(changes.slice(from).every(state => state.save === "failed"));
+  reply(recovery, 200, 5);
+  const latest = await put(4);
+  assert.equal(latest.body.expectedRevision, 5);
+  assert.notEqual(latest.body.clientMutationId, first.body.clientMutationId);
+  assert.equal(latest.body.document.activeDraft.blocks[0].text, previous + "!");
+  assert.equal(w.read().save, "saving");
+  assert.ok(!changes.slice(from).some(state => state.save === "saved"));
+  reply(latest, 200, 6);
+  await w.settled();
   assert.equal(w.read().save, "saved");
+  assert.equal(w.read().revision, 6);
+  assert.equal(w.read().digest, placementDigest(6));
+  assert.equal(status.textContent, "");
+});
+
+test("explicit retry joins a held background replay and drains dirty text after recovery", async t => {
+  const { w, edits, puts, changes, status, put, reply } = controlledSaveWriter();
+  t.after(() => { for (const attempt of puts) reply(attempt, 503); });
+  await w.edit("r1", "first", "firstx");
+  const first = await put(0);
+  reply(first, 503);
+  await w.settled();
+  await w.edit("r1", "firstx", "firstxy", { typing: true });
+  const held = await put(1);
+  assert.deepEqual(held.body, first.body);
+  assert.equal(w.read().save, "failed");
+  let finished = false;
+  const retry = edits.retrySave().then(() => { finished = true; });
+  assert.equal(w.read().save, "saving");
+  await edits.retrySave();
+  assert.equal(finished, false);
+  assert.equal(puts.length, 2);
+  reply(held, 503);
+  await retry;
+  assert.equal(w.read().save, "failed");
+  assert.match(status.textContent, /unsaved changes/);
+  assert.equal(w.read().revision, 4);
+  const retryAgain = edits.retrySave();
+  const recovery = await put(2);
+  assert.deepEqual(recovery.body, first.body);
+  assert.equal(w.read().save, "saving");
+  reply(recovery, 200, 5);
+  const latest = await put(3);
+  assert.equal(latest.body.expectedRevision, 5);
+  assert.notEqual(latest.body.clientMutationId, first.body.clientMutationId);
+  assert.equal(latest.body.document.activeDraft.blocks[0].text, "firstxy");
+  assert.ok(!changes.some(state => state.save === "saved"));
+  reply(latest, 200, 6);
+  await retryAgain;
+  await w.settled();
+  assert.equal(w.read().save, "saved");
+  assert.equal(w.read().revision, 6);
+  assert.equal(status.textContent, "");
+});
+
+test("a conflict during background replay blocks retry and further changes", async t => {
+  const { w, edits, puts, put, reply } = controlledSaveWriter();
+  t.after(() => { for (const attempt of puts) reply(attempt, 503); });
+  await w.edit("r1", "first", "firstx");
+  const first = await put(0);
+  reply(first, 503);
+  await w.settled();
+  await w.edit("r1", "firstx", "firstxy");
+  const held = await put(1);
+  assert.deepEqual(held.body, first.body);
+  assert.equal(w.read().save, "failed");
+  reply(held, 409);
+  await w.settled();
+  assert.equal(w.read().save, "conflict");
+  assert.equal(w.read().writable, false);
+  assert.equal(w.read().revision, 4);
+  await edits.retrySave();
+  assert.equal((await w.edit("r1", "firstxy", "firstxyz")).ok, false);
+  assert.equal((await w.undo()).ok, false);
+  await w.settled();
+  assert.equal(puts.length, 2);
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "firstxy");
 });
 
 test("failed-again retry retains the same identity and text; a conflict ends retry", async () => {

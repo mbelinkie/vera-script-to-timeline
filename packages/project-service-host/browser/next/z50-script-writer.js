@@ -168,15 +168,24 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   };
   const blockOf = (id) => document.activeDraft.blocks.find(block => block.id === id);
 
-  function save() {
-    if (saving || blocked() || (!dirty && !pending)) return saving ?? Promise.resolve();
+  function save(explicitRetry = false) {
+    if (blocked()) return saving ?? Promise.resolve();
+    if (saving) {
+      // Try again can join an already-running background replay.
+      if (explicitRetry && failure === "failed") {
+        failure = null;
+        changed();
+      }
+      return saving;
+    }
+    if (!dirty && !pending) return Promise.resolve();
     if (!pending) {
       pending = { expectedRevision: revision, clientMutationId: newId(), document };
       dirty = false;
     }
-    // Both an explicit retry and a subsequent edit can restart a failed PUT.
-    // Keep its pending mutation intact, but report saving while it is in flight.
-    if (failure === "failed") failure = null;
+    // Automatic replays keep the failure visible until acknowledged. Only an
+    // explicit retry clears it before the original pending PUT completes.
+    if (explicitRetry && failure === "failed") failure = null;
     saving = (async () => {
       try {
         const response = await send(`/authoring/projects/${projectId}/document`, "PUT", pending);
@@ -736,7 +745,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     boundary() { group = null; },
     retry() {
       if (sortingOwner || failure !== "failed") return Promise.resolve();
-      return save();
+      return save(true);
     },
     /** Resolves once every queued edit has run and no save is in flight. */
     async settled() {
