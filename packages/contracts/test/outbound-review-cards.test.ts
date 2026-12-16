@@ -116,6 +116,23 @@ describe("outbound review structural and row-local cards", () => {
     });
   });
 
+  it("reads reconciled clips without source ranges and keeps music separate", () => {
+    const voice = { ...event("voice", "r1", 0), kind: "narration", sourceRange: null };
+    const clip = {
+      ...event("cut", "r1", 0), kind: "resolve_clip", sourceRange: null,
+      resolveClip: { mediaId: "still", offset: 0, framing: { ZoomX: 1 } },
+    };
+    const bed = { ...clip, eventId: "bed", trackRole: "music", resolveClip: { mediaId: "song", offset: 1 } };
+    const compare = (picture = clip, music = bed) => buildOutboundReviewCards(
+      synthetic(["r1"], ["r1"], [voice, clip, bed], [voice, picture, music]),
+    ).cards;
+    expect(compare()).toEqual([]);
+    expect(compare({ ...clip, resolveClip: { ...clip.resolveClip, framing: { ZoomX: 2 } } }))
+      .toEqual([card(["r1"], "row-edited")]);
+    expect(compare(clip, { ...bed, resolveClip: { ...bed.resolveClip, offset: 3 } }))
+      .toEqual([card(["r1"], "music")]);
+  });
+
   it("ignores absolute ripple and event ordering but detects a relative clip move", () => {
     const baseline = [event("a", "r1", 10), event("b", "r1", 15), event("c", "r2", 30)];
     const rippled = [event("c", "r2", 80), event("b", "r1", 45), event("a", "r1", 40)];
