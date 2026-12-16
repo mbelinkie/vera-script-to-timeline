@@ -10,6 +10,37 @@ import { documentFor, harness } from "./helpers.js";
 
 const hash = (digit: string) => "sha256:" + digit.repeat(64);
 
+it("validates saved active occurrence tuples, not a hash or textual candidate alone", async () => {
+  const { service, owner, db } = await harness();
+  try {
+    const projectId = randomUUID(), payloadId = randomUUID(), otherId = randomUUID();
+    const document = documentFor(projectId);
+    await service.createProject(owner, { projectId, title: document.title, clientRequestId: randomUUID(), document });
+    const ref = { kind: "draft_occurrence" as const, projectId, resourceId: document.id,
+      resourceVersionDigest: document.liveContentHash, occurrenceId: payloadId };
+    expect(await service.hasSavedDraftOccurrence(projectId, ref)).toBe(false);
+    const placed = structuredClone(document);
+    placed.activeDraft.blocks = [{ type: "visual_only", id: randomUUID(), orderKey: "1", version: 1,
+      payload: { kind: "visual", payloadId, pictureKind: "capture", audioPolicy: "mute", framingPolicy: "contain",
+        source: { kind: "url", url: `https://example.org/${otherId}` } },
+      visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 } }];
+    await service.putDocument(projectId, owner, { expectedRevision: 0, clientMutationId: randomUUID(), document: placed });
+    expect(await service.hasSavedDraftOccurrence(projectId, ref)).toBe(true);
+    expect(await service.hasSavedDraftOccurrence(projectId, { ...ref, occurrenceId: otherId })).toBe(false);
+    const next = structuredClone(placed);
+    next.liveContentHash = hash("f");
+    (next.activeDraft.blocks[0] as VisualOnlyBlockV2).payload.payloadId = otherId;
+    await service.putDocument(projectId, owner, { expectedRevision: 1, clientMutationId: randomUUID(), document: next });
+    const head = await service.getDocument(projectId, owner);
+    expect(await service.hasSavedDraftOccurrence(projectId, ref)).toBe(true);
+    expect(await service.hasSavedDraftOccurrence(projectId, { ...ref, resourceVersionDigest: next.liveContentHash })).toBe(false);
+    expect(await service.hasSavedDraftOccurrence(projectId, { ...ref, occurrenceId: otherId,
+      resourceVersionDigest: next.liveContentHash })).toBe(true);
+    expect(await service.hasSavedDraftOccurrence(projectId, { ...ref, occurrenceId: otherId })).toBe(false);
+    expect(await service.getDocument(projectId, owner)).toEqual(head);
+  } finally { await db.close(); }
+});
+
 it("round trips exact local capture identity and framing through the saved document service", async () => {
   const { service, owner, db } = await harness();
   try {

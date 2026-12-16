@@ -1,11 +1,11 @@
-import { assertPageWrites, editPage, type PageOperation, type VerifiedPageEvidence } from "./page-authoring.js";
+import { assertPageWrites, editPage, pageOccurrence, type PageOperation, type VerifiedPageEvidence } from "./page-authoring.js";
 import { randomUUID } from "node:crypto";
 
 import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
 import { replaceResearchClipV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import type { TemplateLibraryService } from "@vera/contracts/template-library";
-import type { PrincipalRef } from "@vera/contracts";
+import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
 import type { AuthoringProjectSettingsV2, ResearchClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
   ProjectAuthError,
@@ -750,6 +750,51 @@ export class ProjectDocumentService {
     const row = result.rows[0];
     if (!row) throw missing();
     return row;
+  }
+
+  /** Internal capture reference authority, not a document read API. CaptureService
+   * authorizes the actor before invoking this lookup. A saved liveContentHash
+   * is a collaboration stamp, not the storage digest: ordinary saves can share
+   * it. Verify existence of the exact occurrence tuple in immutable history,
+   * never return a snapshot or infer a particular revision from the stamp.
+   * Page commands separately check the current document revision/digest CAS. */
+  async hasSavedDraftOccurrence(projectId: string, reference: DraftOccurrenceReference): Promise<boolean> {
+    if (reference.projectId !== projectId || !/^sha256:[0-9a-f]{64}$/u.test(reference.resourceVersionDigest)) return false;
+    try {
+      requireUuid(projectId);
+      requireUuid(reference.resourceId);
+      requireUuid(reference.occurrenceId);
+    } catch (error) {
+      if (error instanceof ProjectDocumentInputError) return false;
+      throw error;
+    }
+    return await this.transaction(async db => {
+      let before: number | null = null;
+      for (;;) {
+        // Text matches are candidate filters; verify the stored digest,
+        // typed document identity, exact stamp and actual active visual owner.
+        const result: { rows: RevisionRow[] } = await db.query<RevisionRow>(
+          "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+            " WHERE r.project_id=$1 AND r.document_id=$2 AND strpos(r.document_json,$3)>0" +
+            " AND strpos(r.document_json,$4)>0 AND ($5::bigint IS NULL OR r.revision<$5)" +
+            " ORDER BY r.revision DESC LIMIT 16",
+          [projectId, reference.resourceId, reference.resourceVersionDigest, reference.occurrenceId, before],
+        );
+        for (const row of result.rows) {
+          const saved = verifiedRevision(projectId, row);
+          before = saved.revision;
+          if (saved.document.id !== reference.resourceId ||
+              saved.document.liveContentHash !== reference.resourceVersionDigest) continue;
+          try {
+            pageOccurrence(saved.document, reference.occurrenceId);
+            return true;
+          } catch (error) {
+            if (!(error instanceof ProjectDocumentError) || error.code !== "version_conflict") throw error;
+          }
+        }
+        if (result.rows.length < 16) return false;
+      }
+    });
   }
 
   /** Only call inside a transaction that has already passed view_history authorization. */
