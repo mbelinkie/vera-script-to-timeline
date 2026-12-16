@@ -203,7 +203,10 @@ Linux), sRGB, no LCD text or hinting, reduced motion, a fixed clock paused at
 The step clock: a design's clock is paused before the page loads, so none of
 its start-up timers run on the real clock. Before the first setup step the
 clock advances 20 s so start-up fixtures finish, and after every step it
-advances a fixed 2 s. A step therefore always lands at the same moment of the
+advances a fixed 2 s. A final step can specify `freezeAfterMs` to stop earlier
+for a transient state. For example, `s03.presence-live` stops 100 ms into the
+1.2 s edit. Identical-paint and independent-render checks still run with the
+clock paused. A step therefore always lands at the same moment of the
 design's own timeline. Each state is rendered twice per viewport; the two
 renders must be identical to the pixel, and every region is cropped from the
 same render.
