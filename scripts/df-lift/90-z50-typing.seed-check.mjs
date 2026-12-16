@@ -1,4 +1,4 @@
-/* global document, getComputedStyle, DataTransfer, InputEvent, StaticRange, CompositionEvent */
+/* global document, getComputedStyle, DataTransfer, Event, InputEvent, StaticRange, CompositionEvent */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -63,7 +63,14 @@ const caretAt = (next, rowId, offset) => next.evaluate(async ([rowId, offset]) =
 const focusedRow = next => next.evaluate(() => document.activeElement?.getAttribute("data-prose"));
 const rowIds = head => head.document.activeDraft.blocks.map(block => block.id);
 
-export async function typeDuringHeldSplit(next, timeoutMs = 30_000) {
+async function drainSplitRoutes(next, pattern, delaySplit, handlers) {
+  const results = await Promise.allSettled(handlers);
+  await next.unroute(pattern, delaySplit);
+  const failed = results.find(result => result.status === "rejected");
+  if (failed) throw failed.reason;
+}
+
+export async function typeDuringHeldSplit(next, { caret, timeoutMs = 30_000 } = {}) {
   let release, observe, timeout;
   const held = new Promise(resolve => { release = resolve; });
   const observed = new Promise(resolve => { observe = resolve; });
@@ -88,6 +95,17 @@ export async function typeDuringHeldSplit(next, timeoutMs = 30_000) {
   };
   await next.route(pattern, delaySplit);
   try {
+    // Installing the route yields to the previous Undo's remount. Resolve the
+    // live editable row afterwards, with no await between focus and selection.
+    if (caret) await next.waitForFunction(async ({ rowId, offset }) => {
+      const { placeCaret } = await import("/next/z50-typing.js");
+      const prose = document.querySelector(`[data-prose="${rowId}"]`);
+      if (!prose?.isContentEditable) return false;
+      prose.focus();
+      placeCaret(prose, offset);
+      const selection = document.getSelection();
+      return document.activeElement === prose && selection?.isCollapsed && prose.contains(selection.anchorNode);
+    }, caret, { timeout: timeoutMs });
     await next.keyboard.press("Tab");
     await Promise.race([observed, new Promise((_, reject) => {
       timeout = setTimeout(() => reject(new Error("Z50 split_row POST was not intercepted after Tab")), timeoutMs);
@@ -100,10 +118,7 @@ export async function typeDuringHeldSplit(next, timeoutMs = 30_000) {
     release();
     // Do not let unroute take over a route whose continuation is still pending.
     // Drain even if a handler fails, and never suppress its error.
-    const results = await Promise.allSettled(handlers);
-    await next.unroute(pattern, delaySplit);
-    const failed = results.find(result => result.status === "rejected");
-    if (failed) throw failed.reason;
+    await drainSplitRoutes(next, pattern, delaySplit, handlers);
   }
 }
 
@@ -113,8 +128,7 @@ async function rapidWriting(next, page, copyId, row, original) {
   const at = row.tokens[2].startOffset;
   const index = rowIds(original).indexOf(row.id);
   const suffix = row.text.slice(at);
-  await caretAt(next, row.id, at);
-  const intercepted = await typeDuringHeldSplit(next);
+  const intercepted = await typeDuringHeldSplit(next, { caret: { rowId: row.id, offset: at } });
   await next.waitForFunction(({ index, suffix, length }) => {
     const state = globalThis.z50Edits();
     const rows = state.document.activeDraft.blocks;
@@ -217,10 +231,7 @@ async function rapidComposition(next, page, copyId, row, original) {
   } finally {
     release();
     // Let every held continuation finish before the route is removed.
-    const results = await Promise.allSettled(handlers);
-    await next.unroute(pattern, delaySplit);
-    const failed = results.find(result => result.status === "rejected");
-    if (failed) throw failed.reason;
+    await drainSplitRoutes(next, pattern, delaySplit, handlers);
   }
   const suffix = row.text.slice(at);
   await next.waitForFunction(({ index, suffix }) => {
