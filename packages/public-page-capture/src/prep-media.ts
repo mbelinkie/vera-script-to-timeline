@@ -12,12 +12,16 @@ import { join, resolve } from "node:path";
 
 import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
 import type {
-  NarratedVisualPayloadV2,
-  ScriptDocumentV2,
+  LocalPageCaptureIdentityV2, ResearchPageRevisionSourceV2, NarratedVisualPayloadV2,
+  ScriptDocumentV2, OccurrenceMediaResolutionV2,
   StandaloneVisualPayloadV2,
 } from "@vera/contracts/v2";
 
-import { stableUuid } from "./crypto.js";
+import { isDeepStrictEqual } from "node:util";
+import { pagePlacementProblem, selectedPageIdentity } from "@vera/contracts/authoring-v2-page";
+
+import { readPinnedLocalCapture, readPinnedResearchPage, type ResearchPageReadPort } from "./authoring-capture.js";
+import { canonicalJson, type JsonValue, stableUuid } from "./crypto.js";
 import { CaptureDenied, inspectPublicUrl } from "./policy.js";
 import { requestPublicPagePictures } from "./page-pictures.js";
 import { CAPTURE_PROFILE_V1, CAPTURE_PROFILE_V2 } from "./profile.js";
@@ -42,6 +46,8 @@ export interface WebpageCaptureResult {
   readonly artifactDigest: string | null;
   /** Coordinates on the unscaled PNG, measured from its top-left corner. */
   readonly highlightRects?: readonly PictureRect[];
+  readonly owner?: OccurrenceMediaResolutionV2["owner"];
+  readonly selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
 }
 
 export interface WebpagePrepMediaOptions {
@@ -53,6 +59,9 @@ export interface WebpagePrepMediaOptions {
   readonly reference: DraftOccurrenceReference;
   readonly service: CapturePort;
   /** Capture IDs whose origin the trusted host recorded as user supplied. */
+  /** Exact pinned reads use the host's current authorized ports, never a URL fallback. */
+  readonly pinnedLocal?: Parameters<typeof readPinnedLocalCapture>[0];
+  readonly researchPages?: ResearchPageReadPort;
   readonly suppliedPictures?: Pick<SuppliedPictureReadOptions, "authorization" | "references" | "store"> & {
     readonly captureIds: ReadonlySet<string>;
   };
@@ -157,6 +166,51 @@ export class ProjectWebpageStillStore {
     if (!published) throw new Error("webpage still publication missing");
     return published.path;
   }
+}
+
+/** Revision-keyed cache, separate from the legacy first-URL observation.
+ * Only called after an authorized verified read; cached bytes never confer access.
+ */
+export async function publishPinnedPageStill(projectRoot: string, projectId: string,
+  identity: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2, bytes: Buffer) {
+  if (!projectRoot.startsWith("/") || digest(bytes) !== identity.rasterDigest) throw new Error("Invalid pinned Page still.");
+  // Keep the new pin cache under the existing independently authorized
+  // project Media root. Legacy URL and supplied-picture storage is unchanged.
+  const mediaRoot = join(projectRoot, "Media");
+  const root = join(mediaRoot, "Pinned Page Captures");
+  for (const directory of [mediaRoot, root]) {
+    await mkdir(directory, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "EEXIST") throw error;
+    });
+    if (!(await lstat(directory)).isDirectory()) throw new Error("Unsafe pinned Page cache root.");
+  }
+  const key = digest(canonicalJson([projectId, identity] as unknown as JsonValue)).slice(7);
+  const directory = join(root, key);
+  const path = join(directory, "capture.png");
+  const read = async () => {
+    try {
+      if (!(await lstat(directory)).isDirectory()) throw new Error("Unsafe pinned Page cache directory.");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+    const stat = await lstat(path);
+    if (!stat.isFile() || stat.size !== bytes.length || digest(await readFile(path)) !== identity.rasterDigest) {
+      throw new Error("Pinned Page cache failed immutable byte verification.");
+    }
+    return true;
+  };
+  if (await read()) return { path, reused: true };
+  const scratch = await mkdtemp(join(root, ".staging-"));
+  try {
+    await writeFile(join(scratch, "capture.png"), bytes, { flag: "wx", mode: 0o600 });
+    try { await rename(scratch, directory); }
+    catch (error) {
+      if (!["EEXIST", "ENOTEMPTY"].includes((error as NodeJS.ErrnoException).code ?? "") || !await read()) throw error;
+    }
+  } finally { await rm(scratch, { recursive: true, force: true }); }
+  if (!await read()) throw new Error("Pinned Page still publication missing.");
+  return { path, reused: false };
 }
 
 async function prepareUrl(
@@ -284,9 +338,40 @@ export async function preparePublicWebpageVisuals(
   const document = structuredClone(authored);
   const store = new ProjectWebpageStillStore(options.projectRoot);
   const captures: WebpageCaptureResult[] = [];
-  const preparePayload = async (payload: VisualPayload): Promise<void> => {
+  const preparePayload = async (payload: VisualPayload, owner: OccurrenceMediaResolutionV2["owner"]): Promise<void> => {
     if (payload.pictureKind !== "capture") return;
     const source = payload.source;
+    if (source.kind === "research_page_revision" || (source.kind === "capture_revision" && source.identity)) {
+      const problem = pagePlacementProblem(payload, options.projectId);
+      if (problem) throw new Error(problem);
+      const reference = { ...options.reference, occurrenceId: payload.payloadId };
+      let identity: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
+      let bytes: Buffer;
+      if (source.kind === "research_page_revision") {
+        if (!options.researchPages) throw new Error("Exact Research Page read is unavailable.");
+        identity = source;
+        const verified = await readPinnedResearchPage(options.researchPages, source);
+        bytes = verified.bytes;
+        const groups = new Set(verified.revision.groups.map(group => group.id));
+        if (payload.pagePin?.cuedGroupIds.some(id => !groups.has(id)) ||
+            (payload.pageFraming?.target.kind === "group" && !groups.has(payload.pageFraming.target.groupId))) {
+          throw new Error("Pinned Research Page group is unavailable.");
+        }
+      } else {
+        if (!options.pinnedLocal || !source.identity) throw new Error("Exact local Page read is unavailable.");
+        identity = source.identity;
+        if (identity.captureId !== source.captureId || identity.revisionId !== source.revisionId) {
+          throw new Error("Pinned local Page identity mismatch.");
+        }
+        bytes = await readPinnedLocalCapture(options.pinnedLocal, identity, reference, options.principal);
+      }
+      const still = await publishPinnedPageStill(options.projectRoot, options.projectId, identity, bytes);
+      captures.push({ payloadId: payload.payloadId, label: "Pinned Page", status: still.reused ? "reused" : "ready",
+        reason: null, rasterPath: still.path, captureId: identity.captureId,
+        revisionId: "revisionId" in identity ? identity.revisionId : null, artifactDigest: identity.rasterDigest,
+        selectedPage: identity, owner });
+      return;
+    }
     if (source.kind === "capture_revision" && options.suppliedPictures?.captureIds.has(source.captureId)) {
       const picture = await readSuppliedPicture({
         ...options.suppliedPictures, captureId: source.captureId, revisionId: source.revisionId,
@@ -318,13 +403,43 @@ export async function preparePublicWebpageVisuals(
     }
   };
   for (const block of document.activeDraft.blocks) {
-    if (block.type === "visual_only") await preparePayload(block.payload);
+    if (block.type === "visual_only") {
+      const owner = { kind: "visual_only_block", blockId: block.id } as const;
+      await preparePayload(block.payload, owner);
+      for (const visual of block.additionalVisuals ?? []) {
+        if (selectedPageIdentity(visual.payload)) await preparePayload(visual.payload, owner);
+      }
+    }
     if (block.type === "narration" && block.state === "active") {
       for (const slot of block.primaryVisualSequence?.slots ?? []) {
-        if (slot.kind === "content" && slot.payload.kind === "visual") await preparePayload(slot.payload);
+        if (slot.kind === "content" && slot.payload.kind === "visual") await preparePayload(slot.payload, { kind: "primary_slot", sequenceId: block.primaryVisualSequence!.id, slotId: slot.id });
       }
-      for (const overlay of block.overlayEvents) await preparePayload(overlay.payload);
+      for (const overlay of block.overlayEvents) await preparePayload(overlay.payload, { kind: "overlay_event", blockId: block.id, overlayEventId: overlay.id });
     }
   }
   return { document, captures };
+}
+
+/** Attach a verified Page observation to an independently qualified source
+ * descriptor. The trusted host must supply the descriptor from its real still
+ * probe; this adapter does not invent a source snapshot, frame map or receipt.
+ * The ordinary preparation stage independently rechecks the file and probe.
+ */
+export async function bindVerifiedPageOccurrence(
+  capture: WebpageCaptureResult, descriptor: OccurrenceMediaResolutionV2,
+): Promise<OccurrenceMediaResolutionV2> {
+  const page = capture.selectedPage;
+  if (!page || !capture.owner || !capture.rasterPath ||
+      (capture.status !== "ready" && capture.status !== "reused") ||
+      capture.payloadId !== descriptor.payloadId || !isDeepStrictEqual(capture.owner, descriptor.owner) ||
+      capture.artifactDigest !== page.rasterDigest || descriptor.sourceSnapshot.contentHash !== page.rasterDigest ||
+      (descriptor.sourceSnapshot.system !== "local_import" && descriptor.sourceSnapshot.system !== "captured_frame") ||
+      (descriptor.selectedPage && !isDeepStrictEqual(descriptor.selectedPage, page))) {
+    throw new Error("Verified Page occurrence or qualified source identity mismatch.");
+  }
+  const bytes = await readFile(capture.rasterPath);
+  if (`sha256:${createHash("sha256").update(bytes).digest("hex")}` !== page.rasterDigest) {
+    throw new Error("Verified Page raster changed before binding.");
+  }
+  return { ...descriptor, selectedPage: structuredClone(page) };
 }

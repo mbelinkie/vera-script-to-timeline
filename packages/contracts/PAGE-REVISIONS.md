@@ -18,8 +18,7 @@ share only `sourceId`, which never changes across revisions.
 
 ## Versioning
 
-- Schemas `vera.page-revision.v1` and `vera.page-placement-pin.v1`. Added beside existing contracts;
-  no existing schema, generated type or saved format changed.
+- Schemas `vera.page-revision.v1` and `vera.page-placement-pin.v1`. The script-document v2 contract now also admits an additive selected Page identity, framing and cue intent; legacy placements remain unchanged.
 - `revisionHash` = SHA-256 of key-sorted JSON of all other fields. Revision *n* names revision *n−1*'s
   hash, so history is a chain; `readPageHistory` checks numbering, chain, one raster per capture id,
   and that an id leaves a revision only through a recorded removal.
@@ -93,8 +92,7 @@ pins is opt-in, per placement.
   that names the placement and the pin the author saw (`expectedPin`, including its `placementVersion` and exact ordered `cuedGroupIds` snapshot;
   otherwise `stale_pin`). `placementVersion` starts at 1 and increases on every applied change, so an
   approval cannot be replayed after the placement moves away and back to the same revision. A cue
-  change invalidates an outstanding approval even at the same placement version; reapprove the new
-  cue snapshot. Duplicate cues are refused rather than persisted. Apply
+  change must advance placementVersion even when the group union remains unchanged or returns to its earlier value; reapprove the new cue snapshot. The reviewed target must name both toRevision and toRevisionHash; number-only or mismatched approvals are refused. Duplicate cues are refused rather than persisted. Apply
   refuses an update at the safe-integer version limit rather than writing an unreadable pin. A different
   capture also needs the exact reviewed pair (`comparison.fromCaptureId` = current, `toCaptureId` =
   target). A cued group missing from the target blocks the apply (remove the cue, or edit groups in
@@ -124,8 +122,7 @@ An explicit apply target must also be a committed Research revision, not a losin
 Cue-only changes are Timeline-owned and use the same atomic conditional write against the stored pin
 (including placementVersion and ordered cuedGroupIds), and validate distinct cue membership in the
 pinned revision. Cue changes compete with other cue changes and explicit apply; on conflict refuse,
-preserve the winner, reload and recompute against that pin. Cue-only changes may retain the version
-but must compare the full cue snapshot, and invalidate approval when the ordered cues differ.
+preserve the winner, reload and recompute against that pin. Every actual cue-only change must advance the version, including changes to direction or word anchor, and compare the full cue snapshot. Use advancePageCuePin after validating the cue plan; never derive a version from client input.
 A pin and its placement must be persisted together; never expose a pin to a revision that did not
 commit. Per-placement capture
 switching UI is #319; composite materialisation is #165. This module does no storage, auth, UI or Resolve work.

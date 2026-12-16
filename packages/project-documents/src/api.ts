@@ -1,3 +1,4 @@
+import { parsePageCompare, parsePageOperation, parsePageCapture, type PageAuthoringService } from "./page-authoring.js";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
   ProjectAuthError,
@@ -127,6 +128,7 @@ export interface ProjectApiDependencies {
   comments?: ProjectCommentService;
   /** Independent, per-principal Research authorization; absent on unmounted hosts. */
   researchChoices?: ResearchChoiceReadService;
+  pageAuthoring?: PageAuthoringService;
   /** Unmounted unless host injects a verified artifact/time-evidence reader. */
   secondaryTiming?: SecondaryTimingReadService;
   /** Source-pinned, occurrence-owned copy service; absent hosts cannot derive. */
@@ -192,6 +194,19 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           return response(200, { actorId, role, membershipVersion });
         }
         return response(404, { error: "not_found" });
+      }
+      const page = /^\/v1\/projects\/([^/]+)\/document\/page-authoring\/(compare|operations|acquire|job|preview)$/u.exec(path);
+      if (page) {
+        if (request.method !== "POST") return response(404, { error: "not_found" });
+        queryFields(url, []);
+        if (!deps.pageAuthoring) throw new ProjectDocumentError("service_unavailable", 503);
+        const projectId = requireUuid(page[1]);
+        const body = await jsonBody(request);
+        const lease = request.headers.get("x-vera-write-session");
+        if (lease) body.writeSessionId = requireUuid(lease);
+        if (page[2] === "compare") return response(200, await deps.pageAuthoring.compare(projectId, principal, parsePageCompare(body)));
+        if (page[2] === "operations") return response(200, await deps.pageAuthoring.apply(projectId, principal, parsePageOperation(body)));
+        return response(200, await deps.pageAuthoring.capture(projectId, principal, parsePageCapture(body, page[2]!)));
       }
       const secondaryTiming = /^\/v1\/projects\/([^/]+)\/document\/secondary-timing(?:\/(preview|operations))?$/u.exec(path);
       if (secondaryTiming) {

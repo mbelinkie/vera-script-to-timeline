@@ -8,3 +8,4 @@ export * from "./api.js";
 export * from "./research-choices.js";
 export * from "./secondary-timing.js";
 export * from "./subtitle-copy.js";
+export * from "./page-authoring.js";
