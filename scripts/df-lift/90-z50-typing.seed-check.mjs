@@ -1,4 +1,4 @@
-/* global document, getComputedStyle, DataTransfer, InputEvent, StaticRange, CompositionEvent */
+/* global document, getComputedStyle, DataTransfer, InputEvent, StaticRange, CompositionEvent, Event */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -63,6 +63,15 @@ const caretAt = (next, rowId, offset) => next.evaluate(async ([rowId, offset]) =
 const focusedRow = next => next.evaluate(() => document.activeElement?.getAttribute("data-prose"));
 const rowIds = head => head.document.activeDraft.blocks.map(block => block.id);
 
+// Await every intercepted continuation before unregistering its handler; do not
+// suppress a route failure during cleanup.
+async function drainSplitRoutes(next, pattern, handler, handlers) {
+  const results = await Promise.allSettled(handlers);
+  await next.unroute(pattern, handler);
+  const failed = results.find(result => result.status === "rejected");
+  if (failed) throw failed.reason;
+}
+
 export async function typeDuringHeldSplit(next, timeoutMs = 30_000) {
   let release, observe, timeout;
   const held = new Promise(resolve => { release = resolve; });
@@ -100,10 +109,7 @@ export async function typeDuringHeldSplit(next, timeoutMs = 30_000) {
     release();
     // Do not let unroute take over a route whose continuation is still pending.
     // Drain even if a handler fails, and never suppress its error.
-    const results = await Promise.allSettled(handlers);
-    await next.unroute(pattern, delaySplit);
-    const failed = results.find(result => result.status === "rejected");
-    if (failed) throw failed.reason;
+    await drainSplitRoutes(next, pattern, delaySplit, handlers);
   }
 }
 
@@ -217,10 +223,7 @@ async function rapidComposition(next, page, copyId, row, original) {
   } finally {
     release();
     // Let every held continuation finish before the route is removed.
-    const results = await Promise.allSettled(handlers);
-    await next.unroute(pattern, delaySplit);
-    const failed = results.find(result => result.status === "rejected");
-    if (failed) throw failed.reason;
+    await drainSplitRoutes(next, pattern, delaySplit, handlers);
   }
   const suffix = row.text.slice(at);
   await next.waitForFunction(({ index, suffix }) => {
