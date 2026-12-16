@@ -4004,7 +4004,7 @@ describe("range-aware Library footage counts (#919, #997)", () => {
     });
     expect(await cut.snapshot()).toEqual(bytes);
     expect(h.projects.mock.calls.every(([request]) => request.method === "GET")).toBe(true);
-  });
+  }, 120_000); // Real pinned-cut generation and repeated media verification, as in the adjacent tests.
 
   it.each([false, true])("describes exact saved presentation timing with legacy offset=%s", async legacy => {
     const cut = await pinnedCut(legacy);
