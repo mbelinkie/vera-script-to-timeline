@@ -4,7 +4,9 @@ import { validateTimeline, wordAction } from "./youtube-timeline-model.js";
 import { appliedInspectorWidth, preferredInspectorWidth, selectionFromViewport,
   selectionFromTimeline, viewportSelection, reconcileSelection } from "./youtube-presentation-model.js";
 
-import { addCameraFrame, changeCameraCrop, deleteCameraFrame } from "./youtube-camera-editor-model.js";
+import { addCameraFrame, cameraLayout, changeCameraEdge, changeCameraTransition, changeCameraCrop, deleteCameraFrame } from "./youtube-camera-editor-model.js";
+
+import { bounds } from "./youtube-camera-holds.js";
 
 const cropRect = crop => ({ ...crop, height: crop.width * 9 / 16 });
 const labelFor = (items, id) => items?.find(item => item.id === id);
@@ -19,11 +21,34 @@ export function createPresentationEditorController({ projection, current, publis
   let timeline = validateTimeline(projection.timeline);
   let ready = projection.resolution?.status === "ready" ? projection.resolution : null;
   let imageSrc = null, selection = null, pending = null, gesture = null, disposed = false;
+  let edgeGesture = null;
   let width = preferredInspectorWidth(preferred), busy = false, message = "";
   const active = () => !disposed && current();
   const editable = () => !busy && !!(saved?.enabled && ready && timeline && imageSrc);
+  const base = () => projection.timing.status === "word" && timeline ? projection.timing.sourceBasis : null;
+  const layoutFor = frames => base() && saved ? cameraLayout({ ...saved, frames }, base()) : null;
   const snapshot = () => {
-    const displayedFrames = gesture?.frames ?? saved?.frames ?? [];
+    const displayedFrames = edgeGesture?.frames ?? gesture?.frames ?? saved?.frames ?? [];
+    const layout = layoutFor(displayedFrames);
+    const holds = layout?.holds.map(h => ({
+      id: h.id, label: labelFor(ready?.frames, h.id)?.label,
+      startSeconds: timeline.words[h.start].startSeconds, endSeconds: timeline.words[h.end].endSeconds,
+    })) ?? timeline?.holds;
+    const pair = selection?.kind === "transition" && layout?.pairs.find(p => p.from === selection.from && p.to === selection.to);
+    const edgeControls = [];
+    const ordered = layout?.holds.slice().sort((a,b) => a.start-b.start) ?? [];
+    function edgeControl(id, edge) {
+      const i = ordered.findIndex(h => h.id === id);
+      if (i < 0) return;
+      const h = ordered[i], [min,max] = bounds(ordered[i-1], h, ordered[i+1], timeline.words.length)[edge];
+      edgeControls.push({ id, edge, position: h[edge], min, max, label: labelFor(ready?.frames,id)?.label,
+        word: timeline.words[h[edge]].text });
+    }
+    if (pair) { edgeControl(pair.from, "end"); edgeControl(pair.to, "start"); }
+    else if (selection?.kind === "camera") { edgeControl(selection.id, "start"); edgeControl(selection.id, "end"); }
+    const earlier = pair && holds.find(h => h.id === pair.from), later = pair && holds.find(h => h.id === pair.to);
+    const transition = pair ? { ...pair, fromLabel: earlier.label, toLabel: later.label,
+      duration: pair.canMove ? later.startSeconds - earlier.endSeconds : 0 } : null;
     const frames = (imageSrc ? displayedFrames : []).map(frame => {
       const label = labelFor(ready?.frames, frame.id);
       return { id: frame.id, rect: cropRect(frame.crop), label: label?.label, inactive: !label || label.status === "inactive" };
@@ -35,22 +60,22 @@ export function createPresentationEditorController({ projection, current, publis
     const item = selection?.kind === "camera" ? displayedFrames.find(frame => frame.id === selection.id)
       : selection?.kind === "highlight" ? saved.groups.find(group => group.id === selection.id) : null;
     return {
-      selection, item, pending, busy, message, preferredWidth: width,
-      selectedLabel: selection && labelFor(selection.kind === "camera" ? ready?.frames : ready?.groups, selection.id),
+      selection, item, pending, busy, message, transition, edgeControls, preferredWidth: width,
+      selectedLabel: selection && selection.kind !== "transition" ? labelFor(selection.kind === "camera" ? ready?.frames : ready?.groups, selection.id) : null,
       viewport: { pageWidth: projection.pageWidth, pageHeight: projection.pageHeight, imageSrc,
         sourceId: imageSrc ? saved.capture.rasterDigest : undefined, frames, highlights,
         ...viewportSelection(selection, saved), liveRect: imageSrc && (selection?.kind === "camera" && item ? cropRect(item.crop)
           : projection.staticPreview ? cropRect(projection.staticPreview.crop) : null),
         editable: editable(), mode: "select" },
-      timeline: timeline ? { ...timeline, sourceTimeSeconds: null, playing: false, clockAvailable: false,
-        editable: editable(), selected: selection && { kind: selection.kind, id: selection.id } } : null,
+      timeline: timeline ? { ...timeline, holds, pairs: layout?.pairs ?? [], sourceTimeSeconds: null, playing: false, clockAvailable: false,
+        editable: editable(), selected: selection?.kind === "transition" ? selection : selection && { kind: selection.kind, id: selection.id } } : null,
     };
   };
   const change = () => { if (active()) publish(snapshot()); };
   const emit = value => { if (active()) intent({ identity: projection.identity, ...value }); };
   const cancel = () => {
     const addition = pending, editing = gesture;
-    pending = null; gesture = null;
+    pending = null; gesture = null; edgeGesture = null;
     if (addition) emit({ type: "cancel-add", kind: addition.kind, anchor: addition.anchor });
     if (editing?.target.kind === "highlight")
       emit({ type: "geometry", selection: editing.target, sample: { ...editing.sample, phase: "cancel" } });
@@ -82,6 +107,17 @@ export function createPresentationEditorController({ projection, current, publis
       if (!active() || !busy) return;
       busy = false; message = reason || ""; change();
     },
+    setEdge(id, edge, position) {
+      if (!active() || !editable() || !base() || !Number.isSafeInteger(position) ||
+          !snapshot().edgeControls.some(c => c.id === id && c.edge === edge)) return;
+      cancel();
+      submit(changeCameraEdge(saved, base(), id, edge, position), "Change camera hold");
+    },
+    setTransition(outgoing) {
+      if (!active() || !editable() || !base() || selection?.kind !== "transition") return;
+      cancel();
+      submit(changeCameraTransition(saved, base(), selection.from, selection.to, outgoing), "Change camera transition");
+    },
     deleteCamera() {
       if (selection?.kind === "camera" && editable() && active()) {
         cancel();
@@ -100,7 +136,7 @@ export function createPresentationEditorController({ projection, current, publis
         if (sample.phase === "start") {
           if (!target || !selection || target.kind !== selection.kind || target.id !== selection.id ||
               target.boxId !== selection.boxId) return;
-          if (gesture) return;
+          if (gesture || edgeGesture) return;
           gesture = { pointerId: sample.pointerId, target, sample, start: sample.start, hit: sample.hit };
         }
         if (!gesture || gesture.pointerId !== sample.pointerId || !target ||
@@ -129,6 +165,22 @@ export function createPresentationEditorController({ projection, current, publis
       // Transport requires the later genuine composite clock (#1522).
       onSeek() {}, onPlay() {}, onPause() {},
       onSelect(hit) { select(selectionFromTimeline(hit, selection, saved)); },
+      onHoldEdge(sample) {
+        if (!active() || !editable() || !base() || !Number.isSafeInteger(sample.position) ||
+            !["start","end"].includes(sample.edge)) return;
+        if (sample.phase === "start") {
+          if (gesture || edgeGesture || selection?.kind !== "camera" || selection.id !== sample.id) return;
+          edgeGesture = { id: sample.id, edge: sample.edge, pointerId: sample.pointerId };
+          return;
+        }
+        if (!edgeGesture || edgeGesture.id !== sample.id || edgeGesture.edge !== sample.edge ||
+            edgeGesture.pointerId !== sample.pointerId) return;
+        if (sample.phase === "cancel") { edgeGesture = null; change(); return; }
+        const candidate = changeCameraEdge(saved, base(), sample.id, sample.edge, sample.position);
+        if (sample.phase === "end") {
+          edgeGesture = null; submit(candidate, "Change camera hold"); change();
+        } else if (sample.phase === "move") { edgeGesture.frames = candidate; change(); }
+      },
       onAdd({ kind, wordId }) {
         if (!active() || !wordAction(timeline, wordId, kind, editable()) || projection.timing.status !== "word") return;
         const ordinal = projection.timing.sourceBasis.holds.findIndex(hold => hold.ref.tokenId === wordId);
@@ -149,7 +201,7 @@ export function createPresentationEditorController({ projection, current, publis
     resize(available) { return appliedInspectorWidth(width, available, MIN_CANVAS, DIVIDER); },
     setWidth(value) { if (active()) width = preferredInspectorWidth(value); return width; },
     done() { if (disposed || (!active() && !busy)) return; cancel(); disposed = true; close(); },
-    dispose() { disposed = true; pending = gesture = null; },
+    dispose() { disposed = true; pending = gesture = edgeGesture = null; },
   };
 }
 
@@ -231,6 +283,17 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       make("p", "", details, 'Starting at “' + state.pending.anchor.text + '”.');
       make("p", "yt-editor__hint", details, "Creating and saving geometry is not available yet.");
       button(details, "Cancel", () => controller.cancel());
+    } else if (state.transition) {
+      const pair = state.transition;
+      make("h3", "yt-editor__heading", details, "Transition " + pair.fromLabel + " → " + pair.toLabel);
+      make("p", "", details, pair.gap + " intervening words · " + pair.duration.toFixed(2) + " s");
+      const choices = make("div", "yt-editor__transition-types", details);
+      for (const [type, label] of [["ease", "Eased"], ["linear", "Linear"], ["cut", "Cut"]]) {
+        const choice = button(choices, label, () => controller.setTransition(type));
+        choice.setAttribute("aria-pressed", String(pair.effective === type));
+        choice.disabled = !state.viewport.editable || !pair.canMove;
+      }
+      if (!pair.canMove) make("p", "yt-editor__hint", details, "Touching holds cut. Leave at least one word between them to enable moves.");
     } else if (state.item) {
       const item = state.item;
       make("h3", "yt-editor__heading", details, (state.selection.kind === "camera" ? "Camera frame" : "Highlight") +
@@ -238,7 +301,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       make("p", "", details, state.selectedLabel?.status ?? "Timing needs review");
       if (state.selection.kind === "camera") {
         make("p", "", details, 'Hold: “' + item.first.text + '” – “' + item.last.text + '”');
-        make("p", "", details, "Outgoing: " + item.outgoing);
+
         make("p", "", details, "Crop: " + item.crop.width + " × " + item.crop.width * 9 / 16);
         const remove = button(details, "Delete camera frame", () => controller.deleteCamera());
         remove.disabled = !state.viewport.editable;
@@ -255,6 +318,15 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       make("p", "", details, projection.timeline ? "Choose a word to add a camera frame or highlight, or select an existing item."
         : "Verified word timing is unavailable. Saved work is kept.");
       if (!state.viewport.imageSrc) make("p", "yt-editor__hint", details, "An authorized page capture is required to edit.");
+    }
+    for (const c of state.edgeControls) {
+      const row = make("div", "yt-editor__edge", details);
+      make("span", "", row, "Frame " + c.label + " " + c.edge + ": “" + c.word + "” (word " + (c.position+1) + ")");
+      for (const [delta, label] of [[-1, "Earlier"], [1, "Later"]]) {
+        const control = button(row, label, () => controller.setEdge(c.id, c.edge, c.position + delta));
+        control.setAttribute("aria-label", "Frame " + c.label + " " + c.edge + " " + label.toLowerCase());
+        control.disabled = !state.viewport.editable || c.position + delta < c.min || c.position + delta > c.max;
+      }
     }
     if (hadDetailsFocus) (details.querySelector("button:not(:disabled)") ?? done).focus({ preventScroll: true });
   }
@@ -358,7 +430,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       projection = next;
       const result = controller.refresh(next, desired);
       if (decoded) controller.capture(url);
-      if (result && desired?.id && desired.id !== previous?.id) viewport.revealSelection();
+      if (result && desired?.kind !== "transition" && desired?.id && desired.id !== previous?.id) viewport.revealSelection();
       return result;
     },
     resume(reason) {

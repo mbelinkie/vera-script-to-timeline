@@ -45,3 +45,7 @@
   .yt-editor__upper { flex-basis: 0; }
   .yt-editor__timeline .youtube-timeline__scroll { max-height: 24vh; }
 }
+
+.yt-editor__transition-types, .yt-editor__edge { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.yt-editor__edge > span { flex-basis: 100%; }
+.yt-editor__transition-types button[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: -2px; }

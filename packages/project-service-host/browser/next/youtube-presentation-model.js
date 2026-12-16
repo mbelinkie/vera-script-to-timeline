@@ -38,6 +38,12 @@ export function reconcileSelection(selection, saved) {
   if (!selection || !saved) return null;
   if (selection.kind === "camera") return saved.frames.some(f => f.id === selection.id)
     ? { kind: "camera", id: selection.id } : null;
+  if (selection.kind === "transition") {
+    const ordered = [...saved.frames].sort((a,b) => a.first.ordinal-b.first.ordinal);
+    const i = ordered.findIndex(f => f.id === selection.from);
+    return i >= 0 && ordered[i+1]?.id === selection.to
+      ? { kind: "transition", from: selection.from, to: selection.to } : null;
+  }
   if (selection.kind !== "highlight") return null;
   const group = saved.groups.find(g => g.id === selection.id);
   const box = group?.boxes.find(b => b.id === selection.boxId) ?? group?.boxes[0];

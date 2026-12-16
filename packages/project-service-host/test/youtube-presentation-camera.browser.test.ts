@@ -1,0 +1,131 @@
+import { readFile } from "node:fs/promises";
+import { chromium, type Page } from "playwright";
+import { expect, it } from "vitest";
+import type { mountYouTubePresentationEditor } from "../browser/next/youtube-presentation-editor.js";
+import type { YouTubePresentationProjection, PresentationEvidence } from "../src/youtube-presentation-projection.js";
+import { projectYouTubePresentation } from "../src/youtube-presentation-projection.js";
+import { anchor, captureFixture, evidence, fixture, full, state } from "./youtube-presentation-fixture.js";
+
+type Mount = typeof mountYouTubePresentationEditor;
+type Commit = Parameters<Mount>[0]["commit"];
+declare global {
+  interface Window {
+    mountCameraEditor: Mount;
+    cameraEditor: ReturnType<Mount>;
+    saveCamera: (...args: Parameters<Commit>) => Promise<YouTubePresentationProjection>;
+  }
+}
+
+async function mount(page: Page) {
+  const { head, row, card } = fixture();
+  const raster = captureFixture();
+  row.payload.youtubePresentation = { ...state(), capture: raster.pin };
+  const fullEvidence: PresentationEvidence = { ...evidence, timing: {
+    status: "word", sourceTrackRole: "english_only", sourceBasis: full,
+  } };
+  const project = () => projectYouTubePresentation(head, card.rowId, card.payloadId, fullEvidence, undefined, raster)!;
+  const calls: Parameters<Commit>[] = [];
+  const assets = new Map<string, string>();
+  const base = "/packages/project-service-host/browser/next/";
+  for (const name of [
+    "youtube-presentation-editor.js", "youtube-presentation-editor.css", "youtube-presentation-model.js",
+    "youtube-camera-editor-model.js", "youtube-camera-holds.js", "youtube-camera-crop.js",
+    "youtube-timeline.js", "youtube-timeline-model.js", "youtube-timeline.css",
+    "youtube-viewport.js", "youtube-viewport-model.js", "youtube-viewport.css",
+  ]) assets.set(base + name, await readFile(new URL("../browser/next/" + name, import.meta.url), "utf8"));
+  assets.set("/packages/contracts/browser/authoring-v2-json.js",
+    await readFile(new URL("../../contracts/browser/authoring-v2-json.js", import.meta.url), "utf8"));
+  await page.route("https://camera-editor.test/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/") await route.fulfill({ contentType: "text/html", body:
+      '<!doctype html><meta charset="utf-8">' +
+      [...assets.keys()].filter(path => path.endsWith(".css")).map(path => '<link rel="stylesheet" href="' + path + '">').join("") +
+      '<main id="next-page-scroller" style="position:fixed;inset:0"></main><script type="module" src="/entry.js"></script>' });
+    else if (path === "/entry.js") await route.fulfill({ contentType: "text/javascript", body:
+      'import { mountYouTubePresentationEditor } from "' + base + 'youtube-presentation-editor.js"; window.mountCameraEditor = mountYouTubePresentationEditor;' });
+    else if (assets.has(path)) await route.fulfill({ contentType: path.endsWith(".css") ? "text/css" : "text/javascript", body: assets.get(path)! });
+    else await route.abort();
+  });
+  // The actual mounted parent uses the normal begin/refresh commit port; the
+  // fixture acknowledges immutable authored candidates through real projection.
+  // Authorization and trusted persistence themselves have separate service tests.
+  await page.exposeFunction("saveCamera", (...args: Parameters<Commit>) => {
+    const [basis, authored] = args;
+    expect(basis.identity).toEqual(project().identity);
+    calls.push(args);
+    row.payload.youtubePresentation = { ...row.payload.youtubePresentation!, ...authored };
+    head.revision++;
+    return project();
+  });
+  await page.goto("https://camera-editor.test/");
+  await page.waitForFunction(() => typeof window.mountCameraEditor === "function");
+  await page.evaluate(projection => {
+    window.cameraEditor = window.mountCameraEditor({
+      frame: document.querySelector<HTMLElement>("#next-page-scroller")!,
+      card: { title: "Synthetic repeated words" }, projection, current: () => true,
+      onDone: () => window.cameraEditor(),
+      commit: (basis, authored, label, desired) => {
+        if (!window.cameraEditor.begin()) throw new Error("Commit was not claimed");
+        void window.saveCamera(basis, authored, label, desired).then(next => window.cameraEditor.refresh(next, desired));
+      },
+    });
+  }, project());
+  return { calls, row };
+}
+
+for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+  it(`mounts hold and directed transition edits at ${viewport.width}×${viewport.height}`, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage({ viewport });
+      const errors: string[] = [];
+      page.on("pageerror", error => errors.push(error.message));
+      const { calls, row } = await mount(page);
+      const a = row.payload.youtubePresentation!.frames[0]!, b = row.payload.youtubePresentation!.frames[1]!;
+      const lane = page.getByLabel("Camera lane", { exact: true });
+      const pair = lane.locator(`[data-from="${a.id}"][data-to="${b.id}"]`);
+      await pair.click();
+      const details = page.getByLabel("Presentation inspector");
+      await details.getByRole("button", { name: "Linear", exact: true }).click();
+      await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
+      expect(calls).toHaveLength(1);
+      expect(await pair.getAttribute("data-type")).toBe("linear");
+      await details.getByRole("button", { name: "Frame A end later" }).click();
+      await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
+      expect(calls).toHaveLength(2);
+      expect(await pair.getAttribute("data-type")).toBe("touching");
+      expect(await details.getByRole("button", { name: "Linear", exact: true }).isDisabled()).toBe(true);
+      expect(row.payload.youtubePresentation!.frames[0]!.last).toEqual(anchor(2));
+      expect(row.payload.youtubePresentation!.frames[0]!.outgoing).toBe("linear");
+      await details.getByRole("button", { name: "Frame A end earlier" }).click();
+      await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
+      expect(await pair.getAttribute("data-type")).toBe("linear");
+      expect(calls).toHaveLength(3);
+      await lane.locator(`[data-item-id="${a.id}"]`).click();
+      const edge = lane.getByRole("button", { name: "Frame A end edge" });
+      const box = await edge.boundingBox();
+      const word = await page.locator(`[data-word-id="${anchor(2).ref.tokenId}"]`).boundingBox();
+      if (!box || !word) throw new Error("Missing full source edge or word");
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(word.x + word.width, y);
+      expect(calls).toHaveLength(3);
+      expect(await pair.getAttribute("data-type")).toBe("touching");
+      await page.mouse.move(x, y);
+      await page.mouse.up();
+      expect(calls).toHaveLength(3);
+      expect(await pair.getAttribute("data-type")).toBe("linear");
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(word.x + word.width, y);
+      await page.keyboard.press("Escape");
+      await page.mouse.up();
+      expect(calls).toHaveLength(3);
+      expect(await pair.getAttribute("data-type")).toBe("linear");
+      await page.getByRole("button", { name: "Done", exact: true }).click();
+      expect(await page.getByRole("dialog", { name: "YouTube presentation editor" }).count()).toBe(0);
+      expect(errors).toEqual([]);
+    } finally { await browser.close(); }
+  });
+}

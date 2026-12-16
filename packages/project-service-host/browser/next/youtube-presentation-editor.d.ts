@@ -2,6 +2,7 @@ import type { YouTubePresentationProjection } from "../../src/youtube-presentati
 import type { YouTubePresentationV2 } from "@vera/contracts/v2";
 import type { PresentationWordRef } from "@vera/contracts/research-presentation-timing";
 import type { YouTubeViewportProps, YouTubeViewportCallbacks, YouTubeViewportEditIntent } from "./youtube-viewport.js";
+import type { CameraHoldPair, CameraTransition, CameraHoldEdge } from "./youtube-camera-holds.js";
 import type { YoutubeTimelineCallbacks } from "./youtube-timeline.js";
 import type { TimelineKind, TimelineState } from "./youtube-timeline-model.js";
 import type { EditorSelection } from "./youtube-presentation-model.js";
@@ -23,6 +24,8 @@ type Snapshot = {
   busy: boolean;
   message: string;
   preferredWidth: number;
+  transition: (CameraHoldPair & { fromLabel?: string; toLabel?: string; duration: number }) | null;
+  edgeControls: { id: string; edge: CameraHoldEdge; position: number; min: number; max: number; label?: string; word: string }[];
   selectedLabel: { label: string; status: string } | null | undefined;
   viewport: YouTubeViewportProps;
   timeline: TimelineState | null;
@@ -40,10 +43,12 @@ export function createPresentationEditorController(args: {
   begin(): boolean;
   refresh(next: YouTubePresentationProjection, desired?: EditorSelection | null): boolean;
   resume(reason?: string): void;
+  setEdge(id: string, edge: CameraHoldEdge, position: number): void;
+  setTransition(outgoing: CameraTransition): void;
   deleteCamera(): void;
   capture(src: string | null): void;
   viewportCallbacks: Required<YouTubeViewportCallbacks>;
-  timelineCallbacks: YoutubeTimelineCallbacks;
+  timelineCallbacks: Required<YoutubeTimelineCallbacks>;
   cancel(): void;
   resize(available: number): number | null;
   setWidth(value: unknown): number;

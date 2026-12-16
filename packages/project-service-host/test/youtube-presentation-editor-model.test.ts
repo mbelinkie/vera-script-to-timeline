@@ -1,10 +1,6 @@
-import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
+import { hash, full, timing, evidence, anchor, pins, state, fixture, captureFixture } from "./youtube-presentation-fixture.js";
 import { describe, expect, it, vi } from "vitest";
-import { createResearchClipOccurrenceV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
-import { presentationTimeBase, type ResearchPresentationTiming } from "@vera/contracts/research-presentation-timing";
-import type { ResearchWordEvidence } from "@vera/contracts/research-clip-client";
-import type { YouTubePresentationV2 } from "@vera/contracts/v2";
+import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { researchCandidate, researchId, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { appliedInspectorWidth, preferredInspectorWidth, placementSummary, selectionFromViewport,
@@ -18,56 +14,6 @@ import { validateTimeline } from "../browser/next/youtube-timeline-model.js";
 import { projectYouTubePresentation, verifiedCapture, type PresentationEvidence } from "../src/youtube-presentation-projection.js";
 import { handleResearchMedia } from "../src/research-media-authoring.js";
 import type { AuthoringResearchAccess } from "../src/authoring.js";
-
-const hash = "sha256:" + "a".repeat(64);
-const q = (numerator: number, denominator = 1) => ({ numerator, denominator });
-const wordEvidence: ResearchWordEvidence = {
-  transcriptVersionId: "transcript-v4", trackId: researchId(710005), trackVersion: 4,
-  firstFrame: q(2), frameDuration: q(1, 24), frameCount: 96,
-  words: [2200, 3000, 4200, 5000].map((startMs, index) => ({
-    tokenId: researchId(910100 + index), segmentId: researchId(710007), text: "repeat", startMs, endMs: startMs + 100,
-  })),
-};
-const offset = q(-1, 2);
-const full = presentationTimeBase(wordEvidence, offset, { startFrame: 0, durationFrames: 96 });
-const timing: ResearchPresentationTiming = { status: "word", sourceTrackRole: "english_only",
-  sourceBasis: presentationTimeBase(wordEvidence, offset, { startFrame: 24, durationFrames: 36 }) };
-const evidence: PresentationEvidence = { timing, footage: {
-  startSeconds: full.playerRange.start.numerator / full.playerRange.start.denominator,
-  endSeconds: full.playerRange.end.numerator / full.playerRange.end.denominator,
-} };
-const anchor = (index: number) => {
-  const hold = full.holds[index]!;
-  return { ref: hold.ref, text: hold.text, ordinal: index };
-};
-function pins() {
-  return { capture: { captureId: researchId(990001), revisionId: researchId(990002), rasterDigest: hash },
-    template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash } };
-}
-function state(): YouTubePresentationV2 {
-  return { ...pins(), enabled: true,
-    frames: [
-      { id: researchId(990003), first: anchor(0), last: anchor(1), crop: { x: 0, y: 0, width: 640 }, outgoing: "ease" },
-      { id: researchId(990004), first: anchor(3), last: anchor(3), crop: { x: 0, y: 300, width: 640 }, outgoing: "cut" },
-    ],
-    groups: [{ id: researchId(990005), on: anchor(1), off: anchor(2), fadeInSeconds: 0.3, fadeOutSeconds: 0.3,
-      boxes: [{ id: researchId(990006), x: 10, y: 20, width: 50, height: 60 },
-        { id: researchId(990007), x: 100, y: 200, width: 80, height: 90 }] }],
-  };
-}
-function fixture() {
-  const doc = researchStashFixture().doc;
-  const row = createResearchClipOccurrenceV2({
-    rowId: researchId(990100), payloadId: researchId(990101), orderKey: "clip-990100", candidate: researchCandidate(),
-    frameBinding: { clipId: researchId(710001), clipVersion: 3, mediaReferenceId: researchId(710008),
-      loggedStartFrame: 0, loggedEndFrame: 96 }, selectedRange: { startFrame: 24, endFrame: 60 },
-  });
-  row.payload.audioPolicy = "full";
-  doc.activeDraft.blocks = [row];
-  const head = { document: doc, revision: 4, digest: hash };
-  const card = { kind: "visual_only", rowId: row.id, placementId: row.id, payloadId: row.payload.payloadId };
-  return { head, row, card };
-}
 
 describe("YouTube presentation editor placement projection", () => {
   it("distinguishes legacy, selected pins without bytes, empty, kept and review", () => {
@@ -216,20 +162,6 @@ describe("YouTube presentation editor placement projection", () => {
   });
 });
 
-function captureFixture() {
-  // Actual encoded synthetic image, only in the test; the product does not
-  // create a fallback or accept browser-supplied capture bytes.
-  const { PNG } = createRequire(import.meta.url)("pngjs") as {
-    PNG: { new(options: { width: number; height: number }): { data: Buffer };
-      sync: { write(png: { data: Buffer }): Buffer } };
-  };
-  const image = new PNG({ width: 1280, height: 2880 });
-  image.data.fill(255);
-  const png = PNG.sync.write(image);
-  const pin = { ...pins().capture, rasterDigest: "sha256:" + createHash("sha256").update(png).digest("hex") };
-  return { pin, png };
-}
-
 describe("guarded presentation read and immutable capture", () => {
   it("only supplies bytes matching the exact capture revision and digest", () => {
     const raster = captureFixture();
@@ -368,7 +300,7 @@ describe("mounted presentation parent controller", () => {
     expect(commit).toHaveBeenCalledTimes(1);
     const acknowledged = ack();
     expect(controller.snapshot()).toMatchObject({ selection: desired, busy: false,
-      viewport: { editable: true, selectedFrameId: desired!.id, imageSrc: "blob:synthetic" },
+      viewport: { editable: true, selectedFrameId: desired?.kind === "camera" ? desired.id : null, imageSrc: "blob:synthetic" },
       timeline: { selected: desired, clockAvailable: false } });
     controller.deleteCamera();
     expect(commit).toHaveBeenCalledTimes(2);
@@ -454,6 +386,74 @@ describe("mounted presentation parent controller", () => {
     controller.deleteCamera();
     controller.dispose();
     expect(commit).toHaveBeenCalledTimes(1);
+  });
+
+  it("snaps a full-source edge from the saved anchor, previews, cancels and commits only once", () => {
+    const { controller, projection, commit, ack, stale } = setup();
+    const a = projection.saved!.frames[0]!, b = projection.saved!.frames[1]!;
+    controller.capture("blob:synthetic");
+    controller.timelineCallbacks.onSelect({ kind: "camera", id: a.id });
+    const edge = controller.timelineCallbacks.onHoldEdge;
+    const sample = { phase: "start" as const, pointerId: 7, id: a.id, edge: "end" as const, position: 1 };
+    edge(sample);
+    edge({ ...sample, phase: "move", position: 999 });
+    expect(controller.snapshot().item).toMatchObject({ last: anchor(2) });
+    expect(controller.snapshot().timeline?.pairs).toEqual([{ from: a.id, to: b.id, gap: 0, canMove: false, effective: "cut" }]);
+    expect(projection.saved!.frames[0]!.last).toEqual(anchor(1));
+    edge({ ...sample, phase: "end", pointerId: 8, position: 2 });
+    expect(commit).not.toHaveBeenCalled();
+    edge({ ...sample, phase: "end" });
+    expect(commit).not.toHaveBeenCalled();
+    expect(controller.snapshot().item).toEqual(a);
+    edge(sample);
+    edge({ ...sample, phase: "move", position: 2 });
+    edge({ ...sample, phase: "cancel", position: 2 });
+    expect(commit).not.toHaveBeenCalled();
+    edge(sample);
+    edge({ ...sample, phase: "end", position: 999 });
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(commit.mock.lastCall?.[1]).toEqual({ frames: [{ ...a, last: anchor(2) }, b], groups: projection.saved!.groups });
+    ack();
+    controller.timelineCallbacks.onSelect({ kind: "transition", from: a.id, to: b.id });
+    expect(controller.snapshot().transition).toMatchObject({ gap: 0, effective: "cut", canMove: false, duration: 0 });
+    controller.setTransition("cut");
+    controller.setTransition("linear");
+    expect(commit).toHaveBeenCalledTimes(1);
+    controller.setEdge(a.id, "end", 1);
+    expect(commit).toHaveBeenCalledTimes(2);
+    ack();
+    expect(controller.snapshot().transition).toMatchObject({ gap: 1, effective: "ease", canMove: true });
+    controller.setTransition("linear");
+    expect(commit).toHaveBeenCalledTimes(3);
+    ack();
+    expect(controller.snapshot().transition?.effective).toBe("linear");
+    controller.setTransition("linear");
+    controller.timelineCallbacks.onSelect({ kind: "transition", from: b.id, to: a.id });
+    expect(controller.snapshot().selection).toEqual({ kind: "transition", from: a.id, to: b.id });
+    stale();
+    controller.setTransition("cut");
+    expect(commit).toHaveBeenCalledTimes(3);
+  });
+
+  it("rejoins actual neighbors using the earlier outgoing and retains source ranks", () => {
+    const { controller, projection, commit, ack } = setup();
+    const a = projection.saved!.frames[0]!, b = projection.saved!.frames[1]!;
+    controller.capture("blob:synthetic");
+    controller.timelineCallbacks.onSelect({ kind: "transition", from: a.id, to: b.id });
+    controller.setTransition("linear");
+    ack();
+    controller.timelineCallbacks.onAdd({ kind: "camera", wordId: anchor(2).ref.tokenId });
+    const added = commit.mock.lastCall![1].frames.at(-1)!;
+    ack();
+    expect(controller.snapshot().timeline?.pairs).toMatchObject([
+      { from: a.id, to: added.id, effective: "cut" },
+      { from: added.id, to: b.id, effective: "cut" },
+    ]);
+    expect(controller.snapshot().timeline?.holds.find(h => h.id === b.id)?.label).toBe("C");
+    controller.deleteCamera();
+    ack();
+    expect(controller.snapshot().timeline?.pairs).toEqual([{ from: a.id, to: b.id, gap: 1, canMove: true, effective: "linear" }]);
+    expect(controller.snapshot().timeline?.holds.find(h => h.id === b.id)?.label).toBe("B");
   });
 
   it("keeps width preference independent of the applied width and resets it; missing capture never enables intents", () => {
