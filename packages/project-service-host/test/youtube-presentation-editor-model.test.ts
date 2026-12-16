@@ -408,10 +408,8 @@ describe("mounted presentation parent controller", () => {
       expect.objectContaining({ id: clipped.id, inactive: false, trimStatus: "clipped" }),
     ]));
     expect(snapshot.viewport.selectedFrameId).toBe(inactive.id);
-    expect(layoutLane(snapshot.timeline!.holds, snapshot.timeline!.use)).toEqual(expect.arrayContaining([
-      expect.objectContaining({ item: expect.objectContaining({ id: inactive.id }), status: "inactive",
-        startSeconds: 4.5, endSeconds: 5.5 }),
-    ]));
+    expect(layoutLane(snapshot.timeline!.holds, snapshot.timeline!.use).find(item => item.item.id === inactive.id))
+      .toMatchObject({ item: { id: inactive.id }, status: "inactive", startSeconds: 4.5, endSeconds: 5.5 });
     controller.viewportCallbacks.onSelect({ kind: "frame", id: clipped.id });
     expect(controller.snapshot().selectedLabel?.status).toBe("clipped");
     expect(controller.snapshot().timeline?.selected?.id).toBe(clipped.id);

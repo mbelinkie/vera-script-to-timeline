@@ -641,15 +641,15 @@ describe("browser authoring over the local project service", () => {
     host = await startQaServer(config, { createPool: () => pool, migrate: migratePGlite,
       quoteTemplates: { listSelectableQuoteTemplates: (_actor, projectId) => ({ ok: true, value: quoteTemplateChoices.get(projectId) ?? [] }) },
       ...(researchMedia ? { researchMedia } : {}),
-      youtubePresentationSelection: async (doc, rowId, payloadId) => {
+      youtubePresentationSelection: (doc, rowId, payloadId) => {
         const fixture = presentationFixture;
-        return fixture && doc.projectId === fixture.projectId && rowId === fixture.rowId && payloadId === fixture.payloadId
-          ? fixture.pins : undefined;
+        return Promise.resolve(fixture && doc.projectId === fixture.projectId && rowId === fixture.rowId && payloadId === fixture.payloadId
+          ? fixture.pins : undefined);
       },
-      youtubePresentationCapture: async (doc, rowId, payloadId) => {
+      youtubePresentationCapture: (doc, rowId, payloadId) => {
         const fixture = presentationFixture;
-        return fixture && doc.projectId === fixture.projectId && rowId === fixture.rowId && payloadId === fixture.payloadId
-          ? fixture.raster : undefined;
+        return Promise.resolve(fixture && doc.projectId === fixture.projectId && rowId === fixture.rowId && payloadId === fixture.payloadId
+          ? fixture.raster : undefined);
       },
       researchCatalog: {
         projects: () => Promise.resolve(researchVisible ? researchProjects : []),
