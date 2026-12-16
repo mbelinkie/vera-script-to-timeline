@@ -75,6 +75,7 @@ it("#75 a Producer can save, name, approve, compare and restore one cut without 
     const retained = await getHistory();
     expect(retained.nextBeforeRevision).toBeNull();
     await openHistory(page);
+    await expect.poll(() => panel(page).innerText(), wait).toContain("Saved revision " + before.revision);
     const revisionRow = panel(page).locator('[data-revision="' + before.revision + '"]');
     await expect.poll(() => revisionRow.innerText(), wait).toContain(owner.principalId);
     expect(await revisionRow.innerText()).toContain((await getRevision(before.revision)).attribution.createdAt);
