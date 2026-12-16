@@ -40,7 +40,12 @@ export function createSaveStatus(edits, fallback) {
     if (disposed || !attachment) return;
     const { row, viewport, status, label, group, wrap } = attachment;
     const current = savePresentation(edits.state(), fallback);
-    if (label.textContent !== current.label) label.textContent = current.label;
+    // Edit the text node in place: replacing it is a tree change, which the frame's :has()
+    // rules answer by restyling every row, on the first keystroke after each save (DF-80).
+    if (label.textContent !== current.label) {
+      if (label.firstChild) label.firstChild.nodeValue = current.label;
+      else label.textContent = current.label;
+    }
     if (wrap.getAttribute("data-save-tone") !== current.tone) wrap.setAttribute("data-save-tone", current.tone);
     if (!current.retry) {
       removeRetry(true);
