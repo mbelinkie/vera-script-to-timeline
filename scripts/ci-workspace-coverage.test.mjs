@@ -78,9 +78,9 @@ test("main runs coalesce by ref and only PR runs cancel in progress (#1420)", ()
   assert.match(workflow, /^concurrency:\n {2}group: validate-\$\{\{ github\.event\.pull_request\.number \|\| github\.ref \}\}\n {2}cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$/m);
 });
 
-test("timezones is an independent PR job, without Chromium or suppressed failures", () => {
+test("timezones is an independent main and manual job, without Chromium or suppressed failures", () => {
   const timezones = job("timezones");
-  assert.match(timezones, /^ {4}if: \$\{\{ github\.event_name == 'pull_request' \}\}$/m);
+  assert.match(timezones, /^ {4}if: \$\{\{ github\.event_name != 'pull_request' \}\}$/m);
   assert.match(timezones, /^ {4}runs-on: ubuntu-24\.04$/m);
   assert.match(timezones, /^ {6}- uses: \.\/\.github\/actions\/setup$/m);
   assert.match(timezones, /^ {8}run: npm run test:timezones$/m);
