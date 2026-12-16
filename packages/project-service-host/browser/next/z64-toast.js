@@ -15,7 +15,7 @@ export function renderToast(document, viewport, receipt, actionable) {
 }
 
 // Receipts arrive after the action's redraw. Subsequent script remounts dispose
-// the visible toast and its timer; resize changes only the live node's styling.
+// the visible toast and its timer; resize also dismisses the live toast.
 export function mountToast({ document, frame, edits, viewport, onResize }, clockOptions = {}) {
   let root, receipt, priorFocus, disposed = false;
   const clock = createToastClock({ ...clockOptions, expire: dismiss });
@@ -82,6 +82,6 @@ export function mountToast({ document, frame, edits, viewport, onResize }, clock
       button?.remove();
     }
   });
-  onResize(() => dismiss());
+  onResize(() => dismiss(true));
   return () => { disposed = true; unsubscribeReceipt(); unsubscribeState(); dismiss(); };
 }

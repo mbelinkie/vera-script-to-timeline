@@ -96,7 +96,16 @@ export function createViewSettings({ document, params, reportOpen = () => false 
   // Capture Escape before the focused control handles it.
   const escape = event => {
     if (!wrap || !open || event.key !== "Escape") return;
-    event.preventDefault(); event.stopPropagation(); close(true);
+    // A separately focused overlay still owns its own Escape and focus return.
+    // Close View without intercepting that event or stranding its controls.
+    const owner = event.target.closest?.("[data-popwrap]");
+    const kind = owner?.getAttribute("data-popwrap");
+    const trigger = kind === "settings" ? "[data-gear]" : kind === "acct" ? "[data-acct-btn]" : null;
+    if (event.defaultPrevented || event.target.closest?.("[data-cmt-toast]") ||
+        (trigger && owner.querySelector(trigger)?.getAttribute("aria-expanded") === "true")) {
+      close(false); return;
+    }
+    event.preventDefault(); event.stopImmediatePropagation(); close(true);
   };
   const outside = event => { if (open && !inside(event.target)) close(false); };
   const reportClick = event => { if (event.target.closest?.("[data-report]")) dismissOverlay(document); };

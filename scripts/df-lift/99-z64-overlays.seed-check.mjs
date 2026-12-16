@@ -83,12 +83,19 @@ export default {
       await notice.hover();
       await view.focus();
       assert.ok(await view.evaluate(el => el === document.activeElement));
+      if (size.width === 1280) {
+        // Keyboard opening has no outside pointerdown. Both overlays can coexist;
+        // Escape on the toast must not strand either overlay or steal its focus return.
+        await next.keyboard.press("Enter");
+        await panel.waitFor();
+        await view.focus();
+      }
       const close = notice.locator("[data-cmt-toast-x]");
       await close.focus();
       assert.ok(await close.evaluate(el => el === document.activeElement));
       await next.keyboard.press(size.width === 1280 ? "Escape" : "Enter");
       assert.equal(await notice.count(), 0);
-      assert.ok(await view.evaluate(el => el === document.activeElement));
+      await expectViewClosed();
       assert.deepEqual((await fixture(page, path)).document, original.document);
     }
     await next.goto(origin + "/next/?project=" + seed.document.projectId);

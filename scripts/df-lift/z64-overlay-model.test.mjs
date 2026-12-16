@@ -232,6 +232,11 @@ test("mounted Escape and X restore the latest preceding control, without stealin
   f.resize();
   assert.equal(f.document.activeElement, f.other);
   assert.equal(f.frame.children.length, 0);
+  root = f.show();
+  closeButton(root).focus();
+  f.resize();
+  assert.equal(f.document.activeElement, f.other, "resize restores focus only if toast owned it");
+  assert.equal(f.frame.children.length, 0);
   f.show();
   f.show("ordinary");
   assert.equal(f.document.activeElement, f.other, "replacement does not steal outside focus");

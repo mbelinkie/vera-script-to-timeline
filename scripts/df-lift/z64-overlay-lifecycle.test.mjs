@@ -58,9 +58,14 @@ function fixture() {
   }
   function fire(node, name, target, props = {}, capture = false) {
     const event = { target, ...props, prevented: false, stopped: false,
-      preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+      get defaultPrevented() { return this.prevented; },
+      preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; },
+      stopImmediatePropagation() { this.stopped = this.immediate = true; } };
     if (node === document) {
-      for (const listener of node.listeners.get(name + (capture ? ":capture" : "")) ?? []) listener(event);
+      for (const listener of node.listeners.get(name + (capture ? ":capture" : "")) ?? []) {
+        listener(event);
+        if (event.immediate) break;
+      }
     } else node.listeners.get(name)?.(event);
     return event;
   }
@@ -150,6 +155,49 @@ test("View Escape at document capture closes after focus leaves the wrapper", ()
     assert.equal(closed.prevented || closed.stopped, false);
     assert.equal(document.activeElement, target);
   }
+  controller.dispose();
+  assert.equal(document.listeners.size, 0);
+});
+
+test("View Escape does not strand a focused independent overlay or double-handle a capture event", () => {
+  const { document, row, fire } = fixture();
+  const { root, wrap, button, report } = row();
+  const controller = createViewSettings({ document, params: new URLSearchParams() });
+  let competing = 0;
+  const later = () => { competing++; report.focus(); };
+  controller.attach(wrap, "1280x800");
+  document.addEventListener("keydown", later, true);
+  fire(wrap, "click", button);
+  report.focus();
+  fire(document, "keydown", report, { key: "Escape" }, true);
+  assert.equal(competing, 0, "later capture cannot undo View focus restoration");
+  assert.equal(document.activeElement, button);
+  document.removeEventListener("keydown", later, true);
+  for (const [kind, attr] of [["settings", "data-gear"], ["acct", "data-acct-btn"], ["toast", "data-cmt-toast"]]) {
+    const owner = document.createElement("div"), target = document.createElement("button");
+    if (kind === "toast") owner.setAttribute(attr, "1");
+    else {
+      owner.setAttribute("data-popwrap", kind);
+      target.setAttribute(attr, "1");
+      target.setAttribute("aria-expanded", "true");
+    }
+    owner.append(target); root.append(owner);
+    fire(wrap, "click", button);
+    target.focus();
+    const escape = fire(document, "keydown", target, { key: "Escape" }, true);
+    assert.equal(button.getAttribute("aria-expanded"), "false");
+    assert.equal(escape.prevented || escape.stopped, false, kind + " retains its own Escape");
+    assert.equal(document.activeElement, target);
+  }
+  controller.detach();
+  const earlier = event => { event.preventDefault(); report.focus(); };
+  document.addEventListener("keydown", earlier, true);
+  controller.attach(wrap, "1280x800");
+  fire(wrap, "click", button);
+  fire(document, "keydown", report, { key: "Escape" }, true);
+  assert.equal(button.getAttribute("aria-expanded"), "false");
+  assert.equal(document.activeElement, report, "respect an earlier capture owner");
+  document.removeEventListener("keydown", earlier, true);
   controller.dispose();
   assert.equal(document.listeners.size, 0);
 });
