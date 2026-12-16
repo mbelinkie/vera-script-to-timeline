@@ -130,7 +130,7 @@ it("uses the real account gateway with CSRF and viewer membership, not a local p
     const verified = await readProjectSession(h.projectId, "", owner, { includeHeaderContext: true });
     expect(verified.savedProject.headerContext).toEqual({ mode: "account", role: "producer", memberCount: 3 });
     expect(verified.accountAccess).toMatchObject({ actorId: h.actors.owner!.principalId, role: "producer",
-      membershipVersion: expect.any(Number) });
+      membershipVersion: expect.any(Number) as unknown });
     expect(verified.savedProject).not.toHaveProperty("accountAccess");
     await expect(readProject(h.projectId, "0".repeat(64), accountRequest("outsider"))).rejects.toThrow();
     await expect(readProject(h.projectId, "0".repeat(64), accountRequest("missing"))).rejects.toThrow();
