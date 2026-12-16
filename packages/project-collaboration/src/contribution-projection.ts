@@ -323,7 +323,7 @@ function traceOccurrences(lineages: Map<string, Lineage>, key: string, record: C
   }
   const started = new Map<Token, Occurrence>();
   const revived = new Set<Token>();
-  const ended: Lineage["ended"] = chained ? new Map(previous.ended) : new Map();
+  const ended: Lineage["ended"] = chained ? new Map(previous.ended) : new Map<string, { occ: Occurrence; by: string }>();
   for (const token of diff.added) {
     const prior = ended.get(token.id);
     ended.delete(token.id);
