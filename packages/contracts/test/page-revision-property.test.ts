@@ -43,7 +43,7 @@ function probes(value: unknown): Probe[] {
   const capture = rev.capture;
   const pin = page.pinNewPlacement(history, { placementId: ids.placementA, cuedGroupIds: [ids.revenue] });
   const apply = { kind: "explicit_apply" as const, authorized: true, placementId: pin.placementId,
-    expectedPin: { ...pin, cuedGroupIds: [...pin.cuedGroupIds] }, toRevision: 7 };
+    expectedPin: { ...pin, cuedGroupIds: [...pin.cuedGroupIds] }, toRevision: 7, toRevisionHash: history.revisions[6]!.revisionHash };
   const edit = { kind: "rename_group" as const, groupId: ids.revenue, name: "New name" };
   const confirmation = review.regions.find((o) => "confirmation" in o);
   assert.ok(confirmation && "confirmation" in confirmation);
@@ -174,7 +174,7 @@ it("A2-2-ok valid serialized records, geometry, edit, refresh, and apply remain 
   const saved = commitWithEvidence(history, review, commit, T, trustedEvidence(history, commit.capture));
   assert.ok(saved.ok);
   const approval = { kind: "explicit_apply" as const, authorized: true, placementId: pin.placementId,
-    expectedPin: { ...pin, cuedGroupIds: [...pin.cuedGroupIds] }, toRevision: saved.revision.revision,
+    expectedPin: { ...pin, cuedGroupIds: [...pin.cuedGroupIds] }, toRevision: saved.revision.revision, toRevisionHash: saved.revision.revisionHash,
     comparison: { fromCaptureId: pin.captureId, toCaptureId: review.capture.captureId } };
   assert.ok(page.applyRevisionToPlacement(saved.history, pin, approval).ok);
 });

@@ -110,7 +110,7 @@ export default {
       await next.goto(origin + "/next/?project=" + copyId);
       await next.locator(ready).waitFor({ timeout: 30_000 });
       const row = id => original.document.activeDraft.blocks.find(r => r.id === id);
-      const from = row(report.allRows.c3), to = row(report.allRows.c2), selected = row(report.allRows.c1);
+      const from = row(report.allRows.c3), to = row(report.allRows.fpr1), selected = row(report.allRows.c1);
       assert.equal(from.type, "narration"); assert.equal(to.type, "visual_only"); assert.equal(selected.type, "narration");
       const slot = from.primaryVisualSequence.slots.find(s => s.kind === "content" && s.payload.kind === "visual");
       assert.ok(slot);
