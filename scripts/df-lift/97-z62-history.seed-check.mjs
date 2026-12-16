@@ -20,7 +20,8 @@ const attributed = r => "Revision " + r.revision + " · " + r.actorId + " · " +
 // renderer. Reject partial/malformed receipts without inventing sample records.
 export async function historyOracle(responses, url, saved) {
   const pages = responses.filter(res => new URL(res.url).pathname.endsWith("/history"));
-  assert.ok(pages.length >= 1 && pages.length <= 5, "one actual history response per bounded page");
+  assert.ok(pages.length >= 1 && pages.length <= 5, "one actual history response per bounded page; got " +
+    JSON.stringify(responses.map(res => res.status + " " + new URL(res.url).pathname.split("/").pop() + new URL(res.url).search)));
   const unavailable = reason => ({ status: "unavailable", reason, rows: [] });
   const rows = [];
   let expectedRevision = saved.revision, cursor = null;
