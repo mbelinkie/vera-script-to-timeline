@@ -4,7 +4,9 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 import { screenshotRegion } from "../visual-fidelity-capture.mjs";
-import { measureReference } from "./measure-seed.mjs";
+import { assertReceipt, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
+import { savedStashCount } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
+import { isZ11Viewer } from "./z11-row2.measure-state.mjs";
 
 const row2States = ["default", "role-producer", "role-viewer", "stash", "comments"];
 const row2Selector = "#next-z11-row2 > [data-topline2]";
@@ -111,7 +113,7 @@ export default {
     await assertKeyboardNote(next);
     assert.equal(next.url(), url);
   },
-  async afterAllViewports({ next, inputs, url, requests, saved, origin, browser, server, staged, evidence, frame }) {
+  async afterAllViewports({ next, inputs, url, requests, saved, origin, browser, server, staged, evidence, frame, viewer, projectId, readSaved }) {
     // Every lifted state is an explicitly selected presentation, never
     // a permission. Use the same real enrolled browser and saved receipt.
     // Viewer chrome needs a real viewer session; the seeded one is a producer.
@@ -163,6 +165,113 @@ export default {
     assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
     await assertTabs(next, url, frame);
     assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
+    const viewerRegions = inputs.regions.regions.filter(isZ11Viewer);
+    assert.equal(viewerRegions.length, 1);
+    const region = viewerRegions[0];
+    assert.equal(region.status, "pending");
+    await withViewerSession(browser, { viewer, origin, projectId, saved }, async session => {
+      const page = await session.context.newPage();
+      const traffic = recordNextRequests(page, session.origin);
+      const errors = [];
+      page.on("pageerror", error => errors.push(error.message));
+      let navigations = 0;
+      page.on("framenavigated", frame => { if (frame === page.mainFrame()) navigations++; });
+      const row = page.locator(row2Selector);
+      const panel = page.locator("#next-side-panel > [data-fpanel]");
+      const viewerUrl = session.origin + "/next/?project=" + projectId;
+      const snapshot = async () => ({
+        url: page.url(), navigations, requests: traffic.requests.length, frames: traffic.frames.length,
+        menus: await page.locator('[role="menu"], [role="dialog"], [data-menu-pop], [data-addmenu]').count(),
+        row: await row.innerHTML(),
+      });
+      try {
+        for (const [viewport, { width, height }] of Object.entries(VIEWPORTS)) {
+          const verify = async () => {
+            const receipt = await assertReceipt(page, projectId, saved);
+            assert.equal(receipt.headerContext?.mode, "account");
+            assert.equal(receipt.headerContext?.role, "viewer");
+            assert.equal(page.url(), viewerUrl);
+            await page.evaluate(() => document.fonts.ready);
+            await panel.locator('[aria-label="Quotes"][data-z42-state="available"]').waitFor({ timeout: 30_000 });
+            await traffic.settled();
+            assert.equal(await row.count(), 1);
+            assert.equal(await row.getAttribute("data-df-lift"), "z11-row2-role-viewer");
+            assert.equal(await row.getAttribute("data-df-variant"), viewport);
+            const target = page.locator(region.app.selector);
+            assert.equal(await target.count(), 1);
+            assert.ok(await target.isVisible());
+            assert.ok(await panel.isVisible());
+            assert.equal(await row.locator("[data-undo], [data-undomenu], [data-otosort], [data-z56-sort]").count(), 0);
+            assert.equal(await row.locator("[data-r32build-btn]").innerText(), "Build results");
+            for (const [marker, tab] of Object.entries(tabs)) {
+              const button = row.locator("[" + marker + "]");
+              assert.equal(await button.count(), 1);
+              assert.equal(await button.getAttribute("aria-pressed"), String(tab === "library"));
+              assert.equal(await button.getAttribute("data-z11-tab"), null);
+            }
+            const stash = savedStashCount(saved.document);
+            assert.ok(Number.isSafeInteger(stash) && stash > 0);
+            assert.equal(await row.locator("[data-stash-btn] span").last().innerText(), String(stash));
+            assert.equal(await row.locator("[data-stash-btn]").getAttribute("aria-label"),
+              "Stash, " + stash + (stash === 1 ? " item" : " items") + ". Opens Stash in the sidebar.");
+            const comments = receipt.commentPanelView?.groups?.find(group => group.key === "active")?.count;
+            const known = Number.isSafeInteger(comments) && comments >= 0;
+            assert.equal(await row.locator("[data-cmt-view-btn] span").last().innerText(), known ? String(comments) : "—");
+            assert.equal(await row.locator("[data-cmt-view-btn]").getAttribute("aria-label"),
+              (known ? "Comments, " + comments + " active. " : "Comments, count unavailable. ") + "Opens the sidebar.");
+            assert.equal(await row.locator("[data-cxpend]").innerText(), "—");
+            assert.equal(receipt.libraryFootage?.status, "available");
+            const clips = receipt.libraryFootage.cards.length;
+            const quotes = await panel.locator("[data-z42-card]").count();
+            assert.ok(clips > 0 && quotes > 0, "Viewer has the authorized synthetic catalogs");
+            assert.equal(await panel.locator("[data-z41-card]").count(), clips);
+            assert.equal(await row.locator("[data-fpcount]").innerText(), String(quotes + clips));
+            assert.equal(await row.locator("[data-foot-btn]").getAttribute("aria-label"),
+              "Library, " + quotes + " quotes and " + clips + " clips. Closes the library panel.");
+            const controls = await row.locator("button").evaluateAll(buttons => buttons.map(button => ({
+              type: button.type, tabIndex: button.tabIndex, unwired: button.hasAttribute("data-z11-unwired"),
+              tab: button.hasAttribute("data-z11-tab"), disabled: button.getAttribute("aria-disabled"),
+            })));
+            assert.equal(controls.length, 6);
+            for (const control of controls) assert.deepEqual(control,
+              { type: "button", tabIndex: 0, unwired: true, tab: false, disabled: null });
+            assert.ok(traffic.requests.every(req => req.method === "GET" && new URL(req.url).origin === session.origin));
+            assert.deepEqual(errors, []);
+          };
+          await page.setViewportSize({ width, height });
+          await page.goto(viewerUrl);
+          await verify();
+          await page.reload();
+          await verify();
+          const before = await snapshot();
+          for (const button of await row.locator("button").all()) {
+            await button.click();
+            await verify();
+            assert.deepEqual(await snapshot(), before, "Viewer pointer activation is inert");
+            await button.focus();
+            assert.equal(await button.evaluate(element => element === element.ownerDocument.activeElement), true);
+            for (const key of ["Enter", "Space"]) {
+              await page.keyboard.press(key);
+              await verify();
+              assert.deepEqual(await snapshot(), before, "Viewer keyboard activation is inert");
+            }
+          }
+          await page.evaluate(() => document.activeElement?.blur());
+          await page.mouse.move(0, 0);
+          await verify();
+          assert.deepEqual(await snapshot(), before);
+          const result = await measureReference({ browser, server, inputs, staged, page, region, viewport });
+          await verify();
+          assert.deepEqual(await snapshot(), before, "Viewer capture leaves the session unchanged");
+          assert.deepEqual(await readSaved(), saved, "Viewer leaves the producer's saved receipt unchanged");
+          await writeFile(path.join(evidence, region.id + "-" + viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
+          console.log("Seeded real Z11 Viewer regional measurement:", JSON.stringify({ ...result, structure: {
+            ...result.structure, differences: result.structure.differences.slice(0, 10),
+          } }));
+        }
+      } finally { await page.close(); }
+    });
+    assert.deepEqual(await readSaved(), saved, "Viewer interaction leaves the producer's saved receipt unchanged");
   },
 
   async denied({ denied }) {
