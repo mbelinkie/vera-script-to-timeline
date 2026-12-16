@@ -88,7 +88,9 @@ export function mountLibrary(ctx) {
     if (order.some((node, index) => present[index] !== node)) footageList.append(...order);
     const count = filterBlock.querySelector("[data-fp-count]");
     const line = catalog?.status === "available" ? plan.count : COUNT_UNAVAILABLE;
-    if (count.textContent !== line) count.textContent = line;
+    // The line goes in the lifted text span, which the design's structure has.
+    const target = count.firstElementChild ?? count;
+    if (target.textContent !== line) target.textContent = line;
   }
 
   function focusIn(selector) {

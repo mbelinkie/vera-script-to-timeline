@@ -68,11 +68,12 @@ export const bedDuration = words => "~" + (Math.max(0, words) * 0.38).toFixed(1)
 // r36 bedMeasure, from live boxes (getBoundingClientRect, CSS px): the first row's
 // spine starts 2 px above the start cap, later rows bridge the gap to the previous
 // cell, and the last row ends 1 px below the end cap. Without caps: the cell edges.
-export function spineGeometry(cells, startCap, endCap) {
+// Boxes are in screen pixels; `scale` is the script zoom. Returns CSS pixels.
+export function spineGeometry(cells, startCap, endCap, scale = 1) {
   return cells.map((cell, i) => {
-    const top = i === 0 ? (startCap ? Math.round(startCap.top - cell.top) - 2 : 0)
-      : -Math.round(cell.top - cells[i - 1].bottom) - 1;
-    const endY = i === cells.length - 1 && endCap ? Math.round(endCap.bottom - cell.top) + 1 : null;
+    const top = i === 0 ? (startCap ? Math.round((startCap.top - cell.top) / scale) - 2 : 0)
+      : -Math.round((cell.top - cells[i - 1].bottom) / scale) - 1;
+    const endY = i === cells.length - 1 && endCap ? Math.round((endCap.bottom - cell.top) / scale) + 1 : null;
     return { top, endY };
   });
 }
