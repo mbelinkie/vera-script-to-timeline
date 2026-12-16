@@ -18,7 +18,7 @@ from .build_jobs import BuildJobError, NeedsAction
 from .build_stage_receipt import canonical_json
 from .inbound_write import reconcile_script
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
-from .review_target_rules import inbound_review
+from .review_target_rules import inbound_review, outbound_resolve_rows
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
 from .three_way_compare import compare_three_way_rows
 from .timeline_baseline import load_baseline, read_record
@@ -123,6 +123,8 @@ def compare_offline(
     inbound: bool = False,
     answers: Mapping[str, str] | None = None,
     reconciled_script: Path | None = None,
+    outbound: bool = False,
+    offline_sources: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Classify without acquiring any native lock or contacting Resolve."""
     root = _regular_absolute(baseline_output, "verified build output", directory=True)
@@ -211,21 +213,56 @@ def compare_offline(
     comparison = compare_three_way_rows(
         baseline_manifest, saved, baseline_document, manifest, current, observed
     )
+    snapshots = {
+        "baselineManifest": baseline_manifest,
+        "baselineDocument": baseline_document,
+        "currentManifest": manifest,
+        "currentDocument": current,
+    }
+    review = {**snapshots, "baselineMap": saved, "observation": observed}
     if inbound:
-        case = {
-            "baselineManifest": baseline_manifest,
-            "baselineMap": saved,
-            "baselineDocument": baseline_document,
-            "currentManifest": manifest,
-            "currentDocument": current,
-            "observation": observed,
-        }
-        comparison["inboundReview"] = inbound_review(case, answers=answers)
+        comparison["inboundReview"] = inbound_review(review, answers=answers)
         if reconciled_script is not None:
-            replacement = reconcile_script(current_bytes, case, answers or {})
+            replacement = reconcile_script(current_bytes, review, answers or {})
             with reconciled_script.open("xb") as target:
                 target.write(replacement)
+    if outbound:
+        comparison["outboundReviewInput"] = outbound_review_input(
+            review, offline_sources
+        )
     return comparison
+
+
+def outbound_review_input(
+    review: dict[str, Any], offline_sources: Sequence[str] = ()
+) -> dict[str, Any]:
+    """Supply S05 with editorial conflicts and missing media by source identity."""
+    missing = {
+        item["resolveItemId"]
+        for row in review["observation"]["rows"]
+        for item in row["items"]
+        if item.get("offline")
+    }
+    events = {
+        item["eventId"]
+        for row in review["baselineMap"]["rows"]
+        for item in row["items"]
+        if item["resolveItemId"] in missing
+    }
+    sources = set(offline_sources)
+    for event in review["baselineManifest"]["events"]:
+        if event["eventId"] in events and (
+            source := event["provenance"].get("sourceId")
+        ):
+            sources.add(source)
+    return {
+        "baselineDocument": review["baselineDocument"],
+        "baselineManifest": review["baselineManifest"],
+        "currentDocument": review["currentDocument"],
+        "currentManifest": review["currentManifest"],
+        "resolveChangedRows": sorted(outbound_resolve_rows(review)),
+        "offlineSourceIds": sorted(sources),
+    }
 
 
 def example_comparison() -> dict[str, Any]:
@@ -279,6 +316,15 @@ def parser() -> argparse.ArgumentParser:
         type=Path,
         help="write a new script after all decidable cards are answered",
     )
+    command.add_argument(
+        "--outbound", action="store_true", help="include S05 review input"
+    )
+    command.add_argument(
+        "--offline-source",
+        action="append",
+        default=[],
+        help="missing source ID, repeatable with --outbound",
+    )
     return command
 
 
@@ -291,9 +337,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         command.error(
             "--answers requires --inbound and --reconciled-script requires --answers"
         )
+    if args.offline_source and not args.outbound:
+        command.error("--offline-source requires --outbound")
     inputs = (args.baseline_output, args.observation, args.script, args.dependencies)
     if (
-        args.example and (args.inbound or any(value is not None for value in inputs))
+        args.example
+        and (
+            args.inbound or args.outbound or any(value is not None for value in inputs)
+        )
     ) or (not args.example and any(value is None for value in inputs)):
         command.error("use --example alone or supply all four offline file options")
     try:
@@ -305,6 +356,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 inbound=args.inbound,
                 answers=_json_file(args.answers, "answers") if args.answers else None,
                 reconciled_script=args.reconciled_script,
+                outbound=args.outbound,
+                offline_sources=args.offline_source,
             )
         )
         sys.stdout.buffer.write(canonical_json(output))

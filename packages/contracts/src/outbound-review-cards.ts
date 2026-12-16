@@ -21,7 +21,7 @@ interface ReviewEvent {
   readonly trackId: string;
   readonly recordRange: FrameRange;
   readonly sourceRange: FrameRange | null;
-  readonly provenance: { readonly blockId: string; readonly deliveredSourceHash?: string | null };
+  readonly provenance: { readonly blockId: string; readonly sourceId?: string | null; readonly deliveredSourceHash?: string | null };
   readonly pictureTreatment?: unknown;
   readonly trackRole?: string;
   readonly resolveClip?: unknown;

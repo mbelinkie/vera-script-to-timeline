@@ -41,6 +41,9 @@ import {
 const FIXED_TIME = new Date("2026-12-04T15:00:00.000Z");
 const SETTLE_CLOCK_MS = 20_000;
 const STEP_CLOCK_MS = 2_000;
+// A time-limited design state (e.g. r36's 1.2 s edit) must stay at the
+// requested instant through font loading, repeated paints and self-render.
+const frozenDesigns = new WeakSet();
 const CONTEXT_OPTIONS = {
   deviceScaleFactor: 1,
   colorScheme: "light",
@@ -316,7 +319,7 @@ function cropFromScreen(screenPng, screenClip, clip) {
  */
 export async function settle(page, selector) {
   await page.evaluate(() => document.fonts.ready);
-  await page.clock.runFor(SETTLE_CLOCK_MS);
+  if (!frozenDesigns.has(page)) await page.clock.runFor(SETTLE_CLOCK_MS);
   let previous = await screenshotRegion(page, selector);
   for (let attempt = 0; attempt < 40; attempt += 1) {
     await page.waitForTimeout(250);
@@ -433,6 +436,7 @@ async function installClock(page) {
 }
 
 export async function pauseClock(page) {
+  if (frozenDesigns.has(page)) return;
   // The page clock keeps running between reading it and pausing it; on a busy
   // machine more than a second can pass, and pauseAt refuses a time in the past.
   for (let attempt = 1; ; attempt += 1) {
@@ -499,7 +503,8 @@ export async function openDesign(browser, server, references, staged, side, view
     await page.clock.runFor(SETTLE_CLOCK_MS);
     for (const step of steps) {
       await runStep(page, step, "design", viewportName);
-      await page.clock.runFor(STEP_CLOCK_MS);
+      await page.clock.runFor(step.freezeAfterMs ?? STEP_CLOCK_MS);
+      if (step.freezeAfterMs !== undefined) frozenDesigns.add(page);
     }
   }
   return { context, page, log };

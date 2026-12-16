@@ -641,13 +641,24 @@ def _resolve_touch(resolve: Mapping[str, Any], rows: Sequence[str]) -> set[str]:
     return touch
 
 
+def outbound_resolve_rows(fixture: Mapping[str, Any]) -> set[str]:
+    # Framing read back from Resolve belongs to the inbound review only.
+    resolve = resolve_changes(fixture, {})
+    resolve_rows = (
+        set(resolve["edited"]) | set(resolve["removed"]) | set(resolve["moved"])
+    )
+    resolve_rows |= set(resolve["music"].values())
+    resolve_rows |= {
+        r for e in resolve["added"] for r in [e.get("owner"), *e["covers"]] if r
+    }
+    return resolve_rows
+
+
 def outbound_cards(
     fixture: Mapping[str, Any], future: Mapping[str, Any]
 ) -> tuple[list[Json], Json]:
     """The S05 review: one card per script change (T1-T8, T13, T18-T22)."""
     changes = script_changes(fixture)
-    # Framing read back from Resolve belongs to the inbound review only.
-    resolve = resolve_changes(fixture, {})
     order = changes["currentRows"]
     b_order = changes["baselineRows"]
     raw: list[Json] = []
@@ -673,13 +684,7 @@ def outbound_cards(
         for e in fixture["currentManifest"]["events"]
         if e["provenance"].get("sourceId") in offline
     }
-    resolve_rows = (
-        set(resolve["edited"]) | set(resolve["removed"]) | set(resolve["moved"])
-    )
-    resolve_rows |= set(resolve["music"].values())
-    resolve_rows |= {
-        r for e in resolve["added"] for r in [e.get("owner"), *e["covers"]] if r
-    }
+    resolve_rows = outbound_resolve_rows(fixture)
     for card in cards:
         rows = set(card["rows"])
         if rows & resolve_rows:
