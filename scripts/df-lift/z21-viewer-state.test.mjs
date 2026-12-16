@@ -15,7 +15,8 @@ test("only exact new pending Viewer recipe is enrolled; no exceptions", () => {
     ["pending", "pending", "pending", "pending"]);
   assert.equal(region.status, "pending");
   assert.equal(region.state, "s03.role-viewer");
-  for (const key of ["kind", "authority", "reference", "viewports", "design", "app"]) {
+  assert.equal(region.authority, "s03-r36", "the + Visual Viewer state is owned by r36");
+  for (const key of ["kind", "reference", "viewports", "design", "app"]) {
     assert.deepEqual(region[key], base[key], key);
   }
   assert.ok(!exceptions.exceptions.some(e => e.region.startsWith("s03.dfz-z21-prose.")));
