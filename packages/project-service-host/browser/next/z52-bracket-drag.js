@@ -73,7 +73,7 @@ export function mountBracketDrag(root, saved, edits, size) {
     const splits = [];
     const restoreRuns = () => { while (splits.length) splits.pop()(); };
     disposers.push(restoreRuns);
-    const word = i => wordElement(prose, spoken[i].id, splits);
+    const word = i => spoken[i] ? wordElement(prose, spoken[i].id, splits) : null;
     const slots = new Map((row.primaryVisualSequence?.slots ?? []).map(slot => [slot.id, slot]));
     for (const bracket of brackets) {
       const caps = {
@@ -135,12 +135,26 @@ export function mountBracketDrag(root, saved, edits, size) {
             delete cap.dataset.z52Focus;
           }
         };
+        // Keep the last visible preview's splits until the drag ends. A new
+        // endpoint may be unavailable after native typing; resolve both before
+        // moving either cap, and undo only the splits made by this attempt.
+        const position = (next) => {
+          const checkpoint = splits.length;
+          const start = word(next.startIndex);
+          const end = start && word(next.endIndexExclusive - 1);
+          if (!start || !end) {
+            while (splits.length > checkpoint) splits.pop()();
+            return false;
+          }
+          place(caps.start, "start", start);
+          place(caps.end, "end", end);
+          return true;
+        };
         const preview = (next) => {
-          drag.next = next;
           unwash();
-          restoreRuns();
-          place(caps.start, "start", word(next.startIndex));
-          place(caps.end, "end", word(next.endIndexExclusive - 1));
+          keepFocus(() => {
+            if (position(next)) drag.next = next;
+          });
           paint();
         };
         // While dragging, the page's pointer and Escape go to the drag. Pointer
@@ -177,9 +191,17 @@ export function mountBracketDrag(root, saved, edits, size) {
           if (current.next !== current.from) {
             // Nothing saved: the brackets go back to the saved words.
             unwash();
-            restoreRuns();
-            place(caps.start, "start", word(bracket.startTokenIndex));
-            place(caps.end, "end", word(bracket.endTokenIndexExclusive - 1));
+            keepFocus(() => {
+              // The original cap parents belong to Z22, not the drag's
+              // temporary splits. Restore their exact positions even when an
+              // original word was edited again and no longer resolves.
+              const intact = current.places.every(({ parent, next }) =>
+                parent.isConnected && (!next || next.parentElement === parent));
+              if (intact) {
+                for (const { cap, parent, next } of current.places) parent.insertBefore(cap, next);
+                restoreRuns();
+              } else if (position(current.from)) restoreRuns();
+            });
           }
           paint();
         };
@@ -192,7 +214,9 @@ export function mountBracketDrag(root, saved, edits, size) {
             event.preventDefault();
             event.stopPropagation();
             const from = { startIndex: bracket.startTokenIndex, endIndexExclusive: bracket.endTokenIndexExclusive };
-            drag = { bracket, cap, pointerId: event.pointerId, from, next: from };
+            unwash();
+            const places = [caps.start, caps.end].map(cap => ({ cap, parent: cap.parentElement, next: cap.nextSibling }));
+            drag = { bracket, cap, pointerId: event.pointerId, from, next: from, places };
             listen(true);
             paint();
           },
