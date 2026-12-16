@@ -179,6 +179,57 @@ test("--origin with Research fails loudly instead of silently skipping comments 
     /--origin cannot seed the comments and people layers.*--start-host/su);
 });
 
+test("Z23 isolated second bed imports a distinct track and sends revisioned commands without altering default", async () => {
+  const { musicStandins } = await import("./design-seed-standins.mjs");
+  const { musicBedSpecs, writeMusicLayer, seedId, main } = await import("./seed-design-script.mjs");
+  const original = JSON.stringify(seed);
+  const options = { audioVisualOnly: true };
+  assert.deepEqual(musicStandins(seed, options).map(track => [track.title, track.seconds]),
+    [["Harbor Tide Bed", 160], ["Harbor Lights Theme", 115], ["Pier Morning Strings", 132]]);
+  assert.deepEqual(musicStandins(seed, options).slice(0, 2), musicStandins(seed));
+  assert.deepEqual(seed.script.rows.slice(2, 5).map(row => row.id), ["s02", "k1", "s03"]);
+  assert.deepEqual(musicBedSpecs(seed), [{ key: "M1", title: "Harbor Tide Bed", first: "s16", last: "s18" }]);
+  assert.deepEqual(musicBedSpecs(seed, options)[1],
+    { key: "Z23-visual-only", title: "Pier Morning Strings", first: "s02", last: "s03" });
+  const run = async options => {
+    const calls = [], commands = [], items = [];
+    const api = { async call(actor, route, { body }) {
+      calls.push([actor, route, body]);
+      if (route.endsWith("/audio/from-url")) return { id: "source:" + body.title };
+      const item = { id: "item:" + body.content.title };
+      items.push({ status: "candidate", selection: { itemId: item.id } });
+      return item;
+    } };
+    const writer = {
+      projectId: "project", document: { rowEditRevision: 7 },
+      session: { async request(route) {
+        assert.equal(route, "/authoring/research/project/projects/research/music?offset=0");
+        return { music: items };
+      } },
+      row: id => ({ id, version: 3 }),
+      async rowEdit(command) { commands.push(command); this.document.rowEditRevision++; },
+    };
+    const result = await writeMusicLayer(writer, seed, api, "research",
+      { s16: "a", s18: "b", s02: "c", s03: "d" }, options);
+    return { calls, commands, result };
+  };
+  const base = await run(), variant = await run(options);
+  assert.deepEqual(base.result, { tracks: 2, beds: 1 });
+  assert.deepEqual(variant.result, { tracks: 3, beds: 2 });
+  assert.deepEqual(variant.calls.slice(0, 4), base.calls);
+  assert.deepEqual(variant.commands.slice(0, 2), base.commands);
+  const id = seedId("music-cue", "Z23-visual-only");
+  assert.notEqual(id, seedId("music-cue", "M1"));
+  assert.deepEqual(variant.commands.slice(2), [
+    { kind: "create_row_audio_span", cueId: id, rowId: "c", expectedRowVersion: 3,
+      selection: { itemId: "item:Pier Morning Strings" } },
+    { kind: "move_music_cue_endpoint", cueId: id, endpoint: "timelineOut",
+      point: { kind: "row_edge", blockId: "d", edge: "end" }, expectedRevision: 10 },
+  ]);
+  assert.equal(JSON.stringify(seed), original);
+  await assert.rejects(main(["--z23-audio-visual-only"]), /isolated named/u);
+});
+
 test("the fidelity host enrolls a distinct real Viewer only through project membership", async () => {
   const { randomUUID } = await import("node:crypto");
   const { startHost } = await import("./seed-design-script.mjs");

@@ -162,7 +162,7 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
     }
     if (plan.verify) {
-      const page = { locator: () => ({ count: async () => 1, getAttribute: async () => "wrong", allTextContents: async () => ["wrong"],
+      const page = { evaluate: async () => ({ head: { document: { rowAudioSpans: [] } } }), locator: () => ({ count: async () => 1, getAttribute: async () => "wrong", allTextContents: async () => ["wrong"],
         evaluate: async () => ({ card: null }) }) };
       await assert.rejects(plan.verify({ page, viewport: sizes[0] }), r.id.startsWith("s03.dfz-z32-")
         ? /expected saved occurrence/ : /wrong seeded state/);
