@@ -174,6 +174,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       pending = { expectedRevision: revision, clientMutationId: newId(), document };
       dirty = false;
     }
+    // Both an explicit retry and a subsequent edit can restart a failed PUT.
+    // Keep its pending mutation intact, but report saving while it is in flight.
+    if (failure === "failed") failure = null;
     saving = (async () => {
       try {
         const response = await send(`/authoring/projects/${projectId}/document`, "PUT", pending);
@@ -733,7 +736,6 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     boundary() { group = null; },
     retry() {
       if (sortingOwner || failure !== "failed") return Promise.resolve();
-      failure = null;
       return save();
     },
     /** Resolves once every queued edit has run and no save is in flight. */
