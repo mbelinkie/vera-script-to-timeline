@@ -74,7 +74,7 @@ export function presentationSeedCatalog(): NonNullable<QaHostInfrastructure["res
     }
     return Promise.resolve(new Response(null, { status: 404 }));
   } });
-  return { ...client, quotePicture: async () => null, quoteThumbnail: async () => null, retainedQuotePicture: async () => null };
+  return { ...client, quotePicture: () => Promise.resolve(null), quoteThumbnail: () => Promise.resolve(null), retainedQuotePicture: () => Promise.resolve(null) };
 }
 
 export function presentationSeedPorts(document: ScriptDocumentV2) {
@@ -86,11 +86,11 @@ export function presentationSeedPorts(document: ScriptDocumentV2) {
     doc.activeDraft.blocks.some(block => block.type === "visual_only" && block.id === row &&
       block.payload.payloadId === payload && isDeepStrictEqual(block.researchClip, original?.researchClip));
   const youtubePresentationSelection: NonNullable<QaHostInfrastructure["youtubePresentationSelection"]> =
-    async (doc, row, payload) => owns(doc, row, payload) ? pins : undefined;
+    (doc, row, payload) => Promise.resolve(owns(doc, row, payload) ? pins : undefined);
   const youtubePresentationCapture: NonNullable<QaHostInfrastructure["youtubePresentationCapture"]> =
-    async (doc, row, payload, pin, signal) => {
-      signal.throwIfAborted();
-      return owns(doc, row, payload) && isDeepStrictEqual(pin, raster.pin) ? raster : undefined;
+    (doc, row, payload, pin, signal) => {
+      if (signal.aborted) return Promise.reject(signal.reason as unknown);
+      return Promise.resolve(owns(doc, row, payload) && isDeepStrictEqual(pin, raster.pin) ? raster : undefined);
     };
   return { youtubePresentationSelection, youtubePresentationCapture };
 }

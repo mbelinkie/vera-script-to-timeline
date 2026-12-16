@@ -47,6 +47,6 @@ it("synthetic presentation seed is deterministic, eligible and restricted to its
   const raster = await ports.youtubePresentationCapture(document, row.id, payloadId, pins!.capture, signal);
   row.payload.youtubePresentation = { ...pins!, enabled: true, frames: [], groups: [] };
   expect(projectYouTubePresentation(head, row.id, payloadId, evidence, undefined, raster)).toMatchObject({
-    canDisable: true, captureStatus: "ready", capture: { width: 1280, height: 2880 }, staticPreview: { crop: expect.any(Object) },
+    canDisable: true, captureStatus: "ready", capture: { width: 1280, height: 2880 }, staticPreview: { crop: expect.any(Object) as object },
   });
 });
