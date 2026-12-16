@@ -48,7 +48,8 @@ function composer(document, viewport, view, draft, actions) {
   textarea.removeAttribute("disabled");
   textarea.value = draft;
   const status = byAttribute(root, "data-cmt-resolve");
-  if (actions.status) {
+  if (view.creating) status.remove();
+  else if (actions.status) {
     status.removeAttribute("disabled");
     status.setAttribute("aria-disabled", String(!!actions.statusBlocked));
   } else {
@@ -56,6 +57,10 @@ function composer(document, viewport, view, draft, actions) {
     status.setAttribute("aria-disabled", "true");
   }
   if (actions.postBlocked) byAttribute(root, "data-cmt-post").setAttribute("aria-disabled", "true");
+  if (actions.lockDraft) {
+    textarea.readOnly = true;
+    byAttribute(root, "data-cmt-discard")?.setAttribute("aria-disabled", "true");
+  }
   return root;
 }
 

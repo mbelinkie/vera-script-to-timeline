@@ -149,7 +149,7 @@ test("Z45 GET projection is explicit, authorized, same-revision and distinct fro
     if (mode === "local") assert.equal(result.commentPanelView, null);
     else {
       assert.equal(result.commentPanelView.groups[0].count, 4);
-      if (selected === "comments") {
+      if (selected === "comments" || selected === "viewer-comments") {
         assert.deepEqual(result.commentPanelView, commentPanelView(raw, head));
         assert.equal(result.commentPanelView.groups[0].items[1].snippet, "Saved message card");
       } else {

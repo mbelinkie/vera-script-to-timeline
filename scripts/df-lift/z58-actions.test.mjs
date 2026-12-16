@@ -153,3 +153,67 @@ test("an authority disposed during a lease request cannot submit", async () => {
   assert.equal((await posting).denied,true);
   assert.ok(!calls.some(path=>path.endsWith("/operations")));
 });
+
+test("create uses exact frozen live capture and no editing lease, including Viewer", async () => {
+  const {createRequest} = await import("../../packages/project-service-host/browser/next/z58-discussion-model.js");
+  const capture = {projectId, documentRevision:4, liveSequence:7,
+    anchor:{kind:"text",blockId:"row",startTokenId:"a",endTokenId:"a"},
+    liveText:{startRelative:"AA==",endRelative:"AQ==",quote:"hello",characterDigest:"a".repeat(64)}};
+  const input = createRequest(view(),capture," hello ",makeId);
+  assert.equal(input.operation.body,"hello");
+  assert.deepEqual(input.operation.anchorCapture,capture);
+  assert.equal(createRequest(view(),{...capture,documentRevision:5},"hello",makeId),null);
+  assert.equal(createRequest(view(),{...capture,liveText:null},"hello",makeId),null);
+  for (const role of ["producer","viewer"]) {
+    const f = fixture({initialAccess:{...access,role},fresh:{...access,role}});
+    await f.capability.create(input);
+    assert.equal(f.calls.filter(c=>c.path.endsWith("/operations")).length,1);
+    assert.ok(!f.calls.some(c=>c.path.endsWith("/write-session")));
+    assert.deepEqual(JSON.parse(f.calls.find(c=>c.path.endsWith("/operations")).options.body),input);
+    if (role==="viewer") await assert.rejects(f.capability.status(statusRequest(view(),"thread","resolve",makeId)));
+  }
+});
+
+test("create receipt requires exact anchored message; lost delivery retries byte-identically", async () => {
+  const {postCreate} = await import("../../packages/project-service-host/browser/next/z58-discussion-state.js");
+  const capture = {projectId, documentRevision:4, liveSequence:7,
+    anchor:{kind:"text",blockId:"row",startTokenId:"a",endTokenId:"a"},
+    liveText:{startRelative:"AA==",endRelative:"AQ==",quote:"hello",characterDigest:"a".repeat(64)}};
+  const ids = [mutation,lease,actorId];
+  let input, attempts=0;
+  const accepted = () => ({...view(10),threads:[...view().threads,{
+    id:lease,resolved:false,attachment:{anchor:capture.anchor,status:"attached",tokens:[{id:"a",value:"hello"}],quotedText:"hello"},
+    messages:[{id:actorId,actorId,body:"new note",mentionActorIds:[]}],history:[{kind:"create",actorId}]
+  }]});
+  const f=fixture({submit:body=>{
+    if (++attempts===1) {input=body;throw Error("lost");}
+    assert.deepEqual(body,input);
+    return response({projectId,clientMutationId:mutation,commentRevision:10,digest:"sha256:"+"a".repeat(64),duplicateDelivery:true});
+  },read:()=>response(accepted())});
+  f.saved.head={...head,document:{...head.document,activeDraft:{...head.document.activeDraft,blocks:[{
+    ...head.document.activeDraft.blocks[0],state:"active",tokens:[{id:"a",value:"hello",startOffset:0,endOffset:5}]}]}}};
+  const first=await postCreate(f.saved,capture,"new note",{makeId:()=>ids.shift()});
+  assert.equal(first.posted,false);
+  assert.deepEqual(first.retry,input);
+  const second=await postCreate(f.saved,capture,"new note",{retry:first.retry});
+  assert.equal(second.posted,true);
+  assert.equal(second.threadId,lease);
+  assert.equal(second.view.threads.at(-1).attachment.quotedText,"hello");
+  f.saved.commentDiscussions=second.discussions;
+  const duplicate=await postCreate(f.saved,capture,"another note");
+  assert.equal(duplicate.duplicateThreadId,lease);
+  assert.equal(attempts,2);
+  const stale=fixture({submit:()=>response({error:"version_conflict",commentAnchor:"selection_changed"},409)});
+  const refused=await postCreate(stale.saved,capture,"new note",{makeId});
+  assert.deepEqual(refused,{posted:false,stale:true});
+});
+
+test("seed selection skips already occupied anchors and excluded or direction rows", async () => {
+  const {unusedWord} = await import("./98-z58-discussion.seed-check.mjs");
+  const tokens = ["a","b","c","d"].map(id=>({id,spoken:true}));
+  const row = {id:"r",type:"narration",state:"active",tokens};
+  const saved = {document:{activeDraft:{blocks:[{...row,id:"excluded",state:"excluded"},{...row,id:"direction",plainDirection:true},row]}}};
+  const thread = {attachment:{anchor:{kind:"text",blockId:"r",startTokenId:"b",endTokenId:"b"}}};
+  assert.deepEqual(unusedWord(saved,[thread]),{row,token:tokens[2]});
+  assert.throws(()=>unusedWord({document:{activeDraft:{blocks:[]}}},[]),/No unused/);
+});

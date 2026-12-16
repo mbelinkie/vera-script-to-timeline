@@ -15,6 +15,7 @@ import { LAUNCH_ARGS,
 import { enrolledContext, measureReference, recordNextRequests, withSeed } from "./measure-seed.mjs";
 import { loadSeedChecks, createSeedDispatcher, parseSeedSelection } from "./seed-dispatch.mjs";
 import { parseShard } from "./shard.mjs";
+import { accountDiscussionSeed } from "./98-z58-discussion.seed-check.mjs";
 
 const frame = "#next-frame";
 
@@ -317,6 +318,10 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
           assert.ok(!deniedRequests.some((req) => req.url.includes("/authoring/projects/")), "unenrolled browser requests no project data");
         } finally { await anonymous.close(); }
         assert.deepEqual(await readSaved(), saved, "next never changes the saved document");
+        if (loadedChecks.some(check=>check.id==="z58-discussion")) {
+          await accountDiscussionSeed({browser,account,projectId,viewports:VIEWPORTS});
+          assert.deepEqual(await readSaved(),saved,"account discussion actions never change the saved document");
+        }
       } finally { await context.close(); }
     } finally { await browser.close(); await server.close(); }
   }, { viewer: loadedChecks.some(check => check.id === "z35-viewer") });

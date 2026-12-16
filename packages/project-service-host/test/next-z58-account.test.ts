@@ -483,3 +483,102 @@ it("resolves and reopens through a lazy owner lease, preserves a draft, and relo
     } finally { await browser.close(); }
   } finally { await h.stop(); }
 }, 180_000);
+
+// Real saved /next/ selections: exercise the browser's UTF-16 range, the
+// collaboration ticket/socket, server-side relative proof, durable receipt,
+// and readback; no stubbed selection or comment endpoint.
+it("creates selected-word discussions as owner and Viewer, reopens the exact active target, and refuses stale capture", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch();
+  try {
+    const row = h.document.activeDraft.blocks.find(block => block.type === "narration" && block.state === "active" && block.tokens.filter(token => token.spoken !== false).length >= 3);
+    if (!row || row.type !== "narration") throw new Error("Expected three spoken fixture words");
+    const tokens = row.tokens.filter(token => token.spoken !== false);
+    const path = "/authoring/projects/" + h.projectId;
+    const address = h.origin + "/next/?project=" + h.projectId;
+    const before = await h.documents.getDocument(h.projectId,h.actors.owner!);
+    const view = async () => await (await h.request(path+"/comments")).json() as import("@vera/project-documents").CommentView;
+    const operations: {payload: unknown; leased: boolean}[] = [];
+    const otherWrites: string[] = [];
+    const open = async (page: Page, tokenId: string, keyboard = false) => {
+      const word = page.locator(`[data-prose="${row.id}"] [data-w="${tokenId}"]`);
+      await word.scrollIntoViewIfNeeded();
+      await word.evaluate(el => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        const node = walker.nextNode() as Text | null;
+        if (!node?.length) throw new Error("Expected native word text");
+        // Reverse native range, not an offset or anchor sent by a test port.
+        document.getSelection()!.setBaseAndExtent(node,node.length,node,0);
+        el.dispatchEvent(new MouseEvent("mouseup",{bubbles:true}));
+      });
+      const button = page.locator('[data-cmt-selbtn="comment"]');
+      await button.waitFor();
+      expect(await button.getAttribute("data-z51-unwired")).toBe(null);
+      if (keyboard) {
+        await button.focus();
+        await page.keyboard.press("Enter");
+      } else await button.click();
+      await page.locator("[data-z58-discussion]").waitFor();
+    };
+    for (const [index,who] of ["owner","viewer"].entries()) {
+      const token = tokens[index]!;
+      const page = await browser.newPage({viewport:index===0?{width:1280,height:800}:{width:1024,height:768}});
+      await page.context().addCookies([{name:"qa_account",value:h.cookies[who]!.slice(11),url:h.origin,httpOnly:true,sameSite:"Strict"}]);
+      page.on("request",request=>{
+        if (request.method() === "GET") return;
+        const pathname = new URL(request.url()).pathname;
+        if (pathname === path+"/comments/operations") operations.push({payload:request.postDataJSON(),leased:!!request.headers()["x-vera-write-session"]});
+        else otherWrites.push(pathname);
+      });
+      await page.goto(address);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await open(page,token.id,who==="viewer");
+      expect(operations).toHaveLength(index);
+      expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe("new");
+      expect(await page.locator("[data-cmt-echo]").innerText()).toBe("“"+token.value+"”");
+      expect(await page.locator("[data-cmt-resolve]").count()).toBe(0);
+      expect(await page.locator("[data-prose][contenteditable]").count()).toBe(0);
+      await page.locator("[data-cmt-composer]").fill("Selected "+who);
+      await page.locator("[data-cmt-post]").click();
+      await expect.poll(()=>page.locator("[data-cmt-msgs]").innerText(),{timeout:20_000}).toContain("Selected "+who);
+      const saved = await view();
+      const thread = saved.threads.find(t=>t.messages.some(m=>m.body==="Selected "+who))!;
+      const anchor = {kind:"text",blockId:row.id,startTokenId:token.id,endTokenId:token.id};
+      expect(thread.attachment).toMatchObject({anchor,status:"attached",quotedText:token.value});
+      expect(operations[index]).toMatchObject({leased:false,payload:{expectedCommentRevision:index,
+        operation:{kind:"create",threadId:thread.id,anchor,anchorCapture:{projectId:h.projectId,documentRevision:before.revision,
+          anchor,liveText:{quote:token.value,startRelative:expect.any(String),endRelative:expect.any(String),characterDigest:expect.stringMatching(/^[a-f0-9]{64}$/u)}}}}});
+      expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe(thread.id);
+      if (who==="viewer") {
+        expect(await page.locator("[data-undo],[data-otosort]").count()).toBe(0);
+        expect(await page.locator("[data-cmt-resolve]").getAttribute("aria-disabled")).toBe("true");
+      }
+      await page.reload();
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await page.locator(`[data-cmt-item="${thread.id}"]`).click();
+      expect(await page.locator("[data-cmt-msgs]").innerText()).toContain("Selected "+who);
+      await page.locator("[data-cmt-close]").click();
+      await open(page,token.id);
+      expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe(thread.id);
+      expect(operations).toHaveLength(index+1);
+      if (who==="viewer") {
+        await page.locator("[data-cmt-close]").click();
+        await open(page,tokens[2]!.id);
+        expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe("new");
+        await page.locator("[data-cmt-composer]").fill("Keep stale draft");
+        // Another actor changes the saved basis after the original live capture.
+        await h.documents.putDocument(h.projectId,h.actors.owner!,{expectedRevision:before.revision,
+          clientMutationId:randomUUID(),document:{...before.document,title:"Changed basis after capture"}});
+        const refused = page.waitForResponse(response=>response.url().endsWith("/comments/operations") && response.request().method()==="POST");
+        await page.locator("[data-cmt-post]").click();
+        expect((await refused).status()).toBe(409);
+        await expect.poll(()=>page.locator("[data-z58-discussion] [role=alert]").innerText()).toContain("These words changed");
+        expect(await page.locator("[data-cmt-composer]").inputValue()).toBe("Keep stale draft");
+        expect((await view()).threads).toHaveLength(2);
+      }
+      await page.context().close();
+    }
+    expect(otherWrites.every(p=>p===path+"/collaboration-ticket")).toBe(true);
+    expect(operations.every(operation=>!operation.leased)).toBe(true);
+  } finally { await browser.close(); await h.stop(); }
+},180_000);

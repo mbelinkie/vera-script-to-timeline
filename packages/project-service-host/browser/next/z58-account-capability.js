@@ -1,11 +1,13 @@
+import { captureSavedCommentAnchor } from "../live-authoring.js";
+
 // Narrow, page-scoped account authority for comment editing only. No lease on read,
 // no local session proof, no document writer and no lease stored in the saved receipt.
 const uuid = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value);
 const editor = role => role === "producer" || role === "editor";
 const denied = () => Object.assign(new Error("Comment editing access changed."), {status: 403});
 
-export function createCommentAccountCapability({mode, projectId, access, headers, request = fetch}) {
-  if (mode !== "account" || !uuid(projectId) || !uuid(access?.actorId) || !editor(access.role) ||
+export function createCommentAccountCapability({mode, projectId, access, headers, request = fetch, capture = captureSavedCommentAnchor}) {
+  if (mode !== "account" || !uuid(projectId) || !uuid(access?.actorId) || !["producer", "editor", "viewer"].includes(access.role) ||
       !Number.isSafeInteger(access.membershipVersion) || access.membershipVersion < 1 ||
       typeof headers?.["X-VERA-CSRF"] !== "string" || !headers["X-VERA-CSRF"]) return null;
   const basis = {...access};
@@ -40,9 +42,29 @@ export function createCommentAccountCapability({mode, projectId, access, headers
   return Object.freeze({
     get active() { return !lifetime.signal.aborted; },
     projectId,
+    get canStatus() { return editor(basis.role) && !lifetime.signal.aborted; },
     dispose,
+    async capture(head, anchor) {
+      if (busy || head?.projectId !== projectId || anchor?.kind !== "text") return null;
+      busy = true;
+      try {
+        await verify();
+        const evidence = await capture({...basis, projectId, csrfToken: accountHeaders["X-VERA-CSRF"]},
+          head, anchor, lifetime.signal);
+        await verify();
+        return evidence;
+      } finally { busy = false; }
+    },
+    async create(input) {
+      if (busy || input?.operation?.kind !== "create") throw denied();
+      busy = true;
+      try {
+        await verify();
+        return await send("/comments/operations", "POST", input);
+      } finally { busy = false; }
+    },
     async status(input) {
-      if (busy || !["resolve", "reopen"].includes(input?.operation?.kind)) throw denied();
+      if (busy || !editor(basis.role) || !["resolve", "reopen"].includes(input?.operation?.kind)) throw denied();
       busy = true;
       try {
         await verify();

@@ -1,13 +1,13 @@
 // Row-two design preview only. Never use this state as an authorization role.
 export const row2States = Object.freeze(["default", "role-producer", "role-viewer", "stash", "comments"]);
 export function row2State(value) {
-  return row2States.includes(value) ? value : "default";
+  return value === "viewer-comments" || row2States.includes(value) ? value : "default";
 }
 
 // Viewer chrome follows only the real role; the preview switch can't select it.
 export function row2Selected(role, requested) {
-  if (role === "viewer") return "role-viewer";
-  return requested === "role-viewer" ? "default" : row2State(requested);
+  if (role === "viewer") return requested === "comments" ? "viewer-comments" : "role-viewer";
+  return ["role-viewer", "viewer-comments"].includes(requested) ? "default" : row2State(requested);
 }
 
 // The locked stCount counts saved rows individually (including group members),
@@ -27,7 +27,7 @@ export function savedStashCount(document) {
 
 // Which sidebar tab each state has open. Viewer chrome opens the Library.
 export function row2Tab(state) {
-  return state === "stash" || state === "comments" ? state : "library";
+  return state === "viewer-comments" ? "comments" : state === "stash" || state === "comments" ? state : "library";
 }
 
 // The locked r36 Library count is quotes plus logged clips, from the same
@@ -81,7 +81,7 @@ const plural = (count, one, many = one + "s") => count + " " + (count === 1 ? on
 // Viewer has fewer controls, so its History, Contributions and tab paths differ.
 // Labels are r36's own wording (fpBtnAria, stashBtnAria, cmViewBtnAria, cxBtnAria).
 export function row2Bindings(state, counts) {
-  const viewer = state === "role-viewer";
+  const viewer = state === "role-viewer" || state === "viewer-comments";
   const tab = row2Tab(state);
   const history = viewer ? "0.1" : "0.3";
   const contributions = viewer ? "0.2" : "0.4";

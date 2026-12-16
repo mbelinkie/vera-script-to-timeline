@@ -1,9 +1,10 @@
+import { sameCommentAnchor } from "../comments-composer.js";
 // DF-58 (#1165): the saved comments behind Z58, and a reply through the
 // existing comment operations (comments-client.js, authoring-v2-comments).
 import { createCommentsClient } from "../comments-client.js";
 import { readCommentReply } from "./z22-data.js";
 import { commentPanelView, commentTargets } from "./z45-comments-model.js";
-import { replyRequest, statusRequest } from "./z58-discussion-model.js";
+import { replyRequest, statusRequest, createRequest } from "./z58-discussion-model.js";
 
 function discussions(view, head) {
   const targets = commentTargets(view, head);
@@ -91,7 +92,7 @@ export async function postStatus(saved, threadId, kind, {makeId, retry} = {}) {
   const current = saved.commentDiscussions;
   const cap = saved.commentAccount;
   const projectId = saved.head.projectId;
-  if (!cap?.active || cap.projectId !== projectId || !current?.openable.has(threadId) ||
+  if (!cap?.canStatus || cap.projectId !== projectId || !current?.openable.has(threadId) ||
       current.confirmed?.length) return {changed: false};
   const body = retry ?? statusRequest(current.view, threadId, kind, makeId);
   if (!body || body.operation.threadId !== threadId || body.operation.kind !== kind) return {changed: false};
@@ -122,4 +123,49 @@ export async function postStatus(saved, threadId, kind, {makeId, retry} = {}) {
   // An explicit CAS rejection is known not to have committed. Refresh and let
   // the user choose again rather than automatically changing a newer thread.
   return {changed: committed, view, discussions: next, panelView: commentPanelView(view, saved.head)};
+}
+
+
+// A create has its own immutable capture and mutation identity. Never retry a
+// rejected stale anchor on a new document or invent a successful thread.
+export async function postCreate(saved, capture, draft, {makeId, retry} = {}) {
+  const current = saved.commentDiscussions, cap = saved.commentAccount;
+  if (!cap?.active || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length) return {posted:false};
+  const active = view => commentTargets(view,saved.head)?.find(({thread,attached}) =>
+    attached && !thread.resolved && sameCommentAnchor(thread.attachment.anchor,capture?.anchor));
+  const duplicate = !retry && active(current.view);
+  if (duplicate) return {posted:false, duplicateThreadId:duplicate.thread.id};
+  const body = retry ?? createRequest(current.view, capture, draft, makeId);
+  if (!body || body.operation.kind !== "create" ||
+      !sameCommentAnchor(body.operation.anchor,capture?.anchor) ||
+      body.operation.anchorCapture?.projectId !== cap.projectId ||
+      body.operation.anchorCapture.documentRevision !== saved.head.revision) return {posted:false};
+  let receipt, conflict;
+  try { receipt = await cap.create(body); }
+  catch (error) {
+    if (!cap.active || [401,403].includes(error?.status)) return {posted:false, denied:true};
+    if (error?.status === 409 && error.body?.error === "version_conflict" &&
+        Number.isSafeInteger(error.body.currentCommentRevision) &&
+        error.body.currentCommentRevision > body.expectedCommentRevision) conflict = error.body.currentCommentRevision;
+    else if (error?.status === 409 && error.body?.commentAnchor === "selection_changed") return {posted:false, stale:true};
+    else if ([400,409,422].includes(error?.status)) return {posted:false, refreshRequired:true};
+    else return {posted:false, retry:body};
+  }
+  const committed = acceptsMutationReceipt(receipt, cap.projectId, body);
+  if (!committed && !Number.isSafeInteger(conflict)) return {posted:false,retry:body};
+  const view = await cap.read().catch(() => null);
+  const next = discussions(view, saved.head);
+  if (!cap.active || !next || view.commentRevision < Math.max(current.view.commentRevision, conflict ?? receipt.commentRevision))
+    return {posted:committed, refreshRequired:true};
+  const thread = view.threads.find(t => t.id === body.operation.threadId);
+  if (committed && (!thread || !next.openable.has(thread.id) ||
+      !commentTargets(view,saved.head)?.find(t => t.thread.id === thread.id)?.attached ||
+      thread.attachment.quotedText !== capture.liveText.quote ||
+      messageIn(view,body.operation)?.body !== body.operation.body ||
+      !sameCommentAnchor(thread.attachment.anchor,body.operation.anchor)))
+    return {posted:true, refreshRequired:true};
+  const existing = !committed && active(view);
+  return {posted:committed, threadId:committed ? thread.id : undefined,
+    duplicateThreadId:existing ? existing.thread.id : undefined, view, discussions:next,
+    panelView:commentPanelView(view,saved.head)};
 }

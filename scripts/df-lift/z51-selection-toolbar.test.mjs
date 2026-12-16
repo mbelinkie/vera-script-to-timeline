@@ -121,3 +121,10 @@ test("native snap keeps reverse direction and skips decorated cap text", () => {
   snapSelection(prose, selection, { startOffset: 4, endOffset: 7 });
   assert.deepEqual(calls[1], [b, 0, b, 3]);
 });
+
+test("verified account comment action is independent of local visual writer", () => {
+  for (const opts of [{commentable: true}, {viewer: true, commentable: true}]) {
+    assert.deepEqual(actions(8, 11, opts).filter(item => item.available).map(item => item.key), ["comment"]);
+  }
+  assert.equal(actions(8, 11, {writable:true})[1].available, false);
+});

@@ -1,11 +1,14 @@
-import { row2Selected } from "./z11-row2-data.js";
+import { sameCommentAnchor } from "../comments-composer.js";
+import { matchingCommentView } from "./z22-data.js";
+import { commentTargets } from "./z45-comments-model.js";
+import { row2Tab, row2Selected } from "./z11-row2-data.js";
 import { discussionTemplates, renderDiscussion, paintDiscussionPicture } from "./z58-discussion.js";
-import { discussionView, discussionPictureRequest } from "./z58-discussion-model.js";
-import { postReply, postStatus, readDiscussions } from "./z58-discussion-state.js";
+import { discussionView, discussionPictureRequest, newDiscussionView } from "./z58-discussion-model.js";
+import { postReply, postStatus, postCreate, readDiscussions } from "./z58-discussion-state.js";
 
 // DF-58 (#1165): a saved discussion opened from the Comments list (Z45), in
 // r36's discussion view, with a real reply. It shares Z45's side panel.
-const showing = ctx => row2Selected(ctx.savedProject.headerContext?.role, ctx.params.get("z11-state")) === "comments";
+const showing = ctx => row2Tab(row2Selected(ctx.savedProject.headerContext?.role, ctx.params.get("z11-state"))) === "comments";
 const CONTROLS = ["data-cmt-composer", "data-cmt-close", "data-cmt-post", "data-cmt-discard", "data-cmt-resolve"];
 
 export default {
@@ -31,9 +34,11 @@ function mountDiscussion(ctx) {
   const failedReplies = new Map();
   let openId = null, node = null, place = null, sending = false, alive = true;
   let statusRetry = null, statusNotice = "", refreshRequired = false;
+  let createCapture = null, createRetry = null, createNotice = "", createStale = false;
+  const newId = "new";
   ctx.defer(() => { alive = false; });
-  const statusAvailable = () => saved.commentAccount?.active === true;
-  const statusBlocked = () => sending || refreshRequired || !!saved.commentDiscussions.confirmed?.length ||
+  const statusAvailable = () => saved.commentAccount?.canStatus === true;
+  const statusBlocked = () => sending || !!createRetry || refreshRequired || !!saved.commentDiscussions.confirmed?.length ||
     (!!statusRetry && statusRetry.operation.threadId !== openId);
   const panel = () => ctx.requireSlot("sidePanel");
   const list = () => panel().querySelector(':scope > [data-df-lift="z45-comments-list"]');
@@ -48,14 +53,15 @@ function mountDiscussion(ctx) {
   };
   const render = () => {
     clear();
-    const view = openId && discussionView(saved.commentDiscussions.view, saved.head, openId);
+    const view = openId === newId && createCapture ? newDiscussionView(createCapture, saved.head) : openId && discussionView(saved.commentDiscussions.view, saved.head, openId);
     if (!view) { openId = null; return; }
     const confirmed = saved.commentDiscussions.confirmed?.filter(reply => reply.threadId === openId) ?? [];
     for (const reply of confirmed) view.entries.push({ system: false, body: reply.body });
     const draft = drafts.get(openId);
     node = renderDiscussion(document, ctx.viewport(), view, draft?.text ?? "", {
       status: statusAvailable(), statusBlocked: statusBlocked(),
-      postBlocked: sending || refreshRequired || !!statusRetry,
+      postBlocked: sending || refreshRequired || !!statusRetry || (openId === newId ? createStale : !!createRetry),
+      lockDraft: openId === newId && (sending || !!createRetry || refreshRequired),
     });
     const notify = text => {
       const alert = document.createElement("div");
@@ -65,6 +71,7 @@ function mountDiscussion(ctx) {
       return alert;
     };
     if (statusNotice) notify(statusNotice);
+    if (openId === newId && createNotice) notify(createNotice);
     if (saved.commentDiscussions.confirmed?.length) notify("Reply saved. Couldn’t refresh the discussion. Reload to see the latest comments.");
     const failed = failedReplies.get(openId);
     if (failed) {
@@ -87,6 +94,7 @@ function mountDiscussion(ctx) {
   const open = id => { openId = id; render(); focus("data-cmt-composer"); place = "data-cmt-composer"; };
   const back = () => {
     const id = openId;
+    if (id === newId && (sending || createRetry || refreshRequired)) return;
     openId = null;
     clear();
     panel().querySelector(`[data-cmt-item="${CSS.escape(id)}"]`)?.focus();
@@ -98,10 +106,71 @@ function mountDiscussion(ctx) {
     focus(name);
     if (name === "data-cmt-composer" && caret) node?.querySelector("[data-cmt-composer]")?.setSelectionRange(...caret);
   };
+  const openCapture = event => {
+    const capture = event.detail;
+    if (!alive || sending || refreshRequired || statusRetry || !saved.commentAccount?.active ||
+        capture?.projectId !== saved.head.projectId || capture.documentRevision !== saved.head.revision ||
+        capture.anchor?.kind !== "text" || !capture.liveText) return;
+    if (createCapture && (createRetry || drafts.get(newId)?.text.trim()) &&
+        !sameCommentAnchor(createCapture.anchor,capture.anchor)) {
+      createNotice = "Finish or discard this draft before starting another discussion.";
+      open(newId);
+      return;
+    }
+    const existing = commentTargets(saved.commentDiscussions.view,saved.head)?.find(({thread,attached}) =>
+      attached && !thread.resolved && sameCommentAnchor(thread.attachment.anchor,capture.anchor));
+    if (existing && !createRetry && !drafts.get(newId)?.text.trim()) {
+      open(existing.thread.id);
+      return;
+    }
+    if (!createRetry) { createCapture = capture; createStale = false; createNotice = ""; }
+    open(newId);
+  };
+  ctx.frame.addEventListener("vera-open-comment",openCapture);
+  ctx.defer(() => ctx.frame.removeEventListener("vera-open-comment",openCapture));
+
+  const create = async () => {
+    const draft = drafts.get(newId);
+    if (!createCapture || createStale || sending || refreshRequired || statusRetry || !draft?.text.trim()) return;
+    sending = true;
+    createNotice = "";
+    redraw("data-cmt-composer");
+    try {
+      const result = await postCreate(saved,createCapture,draft.text,{retry:createRetry});
+      if (!alive) return;
+      createRetry = result.retry ?? null;
+      refreshRequired = !!result.refreshRequired || !!result.denied;
+      createStale = !!result.stale;
+      createNotice = result.denied ? "Comment access changed. Reload before trying again." :
+        result.refreshRequired ? (result.posted ? "Comment saved. Reload to see it." : "Couldn’t refresh comments. Reload before trying again.") :
+        result.stale ? "These words changed. Copy your draft and select the words again." :
+        createRetry ? "Couldn’t confirm your comment. Try the same Post again." :
+        result.posted ? "" : "Comments changed. Review the latest discussion before trying again.";
+      if (result.discussions) saved.commentDiscussions = result.discussions;
+      if (result.view) {
+        saved.commentPanelView = result.panelView;
+        saved.commentView = matchingCommentView(result.view, saved.head);
+        ctx.frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
+      }
+      if (result.threadId) {
+        drafts.delete(newId); createCapture = null; createRetry = null;
+        if (openId === newId) openId = result.threadId;
+      } else if (result.duplicateThreadId) {
+        // Never silently send this text as a reply. Keep it in the new draft.
+        createStale = true;
+        createNotice = "A discussion already exists on these words. Copy your draft and open that discussion.";
+      }
+    } finally {
+      sending = false;
+      if (alive && openId) redraw("data-cmt-composer");
+    }
+  };
+
   const post = async () => {
+    if (openId === newId) return create();
     const id = openId;
     const draft = drafts.get(id);
-    if (sending || refreshRequired || statusRetry || !id || !draft?.text.trim()) return;
+    if (sending || refreshRequired || statusRetry || createRetry || !id || !draft?.text.trim()) return;
     sending = true;
     try {
       const result = await postReply(saved, id, draft.text, { retry: draft.retry });
@@ -117,6 +186,7 @@ function mountDiscussion(ctx) {
       if (result.discussions) saved.commentDiscussions = result.discussions;
       if (result.view) {
         saved.commentPanelView = result.panelView;
+        saved.commentView = matchingCommentView(result.view, saved.head);
         // Z45 lists the saved threads again; the discussion keeps the list's place.
         ctx.frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
       }
@@ -129,7 +199,7 @@ function mountDiscussion(ctx) {
 
   const changeStatus = async () => {
     const id = openId;
-    if (!id || !statusAvailable() || statusBlocked()) return;
+    if (!id || id === newId || !statusAvailable() || statusBlocked() || createRetry) return;
     const view = discussionView(saved.commentDiscussions.view, saved.head, id);
     if (!view) return;
     const kind = statusRetry?.operation.kind ?? (view.resolved ? "reopen" : "resolve");
@@ -148,6 +218,7 @@ function mountDiscussion(ctx) {
       if (result.discussions) saved.commentDiscussions = result.discussions;
       if (result.view) {
         saved.commentPanelView = result.panelView;
+        saved.commentView = matchingCommentView(result.view, saved.head);
         ctx.frame.dispatchEvent(new CustomEvent("vera-comments-changed"));
       }
     } finally {
@@ -171,13 +242,18 @@ function mountDiscussion(ctx) {
     else if (name === "data-cmt-post") void post();
     else if (name === "data-cmt-resolve") void changeStatus();
     else if (name === "data-cmt-discard") {
+      if (openId === newId && (sending || createRetry || refreshRequired)) return;
+      if (openId === newId) {
+        drafts.delete(newId); createCapture = null; createStale = false; createNotice = "";
+        back(); return;
+      }
       if (failedReplies.get(openId) === drafts.get(openId)) failedReplies.delete(openId);
       drafts.delete(openId);
       redraw("data-cmt-composer");
     }
   };
   const input = event => {
-    if (control(event.target) !== "data-cmt-composer") return;
+    if (control(event.target) !== "data-cmt-composer" || (openId === newId && (sending || createRetry || refreshRequired))) return;
     const previous = drafts.get(openId);
     const had = !!previous?.text.trim();
     if (previous && failedReplies.get(openId) === previous) {

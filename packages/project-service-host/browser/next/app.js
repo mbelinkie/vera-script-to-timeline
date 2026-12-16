@@ -1,3 +1,4 @@
+import { row2Selected, row2Tab, tabAddress } from "./z11-row2-data.js";
 import { createCommentAccountCapability } from "./z58-account-capability.js";
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCardPictures } from "./card-pictures.js";
@@ -21,6 +22,8 @@ let pictures;
 let requestHeaders;
 let actorId;
 let commentAccount;
+let sessionGet;
+let openingComment = false;
 let appearanceSettings;
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
@@ -34,12 +37,56 @@ async function remount(scriptDocument, restore) {
   runtime.dispose();
   await runtime.loadStateStyles(project);
   savedProject = project;
-  await runtime.mount({ ...project, pictures, requestHeaders, actorId, appearanceSettings, commentAccount });
+  await runtime.mount({ ...project, pictures, requestHeaders, actorId, appearanceSettings, commentAccount, openComment });
   const next = document.getElementById("next-page-scroller");
   if (next) next.scrollTop = scrollTop;
   // Someone working in an open dialog (writing a problem report) keeps their place: the
   // script's focus target (after an undo or a structural edit) never pulls focus out of it.
   if (!document.activeElement?.closest?.('[role="dialog"]')) restore();
+}
+
+// Only the tab address enters browser history. Capture, proof and draft never do.
+function openComment(anchor) {
+  if (openingComment || !commentAccount?.active || !savedProject) return false;
+  openingComment = true;
+  const project = savedProject;
+  void (async () => {
+    try {
+      const capture = await commentAccount.capture(project.head, anchor);
+      if (!capture || project !== savedProject || !commentAccount.active) throw Error("Stale selection");
+      status.textContent = "";
+      status.setAttribute("role", "status");
+      if (row2Tab(row2Selected(project.headerContext?.role, params.get("z11-state"))) === "comments") {
+        if (!project.commentDiscussions) throw Error("Comments unavailable");
+        frame.dispatchEvent(new CustomEvent("vera-open-comment", {detail:capture}));
+        return;
+      }
+      const scrollTop = document.getElementById("next-page-scroller")?.scrollTop ?? 0;
+      const next = {project:project.project, head:project.head, headerContext:project.headerContext};
+      runtime.dispose();
+      params.set("z11-state", "comments");
+      try {
+        await runtime.readRegions(next, sessionGet);
+        if (!next.commentDiscussions) throw Error("Comments unavailable");
+        await runtime.loadStateStyles(next);
+        if (!commentAccount.active) throw Error("Access changed");
+        savedProject = next;
+        await runtime.mount({...next, pictures, requestHeaders, actorId, appearanceSettings, commentAccount, openComment});
+      } catch (error) {
+        // Restore an ordinary authorized read rather than leaving a half-mounted page.
+        location.reload();
+        return;
+      }
+      history.replaceState(null, "", tabAddress(location.href, "comments"));
+      const scroller = document.getElementById("next-page-scroller");
+      if (scroller) scroller.scrollTop = scrollTop;
+      frame.dispatchEvent(new CustomEvent("vera-open-comment", {detail:capture}));
+    } catch {
+      status.textContent = "Couldn’t capture these words. Reload the project and select them again.";
+      status.setAttribute("role", "alert");
+    } finally { openingComment = false; }
+  })();
+  return true;
 }
 
 async function start() {
@@ -60,6 +107,7 @@ async function start() {
     sessionRead.catch(() => {});
     await styles;
     const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, accountAccess } = await sessionRead;
+    sessionGet = get;
     await runtime.readRegions(project, get);
     pictures = createCardPictures({ headers: pictureHeaders });
     requestHeaders = { ...pictureHeaders };
@@ -79,7 +127,7 @@ async function start() {
         } }));
     }
     await runtime.loadStateStyles(project);
-    const settled = runtime.mount({ ...project, pictures, requestHeaders, actorId, appearanceSettings, commentAccount });
+    const settled = runtime.mount({ ...project, pictures, requestHeaders, actorId, appearanceSettings, commentAccount, openComment });
     savedProject = project;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);

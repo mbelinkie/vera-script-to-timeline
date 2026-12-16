@@ -59,6 +59,11 @@ export default {
       tab => view.location.assign(tabAddress(view.location.href, tab)),
       root => {
         if (edits) { decorateUndo(root, edits); menu.decorate(); }
+        if (saved.headerContext?.role === "viewer" && saved.commentAccount?.active && selected(ctx) === "role-viewer") {
+          const button = root.querySelector("[data-cmt-view-btn]");
+          button?.removeAttribute("data-z11-unwired");
+          button?.setAttribute("data-z11-tab", "comments");
+        }
         decorateSortRows(root, saved, sorting, ctx.compact.matches ? "1024x768" : "1280x800");
         const marker = restoreMarker ?? (!sorting ? "data-otosort" : null);
         const button = marker && root.children[0]?.querySelectorAll("[" + marker + "]")[0];

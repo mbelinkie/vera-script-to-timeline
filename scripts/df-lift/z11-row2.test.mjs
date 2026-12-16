@@ -223,11 +223,14 @@ test("Z11 viewer chrome follows only the real role", () => {
   assert.equal(row2Selected(undefined, "role-viewer"), "default");
   assert.equal(row2Selected("viewer", null), "role-viewer");
   assert.equal(row2Selected("viewer", "stash"), "role-viewer");
+  assert.equal(row2Selected("viewer", "comments"), "viewer-comments");
+  assert.equal(row2Tab(row2Selected("viewer", "comments")), "comments");
+  assert.equal(row2Selected("producer", "viewer-comments"), "default");
   assert.equal(row2Selected("producer", "stash"), "stash");
   assert.equal(row2Selected("producer", "bogus"), "default");
 });
 
-test("Z11 Stash and Comments pre-read only the count route; the actual Viewer keeps Library visible", async () => {
+test("Z11 Stash and Comments pre-read only the count route; Viewer defaults to Library but can open Comments", async () => {
   const makeSaved = (role = "producer") => ({
     project: { projectId: "00000000-0000-4000-8000-000000000005" },
     head: { document: { ...base, projectId: "00000000-0000-4000-8000-000000000005" } },
@@ -255,7 +258,14 @@ test("Z11 Stash and Comments pre-read only the count route; the actual Viewer ke
     assert.deepEqual(row2Counts(savedProject, null, savedProject.libraryBadgeCounts).library, { quotes: 0, clips: 0 });
   }
 
-  for (const [role, state] of [["producer", null], ["viewer", "stash"], ["viewer", "comments"]]) {
+  const viewer = makeSaved("viewer");
+  const viewerPaths = [];
+  await row2Region.read({savedProject:viewer,params:new URLSearchParams("z11-state=comments")},async path=>{
+    viewerPaths.push(path); return Response.json({quotes:1,clips:2});
+  });
+  assert.deepEqual(viewerPaths,["/authoring/research/00000000-0000-4000-8000-000000000005/library-counts"]);
+  assert.deepEqual(viewer.libraryBadgeCounts,{quotes:1,clips:2});
+  for (const [role, state] of [["producer", null], ["viewer", "stash"], ["viewer", null]]) {
     const savedProject = makeSaved(role);
     const paths = [];
     await row2Region.read({ savedProject, params: new URLSearchParams(state ? `z11-state=${state}` : "") }, async path => {

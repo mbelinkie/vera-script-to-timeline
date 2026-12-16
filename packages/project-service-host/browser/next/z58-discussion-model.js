@@ -1,6 +1,6 @@
 // DF-58 (#1165): one saved discussion in r36's discussion view (S03 Comment
 // Discussion r32, `cmPanel`), from the saved comment view only.
-import { commentTargets } from "./z45-comments-model.js";
+import { commentTargets, firstLast } from "./z45-comments-model.js";
 import { footageOccurrences, footageFrameRequest } from "./z31-footage-model.js";
 
 const quote = text => "“" + text + "”";
@@ -122,4 +122,28 @@ export function statusRequest(view, threadId, kind, makeId = () => crypto.random
   if (!thread || thread.resolved !== (kind === "reopen")) return null;
   return Object.freeze({expectedCommentRevision: view.commentRevision, clientMutationId: makeId(),
     operation: Object.freeze({kind, threadId})});
+}
+
+
+export function createRequest(view, capture, draft, makeId = () => crypto.randomUUID()) {
+  const body = String(draft ?? "").trim(), a = capture?.anchor, live = capture?.liveText;
+  if (!body || new TextEncoder().encode(body).length > MAX_BODY_BYTES ||
+      !Number.isSafeInteger(view?.commentRevision) || view.commentRevision < 0 || view.commentRevision >= Number.MAX_SAFE_INTEGER ||
+      !view.projectId || capture?.projectId !== view.projectId || capture.documentRevision !== view.documentRevision ||
+      !Number.isSafeInteger(capture.liveSequence) || capture.liveSequence < 0 || a?.kind !== "text" ||
+      ![a.blockId,a.startTokenId,a.endTokenId,live?.startRelative,live?.endRelative,live?.quote].every(x=>typeof x==="string" && x.length) ||
+      !/^[a-f0-9]{64}$/u.test(live?.characterDigest)) return null;
+  const anchorCapture = structuredClone(capture);
+  Object.freeze(anchorCapture.anchor); Object.freeze(anchorCapture.liveText); Object.freeze(anchorCapture);
+  return Object.freeze({expectedCommentRevision:view.commentRevision, clientMutationId:makeId(),
+    operation:Object.freeze({kind:"create",threadId:makeId(),messageId:makeId(),body,
+      mentionActorIds:Object.freeze([]),anchor:anchorCapture.anchor,anchorCapture})});
+}
+
+export function newDiscussionView(capture, head) {
+  const row = head.document.activeDraft.blocks.find(block => block.id === capture.anchor.blockId);
+  const kindLabel = "Words in " + quote(firstLast(row?.text));
+  return {id:"new", aria:"New discussion · " + kindLabel, kindLabel, resolved:false,
+    statusLabel:"", context:quote(capture.liveText.quote), entries:[], placeholder:"Start the discussion…",
+    resolveLabel:"Resolve", creating:true};
 }
