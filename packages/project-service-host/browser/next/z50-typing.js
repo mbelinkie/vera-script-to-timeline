@@ -84,6 +84,8 @@ export function createEdits({ document, status, remount }) {
     for (const listener of listeners) listener(state);
   };
   let restoreTyping;
+  // Session-only selection survives the writer’s region remount.
+  let footage = null;
   let pendingBlur = null;
   const blurHolds = new Set();
   const redraw = (focus) => {
@@ -107,7 +109,7 @@ export function createEdits({ document, status, remount }) {
     const pending = pendingBlur;
     if (!pending) return;
     await writer.settled();
-    if (pending !== pendingBlur || blurHolds.size || editableProse(document.activeElement) ||
+    if (pending !== pendingBlur || blurHolds.size || footage || editableProse(document.activeElement) ||
         selectionControl(document.activeElement) || writer.read().restoreLocked) return;
     pendingBlur = null;
     if (typedSinceMount) {
@@ -130,6 +132,30 @@ export function createEdits({ document, status, remount }) {
     },
     releaseRestore(token) { return writer?.releaseRestore(token) ?? false; },
     completeRestore(token) { return writer?.completeRestore(token) ?? false; },
+    get footage() { return footage; },
+    closeFootage() { footage = null; },
+    async openFootage(card, trim = false) {
+      if (!writer || !edits.writable) return;
+      footage = { card, trim, editor: false };
+      await writer.settled();
+      if (footage?.card === card) await redraw();
+    },
+    presentation: (card, signal) => writer?.presentation(card, signal),
+    async togglePresentation(card, projection, enabled, focus) {
+      const result = await writer.togglePresentation(card, projection, enabled, focus);
+      if (result.ok) await redraw();
+      return result;
+    },
+    async bindFootage(basis, owner, focus) {
+      const result = await writer.bindFootage(basis, owner, focus);
+      if (result.ok) await redraw();
+      return result.ok;
+    },
+    async trimFootage(basis, command, focus) {
+      const result = await writer.trim(basis, command, focus);
+      if (result.ok) await redraw();
+      return result.ok;
+    },
     /** Run one typed change of a row's text through the queue. */
     async type(rowId, before, after) {
       if (!writer || writer.read().restoreLocked) return { ok: false };
@@ -207,8 +233,8 @@ export function createEdits({ document, status, remount }) {
       if (!writer || writer.read().undo.length < steps) return;
       receiptSequence += 1;
       const result = await writer.undo(steps);
-      if (result.ok) {
-        if (from === "keyboard" && typedSinceMount && restoreTyping?.(result)) {
+      if (result.ok || result.partial) {
+        if (result.ok && from === "keyboard" && typedSinceMount && restoreTyping?.(result)) {
           typedSinceMount = false;
           pendingBlur = null;
           return;
@@ -236,7 +262,7 @@ export function createEdits({ document, status, remount }) {
       if (!writer || !writer.read().redo.length) return;
       receiptSequence += 1;
       const result = await writer.redo();
-      if (result.ok) await redraw(result.focus);
+      if (result.ok || result.partial) await redraw(result.focus);
     },
   };
   return edits;

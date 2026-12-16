@@ -109,3 +109,18 @@ test("duplicate row or footage placement identities fail closed; stale cue uses 
   assert.equal(footageOccurrences(stale)[0].ordinal, 4);
   assert.deepEqual(footageOccurrences(saved()), []);
 });
+
+test("the real Footage entry resolves card row, placement and payload independently of repeated clip", async () => {
+  const { footageCardForNode, footageSelector, summaryText } = await import("../../packages/project-service-host/browser/next/youtube-footage-entry.js");
+  const document = fixture();
+  const cards = footageOccurrences(document);
+  const node = card => ({ getAttribute: name => ({ "data-z31-row": card.rowId,
+    "data-z31-placement": card.placementId, "data-z31-payload": card.payloadId })[name] });
+  assert.deepEqual(footageSelector(footageCardForNode(document, node(cards[1]))), { payloadId: "p-first" });
+  assert.deepEqual(footageSelector(footageCardForNode(document, node(cards[2]))), { payloadId: "p-later" });
+  assert.deepEqual(footageSelector(footageCardForNode(document, node(cards[4]))), { clipRowId: "w" });
+  assert.equal(footageSelector(footageCardForNode(document, node(cards[0]))), null);
+  assert.equal(footageSelector(footageCardForNode(document, node(cards[5]))), null);
+  assert.equal(footageCardForNode(document, node({ ...cards[1], payloadId: cards[2].payloadId })), null);
+  assert.equal(summaryText({ saved: { enabled: false, frames: [{}], groups: [{}] }, durationSeconds: 4 }), "Kept · 2 items · 4.0 s");
+});
