@@ -194,7 +194,12 @@ export default {
             await page.evaluate(() => document.fonts.ready);
             // The current account gateway does not expose the local Research catalog.
             // Require its settled unavailable state, never invent the design's 14 items.
-            await panel.locator('[aria-label="Quotes"][data-z42-state="unavailable"]').waitFor({ timeout: 30_000 });
+            const quotes = panel.locator('[aria-label="Quotes"][data-z42-state="unavailable"]');
+            // An unread catalog has a mounted slot but its empty chrome is hidden.
+            await quotes.waitFor({ state: "attached", timeout: 30_000 });
+            assert.equal(await quotes.count(), 1);
+            assert.equal(await quotes.getAttribute("data-z40-hidden"), "");
+            assert.equal(await quotes.isVisible(), false);
             await traffic.settled();
             assert.equal(await row.count(), 1);
             assert.equal(await row.getAttribute("data-df-lift"), "z11-row2-role-viewer");
