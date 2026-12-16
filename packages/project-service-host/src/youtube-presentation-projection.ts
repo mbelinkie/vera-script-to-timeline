@@ -85,7 +85,7 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
   const { timing, footage } = evidence;
   const resolution = candidate && validCandidate ? resolveYouTubePresentationV2(candidate, timing) : null;
   const use = timing.status === "word" || timing.status === "needs_choice" ? span(timing.sourceBasis.playerRange) : null;
-  let timeline: TimelineInput | null = null;
+  let timeline: ReturnType<typeof validateTimeline> = null;
   const cameraSamples: YouTubePresentationProjection["cameraSamples"] = {};
   let staticPreview: ReturnType<typeof evaluateYouTubePresentation> | null = null;
   if (timing.status === "word" && footage && use && resolution?.status === "ready") {
