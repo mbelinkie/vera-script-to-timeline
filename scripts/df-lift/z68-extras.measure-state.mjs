@@ -1,15 +1,18 @@
 import { assertUnique, verifyTemplate } from "./measure-region.mjs";
+import { provisionZ68Fixture } from "./z68-extras-fixture.mjs";
 
-// The seeded project stashes no script rows, so its Extras view is TL1107's empty
-// state; the populated state is declared unreachable in design/fidelity/regions/z68.json.
 export const stateHook = {
-  matches: region => region.id === "tl1107.dfz-z68-extras.empty",
+  matches: region => /^tl1107\.dfz-z68-extras\.(empty|few)$/u.test(region.id),
   plan(region) {
+    // The shared seed is always empty; the populated state uses its own saved project.
+    const few = region.id.endsWith(".few");
+    const template = few ? "z68-extras-few" : "z68-extras-empty";
     return {
       query: { "z11-state": "stash", "stash-view": "script" },
-      label: "seeded Stash, From the script view",
+      label: few ? "isolated saved Extras fixture" : "seeded Stash, From the script view",
+      ...(few ? { provisionFixture: provisionZ68Fixture } : {}),
       async verify(args) {
-        await verifyTemplate({ ...args, selector: '[data-df-lift="z68-extras-empty"]', template: "z68-extras-empty" });
+        await verifyTemplate({ ...args, selector: `[data-df-lift="${template}"]`, template });
         await assertUnique(args.page, region.app.selector, "app");
       },
     };

@@ -1,0 +1,175 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { claimOverlay, releaseOverlay, dismissOverlay } from "../../packages/project-service-host/browser/next/z64-overlays.js";
+import { mountUndoMenu } from "../../packages/project-service-host/browser/next/z50-undo-menu.js";
+import { createViewSettings, viewValues } from "../../packages/project-service-host/browser/next/z64-view-settings.js";
+
+function fixture() {
+  const document = { listeners: new Map(), activeElement: null,
+    addEventListener(name, fn) { this.listeners.set(name, fn); },
+    removeEventListener(name, fn) { if (this.listeners.get(name) === fn) this.listeners.delete(name); },
+    createTextNode: text => ({ textContent: text }),
+    createElementNS(_, tag) { return this.createElement(tag); },
+    createElement(tag) {
+      const element = { ownerDocument: document, tag, attrs: {}, children: [], listeners: new Map(),
+        setAttribute(key, value) { this.attrs[key] = value; if (key === "value") this.value = value; },
+        getAttribute(key) { return this.attrs[key] ?? null; },
+        hasAttribute(key) { return Object.hasOwn(this.attrs, key); },
+        removeAttribute(key) { delete this.attrs[key]; },
+        append(...children) { for (const child of children) { child.parentElement = this; this.children.push(child); } },
+        remove() { const p = this.parentElement; if (p) p.children = p.children.filter(c => c !== this); this.parentElement = null; },
+        contains(node) { return node === this || this.children.some(c => c.contains?.(node)); },
+        querySelectorAll(selector) { return this.children.flatMap(c => {
+          if (!c.tag) return [];
+          const matches = selector.startsWith("[") ? c.hasAttribute(selector.slice(1, -1)) : c.tag === selector;
+          return [...(matches ? [c] : []), ...c.querySelectorAll(selector)];
+        }); },
+        querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; },
+        closest(selector) {
+          const [ancestor, leaf] = selector.split(" ");
+          if (leaf) return this.closest(leaf)?.parentElement?.closest(ancestor) ? this.closest(leaf) : null;
+          return this.querySelectorSelf(selector) ? this : this.parentElement?.closest(selector);
+        },
+        querySelectorSelf(selector) { return selector.startsWith("[") && this.hasAttribute(selector.slice(1, -1)); },
+        get lastElementChild() { return this.children.filter(c => c.tag).at(-1); },
+        focus() { document.activeElement = this; },
+        addEventListener(name, fn) { this.listeners.set(name, fn); },
+        removeEventListener(name, fn) { if (this.listeners.get(name) === fn) this.listeners.delete(name); },
+      };
+      return element;
+    },
+  };
+  function row() {
+    const root = document.createElement("div"), wrap = document.createElement("div");
+    const button = document.createElement("button"), report = document.createElement("button");
+    button.setAttribute("data-vs-btn", "1"); button.setAttribute("aria-disabled", "true");
+    button.append(document.createElement("span"));
+    report.setAttribute("data-report", "1");
+    wrap.append(button); root.append(wrap, report);
+    return { root, wrap, button, report };
+  }
+  function fire(node, name, target, props = {}) {
+    const event = { target, ...props, prevented: false, stopped: false,
+      preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+    node.listeners.get(name)?.(event);
+    return event;
+  }
+  return { document, row, fire };
+}
+
+test("overlay ownership is document-local, closes the prior owner without focus theft, and ignores stale releases", () => {
+  const doc = {}, other = {}, calls = [];
+  const a = restore => calls.push(["a", restore]), b = restore => calls.push(["b", restore]);
+  claimOverlay(doc, a);
+  claimOverlay(doc, a);
+  claimOverlay(other, a);
+  claimOverlay(doc, b);
+  releaseOverlay(doc, a);
+  dismissOverlay(doc);
+  dismissOverlay(doc);
+  dismissOverlay(other);
+  assert.deepEqual(calls, [["a", false], ["b", false], ["a", false]]);
+});
+
+test("personal view opens from the real header trigger, remains inert, dismisses and restores focus", () => {
+  const { document, row, fire } = fixture();
+  const { wrap, button, root, report } = row();
+  const controller = createViewSettings({ document, params: new URLSearchParams() });
+  controller.attach(wrap, "1280x800");
+  assert.equal(button.getAttribute("aria-disabled"), null);
+  assert.equal(button.getAttribute("aria-controls"), "r33-view");
+  fire(wrap, "click", button);
+  const panel = wrap.querySelector("[data-r33view-pop]");
+  assert.equal(panel.getAttribute("role"), "dialog");
+  assert.equal(panel.getAttribute("aria-modal"), null);
+  assert.equal(button.getAttribute("aria-expanded"), "true");
+  const size = panel.querySelector("[data-topaa]"), thumb = panel.querySelector("[data-topthumb]");
+  assert.equal(document.activeElement, size);
+  assert.deepEqual([size.value, thumb.value], ["100", "22"]);
+  for (const input of [size, thumb]) {
+    assert.equal(input.getAttribute("aria-disabled"), "true");
+    assert.equal(fire(wrap, "pointerdown", input).prevented, true);
+    assert.equal(fire(wrap, "keydown", input, { key: "ArrowRight" }).prevented, true);
+    assert.equal(fire(wrap, "keydown", input, { key: "Tab" }).prevented, false);
+    input.value = "95";
+    fire(wrap, "input", input);
+    assert.equal(input.value, input.getAttribute("value"));
+    assert.ok(input.getAttribute("aria-describedby"));
+  }
+  const escape = fire(wrap, "keydown", thumb, { key: "Escape" });
+  assert.ok(escape.prevented && escape.stopped);
+  assert.equal(document.activeElement, button);
+  assert.equal(wrap.querySelector("[data-r33view-pop]"), null);
+  fire(wrap, "click", button);
+  fire(document, "pointerdown", report);
+  assert.equal(button.getAttribute("aria-expanded"), "false");
+  fire(wrap, "click", button);
+  fire(root, "click", report);
+  assert.equal(wrap.querySelector("[data-r33view-pop]"), null);
+  fire(wrap, "click", button);
+  const competing = () => {};
+  claimOverlay(document, competing);
+  assert.equal(button.getAttribute("aria-expanded"), "false");
+  releaseOverlay(document, competing);
+  controller.dispose();
+  assert.equal(document.listeners.size, 0);
+  assert.equal(root.listeners.size, 0);
+  assert.equal(wrap.listeners.size, 0);
+});
+
+test("view survives replacement with logical focus, no duplicate panel or listener, and yields to Report", () => {
+  const { document, row, fire } = fixture();
+  let reportOpen = false;
+  const controller = createViewSettings({ document, params: new URLSearchParams("text=small&thumbs=0"), reportOpen: () => reportOpen });
+  const first = row(), second = row();
+  controller.attach(first.wrap, "1280x800");
+  fire(first.wrap, "click", first.button);
+  first.wrap.querySelector("[data-topthumb]").focus();
+  controller.detach();
+  assert.equal(first.wrap.querySelector("[data-r33view-pop]"), null);
+  controller.attach(second.wrap, "1024x768");
+  assert.equal(second.wrap.querySelectorAll("[data-r33view-pop]").length, 1);
+  assert.equal(document.activeElement, second.wrap.querySelector("[data-topthumb]"));
+  assert.deepEqual(viewValues(new URLSearchParams("text=small&thumbs=0")), { size: "80", thumbs: "0" });
+  controller.detach();
+  reportOpen = true;
+  const third = row();
+  controller.attach(third.wrap, "1024x768");
+  assert.equal(third.wrap.querySelector("[data-r33view-pop]"), null);
+  fire(third.wrap, "click", third.button);
+  assert.equal(third.wrap.querySelector("[data-r33view-pop]"), null);
+  controller.dispose();
+});
+
+test("the real Undo owner and View owner replace each other without dispatching an action", () => {
+  const { document, row, fire } = fixture();
+  const { root, wrap, button } = row();
+  const host = document.createElement("div"), caret = document.createElement("button");
+  caret.setAttribute("data-undomenu", "1");
+  host.append(caret); root.append(host);
+  let labels = ["First", "Second"], calls = [];
+  const edits = { state: () => ({ undo: labels.map(label => ({ label })) }),
+    undo: (...args) => calls.push(args) };
+  const view = createViewSettings({ document, params: new URLSearchParams() });
+  view.attach(wrap, "1280x800");
+  const undo = mountUndoMenu(host, edits, { matches: false });
+  undo.decorate();
+  fire(wrap, "click", button);
+  fire(host, "click", caret, { detail: 0 });
+  assert.equal(wrap.querySelector("[data-r33view-pop]"), null);
+  assert.equal(host.querySelectorAll("[data-undolist]").length, 1);
+  assert.equal(document.activeElement, host.querySelector("[data-z50-steps]"));
+  undo.decorate();
+  assert.equal(document.activeElement, host.querySelector("[data-z50-steps]"));
+  labels = ["First", "Second", "Third"];
+  undo.decorate();
+  assert.equal(host.querySelector("[data-undolist]"), null);
+  assert.equal(document.activeElement, caret);
+  fire(host, "click", caret, { detail: 0 });
+  fire(wrap, "click", button);
+  assert.equal(host.querySelector("[data-undolist]"), null);
+  assert.equal(wrap.querySelectorAll("[data-r33view-pop]").length, 1);
+  assert.deepEqual(calls, []);
+  undo.stop();
+  view.dispose();
+});
