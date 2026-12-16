@@ -853,7 +853,7 @@ it.each(["stale version", "wrong actor", "denied access"] as const)(
       await page.route(path, async route => {
         refreshes += 1;
         const response = await route.fetch();
-        const member = await response.json();
+        const member = await response.json() as Record<string, unknown>;
         if (invalid === "denied access") await route.fulfill({ status: 403, json: {} });
         else await route.fulfill({ response, json: { ...member,
           ...(invalid === "stale version" ? { membershipVersion: 1 } : { actorId: h.actors.viewer!.principalId }),

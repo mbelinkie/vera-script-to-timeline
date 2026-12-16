@@ -320,9 +320,9 @@ it("account settings PATCH is producer-only without a document lease, with CSRF 
 it("refreshes only the verified same-actor Script presence receipt", async () => {
   const projectId = randomUUID(), actorId = randomUUID();
   const controller = new AbortController();
-  const request = vi.fn<typeof fetch>(async (path) => Response.json(path === "/authoring/account"
+  const request = vi.fn<typeof fetch>((path) => Promise.resolve(Response.json(path === "/authoring/account"
     ? { mode: "account", actorId, csrfToken: "fresh" }
-    : { actorId, role: "viewer", membershipVersion: 2 }));
+    : { actorId, role: "viewer", membershipVersion: 2 })));
   expect(await readScriptPresenceAccess(projectId, actorId, request, controller.signal)).toEqual({
     projectId, actorId, role: "viewer", membershipVersion: 2, csrfToken: "fresh",
   });
