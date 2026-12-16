@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { selectText } from "./select-text.mjs";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 import { randomUUID } from "node:crypto";
+import { waitForAsync } from "./wait-async.mjs";
 
 // DF-51 (#1158): the visual menus on the seeded /next/ page, as an enrolled local Producer.
 const frame = "#next-frame";
@@ -62,7 +63,7 @@ async function firstClickAfterTyping(next, row, trigger, head, { label, timing, 
     await route.continue();
   };
   if (delayed) await next.route(url, handler);
-  const saved = () => next.waitForFunction(async ({ id, text, revision }) => {
+  const saved = () => waitForAsync(next, async ({ id, text, revision }) => {
     const state = (await import("/next/app.js")).currentEdits();
     return state.save === "saved" && state.revision > revision &&
       state.document.activeDraft.blocks.find(b => b.id === id)?.text === text;
@@ -72,7 +73,7 @@ async function firstClickAfterTyping(next, row, trigger, head, { label, timing, 
     assert.equal(block.text, row.text + suffix);
     const last = block.tokens.at(-1);
     assert.equal(last.value, suffix.trim());
-    await next.waitForFunction(async ({ id, last }) => {
+    await waitForAsync(next, async ({ id, last }) => {
       const { locateWord } = await import("/next/narration-region.js");
       const point = locateWord(document.querySelector(`[data-prose="${id}"]`), last.id);
       return point?.node.data.slice(point.offset) === last.value;
@@ -155,7 +156,7 @@ async function firstClickAfterTyping(next, row, trigger, head, { label, timing, 
     assert.equal(await next.locator(menu).count(), 0);
     assert.equal(await next.evaluate(() => globalThis.z51Edits().undo.length), 1);
     await act(next, () => next.keyboard.press("ControlOrMeta+z"));
-    await next.waitForFunction(async id => {
+    await waitForAsync(next, async id => {
       const app = await import("/next/app.js");
       return app.currentProject().head.document === app.currentEdits().document &&
         document.querySelector(`[data-prose="${id}"]`)?.textContent === app.currentEdits().document.activeDraft.blocks.find(b => b.id === id).text;
@@ -213,7 +214,8 @@ async function occurrenceMenus(next, saved, rowId, waitingId, head) {
   assert.ok(standalone.length, "seed contains a supported standalone card");
   for (const { rowId, id, kind } of standalone) {
     const state = await check(rowId, id, kind);
-    assert.ok(state.items.every(([, action]) => action === "unwired"));
+    assert.ok(state.items.every(([label, action]) => action === "unwired" ||
+      (kind === "Footage" && label === "Trim" && action === "trim")));
     await next.keyboard.press("Escape");
   }
 }
@@ -277,7 +279,7 @@ export default {
 
     // A pinned Research clip can be deleted but not changed in place by a plain save.
     await next.locator(`#z20-script [data-rowid="${row.id}"] [data-vmore]`).nth(1).click();
-    assert.deepEqual((await shown(next)).items, [["Rename…", "unwired"], ["Reselect range", "unwired"], ["Trim", "unwired"],
+    assert.deepEqual((await shown(next)).items, [["Rename…", "unwired"], ["Reselect range", "unwired"], ["Trim", "trim"],
       ["Change type…", "unwired"], ["Stash", "unwired"], ["Comment", "unwired"], ["Delete", "delete"]]);
     await next.keyboard.press("Escape");
 
@@ -431,12 +433,13 @@ export default {
     const words = spoken(camera);
     const first = 1, last = 2;
     const before = await head();
-    // The saved revision can advance before the asynchronous region redraw and
-    // focus restoration finish. Do not start a native drag on the old prose.
-    await next.waitForFunction(async revision => {
-      const { currentProject } = await import("/next/app.js");
-      return currentProject()?.head.revision === revision;
-    }, before.revision);
+    // The saved revision advances before the asynchronous region redraw and focus
+    // restoration finish. Do not start a native drag on the old prose. Delete and
+    // Undo both return focus to this row's add button, so also require the restored
+    // card. (The page's own head.revision stays at the pre-save value here.)
+    await next.waitForFunction(({ rowId, slotId }) =>
+      !!document.querySelector(`#z20-script [data-vmore="${slotId}"]`) &&
+      document.activeElement?.getAttribute("data-addvisual") === rowId, { rowId: camera.id, slotId: clip.id });
     // Hit the interiors of the target words, not a shared caret boundary where
     // native hit-testing can choose the previous run. The product must snap the
     // partial selection to the exact whole words. afterLoad still tests edges.

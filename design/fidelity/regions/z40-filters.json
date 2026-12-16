@@ -4,7 +4,7 @@
     {
       "id": "s03.dfz-z40-filters.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r30",
       "reference": {
         "design": "s03-r36",
@@ -28,7 +28,7 @@
     {
       "id": "s03.dfz-z40-filters.library-quotes",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r30",
       "reference": {
         "design": "s03-r36",
@@ -52,7 +52,7 @@
     {
       "id": "s03.dfz-z40-filters.library-footage",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r30",
       "reference": {
         "design": "s03-r36",
@@ -76,7 +76,7 @@
     {
       "id": "s03.dfz-z40-filters.library-unavailable",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r30",
       "reference": {
         "design": "s03-r36",
@@ -100,7 +100,7 @@
     {
       "id": "s03.dfz-z40-filters.quote-caret",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r30",
       "reference": {
         "design": "s03-r36",
@@ -124,7 +124,7 @@
     {
       "id": "s03.dfz-z40-filters.quote-select",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r30",
       "reference": {
         "design": "s03-r36",
@@ -220,7 +220,7 @@
     {
       "id": "s03.dfz-z40-header.library-empty",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r30",
       "reference": {
         "design": "s03-r36",
