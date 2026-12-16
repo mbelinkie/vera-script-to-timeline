@@ -78,14 +78,19 @@ const mixedFiles = {
   },
 };
 
-// lift.test.mjs dynamically imports these two mixed files. Skip only their three
+// lift.test.mjs dynamically imports these mixed files. Skip only their
 // real Chromium cases; the fake-DOM and value tests stay in the lift invocation.
 const liftBrowserCases = {
+  "z10-account.test.mjs": ["live account menu: keyboard, resize, outside dismissal and fake signout"],
   "z10-report.test.mjs": [
     "the header's bug button opens the panel, sends to the endpoint and shows each state",
     "Report a problem survives a script remount and a viewport switch",
+    "live header accepts keyboard input throughout a held script redraw",
   ],
-  "z10-row1-tips.test.mjs": ["row 1 shows the gear tooltip and 'Not available yet' only on hover or focus"],
+  "z10-row1-tips.test.mjs": [
+    "row 1 shows the gear tooltip and 'Not available yet' only on hover or focus",
+    "header long title truncates before the switch and role at both sizes",
+  ],
 };
 
 const rootBrowserFiles = {
