@@ -54,6 +54,7 @@ function presentationOf(doc, card) {
 import { captureSelection, selectionAction } from "./z51-selection-model.js";
 
 const typingWindowMs = 1000;
+const saveRetryMs = 1000;
 // Tokens must not collide even if a different writer is attached in this page.
 let historyEpoch = 0;
 const failedSave = "Couldn’t save the script. Your unsaved changes are still here.";
@@ -114,7 +115,8 @@ function gapBeside(blocks, rowId, after) {
 }
 
 export function createScriptWriter({ projectId, head, headers, request = fetch, onChange = () => {},
-  now = () => Date.now(), newId = () => crypto.randomUUID() }) {
+  now = () => Date.now(), newId = () => crypto.randomUUID(),
+  scheduleRetry = fn => setTimeout(fn, saveRetryMs), cancelRetry = id => clearTimeout(id) }) {
   let document = head.document, revision = head.revision, digest = head.digest;
   let queue = Promise.resolve(), pending, queued = 0, nonTypingGeneration = 0;
   let sortingOwner = null;
@@ -122,22 +124,25 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   let saving = null, dirty = false, failure = null, refusal = "", trustedPending = false;
   let group = null, placementPending = false, undoEpoch = ++historyEpoch;
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
+  let retryTimer = null, retryUsed = false, disposed = false;
   const undo = [], redo = [];
   const send = (path, method, body, signal, timeout = 12_000) => request(path, {
     method, credentials: "same-origin", cache: "no-store", redirect: "error",
     headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body),
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
   });
-  const blocked = () => failure === "conflict" || failure === "uncertain";
-  const blockedMessage = () => failure === "uncertain" ? uncertainPlacement : refusal || conflictSave;
+  const blocked = () => disposed || failure === "conflict" || failure === "uncertain";
+  const blockedMessage = () => failure === "uncertain" ? uncertainPlacement
+    : failure === "conflict" ? refusal || conflictSave : "The script editor has closed.";
   const read = () => ({
     document, revision, digest, undoEpoch, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
     save: failure ?? (queued || saving || dirty || pending || trustedPending || placementPending ? "saving" : "saved"),
-    message: blocked() ? blockedMessage() : failure === "failed" ? failedSave : refusal,
+    message: failure === "conflict" || failure === "uncertain" ? blockedMessage() : failure === "failed" ? failedSave : refusal,
     writable: !blocked() && !sortingOwner,
   });
   const changed = () => onChange(read());
   const apply = async (current, command, extra = {}) => {
+    if (disposed) throw new Error("The script editor has closed.");
     const response = await send("/authoring/command", "POST", { document: current, command, ...extra });
     const result = await response.json();
     if (!response.ok || !result?.ok || result.document?.projectId !== projectId) throw new Error(result?.diagnostics?.[0]?.message);
@@ -168,26 +173,52 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   };
   const blockOf = (id) => document.activeDraft.blocks.find(block => block.id === id);
 
+  function clearRetry() {
+    if (retryTimer !== null) cancelRetry(retryTimer);
+    retryTimer = null;
+  }
+  function retryLater() {
+    if (disposed || retryUsed || !pending || failure !== "failed") return;
+    retryUsed = true;
+    const mutation = pending;
+    retryTimer = scheduleRetry(() => {
+      retryTimer = null;
+      if (!disposed && pending === mutation && failure === "failed") void save();
+    });
+  }
   function save() {
     if (saving || blocked() || (!dirty && !pending)) return saving ?? Promise.resolve();
+    clearRetry();
     if (!pending) {
       pending = { expectedRevision: revision, clientMutationId: newId(), document };
       dirty = false;
+      retryUsed = false;
     }
+    // Both an explicit retry and a subsequent edit can restart a failed PUT.
+    // Keep its pending mutation intact, but report saving while it is in flight.
+    if (failure === "failed") failure = null;
     saving = (async () => {
+      let retryable = false;
       try {
         const response = await send(`/authoring/projects/${projectId}/document`, "PUT", pending);
         if (response.status === 409) { failure = "conflict"; return; }
         const receipt = response.ok ? await response.json() : null;
-        if (!Number.isSafeInteger(receipt?.revision) || typeof receipt.digest !== "string") { failure = "failed"; return; }
+        if (!Number.isSafeInteger(receipt?.revision) || typeof receipt.digest !== "string") {
+          failure = "failed";
+          // A lost/malformed success receipt or transient server response can be ambiguous.
+          retryable = response.ok || response.status === 408 || response.status === 429 || response.status >= 500;
+          return;
+        }
         revision = receipt.revision;
         digest = receipt.digest;
         pending = undefined;
         failure = null;
       } catch {
         failure = "failed";
+        retryable = true;
       } finally {
         saving = null;
+        if (retryable) retryLater();
         changed();
       }
       if (dirty && !failure) await save();
@@ -405,9 +436,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         refusal = "";
         const block = blockOf(rowId);
         const edit = textEdit(before, after);
-        // edit_narration_text takes only active ordinary narration rows.
+        // The model can also restore a cleared narration identity, but never a
+        // genuine visual-only row. The host still owns timing/audio eligibility.
         const typable = block?.type === "narration" && block.state === "active" && block.plainDirection !== true;
-        if (blocked() || !typable || block.text !== before || !edit) {
+        const cleared = block?.type === "visual_only" && !!block.clearedNarration;
+        if (blocked() || !(typable || cleared) || (cleared ? "" : block.text) !== before || !edit) {
           return { ok: false, message: blocked() ? blockedMessage() : "This text changed before the edit was saved." };
         }
         const command = { kind: "edit_narration_text", rowId, ...edit, editId: newId() };
@@ -426,15 +459,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           : typing && !edit.insertedText && edit.endOffset - edit.startOffset <= 2 ? "delete" : null;
         const adjacent = kind === "insert" ? group?.end === edit.startOffset
           : group?.start === edit.startOffset || group?.start === edit.endOffset;
-        const merge = !!(kind && group && group.kind === kind && group.rowId === rowId && adjacent && at - group.at <= typingWindowMs);
+        const merge = !!(!cleared && next.activeDraft.blocks.find(item => item.id === rowId)?.type === "narration" && kind && group && group.kind === kind && group.rowId === rowId && adjacent && at - group.at <= typingWindowMs);
         // r36's labels: a paragraph break on its own is named as one.
         const removed = before.slice(edit.startOffset, edit.endOffset);
         const label = edit.insertedText === "\n" && !removed ? "Paragraph break"
           : removed === "\n" && !edit.insertedText ? "Remove paragraph break" : "Edit narration";
         if (merge) { historyChanged(); document = next; dirty = true; void save(); }
         else commit({ document, label, focus: { rowId, offset: edit.startOffset } }, next);
-        group = kind ? { kind, rowId, start: edit.startOffset, end: edit.startOffset + edit.insertedText.length, at } : null;
         const row = blockOf(rowId);
+        group = kind && !cleared && row.type === "narration" ? { kind, rowId, start: edit.startOffset, end: edit.startOffset + edit.insertedText.length, at } : null;
         return { ok: true, row, caret: Math.min(edit.startOffset + edit.insertedText.length, row.text?.length ?? 0) };
       }, true);
       const record = { after, result, generation: nonTypingGeneration };
@@ -471,7 +504,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         refusal = "";
         const before = document, row = blockOf(rowId), top = undo.at(-1);
         if (blocked()) return { ok: false, message: blockedMessage() };
-        if (row?.type !== "narration") return { ok: false, message: "This row changed before the edit was saved." };
+        if (row?.type !== "narration" || row.state !== "active" || row.plainDirection === true) return { ok: false, message: "This row changed before the edit was saved." };
         // r36 decision 124: Backspace straight after a Tab split puts the row back exactly.
         if (intent.kind === "join" && top?.split?.rowId === rowId && top.split.after === document) {
           undo.pop();
@@ -732,10 +765,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     /** A typing boundary (focus left the row, or the caret moved by hand). */
     boundary() { group = null; },
     retry() {
-      if (sortingOwner || failure !== "failed") return Promise.resolve();
-      failure = null;
+      if (disposed || sortingOwner || failure !== "failed") return Promise.resolve();
       return save();
     },
+    dispose() { disposed = true; clearRetry(); },
     /** Resolves once every queued edit has run and no save is in flight. */
     async settled() {
       for (;;) {

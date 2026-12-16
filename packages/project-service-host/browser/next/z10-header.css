@@ -19,3 +19,23 @@
 #next-z10-header [data-topline1] > [data-popwrap="acct"] {
   flex-shrink: 0;
 }
+
+/* S03 r36 supplies the ordinary held-save neutral tone; TL1104 r3 supplies
+   the failed dot/label and retry chrome. Do not reuse account checking as a
+   pending writer state. Normal acknowledged rows retain their lifted styling. */
+#next-z10-header [data-save-tone="saving"] > [aria-hidden="true"] {
+  background-color: #3a414b;
+}
+#next-z10-header [data-save-tone="saving"] [data-sync],
+#next-z10-header [data-save-tone="saving"] [data-sync] > span {
+  color: #e7e4dd;
+  font-weight: 500;
+}
+#next-z10-header [data-save-tone="failed"] > [aria-hidden="true"] {
+  background-color: #e07a7a;
+}
+#next-z10-header [data-save-tone="failed"] [data-sync],
+#next-z10-header [data-save-tone="failed"] [data-sync] > span {
+  color: #f6d4d4;
+  font-weight: 600;
+}
