@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s03.z64-toast.undo",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.z64-toast-undo",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-cmt-toast]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-frame [data-cmt-toast]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#z20-script [data-rowmenu=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Enter"
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-cmt-rm-item=\"stash\"]"
+            }
+          }
+        ],
+        "unreachable": "The shared fidelity measurement seed is GET-only and must remain unchanged; a real stash receipt requires a command and saved document mutation. The Z64 seeded acceptance hook uses a disposable project copy."
+      },
+      "note": "Real stash receipt and guarded Undo; paired capture needs a disposable writable copy, not the shared GET-only measurement seed. Ordinary and refusal variants lack independently reachable locked reference setups. Pending actual paired evidence."
+    }
+  ]
+}

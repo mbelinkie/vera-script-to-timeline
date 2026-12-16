@@ -4,7 +4,8 @@ import { test } from "node:test";
 import { loadFidelityInputs, VIEWPORTS } from "../visual-fidelity.mjs";
 import { assertUnique, discoverStateHooks, formatMeasurement, isViewerState, measureCapturedRegion,
   measurePairs, resolveState, revealWhole, selectPairs, unreachableReason, withMeasurementState } from "./measure-region.mjs";
-import { measureReference } from "./measure-seed.mjs";
+import { assertReceipt, createFixtureSelector, measureReference } from "./measure-seed.mjs";
+import { stateHook as extrasHook } from "./z68-extras.measure-state.mjs";
 
 const sizes = Object.keys(VIEWPORTS);
 const region = { id: "s03.dfz-future.default", status: "pending", state: "s03.default",
@@ -450,6 +451,63 @@ test("revealWhole scrolls an off-screen element whole into view and leaves visib
   await assert.rejects(revealWhole(scrollPage({ count: 2 }).page, "#card", "app"), /matched 2/);
 });
 
+test("selected Extras fixture is isolated, cached and fails closed", async () => {
+  const make = projectId => ({ projectId, revision: 0, digest: "sha256:" + "a".repeat(64), document: { projectId } });
+  const base = make("base"), selected = make("selected");
+  const page = {};
+  const select = createFixtureSelector({ page, projectId: "base", saved: base, readSaved: async () => base });
+  let calls = 0;
+  const provisionFixture = async (enrolled, options) => {
+    assert.equal(enrolled, page);
+    assert.deepEqual(options, { baseProjectId: "base" });
+    calls++;
+    return { projectId: "selected", saved: selected, readSaved: async () => selected };
+  };
+  assert.equal((await select({})).saved, base);
+  const [a, b] = await Promise.all([select({ provisionFixture }), select({ provisionFixture })]);
+  assert.equal(a, b);
+  assert.equal(a.saved, selected);
+  assert.equal(calls, 1);
+  assert.equal((await select({})).saved, base);
+  await assert.rejects(select({ query: { project: "selected" } }), /cannot select/);
+  await assert.rejects(select({ provisionFixture, signedIn: true }), /invalid enrolled/);
+  await assert.rejects(select({ provisionFixture }, { viewer: true }), /invalid enrolled/);
+  assert.equal((await select({}, { viewer: true })).saved, base);
+  assert.equal(calls, 1, "account paths cannot provision the enrolled fixture");
+  for (const value of [undefined, { projectId: "base", saved: base },
+    { projectId: "selected", saved: base }, { projectId: "selected", saved: { ...selected, digest: "bad" } },
+    { projectId: "selected", saved: selected, readSaved: async () => ({ ...selected, revision: 1 }) }]) {
+    await assert.rejects(select({ provisionFixture: async () => value }));
+  }
+  let denied = 0;
+  const refused = { provisionFixture: async () => { denied++; throw Error("403"); } };
+  await assert.rejects(select(refused), /403/);
+  await assert.rejects(select(refused), /403/);
+  assert.equal(denied, 1, "no retry or fallback after refusal");
+  const fake = (head, id = "selected") => ({
+    locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? id : "0" }),
+    evaluate: async () => ({ project: { projectId: id }, head }),
+  });
+  await assertReceipt(fake(selected), "selected", selected);
+  await assert.rejects(assertReceipt(fake(base), "selected", selected));
+  await assert.rejects(assertReceipt(fake(selected, "base"), "selected", selected));
+  await assert.rejects(assertReceipt(fake({ ...selected, digest: "wrong" }), "selected", selected));
+});
+
+test("Extras manifest regions stay pending and only the populated one selects the saved fixture", async () => {
+  const { regions } = (await loadFidelityInputs()).regions;
+  const hooks = await discoverStateHooks();
+  for (const name of ["empty", "few"]) {
+    const r = regions.find(item => item.id === "tl1107.dfz-z68-extras." + name);
+    assert.equal(r.status, "pending");
+    assert.deepEqual(r.viewports, sizes);
+    const plan = resolveState(r, hooks);
+    assert.ok(plan, r.id);
+    assert.equal(typeof plan.provisionFixture, name === "few" ? "function" : "undefined", r.id);
+  }
+  assert.equal(typeof resolveState(regions.find(r => r.id.endsWith("z68-extras.few")), [extrasHook]).provisionFixture, "function");
+});
+
 test("selection measurement routes Viewer and invalid states only through a real Viewer role", async () => {
   const hooks = await discoverStateHooks();
   const inputs = await loadFidelityInputs();
@@ -513,6 +571,18 @@ test("Viewer fixture routes only opted-in exact states and authenticates the sav
   assert.equal(needsViewer(selectionInvalid), true);
   assert.equal(needsViewer({ ...selectionViewer, state: "s03.default" }), false);
   assert.equal(needsViewer({ ...selectionInvalid, id: selectionViewer.id }), false);
+  const cameras = [
+    { id: "s03.dfz-z30-oc-wide.role-viewer" },
+    { id: "s03.dfz-z30-oc-tight.role-viewer", state: "s03.role-viewer" },
+  ];
+  for (const camera of cameras) {
+    assert.equal(needsViewer(camera), true);
+    for (const state of [undefined, null, "s03.default", "s03.role-viewer", "s03.selected-words-role-viewer"]) {
+      if (state !== camera.state) assert.equal(needsViewer({ ...camera, state }), false);
+    }
+    assert.equal(needsViewer({ ...camera, id: camera.id.replace(".role-viewer", ".default") }), false);
+    assert.equal(needsViewer({ ...camera, id: camera.id.replace(".role-viewer", ".extra.role-viewer") }), false);
+  }
   const events = [];
   let role = "viewer", mode = "account", head = saved;
   const probe = {

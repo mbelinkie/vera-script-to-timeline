@@ -376,7 +376,11 @@
       "design": {
         "selector": "#r33-view"
       },
-      "app": null
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#r33-view"
+      }
     },
     {
       "id": "s03.history.history",
