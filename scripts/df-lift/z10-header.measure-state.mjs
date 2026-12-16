@@ -28,6 +28,74 @@ export function headerFixtureFor(region) {
   return { fixture, template, live: fixture === "role-producer" };
 }
 
+// DF-61 owns only these status subtrees, not the existing row fixtures.
+const syncPrefix = "s03.dfz-z10.save-status.";
+const syncSelector = "[data-topstatus] > :has(> [data-sync])";
+const syncCases = Object.freeze({
+  saved: { design: "tl1104-shell-r3", state: "tl1104.authoring-producer", selector: syncSelector, label: "Saved", save: "saved" },
+  held: { design: "s03-r36", state: "s03.sync-hold", selector: "span:has(> [data-r32sync])", label: "Saving…", save: "saving" },
+  failed: { design: "tl1104-shell-r3", state: "tl1104.authoring-sync-failed", selector: syncSelector, label: "Sync failed", save: "failed" },
+  retry: { design: "tl1104-shell-r3", state: "tl1104.authoring-sync-failed", selector: "[data-sync-retry]", label: "Sync failed", save: "failed" },
+});
+export const syncFixtureIds = Object.freeze(Object.keys(syncCases).map(key => syncPrefix + key));
+export function syncFixtureFor(region) {
+  if (!region?.id.startsWith(syncPrefix)) return null;
+  const key = region.id.slice(syncPrefix.length);
+  if (!Object.hasOwn(syncCases, key)) return null;
+  const entry = syncCases[key];
+  if (region.state !== entry.state || region.authority !== entry.design ||
+      region.reference?.design !== entry.design || region.reference?.entry !== "default" ||
+      region.design?.selector !== entry.selector || region.app?.state !== "next-project" ||
+      region.app?.selector !== "#next-z10-header " + (key === "retry" ? entry.selector : syncSelector)) return null;
+  return { key, ...entry };
+}
+
+export async function setupSyncFixture({ page, viewport, entry }) {
+  if (entry.key === "saved") return setupHeader({ page, viewport, state: "role-producer" });
+  await setupHeader({ page, viewport, state: "default" });
+  // Exercise the production projection without granting write authority or
+  // modifying the enrolled project's saved head. The retry image is inert.
+  await page.evaluate(async ({ viewport, entry }) => {
+    const { createSaveStatus } = await import("/next/z10-save-status.js");
+    const host = document.getElementById("next-z10-header");
+    const row = host.querySelector("[data-topline1]");
+    const controller = createSaveStatus({
+      state: () => ({ save: entry.save, writable: false }),
+      subscribe: () => () => {},
+    }, "");
+    controller.attach(row, viewport);
+    controller.dispose();
+    if (entry.key === "retry") {
+      const template = await import("/next/z10-sync-retry.generated.js");
+      const button = template.instantiate(document, viewport, {
+        "0:data-sync-retry": "1", "0.0:text": "Try again",
+      });
+      button.setAttribute("aria-disabled", "true");
+      row.querySelector("[data-topstatus]").insertBefore(button, row.querySelector("[data-chip-pad]"));
+    }
+  }, { viewport, entry });
+}
+
+export async function verifySyncFixture({ page, viewport, entry }) {
+  const header = page.locator("#next-z10-header [data-topline1]");
+  if (await header.count() !== 1 || await header.getAttribute("data-df-variant") !== viewport ||
+      await header.getAttribute("data-df-lift") !== "z10-header-authoring-" + (entry.key === "saved" ? "producer" : "editor") ||
+      await header.locator("[data-sync]").textContent() !== entry.label ||
+      await header.locator("[data-sync-retry]").count() !== (entry.key === "retry" ? 1 : 0)) {
+    throw Error("wrong seeded state for scoped save status: " + entry.key);
+  }
+  if (await header.locator(syncSelector).getAttribute("data-save-tone") !== entry.save) {
+    throw Error("wrong seeded state: status tone does not match " + entry.save);
+  }
+  if (entry.key === "saved" && !await page.evaluate(async () =>
+    (await import("/next/app.js")).currentEdits()?.save === "saved")) {
+    throw Error("wrong seeded state: saved fixture requires an acknowledged writer");
+  }
+  if (entry.key === "retry" && await header.locator("[data-sync-retry]").getAttribute("aria-disabled") !== "true") {
+    throw Error("wrong seeded state: synthetic retry must be inert");
+  }
+}
+
 // Test-only synthetic presentation, derived from the authorized saved receipt.
 export async function setupHeader({ page, viewport, state }) {
   if (!Object.hasOwn(bySuffix, state)) throw new Error("unsupported header state: " + state);
@@ -105,9 +173,17 @@ export async function restoreHeader({ page, viewport }) {
 }
 
 export const stateHook = {
-  matches: region => region.design.selector === "[data-topline1]"
-    && region.app.selector === "#next-z10-header [data-topline1]",
+  matches: region => (region.design.selector === "[data-topline1]"
+    && region.app.selector === "#next-z10-header [data-topline1]") || region.id.startsWith(syncPrefix),
   plan(region) {
+    const sync = syncFixtureFor(region);
+    if (sync) return {
+      query: {},
+      label: sync.key === "saved" ? "live acknowledged writer" : "synthetic scoped save presentation",
+      setup: args => setupSyncFixture({ ...args, entry: sync }),
+      restore: restoreHeader,
+      verify: args => verifySyncFixture({ ...args, entry: sync }),
+    };
     const entry = headerFixtureFor(region);
     if (!entry) return null;
     return {
