@@ -88,16 +88,16 @@ export function createEdits({ document, status, remount }) {
   let footage = null;
   let pendingBlur = null;
   const blurHolds = new Set();
-  const redraw = (focus) => {
+  const redraw = (focus, focusOptions) => {
     pendingBlur = null;
     blurHolds.clear();
     restoreTyping = undefined;
     remounting = remounting.catch(() => undefined).then(() => remount(writer.read().document, () => {
       if (focus?.rowId !== undefined) {
         const prose = document.querySelector(`[data-prose="${CSS.escape(focus.rowId)}"]`);
-        if (prose?.isContentEditable) { prose.focus(); placeCaret(prose, focus.offset); return; }
+        if (prose?.isContentEditable) { prose.focus(focusOptions); placeCaret(prose, focus.offset); return; }
       }
-      if (focus?.selector) document.querySelector(focus.selector)?.focus();
+      if (focus?.selector) document.querySelector(focus.selector)?.focus(focusOptions);
     }));
     typedSinceMount = false;
     return remounting;
@@ -252,7 +252,8 @@ export function createEdits({ document, status, remount }) {
       const owner = writer, sequence = ++receiptSequence;
       const result = await owner.undoAction(token);
       if (owner !== writer) return result;
-      if (result.ok) await redraw(result.focus);
+      // Toast Undo restores the action target without pulling the page back to it.
+      if (result.ok) await redraw(result.focus, { preventScroll: true });
       await owner.settled();
       if (owner === writer && sequence === receiptSequence) {
         const state = owner.read();

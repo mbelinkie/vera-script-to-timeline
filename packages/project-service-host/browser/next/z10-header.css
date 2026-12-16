@@ -39,3 +39,9 @@
   color: #f6d4d4;
   font-weight: 600;
 }
+
+/* TL1104 r3's keyboard focus ring, above the lifted resting outline. */
+#next-z10-header [data-sync-retry]:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
+}
