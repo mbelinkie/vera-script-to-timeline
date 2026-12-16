@@ -3,6 +3,7 @@
 // the script keep their original gap (section and anchor row).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { URLSearchParams } from "node:url";
 import { fourOrdinaryItems, polishedFewFixture, provisionZ68EmptyFixture } from "./z68-extras-fixture.mjs";
 import * as few from "../../packages/project-service-host/browser/next/z68-extras-few.generated.js";
 import * as empty from "../../packages/project-service-host/browser/next/z68-extras-empty.generated.js";
@@ -250,7 +251,7 @@ test("a row stashed from the top of its section goes back before the next row", 
 test("isolated TL1107 few fixture projects real saved rows, group and nested note without changing inputs", async () => {
   const { z68FixtureDocument } = await import("./z68-extras-fixture.mjs");
   const document = z68FixtureDocument();
-  const before = structuredClone(document);
+  const before = globalThis.structuredClone(document);
   const separate = z68FixtureDocument();
   assert.notEqual(document.projectId, separate.projectId);
   assert.notEqual(document.id, separate.id);
@@ -280,7 +281,7 @@ test("isolated TL1107 few fixture projects real saved rows, group and nested not
     assert.equal(root.querySelectorAll("[data-by]").length, 0);
   }
   assert.deepEqual(document, before);
-  const invalid = structuredClone(saved);
+  const invalid = globalThis.structuredClone(saved);
   invalid.head.document.stash[1].rows[0].id = invalid.head.document.stash[0].rows[0].id;
   assert.equal(z68Template(invalid, params), null);
 });
@@ -301,7 +302,7 @@ test("isolated fixture provisioning requires a matching creation and saved head 
         return { status: 201, body: { project: { projectId: document.projectId }, documentRevision: 0, documentDigest: digest, duplicateDelivery: false } };
       }
       assert.equal(request.pathname, `/authoring/projects/${document.projectId}/document`);
-      return alter({ status: 200, body: { projectId: document.projectId, revision: 0, digest, document: structuredClone(document) } });
+      return alter({ status: 200, body: { projectId: document.projectId, revision: 0, digest, document: globalThis.structuredClone(document) } });
     } };
   };
   const page = fake();
@@ -336,7 +337,7 @@ function assertTabs(document, expected) {
 
 test("#1681 isolated empty: three notes and an ordinary compact clip are four saved items, not script extras", async () => {
   const { document } = fourOrdinaryItems();
-  const before = structuredClone(document);
+  const before = globalThis.structuredClone(document);
   const expected = { notes: 4, script: 0, all: 4 };
   assert.deepEqual(projectZ68(document).counts, expected);
   assertTabs(document, expected);
@@ -345,7 +346,7 @@ test("#1681 isolated empty: three notes and an ordinary compact clip are four sa
 
 test("#1681 few: ordinary compact footage does not become a visual-only script row; the nested extra overlaps Notes", async () => {
   const { document, clip } = fourOrdinaryItems({ few: true });
-  const before = structuredClone(document);
+  const before = globalThis.structuredClone(document);
   const expected = { notes: 5, script: 5, all: 9 };
   const model = projectZ68(document);
   assert.deepEqual(model.counts, expected);
@@ -365,7 +366,7 @@ test("#1681 frozen Research quote without a script gap remains in Notes/All, not
       italicSpan: null, templateRevision: "template-v1" },
     background: null,
   }];
-  const before = structuredClone(document);
+  const before = globalThis.structuredClone(document);
   const expected = { notes: 5, script: 0, all: 5 };
   assert.deepEqual(projectZ68(document).counts, expected);
   assertTabs(document, expected);
@@ -377,7 +378,7 @@ test("#1681 note-owned footage contributes once to Notes and All, not to From th
     document.stash = document.stash.filter(bundle => bundle.rows[0].id !== clip.id);
     document.stashOutline = document.stashOutline.filter(entry => entry.rowId !== clip.id);
     note.attachedFootage = { clip };
-    const before = structuredClone(document);
+    const before = globalThis.structuredClone(document);
     const expected = { notes: 4, script: 0, all: 4 };
     assert.deepEqual(projectZ68(document).counts, expected);
     assertTabs(document, expected);
@@ -386,7 +387,7 @@ test("#1681 note-owned footage contributes once to Notes and All, not to From th
 
 test("#1681 a compact clip returned from a Draft row has a saved row gap, not an invented word anchor", async () => {
     const { document, clip, ordinaryClip } = polishedFewFixture();
-    const before = structuredClone(document);
+    const before = globalThis.structuredClone(document);
     const model = projectZ68(document);
     // Four ordinary items plus the nested script row overlap in Notes; the
     // returned compact clip has genuine row-gap provenance. Count the group once.

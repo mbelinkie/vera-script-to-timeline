@@ -2,6 +2,7 @@
 // DF-68 (#1171, #1681): keep the base seed check and provision separate
 // authorized saved projects for the exact empty and supported few scenes.
 import assert from "node:assert/strict";
+import { URL } from "node:url";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 import { assertReceipt } from "./measure-seed.mjs";
 import { provisionZ68Fixture, provisionZ68EmptyFixture } from "./z68-extras-fixture.mjs";

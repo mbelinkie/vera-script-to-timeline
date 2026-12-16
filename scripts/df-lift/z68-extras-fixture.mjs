@@ -60,7 +60,7 @@ export function z68FixtureDocument({ projectId = randomUUID(), documentId = rand
 export function fourOrdinaryItems({ few = false } = {}) {
   const document = z68FixtureDocument();
   const note = document.stash[0].rows[0];
-  const clip = structuredClone(document.stash[1].rows[0]);
+  const clip = globalThis.structuredClone(document.stash[1].rows[0]);
   clip.id = entity(800001);
   clip.orderKey = "row-800001";
   clip.payload.payloadId = entity(800002);
@@ -69,7 +69,7 @@ export function fourOrdinaryItems({ few = false } = {}) {
   Object.assign(clip.researchClip.loggedSelection, { exportStartMs: 1000, exportEndMs: 10000,
     transcriptStartMs: 1000, transcriptEndMs: 10000 });
   const question = (n, text) => {
-    const result = structuredClone(note);
+    const result = globalThis.structuredClone(note);
     result.id = entity(n);
     result.orderKey = `row-${n}`;
     result.text = text;
@@ -104,7 +104,7 @@ export function fourOrdinaryItems({ few = false } = {}) {
 // separately captured Research quote cannot carry script-gap provenance today.
 export function polishedFewFixture() {
   const { document, clip: ordinaryClip } = fourOrdinaryItems({ few: true });
-  const clip = structuredClone(ordinaryClip);
+  const clip = globalThis.structuredClone(ordinaryClip);
   clip.id = entity(806000);
   clip.orderKey = "row-806000";
   clip.payload.payloadId = entity(806001);
