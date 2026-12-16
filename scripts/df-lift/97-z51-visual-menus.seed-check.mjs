@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { selectText } from "./select-text.mjs";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 import { randomUUID } from "node:crypto";
+import { waitForAsync } from "./wait-async.mjs";
 
 // DF-51 (#1158): the visual menus on the seeded /next/ page, as an enrolled local Producer.
 const frame = "#next-frame";
@@ -62,7 +63,7 @@ async function firstClickAfterTyping(next, row, trigger, head, { label, timing, 
     await route.continue();
   };
   if (delayed) await next.route(url, handler);
-  const saved = () => next.waitForFunction(async ({ id, text, revision }) => {
+  const saved = () => waitForAsync(next, async ({ id, text, revision }) => {
     const state = (await import("/next/app.js")).currentEdits();
     return state.save === "saved" && state.revision > revision &&
       state.document.activeDraft.blocks.find(b => b.id === id)?.text === text;
@@ -72,7 +73,7 @@ async function firstClickAfterTyping(next, row, trigger, head, { label, timing, 
     assert.equal(block.text, row.text + suffix);
     const last = block.tokens.at(-1);
     assert.equal(last.value, suffix.trim());
-    await next.waitForFunction(async ({ id, last }) => {
+    await waitForAsync(next, async ({ id, last }) => {
       const { locateWord } = await import("/next/narration-region.js");
       const point = locateWord(document.querySelector(`[data-prose="${id}"]`), last.id);
       return point?.node.data.slice(point.offset) === last.value;
@@ -155,7 +156,7 @@ async function firstClickAfterTyping(next, row, trigger, head, { label, timing, 
     assert.equal(await next.locator(menu).count(), 0);
     assert.equal(await next.evaluate(() => globalThis.z51Edits().undo.length), 1);
     await act(next, () => next.keyboard.press("ControlOrMeta+z"));
-    await next.waitForFunction(async id => {
+    await waitForAsync(next, async id => {
       const app = await import("/next/app.js");
       return app.currentProject().head.document === app.currentEdits().document &&
         document.querySelector(`[data-prose="${id}"]`)?.textContent === app.currentEdits().document.activeDraft.blocks.find(b => b.id === id).text;
@@ -433,7 +434,7 @@ export default {
     const before = await head();
     // The saved revision can advance before the asynchronous region redraw and
     // focus restoration finish. Do not start a native drag on the old prose.
-    await next.waitForFunction(async revision => {
+    await waitForAsync(next, async revision => {
       const { currentProject } = await import("/next/app.js");
       return currentProject()?.head.revision === revision;
     }, before.revision);
