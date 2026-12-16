@@ -84,15 +84,19 @@ export function createViewSettings({ document, params, reportOpen = () => false 
       if (range(event.target)) { event.preventDefault(); event.target.focus(); }
     },
     keydown(event) {
-      if (open && event.key === "Escape") {
-        event.preventDefault(); event.stopPropagation(); close(true);
-      } else if (range(event.target) && event.key !== "Tab") event.preventDefault();
+      if (range(event.target) && event.key !== "Tab") event.preventDefault();
     },
     input(event) {
       if (!range(event.target)) return;
       event.target.value = event.target.getAttribute("value");
     },
     change(event) { handlers.input(event); },
+  };
+  // View is nonmodal: focus can leave the panel while it is still open.
+  // Capture Escape before the focused control handles it.
+  const escape = event => {
+    if (!wrap || !open || event.key !== "Escape") return;
+    event.preventDefault(); event.stopPropagation(); close(true);
   };
   const outside = event => { if (open && !inside(event.target)) close(false); };
   const reportClick = event => { if (event.target.closest?.("[data-report]")) dismissOverlay(document); };
@@ -106,6 +110,7 @@ export function createViewSettings({ document, params, reportOpen = () => false 
       button.setAttribute("aria-controls", "r33-view");
       for (const [name, fn] of Object.entries(handlers)) wrap.addEventListener(name, fn);
       document.addEventListener("pointerdown", outside, true);
+      document.addEventListener("keydown", escape, true);
       row.addEventListener("click", reportClick, true);
       if (open && !reportOpen()) claimOverlay(document, close);
       else if (reportOpen()) { open = false; held = null; }
@@ -119,6 +124,7 @@ export function createViewSettings({ document, params, reportOpen = () => false 
       releaseOverlay(document, close);
       for (const [name, fn] of Object.entries(handlers)) wrap.removeEventListener(name, fn);
       document.removeEventListener("pointerdown", outside, true);
+      document.removeEventListener("keydown", escape, true);
       row.removeEventListener("click", reportClick, true);
       panel?.remove();
       panel = wrap = row = button = null;
