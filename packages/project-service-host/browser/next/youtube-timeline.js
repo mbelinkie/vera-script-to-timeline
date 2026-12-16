@@ -63,6 +63,7 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
   words.setAttribute("aria-label", "Words");
   const camera = make("div", "lane");
   camera.setAttribute("aria-label", "Camera lane");
+  camera.tabIndex = -1;
   const highlights = make("div", "lane");
   highlights.setAttribute("aria-label", "Highlight lane");
   const before = make("div", "excluded");
@@ -91,7 +92,7 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
   let disposed = false, state = null, geometry = null, structure = null;
   let mode = null, menuWord = null, current = null, latched = false;
   let wordNodes = new Map(), laneNodes = [], drag = null, edgeDrag = null;
-  let edgeNodes = [], pairNodes = [];
+  let edgeNodes = [], pairNodes = [], pendingFocus = null;
 
   const canSeek = () => !!(state?.clockAvailable && state.words.length && geometry);
   const canPlay = () => !!(canSeek() && playbackRange(state, state.sourceTimeSeconds));
@@ -273,13 +274,15 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     if (callbacks.onHoldEdge) {
       camera.style.height = px(100);
       const selectedHold = state.selected?.kind === "camera" && state.holds.find(h => h.id === state.selected.id);
-      if (selectedHold && selectedHold.startSeconds < state.use.endSeconds && selectedHold.endSeconds > state.use.startSeconds) {
+      if (selectedHold && (edgeDrag || (selectedHold.startSeconds < state.use.endSeconds && selectedHold.endSeconds > state.use.startSeconds))) {
         for (const edge of ["start", "end"]) {
           const node = button("edge", edge === "start" ? "◀" : "▶");
           node.dataset.edge = edge; node.dataset.holdId = selectedHold.id;
           node.setAttribute("aria-label", "Frame " + selectedHold.label + " " + edge + " edge");
+          node.title = "Drag to snap to source words, or adjust timing in the inspector";
           const position = selectedHold[edge + "Seconds"];
-          place(node, clampSource(state.use, position));
+          const x = timeToX(geometry, clampSource(state.use, position));
+          node.style.left = px(Math.max(12, Math.min(geometry.width - 12, x)));
           node.style.top = px(edge === "start" ? 28 : 52);
           camera.append(node);
           edgeNodes.push({ node, id: selectedHold.id, edge });
@@ -292,12 +295,24 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
         const end = Math.min(to.startSeconds, state.use.endSeconds);
         if (end < start) continue;
         const type = pair.canMove ? pair.effective : "touching";
-        const node = button("connector", { ease: "∿→", linear: "↗", cut: "┆→", touching: "│→" }[type]);
+        const node = button("connector");
+        const ns = "http://www.w3.org/2000/svg";
+        const svg = doc.createElementNS(ns, "svg");
+        svg.setAttribute("viewBox", "0 0 100 24");
+        svg.setAttribute("preserveAspectRatio", "none");
+        svg.setAttribute("aria-hidden", "true");
+        const line = doc.createElementNS(ns, "path");
+        line.setAttribute("d", { ease: "M 3 18 C 35 18 65 6 97 6", linear: "M 3 18 L 97 6",
+          cut: "M 3 18 H 90 V 6 H 97", touching: "M 45 18 V 6 H 97" }[type]);
+        line.setAttribute("vector-effect", "non-scaling-stroke");
+        svg.append(line); node.append(svg);
         node.dataset.from = pair.from; node.dataset.to = pair.to; node.dataset.type = type;
         node.setAttribute("aria-label", "Transition " + from.label + " to " + to.label + ": " +
           ({ ease: "Eased", linear: "Linear", cut: "Gap cut", touching: "Touching cut" })[type]);
         const x = timeToX(geometry, start), width = timeToX(geometry, end) - x;
-        node.style.left = px(x + width / 2); node.style.width = px(Math.max(24, width));
+        const hitWidth = Math.max(24, width);
+        node.style.left = px(Math.max(hitWidth / 2, Math.min(geometry.width - hitWidth / 2, x + width / 2)));
+        node.style.width = px(hitWidth);
         camera.append(node); pairNodes.push({ node, pair });
       }
     }
@@ -359,7 +374,17 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
   function update(nextState, mounting = false) {
     if (disposed) return;
     const old = state;
+    const active = doc.activeElement;
     state = validateTimelineState(nextState);
+    if (old?.editable && !state?.editable) {
+      const edge = edgeNodes.find(item => item.node === active);
+      const pair = pairNodes.find(item => item.node === active);
+      const lane = laneNodes.find(item => item.node === active);
+      pendingFocus = edge ? { kind: "edge", id: edge.id, edge: edge.edge } :
+        pair ? { kind: "transition", from: pair.pair.from, to: pair.pair.to } :
+        lane ? { kind: lane.kind, id: lane.id } : null;
+      if (pendingFocus) focus(camera);
+    }
     if (edgeDrag && (!state?.editable || state.selected?.kind !== "camera" || state.selected.id !== edgeDrag.id)) {
       const d = edgeDrag; edgeDrag = null;
       if (camera.hasPointerCapture(d.pointerId)) camera.releasePointerCapture(d.pointerId);
@@ -374,6 +399,16 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
       refreshMenu();
     }
     renderClock();
+    if (state?.editable && pendingFocus) {
+      if (doc.activeElement === camera) {
+        const key = pendingFocus;
+        const target = key.kind === "edge" ? edgeNodes.find(item => item.id === key.id && item.edge === key.edge)?.node :
+          key.kind === "transition" ? pairNodes.find(item => item.pair.from === key.from && item.pair.to === key.to)?.node :
+          laneNodes.find(item => item.kind === key.kind && item.id === key.id)?.node;
+        focus(target);
+      }
+      pendingFocus = null;
+    }
     if (state && (mounting || (state.playing && (old?.sourceTimeSeconds !== state.sourceTimeSeconds || rebuild)))) {
       reveal(clampSource(state.use, state.sourceTimeSeconds));
     }
@@ -426,15 +461,18 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
   function edgeSample(phase, event) {
     const d = edgeDrag;
     if (!d) return;
-    const x = event ? event.clientX - track.getBoundingClientRect().left + d.offset : d.x;
-    d.x = x;
+    if (event) d.clientX = event.clientX;
+    const x = d.clientX - track.getBoundingClientRect().left + d.offset;
     const position = nearestWordEdge(state?.words ?? [], geometry, x, d.edge);
     if (position === null) return;
     if (phase === "end" || phase === "cancel") {
       edgeDrag = null;
       if (camera.hasPointerCapture(d.pointerId)) camera.releasePointerCapture(d.pointerId);
+      if (phase === "end") focus(edgeNodes.find(item => item.id === d.id && item.edge === d.edge)?.node);
     }
     callbacks.onHoldEdge?.({ phase, id: d.id, edge: d.edge, pointerId: d.pointerId, position });
+    if ((phase === "end" || phase === "cancel") && doc.activeElement === camera)
+      focus(edgeNodes.find(item => item.id === d.id && item.edge === d.edge)?.node);
   }
   listen(camera, "pointerdown", event => {
     const node = event.target.closest("button[data-edge]");
@@ -442,8 +480,8 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     const hold = state.holds.find(h => h.id === node.dataset.holdId);
     if (!hold || state.selected?.kind !== "camera" || state.selected.id !== hold.id) return;
     const edge = node.dataset.edge, x = timeToX(geometry, hold[edge + "Seconds"]);
-    event.preventDefault(); focus(node); closeMenu(); clearMode();
-    edgeDrag = { id: hold.id, edge, pointerId: event.pointerId, x,
+    event.preventDefault(); focus(camera); closeMenu(); clearMode();
+    edgeDrag = { id: hold.id, edge, pointerId: event.pointerId, clientX: event.clientX,
       offset: x - (event.clientX - track.getBoundingClientRect().left) };
     camera.setPointerCapture(event.pointerId);
     edgeSample("start", event);
@@ -470,13 +508,28 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
   for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
     listen(scrub, type, event => { if (drag === event.pointerId) drag = null; });
   }
-  listen(viewport, "scroll", positionMenu);
+  listen(viewport, "scroll", () => {
+    positionMenu();
+    if (edgeDrag) edgeSample("move");
+  });
   listen(doc, "pointerdown", event => {
     if (menuWord !== null && !menu.contains(event.target) && !words.contains(event.target)) closeMenu();
   });
   listen(surface, "keydown", event => {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
         event.target.closest("input,textarea,select,[contenteditable]:not([contenteditable=false])")) return;
+    const focusedEdge = edgeNodes.find(item => item.node === event.target);
+    if (focusedEdge && !edgeDrag && state?.editable && ["ArrowLeft", "ArrowRight"].includes(event.key)) {
+      const h = state.holds.find(h => h.id === focusedEdge.id);
+      const position = h && state.words.findIndex(w => w[focusedEdge.edge + "Seconds"] === h[focusedEdge.edge + "Seconds"]);
+      if (position >= 0) {
+        event.preventDefault(); event.stopPropagation();
+        const sample = { id: h.id, edge: focusedEdge.edge, pointerId: -1, position };
+        callbacks.onHoldEdge?.({ ...sample, phase: "start" });
+        callbacks.onHoldEdge?.({ ...sample, phase: "end", position: position + (event.key === "ArrowLeft" ? -1 : 1) });
+        return;
+      }
+    }
     if (event.key === "Escape" && edgeDrag) {
       event.preventDefault(); event.stopPropagation(); edgeSample("cancel"); return;
     }

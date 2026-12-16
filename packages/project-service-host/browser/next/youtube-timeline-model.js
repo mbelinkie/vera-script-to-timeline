@@ -50,10 +50,14 @@ export function validateTimelineState(input) {
       (input.playing && !input.clockAvailable)) return null;
   const selected = input.selected ?? null;
   const pairs = input.pairs ?? [];
-  const ordered = [...model.holds].sort((a,b) => a.startSeconds - b.startSeconds);
+  const ordered = [...model.holds].sort((a, b) => a.startSeconds - b.startSeconds);
+  const starts = new Map(model.words.map((word, i) => [word.startSeconds, i]));
+  const ends = new Map(model.words.map((word, i) => [word.endSeconds, i]));
   if (!Array.isArray(pairs) || pairs.some((p,i) => !p ||
       p.from !== ordered[i]?.id || p.to !== ordered[i+1]?.id ||
-      !Number.isSafeInteger(p.gap) || p.gap < 0 || p.canMove !== (p.gap > 0) ||
+      !Number.isSafeInteger(p.gap) || p.gap < 0 ||
+      p.gap !== starts.get(ordered[i+1]?.startSeconds) - ends.get(ordered[i]?.endSeconds) - 1 ||
+      p.canMove !== (p.gap > 0) ||
       !["ease", "linear", "cut"].includes(p.effective) || (!p.canMove && p.effective !== "cut")) ||
       (input.pairs !== undefined && pairs.length !== Math.max(0, ordered.length-1))) return null;
   if (selected !== null && (selected.kind === "transition"

@@ -1,6 +1,6 @@
 import { mountYouTubeViewport } from "./youtube-viewport.js";
 import { mountYoutubeTimeline } from "./youtube-timeline.js";
-import { validateTimeline, wordAction } from "./youtube-timeline-model.js";
+import { overlaps, validateTimeline, wordAction } from "./youtube-timeline-model.js";
 import { appliedInspectorWidth, preferredInspectorWidth, selectionFromViewport,
   selectionFromTimeline, viewportSelection, reconcileSelection } from "./youtube-presentation-model.js";
 
@@ -51,7 +51,9 @@ export function createPresentationEditorController({ projection, current, publis
       duration: pair.canMove ? later.startSeconds - earlier.endSeconds : 0 } : null;
     const frames = (imageSrc ? displayedFrames : []).map(frame => {
       const label = labelFor(ready?.frames, frame.id);
-      return { id: frame.id, rect: cropRect(frame.crop), label: label?.label, inactive: !label || label.status === "inactive" };
+      const hold = holds?.find(h => h.id === frame.id);
+      return { id: frame.id, rect: cropRect(frame.crop), label: label?.label,
+        inactive: !hold || !overlaps(hold, timeline.use) };
     });
     const highlights = (imageSrc ? saved?.groups ?? [] : []).flatMap(group => {
       const label = labelFor(ready?.groups, group.id);
@@ -59,9 +61,16 @@ export function createPresentationEditorController({ projection, current, publis
     });
     const item = selection?.kind === "camera" ? displayedFrames.find(frame => frame.id === selection.id)
       : selection?.kind === "highlight" ? saved.groups.find(group => group.id === selection.id) : null;
+    let selectedLabel = selection && selection.kind !== "transition"
+      ? labelFor(selection.kind === "camera" ? ready?.frames : ready?.groups, selection.id) : null;
+    if (selection?.kind === "camera" && selectedLabel && edgeGesture?.frames) {
+      const hold = holds.find(h => h.id === selection.id);
+      selectedLabel = { ...selectedLabel, status: !overlaps(hold, timeline.use) ? "inactive" :
+        hold.startSeconds < timeline.use.startSeconds || hold.endSeconds > timeline.use.endSeconds ? "clipped" : "active" };
+    }
     return {
       selection, item, pending, busy, message, transition, edgeControls, preferredWidth: width,
-      selectedLabel: selection && selection.kind !== "transition" ? labelFor(selection.kind === "camera" ? ready?.frames : ready?.groups, selection.id) : null,
+      selectedLabel,
       viewport: { pageWidth: projection.pageWidth, pageHeight: projection.pageHeight, imageSrc,
         sourceId: imageSrc ? saved.capture.rasterDigest : undefined, frames, highlights,
         ...viewportSelection(selection, saved), liveRect: imageSrc && (selection?.kind === "camera" && item ? cropRect(item.crop)
@@ -108,7 +117,7 @@ export function createPresentationEditorController({ projection, current, publis
       busy = false; message = reason || ""; change();
     },
     setEdge(id, edge, position) {
-      if (!active() || !editable() || !base() || !Number.isSafeInteger(position) ||
+      if (!active() || !editable() || !base() || !Number.isSafeInteger(position) || gesture || edgeGesture ||
           !snapshot().edgeControls.some(c => c.id === id && c.edge === edge)) return;
       cancel();
       submit(changeCameraEdge(saved, base(), id, edge, position), "Change camera hold");
@@ -248,10 +257,11 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   make("p", "yt-editor__hint", inspector, "Static camera preview · playback not available");
   const details = make("section", "yt-editor__details", inspector);
   details.setAttribute("aria-label", "Presentation inspector");
+  details.tabIndex = -1;
   const timelineMount = make("div", "yt-editor__timeline", shell);
   let preferred;
   try { const stored = win.localStorage.getItem(WIDTH_KEY); preferred = stored === null ? undefined : Number(stored); } catch { /* UI only */ }
-  let viewport, timeline, url, decoded = false, disposed = false, drag = null;
+  let viewport, timeline, url, decoded = false, disposed = false, drag = null, detailsFocus = null;
   const controller = createPresentationEditorController({ projection, current: () => !disposed && current(),
     preferred, close: onDone, commit, publish: render,
     intent: detail => {
@@ -277,6 +287,8 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       if (state.viewport.imageSrc) previewStatus.textContent = "Camera preview needs verified timing";
     }
     const hadDetailsFocus = details.contains(doc.activeElement);
+    if (hadDetailsFocus && doc.activeElement !== details) detailsFocus = doc.activeElement.dataset.focusKey ?? null;
+    if (!hadDetailsFocus) detailsFocus = null;
     details.replaceChildren();
     if (state.pending) {
       make("h3", "yt-editor__heading", details, state.pending.kind === "camera" ? "Add camera frame" : "Add highlight");
@@ -290,6 +302,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       const choices = make("div", "yt-editor__transition-types", details);
       for (const [type, label] of [["ease", "Eased"], ["linear", "Linear"], ["cut", "Cut"]]) {
         const choice = button(choices, label, () => controller.setTransition(type));
+        choice.dataset.focusKey = "transition:" + type;
         choice.setAttribute("aria-pressed", String(pair.effective === type));
         choice.disabled = !state.viewport.editable || !pair.canMove;
       }
@@ -301,9 +314,9 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       make("p", "", details, state.selectedLabel?.status ?? "Timing needs review");
       if (state.selection.kind === "camera") {
         make("p", "", details, 'Hold: “' + item.first.text + '” – “' + item.last.text + '”');
-
         make("p", "", details, "Crop: " + item.crop.width + " × " + item.crop.width * 9 / 16);
         const remove = button(details, "Delete camera frame", () => controller.deleteCamera());
+        remove.dataset.focusKey = "delete:" + item.id;
         remove.disabled = !state.viewport.editable;
         make("p", "yt-editor__hint", details, "Drag the frame or a corner to change its crop.");
       } else {
@@ -324,11 +337,16 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       make("span", "", row, "Frame " + c.label + " " + c.edge + ": “" + c.word + "” (word " + (c.position+1) + ")");
       for (const [delta, label] of [[-1, "Earlier"], [1, "Later"]]) {
         const control = button(row, label, () => controller.setEdge(c.id, c.edge, c.position + delta));
+        control.dataset.focusKey = c.id + ":" + c.edge + ":" + delta;
         control.setAttribute("aria-label", "Frame " + c.label + " " + c.edge + " " + label.toLowerCase());
         control.disabled = !state.viewport.editable || c.position + delta < c.min || c.position + delta > c.max;
       }
     }
-    if (hadDetailsFocus) (details.querySelector("button:not(:disabled)") ?? done).focus({ preventScroll: true });
+    if (hadDetailsFocus) {
+      const enabled = [...details.querySelectorAll("button:not(:disabled)")];
+      const target = enabled.find(node => node.dataset.focusKey === detailsFocus) ?? enabled[0] ?? details;
+      target.focus({ preventScroll: true });
+    }
   }
   const initial = controller.snapshot();
   viewport = mountYouTubeViewport(sourceMount, initial.viewport, {

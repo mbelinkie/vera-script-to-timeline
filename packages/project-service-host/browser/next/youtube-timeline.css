@@ -169,8 +169,12 @@
   font-size: 14px;
   white-space: nowrap;
 }
-.youtube-timeline__connector[data-type="ease"] { border-style: solid; }
-.youtube-timeline__connector[data-type="linear"] { border-style: double; }
-.youtube-timeline__connector[data-type="cut"] { border-style: dashed; }
+.youtube-timeline__connector svg { display: block; width: calc(100% - 8px); height: 100%; }
+.youtube-timeline__connector path { fill: none; stroke: currentColor; stroke-width: 2; }
+.youtube-timeline__connector[data-type="cut"] path { stroke-dasharray: 4 3; }
+.youtube-timeline__connector::after {
+  content: ""; position: absolute; top: 2px; right: 2px;
+  border-left: 6px solid currentColor; border-top: 4px solid transparent; border-bottom: 4px solid transparent;
+}
 .youtube-timeline__connector[data-type="touching"] { border-color: var(--ytl-gold); }
 .youtube-timeline__connector[aria-pressed="true"] { outline: 2px solid var(--ytl-gold); outline-offset: -2px; }

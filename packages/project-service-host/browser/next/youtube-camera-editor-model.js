@@ -11,16 +11,18 @@ function anchorAt(base, i) {
   const w = base.holds[i];
   return w ? { ref: { ...w.ref }, text: w.text, ordinal: i } : null;
 }
-function indexOfAnchor(base, anchor) {
+function indexOfAnchor(base, anchor, counts) {
   const i = anchor.ordinal, w = base.holds[i];
   if (!Number.isSafeInteger(i) || !w || !sameRef(w.ref, anchor.ref) || w.text !== anchor.text ||
-      base.holds.filter(h => h.ref.tokenId === anchor.ref.tokenId).length !== 1)
+      counts.get(anchor.ref.tokenId) !== 1)
     throw new RangeError("Unresolved camera anchor");
   return i;
 }
 export function cameraLayout(saved, base) {
+  const counts = new Map();
+  for (const h of base.holds) counts.set(h.ref.tokenId, (counts.get(h.ref.tokenId) ?? 0) + 1);
   const holds = saved.frames.map(f => ({
-    id: f.id, start: indexOfAnchor(base, f.first), end: indexOfAnchor(base, f.last), outgoing: f.outgoing,
+    id: f.id, start: indexOfAnchor(base, f.first, counts), end: indexOfAnchor(base, f.last, counts), outgoing: f.outgoing,
   }));
   return { holds, ...layout(holds) };
 }
