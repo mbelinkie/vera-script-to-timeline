@@ -202,9 +202,10 @@ describe("authorized contribution evidence", () => {
     await h.collaboration.flush(h.projectId); // This adds a comment revision with no application event.
     const commentHead = await h.comments.getComments(h.projectId, h.viewer);
     expect(commentHead.commentRevision).toBe(first.commentRevision + 1);
+    const replyMessage = randomUUID();
     const reply = await h.comments.applyOperation(h.projectId, h.editor, {
       expectedCommentRevision: commentHead.commentRevision, clientMutationId: randomUUID(),
-      operation: { kind: "reply", threadId: thread, messageId: randomUUID(), body: "Second comment",
+      operation: { kind: "reply", threadId: thread, messageId: replyMessage, body: "Second comment",
         mentionActorIds: [] },
     });
     const resolved = await h.comments.applyOperation(h.projectId, h.owner, {
@@ -239,11 +240,37 @@ describe("authorized contribution evidence", () => {
     expect(final).toMatchObject({ coverage: "complete", gaps: [] });
     expect(records.map(({ sourceCursor, changeKind }) => [sourceCursor.stream, sourceCursor.position, changeKind]))
       .toEqual([["live", 2, "modified"], ["comment", 1, "create"], ["comment", 3, "reply"], ["comment", 4, "resolve"]]);
-    expect(records[1]).toMatchObject({ actorId: h.viewer.principalId, semanticId: thread,
-      evidence: { kind: "comment", documentRevision: 0, message: { id: rootMessage, body: "First comment" },
-        anchor: { kind: "block", blockId: h.rowIds[0] } } });
+    // Comment facts are independent of document edits. In particular, resolve
+    // and reopen carry no synthetic message or anchor.
+    expect(records.filter(({ sourceCursor }) => sourceCursor.stream === "comment")
+      .map(({ occurredAt, ...record }) => {
+        expect(new Date(occurredAt).toISOString()).toBe(occurredAt);
+        return record;
+      })).toEqual([
+      { actorId: h.viewer.principalId, origin: "user", semanticId: thread, targetKind: "comment",
+        changeKind: "create", sourceCursor: { stream: "comment", position: 1, ordinal: 0 },
+        evidence: { kind: "comment", documentRevision: 0,
+          message: { id: rootMessage, body: "First comment", mentionActorIds: [] },
+          anchor: { kind: "block", blockId: h.rowIds[0] } } },
+      { actorId: h.editor.principalId, origin: "user", semanticId: thread, targetKind: "comment",
+        changeKind: "reply", sourceCursor: { stream: "comment", position: 3, ordinal: 0 },
+        evidence: { kind: "comment", documentRevision: 1,
+          message: { id: replyMessage, body: "Second comment", mentionActorIds: [] } } },
+      { actorId: h.owner.principalId, origin: "user", semanticId: thread, targetKind: "comment",
+        changeKind: "resolve", sourceCursor: { stream: "comment", position: 4, ordinal: 0 },
+        evidence: { kind: "comment", documentRevision: 1 } },
+    ]);
     const reopened = await allPages(h, fresh, boundary.cutoff);
     expect(reopened.records.map(({ changeKind }) => changeKind)).toEqual(["modified", "reopen"]);
+    expect(reopened.records.filter(({ sourceCursor }) => sourceCursor.stream === "comment")
+      .map(({ occurredAt, ...record }) => {
+        expect(new Date(occurredAt).toISOString()).toBe(occurredAt);
+        return record;
+      })).toEqual([
+      { actorId: h.owner.principalId, origin: "user", semanticId: thread, targetKind: "comment",
+        changeKind: "reopen", sourceCursor: { stream: "comment", position: 6, ordinal: 0 },
+        evidence: { kind: "comment", documentRevision: 2 } },
+    ]);
 
     await expect(h.reader.readPage(h.projectId, h.viewer, { ...fresh, pageToken: firstPage.nextPageToken! }))
       .rejects.toBeInstanceOf(ContributionCursorError);
