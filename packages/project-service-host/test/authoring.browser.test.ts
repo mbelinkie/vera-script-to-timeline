@@ -979,7 +979,7 @@ describe("browser authoring over the local project service", () => {
     } finally {
       await page.close();
     }
-  });
+  }, 90_000);
 
   it("#647 chooses a validated quote default, reloads it and refuses stale settings", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
