@@ -275,7 +275,7 @@ function selectionWriter({ initial = selectionDoc, editResult, deferEdit, refuse
 }
 
 test("selection capture snaps partial repeated words, skips directions and produces the r36 menu", () => {
-  const input = structuredClone(selected);
+  const input = globalThis.structuredClone(selected);
   const snap = captureSelection(selectionDoc, input);
   assert.ok(Object.isFrozen(snap) && Object.isFrozen(snap.selection));
   input.selection.start = 0;
@@ -432,7 +432,7 @@ test("selection commands cannot bypass the snapshot guard or be retargeted by mu
     slotId: "s", payloadId: "p", startTokenId: "second", endTokenId: "last", visualType: "need_to_find" })).ok, false);
   assert.equal(calls.length, 0);
   assert.equal(allocated(), 0);
-  const intent = selectionIntent(structuredClone(snapshot));
+  const intent = selectionIntent(globalThis.structuredClone(snapshot));
   const pick = writer.visual("r1", intent);
   intent.type = "placeholder";
   intent.snapshot.selection.start = 0;
@@ -488,7 +488,8 @@ test("optimistic capture refuses an intervening queued non-typing action", async
 // Minimal DOM contract: exercise the actual menu owner without launching a browser.
 function mountMenuFixture(savedDocument, controls = [], { withFootage = false } = {}) {
   const listeners = new Map(), calls = [], footageCalls = [];
-  let active, holds = 0;
+  const focusState = { active: undefined };
+  let holds = 0;
   const holdEvents = [];
   class Element {
     constructor(tag, text) { this.tag = tag; this.text = text; this.attrs = {}; this.children = []; this.style = {}; this.scrollHeight = 200; }
@@ -500,7 +501,7 @@ function mountMenuFixture(savedDocument, controls = [], { withFootage = false } 
     append(...nodes) { for (const n of nodes) { n.parent = this; this.children.push(n); } }
     remove() { if (this.parent) this.parent.children = this.parent.children.filter(n => n !== this); }
     contains(node) { return this === node || this.children.some(n => n.contains(node)); }
-    focus() { active = this; }
+    focus() { focusState.active = this; }
     matches(selector) {
       return selector.split(",").some(part => {
         const match = part.trim().match(/^\[([^=\]]+)(?:=([^\]]+))?\]$/u);
@@ -524,8 +525,8 @@ function mountMenuFixture(savedDocument, controls = [], { withFootage = false } 
   const scroller = new Element("scroller");
   scroller.getBoundingClientRect = () => ({ top: 0, bottom: 800 });
   const doc = { createElementNS: (_, tag) => new Element(tag), createTextNode: text => new Element("#text", text),
-    get activeElement() { return active; }, defaultView: { innerWidth: 1280, innerHeight: 800, navigator: { platform: "MacIntel" },
-      addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout },
+    get activeElement() { return focusState.active; }, defaultView: { innerWidth: 1280, innerHeight: 800, navigator: { platform: "MacIntel" },
+      addEventListener() {}, removeEventListener() {}, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
     getElementById: id => id === "next-page-scroller" ? scroller : null, addEventListener: (name, fn) => listeners.set(name, fn),
     removeEventListener: name => listeners.delete(name) };
   const root = new Element("root");
@@ -562,7 +563,7 @@ function mountMenuFixture(savedDocument, controls = [], { withFootage = false } 
   if (withFootage) edits.openFootage = (...args) => footageCalls.push(args);
   const owner = mountVisualMenus({ root, frame, edits, savedDocument, viewport: () => "1280x800" });
   return { owner, frame, scroller, edits, buttons, listeners, calls, footageCalls,
-    get active() { return active; }, get holds() { return holds; }, holdEvents, Element };
+    get active() { return focusState.active; }, get holds() { return holds; }, holdEvents, Element };
 }
 
 test("excluded row card and add triggers remain unwired while active cards open", () => {
