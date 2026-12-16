@@ -15,36 +15,55 @@ export function renderToast(document, viewport, receipt, actionable) {
 }
 
 // Receipts arrive after the action's redraw. Subsequent script remounts dispose
-// the visible toast and its timer; resize changes only the live node's styling.
-export function mountToast({ document, frame, edits, viewport, onResize }) {
-  let root, receipt, disposed = false;
-  const clock = createToastClock({ expire: dismiss });
-  function dismiss() {
+// the visible toast and its timer; resize also dismisses the live toast.
+export function mountToast({ document, frame, edits, viewport, onResize }, clockOptions = {}) {
+  let root, receipt, priorFocus, disposed = false;
+  const clock = createToastClock({ ...clockOptions, expire: dismiss });
+  const usable = node => node?.isConnected && node !== document.body &&
+    node !== document.documentElement && !node.disabled && typeof node.focus === "function";
+  function restoreFocus(prior) {
+    if (usable(prior)) {
+      prior.focus();
+      if (document.activeElement === prior) return;
+    }
+    const fallback = document.querySelector("[data-vs-btn]");
+    if (usable(fallback)) fallback.focus();
+  }
+  function dismiss(restore = false) {
+    const node = root, prior = priorFocus;
+    const ownedFocus = restore && node?.contains(document.activeElement);
+    // Removal can itself fire focusout. Retire the node before that happens.
+    root = receipt = priorFocus = undefined;
     clock.clear();
-    root?.remove();
-    root = receipt = undefined;
+    node?.remove();
+    if (ownedFocus) restoreFocus(prior);
   }
   function show(next) {
     if (disposed) return;
     dismiss();
     receipt = next;
+    if (usable(document.activeElement)) priorFocus = document.activeElement;
     root = renderToast(document, viewport(), next, toastCanUndo(next, edits.state()));
     const node = root;
     const live = () => !disposed && root === node;
     root.addEventListener("pointerenter", () => { if (live()) clock.hold("pointer", true); });
     root.addEventListener("pointerleave", () => { if (live()) clock.hold("pointer", false); });
-    root.addEventListener("focusin", () => { if (live()) clock.hold("focus", true); });
+    root.addEventListener("focusin", event => {
+      if (!live()) return;
+      if (!node.contains(event.relatedTarget) && usable(event.relatedTarget)) priorFocus = event.relatedTarget;
+      clock.hold("focus", true);
+    });
     root.addEventListener("focusout", event => { if (live() && !node.contains(event.relatedTarget)) clock.hold("focus", false); });
     root.addEventListener("keydown", event => {
-      if (live() && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); dismiss(); }
+      if (live() && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); dismiss(true); }
     });
     root.addEventListener("click", event => {
       if (!live()) return;
-      if (event.target.closest("[data-cmt-toast-x]")) dismiss();
+      if (event.target.closest("[data-cmt-toast-x]")) dismiss(true);
       else if (event.target.closest("[data-cmt-undo]")) {
         const target = receipt;
-        if (!target) return;
-        dismiss();
+        if (!node.contains(event.target) || !toastCanUndo(target, edits.state())) return;
+        dismiss(true);
         void edits.undoAction(target.undoToken);
       }
     });
@@ -54,9 +73,15 @@ export function mountToast({ document, frame, edits, viewport, onResize }) {
   const unsubscribeReceipt = edits.subscribeReceipt(show);
   const unsubscribeState = edits.subscribe(state => {
     if (receipt?.kind === "action" && !toastCanUndo(receipt, state)) {
-      root?.querySelector("[data-cmt-undo]")?.remove();
+      const button = root?.querySelector("[data-cmt-undo]");
+      if (button?.contains(document.activeElement)) {
+        const close = root.querySelector("[data-cmt-toast-x]");
+        close?.focus();
+        if (document.activeElement !== close) restoreFocus(priorFocus);
+      }
+      button?.remove();
     }
   });
-  onResize(() => dismiss());
+  onResize(() => dismiss(true));
   return () => { disposed = true; unsubscribeReceipt(); unsubscribeState(); dismiss(); };
 }

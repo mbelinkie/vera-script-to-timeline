@@ -9,7 +9,7 @@ import * as naTip from "./z10-na-tip.generated.js";
 export const tipTemplates = [gearTip, naTip];
 
 /** Row-1 controls with no behaviour in /next/ yet, in row order. */
-export const unwiredControls = ["[data-vera-home]", '[data-mode="research"]', "[data-vs-btn]", "[data-acct-btn]"];
+export const unwiredControls = ["[data-vera-home]", '[data-mode="research"]', "[data-vs-btn]"];
 
 export function renderGearTip(document, viewport) {
   const element = gearTip.instantiate(document, viewport, { "0:id": "gear-tip", "0:data-gear-tip": "1",
@@ -41,7 +41,7 @@ function placeFor(control, host) {
  */
 export function wireRowTips({ document, host, row, viewport }) {
   let shown = null; // { control, tip }
-  const unwired = unwiredControls.join(", ");
+  const unwired = [...unwiredControls, '[data-authoring-unavailable="1"]'].join(", ");
 
   function hide() {
     if (!shown) return;
@@ -75,7 +75,7 @@ export function wireRowTips({ document, host, row, viewport }) {
       const control = target(event);
       if (control) show(control);
       // One tooltip at a time: hovering Report a problem shows its own instead.
-      else if (event.target.closest?.("[data-report]")) hide();
+      else if (event.target.closest?.("[data-report], [data-acct-btn]")) hide();
     },
     mouseout(event) {
       const control = target(event);
@@ -83,9 +83,15 @@ export function wireRowTips({ document, host, row, viewport }) {
         if (document.activeElement !== control) hide();
       }
     },
-    focusin(event) { const control = target(event); if (control) show(control); },
+    focusin(event) { const control = target(event); if (control) show(control); else if (event.target.closest?.("[data-acct-btn]")) hide(); },
     focusout(event) { if (target(event) === shown?.control) hide(); },
-    keydown(event) { if (event.key === "Escape" && shown) { event.stopPropagation(); hide(); } },
+    click(event) {
+      if (event.target.closest?.("[data-authoring-unavailable]")) event.preventDefault();
+    },
+    keydown(event) {
+      if (event.key === "Escape" && shown) { event.stopPropagation(); hide(); }
+      if (event.target.closest?.("[data-authoring-unavailable]") && ["Enter", " "].includes(event.key)) event.preventDefault();
+    },
   };
   for (const [name, handler] of Object.entries(handlers)) row.addEventListener(name, handler);
   return () => {
