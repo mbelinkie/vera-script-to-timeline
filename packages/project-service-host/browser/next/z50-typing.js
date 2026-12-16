@@ -193,7 +193,7 @@ export function createEdits({ document, status, remount }) {
     async action(command, label, { undoFocus = null, after = null } = {}) {
       if (!writer) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
-      const result = await owner.action(command, label, undoFocus);
+      const result = await owner.action(command, label, undoFocus, after);
       if (owner !== writer) return result;
       if (result.ok) await redraw(after);
       const message = command.kind === "stash_rows" && label.startsWith("Stash ")
@@ -201,6 +201,13 @@ export function createEdits({ document, status, remount }) {
           bundle.id === command.bundleId && bundle.rows?.some(row => command.rowIds.includes(row.id))) ? " as a row." : ".")
         : label + " completed.";
       await actionReceipt(owner, sequence, result, message);
+      return result;
+    },
+    /** DF-57: one verified saved placement, with separate Undo and Redo focus. */
+    async placement(intent, label, { undoFocus = null, after = null } = {}) {
+      if (!edits.writable) return { ok: false };
+      const result = await writer.placement(intent, label, { undoFocus, redoFocus: after });
+      if (result.ok) await redraw(result.focus);
       return result;
     },
     /**
@@ -328,6 +335,7 @@ export function mountTyping(root, edits, footer) {
   const beforeinput = (event) => {
     const prose = editableProse(event.target);
     if (!prose) return;
+    if (!edits.writable) { event.preventDefault(); return; }
     if (!typed.size && !composing) {
       const walker = document.createTreeWalker(prose, 4 /* SHOW_TEXT */);
       const texts = [];

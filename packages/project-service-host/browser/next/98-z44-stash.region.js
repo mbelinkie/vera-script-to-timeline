@@ -19,7 +19,7 @@ export default {
     let root;
     ctx.defer(() => root?.remove());
     const render = () => {
-      const next = renderZ44Shell(ctx.document, ctx.viewport(), ctx.savedProject, template);
+      const next = renderZ44Shell(ctx.document, ctx.viewport(), ctx.savedProject, template, Boolean(ctx.edits?.writable));
       root?.remove();
       ctx.requireSlot("sidePanel").append(next);
       root = next;

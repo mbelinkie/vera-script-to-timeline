@@ -1,6 +1,6 @@
 // Report a problem (#1138): every lifted panel state binds, and the controller
 // opens, sends to #1396's endpoint and shows each r3 state in a real browser.
-/* global document, window, Event, InputEvent, CompositionEvent */
+/* global document, window, Event, InputEvent, CompositionEvent, URLSearchParams */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
@@ -270,6 +270,91 @@ test("Report a problem survives a script remount and a viewport switch", { timeo
     assert.equal(await page.locator("[data-report-text]").inputValue(), "Lost? No.");
     assert.equal(await page.locator("[data-report]").count(), 1);
   } finally {
+    await browser.close();
+    await server.close();
+  }
+});
+
+// Unlike the synchronous attachment test above, hold a real runtime state-CSS
+// fetch after the script owner has been disposed. Keyboard events must still
+// reach the *same connected* textarea while the new script is unavailable.
+test("live header accepts keyboard input throughout a held script redraw", { timeout: 120_000 }, async () => {
+  const { chromium } = await import("playwright");
+  const { startStaticServer, LAUNCH_ARGS } = await import("../visual-fidelity-capture.mjs");
+  const server = await startStaticServer(REPOSITORY_ROOT);
+  const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const base = "/packages/project-service-host/browser/next/";
+    await page.goto(server.baseUrl + "/package.json");
+    await page.setContent(`<!doctype html><base href="${server.baseUrl + base}"><main id=frame><p id=status></p></main>`);
+    await page.route("**/test-redraw-base.css", route => route.fulfill({ contentType: "text/css", body: ".test-redraw {}" }));
+    let entered;
+    const gap = new Promise(resolve => { entered = resolve; });
+    await page.route("**/test-redraw-held.css", async route => {
+      entered();
+      await held;
+      await route.fulfill({ contentType: "text/css", body: ".test-redraw {}" });
+    });
+    await page.evaluate(async base => {
+      const { createRegionRuntime, loadStyles } = await import(base + "region-runtime.js");
+      const { default: header } = await import(base + "10-z10-header.region.js");
+      const receipt = { project: { title: "Saved title", projectId: "11111111-2222-4333-8444-555555555555" },
+        headerContext: { mode: "local", role: "editor" }, requestHeaders: { "X-VERA-Authoring": "1" }, head: { revision: 1 } };
+      const compact = document.defaultView.matchMedia("(max-width: 1024px)");
+      const runtime = createRegionRuntime({ document, frame: document.getElementById("frame"),
+        status: document.getElementById("status"), compact, params: new URLSearchParams() }, [header, {
+        id: "test-script", styleOrder: 100, styles: ["test-redraw-base.css"],
+        prepare(ctx) { ctx.anchor("row2", "div", "row2"); },
+        styleStates(ctx) { return [{ styleFiles: { base: "test-redraw-base.css",
+          delta: ctx.savedProject.head.revision === 2 ? "test-redraw-held.css" : null } }]; },
+        mount(ctx) {
+          const row = ctx.requireSlot("row2");
+          row.textContent = String(ctx.savedProject.head.revision);
+          ctx.defer(() => row.replaceChildren());
+        },
+      }]);
+      await loadStyles(document, runtime.prepare());
+      await runtime.loadStateStyles(receipt);
+      await runtime.mount(receipt);
+      window.startScriptRedraw = () => {
+        const next = { ...receipt, head: { revision: 2 } };
+        window.originalNav = document.querySelector("[data-product-nav]");
+        window.originalBox = document.querySelector("[data-report-text]");
+        // The same production runtime method app.js calls on script edits.
+        window.redraw = runtime.remount(next);
+      };
+      window.closeRuntime = () => runtime.close();
+    }, base);
+    await page.locator("[data-report]").click();
+    await page.keyboard.type("before after");
+    await page.locator("[data-report-text]").evaluate(box => box.setSelectionRange(7, 7));
+    await page.evaluate(() => window.startScriptRedraw());
+    await gap;
+    const snapshot = () => page.evaluate(() => ({
+      connected: window.originalBox.isConnected, focused: document.activeElement === window.originalBox,
+      sameNav: document.querySelector("[data-product-nav]") === window.originalNav,
+      value: window.originalBox.value, selection: [window.originalBox.selectionStart, window.originalBox.selectionEnd],
+      row: document.getElementById("row2").textContent,
+    }));
+    assert.deepEqual(await snapshot(), { connected: true, focused: true, sameNav: true,
+      value: "before after", selection: [7, 7], row: "" });
+    await page.keyboard.type("during ");
+    assert.deepEqual(await snapshot(), { connected: true, focused: true, sameNav: true,
+      value: "before during after", selection: [14, 14], row: "" });
+    release();
+    await page.evaluate(() => window.redraw);
+    assert.deepEqual(await snapshot(), { connected: true, focused: true, sameNav: true,
+      value: "before during after", selection: [14, 14], row: "2" });
+    await page.keyboard.type("still ");
+    assert.equal(await page.locator("[data-report-text]").inputValue(), "before during still after");
+    assert.equal(await page.locator("[data-report]").count(), 1);
+    await page.evaluate(() => window.closeRuntime());
+    assert.equal(await page.locator("[data-report]").count(), 0);
+  } finally {
+    release();
     await browser.close();
     await server.close();
   }
