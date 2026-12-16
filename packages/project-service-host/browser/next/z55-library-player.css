@@ -10,7 +10,7 @@
 .z55-player button { height: 28px; padding: 0 11px; border: 1px solid #4b515b; border-radius: 6px;
   background: #222630; color: #e7e4dd; font: 600 12px/1 Inter, sans-serif; cursor: pointer; }
 .z55-player button:focus-visible { outline: 2px solid #f4e1b9; outline-offset: 2px; }
-.z55-player button:disabled { opacity: .5; cursor: default; }
+.z55-player button:disabled, .z55-player button[aria-disabled="true"] { opacity: .5; cursor: default; }
 .z55-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; cursor: grab; touch-action: none; font-size: 14px; font-weight: 600; }
 .z55-muted { color: #8b929e; font-size: 11px; overflow-wrap: anywhere; }
 .z55-stage { position: relative; aspect-ratio: 16/9; background: #101318; overflow: hidden; border-radius: 6px; }
@@ -23,7 +23,13 @@
 .z55-readout { font: 11px/1.45 monospace; color: #c3c8d0; }
 .z55-status:empty { display: none; }
 .z55-status { color: #c3c8d0; }
-.z55-controls { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid #2a2f38; }
+/* Expanded trim gives the source transcript a stable viewport even for short
+   captions. The inline frame/footer max-height still wins on smaller screens;
+   retain natural row heights and allow the panel to scroll when necessary. */
+.z55-player:has(.z55-controls:not([hidden])) { display: flex; flex-direction: column; height: 675px; }
+.z55-player:has(.z55-controls:not([hidden])) > * { flex-shrink: 0; }
+.z55-controls { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid #2a2f38;
+  flex: 1 0 auto; grid-template-rows: repeat(4, max-content) minmax(min-content, 1fr) max-content; }
 .z55-track { position: relative; height: 24px; margin: 0 7px; border-radius: 4px; background: #2a2f38; cursor: crosshair; }
 .z55-selection { position: absolute; top: 4px; bottom: 4px; background: #735b2f; border: 1px solid #c49b50; }
 .z55-player .z55-handle { position: absolute; top: 0; width: 12px; height: 24px; padding: 0; transform: translateX(-50%); border: 1px solid #f4e1b9; background: #c49b50; cursor: ew-resize; touch-action: none; }
@@ -32,4 +38,7 @@
 .z55-player .z55-transcript button { display: inline; height: auto; padding: 2px 3px; border: 0; background: transparent; color: #8b929e; font-weight: 400; line-height: 1.5; }
 .z55-player .z55-transcript button.z55-in-range { color: #f4e1b9; background: #2a2318; }
 .z55-player .z55-resize { position: absolute; bottom: 3px; right: 3px; padding: 0; width: 17px; height: 17px; border: 0; background: transparent; color: #8b929e; cursor: nwse-resize; touch-action: none; }
-@media (max-width: 1024px) { .z55-player { gap: 6px; padding: 10px 12px; } }
+@media (max-width: 1024px) {
+  .z55-player { gap: 6px; padding: 10px 12px; }
+  .z55-player:has(.z55-controls:not([hidden])) { height: 655px; }
+}

@@ -32,6 +32,13 @@ async function verifiedRange(page, expected) {
   }, { selector: player, expected }, wait);
 }
 const focused = locator => locator.evaluate(el => el === el.ownerDocument.activeElement);
+const geometry = dialog => dialog.evaluate(panel => {
+  const box = panel.getBoundingClientRect();
+  const transcript = panel.querySelector("[data-trbox]").getBoundingClientRect();
+  const stage = panel.querySelector(".z55-stage").getBoundingClientRect();
+  return { width: box.width, height: box.height, transcriptHeight: transcript.height,
+    stageWidth: stage.width, stageHeight: stage.height };
+});
 async function close(dialog) {
   await dialog.getByRole("button", { name: "Close the clip player" }).click();
   await dialog.waitFor({ state: "detached" });
@@ -71,6 +78,7 @@ export default {
       assert.equal(await dialog.getAttribute("data-z55-frame"), "0");
       assert.equal(await dialog.locator("video").count(), 0, "open paused");
       assert.equal(await dialog.locator("[data-player-trimbtn]").getAttribute("aria-expanded"), "true");
+      const expandedGeometry = await geometry(dialog);
       await dialog.screenshot({ path: path.join(evidence, "z55-" + viewport + "-expanded.png") });
       await dialog.getByRole("button", { name: "▶ Play" }).click();
       await page.waitForFunction(selector => {
@@ -106,6 +114,7 @@ export default {
         return panel?.getAttribute("data-z55-frame") === "1" && panel.querySelector("img")?.complete;
       }, player, wait);
       assert.equal(await dialog.locator("[data-player-trimbtn]").getAttribute("aria-expanded"), "false");
+      const collapsedGeometry = await geometry(dialog);
       await dialog.screenshot({ path: path.join(evidence, "z55-" + viewport + "-collapsed.png") });
       await dialog.getByRole("button", { name: "▶ Play" }).click();
       await page.waitForFunction(selector => {
@@ -210,7 +219,22 @@ export default {
       }
       assert.deepEqual(unexpected, []);
       assert.deepEqual(errors, []);
-      await writeFile(path.join(evidence, "z55-" + viewport + ".json"), JSON.stringify({ initial, retained, completed, media }, null, 2) + "\n");
+      // Pending fidelity regions are informational. Explicitly pin the two
+      // requested dimensions in the real seed so a short panel cannot pass
+      // solely because pending pixel differences do not fail the gate.
+      const expectedSize = viewport === "1024x768" ? { width: 440, height: 655 } : { width: 520, height: 675 };
+      const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) <= 3,
+        viewport + " " + label + ": expected " + expected + " ±3px, got " + actual);
+      near(expandedGeometry.width, expectedSize.width, "expanded width");
+      near(expandedGeometry.height, expectedSize.height, "expanded height");
+      assert.ok(expandedGeometry.transcriptHeight >= 100, "expanded trim height is allocated to the transcript");
+      near(expandedGeometry.stageHeight, expandedGeometry.stageWidth * 9 / 16, "expanded video height");
+      near(collapsedGeometry.width, expectedSize.width, "collapsed width");
+      assert.equal(collapsedGeometry.transcriptHeight, 0, "collapsed transcript takes no space");
+      assert.ok(collapsedGeometry.height < expandedGeometry.height, "collapsed player remains compact");
+      await writeFile(path.join(evidence, "z55-" + viewport + ".json"), JSON.stringify({
+        initial, retained, completed, expandedGeometry, collapsedGeometry, media,
+      }, null, 2) + "\n");
     } finally { await context.close(); }
   },
 };

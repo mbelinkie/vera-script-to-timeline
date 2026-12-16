@@ -130,7 +130,17 @@ export function mountLibraryPlayer(ctx) {
     const buttons = [play, trim, setIn, setOut, clearOut, inHandle, outHandle];
     trim.hidden = !canTrim; controls.hidden = !canTrim;
     trim.setAttribute("aria-expanded", String(expanded));
-    function available(on) { for (const b of buttons) b.disabled = !on || (b !== play && !canTrim); }
+    function available(on) {
+      for (const b of buttons) {
+        // Native disabled blurs a focused trim handle. Only a valid editor's
+        // verification window uses aria-disabled; change/drag still guard pending.
+        const verifyingHandle = !on && pending && state.model && canTrim &&
+          (b === inHandle || b === outHandle);
+        b.disabled = !verifyingHandle && (!on || (b !== play && !canTrim));
+        if (verifyingHandle) b.setAttribute("aria-disabled", "true");
+        else b.removeAttribute("aria-disabled");
+      }
+    }
     available(false);
     function fail() {
       if (!alive()) return;
