@@ -151,11 +151,15 @@ export function createEdits({ document, status, remount }) {
       Number.isInteger(focus.offset) && focus.offset >= 0 && focus.offset <= row.text.length ? row : null;
   };
   const runWriting = async (rowId, operation) => {
+    // Undo/Redo wait for an earlier handoff to finish instead of vanishing.
+    if (writing?.finished) await writing.finished;
     if (writing) return { ok: false, message: "A writing transition is already in progress." };
     const owner = writer;
     const active = editableProse(document.activeElement);
     const source = active?.getAttribute("data-prose") === rowId ? active : null;
-    const handoff = rowId == null ? null : { token: Object.freeze({ rowId }), owner, source, cancelled: !source, inputs: [] };
+    let finish;
+    const handoff = rowId == null ? null : { token: Object.freeze({ rowId }), owner, source, cancelled: !source, inputs: [],
+      finished: new Promise(done => { finish = done; }) };
     writing = handoff;
     let consumed = 0;
     try {
@@ -203,6 +207,7 @@ export function createEdits({ document, status, remount }) {
         handoff.sink?.remove();
       }
       if (writing === handoff) writing = null;
+      finish?.();
     }
   };
   const activeRow = () => editableProse(document.activeElement)?.getAttribute("data-prose");
@@ -257,6 +262,15 @@ export function createEdits({ document, status, remount }) {
       const focus = pending.focus;
       await redraw(focus?.ifActive && focus.ifActive !== document.activeElement ? null : focus);
     }
+  };
+  // A second Undo/Redo waits for the first one's remount; otherwise it can hit the disposed writer and vanish.
+  let tail = null;
+  const serialHistory = (step) => {
+    const result = tail ? tail.then(step) : step();
+    const mine = Promise.resolve(result).catch(() => {});
+    tail = mine;
+    void mine.then(() => { if (tail === mine) tail = null; });
+    return result;
   };
   const edits = {
     onTypingUndo(restore) { restoreTyping = restore; },
@@ -405,7 +419,7 @@ export function createEdits({ document, status, remount }) {
       return result;
     },
     /** `steps` from the recent-actions menu undoes every action through that one. */
-    async undo(from, steps = 1) {
+    undo: (from, steps = 1) => serialHistory(async () => {
       if (!writer || writer.read().undo.length < steps) return;
       receiptSequence += 1;
       return runWriting(from === "keyboard" ? activeRow() : null, async owner => {
@@ -422,7 +436,7 @@ export function createEdits({ document, status, remount }) {
         }
         return result;
       });
-    },
+    }),
     async undoAction(token) {
       if (!writer) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
@@ -438,7 +452,7 @@ export function createEdits({ document, status, remount }) {
       }
       return result;
     },
-    async redo() {
+    redo: () => serialHistory(async () => {
       if (!writer || !writer.read().redo.length) return;
       receiptSequence += 1;
       return runWriting(activeRow(), async owner => {
@@ -446,7 +460,7 @@ export function createEdits({ document, status, remount }) {
         if ((result.ok || result.partial) && writer === owner) await redraw(result.focus);
         return result;
       });
-    },
+    }),
   };
   return edits;
 }
@@ -612,17 +626,25 @@ export function mountTyping(root, edits, footer) {
 /** Cmd/Ctrl+Z anywhere outside another text field is the script's Undo (r36). */
 export function mountUndoKeys(document, edits) {
   const keydown = (event) => {
-    if (!(event.metaKey || event.ctrlKey) || event.altKey || !/^[zZyY]$/u.test(event.key)) return;
+    if (!edits.writable || !(event.metaKey || event.ctrlKey) || event.altKey || !/^[zZyY]$/u.test(event.key)) return;
     const target = event.target;
     const field = target?.closest?.("input, textarea, select") || (target?.isContentEditable && !editableProse(target));
     if (field) return;
     event.preventDefault();
     // r36: Cmd/Ctrl+Shift+Z is Redo. Ctrl+Y is swallowed so the browser's own redo can't desynchronise a row.
-    if (/^[yY]$/u.test(event.key) || edits.pendingWriting()) return;
+    if (/^[yY]$/u.test(event.key)) return;
     void (event.shiftKey ? edits.redo() : edits.undo("keyboard"));
   };
+  // Keep prose focus on a click of Undo: the focus-out remount would replace the button between press and click.
+  const pointerdown = (event) => {
+    if (edits.writable && editableProse(document.activeElement) && event.target?.closest?.("[data-undo], [data-undomenu]")) event.preventDefault();
+  };
   document.addEventListener("keydown", keydown, true);
-  return () => document.removeEventListener("keydown", keydown, true);
+  document.addEventListener("pointerdown", pointerdown, true);
+  return () => {
+    document.removeEventListener("keydown", keydown, true);
+    document.removeEventListener("pointerdown", pointerdown, true);
+  };
 }
 
 // Page-owned: the exact source/restore target or temporary input target, never

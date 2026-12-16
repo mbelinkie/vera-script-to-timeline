@@ -4,7 +4,7 @@ import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
 import { createRegionRuntime, loadStyles } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
-import { createEdits, mountWritingInput } from "./z50-typing.js";
+import { createEdits, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
@@ -14,6 +14,8 @@ const params = new URLSearchParams(location.search);
 // every region still renders from the saved project, redrawn after edits.
 const edits = createEdits({ document, status, remount });
 mountWritingInput(document, edits);
+// Page-owned so a region remount between two presses cannot swallow the second Undo.
+mountUndoKeys(document, edits);
 const runtime = createRegionRuntime({ document, frame, status, compact, params, edits }, regions);
 let savedProject;
 let pictures;
