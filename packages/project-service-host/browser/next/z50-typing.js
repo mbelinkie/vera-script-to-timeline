@@ -79,7 +79,7 @@ export function createEdits({ document, status, remount }) {
   }
   const notify = () => {
     const state = writer?.read();
-    // The failed-save look belongs to DF-61; until then the page's live status says it.
+    // Preserve the writer's explanation independently of the header status.
     if (state) status.textContent = state.message;
     for (const listener of listeners) listener(state);
   };
@@ -121,6 +121,12 @@ export function createEdits({ document, status, remount }) {
     attach(next) { receiptSequence += 1; writer = next; notify(); },
     get writable() { return !!writer && writer.read().writable; },
     state: () => writer?.read(),
+    retrySave() {
+      const owner = writer;
+      const state = owner?.read();
+      if (state?.save !== "failed" || state.writable !== true) return Promise.resolve();
+      return owner.retry();
+    },
     captureSelection: target => writer?.captureSelection(target) ?? Promise.resolve(null),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     subscribeReceipt(listener) { receiptListeners.add(listener); return () => receiptListeners.delete(listener); },

@@ -1,5 +1,7 @@
+/* global structuredClone */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setImmediate, setTimeout, clearTimeout } from "node:timers";
 import { createScriptWriter, textEdit, undoTitle } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 import { captureSavedPlacement } from "../../packages/project-service-host/browser/stash-actions.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
@@ -666,3 +668,169 @@ test("adopting a durable Sorting result invalidates the previous action's undo r
   assert.equal(w.read().undo.at(-1).label, "Sort rows");
   assert.deepEqual(w.read().document, document);
 });
+
+// Hold each PUT independently, leaving the existing command application fake
+// intact. No timers: a test controls exactly when the host acknowledges.
+function controlledSaveWriter() {
+  const fake = host(), puts = [], changes = [], waiters = [];
+  const status = {}, edits = createEdits({
+    document: {}, status, remount: () => assert.fail("Retry must not remount"),
+  });
+  const w = createScriptWriter({
+    projectId, head: { document: doc(row("r1", "first")), revision: 4, digest: placementDigest(4) },
+    headers: {}, newId: (() => { let n = 0; return () => "retry-" + ++n; })(),
+    onChange: state => { changes.push(state); edits.changed(); },
+    request: (path, init) => {
+      if (init.method !== "PUT") return fake.request(path, init);
+      return new Promise(resolve => {
+        puts.push({ body: JSON.parse(init.body), resolve });
+        waiters.shift()?.();
+      });
+    },
+  });
+  edits.attach(w);
+  const put = async index => {
+    while (!puts[index]) {
+      let timer;
+      try {
+        await Promise.race([
+          new Promise(resolve => waiters.push(resolve)),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new assert.AssertionError({
+              message: "Expected pending PUT " + index + " to enter",
+            })), 3000);
+          }),
+        ]);
+      } finally { clearTimeout(timer); }
+    }
+    return puts[index];
+  };
+  const reply = (attempt, code, revision) => attempt.resolve({
+    status: code, ok: code === 200,
+    json: async () => code === 200 ? { revision, digest: placementDigest(revision) } : {},
+  });
+  return { w, edits, puts, changes, status, put, reply };
+}
+
+test("retry holds the original mutation, drains newer dirty text and never reports saved early", async () => {
+  const { w, edits, puts, changes, status, put, reply } = controlledSaveWriter();
+  await w.edit("r1", "first", "firstx");
+  const first = await put(0);
+  reply(first, 503);
+  await w.settled();
+  assert.equal(w.read().save, "failed");
+  assert.equal(w.read().revision, 4);
+  assert.match(status.textContent, /unsaved changes/);
+  const retry = edits.retrySave();
+  const second = await put(1);
+  assert.deepEqual(second.body, first.body);
+  assert.equal(second.body.expectedRevision, 4);
+  assert.equal(w.read().save, "saving");
+  await edits.retrySave(); // repeated activation while held must not enqueue
+  assert.equal(puts.length, 2);
+  await w.edit("r1", "firstx", "firstxy");
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "firstxy");
+  assert.equal(puts.length, 2);
+  reply(second, 200, 5);
+  const third = await put(2);
+  assert.equal(third.body.expectedRevision, 5);
+  assert.notEqual(third.body.clientMutationId, first.body.clientMutationId);
+  assert.equal(third.body.document.activeDraft.blocks[0].text, "firstxy");
+  assert.equal(w.read().save, "saving");
+  assert.ok(!changes.some(state => state.save === "saved"));
+  reply(third, 200, 6);
+  await retry;
+  await w.settled();
+  assert.equal(w.read().save, "saved");
+  assert.equal(w.read().revision, 6);
+  assert.equal(w.read().digest, placementDigest(6));
+  assert.equal(status.textContent, "");
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "firstxy");
+});
+
+test("an automatic retry on a newer edit is saving while held, not a second retry affordance", async () => {
+  const { w, puts, changes, put, reply } = controlledSaveWriter();
+  await w.edit("r1", "first", "firstx");
+  const first = await put(0);
+  reply(first, 503);
+  await w.settled();
+  assert.equal(w.read().save, "failed");
+  await w.edit("r1", "firstx", "firstxy");
+  const second = await put(1);
+  const during = w.read();
+  assert.deepEqual(second.body, first.body);
+  reply(second, 200, 5);
+  const third = await put(2);
+  reply(third, 200, 6);
+  await w.settled();
+  assert.equal(during.save, "saving");
+  assert.equal(puts.length, 3);
+  assert.equal(third.body.expectedRevision, 5);
+  assert.ok(!changes.slice(0, -1).some(state => state.save === "saved"));
+  assert.equal(w.read().save, "saved");
+});
+
+test("failed-again retry retains the same identity and text; a conflict ends retry", async () => {
+  const { w, edits, puts, put, reply } = controlledSaveWriter();
+  await w.edit("r1", "first", "firstx");
+  const first = await put(0);
+  reply(first, 503);
+  await w.settled();
+  const retry = edits.retrySave();
+  const second = await put(1);
+  assert.deepEqual(second.body, first.body);
+  reply(second, 503);
+  await retry;
+  assert.equal(w.read().save, "failed");
+  assert.match(w.read().message, /unsaved changes/);
+  assert.equal(w.read().revision, 4);
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "firstx");
+  const retryAgain = edits.retrySave();
+  const third = await put(2);
+  assert.deepEqual(third.body, first.body);
+  reply(third, 409);
+  await retryAgain;
+  assert.equal(w.read().save, "conflict");
+  assert.equal(w.read().writable, false);
+  assert.match(w.read().message, /newer script/);
+  await edits.retrySave();
+  assert.equal(puts.length, 3);
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "firstx");
+});
+
+for (const failure of ["lost response", "invalid receipt"]) {
+  test(failure + " replays a committed mutation without advancing the host twice", async () => {
+    const fake = host(), puts = [], ledger = new Map();
+    let revision = 4;
+    const w = createScriptWriter({
+      projectId, head: { document: doc(row("r1", "first")), revision, digest: placementDigest(revision) },
+      headers: {}, newId: (() => { let n = 0; return () => "ledger-" + ++n; })(),
+      request: async (path, init) => {
+        if (init.method !== "PUT") return fake.request(path, init);
+        const body = JSON.parse(init.body);
+        puts.push(body);
+        const previous = ledger.get(body.clientMutationId);
+        if (previous) return { ok: true, status: 200, json: async () => previous };
+        if (body.expectedRevision !== revision) return { ok: false, status: 409 };
+        revision++;
+        ledger.set(body.clientMutationId, { revision, digest: placementDigest(revision) });
+        if (failure === "lost response") throw new Error("Connection lost after commit");
+        return { ok: true, status: 200, json: async () => ({ revision }) };
+      },
+    });
+    await w.edit("r1", "first", "firstx");
+    await w.settled();
+    assert.equal(w.read().save, "failed");
+    assert.equal(w.read().revision, 4);
+    assert.equal(revision, 5);
+    await w.retry();
+    await w.settled();
+    assert.equal(puts.length, 2);
+    assert.deepEqual(puts[1], puts[0]);
+    assert.equal(revision, 5);
+    assert.equal(ledger.size, 1);
+    assert.equal(w.read().revision, 5);
+    assert.equal(w.read().save, "saved");
+    assert.equal(w.read().document.activeDraft.blocks[0].text, "firstx");
+  });
+}
