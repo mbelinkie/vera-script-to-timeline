@@ -773,7 +773,7 @@ export class ProjectDocumentService {
       for (;;) {
         // Text matches are candidate filters; verify the stored digest,
         // typed document identity, exact stamp and actual active visual owner.
-        const result: { rows: RevisionRow[] } = await db.query<RevisionRow>(
+        const result: { rows: readonly RevisionRow[] } = await db.query<RevisionRow>(
           "SELECT " + REVISION_COLUMNS + REVISION_FROM +
             " WHERE r.project_id=$1 AND r.document_id=$2 AND strpos(r.document_json,$3)>0" +
             " AND strpos(r.document_json,$4)>0 AND ($5::bigint IS NULL OR r.revision<$5)" +
