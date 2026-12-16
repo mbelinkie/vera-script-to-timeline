@@ -192,7 +192,9 @@ export default {
             assert.equal(receipt.headerContext?.role, "viewer");
             assert.equal(page.url(), viewerUrl);
             await page.evaluate(() => document.fonts.ready);
-            await panel.locator('[aria-label="Quotes"][data-z42-state="available"]').waitFor({ timeout: 30_000 });
+            // The current account gateway does not expose the local Research catalog.
+            // Require its settled unavailable state, never invent the design's 14 items.
+            await panel.locator('[aria-label="Quotes"][data-z42-state="unavailable"]').waitFor({ timeout: 30_000 });
             await traffic.settled();
             assert.equal(await row.count(), 1);
             assert.equal(await row.getAttribute("data-df-lift"), "z11-row2-role-viewer");
@@ -220,14 +222,11 @@ export default {
             assert.equal(await row.locator("[data-cmt-view-btn]").getAttribute("aria-label"),
               (known ? "Comments, " + comments + " active. " : "Comments, count unavailable. ") + "Opens the sidebar.");
             assert.equal(await row.locator("[data-cxpend]").innerText(), "—");
-            assert.equal(receipt.libraryFootage?.status, "available");
-            const clips = receipt.libraryFootage.cards.length;
-            const quotes = await panel.locator("[data-z42-card]").count();
-            assert.ok(clips > 0 && quotes > 0, "Viewer has the authorized synthetic catalogs");
-            assert.equal(await panel.locator("[data-z41-card]").count(), clips);
-            assert.equal(await row.locator("[data-fpcount]").innerText(), String(quotes + clips));
+            assert.deepEqual(receipt.libraryFootage, { status: "unavailable", projectId: null, cards: null });
+            assert.equal(await panel.locator("[data-z42-card], [data-z41-card]").count(), 0);
+            assert.equal(await row.locator("[data-fpcount]").count(), 0);
             assert.equal(await row.locator("[data-foot-btn]").getAttribute("aria-label"),
-              "Library, " + quotes + " quotes and " + clips + " clips. Closes the library panel.");
+              "Library, count unavailable. Closes the library panel.");
             const controls = await row.locator("button").evaluateAll(buttons => buttons.map(button => ({
               type: button.type, tabIndex: button.tabIndex, unwired: button.hasAttribute("data-z11-unwired"),
               tab: button.hasAttribute("data-z11-tab"), disabled: button.getAttribute("aria-disabled"),

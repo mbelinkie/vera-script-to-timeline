@@ -2446,7 +2446,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "[data-df-lift=\"z11-row2-role-viewer\"]"
       },
-      "note": "Full locked second header row including panel tabs; read-only draft. Seeded /next/ launcher not yet supported by unchanged gate."
+      "note": "Full second header row including panel tabs; real signed-in Viewer seed. Pending: the account gateway lacks the local Research catalog and contributions count has no read route; the app reports unavailable counts rather than fabricating the reference values."
     },
     {
       "id": "s03.dfz-z11-header-row2.stash",
@@ -4030,7 +4030,8 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#z20-script [data-z20-block=\"00bb3079-66f4-51f7-b7da-ae20ba858a4d\"] > [data-z20-mount=\"right\"] > [data-z30-card=\"261b00b0-9449-55fa-ac7d-55eeecf39392:0\"]"
+        "selector": "#z20-script [data-z20-block=\"00bb3079-66f4-51f7-b7da-ae20ba858a4d\"] > [data-z20-mount=\"right\"] > [data-z30-card=\"261b00b0-9449-55fa-ac7d-55eeecf39392:0\"]",
+        "setup": [{ "action": "reveal", "target": { "selector": "#z20-script [data-z20-block=\"00bb3079-66f4-51f7-b7da-ae20ba858a4d\"] > [data-z20-mount=\"right\"] > [data-z30-card=\"261b00b0-9449-55fa-ac7d-55eeecf39392:0\"]" } }]
       },
       "note": "Full saved On Camera card; read-only framing. Preview media unavailable; compact returns belong to Z35. Standalone s03.role-viewer replay uses the same viewport and Viewer controls, then focuses the whole Wide card to reveal it in the scroll pane for design self-capture."
     },
