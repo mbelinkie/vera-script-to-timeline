@@ -61,3 +61,26 @@
 [data-df-family="z68-extras"] label:has(> [data-z68-unwired]):is(:hover, :focus-within)::after {
   display: block;
 }
+
+/* TL1107 r4 item().thumb: the design's actual no-thumbnail branch. The saved
+   clip snapshot carries no verified thumbnail, so never use the sample art. */
+[data-df-family="z68-extras"][data-df-variant] [data-z68-no-thumbnail][data-df-node] {
+  width: 44px;
+  height: 28px;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  border: 1px dashed #8b929e;
+  border-radius: 3px;
+  background: #e4e7eb;
+  box-shadow: none;
+  color: #2b2f36;
+  font: 600 8.5px/1.1 Inter, sans-serif;
+  text-align: center;
+  padding: 0;
+}
+[data-df-family="z68-extras"][data-df-variant] [data-z68-no-thumbnail] > [data-df-node] {
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+}
