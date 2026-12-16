@@ -1,3 +1,4 @@
+/* global setImmediate */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdir, readFile } from "node:fs/promises";
@@ -320,6 +321,19 @@ test("mount only real Z40 slot, preserve card/list and sibling identities across
   assert.deepEqual(f.footage.children, []);
   f.ctx.slots.delete("libraryQuotes");
   assert.equal(mountLibraryQuotes(f.ctx, () => { throw Error("unexpected read"); }), undefined);
+});
+
+test("a script redraw does not wait for the quote reads; the cards still arrive", async () => {
+  const f = fixture();
+  await mountLibraryQuotes(f.ctx, async () => catalog);
+  f.dispose();
+  let release;
+  const read = () => new Promise(resolve => { release = resolve; });
+  assert.equal(mountLibraryQuotes(f.ctx, read), undefined);
+  await new Promise(resolve => setImmediate(resolve));
+  release(catalog);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.list.querySelectorAll("[data-z42-card]").length, 2);
 });
 
 test("denied and stale results never mount; dispose aborts pending request", async () => {

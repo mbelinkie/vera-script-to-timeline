@@ -132,6 +132,8 @@ async function decodePicture(document, blob, signal, current) {
 }
 
 const owners = new WeakSet();
+// Pages that have already made their first quote mount.
+const mounted = new WeakSet();
 
 // Only mount inside Z40's real quote list; never create an alternate sidebar.
 export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
@@ -169,7 +171,7 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
   let proof = "";
   try { proof = ctx.document.defaultView?.localStorage.getItem("vera.authoring.sessionProof") ?? ""; } catch { /* Account mode does not need local storage. */ }
   const request = (path, options) => ctx.document.defaultView.fetch(path, options);
-  return Promise.resolve().then(() => {
+  const reads = Promise.resolve().then(() => {
     if (current()) return read(saved, request, proof, controller.signal, current);
   }).then(async result => {
     if (!current()) return;
@@ -213,4 +215,9 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
     clear();
     if (current()) list.setAttribute("data-z42-state", "unavailable");
   });
+  // Only the first load waits for the quotes. A script redraw must not: it restores scroll
+  // and focus, and draws the next edit, only after every read it waits on has finished.
+  if (mounted.has(ctx)) return;
+  mounted.add(ctx);
+  return reads;
 }
