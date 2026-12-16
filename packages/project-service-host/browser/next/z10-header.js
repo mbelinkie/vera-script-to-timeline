@@ -140,7 +140,7 @@ export function headerGear(host) { return reports.get(host)?.gear; }
 /** Row tooltip listeners must follow the rendered row, including fixture restoration. */
 export function headerRowTips(host) { return reports.get(host)?.tips; }
 
-export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)"), appearanceSettings) {
+export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)"), appearanceSettings, viewFactory) {
   const model = headerModel(receipt);
   let entry = reports.get(host);
   if (!entry) {
@@ -149,6 +149,7 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
     entry.report = createReportController({ document: host.ownerDocument,
       context: () => ({ projectId: entry.receipt.project.projectId, headers: entry.receipt.requestHeaders ?? {} }) });
     reports.set(host, entry);
+    entry.view = viewFactory?.(() => entry.report.state().open);
   }
   entry.receipt = receipt;
   const { report } = entry;
@@ -175,9 +176,11 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
     const viewport = media.matches ? "1024x768" : "1280x800";
     tips.detach();
     report.detach();
+    entry.view?.detach();
     const row = renderHeader(host.ownerDocument, viewport, model);
     host.replaceChildren(row);
     report.attach(host.querySelector('[data-popwrap="report"]'), viewport);
+    entry.view?.attach(host.querySelector('[data-popwrap="vs"]'), viewport);
     gear.attach(host.querySelector('[data-popwrap="settings"]'));
     tips.attach(row, viewport);
   };
@@ -188,6 +191,7 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
     media.removeEventListener("change", render);
     tips.detach();
     report.detach();
+    entry.view?.detach();
     gear.detach();
     host.replaceChildren();
   };
@@ -202,6 +206,7 @@ export function releaseHeader(host) {
   entry?.tips?.detach();
   entry?.gear?.detach();
   entry?.report.dispose();
+  entry?.view?.dispose();
   reports.delete(host);
   host.replaceChildren();
 }

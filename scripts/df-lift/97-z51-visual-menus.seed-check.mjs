@@ -213,7 +213,8 @@ async function occurrenceMenus(next, saved, rowId, waitingId, head) {
   assert.ok(standalone.length, "seed contains a supported standalone card");
   for (const { rowId, id, kind } of standalone) {
     const state = await check(rowId, id, kind);
-    assert.ok(state.items.every(([, action]) => action === "unwired"));
+    assert.ok(state.items.every(([label, action]) => action === "unwired" ||
+      (kind === "Footage" && label === "Trim" && action === "trim")));
     await next.keyboard.press("Escape");
   }
 }

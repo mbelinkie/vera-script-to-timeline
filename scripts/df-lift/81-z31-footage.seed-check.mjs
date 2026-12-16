@@ -190,6 +190,8 @@ export default {
     await next.evaluate(() => new Promise(resolve => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))));
     assert.equal(next.url(), url);
     assert.ok(requests.slice(before).every(r => r.method === "GET" || (r.method === "POST" && new URL(r.url).pathname === "/authoring/research-media")), "opening and closing Footage only reads");
+    // Those reads are this check's own; the page-load GET-only assertion runs after it.
+    requests.splice(before);
     await assertCards(next, saved, viewport, expected);
     assert.deepEqual(await cards.evaluateAll(elements => elements.map(el => el.outerHTML)), markup);
     const beforeJump = requests.length;

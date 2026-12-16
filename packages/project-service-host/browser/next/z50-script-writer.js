@@ -53,6 +53,8 @@ function presentationOf(doc, card) {
 import { captureSelection, selectionAction } from "./z51-selection-model.js";
 
 const typingWindowMs = 1000;
+// Tokens must not collide even if a different writer is attached in this page.
+let historyEpoch = 0;
 const failedSave = "Couldn’t save the script. Your unsaved changes are still here.";
 const conflictSave = "A newer script was saved elsewhere. Your unsaved changes are still here. Reload to see it.";
 
@@ -114,7 +116,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   let queue = Promise.resolve(), pending, nonTypingGeneration = 0;
   const queuedEdits = new Map();
   let saving = null, dirty = false, failure = null, refusal = "", trustedPending = false;
-  let group = null;
+  let group = null, undoEpoch = ++historyEpoch;
+  const historyChanged = () => { undoEpoch = ++historyEpoch; };
   const undo = [], redo = [];
   const send = (path, method, body, signal, timeout = 12_000) => request(path, {
     method, credentials: "same-origin", cache: "no-store", redirect: "error",
@@ -122,7 +125,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
   });
   const read = () => ({
-    document, revision, digest, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
+    document, revision, digest, undoEpoch, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
     save: failure ?? (saving || dirty || pending || trustedPending ? "saving" : "saved"),
     message: failure === "conflict" ? refusal || conflictSave : failure === "failed" ? failedSave : refusal,
     writable: failure !== "conflict",
@@ -136,6 +139,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   };
   const commit = (entry, next) => {
     undo.push(entry);
+    historyChanged();
     redo.length = 0;
     document = next;
     dirty = true;
@@ -145,6 +149,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const swap = (from, to, index) => {
     const entry = from[index];
     from.splice(index);
+    historyChanged();
     to.push({ document, label: entry.label, focus: entry.focus });
     document = preservePresentation(entry.document, document);
     group = null;
@@ -242,6 +247,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return refuse("Presentation save could not be confirmed. Reload the saved script.", true);
       }
       // Already committed by the dedicated endpoint. Never PUT the receipt.
+      historyChanged();
       document = next;
       revision = receipt.revision;
       digest = receipt.digest;
@@ -318,7 +324,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
               !/^sha256:[a-f0-9]{64}$/.test(receipt.digest) || head.revision !== receipt.revision ||
               head.digest !== receipt.digest || head.document?.id !== document.id ||
               head.document.projectId !== projectId) return refuse("Binding could not be confirmed. Reload the saved script.", true);
-          undo.push({ document, label: "Bind verified footage", focus }); redo.length = 0;
+          undo.push({ document, label: "Bind verified footage", focus }); redo.length = 0; historyChanged();
           document = head.document; revision = head.revision; digest = head.digest;
           return { ok: true };
         } catch { return refuse("Binding could not be confirmed. Reload the saved script.", true); }
@@ -376,7 +382,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const removed = before.slice(edit.startOffset, edit.endOffset);
         const label = edit.insertedText === "\n" && !removed ? "Paragraph break"
           : removed === "\n" && !edit.insertedText ? "Remove paragraph break" : "Edit narration";
-        if (merge) { document = next; dirty = true; void save(); }
+        if (merge) { historyChanged(); document = next; dirty = true; void save(); }
         else commit({ document, label, focus: { rowId, offset: edit.startOffset } }, next);
         group = kind ? { kind, rowId, start: edit.startOffset, end: edit.startOffset + edit.insertedText.length, at } : null;
         const row = blockOf(rowId);
@@ -420,6 +426,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         // r36 decision 124: Backspace straight after a Tab split puts the row back exactly.
         if (intent.kind === "join" && top?.split?.rowId === rowId && top.split.after === document) {
           undo.pop();
+          historyChanged();
           document = top.document;
           dirty = true;
           void save();
@@ -502,7 +509,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         commit({ document, label, focus }, next);
         changed();
-        return { ok: true };
+        return { ok: true, undoToken: undoEpoch };
       });
     },
     /**
@@ -546,7 +553,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         commit({ document, label, focus }, next);
         changed();
-        return { ok: true, focus };
+        return { ok: true, focus, undoToken: undoEpoch };
       });
     },
     /** Undo the newest action, or (from the recent-actions menu) every action through the `steps`-th newest. */
@@ -569,6 +576,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           changed();
         }
         return result;
+      });
+    },
+    // A receipt targets only the action that was newest when it was issued.
+    undoAction(token) {
+      return run(async () => {
+        if (!Number.isSafeInteger(token) || token !== undoEpoch || !undo.length || failure === "conflict") return { ok: false };
+        return swap(undo, redo, undo.length - 1);
       });
     },
     redo() {

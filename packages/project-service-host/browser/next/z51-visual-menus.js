@@ -1,3 +1,4 @@
+import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 // DF-51 (#1158): add, change type and delete a visual from S03 r29's menus, as r36
 // carries them. Every menu is r36's one popover ([data-menu-pop], lifted: its box,
 // heading and two item shapes); only its heading and items change (r36 baseVals).
@@ -226,6 +227,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     return { ...trigger, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false) };
   };
   const close = (restore, keepHold = false, leave = true) => {
+    releaseOverlay(document, close);
     if (!open) return;
     const { node, trigger } = open;
     open = null;
@@ -237,6 +239,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   };
   const show = (trigger, menu, keyboard) => {
     close(false, true, false);
+    claimOverlay(document, close);
     if (!trigger.snapshot) onOpen?.();
     const node = renderMenu(document, viewport(), menu);
     node.style.visibility = "hidden";
@@ -253,7 +256,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     const at = trigger.rect ?? trigger.button.getBoundingClientRect();
     open = { trigger, node, at: { left: at.left, top: at.top } };
     if (keyboard) node.querySelector("[role=menuitem]")?.focus({ preventScroll: true });
-    else if (trigger.snapshot) { node.tabIndex = -1; node.focus({ preventScroll: true }); }
+    // A mouse-picked "Change type…" removed the focused item; keep focus inside so arrows still work.
+    else if (trigger.snapshot || !trigger.button?.contains(document.activeElement)) { node.tabIndex = -1; node.focus({ preventScroll: true }); }
   };
   const pick = async (choice, keyboard) => {
     const selected = open;
@@ -334,8 +338,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   // r36 menuKey: arrows, Home and End move between items; Escape closes back to the
   // trigger. Tab leaves the menu and closes it, as a menu does (WAI-ARIA menu button).
   const keydown = (event) => {
-    if (!open || event.isComposing) return;
-    if (event.key === "Escape") { event.preventDefault(); close(true); return; }
+    if (!open || event.isComposing || !(open.node.contains(event.target) || open.trigger.button?.contains(event.target) || open.trigger.snapshot)) return;
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); return; }
     if (event.key === "Tab") { close(false); return; }
     if (!/^(ArrowDown|ArrowUp|Home|End)$/u.test(event.key)) return;
     const items = [...open.node.querySelectorAll("[role=menuitem]")];
