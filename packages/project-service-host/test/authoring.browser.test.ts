@@ -2834,6 +2834,7 @@ describe("browser authoring over the local project service", () => {
       await propose("out", 1);
       expect(await preview.isVisible()).toBe(true);
       await panel.getByRole("button", { name: "Close occurrence footage" }).click();
+      await expect.poll(() => panel.count()).toBe(0);
       const siblingCard = page.locator(`[data-z31-footage][data-z31-row="${sibling.id}"]`);
       await siblingCard.click();
       await expect.poll(() => siblingCard.getAttribute("aria-expanded")).toBe("true");

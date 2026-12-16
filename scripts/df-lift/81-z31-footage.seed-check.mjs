@@ -178,7 +178,7 @@ export default {
         assert.equal(await card.getAttribute("aria-expanded"), "true");
         assert.equal(await panel.locator("[data-occurrence-toggle]").count(), 1);
         await panel.locator("[data-occurrence-preview-close]").click();
-        await panel.waitFor({ state: "hidden" });
+        await panel.waitFor({ state: "detached" });
       } else {
         assert.equal(await next.locator("[data-next-occurrence-footage]:visible").count(), 0);
       }
