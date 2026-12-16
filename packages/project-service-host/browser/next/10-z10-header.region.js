@@ -12,6 +12,7 @@ export default {
     "z10-header-authoring-not-available.generated.css",
     "z10-header.css",
     "highlight-appearance-settings.css",
+    "countdown-settings.css",
     // After the header's own sheets: the panel and tooltip sit inside row 1.
     "z10-report-base.generated.css",
     "z10-report-tip.generated.css",
