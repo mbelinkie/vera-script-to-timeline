@@ -320,7 +320,7 @@ describe("mounted presentation parent controller", () => {
   it("cancels a versioned geometry sample on Done and ignores stale callbacks and delayed capture", () => {
     const { controller, projection, intent, close, publish, stale } = setup();
     controller.capture("blob:synthetic");
-    const group = projection.saved!.groups[0]!, box = group.boxes[0]!;
+    const group = projection.saved!.groups[0]!, box = group.boxes[0];
     controller.viewportCallbacks.onSelect({ kind: "highlight", id: box.id });
     const sample = { phase: "start" as const, pointerId: 1, hit: { kind: "highlight" as const, id: box.id, role: "nw" as const },
       start: { x: 0, y: 0 }, point: { x: 0, y: 0 }, startScreen: { x: 0, y: 0 }, screenPoint: { x: 0, y: 0 }, scale: 1 };
