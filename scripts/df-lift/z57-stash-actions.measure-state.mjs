@@ -1,8 +1,76 @@
-// DF-57: the row actions menu is the live seeded default; the region's own app.setup
-// opens the first row's ⋯. Nothing here stashes: the seeded project stays unchanged.
+import assert from "node:assert/strict";
+import { assertUnique, verifyTemplate } from "./measure-region.mjs";
+import { createSavedCopy, fixture, savedAfter } from "./99-z57-stash-actions.seed-check.mjs";
+
+const prefix = "s03.dfz-z57-stash.";
+// The same seeded occurrence as the locked nrq30 row-menu region.
+const rowId = "6935a008-6127-5892-81f6-f49e614efb86";
+const savedCases = new Set(["saved-row-menu", "saved-row-chooser", "copy-chooser", "saved-row-provenance"]);
+
+export async function prepareSavedRow({ page, context, origin, saved, viewport }) {
+  const { copyId, original } = await createSavedCopy(page, saved);
+  const blocks = original.document.activeDraft.blocks;
+  const index = blocks.findIndex(row => row.id === rowId);
+  assert.ok(index >= 0, "locked row exists in synthetic copy");
+  const section = blocks.slice(0, index).findLast(row => row.type === "section");
+  assert.ok(section?.title, "saved-row provenance requires a real source section");
+  const next = await context.newPage();
+  try {
+    await next.setViewportSize(viewport);
+    await next.goto(origin + "/next/?project=" + copyId + "&z11-state=stash");
+    await next.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+    await next.evaluate(async () => { globalThis.z57Edits = (await import("/next/app.js")).currentEdits; });
+    await next.locator('#z20-script [data-rowmenu="' + rowId + '"]').click();
+    await next.locator('[data-cmt-rm-item="stash"]').click();
+    await savedAfter(next, original.revision);
+    const head = await fixture(page, "/authoring/projects/" + copyId + "/document");
+    assert.equal(head.document.projectId, copyId);
+    assert.equal(head.revision, original.revision + 1);
+    assert.ok(!head.document.activeDraft.blocks.some(row => row.id === rowId));
+    const bundle = head.document.stash.find(item => item.rows.some(row => row.id === rowId));
+    assert.equal(bundle?.originalGap?.sectionId, section.id);
+    assert.deepEqual(bundle.rows.find(row => row.id === rowId), blocks[index]);
+    await next.locator('[data-cmt-stash] [data-more="' + rowId + '"]').waitFor();
+    return { projectId: copyId, saved: head,
+      readSaved: () => fixture(page, "/authoring/projects/" + copyId + "/document") };
+  } finally { await next.close(); }
+}
+
 export const stateHook = {
   matches: region => /^s03\.dfz-z57-/u.test(region.id),
-  plan() {
-    return { query: {}, label: "seeded default, first row's ⋯ open" };
+  plan(region) {
+    if (region.app?.unreachable) return null;
+    if (region.id === "s03.dfz-z57-row-menu.open") return { query: {}, label: "seeded default, first row's ⋯ open" };
+    if (!region.id.startsWith(prefix)) return null;
+    const name = region.id.slice(prefix.length);
+    const savedRow = savedCases.has(name);
+    const chooser = name.endsWith("chooser");
+    const provenance = name === "saved-row-provenance";
+    const trigger = savedRow ? '[data-cmt-stash] [data-more="' + rowId + '"]'
+      : region.app.setup?.find(step => step.action === "focus")?.target.selector;
+    assert.ok(trigger, "missing real Stash trigger: " + name);
+    return {
+      ...(savedRow ? { prepare: prepareSavedRow } : {}),
+      query: { "z11-state": "stash" },
+      label: (savedRow ? "isolated saved-row fixture, " : "seeded Stash, ") + name,
+      async setup({ page }) {
+        if (provenance) return;
+        const control = page.locator(trigger).first();
+        await control.focus();
+        await page.keyboard.press("Enter");
+        if (chooser) await page.locator('[data-smenu] [data-sact="' + (name === "copy-chooser" ? "copy" : "place") + '"]').click();
+      },
+      async verify(args) {
+        if (provenance) {
+          await assertUnique(args.page, region.app.selector, "app");
+          assert.equal(await args.page.locator(region.app.selector).getAttribute("data-r32from"), rowId, "wrong seeded state: saved-row provenance");
+          assert.ok((await args.page.locator(region.app.selector).innerText()).trim());
+        } else {
+          await verifyTemplate({ ...args, selector: region.app.selector,
+            template: chooser ? "z57-place-dialog" : "z57-stash-menu" });
+          if (!chooser && savedRow) assert.equal(await args.page.locator(region.app.selector).getAttribute("data-smenu"), rowId, "wrong seeded state: saved-row menu");
+        }
+      },
+    };
   },
 };
