@@ -223,6 +223,88 @@
       ]
     },
     {
+      "id": "s03.presence-live",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Presence during the row 1 edit",
+      "governing": "s03-r36",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Jonah edits row 1"
+          },
+          "freezeAfterMs": 100
+        }
+      ]
+    },
+    {
+      "id": "s03.presence-reveal",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Full recent edit on keyboard focus",
+      "governing": "s03-r36",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "role": "button",
+            "name": "Jonah edits row 1"
+          }
+        },
+        {
+          "action": "focus",
+          "target": {
+            "selector": "[data-r32pres]"
+          }
+        }
+      ]
+    },
+    {
       "id": "s03.long-title",
       "design": "s03-r36",
       "entry": "default",

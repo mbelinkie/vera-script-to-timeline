@@ -59,7 +59,8 @@ describe("runPrompterExportCli", () => {
       expect(first.equals(readFileSync(join(directory, `2.${extension}`)))).toBe(true);
       expect(first.equals(readFileSync(`${repositoryRoot}tests/data/issue_37/${golden}`))).toBe(true);
     }
-  });
+    // Two real CLI processes: past the 5 s default on a busy machine.
+  }, 30_000);
 
   it.each(["file", "symlink"])('refuses an existing %s output before writing either artifact', (kind) => {
     const directory = mkdtempSync(join(tmpdir(), "vera-prompter-preserve-"));

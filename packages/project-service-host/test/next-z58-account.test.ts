@@ -5,7 +5,7 @@ import { expect, it } from "vitest";
 import { ProjectCommentService } from "@vera/project-documents";
 import type { CommentAnchorV2 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2 } from "@vera/contracts/v2";
-import { accountFixture } from "./account-fixture.js";
+import { accountFixture, isPresenceTicket } from "./account-fixture.js";
 
 const lines = async (locator: { innerText(): Promise<string> }) => (await locator.innerText()).split("\n").filter(Boolean);
 
@@ -78,7 +78,7 @@ async function replyLoop(fault?: "failed" | "rejected") {
       }>();
       page.on("pageerror", error => errors.push(error.message));
       page.on("request", request => {
-        if (request.method() !== "GET") writes.push({ method: request.method(), url: request.url(), body: request.postDataJSON() });
+        if (request.method() !== "GET" && !isPresenceTicket(request, h, "owner")) writes.push({ method: request.method(), url: request.url(), body: request.postDataJSON() });
         const path = new URL(request.url()).pathname;
         if (path !== commentPath && path !== commentPath + "/operations") return;
         trace.set(request, { sequence: trace.size + 1, method: request.method(),

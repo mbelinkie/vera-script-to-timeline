@@ -116,7 +116,7 @@ async function start() {
     const sessionRead = readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
     sessionRead.catch(() => {});
     await styles;
-    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, accountAccess } = await sessionRead;
+    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion, accountAccess } = await sessionRead;
     sessionGet = get;
     await runtime.readRegions(project, get);
     pictures = createCardPictures({ headers: pictureHeaders });
@@ -125,7 +125,7 @@ async function start() {
     commentAccount = createCommentAccountCapability({mode: project.headerContext?.mode, projectId, access: accountAccess, headers: pictureHeaders});
     addEventListener("pagehide", () => commentAccount?.dispose(), {once: true});
     // Only an enrolled local Editor or Producer writes here; account sessions
-    // write through live collaboration, which /next/ does not join yet.
+    // use live collaboration for presence only on this saved snapshot.
     const context = project.headerContext;
     if (context?.role) appearanceSettings = createAppearanceSettings({ projectId, headers: requestHeaders, role: context.role });
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
@@ -152,13 +152,18 @@ async function start() {
       }
     });
     await runtime.loadStateStyles(project);
-    const settled = runtime.mount({ ...project, pictures, requestHeaders, actorId, appearanceSettings, sortTrial, commentAccount, openComment });
+    const settled = runtime.mount({ ...project, pictures, requestHeaders, actorId, membershipVersion, appearanceSettings, sortTrial, commentAccount, openComment });
     savedProject = project;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
     await settled;
     status.textContent = "";
     frame.dataset.state = "ready";
+    // Keep unsaved typing from being lost to a reload or a closed tab.
+    addEventListener("beforeunload", event => {
+      const state = edits.state();
+      if (state && (state.save !== "saved" || (state.restoreLocked && !state.restoreVerified))) event.preventDefault();
+    });
   } catch {
     failProject();
   }
