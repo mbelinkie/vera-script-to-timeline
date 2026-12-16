@@ -240,7 +240,8 @@ export default {
         viewport + " " + label + ": expected " + expected + " ±3px, got " + actual);
       near(expandedGeometry.width, expectedSize.width, "expanded width");
       near(expandedGeometry.height, expectedSize.height, "expanded height");
-      assert.ok(expandedGeometry.transcriptHeight >= 100, "expanded trim height is allocated to the transcript");
+      assert.ok(expandedGeometry.transcriptHeight >= 100,
+        viewport + " expanded trim height is allocated to the transcript: " + JSON.stringify(expandedGeometry));
       near(expandedGeometry.stageHeight, expandedGeometry.stageWidth * 9 / 16, "expanded video height");
       near(collapsedGeometry.width, expectedSize.width, "collapsed width");
       assert.equal(collapsedGeometry.transcriptHeight, 0, "collapsed transcript takes no space");
