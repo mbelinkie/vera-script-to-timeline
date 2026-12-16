@@ -66,7 +66,10 @@ export function wireRowTips({ document, host, row, viewport }) {
     control.setAttribute("aria-describedby", tip.id);
     shown = { control, tip };
   }
-  const target = event => event.target.closest?.("[data-gear], " + unwired);
+  const target = event => {
+    const control = event.target.closest?.("[data-gear], " + unwired);
+    return control?.matches("[data-gear]") || control?.getAttribute("aria-disabled") === "true" ? control : null;
+  };
   const handlers = {
     mouseover(event) {
       const control = target(event);
