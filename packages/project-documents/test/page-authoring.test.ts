@@ -42,7 +42,7 @@ it("validates saved active occurrence tuples, not a hash or textual candidate al
 }, 30_000);
 
 it("round trips exact local capture identity and framing through the saved document service", async () => {
-  const { service, owner, db } = await harness();
+  const { service, owner, viewer, auth, db } = await harness();
   try {
     const projectId = randomUUID();
     const document = documentFor(projectId);
@@ -106,6 +106,10 @@ it("round trips exact local capture identity and framing through the saved docum
     deleted.activeDraft.blocks.shift();
     await service.putDocument(projectId, owner, { expectedRevision: 2, clientMutationId: randomUUID(), document: deleted });
     const absent = await service.getDocument(projectId, owner);
+    await auth.changeMembership(projectId, owner, viewer.principalId, "viewer");
+    await expect(service.putDocument(projectId, viewer, {
+      expectedRevision: 3, clientMutationId: randomUUID(), document: edited,
+    })).rejects.toMatchObject({ status: 403 });
     const wrongOwner = structuredClone(edited);
     wrongOwner.activeDraft.blocks[0]!.id = randomUUID();
     await expect(service.putDocument(projectId, owner, {

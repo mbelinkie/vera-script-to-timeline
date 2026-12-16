@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { PNG } from "pngjs";
 import { expect, it, vi } from "vitest";
 import { createPage } from "@vera/contracts/page-revision";
+import { ProjectCollaborationService } from "@vera/project-collaboration";
 import type { LeaseAssignment, LeaseProof, PublicPageCaptureProvenanceV1, StagedObjectDescriptor } from "@vera/contracts";
 import type { DocumentView, PageForwardCommand } from "@vera/project-documents";
 import { applyPublicCaptureMigration, CAPTURE_PROFILE_V2, CapabilitySigner, CaptureService,
@@ -400,5 +401,42 @@ it("acquires, previews and places a local URL, then explicitly switches recaptur
     expect((await readPinnedLocalCapture(service, identity(restored), ref, h.actors.editor!)).equals(first.bytes)).toBe(true);
     expect((await readPinnedLocalCapture(service, identity(afterSecond), ref, h.actors.editor!)).equals(second.bytes)).toBe(true);
     await reload(restored);
+    // The ordinary editor history path writes a document snapshot, not a
+    // Page-specific command. Exercise that same HTTP boundary for deletion Undo.
+    const deletedDocument = structuredClone(restored.document);
+    deletedDocument.activeDraft.blocks = deletedDocument.activeDraft.blocks.filter(
+      row => row.type !== "visual_only" || row.payload.payloadId !== occurrenceId);
+    const put = async (who: string, document: ScriptDocumentV2, expectedRevision: number, clientMutationId = randomUUID()) => {
+      // Account writes require the actual acknowledged live head, including
+      // when no browser is connected. A viewer open cannot acquire a lease.
+      const collaboration = new ProjectCollaborationService(h.pool, h.auth, h.documents);
+      try {
+        const { status } = await collaboration.open(h.projectId, h.actors.viewer!);
+        return await h.request(base, who, { method: "PUT", headers: { "content-type": "application/json",
+          "x-vera-write-session": writeSessionId }, body: JSON.stringify({ document, expectedRevision, clientMutationId,
+          liveHead: { digest: status.documentDigest, liveSequence: status.liveSequence } }) });
+      } finally { await collaboration.close(); }
+    };
+    expect((await put("editor", deletedDocument, restored.revision)).status).toBe(200);
+    const deleted = await saved();
+    expect(deleted.document).toEqual(deletedDocument);
+    expect((await put("viewer", restored.document, deleted.revision)).status).toBe(403);
+    expect((await put("editor", restored.document, restored.revision)).status).toBe(409);
+    const forged = structuredClone(restored.document);
+    const forgedRow = forged.activeDraft.blocks.find(
+      row => row.type === "visual_only" && row.payload.payloadId === occurrenceId)!;
+    forgedRow.id = randomUUID();
+    const refused = await put("editor", forged, deleted.revision);
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ operationCode: "PAGE_COMMAND_REQUIRED" });
+    expect(await saved()).toEqual(deleted);
+    const restoreMutation = randomUUID();
+    expect((await put("editor", restored.document, deleted.revision, restoreMutation)).status).toBe(200);
+    const deletionUndo = await saved();
+    expect(deletionUndo.document).toEqual(restored.document);
+    expect((await put("editor", restored.document, deleted.revision, restoreMutation)).status).toBe(200);
+    expect(await saved()).toEqual(deletionUndo);
+    await reload(deletionUndo);
+    expect((await readPinnedLocalCapture(service, identity(deletionUndo), ref, h.actors.editor!)).equals(first.bytes)).toBe(true);
   } finally { await h.stop(); }
 }, 120_000);
