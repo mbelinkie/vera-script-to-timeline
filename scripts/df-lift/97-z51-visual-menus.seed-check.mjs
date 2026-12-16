@@ -170,6 +170,116 @@ async function firstClickAfterTyping(next, row, trigger, head, { label, timing, 
   }
 }
 
+// An actual Delete click occurs while the typing PUT is held. Dismissing the
+// menu is not cancellation of that committed pick; the saved document is the oracle.
+async function pickDuringSave(next, row, trigger, head, { dismiss, fail = false }) {
+  const before = await head();
+  const slotId = row.primaryVisualSequence.slots[0].id;
+  const suffix = " z51slowpick";
+  const url = `**/authoring/projects/${before.document.projectId}/document`;
+  const prose = next.locator(`[data-prose="${row.id}"]`);
+  const rowOf = doc => doc.activeDraft.blocks.find(b => b.id === row.id);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const puts = [], deletes = [];
+  const handler = async route => {
+    if (route.request().method() !== "PUT") return route.continue();
+    puts.push(route.request().postDataJSON());
+    if (puts.length === 1) {
+      await gate;
+      if (fail) return route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+    }
+    return route.continue();
+  };
+  const onRequest = request => {
+    if (request.method() === "POST" && request.url().endsWith("/authoring/command") &&
+        request.postDataJSON()?.command?.kind === "delete_visual") deletes.push(request.postDataJSON());
+  };
+  const state = () => next.evaluate(async () => (await import("/next/app.js")).currentEdits());
+  const remounted = () => waitForAsync(next, async () => {
+    const app = await import("/next/app.js");
+    return app.currentProject()?.head.document === app.currentEdits().document;
+  }, null, { timeout: 15_000 });
+  await next.route(url, handler);
+  next.on("request", onRequest);
+  try {
+    await trigger.scrollIntoViewIfNeeded();
+    await prose.evaluate(async el => {
+      el.focus({ preventScroll: true });
+      (await import("/next/z50-typing.js")).placeCaret(el, el.textContent.length);
+    });
+    const pending = next.waitForRequest(req => req.method() === "PUT" &&
+      req.url().endsWith(`/authoring/projects/${before.document.projectId}/document`), { timeout: 15_000 });
+    await next.keyboard.insertText(suffix);
+    const typed = (await pending).postDataJSON().document;
+    assert.equal(rowOf(typed).text, row.text + suffix);
+    await trigger.scrollIntoViewIfNeeded();
+    const box = await trigger.boundingBox();
+    assert.ok(box);
+    await next.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await next.locator(menu).waitFor({ state: "visible" });
+    assert.equal((await shown(next)).label, "Still Image actions");
+    await next.locator(menu + ' [data-z51-action="delete"]').click();
+    assert.equal((await state()).save, "saving");
+    assert.equal(deletes.length, 0);
+    assert.equal(await next.locator(menu).count(), 1);
+    if (dismiss === "scroll") {
+      await next.evaluate(() => {
+        const scroller = document.getElementById("next-page-scroller");
+        scroller.scrollTop += scroller.scrollTop > 40 ? -40 : 40;
+      });
+    } else await next.mouse.click(5, 5);
+    await next.locator(menu).waitFor({ state: "detached" });
+    assert.equal((await state()).save, "saving");
+    assert.deepEqual((await head()).document, before.document);
+    release();
+    if (fail) {
+      await next.waitForFunction(() => document.getElementById("next-frame").dataset.save === "failed");
+      // Blur refresh completes only after the pick releases its own hold.
+      await remounted();
+      const failed = await state();
+      assert.equal(failed.save, "failed");
+      assert.match(failed.message, /Couldn.t save the script/u);
+      assert.equal(await next.locator("#next-status").textContent(), failed.message);
+      assert.deepEqual(failed.undo, [{ label: "Edit narration" }]);
+      assert.equal(deletes.length, 0);
+      assert.equal(puts.length, 1, "no implicit retry of the failed PUT");
+      assert.equal(await next.locator('[data-cmt-toast]').count(), 0);
+      assert.deepEqual(await head(), before);
+    } else {
+      await waitForAsync(next, async ({ rowId, slotId, text }) => {
+        const state = (await import("/next/app.js")).currentEdits();
+        const row = state.document.activeDraft.blocks.find(b => b.id === rowId);
+        return state.save === "saved" && row.text === text &&
+          !row.primaryVisualSequence.slots.some(slot => slot.id === slotId);
+      }, { rowId: row.id, slotId, text: row.text + suffix }, { timeout: 15_000 });
+      await remounted();
+      assert.equal(deletes.length, 1);
+      assert.deepEqual(deletes[0].command, { kind: "delete_visual", blockId: row.id, slotId });
+      assert.equal(deletes[0].expectedSequenceVersion, rowOf(typed).primaryVisualSequence.version);
+      assert.deepEqual(deletes[0].document, typed);
+      const saved = await head();
+      assert.equal(rowOf(saved.document).text, row.text + suffix);
+      assert.ok(!rowOf(saved.document).primaryVisualSequence.slots.some(slot => slot.id === slotId));
+      assert.deepEqual(saved.document, (await state()).document);
+      assert.equal(puts.length, 2, "typing and exactly one Delete PUT");
+      assert.deepEqual((await state()).undo, [{ label: "Edit narration" }, { label: "Delete Still Image" }]);
+      assert.equal(await undoTitle(next), "Undo Delete Still Image (Cmd/Ctrl+Z)");
+      await act(next, () => next.keyboard.press("ControlOrMeta+z"));
+      await remounted();
+      assert.deepEqual((await head()).document, typed);
+      await act(next, () => next.keyboard.press("ControlOrMeta+z"));
+      await remounted();
+      assert.deepEqual((await head()).document, before.document);
+      assert.equal(await undoTitle(next), "Nothing to undo in this session");
+    }
+  } finally {
+    release();
+    next.off("request", onRequest);
+    await next.unroute(url, handler);
+  }
+}
+
 function standaloneCards(saved) {
   const cards = [];
   for (const row of saved.document.activeDraft.blocks.filter(b => b.type === "visual_only" && b.state !== "excluded")) {
@@ -438,6 +548,16 @@ export default {
         action: () => next.locator(menu + ' [data-z51-action="add:placeholder"]').click() });
       await firstClickAfterTyping(next, row, trigger, head, { label: "Still Image actions", timing: "held", close: "cancel" });
       assert.deepEqual((await head()).document, original.document);
+      await pickDuringSave(next, row, trigger, head, { dismiss: size.width === 1280 ? "outside" : "scroll" });
+      await pickDuringSave(next, row, trigger, head, { dismiss: "outside", fail: true });
+      // A failed PUT stays unsaved, by design. Reload only this disposable copy
+      // after verifying no mutation reached the host.
+      const discard = dialog => dialog.accept();
+      next.on("dialog", discard);
+      try { await next.reload(); } finally { next.off("dialog", discard); }
+      await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+      assert.deepEqual((await head()).document, original.document);
+      await next.evaluate(async () => { globalThis.z51Edits = (await import("/next/app.js")).currentEdits; });
     }
     await next.setViewportSize({ width: 1280, height: 800 });
 

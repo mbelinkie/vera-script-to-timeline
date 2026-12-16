@@ -488,7 +488,8 @@ test("optimistic capture refuses an intervening queued non-typing action", async
 // Minimal DOM contract: exercise the actual menu owner without launching a browser.
 function mountMenuFixture(savedDocument, controls = [], { withFootage = false } = {}) {
   const listeners = new Map(), calls = [], footageCalls = [];
-  let active;
+  let active, holds = 0;
+  const holdEvents = [];
   class Element {
     constructor(tag, text) { this.tag = tag; this.text = text; this.attrs = {}; this.children = []; this.style = {}; this.scrollHeight = 200; }
     setAttribute(k, v) { this.attrs[k] = v; }
@@ -545,12 +546,23 @@ function mountMenuFixture(savedDocument, controls = [], { withFootage = false } 
     } else rowNode.append(button);
     return button;
   });
-  const edits = { writable: true, state: () => ({ document: savedDocument, writable: edits.writable, save: "saved" }),
-    leave() {}, settled: async () => {}, holdBlurRefresh: () => () => {}, visual: (...args) => calls.push(args) };
+  const edits = { writable: true, savedDocument, save: "saved",
+    state: () => ({ document: edits.savedDocument, writable: edits.writable, save: edits.save }),
+    leave() {}, settled: async () => {}, holdBlurRefresh: () => {
+      holds++;
+      holdEvents.push("hold");
+      let released = false;
+      return () => {
+        assert.equal(released, false, "each hold released once");
+        released = true;
+        holds--;
+        holdEvents.push("release");
+      };
+    }, visual: (...args) => { holdEvents.push("visual:" + holds); calls.push(args); } };
   if (withFootage) edits.openFootage = (...args) => footageCalls.push(args);
   const owner = mountVisualMenus({ root, frame, edits, savedDocument, viewport: () => "1280x800" });
   return { owner, frame, scroller, edits, buttons, listeners, calls, footageCalls,
-    get active() { return active; }, Element };
+    get active() { return active; }, get holds() { return holds; }, holdEvents, Element };
 }
 
 test("excluded row card and add triggers remain unwired while active cards open", () => {
@@ -635,6 +647,132 @@ test("standalone menus require an actual action; eligible Trim and narrated menu
     assert.ok(frame.children[0].querySelectorAll("[role=menuitem]").every(n => !n.hasAttribute("data-z51-action")));
     assert.deepEqual(calls, []);
   } finally { owner(); }
+});
+
+// A real mounted pick waits for an independently controlled prior save.
+function pendingMenu(t, action = "delete") {
+  const prior = globalThis.CSS;
+  globalThis.CSS = { escape: value => value };
+  const fixture = mountMenuFixture(document, [{ rowId: "r1", id: "s1" }]);
+  const { owner, frame, buttons: [button], listeners, edits, Element } = fixture;
+  let settle;
+  const gate = new Promise(resolve => { settle = resolve; });
+  edits.save = "saving";
+  edits.settled = () => gate;
+  const click = target => listeners.get("click")({ target, detail: 1 });
+  click(button);
+  const item = frame.children[0].querySelector("[data-z51-action=" + action + "]");
+  assert.ok(item);
+  click(item);
+  t.after(() => { owner(); if (prior === undefined) delete globalThis.CSS; else globalThis.CSS = prior; });
+  return Object.assign(fixture, {
+    button, item, click,
+    outside() {
+      const target = new Element("outside");
+      listeners.get("pointerdown")({ target, isPrimary: true, button: 0, pointerId: 1, preventDefault() {} });
+      click(target);
+    },
+    scroll() {
+      button.getBoundingClientRect = () => ({ left: 700, right: 730, top: 160, bottom: 184 });
+      listeners.get("scroll")({ target: fixture.scroller });
+    },
+    async finish(save = "saved") {
+      edits.save = save;
+      settle();
+      await gate;
+      await Promise.resolve();
+    },
+  });
+}
+
+const deleteCall = ["r1", { kind: "delete_visual", blockId: "r1", slotId: "s1" }, "Delete Placeholder"];
+
+for (const dismiss of ["outside", "scroll"]) test("committed Delete survives " + dismiss + " while a save settles", async t => {
+  const f = pendingMenu(t);
+  f.click(f.item); // a second click on the same pick cannot queue a duplicate
+  assert.deepEqual(f.calls, []);
+  f[dismiss]();
+  assert.equal(f.frame.children.length, 0);
+  const heldWhileDismissed = f.holds;
+  f.click(f.button); // a second menu cannot queue another pick during settlement
+  assert.equal(f.frame.children.length, 0);
+  await f.finish();
+  assert.deepEqual(f.calls, [[...deleteCall, undefined]]);
+  assert.ok(heldWhileDismissed > 0, "dismissal must not release the committed pick hold");
+  assert.ok(f.holdEvents.some(e => /^visual:[1-9]/u.test(e)), "queue before releasing the final hold");
+  assert.equal(f.holds, 0);
+  assert.equal(f.frame.children.length, 0);
+});
+
+test("normal slow Delete dispatches once with its original focus target", async t => {
+  const f = pendingMenu(t);
+  f.click(f.item);
+  await f.finish();
+  assert.deepEqual(f.calls, [[...deleteCall, { selector: '#z20-script [data-rowid="r1"] [data-addvisual="r1"]' }]]);
+  assert.equal(f.holds, 0);
+  assert.equal(f.frame.children.length, 0);
+});
+
+for (const save of ["failed", "conflict"]) test("prior " + save + " save does not dispatch or retry Delete", async t => {
+  const f = pendingMenu(t);
+  // Failed remains writable in the real writer; conflict does not.
+  f.edits.writable = save !== "conflict";
+  await f.finish(save);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.edits.save, save);
+  assert.equal(f.holds, 0);
+  assert.equal(f.frame.children.length, 0);
+});
+
+for (const [name, change] of [
+  ["different document", f => { f.edits.savedDocument = { ...document, id: "other" }; }],
+  ["different project", f => { f.edits.savedDocument = { ...document, projectId: "other" }; }],
+  ["missing occurrence", f => { f.edits.savedDocument = withRow({ ...row, primaryVisualSequence: { slots: [] } }, document); }],
+  ["changed kind", f => { f.edits.savedDocument = withRow({ ...row, primaryVisualSequence: { slots: [
+    { ...row.primaryVisualSequence.slots[0], payload: { kind: "on_camera" } },
+  ] } }, document); }],
+  ["excluded row", f => { f.edits.savedDocument = withRow({ ...row, state: "excluded" }, document); }],
+  ["read-only", f => { f.edits.writable = false; }],
+]) test("dismissed Delete refuses " + name + " at settlement", async t => {
+  const f = pendingMenu(t);
+  f.outside();
+  change(f);
+  await f.finish();
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.holds, 0);
+});
+
+test("disposing a pending committed pick releases every hold and prevents dispatch", async t => {
+  const f = pendingMenu(t);
+  f.outside();
+  const held = f.holds;
+  f.owner();
+  assert.equal(f.holds, 0);
+  await f.finish();
+  assert.ok(held > 0);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.frame.children.length, 0);
+  assert.equal(f.holds, 0);
+});
+
+test("dismissed Change type navigation never reopens a submenu", async t => {
+  const f = pendingMenu(t, "type");
+  f.outside();
+  assert.equal(f.holds, 0, "navigation is cancelable immediately");
+  await f.finish();
+  assert.equal(f.frame.children.length, 0);
+  assert.deepEqual(f.calls, []);
+});
+
+test("canceling slow navigation permits a fresh committed pick", async t => {
+  const f = pendingMenu(t, "type");
+  f.outside();
+  f.click(f.button);
+  f.click(f.frame.children[0].querySelector("[data-z51-action=delete]"));
+  await f.finish();
+  assert.deepEqual(f.calls, [[...deleteCall, { selector: '#z20-script [data-rowid="r1"] [data-addvisual="r1"]' }]]);
+  assert.equal(f.holds, 0);
+  assert.equal(f.frame.children.length, 0);
 });
 
 test("one menu owner keeps the detached selection rect and dispatches only guarded picks", () => {
