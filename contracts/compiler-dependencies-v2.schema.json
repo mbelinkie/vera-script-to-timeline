@@ -1101,6 +1101,13 @@
         }
       }
     },
+    "SelectedPageIdentityV2": {
+      "description": "Exact independently verified saved Page identity, not merely equal raster bytes.",
+      "oneOf": [
+        { "$ref": "script-document-v2.schema.json#/$defs/LocalPageCaptureIdentityV2" },
+        { "$ref": "script-document-v2.schema.json#/$defs/ResearchPageRevisionSourceV2" }
+      ]
+    },
     "OccurrenceMediaResolutionV2": {
       "type": "object",
       "additionalProperties": false,
@@ -1124,6 +1131,9 @@
         },
         "mediaReferenceId": {
           "$ref": "#/$defs/EntityId"
+        },
+        "selectedPage": {
+          "$ref": "#/$defs/SelectedPageIdentityV2"
         },
         "sourceSnapshot": {
           "type": "object",
@@ -1585,6 +1595,9 @@
             "verified_reuse",
             "derived_cfr"
           ]
+        },
+        "selectedPage": {
+          "$ref": "#/$defs/SelectedPageIdentityV2"
         },
         "originalSource": {
           "type": "object",

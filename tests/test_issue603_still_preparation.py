@@ -46,8 +46,9 @@ _STILL_FIXTURE = (
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("pinned_page", [False, True])
 def test_normal_prep_media_binds_selected_project_local_png(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pinned_page: bool
 ) -> None:
     fixture = json.loads(_STILL_FIXTURE.read_bytes())
     document = fixture["document"]
@@ -73,6 +74,40 @@ def test_normal_prep_media_binds_selected_project_local_png(
         owner=original_descriptor["owner"],
         mediaReferenceId=original_descriptor["mediaReferenceId"],
     )
+    if pinned_page:
+        payload = document["activeDraft"]["blocks"][0]["payload"]
+        page = {
+            "kind": "research_page_revision",
+            "researchProjectId": document["projectId"],
+            "sourceId": descriptor["mediaReferenceId"],
+            "pageId": "00000000-0000-4000-8000-000000006034",
+            "revision": 1,
+            "revisionHash": "sha256:" + "a" * 64,
+            "captureId": "00000000-0000-4000-8000-000000006035",
+            "rasterDigest": file_hash(source),
+            "width": facts.width,
+            "height": facts.height,
+        }
+        payload.update(
+            pictureKind="capture",
+            source=page,
+            pageFraming={
+                "startPercent": 0,
+                "endPercent": 100,
+                "target": {"kind": "auto"},
+            },
+            pagePin={
+                "schema": "vera.page-placement-pin.v1",
+                "placementId": payload["payloadId"],
+                "pageId": page["pageId"],
+                "revision": page["revision"],
+                "revisionHash": page["revisionHash"],
+                "captureId": page["captureId"],
+                "placementVersion": 1,
+                "cuedGroupIds": [],
+            },
+        )
+        descriptor["selectedPage"] = page
     dependencies["occurrenceResolutions"] = [descriptor]
     dependencies["preparedMedia"] = []
 
@@ -115,6 +150,15 @@ def test_normal_prep_media_binds_selected_project_local_png(
     receipt = json.loads(Path(preparation_paths[key]).read_bytes())
     assert receipt["binding"] == prepared_dependencies["preparedMedia"][0]
     assert receipt["stillEvidence"]["strictPng"]["decodedFrameCount"] == 1
+    if pinned_page:
+        assert receipt["inputs"]["selectedPage"] == descriptor["selectedPage"]
+        assert receipt["binding"]["selectedPage"] == descriptor["selectedPage"]
+        receipt_path = Path(preparation_paths[key])
+        assert key in _validate_receipt_path(receipt_path, prepared_descriptor)
+        wrong = dict(prepared_descriptor)
+        wrong["selectedPage"] = {**descriptor["selectedPage"], "revision": 2}
+        with pytest.raises(V2PackageError, match="input mapping is stale"):
+            _validate_receipt_path(receipt_path, wrong)
 
     manifest = prep_media_inputs.read_json_object(
         prepared / "compiler-dependencies.json"
@@ -130,6 +174,9 @@ def test_normal_prep_media_binds_selected_project_local_png(
         ).result["manifest"]["sources"]
         if item["preparationRequirementKey"] == key
     )
+    if pinned_page:
+        assert compiled_source["selectedPage"] == descriptor["selectedPage"]
+        assert compiled_source["originalHash"] == file_hash(source)
     assert output_media[f"source:{compiled_source['id']}"] == str(source)
     assert output_media[f"original:{compiled_source['id']}"] == str(source)
     assert output_media["event:unrelated"] == media_paths["event:unrelated"]
