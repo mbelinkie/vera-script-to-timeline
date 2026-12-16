@@ -107,7 +107,7 @@ export function placeCaret(prose, offset) {
  * region from a document; `restore()` then returns focus where it belongs.
  */
 export function createEdits({ document, status, remount }) {
-  let writer = null, typedSinceMount = false, remounting = Promise.resolve();
+  let writer = null, typedSinceMount = false, remounting = Promise.resolve(), composing = false, redraws = 0;
   const listeners = new Set(), receiptListeners = new Set();
   let retainedInput = "";
   let receiptSequence = 0;
@@ -215,6 +215,7 @@ export function createEdits({ document, status, remount }) {
     pendingBlur = null;
     blurHolds.clear();
     restoreTyping = undefined;
+    redraws++;
     remounting = remounting.catch(() => undefined).then(async () => {
       const handoff = writing;
       await handoff?.composition?.promise;
@@ -245,7 +246,7 @@ export function createEdits({ document, status, remount }) {
       });
       handoff?.sink?.remove();
       if (handoff) handoff.sink = null;
-    });
+    }).finally(() => { redraws--; });
     typedSinceMount = false;
     return remounting;
   };
@@ -256,7 +257,7 @@ export function createEdits({ document, status, remount }) {
     if (!pending) return;
     await writer.settled();
     if (pending !== pendingBlur || writing || blurHolds.size || footage || editableProse(document.activeElement) ||
-        selectionControl(document.activeElement)) return;
+        selectionControl(document.activeElement) || writer.read().restoreLocked) return;
     pendingBlur = null;
     if (typedSinceMount) {
       const focus = pending.focus;
@@ -316,6 +317,12 @@ export function createEdits({ document, status, remount }) {
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     subscribeReceipt(listener) { receiptListeners.add(listener); return () => receiptListeners.delete(listener); },
     changed: notify,
+    composition(active) { composing = active; },
+    beginRestore(basis, token) {
+      return !composing && !redraws && !!writer?.beginRestore(basis, token);
+    },
+    releaseRestore(token) { return writer?.releaseRestore(token) ?? false; },
+    completeRestore(token) { return writer?.completeRestore(token) ?? false; },
     get footage() { return footage; },
     closeFootage() { footage = null; },
     async openFootage(card, trim = false) {
@@ -342,6 +349,7 @@ export function createEdits({ document, status, remount }) {
     },
     /** Run one typed change of a row's text through the queue. */
     async type(rowId, before, after) {
+      if (!writer || writer.read().restoreLocked) return { ok: false };
       typedSinceMount = true;
       const owner = writer;
       const result = await owner.edit(rowId, before, after, { typing: true });
@@ -386,7 +394,7 @@ export function createEdits({ document, status, remount }) {
     },
     /** Tab, Backspace at a row's start, or a paste of several rows: redraw and put the caret where r36 does. */
     structural(rowId, intent) {
-      if (!writer) return Promise.resolve({ ok: false });
+      if (!writer || writer.read().restoreLocked) return Promise.resolve({ ok: false });
       return runWriting(rowId, async owner => {
         typedSinceMount = true;
         const result = await owner.structural(rowId, intent);
@@ -396,7 +404,7 @@ export function createEdits({ document, status, remount }) {
     },
     /** A whole-row action (DF-57): redraw every region, then focus `after`. */
     async action(command, label, { undoFocus = null, after = null } = {}) {
-      if (!writer) return { ok: false };
+      if (!writer || writer.read().restoreLocked) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
       const result = await owner.action(command, label, undoFocus, after);
       if (owner !== writer) return result;
@@ -421,7 +429,7 @@ export function createEdits({ document, status, remount }) {
      * puts the bracket back where it was saved.
      */
     async visual(rowId, command, label, focus) {
-      if (!writer) return { ok: false };
+      if (!writer || writer.read().restoreLocked) return { ok: false };
       // A menu pick is already queued for its own authoritative redraw.
       pendingBlur = null;
       const owner = writer, sequence = ++receiptSequence;
@@ -582,9 +590,10 @@ export function mountTyping(root, edits, footer) {
     const prose = editableProse(event.target);
     if (prose && !composing && !event.isComposing && edits.writable) flush(prose);
   };
-  const compositionstart = () => { composing = true; };
+  const compositionstart = () => { composing = true; edits.composition(true); };
   const compositionend = (event) => {
     composing = false;
+    edits.composition(false);
     const prose = editableProse(event.target);
     if (prose && edits.writable) flush(prose);
   };
@@ -592,6 +601,7 @@ export function mountTyping(root, edits, footer) {
     const prose = editableProse(event.target);
     if (event.defaultPrevented || event.isComposing || composing) return;
     if (prose && event.key === "Escape") { event.preventDefault(); prose.blur(); return; }
+    if (prose && !edits.writable && ["Tab", "Backspace", "Delete", "Enter"].includes(event.key)) { event.preventDefault(); return; }
     const plain = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !event.isComposing && !composing;
     const range = prose && plain && (event.key === "Tab" || event.key === "Backspace") ? selectionOffsets(prose, document.getSelection()) : null;
     if (range && event.key === "Tab") {
@@ -631,6 +641,7 @@ export function mountTyping(root, edits, footer) {
   for (const [name, listener] of Object.entries(listeners)) root.addEventListener(name, listener);
   return () => {
     edits.onTypingUndo(undefined);
+    edits.composition(false);
     for (const [name, listener] of Object.entries(listeners)) root.removeEventListener(name, listener);
     note.remove();
   };
