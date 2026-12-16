@@ -12,6 +12,8 @@ import { captureSelection, selectionAction } from "./z51-selection-model.js";
 
 const typingWindowMs = 1000;
 const saveRetryMs = 1000;
+// Tokens must not collide even if a different writer is attached in this page.
+let historyEpoch = 0;
 const failedSave = "Couldn’t save the script. Your unsaved changes are still here.";
 const conflictSave = "A newer script was saved elsewhere. Your unsaved changes are still here. Reload to see it.";
 
@@ -74,7 +76,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   let queue = Promise.resolve(), pending, nonTypingGeneration = 0;
   const queuedEdits = new Map();
   let saving = null, dirty = false, failure = null, refusal = "";
-  let group = null;
+  let group = null, undoEpoch = ++historyEpoch;
+  const historyChanged = () => { undoEpoch = ++historyEpoch; };
   let retryTimer = null, retryUsed = false, disposed = false;
   const undo = [], redo = [];
   const send = (path, method, body) => request(path, {
@@ -83,7 +86,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     signal: AbortSignal.timeout(12_000),
   });
   const read = () => ({
-    document, revision, digest, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
+    document, revision, digest, undoEpoch, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
     save: failure ?? (saving || dirty || pending ? "saving" : "saved"),
     message: failure === "conflict" ? conflictSave : failure === "failed" ? failedSave : refusal,
     writable: !disposed && failure !== "conflict",
@@ -98,6 +101,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   };
   const commit = (entry, next) => {
     undo.push(entry);
+    historyChanged();
     redo.length = 0;
     document = next;
     dirty = true;
@@ -107,6 +111,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const swap = (from, to, index) => {
     const entry = from[index];
     from.splice(index);
+    historyChanged();
     to.push({ document, label: entry.label, focus: entry.focus });
     document = entry.document;
     group = null;
@@ -211,7 +216,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         const removed = before.slice(edit.startOffset, edit.endOffset);
         const label = edit.insertedText === "\n" && !removed ? "Paragraph break"
           : removed === "\n" && !edit.insertedText ? "Remove paragraph break" : "Edit narration";
-        if (merge) { document = next; dirty = true; void save(); }
+        if (merge) { historyChanged(); document = next; dirty = true; void save(); }
         else commit({ document, label, focus: { rowId, offset: edit.startOffset } }, next);
         const row = blockOf(rowId);
         group = kind && !cleared && row.type === "narration" ? { kind, rowId, start: edit.startOffset, end: edit.startOffset + edit.insertedText.length, at } : null;
@@ -255,6 +260,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         // r36 decision 124: Backspace straight after a Tab split puts the row back exactly.
         if (intent.kind === "join" && top?.split?.rowId === rowId && top.split.after === document) {
           undo.pop();
+          historyChanged();
           document = top.document;
           dirty = true;
           void save();
@@ -337,7 +343,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         commit({ document, label, focus }, next);
         changed();
-        return { ok: true };
+        return { ok: true, undoToken: undoEpoch };
       });
     },
     /**
@@ -381,7 +387,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         }
         commit({ document, label, focus }, next);
         changed();
-        return { ok: true, focus };
+        return { ok: true, focus, undoToken: undoEpoch };
       });
     },
     /** Undo the newest action, or (from the recent-actions menu) every action through the `steps`-th newest. */
@@ -391,6 +397,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (index < 0 || steps < 1 || disposed || failure === "conflict") return { ok: false };
         // r36 undoThrough: one Redo step returns to now, named for the action picked.
         return swap(undo, redo, index);
+      });
+    },
+    // A receipt targets only the action that was newest when it was issued.
+    undoAction(token) {
+      return run(async () => {
+        if (!Number.isSafeInteger(token) || token !== undoEpoch || !undo.length || disposed || failure === "conflict") return { ok: false };
+        return swap(undo, redo, undo.length - 1);
       });
     },
     redo() {

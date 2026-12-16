@@ -1,0 +1,62 @@
+import * as template from "./z64-toast-undo.generated.js";
+import { createToastClock, toastCanUndo } from "./z64-overlay-model.js";
+
+export function renderToast(document, viewport, receipt, actionable) {
+  const values = {
+    "0:aria-live": "polite", "0:data-cmt-toast": "1",
+    "0.0.0.0:text": receipt.message, "0.1:data-cmt-undo": "1", "0.1.0:text": "Undo",
+    "0.2:data-cmt-toast-x": "1", "0.2:aria-label": "Dismiss notification", "0.2.0:text": "×",
+  };
+  const root = template.instantiate(document, viewport, values, { shallow: true });
+  root.append(template.instantiate(document, viewport, values, { path: "0.0" }));
+  if (actionable) root.append(template.instantiate(document, viewport, values, { path: "0.1" }));
+  root.append(template.instantiate(document, viewport, values, { path: "0.2" }));
+  return root;
+}
+
+// Receipts arrive after the action's redraw. Subsequent script remounts dispose
+// the visible toast and its timer; resize changes only the live node's styling.
+export function mountToast({ document, frame, edits, viewport, onResize }) {
+  let root, receipt, disposed = false;
+  const clock = createToastClock({ expire: dismiss });
+  function dismiss() {
+    clock.clear();
+    root?.remove();
+    root = receipt = undefined;
+  }
+  function show(next) {
+    if (disposed) return;
+    dismiss();
+    receipt = next;
+    root = renderToast(document, viewport(), next, toastCanUndo(next, edits.state()));
+    const node = root;
+    const live = () => !disposed && root === node;
+    root.addEventListener("pointerenter", () => { if (live()) clock.hold("pointer", true); });
+    root.addEventListener("pointerleave", () => { if (live()) clock.hold("pointer", false); });
+    root.addEventListener("focusin", () => { if (live()) clock.hold("focus", true); });
+    root.addEventListener("focusout", event => { if (live() && !node.contains(event.relatedTarget)) clock.hold("focus", false); });
+    root.addEventListener("keydown", event => {
+      if (live() && event.key === "Escape") { event.preventDefault(); event.stopPropagation(); dismiss(); }
+    });
+    root.addEventListener("click", event => {
+      if (!live()) return;
+      if (event.target.closest("[data-cmt-toast-x]")) dismiss();
+      else if (event.target.closest("[data-cmt-undo]")) {
+        const target = receipt;
+        if (!target) return;
+        dismiss();
+        void edits.undoAction(target.undoToken);
+      }
+    });
+    frame.append(root);
+    clock.show(next.kind);
+  }
+  const unsubscribeReceipt = edits.subscribeReceipt(show);
+  const unsubscribeState = edits.subscribe(state => {
+    if (receipt?.kind === "action" && !toastCanUndo(receipt, state)) {
+      root?.querySelector("[data-cmt-undo]")?.remove();
+    }
+  });
+  onResize(() => dismiss());
+  return () => { disposed = true; unsubscribeReceipt(); unsubscribeState(); dismiss(); };
+}
