@@ -1,3 +1,5 @@
+import { CountdownStore } from "./countdown-store.js";
+import { createCountdownAuthoringHandler } from "./countdown-authoring.js";
 import { createPageAuthoringPort, type PageAuthoringInfrastructure } from "./page-authoring.js";
 import { execFile, execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
@@ -80,6 +82,8 @@ export interface QaHostInfrastructure {
   problemReports?: ProblemReportConfig;
   /** Trusted, already-validated quote registry; absent means legacy EV24 only. */
   quoteTemplates?: ProjectQuoteTemplates;
+  /** Explicit private project asset root, outside both checkout trees. */
+  countdownRoot?: string;
 }
 
 /**
@@ -179,7 +183,10 @@ export async function startQaServer(
     await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
     if (idleFailed) throw new QaStartupRefusal();
     const auth = new ProjectAuthorizationService(pool);
-    const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates);
+    const countdownStore = infrastructure.countdownRoot === undefined ? undefined :
+      new CountdownStore(infrastructure.countdownRoot, protectedCheckoutRoots());
+    const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates, countdownStore);
+    const countdown = createCountdownAuthoringHandler(auth, identity, documents, countdownStore);
     const agents = new ProjectAgentAuthenticationService(pool, auth);
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,
       pairing: new ProjectAgentPairingService(pool, auth), agents });
@@ -205,8 +212,10 @@ export async function startQaServer(
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis) });
     const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);
-    const route = (request: Request): Promise<Response> => {
+    const route = async (request: Request): Promise<Response> => {
       const path = new URL(request.url).pathname;
+      const countdownResponse = await countdown(request);
+      if (countdownResponse) return countdownResponse;
       if (path === PROBLEM_REPORT_API_PATH) return problemReports(request);
       if (path === "/v1/agent-pairing/consume" ||
           /^\/v1\/agent\/projects\/[^/]+\/(jobs|heartbeat)$/u.test(path) ||
@@ -288,6 +297,7 @@ export async function serveQaFromEnvironment(
   authoring = false,
 ): Promise<QaRunningServer> {
   const problemReports = problemReportsFromEnvironment(env);
+  const countdownRoot = env.VERA_STT_COUNTDOWN_ROOT;
   try {
     const sha = execFileSync("git", ["rev-parse", "HEAD"], {
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
@@ -296,7 +306,7 @@ export async function serveQaFromEnvironment(
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
     });
     if (dirty.trim() !== "") throw new QaStartupRefusal();
-    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports });
+    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports, ...(countdownRoot !== undefined ? { countdownRoot } : {}) });
     const authoringToken = env.VERA_STT_QA_AUTHORING_TOKEN;
     if (!authoringToken) throw new QaStartupRefusal();
     const config = parseQaConfig({
@@ -347,6 +357,7 @@ export async function serveQaFromEnvironment(
     }
     return await startQaServer({ ...config, authoringToken }, {
       problemReports,
+      ...(countdownRoot !== undefined ? { countdownRoot } : {}),
       quoteTemplates: localQuoteTemplates(env),
       ...(researchCatalog ? { researchCatalog } : {}),
       ...(researchMedia ? { researchMedia } : {}),

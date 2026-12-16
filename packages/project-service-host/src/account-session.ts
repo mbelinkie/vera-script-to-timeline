@@ -1,3 +1,4 @@
+import { isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -256,7 +257,8 @@ export function createAccountAuthoringHandler(
       // checks manage_settings (including replays); never grant a document lease here.
       const settingsPatch = request.method === "PATCH" &&
         /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/settings$/u.test(url.pathname);
-      if (request.method !== "GET" && !settingsPatch && url.pathname !== "/authoring/projects" &&
+      const countdownRoute = isCountdownBrowserRoute(url.pathname.slice("/authoring".length), request.method);
+      if (request.method !== "GET" && !settingsPatch && !countdownRoute && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
         const body = await request.clone().json().catch(() => null) as {
