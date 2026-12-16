@@ -1,4 +1,5 @@
-import { savedOccurrences, compareSavedStarts } from "./z20-card-order.js";
+import { verifyWords, wordElement } from "./narration-region.js";
+import { visualOrdinals } from "./z20-card-order.js";
 import { bracketEndpoints, commentRanges, joinedBracketSlots } from "./z22-data.js";
 import { z20Blocks } from "./z20-model.js";
 import * as open from "./z22-cap-open-default.generated.js";
@@ -16,13 +17,11 @@ export const capTemplates = role => role === "viewer"
   ? [viewerOpen, viewerClose, viewerClipOpen, viewerClipClose]
   : [open, close, clipOpen, clipClose];
 
-// Same untimed occurrence ordering as projectPrimarySequenceV2: overlays
+// The shared r36 numbering (cards and lanes use the same map). Overlays
 // occupy ordinal positions but never get primary caps. No timing estimates.
 export function primaryOrdinals(row, savedDocument) {
-  const sorted = savedOccurrences(row, savedDocument).filter(item => item.start !== null &&
-    (!item.primary || item.slot.kind === "content" && item.slot.payload.kind !== "on_camera"))
-    .sort(compareSavedStarts);
-  return new Map(sorted.flatMap((item, index) => item.primary ? [[item.id, index + 1]] : []));
+  const primary = new Set((row.primaryVisualSequence?.slots ?? []).map(slot => slot.id));
+  return new Map([...visualOrdinals(row, savedDocument)].filter(([id]) => primary.has(id)));
 }
 
 // r36's label: the row's name (as the row frame names it), then the saved word.
@@ -77,12 +76,8 @@ export function mountAnnotations(root, saved, size) {
       if (row.type !== "narration" || row.plainDirection) continue;
       const prose = proseById.get(row.id);
       if (!prose || prose.textContent !== row.text) throw new Error("Z22 saved prose mismatch");
-      const words = [...prose.querySelectorAll("[data-w]")];
-      if (words.length !== row.tokens.length || words.some((word, i) =>
-        word.dataset.w !== row.tokens[i].id || word.textContent !== row.tokens[i].value)) {
-        throw new Error("Z22 saved token mismatch");
-      }
-      const byId = new Map(words.map(word => [word.dataset.w, word]));
+      verifyWords(prose,row);
+      const byId = new Map();
       const values = new Map(row.tokens.map(token => [token.id, token.value]));
       const brackets = bracketEndpoints(row);
       const joined = joinedBracketSlots(row);
@@ -90,6 +85,11 @@ export function mountAnnotations(root, saved, size) {
       if (!brackets.length && !ranges.length) continue;
       prose.setAttribute("data-z22-row", "");
       undo.push(() => prose.removeAttribute("data-z22-row"));
+      const ids = new Set(brackets.flatMap(b => [b.startTokenId,b.lastTokenId]));
+      for (const token of row.tokens) {
+        if (ranges.some(r => token.startOffset >= r.start && token.endOffset <= r.end)) ids.add(token.id);
+      }
+      for (const id of ids) byId.set(id,wordElement(prose,id,undo));
       // Wrap the existing complete runs (including literal intervening spaces).
       // Never replace their saved text nodes, IDs, or camera/direction styles.
       const runs = [...prose.children].flatMap(chunk =>
@@ -124,6 +124,8 @@ export function mountAnnotations(root, saved, size) {
       const ordinals = primaryOrdinals(row, saved.head.document);
       const slots = new Map((row.primaryVisualSequence?.slots ?? []).map(slot => [slot.id, slot]));
       for (const bracket of brackets) {
+        // r36 draws no caps for Visual Undefined (isBroll): it has no number.
+        if (slots.get(bracket.slotId)?.payload?.kind === "undefined") continue;
         const ordinal = ordinals.get(bracket.slotId);
         const isClip = slots.get(bracket.slotId)?.payload?.pictureKind === "clip";
         for (const [edge, token, index] of [["start", bracket.startTokenId, 0], ["end", bracket.lastTokenId, 1]]) {

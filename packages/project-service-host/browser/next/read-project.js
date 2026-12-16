@@ -1,18 +1,25 @@
-import { matchingCommentView } from "./z22-data.js";
-
 const projectIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
 
 /** Existing account session or local enrollment; never create a lease or write a document. */
-export async function readProject(projectId, sessionProof, request = fetch, { includeHeaderContext = false, includeCommentContext = false, includeCommentPanel = false, includeLibraryFootage = false, includeLibraryStatus = false, includePictureHeaders = false } = {}) {
+export async function readProjectSession(projectId, sessionProof, request = fetch, { includeHeaderContext = false, includePictureHeaders = false } = {}) {
   if (typeof projectId !== "string" || !projectIdPattern.test(projectId)) {
     throw new Error("Invalid project link.");
   }
   const headers = { "X-VERA-Authoring": "1" };
-  const get = (path) => request(path, {
-    method: "GET", headers: { ...headers }, credentials: "same-origin", cache: "no-store",
-    redirect: "error", signal: AbortSignal.timeout(12_000),
-  });
+  const get = async (path, options = {}) => {
+    if (typeof path !== "string" || !path.startsWith("/authoring/")) {
+      throw new Error("Expected an authoring read path.");
+    }
+    const timeoutMs = options?.timeoutMs ?? 12_000;
+    if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) {
+      throw new Error("Invalid authoring read timeout.");
+    }
+    return request(path, {
+      method: "GET", headers: { ...headers }, credentials: "same-origin", cache: "no-store",
+      redirect: "error", signal: AbortSignal.timeout(timeoutMs),
+    });
+  };
   const account = await get("/authoring/account");
   const identity = await account.json();
   if (account.status === 404 && identity?.mode === "local") {
@@ -42,35 +49,8 @@ export async function readProject(projectId, sessionProof, request = fetch, { in
   const result = { project, head };
   // Card pictures reuse exactly the verified headers of this read.
   if (includePictureHeaders) result.pictureHeaders = { ...headers };
-  if (includeLibraryFootage) {
-    // Only readers requesting the optional footage projection need its module.
-    const { readFootageCatalog } = await import("./z41-library-data.js");
-    result.libraryFootage = await readFootageCatalog(get, projectId, document);
-  }
-  if (includeLibraryStatus) {
-    // Library-wide empty / pictures-unavailable evidence from the same authorized catalog.
-    const { readLibraryStatus } = await import("./z43-library-state-data.js");
-    result.libraryStatus = await readLibraryStatus(get, projectId, result.libraryFootage);
-  }
-  if (includeCommentContext || includeCommentPanel) {
-    if (includeCommentContext) result.commentView = null;
-    if (includeCommentPanel) result.commentPanelView = null;
-    if (identity.mode === "account") {
-      try {
-        const response = await get(path + "/comments");
-        if (response.ok) {
-          const view = await response.json();
-          if (includeCommentContext) result.commentView = matchingCommentView(view, head);
-          if (includeCommentPanel) {
-            // Only account readers requesting this optional projection need its module.
-            const { commentPanelView } = await import("./z45-comments-model.js");
-            result.commentPanelView = commentPanelView(view, head);
-          }
-        }
-      } catch { /* Optional comment evidence is unavailable; preserve the saved snapshot. */ }
-    }
-  }
-  if (!includeHeaderContext) return result;
+  if (!includeHeaderContext) return { savedProject: result, get };
+  let actorId = null, membershipVersion = null;
   const headerContext = { mode: identity.mode, role: null, memberCount: null };
   try {
     const accessResponse = await get(path + "/access");
@@ -81,6 +61,8 @@ export async function readProject(projectId, sessionProof, request = fetch, { in
         projectIdPattern.test(member.actorId) && validRole(member.role) &&
         Number.isSafeInteger(member.membershipVersion) && member.membershipVersion > 0;
       if (validMember(access) && (identity.mode === "local" || access.actorId === identity.actorId)) {
+        actorId = access.actorId;
+        if (identity.mode === "account" && identity.scriptPresence !== false) membershipVersion = access.membershipVersion;
         headerContext.role = access.role;
         if (access.role === "producer") {
           const rosterResponse = await get(path + "/members");
@@ -98,5 +80,10 @@ export async function readProject(projectId, sessionProof, request = fetch, { in
       }
     }
   } catch { /* Optional context must never fabricate a role or prevent a saved snapshot read. */ }
-  return { ...result, headerContext };
+  return { savedProject: { ...result, headerContext }, get, actorId, membershipVersion };
+}
+
+// Existing core-only readers receive the saved receipt, not the session capability.
+export async function readProject(projectId, sessionProof, request, options) {
+  return (await readProjectSession(projectId, sessionProof, request, options)).savedProject;
 }

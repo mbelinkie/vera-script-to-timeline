@@ -145,13 +145,15 @@ async function main(): Promise<void> {
   const issuer = "urn:vera:stt:development-qa";
   const people = (process.env.VERA_FIDELITY_PEOPLE ?? "").split(",").map((key) => key.trim()).filter(Boolean)
     .map((key) => ({ key, subject: `fidelity-person-${key}`, token: randomBytes(32).toString("hex") }));
+  const viewerFile = process.env.VERA_FIDELITY_VIEWER_FILE;
+  const viewer = viewerFile ? { subject: "fidelity-gate-viewer", token: randomBytes(32).toString("hex") } : undefined;
   await writeFile(identityFile, JSON.stringify({ version: 1, credentials: [{
     tokenSha256: createHash("sha256").update(authoringToken).digest("hex"),
     issuer,
     subject: "fidelity-gate-owner",
   }, ...people.map((person) => ({
     tokenSha256: createHash("sha256").update(person.token).digest("hex"), issuer, subject: person.subject,
-  }))] }), { mode: 0o600 });
+  })), ...(viewer ? [{ tokenSha256: createHash("sha256").update(viewer.token).digest("hex"), issuer, subject: viewer.subject }] : [])] }), { mode: 0o600 });
   await chmod(identityFile, 0o600);
   const config: QaConfig = {
     deploymentMode: "development-qa",
@@ -197,10 +199,49 @@ async function main(): Promise<void> {
     await chmod(peopleFile, 0o600);
   }
 
+  // Use the same saved data with independent browser gateways. Only
+  // the original host migrates and closes the shared database.
+  const accountFile = process.env.VERA_FIDELITY_ACCOUNT_FILE;
+  const accountHosts: Awaited<ReturnType<typeof startQaServer>>[] = [];
+  async function accountGateway(file: string, subject: string, token: string, actorId?: string) {
+    const port = await unusedLoopbackPort();
+    const cookie = randomBytes(32).toString("hex");
+    const authorization = `Bearer ${token}`;
+    const session = { authorization, sessionId: cookie, csrfToken: randomBytes(32).toString("hex") };
+    let active = true;
+    const accountHost = await startQaServer({ ...config, port }, {
+      createPool: () => ({ ...pool, close: async () => {} }),
+      migrate: () => Promise.resolve([]),
+      ...(researchMedia ? { researchMedia } : {}),
+      accountMode: {
+        // Each screenshot gateway is its own server. Keep its snapshot GET-only.
+        scriptPresence: false,
+        identity: { authenticate: request => {
+          if (request.headers.get("authorization") !== authorization) return Promise.reject(new Error("unverified"));
+          return Promise.resolve({ issuer, subject });
+        } },
+        sessions: {
+          session: request => Promise.resolve(active && request.headers.get("cookie") === "qa_account=" + cookie ? session : null),
+          signIn: () => Promise.resolve(new Response(null, { status: 403 })),
+          signOut: () => { active = false; return Promise.resolve(Response.json({ signedOut: true })); },
+        },
+      },
+    });
+    accountHosts.push(accountHost);
+    await writeFile(file, JSON.stringify({ origin: `http://127.0.0.1:${port}`, cookie, ...(actorId ? { actorId } : {}) }),
+      { mode: 0o600, flag: "wx" });
+  }
+  if (accountFile) await accountGateway(accountFile, "fidelity-gate-owner", authoringToken);
+  if (viewerFile && viewer) {
+    const actor = await auth.resolveActor({ issuer, subject: viewer.subject });
+    await accountGateway(viewerFile, viewer.subject, viewer.token, actor.principalId);
+  }
+
   let stopping = false;
   const stop = async (): Promise<void> => {
     if (stopping) return;
     stopping = true;
+    for (const accountHost of accountHosts) await accountHost.stop();
     await host.stop();
     await rm(directory, { recursive: true, force: true });
     process.exit(0);

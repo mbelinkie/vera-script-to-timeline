@@ -12,14 +12,16 @@ const source = { kind: "graphic_revision", graphicId: "shared-graphic", revision
 const graphic = (payloadId, displayName) => ({ kind: "visual", pictureKind: "graphic", payloadId, source,
   ...(displayName === undefined ? {} : { displayName }) });
 const still = { kind: "visual", pictureKind: "image", payloadId: "still" };
-const anchor = (blockId, tokenId) => ({ kind: "word", anchor: { blockId, tokenId, affinity: "before" } });
+const WORD = { first: "Saved", second: "narration" };
+const anchor = (blockId, tokenId) => ({ kind: "word", anchor: { blockId, tokenId, quotedWord: WORD[tokenId], affinity: "before" } });
 const event = (id, payload, start, lowerThird) => ({
   id, payload, timing: { kind: "timed", start, durationMs: 1000 }, lowerThird, version: 1,
 });
 const doc = (...blocks) => ({ activeDraft: { blocks } });
 const lowerThird = { templateRevision: "EV24-revision", values: { country: "otis", topLineOverride: "Saved name" } };
 function narration(id = "narration") {
-  return { id, type: "narration", text: "Saved narration", tokens: [{ id: "first" }, { id: "second" }],
+  return { id, type: "narration", text: "Saved narration", tokens: [{ id: "first", value: "Saved", startOffset: 0, endOffset: 5 },
+    { id: "second", value: "narration", startOffset: 6, endOffset: 15 }],
     primaryVisualSequence: { slots: [
       { id: "still-slot", kind: "content", payload: still, boundaryBefore: { kind: "row_start" } },
       { id: "return", kind: "return", parentSlotId: "still-slot" },
@@ -42,7 +44,7 @@ function deepFreeze(value) {
 test("saved graphics preserve distinct occurrence, payload, revision, timing and values; numbering includes the underlying still", () => {
   const row = narration();
   row.primaryVisualSequence.slots.push({ id: "primary-graphic", kind: "content",
-    payload: graphic("primary-payload", "Primary graphic"), boundaryBefore: { kind: "spoken_word", anchor: { blockId: row.id, tokenId: "second" } } });
+    payload: graphic("primary-payload", "Primary graphic"), boundaryBefore: { kind: "spoken_word", anchor: anchor(row.id, "second").anchor } });
   row.overlayEvents.push(event("other-event", graphic("payload-id", "Other placement"), anchor(row.id, "second")),
     event("unresolved-event", graphic("unresolved-payload"), anchor("different-row", "first")));
   row.unattachedVisuals = [{ slotId: "waiting", payload: graphic("waiting-payload") }];
@@ -53,7 +55,8 @@ test("saved graphics preserve distinct occurrence, payload, revision, timing and
     ["primary-graphic", "primary-payload", 3, "primary", "Primary graphic"],
     ["other-event", "payload-id", 4, "overlay", "Other placement"],
     ["unresolved-event", "unresolved-payload", 5, "overlay", "Graphic"],
-    ["waiting", "waiting-payload", 6, "unattached", "Graphic"],
+    // r36 ordinals(): an unattached visual has no range and no number (#1391).
+    ["waiting", "waiting-payload", null, "unattached", "Graphic"],
     ["wordless", "base-payload", 1, "visual_only", "<saved & title>"],
     ["additional-payload", "additional-payload", 3, "visual_only", "Graphic"],
   ]);
@@ -69,12 +72,13 @@ test("r36 card labels: primary full-frame note, unattached without a range note,
   const row = narration();
   row.text = "Saved narration keeps going past five words.";
   row.primaryVisualSequence.slots.push({ id: "primary-graphic", kind: "content",
-    payload: graphic("primary-payload", "Map"), boundaryBefore: { kind: "spoken_word", anchor: { blockId: row.id, tokenId: "second" } } });
+    payload: graphic("primary-payload", "Map"), boundaryBefore: { kind: "spoken_word", anchor: anchor(row.id, "second").anchor } });
   row.unattachedVisuals = [{ slotId: "waiting", payload: graphic("waiting-payload") }];
   const labels = savedGraphics(doc(row)).map(cardLabel);
   assert.deepEqual(labels.slice(1), [
     "“Saved narration keeps going past…”, visual 3, Graphic, Map. Full-frame graphic. Narration is VO over this range. — activate for details.",
-    "“Saved narration keeps going past…”, visual 4, Graphic, Graphic — activate for details.",
+    // r36 cardAria names the row and number only for a numbered visual.
+    "Graphic, Graphic — activate for details.",
   ]);
   const empty = narration();
   empty.text = "";

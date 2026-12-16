@@ -1,0 +1,1 @@
+{"inbound":{"blocked":false,"blockedReason":null,"carriedOver":true,"choices":["Accept Resolve","Keep current script","Defer"],"rows":["r13"],"state":"resolve_changed"},"notExpressible":["'Deferred last review' needs a record of an earlier decision; no existing format holds one."],"story":"Graphic 2 still starts later; deferred last review"}

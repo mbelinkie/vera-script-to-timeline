@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://schemas.vera.video/contracts/authoring-project-settings-v2.schema.json",
   "title": "AuthoringProjectSettingsV2",
-  "description": "Project settings with optional narration, delivery and still-image crop defaults.",
+  "description": "Project settings with optional narration, delivery, still-image crop and highlight appearance defaults.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -54,8 +54,34 @@
     "imageBackground": {
       "$ref": "#/$defs/SettingsImageBackgroundV2"
     },
+    "quoteTemplateProjectRevisionId": {
+      "type": "string",
+      "pattern": "^revision_[a-f0-9]{24}$",
+      "description": "Exact validated project template revision for new quote uses; absent means legacy EV24."
+    },
     "framingProfile": {
       "$ref": "#/$defs/SettingsStillFramingProfileV2"
+    },
+    "highlightAppearance": {
+      "type": "object",
+      "description": "Shared project appearance for YouTube highlights and article Spotlight; absent uses 55% dim and 5 logical page units of Gaussian feather (sigma).",
+      "additionalProperties": false,
+      "required": [
+        "dimPercent",
+        "featherPageUnits"
+      ],
+      "properties": {
+        "dimPercent": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "featherPageUnits": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 40
+        }
+      }
     }
   },
   "$defs": {

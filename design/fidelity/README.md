@@ -56,6 +56,12 @@ The sources are kept in three ways:
   `~/.local/share/vera/design-archive/claude-design-export-2026-12-03.zip`.
   Research r14 is cited this way; it belongs in the Research repository.
 
+A zipped design can also carry **supplements**: committed files it loads at run
+time that its handoff zip left out. They are hash-locked like members and staged
+beside the design at `stageAs`, so the design's own import finds them; they can
+never replace a locked member. r36 has one: `S03 Comment Discussion r32`, the
+comment discussion view (`docs/prototypes/issue-59/r36/supplement`, #1165).
+
 Some locked files are Markdown under `docs/`: the two export `README.md` files,
 and `S03 spec.md` and `S03 design decisions.md` in `docs/prototypes/issue-125/r29/`.
 A change to any locked path always takes the full CI route, so `fidelity:verify`
@@ -139,6 +145,43 @@ An exception (`exceptions.json`):
 
 There are no tolerances. An exception's rectangles are the only masks.
 
+An approved size difference (#1449) adds, with a `viewport`,
+`"size": { "design": { "width": 300, "height": 120 }, "app": { "width": 300, "height": 135 } }`.
+The equivalent compact form is `"size": { "design": [300, 120], "app": [300, 135] }`.
+Each pair is exactly two positive integers in width, height order. The region
+and viewport must both match. A size grants no pixel mask on its own.
+Only when the design and app captures measure exactly these sizes are they
+compared: top-left aligned over the larger box, the overlap exactly, and every
+pixel only one side has counts as changed unless the exception's rectangles
+cover it. Any other size, or no such exception, still fails as a size difference.
+A corner outside both captures contributes no changes to the verdict.
+A pixel `limit` on the same region is still measured over the overlap, and a
+pixel only one side has counts as changed by 255.
+
+For a single measured glyph width (#1463), `structure.exactWidth` requires a
+viewport, a `path` common to both elements and exact numeric `design` and `app`
+widths. Only that ordered pair of `box.width` values may differ. Text, other
+properties and pixels are checked separately.
+
+An `ignoreProperties` entry is region-wide (`"text"`) or names one element by
+its path in the design's structure (`"div>div:3>button:1 aria.aria-label"`);
+prefer the scoped form, so the same property on other elements is still
+compared.
+
+For the DF-40 Any-only dropdown approval (#1568), the opt-in
+`structure.omitDesignOptions` is a nonempty list of unique, measured design
+paths to direct sample option children (indices greater than zero) and to
+each listed option's text span (`>span:0`). It is
+limited to the six DF-40 filter regions, with an explicit viewport. Each path
+must exist only on the design side, under a select with the same exact
+`aria-label` on both sides ("Logged by" or "Label"), with the first option
+retained as "Any logger" or "Any label" respectively and no extra app options.
+The remaining paths must match in order and their properties are still
+compared; no ignored properties may apply to that region and viewport.
+Omissions never mask pixels or relax size, stability, routes or self-render
+checks. New real logger/label options require fresh review. Record measured
+paths and any separately approved bounded pixel masks, not guessed values.
+
 ## The three levels
 
 1. **Structure.** For each element: tag, role, text, `aria-*`, box, and a fixed
@@ -160,7 +203,10 @@ Linux), sRGB, no LCD text or hinting, reduced motion, a fixed clock paused at
 The step clock: a design's clock is paused before the page loads, so none of
 its start-up timers run on the real clock. Before the first setup step the
 clock advances 20 s so start-up fixtures finish, and after every step it
-advances a fixed 2 s. A step therefore always lands at the same moment of the
+advances a fixed 2 s. A final step can specify `freezeAfterMs` to stop earlier
+for a transient state. For example, `s03.presence-live` stops 100 ms into the
+1.2 s edit. Identical-paint and independent-render checks still run with the
+clock paused. A step therefore always lands at the same moment of the
 design's own timeline. Each state is rendered twice per viewport; the two
 renders must be identical to the pixel, and every region is cropped from the
 same render.
@@ -176,6 +222,34 @@ same render.
 A `pending` region only reports. Today every region is pending, so the gate
 reports the app's differences and blocks nothing in the app. DF-02 and later
 tickets lock regions one by one.
+
+## Polish list
+
+Rule (Producer, 2026-12-15): when CI is green, visual differences in a
+`pending` region do not block a merge. They go on the polish list, and Zodex
+picks them up a few at a time. A `locked` region still blocks.
+
+Each area has one open issue labelled `polish`. Find a region's issue by its id:
+
+| Issue | Regions |
+| --- | --- |
+| #1590 Header | `s03.header-row*`, `s03.dfz-z10*`, `s03.dfz-z11*`, `s03.project-settings`, `s03.view-settings`, `s03.history`, `s03.build`, `s03.undo-menu`, `s03.dfz-z50-undo*` |
+| #1591 Script page | every other `s03.*` region (script, rows, visual cards, menus, footer, `s03.app-window`) |
+| #1592 Library | `s03.library`, `s03.dfz-z40*` to `s03.dfz-z43*` |
+| #1593 Stash and Extras | `s03.stash`, `s03.dfz-z44*`, `tl1107.*` |
+| #1594 Comments | `s03.comments`, `s03.dfz-z45*`, `s03.dfz-z58*` |
+| #1595 Sort rows | `s03.dfz-z56*` |
+| #1596 Table card and Clip Breaker | `table-card.*`, `clip-breaker.*` |
+| #1597 Prompter, outbound and inbound review | `s04.*`, `s05.*`, `inbound-123.*`, `f19.*` |
+| #1598 Research, page capture and Spotlight | `research-r5*`, `s15.*`, `s16*` |
+| #1599 Graphics, audio and transitions | `s17.*`, `s18.*` |
+
+To add an item, append one line to the issue's checklist (edit the issue body):
+`- [ ] <region id> @ <viewport>: <difference> (PR #, artifact link)`, linking
+the `design-fidelity-<viewport>-<shard>` artifact that shows it. A new area
+gets a new `Polish: <area>` issue and a row here.
+
+Whoever locks a region ticks its polish items in the same PR.
 
 ## Running it
 

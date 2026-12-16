@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { screenshotRegion } from "../visual-fidelity-capture.mjs";
 import { measureReference } from "./measure-seed.mjs";
-import { headerFixtureKeys, headerFixtureFor, setupHeader, restoreHeader } from "./z10-header.measure-state.mjs";
+import { headerFixtureKeys, headerFixtureFor, setupHeader, restoreHeader, syncFixtureIds, syncFixtureFor, setupSyncFixture, verifySyncFixture } from "./z10-header.measure-state.mjs";
 
 const shellSelector = '#next-frame > [data-product-nav="1"]';
 
@@ -54,7 +54,7 @@ async function assertPresentation(header, viewport, expected) {
       (viewport === "1280x800" ? expected.presence.label : ""));
   }
   for (const selector of ["a[data-vera-home]", "a[data-mode=research]", "a[data-mode=authoring]",
-    "button[data-gear]", "button[data-vs-btn]", "button[data-acct-btn]"]) {
+    "button[data-report]", "button[data-gear]", "button[data-vs-btn]", "button[data-acct-btn]"]) {
     const control = header.locator(selector);
     assert.equal(await control.count(), 1, selector);
     assert.ok(await control.isVisible(), selector);
@@ -63,8 +63,11 @@ async function assertPresentation(header, viewport, expected) {
   assert.equal(await header.locator("[data-modeswitch]").getAttribute("aria-label"), "Mode");
   assert.equal(await header.locator("[data-mode=research]").textContent(), "Research");
   assert.equal(await header.locator("[data-mode=authoring]").textContent(), "Authoring");
-  assert.equal(await header.locator("[data-mode=authoring]").getAttribute("aria-current"), "page");
+  assert.equal(await header.locator("[data-mode=authoring]").getAttribute("aria-current"),
+    expected.authoringUnavailable ? "false" : "page");
   assert.notEqual(await header.locator("[data-mode=research]").getAttribute("aria-current"), "page");
+  assert.equal(await header.locator("[data-report]").getAttribute("aria-label"), "Report a problem");
+  assert.equal(await header.locator("[data-report]").getAttribute("aria-disabled"), null);
   assert.equal(await header.locator("[data-gear]").getAttribute("aria-label"), "Project settings");
   assert.equal(await header.locator("[data-gear]").getAttribute("title"), "Project settings");
   const account = header.locator("[data-acct-btn]");
@@ -76,13 +79,29 @@ async function assertPresentation(header, viewport, expected) {
   assert.doesNotMatch(await header.textContent(), /Alex Rivera|alex@harborlights|Jonah edited|Timeline project|Script to Timeline|\bMembers\b|\d+ members?\b/);
 }
 
-async function assertInertControls(header) {
+async function assertInertControls(header, live = false) {
   assert.equal(await header.locator("a").count(), 3);
-  assert.equal(await header.locator("button").count(), 3);
-  for (const control of await header.locator("a,button").all()) {
+  assert.equal(await header.locator("button").count(), 4);
+  // Report stays live in fixtures; the mounted row also enables gear, View settings and account.
+  if (live) {
+    const gear = header.locator("[data-gear]");
+    assert.equal(await gear.getAttribute("aria-disabled"), null);
+    assert.equal(await gear.getAttribute("aria-expanded"), "false");
+    assert.equal(await gear.getAttribute("aria-controls"), "highlight-appearance-dialog");
+  }
+  if (live) {
+    const view = header.locator("[data-vs-btn]");
+    assert.equal(await view.getAttribute("aria-disabled"), null);
+    assert.equal(await view.getAttribute("aria-controls"), "r33-view");
+    const account = header.locator("[data-acct-btn]");
+    assert.equal(await account.getAttribute("aria-disabled"), null);
+    assert.equal(await account.getAttribute("aria-controls"), "tl-account");
+  }
+  const selector = "a,button:not([data-report])" + (live ? ":not([data-gear]):not([data-vs-btn]):not([data-acct-btn])" : "");
+  for (const control of await header.locator(selector).all()) {
     assert.equal(await control.getAttribute("aria-disabled"), "true");
     for (const attr of ["href", "aria-controls", "aria-describedby", "onclick"]) {
-      assert.equal(await control.getAttribute(attr), null);
+      if (attr !== "aria-describedby") assert.equal(await control.getAttribute(attr), null);
     }
     if (await control.evaluate(element => element.tagName) === "BUTTON") {
       assert.equal(await control.getAttribute("type"), "button");
@@ -92,6 +111,8 @@ async function assertInertControls(header) {
     }
     await control.evaluate(element => element.click());
     await control.press("Enter");
+    await control.press("Escape");
+    assert.equal(await control.getAttribute("aria-describedby"), null);
   }
 }
 
@@ -116,8 +137,8 @@ export default {
     assert.ok(roster.members.length > 0);
     assert.equal(receipt.headerContext.memberCount, roster.members.length);
     const before = requests.length;
-    await assertInertControls(header);
-    assert.equal(requests.length, before, "live controls make no requests");
+    await assertInertControls(header, true);
+    assert.equal(requests.length, before, "inert controls make no requests");
     assert.equal(next.url(), url);
     assert.equal(await header.count(), 1);
   },
@@ -146,25 +167,27 @@ export default {
       assert.equal(headerRegion.design.selector, "[data-topline1]");
       assert.equal(headerRegion.app.selector, "#next-z10-header [data-topline1]");
       const entry = headerFixtureFor(headerRegion);
-      assert.ok(entry, "exact r2 region/state mapping");
+      assert.ok(entry, "exact r3 region/state mapping");
       const header = next.locator(headerRegion.app.selector);
       const expected = await setupHeader({ page: next, viewport, state });
       try {
         await assertHeaderShell(next, viewport);
         assert.equal(expected.template, entry.template);
-        assert.equal(expected.title, state === "long-title" ? saved.document.title.repeat(8) : saved.document.title);
+        assert.equal(expected.title, ["long-title", "long-sync-failed", "researcher-long-sync"].includes(state) ? saved.document.title.repeat(8) : saved.document.title);
         assert.equal(expected.role, ["role-producer", "presence-jonah"].includes(state) ? "Producer"
-          : ["role-viewer", "made-viewer"].includes(state) ? "Viewer · read only" : "Editor");
+          : ["role-viewer", "made-viewer"].includes(state) ? "Viewer · read only"
+            : ["role-researcher", "researcher-long-sync"].includes(state) ? "Researcher · read only" : "Editor");
         const statuses = { "sync-offline": "Offline · changes kept here", "sync-hold": "Checking before saving",
-          "role-viewer": "", "made-viewer": "" };
+          "role-viewer": "", "made-viewer": "", "role-researcher": "", "authoring-gated": "",
+          "long-sync-failed": "Sync failed", "researcher-long-sync": "Sync failed" };
         assert.equal(expected.saveStatus, statuses[state] ?? "Saved");
-        assert.deepEqual(expected.presence, state === "presence-jonah"
+        assert.deepEqual(expected.presence, ["presence-jonah", "long-sync-failed"].includes(state)
           ? { label: "Synthetic participant activity", initials: "SP" } : null);
         await assertPresentation(header, viewport, expected);
         const box = await header.boundingBox();
         assert.ok(box && box.width > 0 && box.height > 0);
         const before = requests.length;
-        await assertInertControls(header);
+        await assertInertControls(header, state === "role-producer");
         assert.equal(next.url(), url);
         assert.equal(requests.length, before, "synthetic state controls make no requests");
         // Remove the test-induced focus from the inert button. The
@@ -190,6 +213,33 @@ export default {
         await restoreHeader({ page: next, viewport });
         const live = await setupHeader({ page: next, viewport, state: "role-producer" });
         await assertPresentation(header, viewport, live);
+      }
+    }
+    for (const id of syncFixtureIds) {
+      const region = inputs.regions.regions.find(item => item.id === id);
+      const entry = syncFixtureFor(region);
+      assert.ok(entry && region.status === "pending", id);
+      const before = requests.length;
+      try {
+        await setupSyncFixture({ page: next, viewport, entry });
+        await verifySyncFixture({ page: next, viewport, entry });
+        if (entry.key === "retry") {
+          const button = next.locator(region.app.selector);
+          await button.evaluate(element => element.click());
+          await button.press("Enter");
+          await button.evaluate(element => element.blur());
+        }
+        const result = await measureReference({ browser, server, inputs, staged,
+          page: next, region, viewport, fixture: entry.key === "saved"
+            ? "live acknowledged writer" : "synthetic scoped save presentation" });
+        await verifySyncFixture({ page: next, viewport, entry });
+        assert.equal(requests.length, before, "status comparison cannot write the seed");
+        await writeFile(path.join(evidence, "z10-save-" + entry.key + "-" + viewport + ".json"),
+          JSON.stringify(result, null, 2) + "\n");
+      } finally {
+        await restoreHeader({ page: next, viewport });
+        const live = await setupHeader({ page: next, viewport, state: "role-producer" });
+        await assertPresentation(next.locator("#next-z10-header [data-topline1]"), viewport, live);
       }
     }
     assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));

@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { expect, it, vi } from "vitest";
 import { createProjectApiHandler } from "@vera/project-documents";
 import { extrasDocumentFor, harness } from "../../project-documents/test/helpers.js";
-import { readProject } from "../browser/next/read-project.js";
+import { createAppearanceSettings } from "../browser/next/highlight-appearance-settings.js";
+import { readProject, readProjectSession } from "../browser/next/read-project.js";
 import { createAuthoringHandler } from "../src/authoring.js";
 import { accountFixture } from "./account-fixture.js";
 
@@ -51,6 +53,9 @@ it("loads only authorized saved metadata and narration through the real project 
     expect(withHeader.headerContext).toEqual({ mode: "local", role: "producer", memberCount:
       (await h.auth.listActiveProjectMembers(projectId, h.owner)).length });
     expect(withHeader.head).toEqual(before);
+    const verified = await readProjectSession(projectId, sessionProof, request, { includeHeaderContext: true });
+    expect(verified.actorId).toBe(h.owner.principalId);
+    expect(verified.savedProject).not.toHaveProperty("actorId");
     expect(request.mock.calls.slice(-2).map(([path]) => path)).toEqual([
       "/authoring/projects/" + projectId + "/access", "/authoring/projects/" + projectId + "/members",
     ]);
@@ -66,6 +71,29 @@ it("loads only authorized saved metadata and narration through the real project 
     }
     expect(upstream).not.toHaveBeenCalled();
     await expect(readProject(randomUUID(), sessionProof, request)).rejects.toThrow();
+    // The gear uses the verified local enrollment rather than a document writer.
+    const { savedProject: gearRead } = await readProjectSession(projectId, sessionProof, request,
+      { includeHeaderContext: true, includePictureHeaders: true });
+    const controller = createAppearanceSettings({ projectId, role: gearRead.headerContext.role ?? "",
+      headers: gearRead.pictureHeaders!, request: async (path, init) => {
+        if (typeof path !== "string") throw new Error("Expected a relative URL string");
+        const headers = new Headers(init?.headers);
+        headers.set("Sec-Fetch-Site", "same-origin");
+        headers.set("Origin", origin);
+        return (await host.handle(new Request(origin + path, { ...init, headers })))!;
+      } });
+    await controller.open();
+    expect(controller.state().draft).toEqual({ dimPercent: 55, featherPageUnits: 5 });
+    expect((await h.service.getSettings(projectId, h.owner)).settingsRevision).toBe(0);
+    controller.edit("dimPercent", 70); controller.edit("featherPageUnits", 12);
+    await controller.save();
+    expect(controller.state()).toMatchObject({ phase: "ready", message: "Saved.",
+      current: { revision: 1, value: { dimPercent: 70, featherPageUnits: 12 } } });
+    await controller.save(true);
+    expect(controller.state()).toMatchObject({ phase: "ready", message: "Defaults restored.",
+      current: { revision: 2, stored: null, value: { dimPercent: 55, featherPageUnits: 5 } } });
+    expect(await h.service.getDocument(projectId, h.owner)).toEqual(before);
+    controller.dispose();
   } finally { await h.db.close(); }
 }, 90_000);
 
@@ -163,6 +191,7 @@ it("keeps optional header context fail-closed on malformed, foreign or refused a
     });
     const loaded = await readProject(projectId, "", request, { includeHeaderContext: true });
     expect(loaded.headerContext).toEqual({ mode: "account", role: null, memberCount: null });
+
     expect(loaded.head).toEqual(head);
     expect(request.mock.calls.some(([path]) => typeof path === "string" && path.endsWith("/members"))).toBe(false);
   }
@@ -184,3 +213,106 @@ it("keeps optional header context fail-closed on malformed, foreign or refused a
       .toEqual({ mode: "account", role: "producer", memberCount: null });
   }
 });
+
+it("provides a separate verified GET capability without adding it to the saved receipt", async () => {
+  const projectId = randomUUID();
+  const path = "/authoring/projects/" + projectId;
+  const head = { projectId, revision: 0, digest: "sha256:" + "a".repeat(64),
+    document: { projectId, schemaVersion: "script-document/v2", activeDraft: { blocks: [], supportingItems: [] } } };
+  for (const mode of ["account", "local"]) {
+    const request = vi.fn<typeof fetch>((url, init) => {
+      expect(init).toMatchObject({ method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error" });
+      const headers = new Headers(init?.headers);
+      if (url === "/authoring/account") return Promise.resolve(mode === "local"
+        ? Response.json({ mode }, { status: 404 })
+        : Response.json({ mode, csrfToken: "synthetic-token" }));
+      expect(headers.get("X-VERA-Session")).toBe(mode === "local" ? "a".repeat(64) : null);
+      expect(headers.get("X-VERA-CSRF")).toBe(mode === "account" ? "synthetic-token" : null);
+      if (url === path + "/document") return Promise.resolve(Response.json(head));
+      if (url === path) return Promise.resolve(Response.json({ project: { projectId, title: "Synthetic" } }));
+      if (url === path + "/access") return Promise.resolve(Response.json({}, { status: 403 }));
+      throw new Error("Unexpected GET");
+    });
+    const { savedProject, get } = await readProjectSession(projectId, "a".repeat(64), request);
+    expect(savedProject.head).toEqual(head);
+    expect(Object.keys(savedProject).sort()).toEqual(["head", "project"]);
+    expect((await get(path + "/access")).status).toBe(403);
+    await expect(get("/other")).rejects.toThrow("Expected an authoring read path");
+    expect(request.mock.calls.map(([url]) => url)).toEqual(["/authoring/account", path, path + "/document", path + "/access"]);
+  }
+});
+
+it("allows the count-only catalog read a bounded longer timeout without changing the core default", async () => {
+  const projectId = randomUUID();
+  const projectPath = "/authoring/projects/" + projectId;
+  const head = { projectId, revision: 0, digest: "sha256:" + "a".repeat(64),
+    document: { projectId, schemaVersion: "script-document/v2", activeDraft: { blocks: [], supportingItems: [] } } };
+  const request = vi.fn<typeof fetch>((path) => {
+    if (typeof path !== "string") throw new Error("Expected a relative URL string");
+    if (path === "/authoring/account") return Promise.resolve(Response.json({ mode: "local" }, { status: 404 }));
+    if (path === projectPath) return Promise.resolve(Response.json({ project: { projectId, title: "Synthetic" } }));
+    if (path === projectPath + "/document") return Promise.resolve(Response.json(head));
+    if (path === `/authoring/research/${projectId}/library-counts`) return Promise.resolve(Response.json({ quotes: 0, clips: 0 }));
+    throw new Error("Unexpected GET: " + path);
+  });
+  const timeout = vi.spyOn(AbortSignal, "timeout");
+  try {
+    const { get } = await readProjectSession(projectId, "a".repeat(64), request);
+    await get(`/authoring/research/${projectId}/library-counts`, { timeoutMs: 60_000 });
+    expect(timeout).toHaveBeenCalledWith(12_000);
+    expect(timeout).toHaveBeenCalledWith(60_000);
+    expect(request.mock.calls.at(-1)?.[1]).toMatchObject({
+      method: "GET", cache: "no-store", redirect: "error",
+    });
+    expect(request.mock.calls.at(-1)?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    await expect(get(`/authoring/research/${projectId}/library-counts`, { timeoutMs: 60_001 }))
+      .rejects.toThrow("Invalid authoring read timeout");
+  } finally { timeout.mockRestore(); }
+});
+
+it("keeps the core reader free of region-specific options and region modules (#1337)", async () => {
+  const source = await readFile(new URL("../browser/next/read-project.js", import.meta.url), "utf8");
+  const declaration = await readFile(new URL("../browser/next/read-project.d.ts", import.meta.url), "utf8");
+  // The only options the core reader accepts are the core header and picture-header reads.
+  const destructured = /export async function readProjectSession\([^)]*?\{([^}]*)\}\s*=\s*\{\}\)/u.exec(source)?.[1];
+  expect(destructured?.split(",").map(option => option.split("=")[0]?.trim()).filter(Boolean))
+    .toEqual(["includeHeaderContext", "includePictureHeaders"]);
+  expect(/type ReadOptions = \{([^}]*)\}/u.exec(declaration)?.[1]?.split(";").map(option => option.split("?")[0]?.trim()).filter(Boolean))
+    .toEqual(["includeHeaderContext", "includePictureHeaders"]);
+  // Regions own their reads: no region module is imported, statically or lazily, by the core reader.
+  expect(source).not.toMatch(/\bimport\b[^;]*["']\.\/z\d/u);
+  expect(source + declaration).not.toMatch(/include(?:Comment|Library)|libraryFootage|libraryStatus|commentView|commentPanelView/u);
+});
+
+it("account settings PATCH is producer-only without a document lease, with CSRF and selected-key conflict protection", async () => {
+  const h = await accountFixture();
+  try {
+    const path = "/authoring/projects/" + h.projectId + "/settings";
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const custom = { dimPercent: 70, featherPageUnits: 12 };
+    const patch = (baseSettingsRevision: number, setting: string, value: unknown, who = "owner", headers = {}) =>
+      h.request(path, who, { method: "PATCH", headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify({ baseSettingsRevision, setting, value, clientMutationId: randomUUID() }) });
+    expect((await h.request(path, "viewer")).status).toBe(200);
+    expect((await patch(0, "highlightAppearance", custom, "editor")).status).toBe(403);
+    expect((await patch(0, "highlightAppearance", custom, "viewer")).status).toBe(403);
+    expect((await patch(0, "highlightAppearance", custom, "owner", { "x-vera-csrf": "wrong" })).status).toBe(403);
+    expect((await patch(0, "highlightAppearance", custom, "owner", { origin: "https://wrong.test" })).status).toBe(403);
+    expect((await h.documents.getSettings(h.projectId, h.actors.owner!)).settingsRevision).toBe(0);
+    expect((await patch(0, "highlightAppearance", custom)).status).toBe(200);
+    expect((await patch(0, "hideEncodedBars", true)).status).toBe(200);
+    expect((await patch(0, "highlightAppearance", null)).status).toBe(409);
+    const view: unknown = await (await h.request(path)).json();
+    expect(view).toMatchObject({ settingsRevision: 2, settings: { highlightAppearance: custom, hideEncodedBars: true },
+      effective: { highlightAppearance: custom } });
+    expect((await patch(2, "highlightAppearance", null)).status).toBe(200);
+    const reset: unknown = await (await h.request(path)).json();
+    expect(reset).toMatchObject({ settingsRevision: 3, settings: { hideEncodedBars: true },
+      effective: { highlightAppearance: { dimPercent: 55, featherPageUnits: 5 } } });
+    expect(reset).not.toHaveProperty("settings.highlightAppearance");
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+    const documentWrite = await h.request(path.replace("/settings", "/document"), "owner", { method: "PUT",
+      headers: { "Content-Type": "application/json" }, body: "{}" });
+    expect(documentWrite.status).toBe(403);
+  } finally { await h.stop(); }
+}, 90_000);

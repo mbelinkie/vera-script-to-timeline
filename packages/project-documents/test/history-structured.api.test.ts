@@ -177,6 +177,82 @@ it("compares saved checkpoints against the same head, with structured changes an
   }
 }, 90_000);
 
+it("does not spend the structured change budget on rows below a new divider", async () => {
+  const { db, auth, service, owner } = await harness();
+  try {
+    const api = createProjectApiHandler({ identity, authorization: auth, documents: service });
+    const initial = initialProject();
+    const projectId = initial.projectId;
+    const sectionId = randomUUID(), dividerId = randomUUID();
+    const rows = Array.from({ length: 250 }, (_, i) => row(i));
+    const [a, b] = rows;
+    const last = rows.at(-1)!;
+    initial.document.activeDraft.blocks = [
+      { type: "section", id: sectionId, title: "Original", orderKey: "section", version: 1 },
+      ...rows,
+    ];
+    await service.createProject(owner, initial);
+    const split = apply(initial.document, { kind: "create_section", sectionId: dividerId,
+      title: "New section", destination: {
+        sectionId, afterRowId: a!.id, beforeRowId: b!.id,
+      } });
+    await service.putDocument(projectId, owner, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: split,
+    });
+    const edited = apply(split, { kind: "edit_narration_text", rowId: last.id,
+      startOffset: 6, endOffset: 11, insertedText: "reader", editId: randomUUID() });
+    await service.putDocument(projectId, owner, {
+      expectedRevision: 1, clientMutationId: randomUUID(), document: edited,
+    });
+    const merged = apply(edited, { kind: "delete_section_break", sectionId: dividerId });
+    await service.putDocument(projectId, owner, {
+      expectedRevision: 2, clientMutationId: randomUUID(), document: merged,
+    });
+    const compare = async (from: number, to: number) =>
+      await comparison(await api(request(comparePath(projectId, from, to), "owner")));
+    const forward = await compare(0, 1);
+    expect(forward.structured).toMatchObject({
+      totalChanges: 1, truncated: false,
+      changes: [{ surface: "section", entityId: dividerId, kinds: ["added"] }],
+    });
+    expect(forward.structured?.changes).toHaveLength(1);
+    const backward = await compare(1, 0);
+    expect(backward.structured).toMatchObject({
+      totalChanges: 1, truncated: false,
+      changes: [{ surface: "section", entityId: dividerId, kinds: ["removed"] }],
+    });
+    expect(backward.structured?.changes).toHaveLength(1);
+    const mixed = await compare(0, 2);
+    expect(mixed.structured).toMatchObject({
+      totalChanges: 2, truncated: false,
+      changes: [
+        { surface: "section", entityId: dividerId, kinds: ["added"] },
+        { surface: "row", entityId: last.id, kinds: ["edited"], fields: ["text", "tokens"],
+          before: { parentId: sectionId, content: { text: "Hello world" } },
+          after: { parentId: dividerId, content: { text: "Hello reader" } } },
+      ],
+    });
+    expect(mixed.structured?.changes).toHaveLength(2);
+    const deleted = await compare(2, 3);
+    expect(deleted.structured).toMatchObject({
+      totalChanges: 1, truncated: false,
+      changes: [{ surface: "section", entityId: dividerId, kinds: ["removed"], after: null }],
+    });
+    expect(deleted.structured?.changes).toHaveLength(1);
+    const old = await service.getDocumentRevision(projectId, owner, 0);
+    const head = await service.getDocumentRevision(projectId, owner, 2);
+    expect(mixed.from).toEqual(old.attribution);
+    expect(mixed.to).toEqual(head.attribution);
+    const legacy = compareDocuments(old.document, head.document);
+    const plain = await comparison(await api(request(comparePath(projectId, 0, 2, ""), "owner")));
+    expect(plain).toEqual({ projectId, from: old.attribution, to: head.attribution,
+      changes: legacy.slice(0, 200), totalChanges: legacy.length, truncated: legacy.length > 200 });
+    expect(mixed).toEqual({ ...plain, structured: mixed.structured });
+  } finally {
+    await db.close();
+  }
+}, 90_000);
+
 it("caps the structured result at 200 while counting every change in a 300-row saved document", async () => {
   const { db, auth, service, owner } = await harness();
   try {

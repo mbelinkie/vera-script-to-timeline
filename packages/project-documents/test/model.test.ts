@@ -1,9 +1,15 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { describe, expect, it } from "vitest";
+import { researchId, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 
 import {
+  assertFrozenYouTubePresentationsOnPut,
+  youtubePresentationOwnerFingerprint,
   checkedDocument,
   checkedSettings,
   checkedStoredSettings,
@@ -11,6 +17,8 @@ import {
   mergedSettings,
   PROJECT_SETTING_KEYS,
   PROJECT_SETTINGS_DEFAULTS,
+  QUALIFIED_VIDEO_FORMATS,
+  videoFormatTimeline,
   requireSettingKey,
   sameSettingValue,
   SettingConflictError,
@@ -33,6 +41,35 @@ function draft(projectId: string): ScriptDocumentV2 {
 }
 
 describe("project storage typed boundary", () => {
+  it("restores only the exact last saved owner, not a forged or rekeyed historical presentation", async () => {
+    const previous = draft(randomUUID());
+    const historical = structuredClone(previous);
+    const clip: VisualOnlyBlockV2 = researchOccurrence(991100);
+    const hash = "sha256:" + "a".repeat(64);
+    clip.payload.youtubePresentation = { enabled: false, frames: [], groups: [],
+      capture: { captureId: researchId(991001), revisionId: researchId(991002), rasterDigest: hash },
+      template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash } };
+    historical.activeDraft.blocks.push(clip);
+    const lookup = (id: string) => Promise.resolve(youtubePresentationOwnerFingerprint(historical, id));
+    await expect(assertFrozenYouTubePresentationsOnPut(previous, historical, lookup)).resolves.toBeUndefined();
+    const altered = structuredClone(historical);
+    const row = altered.activeDraft.blocks[0];
+    if (row?.type !== "visual_only") throw new Error("Missing fixture");
+    row.payload.youtubePresentation!.enabled = true;
+    await expect(assertFrozenYouTubePresentationsOnPut(previous, altered, lookup)).rejects.toMatchObject({
+      status: 409, metadata: { operationCode: "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED" },
+    });
+    row.payload.youtubePresentation!.enabled = false;
+    row.payload.payloadId = randomUUID();
+    await expect(assertFrozenYouTubePresentationsOnPut(previous, altered, lookup)).rejects.toMatchObject({
+      status: 409, metadata: { operationCode: "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED" },
+    });
+    // A genuinely new copy of a current verified presentation remains legal.
+    altered.activeDraft.blocks.unshift(clip);
+    row.id = randomUUID();
+    await expect(assertFrozenYouTubePresentationsOnPut(historical, altered, lookup)).resolves.toBeUndefined();
+  });
+
   it("roundtrips independent names for two placements of one still without touching their source", () => {
     const projectId = randomUUID();
     const input = draft(projectId);
@@ -166,7 +203,85 @@ function legacySettings(): AuthoringProjectSettingsV1 {
   };
 }
 
+type VideoFormat = NonNullable<AuthoringProjectSettingsV2["videoFormat"]>;
+const formatFixtures = JSON.parse(readFileSync(
+  new URL("../../../tests/data/video-formats.json", import.meta.url), "utf8",
+)) as Array<{ format: VideoFormat; timeline: ReturnType<typeof videoFormatTimeline> }>;
+const qualificationRecords = JSON.parse(readFileSync(
+  new URL("../../../docs/verification/video-formats/qualified-formats.json", import.meta.url), "utf8",
+)) as Array<{ format: VideoFormat; status: string; resolveVersion: string; evidence: string; recordedAt: string }>;
+
+describe("exact video format and native qualification", () => {
+  it("maps every design combination to independent exact rational timeline metadata", () => {
+    const expectedFormats = ["23.976", "25", "29.97", "30"].flatMap(frameRate =>
+      ["1920x1080", "3840x2160"].map(resolution => ({ frameRate, resolution, audioSampleRateHz: 48000 })));
+    expect(formatFixtures.map(row => fingerprint(row.format)).sort()).toEqual(expectedFormats.map(fingerprint).sort());
+    for (const { format, timeline } of formatFixtures) {
+      expect(videoFormatTimeline(format)).toEqual(timeline);
+    }
+    const mapped = videoFormatTimeline(PROJECT_SETTINGS_DEFAULTS.videoFormat);
+    mapped.frameRate.numerator = 25;
+    expect(videoFormatTimeline(PROJECT_SETTINGS_DEFAULTS.videoFormat)).toEqual({
+      frameRate: { numerator: 24000, denominator: 1001 }, width: 1920, height: 1080, audioSampleRate: 48000,
+    });
+  });
+
+  it("matches the selectable formats exactly to passed native records with real repository evidence", () => {
+    const root = realpathSync(fileURLToPath(new URL("../../../", import.meta.url)));
+    const known = new Set(formatFixtures.map(row => fingerprint(row.format)));
+    const seen = new Set<string>();
+    const passed: string[] = [];
+    for (const row of qualificationRecords) {
+      const key = fingerprint(row.format);
+      expect(known.has(key)).toBe(true);
+      expect(seen.has(key)).toBe(false);
+      seen.add(key);
+      expect(["passed", "failed"]).toContain(row.status);
+      expect(row.resolveVersion.trim()).not.toBe("");
+      expect(row.recordedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/u);
+      expect(row.evidence.trim()).not.toBe("");
+      expect(isAbsolute(row.evidence)).toBe(false);
+      expect(row.evidence.split("/")).not.toContain("..");
+      const path = realpathSync(resolve(root, row.evidence));
+      const within = relative(root, path);
+      expect(within).not.toBe("..");
+      expect(within.startsWith("../") || isAbsolute(within)).toBe(false);
+      expect(statSync(path).isFile()).toBe(true);
+      if (row.status === "passed") passed.push(key);
+    }
+    expect(QUALIFIED_VIDEO_FORMATS.map(fingerprint).sort()).toEqual(passed.sort());
+  });
+
+  it("keeps the historical default fixed and preserves stored formats even after withdrawal", () => {
+    const old = legacySettings();
+    const defaultFormat = { frameRate: "23.976", resolution: "1920x1080", audioSampleRateHz: 48000 };
+    expect(PROJECT_SETTINGS_DEFAULTS.videoFormat).toEqual(defaultFormat);
+    expect(effectiveSettings(old).videoFormat).toEqual(defaultFormat);
+    expect(effectiveSettings(null).videoFormat).toEqual(defaultFormat);
+    const passed = new Set(qualificationRecords.filter(row => row.status === "passed").map(row => fingerprint(row.format)));
+    for (const { format } of formatFixtures) {
+      const stored = { ...upgradeSettingsV1(old), videoFormat: format };
+      const raw = JSON.stringify(stored);
+      const checked = checkedStoredSettings(stored, old.projectId, old.id);
+      expect(checked.settingsJson).toBe(raw);
+      expect(checked.digest).toBe(sha256(raw));
+      expect(effectiveSettings(checked.settings).videoFormat).toEqual(format);
+      expect(JSON.stringify(stored)).toBe(raw);
+      if (!passed.has(fingerprint(format))) {
+        expect(() => checkedSettings(stored, old.projectId, old.id)).toThrow();
+      }
+    }
+  });
+});
+
 describe("per-setting project settings model", () => {
+  it("keeps the agent and project defaults fixture in parity", () => {
+    const { imageBackground, framingProfile, videoFormat } = PROJECT_SETTINGS_DEFAULTS;
+    expect({ imageBackground, framingProfile, videoFormat }).toEqual(JSON.parse(readFileSync(
+      new URL("../../../tests/data/project-settings-defaults.json", import.meta.url), "utf8",
+    )));
+  });
+
   it("upgrades legacy data immutably without materializing defaults or altering opaque hashes", () => {
     const old = legacySettings();
     const original = structuredClone(old);
@@ -239,7 +354,7 @@ describe("per-setting project settings model", () => {
     expect(() => checkedSettings(valid, doc.projectId, randomUUID())).toThrow();
   });
 
-  it("merges and resets each of exactly eight keys, preserving unrelated settings", () => {
+  it("merges and resets each of exactly nine keys, preserving unrelated settings", () => {
     const old = legacySettings();
     const values = {
       narrationPace: { source: "manual", manualWordsPerMinute: 180 },
@@ -253,6 +368,7 @@ describe("per-setting project settings model", () => {
       visualOnlyStillDurationMs: 5000,
       imageMotionDefault: { mode: "none" },
       hideEncodedBars: false,
+      highlightAppearance: { dimPercent: 0, featherPageUnits: 40 },
     };
     expect(PROJECT_SETTING_KEYS).toEqual(Object.keys(values));
     let head: AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2 = old;

@@ -17,6 +17,8 @@ export type CommentEvidenceView = {
   threads: TextThread[];
 };
 type Head = { projectId: string; revision: number };
+export function readCommentReply(get: (path: string) => Promise<Response>, head: Head, mode: string, scope: Map<symbol, Promise<unknown>>): Promise<unknown>;
+export function readCommentEvidence(get: (path: string) => Promise<Response>, head: Head, mode: string, scope: Map<symbol, Promise<unknown>>): Promise<CommentEvidenceView | null>;
 type TextRange = { threadId: string; start: number; end: number; tokenIds: string[] };
 export function matchingCommentView(view: unknown, head: Head): CommentEvidenceView | null;
 export function textAttachmentRange(row: NarrationBlockV2, thread: unknown): TextRange | null;

@@ -1698,3 +1698,11 @@ html[data-thumbnail-scale="0"] [data-quote-picture-preview] { display: none; }
 .lower-third-fields [role="alert"]:empty {
   display: none;
 }
+
+/* Project default, separate from the per-occurrence quote editing controls. */
+.project-heading-actions { display: flex; align-items: center; gap: 0.5rem; }
+.project-heading-actions .project-name { min-width: 0; }
+#open-quote-template { flex: none; font-size: 0.7rem; padding: 0.08rem 0.25rem; }
+#quote-template-dialog { max-width: min(32rem, 90vw); }
+#quote-template-dialog label, #quote-template-dialog select { display: block; width: 100%; }
+.quote-template-actions { display: flex; gap: 0.5rem; justify-content: flex-end; }

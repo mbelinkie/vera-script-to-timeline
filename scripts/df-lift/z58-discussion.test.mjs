@@ -1,0 +1,221 @@
+// DF-58 (#1165): a saved discussion opened from the Comments list, in r36's
+// discussion view (S03 Comment Discussion r32), with a real reply.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { discussionView, openableThreads, replyRequest } from "../../packages/project-service-host/browser/next/z58-discussion-model.js";
+import { commentPanelView } from "../../packages/project-service-host/browser/next/z45-comments-model.js";
+import { renderDiscussion } from "../../packages/project-service-host/browser/next/z58-discussion.js";
+import { postReply } from "../../packages/project-service-host/browser/next/z58-discussion-state.js";
+
+const projectId = "11111111-1111-4111-8111-111111111111";
+const long = "When the harbor bell sounded at dusk the keeper climbed the long stair again to check the light.";
+const blocks = [
+  {id: "r1", type: "narration", text: "Saved words here", tokens: [{id: "w1", startOffset: 0, endOffset: 5, value: "Saved"}],
+    primaryVisualSequence: {slots: [{kind: "content", id: "card1", payload: {payloadId: "p1", displayName: "Harbor"}}]}},
+  {id: "r2", type: "narration", text: "[beat] " + long, tokens: []},
+  {id: "r3", type: "narration", text: "", tokens: []},
+];
+const head = {projectId, revision: 4, digest: "sha256:" + "a".repeat(64),
+  document: {projectId, schemaVersion: "script-document/v2", activeDraft: {blocks, supportingItems: []}}};
+const msg = (id, body) => ({id, actorId: "actor-" + id, body, mentionActorIds: []});
+function thread(id, anchor, {resolved = false, status = "attached", tokens = [], quotedText = null, messages, history} = {}) {
+  messages ??= [msg(id + "-m0", "Saved message " + id)];
+  history ??= messages.map((_, index) => ({kind: index ? "reply" : "create", actorId: "actor"}));
+  return {id, resolved, attachment: {anchor, status, tokens, quotedText}, messages, history};
+}
+const text = thread("text", {kind: "text", blockId: "r1", startTokenId: "w1", endTokenId: "w1"},
+  {tokens: [{id: "w1", value: "Saved"}], quotedText: "Saved", messages: [msg("a", "First"), msg("b", "Second @someone")]});
+const done = thread("done", {kind: "block", blockId: "r2"}, {resolved: true,
+  messages: [msg("c", "Settled"), msg("d", "Later")],
+  history: [{kind: "create", actorId: "x"}, {kind: "resolve", actorId: "x"}, {kind: "reopen", actorId: "y"},
+    {kind: "reply", actorId: "y"}, {kind: "resolve", actorId: "y"}]});
+const threads = [text, done,
+  thread("empty-row", {kind: "block", blockId: "r3"}),
+  thread("card", {kind: "card", blockId: "r1", cardId: "card1"}),
+  thread("gap", {kind: "between_blocks", afterBlockId: "r1", beforeBlockId: "r2"}),
+  thread("stale", {kind: "block", blockId: "r1"}, {status: "stale"}),
+  thread("edited", {kind: "text", blockId: "r1", startTokenId: "w9", endTokenId: "w9"}, {tokens: [{id: "w9", value: "Gone"}], quotedText: "Gone"}),
+  thread("deleted", {kind: "block", blockId: "gone"}, {resolved: true}),
+];
+const raw = {projectId, documentRevision: 4, commentRevision: 9, threads};
+
+test("Z58 opens only the discussions r36's three reference states show: attached words or a whole row", () => {
+  assert.deepEqual([...openableThreads(raw, head)], ["text", "done", "empty-row"]);
+  assert.deepEqual([...openableThreads(null, head)], []);
+  assert.deepEqual([...openableThreads({...raw, documentRevision: 3}, head)], [], "a view of another revision opens nothing");
+  for (const id of ["card", "gap", "stale", "edited", "deleted", "missing"]) assert.equal(discussionView(raw, head, id), null, id);
+});
+
+test("Z58 shows a discussion in r36's words from the saved thread only", () => {
+  const original = structuredClone(raw);
+  assert.deepEqual(discussionView(raw, head, "text"), {
+    id: "text", aria: "Discussion · Words in “Saved words here”", kindLabel: "Words in “Saved words here”",
+    resolved: false, statusLabel: "", context: "“Saved”",
+    entries: [{system: false, body: "First"}, {system: false, body: "Second @someone"}],
+    placeholder: "Reply…", resolveLabel: "Resolve",
+  });
+  // A whole row quotes its first fourteen words (r36 cmPanel); stage directions are not words.
+  const resolved = discussionView(raw, head, "done");
+  // The kind line is the Comments list's own target for the thread (Z45).
+  const listed = commentPanelView(raw, head).groups.flatMap(group => group.items).find(item => item.id === "done");
+  assert.equal(resolved.kindLabel, listed.target);
+  assert.equal(resolved.aria, "Discussion · " + listed.target);
+  assert.equal(resolved.context, "“When the harbor bell sounded at dusk the keeper climbed the long stair again…”");
+  assert.equal(resolved.resolved, true);
+  assert.equal(resolved.statusLabel, "Resolved", "saved threads carry no resolver name or time");
+  assert.equal(resolved.resolveLabel, "Reopen");
+  // Resolve and reopen are system lines in the order they happened (r36 cmResolve).
+  assert.deepEqual(resolved.entries, [{system: false, body: "Settled"}, {system: true, body: "Resolved."},
+    {system: true, body: "Reopened."}, {system: false, body: "Later"}, {system: true, body: "Resolved."}]);
+  assert.equal(discussionView(raw, head, "empty-row").context, "Empty row");
+  // History that does not account for every message falls back to the messages alone.
+  const odd = {...raw, threads: [{...text, history: [{kind: "create", actorId: "x"}]}]};
+  assert.deepEqual(discussionView(odd, head, "text").entries, [{system: false, body: "First"}, {system: false, body: "Second @someone"}]);
+  assert.deepEqual(raw, original);
+  assert.doesNotMatch(JSON.stringify(discussionView(raw, head, "text")), /actor/);
+});
+
+test("Z58 builds an exact reply operation against the saved comment revision, or none", () => {
+  let n = 0;
+  const id = () => ["00000000-0000-4000-8000-00000000000" + n++][0];
+  assert.deepEqual(replyRequest(raw, "text", "  Agreed.\n", id), {
+    expectedCommentRevision: 9, clientMutationId: "00000000-0000-4000-8000-000000000000",
+    operation: {kind: "reply", threadId: "text", messageId: "00000000-0000-4000-8000-000000000001", body: "Agreed.", mentionActorIds: []},
+  });
+  assert.equal(replyRequest(raw, "text", "   ", id), null, "an empty draft posts nothing");
+  assert.equal(replyRequest(raw, "missing", "Hi", id), null);
+  assert.equal(replyRequest(null, "text", "Hi", id), null);
+  assert.equal(replyRequest(raw, "text", "x".repeat(20001), id), null, "longer than the service accepts");
+});
+
+async function conflictingReply(readback) {
+  const posts = [];
+  const ids = ["mutation", "reply"];
+  const request = async (_path, options) => {
+    if (options.method === "GET") return Response.json(readback);
+    posts.push(JSON.parse(options.body));
+    return Response.json({error: "version_conflict", currentCommentRevision: 10}, {status: 409});
+  };
+  const result = await postReply({head, commentDiscussions: {view: raw}}, "text", "Mine",
+    {request, makeId: () => ids.shift()});
+  return {posts, result};
+}
+
+test("Z58 recognizes a committed reply by message ID after a 409 without sending it again", async () => {
+  const saved = {...text, messages: [...text.messages, msg("reply", "Mine")]};
+  const {posts, result} = await conflictingReply({...raw, commentRevision: 10, threads: [saved]});
+  assert.equal(result.posted, true);
+  assert.equal(posts.length, 1);
+  assert.deepEqual(result.view.threads[0].messages, saved.messages);
+});
+
+test("Z58 leaves a failed reply in place when the readback cannot safely refresh its discussion", async () => {
+  for (const view of [raw, null, {...raw, commentRevision: 10, documentRevision: 5},
+    {...raw, commentRevision: 10, threads: [done]}]) {
+    const {posts, result} = await conflictingReply(view);
+    assert.equal(posts.length, 1);
+    assert.equal(result.posted, false);
+    assert.equal(result.view, undefined, "keep the original composer available");
+  }
+});
+
+for (const [reason, readback] of [
+  ["failed GET", null], ["old revision", raw], ["different document", {...raw, commentRevision: 10, documentRevision: 5}],
+  ["missing message", {...raw, commentRevision: 10}], ["missing thread", {...raw, commentRevision: 10, threads: [done]}],
+]) {
+  test("Z58 retains a receipt-backed reply after readback trouble: " + reason, async () => {
+    const ids = ["mutation", "reply"];
+    const request = async (_path, options) => {
+      if (options.method === "POST") return Response.json({projectId, clientMutationId: "mutation", commentRevision: 10});
+      if (!readback) throw new Error("offline");
+      return Response.json(readback);
+    };
+    const result = await postReply({head, commentDiscussions: {view: raw}}, "text", " Mine ",
+      {request, makeId: () => ids.shift()});
+    assert.equal(result.posted, true);
+    assert.deepEqual(result.discussions?.confirmed, [{threadId: "text", messageId: "reply", body: "Mine"}]);
+    assert.equal(result.discussions.view, raw, "only the last verified view supplies anchors and history");
+  });
+}
+
+test("Z58 uses the confirmed revision until a safe read includes both saved replies", async () => {
+  const ids = ["mutation-1", "first", "mutation-2", "second"];
+  const saved = {head, commentDiscussions: {view: raw}};
+  const requests = [];
+  const messages = [...text.messages, msg("first", "Same"), msg("second", "Same")];
+  const request = async (_path, options) => {
+    if (options.method === "POST") {
+      const input = JSON.parse(options.body);
+      requests.push(input);
+      return Response.json({projectId, clientMutationId: input.clientMutationId, commentRevision: 9 + requests.length});
+    }
+    if (requests.length === 1) return new Response(null, {status: 503});
+    return Response.json({...raw, commentRevision: 11, threads: [{...text, messages}]});
+  };
+  const post = () => postReply(saved, "text", "Same", {request, makeId: () => ids.shift()});
+  saved.commentDiscussions = (await post()).discussions;
+  const result = await post();
+  assert.deepEqual(requests.map(input => input.expectedCommentRevision), [9, 10]);
+  assert.deepEqual(requests.map(input => input.operation.messageId), ["first", "second"]);
+  assert.equal(result.posted, true);
+  assert.equal(result.discussions.confirmed, undefined);
+  assert.deepEqual(result.view.threads[0].messages, messages);
+});
+
+test("Z58 never displays a reply on an unrelated receipt and an unavailable read", async () => {
+  const request = async (_path, options) => options.method === "POST" ?
+    Response.json({projectId, clientMutationId: "unrelated", commentRevision: 10}) : new Response(null, {status: 503});
+  const result = await postReply({head, commentDiscussions: {view: raw}}, "text", "Mine", {request});
+  assert.equal(result.posted, false);
+  assert.equal(result.discussions, undefined);
+});
+
+function fakeNode(tag) {
+  return {tag, attrs: {}, children: [], textContent: "", parent: null, value: "",
+    setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return this.attrs[k] ?? null; },
+    hasAttribute(k) { return k in this.attrs; }, removeAttribute(k) { delete this.attrs[k]; },
+    append(...nodes) { for (const n of nodes) n.parent = this; this.children.push(...nodes); },
+    get firstElementChild() { return this.children.find(n => n.tag) ?? null; }};
+}
+const walk = n => [n, ...(n.children ?? []).flatMap(walk)];
+const doc = {createTextNode: text => ({textContent: text}), createElementNS: (_ns, tag) => fakeNode(tag), createElement: fakeNode};
+const words = root => walk(root).filter(n => !n.tag).map(n => n.textContent);
+const find = (root, attr) => walk(root).filter(n => n.attrs && attr in n.attrs);
+
+test("Z58 renders the lifted parts with real data at both sizes", () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const open = renderDiscussion(doc, viewport, discussionView(raw, head, "text"), "");
+    assert.equal(open.attrs["data-df-lift"], "z58-panel-open");
+    assert.equal(open.attrs["data-df-variant"], viewport);
+    assert.equal(open.attrs["aria-label"], "Discussion · Words in “Saved words here”");
+    assert.equal(open.attrs["data-cmt-panel"], "text");
+    assert.deepEqual(words(open), ["‹ All comments", "Words in “Saved words here”", "“Saved”", "First", "Second @someone",
+      "Post", "Resolve", "⌘↵ posts · Esc closes and keeps your draft"]);
+    assert.equal(find(open, "data-cmt-discard").length, 0);
+    assert.equal(find(open, "data-cmt-post")[0].attrs["aria-disabled"], "true");
+    const [composer] = find(open, "data-cmt-composer");
+    assert.equal(composer.attrs.disabled, undefined, "the composer takes typing");
+    assert.equal(composer.attrs.placeholder, "Reply…");
+    assert.equal(find(open, "data-cmt-status").length, 0);
+
+    const typed = renderDiscussion(doc, viewport, discussionView(raw, head, "text"), "Agreed.");
+    assert.equal(find(typed, "data-cmt-post")[0].attrs["aria-disabled"], "false");
+    assert.deepEqual(find(typed, "data-cmt-discard").map(n => words(n)[0]), ["Discard draft"]);
+    assert.equal(find(typed, "data-cmt-composer")[0].value, "Agreed.");
+
+    const resolved = renderDiscussion(doc, viewport, discussionView(raw, head, "done"), "");
+    assert.equal(resolved.attrs["data-df-lift"], "z58-panel-resolved");
+    assert.deepEqual(find(resolved, "data-cmt-status").map(n => [n.attrs["data-cmt-status"], words(n)[0]]), [["res", "Resolved"]]);
+    const system = walk(resolved).filter(n => n.attrs?.["data-df-lift"] === "z58-message-system");
+    assert.deepEqual(system.map(n => words(n)), [["Resolved."], ["Reopened."], ["Resolved."]]);
+    assert.deepEqual(find(resolved, "data-cmt-resolve").map(n => words(n)[0]), ["Reopen"]);
+    // Resolving and reopening are not wired yet: as designed, with the note on hover or focus.
+    assert.ok(find(resolved, "data-cmt-resolve").every(n => "data-z58-unwired" in n.attrs));
+    const draftResolved = renderDiscussion(doc, viewport, discussionView(raw, head, "done"), "More");
+    assert.deepEqual(find(draftResolved, "data-cmt-resolve").map(n => words(n)[0]), ["Reopen"]);
+    for (const button of walk(typed).filter(n => n.tag === "button")) {
+      assert.equal(button.attrs.type, "button");
+      assert.ok(Object.keys(button.attrs).every(k => !/^on|^href$|^formaction$/u.test(k)));
+    }
+  }
+});

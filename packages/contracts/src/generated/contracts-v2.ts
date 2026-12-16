@@ -46,6 +46,7 @@ export type NarratedVisualPayloadV2 = {
 } & {
   kind: "visual";
   payloadId: string;
+  youtubePresentation?: YouTubePresentationV2;
   /**
    * Optional name for this visual placement only, never the referenced media source.
    */
@@ -60,12 +61,16 @@ export type NarratedVisualPayloadV2 = {
   source:
     | MediaReferenceSource
     | CaptureRevisionSource
+    | ResearchPageRevisionSourceV2
     | GraphicRevisionSource
     | UnresolvedVisualSource
     | IntentionalPlaceholderSource
     | UrlSource;
   sourceUsage: SourceUsage | null;
   audioPolicy: "mute" | "quiet";
+  pagePin?: PagePlacementPinV2;
+  pageCues?: PageSpotlightCueV2[];
+  pageFraming?: PageFramingV2;
   framingPolicy?: "contain" | "cover" | "native";
   /**
    * Per-occurrence still-image override; absent inherits the frozen authoring default.
@@ -212,6 +217,7 @@ export type StandaloneVisualPayloadV2 = {
 } & {
   kind: "visual";
   payloadId: string;
+  youtubePresentation?: YouTubePresentationV2;
   /**
    * Optional name for this visual placement only, never the referenced media source.
    */
@@ -228,6 +234,7 @@ export type StandaloneVisualPayloadV2 = {
     | (
         | MediaReferenceSource
         | CaptureRevisionSource
+        | ResearchPageRevisionSourceV2
         | GraphicRevisionSource
         | UnresolvedVisualSource
         | IntentionalPlaceholderSource
@@ -235,6 +242,9 @@ export type StandaloneVisualPayloadV2 = {
       )
     | WallOfTextSource;
   audioPolicy: "mute" | "quiet" | "full";
+  pagePin?: PagePlacementPinV2;
+  pageCues?: PageSpotlightCueV2[];
+  pageFraming?: PageFramingV2;
   framingPolicy?: "contain" | "cover" | "native";
   /**
    * Per-occurrence still-image override; absent inherits the frozen authoring default.
@@ -309,6 +319,7 @@ export type SupportingItemV2 = {
   source?:
     | MediaReferenceSource
     | CaptureRevisionSource
+    | ResearchPageRevisionSourceV2
     | GraphicRevisionSource
     | UnresolvedVisualSource
     | IntentionalPlaceholderSource
@@ -402,6 +413,10 @@ export type OccurrenceMediaResolutionV2 = {
         blockId: string;
       };
   mediaReferenceId: string;
+  /**
+   * Exact independently verified saved Page identity, not merely equal raster bytes.
+   */
+  selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
   sourceSnapshot: {
     system: "research" | "local_import" | "captured_frame" | "graphic_asset";
     snapshotId: string;
@@ -423,6 +438,10 @@ export type PreparedMediaBindingV1 = {
 } & {
   requirementKey: string;
   mode: "verified_reuse" | "derived_cfr";
+  /**
+   * Exact independently verified saved Page identity, not merely equal raster bytes.
+   */
+  selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
   originalSource: {
     mediaReferenceId: string;
     contentHash: string;
@@ -436,6 +455,7 @@ export type PreparedMediaBindingV1 = {
   authorizationReference: string;
   artifactLocator: string;
   derivation?: PreparationDerivationV1;
+  stillBackground?: PreparedStillBackgroundV1;
 };
 export type BoundaryTokenEvidenceV1 = (
   | {
@@ -1025,6 +1045,81 @@ export interface WordAudibleEndAnchor {
   quotedWord: string;
   anchorVersion: number;
 }
+/**
+ * Optional placement-owned authored presentation. Absence is off; disabling retains all state. Existing selectedSourceRange remains the only trim authority.
+ */
+export interface YouTubePresentationV2 {
+  enabled: boolean;
+  capture: YouTubePresentationCapturePinV2;
+  template: YouTubePresentationTemplatePinV2;
+  /**
+   * @minItems 0
+   * @maxItems 500
+   */
+  frames: YouTubePresentationFrameV2[];
+  /**
+   * @minItems 0
+   * @maxItems 500
+   */
+  groups: YouTubePresentationHighlightV2[];
+}
+export interface YouTubePresentationCapturePinV2 {
+  captureId: string;
+  revisionId: string;
+  rasterDigest: string;
+}
+export interface YouTubePresentationTemplatePinV2 {
+  projectRevisionId: string;
+  packageDigest: string;
+}
+export interface YouTubePresentationFrameV2 {
+  id: string;
+  first: YouTubePresentationWordV2;
+  last: YouTubePresentationWordV2;
+  crop: YouTubePresentationCropV2;
+  outgoing: "ease" | "linear" | "cut";
+}
+export interface YouTubePresentationWordV2 {
+  ref: YouTubePresentationWordRefV2;
+  text: string;
+  /**
+   * Original zero-based order in the full verified logged cut; integrity witness only, never a playback clock or a fallback word selector.
+   */
+  ordinal: number;
+}
+export interface YouTubePresentationWordRefV2 {
+  transcriptVersionId: string;
+  trackId: string;
+  trackVersion: number;
+  tokenId: string;
+}
+export interface YouTubePresentationCropV2 {
+  x: number;
+  y: number;
+  width: number;
+}
+/**
+ * Absent off word means the highlight remains on through the end.
+ */
+export interface YouTubePresentationHighlightV2 {
+  id: string;
+  on: YouTubePresentationWordV2;
+  off?: YouTubePresentationWordV2;
+  fadeInSeconds: number;
+  fadeOutSeconds: number;
+  /**
+   * @minItems 1
+   * @maxItems 100
+   */
+  boxes: [YouTubePresentationBoxV2, ...YouTubePresentationBoxV2[]];
+}
+export interface YouTubePresentationBoxV2 {
+  id: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 export interface MediaReferenceSource {
   kind: "media_reference";
   mediaReferenceId: string;
@@ -1033,6 +1128,57 @@ export interface CaptureRevisionSource {
   kind: "capture_revision";
   captureId: string;
   revisionId: string;
+  identity?: LocalPageCaptureIdentityV2;
+}
+export interface LocalPageCaptureIdentityV2 {
+  schema: "vera.local-page-capture.v1";
+  projectId: string;
+  captureId: string;
+  revisionId: string;
+  artifactId: string;
+  rasterDigest: string;
+  byteLength: number;
+  provenanceId: string;
+  provenanceDigest: string;
+  profileId: string;
+  profileVersion: 1 | 2;
+  profileDigest: string;
+  settingsDigest: string;
+  width: number;
+  height: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  deviceScaleFactor: number;
+  region: PageRasterRectV2;
+  committedAt: string;
+  /**
+   * @maxItems 64
+   */
+  warningCodes: string[];
+  status: "ready" | "review_required";
+  useDecisionId?: string;
+  /**
+   * Exact previously authorized draft reference version under which the capture selection was protected.
+   */
+  selectionReferenceDigest?: string;
+}
+export interface PageRasterRectV2 {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+export interface ResearchPageRevisionSourceV2 {
+  kind: "research_page_revision";
+  researchProjectId: string;
+  sourceId: string;
+  pageId: string;
+  revision: number;
+  revisionHash: string;
+  captureId: string;
+  rasterDigest: string;
+  width: number;
+  height: number;
 }
 export interface GraphicRevisionSource {
   kind: "graphic_revision";
@@ -1057,6 +1203,49 @@ export interface UrlSource {
 }
 export interface SourceUsage {
   sourceInFrame: number;
+}
+export interface PagePlacementPinV2 {
+  schema: "vera.page-placement-pin.v1";
+  placementId: string;
+  pageId: string;
+  revision: number;
+  revisionHash: string;
+  captureId: string;
+  cuedGroupIds: string[];
+  placementVersion: number;
+}
+export interface PageSpotlightCueV2 {
+  id: string;
+  anchor: WordInpointAnchor;
+  /**
+   * @minItems 1
+   */
+  changes: [
+    {
+      groupId: string;
+      direction: "on" | "off";
+    },
+    ...{
+      groupId: string;
+      direction: "on" | "off";
+    }[],
+  ];
+}
+export interface PageFramingV2 {
+  startPercent: number;
+  endPercent: number;
+  target:
+    | {
+        kind: "auto";
+      }
+    | {
+        kind: "group";
+        groupId: string;
+      }
+    | {
+        kind: "box";
+        rect: PageRasterRectV2;
+      };
 }
 /**
  * Source-normalized focus and scale relative to the selected framing policy; runtime qualification, not this schema, decides the safe Resolve envelope.
@@ -1178,6 +1367,10 @@ export interface QuoteBoxV2 {
     start: number;
     end: number;
   };
+  /**
+   * Immutable authorized project template revision paired with the raw setting SHA.
+   */
+  templateProjectRevisionId?: string;
   templateRevision: string;
   backgroundPayloadId: string;
 }
@@ -1534,6 +1727,10 @@ export interface StashResearchQuoteSnapshotV2 {
     start: number;
     end: number;
   };
+  /**
+   * Immutable authorized project template revision paired with the raw setting SHA.
+   */
+  templateProjectRevisionId?: string;
   templateRevision: string;
   spokenText: string;
 }
@@ -1724,6 +1921,10 @@ export interface AuthoringProjectSettingsV1 {
         easing: "linear" | "ease_in" | "ease_out" | "ease_in_out";
       };
   /**
+   * Exact validated project template revision for new quote uses; absent means legacy EV24.
+   */
+  quoteTemplateProjectRevisionId?: string;
+  /**
    * Opt in to detecting and removing stable baked-in bars from eligible video clips during new builds; absent means off.
    */
   hideEncodedBars?: boolean;
@@ -1793,6 +1994,10 @@ export interface CompilerDependenciesV2 {
    * Optional frozen hash of the installed EV24 Quote Box .setting. Omitted for documents without quote boxes; null records a missing or mismatched installed template.
    */
   quoteBoxTemplateRevision?: string | null;
+  /**
+   * Verified registered quote templates frozen by the trusted build host. Missing bindings never fall back to the scalar legacy EV24 pin.
+   */
+  quoteBoxTemplateBindings?: QuoteBoxTemplateBindingV2[];
   narrationBoundaryEvidence?: NarrationBoundaryEvidenceV1[];
   /**
    * Quiet intervals observed on the delivered narration PCM and bound to its frozen timing map.
@@ -1840,11 +2045,33 @@ export interface AuthoringDefaultsV2 {
    * Frozen opt-in to detect stable baked-in bars on eligible video clips; absent means off.
    */
   hideEncodedBars?: boolean;
+  imageBackground?:
+    | {
+        mode: "black";
+      }
+    | {
+        mode: "blurred_copy";
+      }
+    | {
+        mode: "solid";
+        color: string;
+      };
+  presenterFraming?: PresenterFramingV2;
   sourceAudioLevelPolicy: {
     version: string;
     quietGainDb: -18;
     fullGainDb: 0 | -0.1;
   };
+}
+export interface PresenterFramingV2 {
+  stillContentHash?: string;
+  wide: CompilerStillCropV2;
+  tight: CompilerStillCropV2;
+}
+export interface CompilerStillCropV2 {
+  zoomPercent: number;
+  centerX: number;
+  centerY: number;
 }
 export interface TimelineSettingsV2 {
   frameRate: RationalRate;
@@ -2038,6 +2265,12 @@ export interface PreparationDerivationV1 {
   profileHash: string;
   commandHash: string;
 }
+export interface PreparedStillBackgroundV1 {
+  mode: "solid";
+  color: string;
+  width: number;
+  height: number;
+}
 export interface PresenterAlignmentResolutionV1 {
   schemaVersion: "presenter-alignment/v1";
   slotId: string;
@@ -2058,6 +2291,14 @@ export interface PresenterAlignmentResolutionV1 {
   recognizedWord: {
     text: string;
   };
+}
+export interface QuoteBoxTemplateBindingV2 {
+  projectId: string;
+  projectRevisionId: string;
+  settingSha256: string;
+  packageDigest: string;
+  profileDigest: string;
+  receiptDigest: string;
 }
 export interface NarrationBoundaryEvidenceV1 {
   blockId: string;
@@ -2293,6 +2534,10 @@ export interface TimelineManifestV2 {
 export interface VisualManifestSourceV2 {
   id: string;
   mediaReferenceId: string;
+  /**
+   * Exact independently verified saved Page identity, not merely equal raster bytes.
+   */
+  selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
   originalHash: string;
   originalProbeHash: string;
   deliveredHash: string;
@@ -2354,6 +2599,12 @@ export interface StillPictureTreatmentV2 {
     verticalAlignment: "center";
     backgroundColor: "#000000";
     motionPreset: "none";
+    presenterCrop?: {
+      framing: "wide" | "tight";
+      zoomPercent: number;
+      centerX: number;
+      centerY: number;
+    };
   };
 }
 export interface SlatePictureTreatmentV2 {
@@ -2378,6 +2629,11 @@ export interface StillFramePictureTreatmentV2 {
         end: ImageMotionFrameV1;
         easing: "linear" | "ease_in" | "ease_out" | "ease_in_out";
       };
+  background?: SolidStillBackgroundV1;
+}
+export interface SolidStillBackgroundV1 {
+  mode: "solid";
+  color: string;
 }
 export interface ScriptMarkerTreatmentV2 {
   supportingItemId: string;
@@ -2714,7 +2970,7 @@ export interface ManualCompletionItemV2 {
   entity: EntityReferenceV2;
 }
 /**
- * Project settings with optional narration, delivery and still-image crop defaults.
+ * Project settings with optional narration, delivery, still-image crop and highlight appearance defaults.
  */
 export interface AuthoringProjectSettingsV2 {
   schemaVersion: "authoring-project-settings/v2";
@@ -2755,7 +3011,18 @@ export interface AuthoringProjectSettingsV2 {
         mode: "solid";
         color: string;
       };
+  /**
+   * Exact validated project template revision for new quote uses; absent means legacy EV24.
+   */
+  quoteTemplateProjectRevisionId?: string;
   framingProfile?: SettingsStillFramingProfileV2;
+  /**
+   * Shared project appearance for YouTube highlights and article Spotlight; absent uses 55% dim and 5 logical page units of Gaussian feather (sigma).
+   */
+  highlightAppearance?: {
+    dimPercent: number;
+    featherPageUnits: number;
+  };
 }
 export interface PresenterStillReference2 {
   mediaReferenceId: string;

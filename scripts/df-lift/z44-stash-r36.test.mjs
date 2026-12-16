@@ -169,3 +169,33 @@ test("controls look as designed, are not wired yet, and do nothing", () => {
     assert.equal(root.one("[data-hidedone]").checked, false);
   }
 });
+
+// #1392: a stashed script row is named as r36's stName names it (cmUniqueName /
+// cmOpening: its opening words, cut to a line) and is drawn in the note's own
+// text element, so it takes that element's item colour, not the box's pale one.
+test("a saved row is a short item named by r36's stName, drawn in the note text element", () => {
+  const long = "When the harbor bell sounded just after dawn, the old ferry terminal " + "filled with gulls and fog ".repeat(60);
+  const saved = sample();
+  const doc = saved.head.document;
+  doc.stash[0].rows.push(note("row-a", long), note("row-b", "When the harbor bell sounded at noon, nobody came."),
+    note("row-c", "[MUSIC UP] Quiet."), note("row-d", "  ", { title: "Opening card" }));
+  doc.stashOutline.push(...["row-a", "row-b", "row-c", "row-d"].map(rowId => ({ rowId, kind: "row", sectionId: null, parentRowId: null })));
+  const model = projectZ44(doc);
+  const rows = model.sections[0].entries.filter(entry => entry.kind === "row");
+  // r36 cmUniqueName: rows sharing five or more opening words are told apart by the words after.
+  assert.deepEqual(rows.map(entry => stashName(entry, 80)), [
+    "When the harbor… just after dawn, the old…", "When the harbor… at noon, nobody came",
+    "Quiet", "Opening card"]);
+  for (const viewport of sizes) {
+    const root = renderZ44Shell(dom, viewport, saved, populated);
+    const item = root.querySelectorAll("[data-sitem]").find(node => node.getAttribute("data-sitem") === "row-a");
+    assert.equal(item.getAttribute("aria-label"), "Saved row: When the harbor… just after dawn, the old…");
+    const box = item.one("[data-z44-saved-row]");
+    assert.deepEqual(box.nodes.filter(node => node.tag === "#text"), [], "no bare text inherits the box's colour");
+    const open = box.one("[data-open]");
+    assert.equal(open.getAttribute("data-df-node"), "0.1.0.1.2.0", "the note's own text element");
+    assert.equal(open.getAttribute("title"), "Edit row");
+    assert.equal(open.textContent, "Saved row · When the harbor… just after dawn, the old…");
+    assert.ok(item.textContent.length < 80, item.textContent.length);
+  }
+});

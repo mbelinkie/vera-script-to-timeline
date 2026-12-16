@@ -1,12 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import * as controls from "../../packages/project-service-host/browser/next/z40-library-controls-default.generated.js";
 import * as header from "../../packages/project-service-host/browser/next/z40-library-header.generated.js";
 import * as quotes from "../../packages/project-service-host/browser/next/z40-library-quotes-list.generated.js";
 import * as footage from "../../packages/project-service-host/browser/next/z40-library-footage-list.generated.js";
 import { renderLibraryControls, renderLibraryHeader, renderLibraryList } from "../../packages/project-service-host/browser/next/z40-library-controls.js";
-import { mountLibrary, shouldMountLibrary } from "../../packages/project-service-host/browser/next/z40-library.js";
+import { controlTemplates, mountLibrary, shouldMountLibrary } from "../../packages/project-service-host/browser/next/z40-library.js";
 import { stateHook } from "./z40-library.measure-state.mjs";
 
 const walk = node => node.children ? [node, ...node.children.flatMap(walk)] : [];
@@ -20,6 +19,7 @@ const document = {
     setAttribute(key, value) { this.attrs[key] = value; },
     getAttribute(key) { return this.attrs[key] ?? null; },
     hasAttribute(key) { return Object.hasOwn(this.attrs, key); },
+    removeAttribute(key) { delete this.attrs[key]; },
     get parentNode() { return this.parentElement; },
     append(...nodes) { for (const node of nodes) this.insertBefore(node, null); },
     insertBefore(node, reference) {
@@ -39,53 +39,79 @@ const document = {
   }),
 };
 
-test("Z40 both generated defaults bind only read-only static chrome", () => {
+test("Z40 binds the design's chrome; unwired controls are marked, never disabled", () => {
   for (const viewport of ["1280x800", "1024x768"]) {
-    const root = renderLibraryControls(document, viewport, controls);
-    assert.equal(root.attrs["data-df-variant"], viewport);
-    assert.deepEqual(root.querySelectorAll("[data-q30kind]").map(node => [node.attrs["data-q30kind"], content(node)]),
-      [["all", "All"], ["footage", "Footage"], ["quotes", "Quotes"]]);
-    assert.equal(root.querySelector("[data-q30kinds]").attrs.role, "radiogroup");
-    assert.equal(root.querySelector("[data-fp-q]").type, "search");
-    assert.equal(root.querySelector("[data-fp-q]").value, "");
-    const checkbox = root.querySelector("[data-fp-shortcb]");
-    assert.equal(checkbox.type, "checkbox");
-    assert.equal(checkbox.checked, false);
-    assert.match(content(root.querySelector("[data-fp-short]")), /read-only draft/);
-    const slider = root.querySelector("[data-fp-thumb]");
-    assert.deepEqual([slider.type, slider.min, slider.max, slider.step, slider.value], ["range", "0", "100", "5", "40"]);
-    for (const key of ["data-q30kind", "data-fp-use"]) {
-      assert.deepEqual(root.querySelectorAll("[" + key + "]").map(node =>
-        [node.attrs[key], node.attrs["aria-checked"]]),
-      (key === "data-q30kind" ? ["all", "footage", "quotes"] : ["all", "unused", "used"])
-        .map(value => [value, String(value === "all")]));
+    for (const [kind, template] of Object.entries(controlTemplates)) {
+      const root = renderLibraryControls(document, viewport, template, { kind, query: "", use: "all", sort: "new" });
+      assert.equal(root.attrs["data-df-family"], "z40-library-controls");
+      assert.equal(root.attrs["data-df-lift"], `z40-library-controls-${kind === "all" ? "default" : kind}`);
+      assert.equal(root.attrs["data-df-variant"], viewport);
+      assert.deepEqual(root.querySelectorAll("[data-q30kind]").map(node => [node.attrs["data-q30kind"], content(node)]),
+        [["all", "All"], ["footage", "Footage"], ["quotes", "Quotes"]]);
+      assert.equal(root.querySelector("[data-q30kinds]").attrs.role, "radiogroup");
+      assert.equal(root.querySelector("[data-q30kinds]").attrs["aria-label"], "Show");
+      assert.equal(root.querySelector("[data-fp-q]").attrs.placeholder, "Search titles, transcripts, quotes, speakers, sources");
+      assert.equal(root.querySelector("[data-fp-q]").type, "search");
+      assert.equal(root.querySelector("[data-fp-q]").value, "");
+      const checkbox = root.querySelector("[data-fp-shortcb]");
+      assert.equal(checkbox.type, "checkbox");
+      assert.equal(checkbox.checked, false);
+      assert.match(content(root.querySelector("[data-fp-short]")), /saved in this browser/);
+      const slider = root.querySelector("[data-fp-thumb]");
+      assert.deepEqual([slider.type, slider.min, slider.max, slider.step, slider.value], ["range", "0", "100", "5", "40"]);
+      for (const key of ["data-q30kind", "data-fp-use"]) {
+        assert.deepEqual(root.querySelectorAll("[" + key + "]").map(node =>
+          [node.attrs[key], node.attrs["aria-checked"]]),
+        (key === "data-q30kind" ? ["all", "footage", "quotes"] : ["all", "unused", "used"])
+          .map(value => [value, String(value === (key === "data-q30kind" ? kind : "all"))]));
+      }
+      assert.equal(root.querySelector("[data-fp-use]").parentElement.attrs.role, "radiogroup");
+      for (const node of root.querySelectorAll("input, select, button")) assert.equal(node.attrs.disabled, undefined);
+      assert.deepEqual(root.querySelectorAll("[data-z40-unwired]").map(node => Object.keys(node.attrs).find(key => key.startsWith("data-fp-"))),
+        ["data-fp-shortcb", "data-fp-logger", "data-fp-label", "data-fp-thumb"]);
+      for (const node of root.querySelectorAll("[data-z40-unwired]")) assert.equal(node.attrs["aria-disabled"], undefined);
+      for (const key of ["data-q30kind", "data-fp-use"]) {
+        assert.deepEqual(root.querySelectorAll("[" + key + "]").map(node => node.tabIndex ?? Number(node.attrs.tabindex)),
+          (key === "data-q30kind" ? ["all", "footage", "quotes"] : ["all", "unused", "used"])
+            .map(value => value === (key === "data-q30kind" ? kind : "all") ? 0 : -1));
+      }
+      assert.deepEqual(root.querySelector("[data-fp-logger]").querySelectorAll("option").map(content), ["Any logger"]);
+      assert.deepEqual(root.querySelector("[data-fp-label]").querySelectorAll("option").map(content), ["Any label"]);
+      assert.deepEqual(root.querySelector("[data-fp-sort]").querySelectorAll("option").map(content), ["Newest logged first", "Oldest logged first", "Title A–Z"]);
+      for (const [key, value] of [["data-fp-logger", ""], ["data-fp-label", ""], ["data-fp-sort", "new"]]) {
+        assert.equal(root.querySelector("[" + key + "]").value, value);
+      }
+      assert.equal(content(root.querySelector("[data-fp-count]")), "Library count unavailable");
+      assert.equal(root.querySelector("[data-fp-count]").attrs.role, "status");
     }
-    assert.equal(root.querySelector("[data-fp-use]").parentElement.attrs.role, "radiogroup");
-    for (const tag of ["input", "select"]) {
-      for (const node of root.querySelectorAll(tag)) assert.equal(node.attrs.disabled, "");
-    }
-    for (const button of root.querySelectorAll("button")) {
-      assert.equal(button.attrs["aria-disabled"], "true");
-      assert.equal(button.attrs.disabled, "");
-      assert.equal(button.tabIndex, -1);
-    }
-    assert.deepEqual(root.querySelector("[data-fp-logger]").querySelectorAll("option").map(content), ["Any logger"]);
-    assert.deepEqual(root.querySelector("[data-fp-label]").querySelectorAll("option").map(content), ["Any label"]);
-    assert.deepEqual(root.querySelector("[data-fp-sort]").querySelectorAll("option").map(content), ["Newest logged first", "Oldest logged first", "Title A–Z"]);
-    for (const [key, value] of [["data-fp-logger", ""], ["data-fp-label", ""], ["data-fp-sort", "new"]]) {
-      assert.equal(root.querySelector("[" + key + "]").value, value);
-    }
-    assert.equal(content(root.querySelector("[data-fp-count]")), "Library count unavailable");
     const title = renderLibraryHeader(document, viewport, header);
+    assert.equal(title.attrs["data-df-variant"], viewport);
     assert.match(content(title), /Library/);
-    assert.equal(title.querySelector("button").attrs["aria-disabled"], "true");
-    assert.equal(title.querySelector("button").attrs.disabled, "");
+    assert.equal(title.querySelector("button").attrs["aria-label"], "Close the sidebar. Drafts are kept.");
+    assert.equal(title.querySelector("button").attrs["data-z40-unwired"], "");
+    assert.equal(title.querySelector("button").attrs.disabled, undefined);
     for (const [template, label] of [[quotes, "Quotes"], [footage, "Project footage"]]) {
       const list = renderLibraryList(document, viewport, template, label);
       assert.equal(list.attrs["aria-label"], label);
       assert.equal(list.children.length, 0);
     }
   }
+});
+
+test("Z40 binds the chosen kind's tree and the filters' search, sort and usage", () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    for (const [kind, template] of Object.entries(controlTemplates)) {
+      const filters = { kind, query: "west gauge", use: "used", sort: "title" };
+      const root = renderLibraryControls(document, viewport, template, filters);
+      assert.deepEqual(root.querySelectorAll("[data-q30kind]").map(node => node.attrs["aria-checked"]),
+        ["all", "footage", "quotes"].map(value => String(value === kind)));
+      assert.deepEqual(root.querySelectorAll("[data-fp-use]").map(node => [node.attrs["aria-checked"], node.tabIndex]),
+        [["false", -1], ["false", -1], ["true", 0]]);
+      assert.equal(root.querySelector("[data-fp-q]").value, "west gauge");
+      assert.equal(root.querySelector("[data-fp-sort]").value, "title");
+    }
+  }
+  assert.deepEqual(Object.keys(controlTemplates), ["all", "footage", "quotes"]);
 });
 
 test("Z40 preserves list mounts and foreign panel children across both breakpoints and cleanup", () => {
@@ -136,6 +162,50 @@ test("Z40 preserves list mounts and foreign panel children across both breakpoin
   assert.equal(slots.get("sidePanel"), panel);
 });
 
+test("Z40 counts only authorized listed footage and distinguishes unreadable from empty quotes", () => {
+  const panel = document.createElementNS("", "aside");
+  const slots = new Map([["sidePanel", panel]]), resizes = [], cleanup = [];
+  let viewport = "1280x800", apply;
+  const savedProject = { headerContext: { role: "producer" }, libraryFootage: { status: "unavailable" } };
+  const ctx = { document: { ...document, defaultView: { MutationObserver: class {
+    constructor(callback) { apply = callback; }
+    observe() {}
+    disconnect() {}
+  } } }, slots, savedProject, viewport: () => viewport, requireSlot: key => slots.get(key),
+  defer: fn => cleanup.push(fn), onResize: fn => resizes.push(fn) };
+  mountLibrary(ctx);
+  const count = () => panel.querySelector("[data-fp-count]").textContent;
+  const clips = slots.get("libraryFootage"), quoteList = slots.get("libraryQuotes");
+  const card = id => {
+    const node = document.createElementNS("", "article");
+    node.setAttribute("data-z41-card", id);
+    return node;
+  };
+  clips.append(card("actual"), card("foreign"));
+  apply();
+  assert.equal(count(), "Library count unavailable");
+  assert.equal(quoteList.hasAttribute("data-z40-hidden"), true);
+  savedProject.libraryFootage = { status: "available", cards: [
+    { clipId: "actual", title: "Harbor", transcript: "", loggedAt: null, scriptCount: 1 },
+  ] };
+  for (const state of ["loading", "unavailable"]) {
+    quoteList.setAttribute("data-z42-state", state);
+    apply();
+    assert.equal(count(), "1 clips · 1 used in the script. Click a clip to preview it.");
+    assert.equal(quoteList.hasAttribute("data-z40-hidden"), true);
+  }
+  quoteList.setAttribute("data-z42-state", "available");
+  apply();
+  assert.equal(count(), "0 quotes · 1 clips · 1 used in the script. Click a clip to preview it.");
+  viewport = "1024x768";
+  resizes.forEach(fn => fn());
+  assert.equal(count(), "0 quotes · 1 clips · 1 used in the script. Click a clip to preview it.");
+  savedProject.libraryFootage = { status: "unavailable" };
+  apply();
+  assert.equal(count(), "Library count unavailable");
+  cleanup.reverse().forEach(fn => fn());
+});
+
 test("Z40 cannot mount without a saved read or overwrite an existing list owner", () => {
   const slots = new Map([["libraryQuotes", {}]]);
   assert.doesNotThrow(() => mountLibrary({ slots }));
@@ -151,11 +221,60 @@ test("Z40 measurement hook never fabricates the five nondefault live states", ()
     const plan = stateHook.plan(region);
     if (region.state === "s03.default") {
       assert.deepEqual(plan.query, {});
-      assert.match(plan.label, /catalog not loaded/);
+      assert.match(plan.label, /seeded Library default/);
       assert.equal(typeof plan.verify, "function");
     } else assert.equal(plan, null, region.state);
   }
   assert.equal(stateHook.matches({ id: "s03.dfz-z41-library.default" }), false);
+});
+
+test("Z40 filter and header regions: every state the design shows them in, reached as the book does", async () => {
+  const { regions } = JSON.parse(readFileSync(new URL("../../design/fidelity/regions/z40-filters.json", import.meta.url), "utf8"));
+  const ids = regions.map(region => region.id);
+  assert.deepEqual(ids.filter(id => id.includes("-filters.")).map(id => id.split(".").pop()),
+    ["default", "library-quotes", "library-footage", "library-unavailable", "quote-caret", "quote-select"]);
+  assert.deepEqual(ids.filter(id => id.includes("-header.")).map(id => id.split(".").pop()),
+    ["default", "library-quotes", "library-footage", "library-empty", "library-unavailable", "research-none", "quote-caret", "quote-select"]);
+  for (const region of regions) {
+    assert.ok(stateHook.matches(region));
+    assert.equal(region.state, "s03." + region.id.split(".").pop());
+    assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+    const plan = stateHook.plan(region);
+    assert.deepEqual(plan.query, {});
+    const clicks = [], steps = [], routes = new Map();
+    const page = {
+      locator: selector => ({ click: async () => clicks.push(selector), waitFor: async () => steps.push("wait " + selector) }),
+      route: async (match, handler) => { routes.set(match, handler); steps.push("route"); },
+      unroute: async match => { assert.ok(routes.delete(match)); steps.push("unroute"); },
+      reload: async () => steps.push("reload"),
+    };
+    await plan.setup?.({ page });
+    const kind = { "s03.library-quotes": "quotes", "s03.library-footage": "footage" }[region.state];
+    if (region.id === "s03.dfz-z40-header.library-empty") {
+      // The real empty Library, reached as DF-43's seed check reaches it: only
+      // the authorized clips and quotes reads answer with an empty catalog.
+      const at = path => new URL("https://vera.test" + path);
+      const answered = [];
+      for (const path of ["/authoring/research/p1/projects/r1/clips", "/authoring/research/p1/projects/r1/quotes"]) {
+        const hits = [...routes].filter(([match]) => match(at(path)));
+        assert.equal(hits.length, 1, path);
+        await hits[0][1]({ fulfill: async reply => answered.push([reply.status, JSON.parse(reply.body)]) });
+      }
+      assert.deepEqual(answered, [[200, { clips: [] }], [200, { quotes: [], nextOffset: null }]]);
+      const paged = [...routes].filter(([match]) => match(at("/authoring/research/p1/projects/r1/quotes?offset=0")));
+      assert.equal(paged.length, 1, "Z42's first quote page is answered too");
+      for (const path of ["/authoring/research/p1/projects/r1/quotes?offset=1", "/authoring/research/p1/projects/r1/clips?offset=1", "/authoring/research/p1/projects/r1/quotes/q1/thumbnail",
+        "/authoring/projects/p1", "/next/app.js"]) {
+        assert.equal([...routes].some(([match]) => match(at(path))), false, path);
+      }
+      assert.deepEqual(steps, ["route", "route", "reload", 'wait #next-frame[data-state="ready"]',
+        'wait #next-side-panel [data-fpanel] > [data-z43-status="empty"]']);
+    } else assert.deepEqual(steps.filter(step => !step.startsWith("wait ")), [], region.id);
+    await plan.restore?.({ page });
+    assert.equal(routes.size, 0, "every route is removed again");
+    assert.deepEqual(clicks, region.id.includes("-filters.") && kind
+      ? ['#next-side-panel [data-q30kind="' + kind + '"]', '#next-side-panel [data-q30kind="all"]'] : []);
+  }
 });
 
 test("Z40 only mounts within an authorized saved project and respects the existing sidebar preview", () => {
@@ -165,4 +284,39 @@ test("Z40 only mounts within an authorized saved project and respects the existi
   assert.equal(shouldMountLibrary(ctx("viewer")), true);
   assert.equal(shouldMountLibrary(ctx("producer", "z11-state=stash")), false);
   assert.equal(shouldMountLibrary(ctx("producer", "z11-state=comments")), false);
+});
+
+test("only proven Library-wide empty hides filter chrome and both retained slots, including after resize", () => {
+  for (const status of ["empty", "media", null, "denied"]) {
+    const panel = document.createElementNS("", "aside");
+    const slots = new Map([["sidePanel", panel]]), resize = [];
+    let viewport = "1280x800";
+    mountLibrary({ document, slots, savedProject: { libraryStatus: status, headerContext: { role: "producer" } },
+      viewport: () => viewport, requireSlot: name => slots.get(name), defer() {}, onResize: fn => resize.push(fn) });
+    const footage = slots.get("libraryFootage"), quote = slots.get("libraryQuotes");
+    quote.setAttribute("data-z42-state", "available");
+    for (const size of ["1280x800", "1024x768", "1280x800"]) {
+      viewport = size;
+      resize.forEach(fn => fn());
+      assert.equal(slots.get("libraryFootage"), footage);
+      assert.equal(slots.get("libraryQuotes"), quote);
+      const filters = panel.querySelector("[data-fp-count]");
+      assert.ok(filters);
+      assert.equal(filters.parentElement.hasAttribute("data-z40-hidden"), status === "empty");
+      assert.equal(footage.hasAttribute("data-z40-hidden"), status === "empty");
+      if (status === "empty") assert.equal(quote.hasAttribute("data-z40-hidden"), true);
+    }
+    if (status === "empty") {
+      const card = document.createElementNS("", "article");
+      card.setAttribute("data-z42-card", "new-quote");
+      quote.append(card);
+      resize.forEach(fn => fn());
+      assert.equal(quote.hasAttribute("data-z40-hidden"), false);
+      assert.equal(panel.querySelector("[data-fp-count]").parentElement.hasAttribute("data-z40-hidden"), false);
+      card.remove();
+      quote.setAttribute("data-z42-state", "unavailable");
+      resize.forEach(fn => fn());
+      assert.equal(footage.hasAttribute("data-z40-hidden"), false);
+    }
+  }
 });

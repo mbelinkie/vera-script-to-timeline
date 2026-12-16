@@ -5,6 +5,12 @@ from __future__ import annotations
 
 from typing import Literal, NotRequired, TypedDict
 
+
+class HighlightAppearance(TypedDict):
+    dimPercent: int
+    featherPageUnits: int
+
+
 type EntityId = str
 
 
@@ -129,4 +135,6 @@ class AuthoringProjectSettingsV2(TypedDict):
     narratorVoice: NotRequired[SettingsNarratorVoiceV2]
     videoFormat: NotRequired[SettingsVideoFormatV2]
     imageBackground: NotRequired[SettingsImageBackgroundV2]
+    quoteTemplateProjectRevisionId: NotRequired[str]
     framingProfile: NotRequired[SettingsStillFramingProfileV2]
+    highlightAppearance: NotRequired[HighlightAppearance]

@@ -12,6 +12,7 @@ import {
 } from "@vera/project-authorization";
 import {
   checkedDocument,
+  assertPageWrites,
   ProjectDocumentError,
   ProjectDocumentInputError,
   requireUuid,
@@ -413,6 +414,7 @@ export class ProjectCollaborationService {
       );
       if (owner.rows[0] && owner.rows[0].actor_id !== actor) throw new CollaborationError("client_identity_conflict");
     }
+    const previousDocument = readRoot(room.doc).document;
     let changed = false;
     const onUpdate = (): void => { changed = true; };
     room.doc.on("update", onUpdate);
@@ -424,6 +426,10 @@ export class ProjectCollaborationService {
       room.doc.off("update", onUpdate);
     }
     if (!changed) return false;
+    // Refuse protected Page changes before logging or broadcasting the client update.
+    // The transaction/serial error path discards the mutated room cache.
+    try { assertPageWrites(previousDocument, readRoot(room.doc).document); }
+    catch { throw new CollaborationError("update_refused"); }
     await this.log(db, projectId, room, actor, "client", update, clients);
     room.lastActor = actor;
     room.materialization = "pending";
@@ -454,10 +460,23 @@ export class ProjectCollaborationService {
         storable = false;
       }
       if (storable) {
-        const receipt = await this.documents.commitLiveDocument(db, projectId, room.lastActor, room.documentRevision, stamped);
-        room.documentRevision = documentRevision = receipt.revision;
-        room.documentDigest = receipt.digest;
-      } else {
+        try {
+          // The document service checks both the locked head and verified
+          // history before writing anything. Use that same authoritative
+          // decision here rather than a head-only duplicate of the guard.
+          const receipt = await this.documents.commitLiveDocument(db, projectId, room.lastActor, room.documentRevision, stamped);
+          room.documentRevision = documentRevision = receipt.revision;
+          room.documentDigest = receipt.digest;
+        } catch (error) {
+          if (!(error instanceof ProjectDocumentError) || error.status !== 409 ||
+              (error.metadata?.operationCode !== "YOUTUBE_PRESENTATION_PIN_IMMUTABLE" &&
+               error.metadata?.operationCode !== "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED")) throw error;
+          problems.push({ code: String(error.metadata.operationCode),
+            message: "The merged script changes a saved YouTube presentation without verified evidence. Restore the saved presentation before saving." });
+          storable = false;
+        }
+      }
+      if (!storable) {
         const found = diagnosticsFor(stamped);
         problems.push(...(found.length ? found : [{ code: "SCRIPT_UNSTORABLE", message: "The merged script cannot be saved yet." }]));
       }
@@ -618,6 +637,24 @@ export class ProjectCollaborationService {
    * Call inside the transaction that consumes the saved head, before taking
    * the document lock. Live writes take these same locks in the same order.
    */
+  async assertNoLiveRoom(db: SqlClient, projectIdInput: string): Promise<void> {
+    const projectId = requireUuid(projectIdInput);
+    // Same SERIALIZABLE transaction as restore; room creation reads and locks
+    // the saved head before inserting. Its read/write dependency on that head
+    // and this predicate read prevent a concurrent first room from slipping in.
+    const stored = await db.query("SELECT project_id FROM stt_live_heads WHERE project_id=$1 FOR UPDATE", [projectId]);
+    if (stored.rows.length) throw new ProjectDocumentError("version_conflict", 409, { liveHead: "room_exists" });
+  }
+
+  async assertNoPendingPageWrite(db: SqlClient, projectId: string): Promise<void> {
+    // Same live-row-before-saved-head lock order as materialization.
+    const result = await db.query<{ materialization: string }>(
+      "SELECT materialization FROM stt_live_heads WHERE project_id=$1 FOR UPDATE", [projectId]);
+    if (result.rows[0] && result.rows[0].materialization !== "current") {
+      throw new ProjectDocumentError("version_conflict", 409, { liveHead: result.rows[0].materialization });
+    }
+  }
+
   async assertSavedHead(db: SqlClient, basis: SavedHeadBasis): Promise<void> {
     const projectId = requireUuid(basis.projectId);
     const loaded = await this.load(db, projectId, false);

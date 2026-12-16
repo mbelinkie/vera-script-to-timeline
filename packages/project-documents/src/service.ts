@@ -1,7 +1,10 @@
+import { assertPageWrites, editPage, type PageOperation, type VerifiedPageEvidence } from "./page-authoring.js";
 import { randomUUID } from "node:crypto";
 
-import { previewSecondaryTimingReconcileV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
 import { replaceResearchClipV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
+import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
+import type { TemplateLibraryService } from "@vera/contracts/template-library";
 import type { PrincipalRef } from "@vera/contracts";
 import type { AuthoringProjectSettingsV2, ResearchClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
@@ -13,6 +16,10 @@ import {
 } from "@vera/project-authorization";
 
 import {
+  assertFrozenQuotePinsOnPut,
+  assertFrozenYouTubePresentationsOnPut,
+  youtubePresentationOwnerFingerprint,
+  assertNoNewYouTubePresentations,
   checkedDocument,
   checkedSettings,
   checkedStoredSettings,
@@ -263,6 +270,7 @@ export interface SavedHeadBasis {
 }
 
 export type SavedHeadGuard = (db: SqlClient, basis: SavedHeadBasis) => Promise<void>;
+export type PageWriteGuard = (db: SqlClient, projectId: string) => Promise<void>;
 
 export interface RestoreCheckpointInput {
   expectedRevision: number;
@@ -315,6 +323,15 @@ export interface FootageReplacementSave {
   clientMutationId: string;
   edit: { kind: "replace"; verified: VerifiedFootageReplacementV2 } |
     { kind: "undo"; originalRevision: number };
+}
+/** Internal host port only: never parsed from public API JSON. */
+export interface YouTubePresentationSave {
+  expectedRevision: number;
+  expectedDigest: string;
+  expectedRowEditRevision: number;
+  clientMutationId: string;
+  command: YouTubePresentationCommandV2;
+  evidence?: TrustedYouTubePresentationV2;
 }
 export interface ExtrasOperationInput {
   expectedRevision: number;
@@ -666,11 +683,33 @@ function checkpointSummary(view: CheckpointView): CheckpointSummary {
     createdBy, createdAt, approval };
 }
 
+type ListQuoteTemplates = TemplateLibraryService["listSelectableQuoteTemplates"];
+export interface ProjectQuoteTemplates {
+  listSelectableQuoteTemplates(...args: Parameters<ListQuoteTemplates>):
+    ReturnType<ListQuoteTemplates> | Promise<ReturnType<ListQuoteTemplates>>;
+}
+
 export class ProjectDocumentService {
   constructor(
     private readonly pool: SqlPool,
     private readonly auth: ProjectAuthorizationService,
+    private readonly quoteTemplates?: ProjectQuoteTemplates,
   ) {}
+
+  private async selectableQuoteTemplates(projectId: string, actor: string): Promise<SelectableQuoteTemplate[]> {
+    const result = await this.quoteTemplates?.listSelectableQuoteTemplates({ id: actor, grants: [
+      { capability: "project:member", scope: projectId }, { capability: "template:discover", scope: projectId },
+    ] }, projectId);
+    if (result?.ok === false) throw unavailable();
+    return result?.value.filter((choice) => choice.projectId === projectId) ?? [];
+  }
+
+  private async assertQuoteDefault(projectId: string, actor: string, settings: ProjectSettings | undefined): Promise<void> {
+    if (!settings?.quoteTemplateProjectRevisionId) return;
+    const choices = await this.selectableQuoteTemplates(projectId, actor);
+    try { selectNewQuoteTemplatePin(projectId, settings, choices); }
+    catch { throw new ProjectDocumentInputError("Selected quote template is unavailable for this project."); }
+  }
 
   private async transaction<T>(operation: (db: SqlClient) => Promise<T>): Promise<T> {
     return await retryTransaction(async () => {
@@ -806,13 +845,44 @@ export class ProjectDocumentService {
     return verifiedIdeas(projectId, current.document_id, head.rows[0]);
   }
 
+  /** Find the most recent actual owner before the locked head. Text search is
+   * only a candidate filter; the typed, digest-verified revision decides identity.
+   * Page candidates so an absent or forged identity cannot load all history at once. */
+  private async lastSavedYouTubeOwner(db: SqlClient, projectId: string, documentId: string,
+    beforeRevision: number, payloadId: string): Promise<string | undefined> {
+    let before = beforeRevision;
+    for (;;) {
+      const result = await db.query<RevisionRow>(
+        "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+          " WHERE r.project_id=$1 AND r.document_id=$2 AND r.revision < $3" +
+          " AND strpos(lower(r.document_json), $4) > 0 ORDER BY r.revision DESC LIMIT 16",
+        [projectId, documentId, before, payloadId],
+      );
+      for (const row of result.rows) {
+        const saved = verifiedRevision(projectId, row);
+        const owner = youtubePresentationOwnerFingerprint(saved.document, payloadId);
+        if (owner !== undefined) return owner;
+        before = saved.revision;
+      }
+      if (result.rows.length < 16) return undefined;
+    }
+  }
+
   /** Append a new immutable revision before CAS, all in the caller's authorized transaction. */
   private async appendDocumentHead(
     db: SqlClient, projectId: string, current: HeadRow, previousDocument: ScriptDocumentV2,
     expected: number, actor: string, mutationId: string, requestDigest: string,
     next: { document: ScriptDocumentV2; documentJson: string; digest: string },
     restore?: { checkpointId: string; sourceRevision: number; sourceDigest: string },
+    verifiedPageCommand = false,
+    trustedPresentationEdit = false,
   ): Promise<MutationReceipt> {
+    if (!restore) {
+      assertFrozenQuotePinsOnPut(previousDocument, next.document);
+      if (!verifiedPageCommand) assertPageWrites(previousDocument, next.document);
+      if (!trustedPresentationEdit) await assertFrozenYouTubePresentationsOnPut(previousDocument, next.document,
+        payloadId => this.lastSavedYouTubeOwner(db, projectId, current.document_id, expected, payloadId));
+    }
     if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Revision exhausted.");
     const revision = expected + 1;
     await db.query(
@@ -1179,6 +1249,7 @@ export class ProjectDocumentService {
     const requestId = requireUuid(input.clientRequestId);
     const title = requireTitle(input.title);
     const document = checkedDocument(input.document, projectId);
+    assertNoNewYouTubePresentations(document.document);
     const settings = input.settings === undefined ? undefined : checkedSettings(input.settings, projectId);
     const createDigest = fingerprint({ projectId, title, document: document.document, settings: settings?.settings ?? null });
     const creator = actorId(principal);
@@ -1211,6 +1282,8 @@ export class ProjectDocumentService {
         return { project: viewProject(project), documentRevision: int(head.rows[0].revision),
           documentDigest: head.rows[0].content_digest, duplicateDelivery: true };
       }
+      assertPageWrites(undefined, document.document);
+      await this.assertQuoteDefault(projectId, creator, settings?.settings);
       await db.query(
         "INSERT INTO stt_projects(id,title,created_by,client_create_request_id,create_request_digest) " +
           "VALUES($1,$2,$3,$4,$5)",
@@ -1301,7 +1374,12 @@ export class ProjectDocumentService {
           "FROM stt_document_heads WHERE project_id=$1", [projectId],
       );
       if (!head.rows[0]) throw missing();
-      return viewDocument(projectId, head.rows[0]);
+      const row = head.rows[0];
+      if (sha256(row.document_json) !== row.content_digest) throw unavailable();
+      try {
+        const document = checkedDocument(JSON.parse(row.document_json) as unknown, projectId, row.document_id).document;
+        return { ...viewDocument(projectId, row), document };
+      } catch { throw unavailable(); }
     }, sessionId);
   }
 
@@ -1661,6 +1739,26 @@ export class ProjectDocumentService {
     });
   }
 
+  async getQuoteTemplateOptions(projectIdInput: string, principal: PrincipalRef) {
+    const projectId = requireUuid(projectIdInput);
+    return await this.authorized(projectId, principal, "view_document", async (db, actor) => {
+      await this.selectProject(db, projectId);
+      const head = await db.query<SettingsRow>(
+        "SELECT settings_id,settings_revision::text,settings_json,content_digest " +
+          "FROM stt_project_settings WHERE project_id=$1", [projectId]);
+      const row = head.rows[0];
+      let settings: SettingsView | null = null;
+      if (row) {
+        if (sha256(row.settings_json) !== row.content_digest) throw unavailable();
+        try {
+          settings = viewSettings(projectId, row);
+          checkedSettings(settings.settings, projectId, row.settings_id);
+        } catch { throw unavailable(); }
+      }
+      return { projectId, settings, choices: await this.selectableQuoteTemplates(projectId, actor) };
+    });
+  }
+
   async putDocument(
     projectIdInput: string, principal: PrincipalRef, input: PutDocumentInput,
     guard?: (db: SqlClient) => Promise<void>,
@@ -1715,6 +1813,119 @@ export class ProjectDocumentService {
       return await this.appendDocumentHead(db, projectId, current, previousDocument,
         expected, actor, mutationId, requestDigest, document);
     }, sessionId);
+  }
+
+  private pageRequestDigest(projectId: string, input: PageOperation): string {
+    return fingerprint({ kind: "page_authoring", projectId, occurrenceId: input.occurrenceId,
+      expectedRevision: input.expectedRevision, expectedDigest: input.expectedDigest, command: input.command });
+  }
+
+  private async pageReplay(db: SqlClient, projectId: string, actor: string, input: PageOperation): Promise<MutationReceipt | null> {
+    await this.assertNoForeignMutation(db, projectId, actor, input.clientMutationId, "edit_document");
+    const prior = await db.query<MutationRow>(
+      "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
+      [projectId, actor, input.clientMutationId],
+    );
+    if (!prior.rows[0]) return null;
+    if (prior.rows[0].request_digest !== this.pageRequestDigest(projectId, input)) throw reused();
+    const saved = await this.selectRevision(db, projectId, int(prior.rows[0].revision));
+    if (saved.digest !== prior.rows[0].content_digest) throw unavailable();
+    return { projectId, clientMutationId: input.clientMutationId, revision: saved.revision, digest: saved.digest, duplicateDelivery: true };
+  }
+
+  async getPageReplay(projectIdInput: string, principal: PrincipalRef, input: PageOperation): Promise<MutationReceipt | null> {
+    const projectId = requireUuid(projectIdInput);
+    requireUuid(input.clientMutationId);
+    requireRevision(input.expectedRevision);
+    return await this.authorized(projectId, principal, "edit_document", async (db, actor) =>
+      this.pageReplay(db, projectId, actor, input), input.writeSessionId === undefined ? undefined : requireUuid(input.writeSessionId));
+  }
+
+  /** Only the trusted PageAuthoringService supplies independently verified evidence. */
+  async applyPageOperation(projectIdInput: string, principal: PrincipalRef, input: PageOperation,
+    evidence: VerifiedPageEvidence, guard?: PageWriteGuard): Promise<MutationReceipt> {
+    const projectId = requireUuid(projectIdInput);
+    const mutationId = requireUuid(input.clientMutationId);
+    const expected = requireRevision(input.expectedRevision);
+    return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
+      const replay = await this.pageReplay(db, projectId, actor, input);
+      if (replay) return replay;
+      await guard?.(db, projectId);
+      const head = await db.query<HeadRow>(
+        "SELECT document_id,revision::text,document_json,content_digest FROM stt_document_heads WHERE project_id=$1 FOR UPDATE",
+        [projectId]);
+      const current = head.rows[0];
+      if (!current) throw missing();
+      if (sha256(current.document_json) !== current.content_digest) throw unavailable();
+      if (int(current.revision) !== expected || current.content_digest !== input.expectedDigest) throw conflict();
+      const previous = checkedDocument(JSON.parse(current.document_json) as unknown, projectId, current.document_id).document;
+      let original: ScriptDocumentV2 | undefined;
+      if (input.command.kind === "undo") {
+        const revision = requireRevision(input.command.originalRevision);
+        if (revision + 1 !== expected) throw conflict();
+        const savedOriginal = await this.selectRevision(db, projectId, revision);
+        const prior = await db.query<MutationRow>(
+          "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
+          [projectId, actor, requireUuid(input.command.originalMutationId)]);
+        const originalDigest = this.pageRequestDigest(projectId, { occurrenceId: input.occurrenceId,
+          expectedRevision: revision, expectedDigest: savedOriginal.digest, clientMutationId: input.command.originalMutationId,
+          command: input.command.originalCommand });
+        if (!prior.rows[0] || int(prior.rows[0].revision) !== expected ||
+            prior.rows[0].content_digest !== current.content_digest || prior.rows[0].request_digest !== originalDigest) throw conflict();
+        original = savedOriginal.document;
+      }
+      const next = checkedDocument(editPage(previous, input, evidence, original), projectId, current.document_id);
+      if (next.documentJson === current.document_json) throw conflict();
+      return this.appendDocumentHead(db, projectId, current, previous, expected, actor, mutationId,
+        this.pageRequestDigest(projectId, input), next, undefined, true);
+    }, input.writeSessionId === undefined ? undefined : requireUuid(input.writeSessionId));
+  }
+
+  /** Host-only saved-head gesture, re-evaluated against the locked document. */
+  async saveYouTubePresentation(
+    projectIdInput: string, principal: PrincipalRef, input: YouTubePresentationSave,
+    guard?: (db: SqlClient) => Promise<void>,
+  ): Promise<MutationReceipt & { document: ScriptDocumentV2 }> {
+    const projectId = requireUuid(projectIdInput);
+    const mutationId = requireUuid(input.clientMutationId);
+    const expected = requireRevision(input.expectedRevision);
+    const rowRevision = requireRevision(input.expectedRowEditRevision);
+    if (!validYouTubePresentationCommandV2(input.command)) throw new ProjectDocumentInputError("Invalid presentation gesture.");
+    const requestDigest = fingerprint({ operation: "youtube_presentation", expected,
+      expectedDigest: input.expectedDigest, rowRevision, command: input.command });
+    return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
+      await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
+      const prior = await db.query<MutationRow>(
+        "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions " +
+          "WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3", [projectId, actor, mutationId]);
+      if (prior.rows[0]) {
+        if (prior.rows[0].request_digest !== requestDigest) throw reused();
+        const saved = await this.selectRevision(db, projectId, int(prior.rows[0].revision));
+        if (saved.digest !== prior.rows[0].content_digest) throw unavailable();
+        return { projectId, clientMutationId: mutationId, revision: saved.revision,
+          digest: saved.digest, document: saved.document, duplicateDelivery: true };
+      }
+      await guard?.(db);
+      const head = await db.query<HeadRow>(
+        "SELECT document_id,revision::text,document_json,content_digest " +
+          "FROM stt_document_heads WHERE project_id=$1 FOR UPDATE", [projectId]);
+      const current = head.rows[0];
+      if (!current) throw missing();
+      if (sha256(current.document_json) !== current.content_digest) throw unavailable();
+      const priorHead = viewDocument(projectId, current);
+      try { checkedDocument(priorHead.document, projectId, current.document_id); } catch { throw unavailable(); }
+      if (priorHead.revision !== expected || priorHead.digest !== input.expectedDigest ||
+          (priorHead.document.rowEditRevision ?? 0) !== rowRevision) throw conflict();
+      const result = applyRowEditV2(priorHead.document, rowRevision, input.command,
+        undefined, undefined, [], undefined, undefined, undefined, input.evidence);
+      if (!result.ok) throw new ProjectDocumentError("version_conflict", 409,
+        { operationCode: result.diagnostics[0]?.code ?? "YOUTUBE_PRESENTATION_INVALID" });
+      const next = checkedDocument(result.document, projectId, current.document_id);
+      assertFrozenResearchPinsOnPut(priorHead.document, next.document);
+      const receipt = await this.appendDocumentHead(db, projectId, current, priorHead.document,
+        expected, actor, mutationId, requestDigest, next, undefined, false, true);
+      return { ...receipt, document: next.document };
+    });
   }
 
   /** Host-only command. The caller verifies Research and signs the exact replacement's Undo. */
@@ -2146,6 +2357,7 @@ export class ProjectDocumentService {
         throw conflict({ currentSettingsRevision: currentRevision,
           ...(current ? { currentDigest: current.content_digest } : {}) });
       }
+      await this.assertQuoteDefault(projectId, actor, settings.settings);
       if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
       const revision = expected + 1;
       await this.appendSettings(db, projectId, current, revision, expected, actor, mutationId, requestDigest, settings);

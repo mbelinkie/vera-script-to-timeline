@@ -1,3 +1,4 @@
+import { sourceSection } from "./z57-placement-model.js";
 import * as populated from "./z44-stash-populated.generated.js";
 import * as empty from "./z44-stash-empty.generated.js";
 import { row2Selected } from "./z11-row2-data.js";
@@ -90,9 +91,14 @@ export function z44ChromePart(document, template, viewport, marker, breakdown, s
 // (z44-stash.css) and changes nothing: no toggle, no slide, no menu.
 const keep = event => { if (event.key !== "Tab") event.preventDefault(); };
 const stop = event => event.preventDefault();
-export function z44Inert(root) {
+export function z44Inert(root, writable = false) {
   for (const control of [...root.querySelectorAll("button"), ...root.querySelectorAll("input")]) {
     control.removeAttribute("disabled");
+    if (writable && control.hasAttribute("data-more")) {
+      control.setAttribute("type", "button");
+      control.setAttribute("aria-expanded", "false");
+      continue;
+    }
     control.setAttribute("data-z44-unwired", "");
     if (control.localName === "button") control.setAttribute("type", "button");
     control.addEventListener("click", stop);
@@ -195,6 +201,7 @@ function itemLabels(entry) {
     chev: "Collapse items under " + quoted(name),
     done: (entry.completed ? "Completed: " : "Not completed: ") + stashName(entry, 50),
     more: "Actions for " + what + quoted(stashName(entry, 40)),
+    row: (entry.groupId ? "Saved group row · " : "Saved row · ") + name,
   };
 }
 
@@ -207,7 +214,7 @@ function entryPart(document, viewport, path, entry, options) {
     if (key === "aria-level") return entry.depth + 1;
     if (key === "aria-haspopup") return "menu";
     if (key === "title") {
-      if (marker === "data-open") return "Edit note";
+      if (marker === "data-open") return entry.kind === "row" ? "Edit row" : "Edit note"; // r36 data-rowopen
       if (marker === "data-foot") return "Attached footage. Open it to preview.";
     }
     if (key === "aria-label") {
@@ -221,7 +228,7 @@ function entryPart(document, viewport, path, entry, options) {
     if (key === "text") {
       if (marker === "data-more") return "⋯";
       if (marker === "data-chev") return "▾";
-      if (marker === "data-open") return entry.row.text ?? "";
+      if (marker === "data-open") return entry.kind === "row" ? labels.row : entry.row.text ?? "";
       if (nodePath === paths.clip + ".0.0.0") return "No thumbnail";
       if (marker === "data-clipopen" || marker === "data-foottitle") return nodePath.endsWith(".1.1.0.0") ? clip.duration : clip.title;
     }
@@ -244,7 +251,7 @@ function researchNode(document, saved) {
 const noAttribution = node => Object.hasOwn(node.attrs ?? {}, "data-by") ||
   Object.hasOwn(node.attrs ?? {}, "data-unavail");
 
-function renderEntry(document, viewport, entry) {
+function renderEntry(document, viewport, entry, model) {
   const shape = String(Math.min(entry.depth, 2)) + (entry.hasChildren ? "+" : "");
   const node = entryPart(document, viewport,
     (entry.kind === "clip" && paths.clipRow[shape]) || paths.row[shape], entry, { shallow: true });
@@ -266,7 +273,9 @@ function renderEntry(document, viewport, entry) {
     content.append(entryPart(document, viewport, paths.clip, entry, { skip: noAttribution }));
   } else {
     content = entryPart(document, viewport, entry.attachment ? paths.footBox : paths.box, entry, { shallow: true });
-    if (entry.kind === "note") content.append(entryPart(document, viewport, entry.completed ? paths.openDone : paths.open, entry));
+    // r36 draws saved rows and groups (ROW badge) with no captured sample. A row's
+    // short name goes in the note's own text element, which carries r36's item colour.
+    content.append(entryPart(document, viewport, entry.completed ? paths.openDone : paths.open, entry));
     if (entry.attachment) {
       const foot = entryPart(document, viewport, paths.foot, entry);
       foot.querySelectorAll("[data-footthumb]")[0].setAttribute("data-z44-nothumb", "");
@@ -274,16 +283,21 @@ function renderEntry(document, viewport, entry) {
     }
   }
   if (entry.kind === "row") {
-    // r36 draws saved rows and groups (ROW badge) with no captured sample; keep the saved words plainly.
     content.setAttribute("data-z44-saved-row", "1");
-    content.append(document.createTextNode((entry.groupId ? "Saved group row · " : "Saved row · ") + entry.label));
+    const provenance = sourceSection(model, entry.rowId);
+    if (provenance) {
+      const line = document.createElementNS("http://www.w3.org/1999/xhtml", "span");
+      line.setAttribute("data-r32from", entry.rowId);
+      line.append(document.createTextNode(provenance));
+      content.append(line);
+    }
   }
   for (const saved of entry.research) content.append(researchNode(document, saved));
   node.append(content, entryPart(document, viewport, paths.more, entry));
   return node;
 }
 
-export function renderZ44Shell(document, viewport, savedProject, template) {
+export function renderZ44Shell(document, viewport, savedProject, template, writable = false) {
   const projection = projectZ44(savedProject.head.document);
   if (!projection) throw Error("Invalid saved Stash projection");
   const breakdown = stashBreakdown(projection);
@@ -306,7 +320,7 @@ export function renderZ44Shell(document, viewport, savedProject, template) {
     let groupNode, previousGroup;
     for (const entry of section.entries) {
       if (!entry.groupId) {
-        group.append(renderEntry(document, viewport, entry));
+        group.append(renderEntry(document, viewport, entry, savedProject.head.document));
         previousGroup = null;
         continue;
       }
@@ -317,12 +331,12 @@ export function renderZ44Shell(document, viewport, savedProject, template) {
         groupNode.setAttribute("aria-label", "Saved group · " + entry.groupSize + " rows");
         group.append(groupNode);
       }
-      groupNode.append(renderEntry(document, viewport, entry));
+      groupNode.append(renderEntry(document, viewport, entry, savedProject.head.document));
       previousGroup = entry.groupId;
     }
     for (const saved of section.research) group.append(researchNode(document, saved));
     if (section.id !== null) group.append(sectionPart(document, viewport, noItems ? paths.emptyFooter : paths.footer, section));
     tree.append(group);
   }
-  return z44Inert(root);
+  return z44Inert(root, writable);
 }

@@ -83,10 +83,11 @@ export function footageCatalogCards(projectId, clips, uses = []) {
     const validRange = Number.isSafeInteger(start) && start >= 0 && Number.isSafeInteger(end) && end > start;
     cards.push({
       projectId: key(projectId), clipId, clipVersion: clip.version,
-      title: text(clip.video?.title) || "Saved footage",
+      title: text(clip.notes) || text(clip.video?.title) || "Saved footage",
       transcript: text(clip.englishText) || text(clip.selection?.text) || "No saved transcript",
       startMs: validRange ? start : null, endMs: validRange ? end : null,
       loggedAt: Number.isFinite(created) ? new Date(created).toISOString() : null,
+      labels: Array.isArray(clip.tags) && clip.tags.every(tag => text(tag)) ? clip.tags.map(text) : [],
       scriptCount: matching.filter(u => u.surface === "script").length,
       stashCount: matching.filter(u => u.surface === "stash").length,
       mediaUnavailable: true,
@@ -95,6 +96,27 @@ export function footageCatalogCards(projectId, clips, uses = []) {
   // Z40 displays newest logged first. Unknown dates sort last; ties use real identity.
   return cards.sort((a, b) => (b.loggedAt ?? "").localeCompare(a.loggedAt ?? "") ||
     a.title.localeCompare(b.title, undefined, { sensitivity: "base" }) || a.clipId.localeCompare(b.clipId));
+}
+
+// r36 R13_HUES: a label's colour comes from its place in the project's label set
+// (r13LabNew). Research keeps no colour, so the set is in the order labels were
+// first logged: oldest clip first, each clip's labels in its own order.
+const HUES = [235, 75, 20, 150, 300, 195, 110, 350];
+export function labelColors(cards) {
+  const order = [...cards].sort((x, y) => (x.loggedAt ?? "\uffff").localeCompare(y.loggedAt ?? "\uffff") ||
+    x.clipId.localeCompare(y.clipId));
+  const colors = new Map();
+  for (const card of order) for (const label of card.labels) {
+    if (!colors.has(label)) colors.set(label, "oklch(0.56 0.12 " + HUES[colors.size % HUES.length] + ")");
+  }
+  return colors;
+}
+
+// r36 R12_DATE ("12 Aug 2026"), on the UTC day the clip was logged.
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+export function loggedDate(iso) {
+  const at = typeof iso === "string" ? new Date(iso) : null;
+  return at && Number.isFinite(at.getTime()) ? at.getUTCDate() + " " + MONTHS[at.getUTCMonth()] + " " + at.getUTCFullYear() : null;
 }
 
 export async function readFootageCatalog(get, timelineId, document) {

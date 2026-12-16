@@ -4,7 +4,7 @@ import { z20Blocks } from "./z20-model.js";
 
 // Join by saved block identity, never by row position. Validate the entire
 // join before publishing any prose so a malformed mount cannot show partial data.
-export function mountNarration(root, savedDocument, viewport, template, { viewer = false } = {}) {
+export function mountNarration(root, savedDocument, viewport, template, { viewer = false, editable = false } = {}) {
   const rows = savedNarrationRows(savedDocument);
   // The row frame's name for each row (r36 cmRowName), so the prose label matches it.
   const names = new Map(z20Blocks(savedDocument).map(block => [block.id, block.name]));
@@ -47,7 +47,7 @@ export function mountNarration(root, savedDocument, viewport, template, { viewer
 
   const mounts = rows.map(row => ({
     left: joined.get(row.id),
-    prose: createNarrationRow(root.ownerDocument, row, viewport, template, { name: names.get(row.id), viewer }),
+    prose: createNarrationRow(root.ownerDocument, row, viewport, template, { name: names.get(row.id), viewer, editable }),
   }));
   const dispose = () => { for (const { prose } of mounts) prose.remove(); };
   try {

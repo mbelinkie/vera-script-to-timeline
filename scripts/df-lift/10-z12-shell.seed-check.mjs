@@ -59,9 +59,13 @@ async function assertRegions(next, saved, viewport, projectId) {
 export default {
   id: "z12-shell",
   async setup({ inputs, region }) {
-    const draftRegions = ["s03.dfz-footer.default", "s03.dfz-page-scroller.default"].map((id) => {
+    // The footer stays locked (#1140). #1649 ancestor CI has equal scroller crops but
+    // unexplained descendant differences at both sizes; retain pending until measured green.
+    const expected = { "s03.dfz-footer.default": "locked", "s03.dfz-page-scroller.default": "pending" };
+    const draftRegions = Object.entries(expected).map(([id, status]) => {
       const entry = inputs.regions.regions.find((item) => item.id === id);
-      assert.ok(entry && entry.status === "pending");
+      assert.ok(entry, id);
+      assert.equal(entry.status, status, id);
       assert.equal(entry.state, region.state);
       assert.deepEqual(entry.reference, region.reference);
       return entry;

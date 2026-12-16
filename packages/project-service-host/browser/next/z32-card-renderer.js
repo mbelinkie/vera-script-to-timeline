@@ -23,13 +23,15 @@ export function z32Template(card, role) {
     if (!template) throw Error("Unknown Z32 card kind");
     return template;
   }
-  // Only the ordinary still viewer shape was captured. The other shapes
-  // retain inert chrome, even for viewers; never grant edit capability.
+  // Only the ordinary still viewer shape was captured. createZ32Card takes the
+  // editing controls off the other shapes for a Viewer.
   if (card.placement === "standalone") return standalone;
   // r36 draws a Still Image card the same way whether or not its picture is chosen yet.
-  if (role !== "producer" && role !== "editor") return viewer;
+  if (!canEdit(role)) return viewer;
   return still;
 }
+
+const canEdit = role => role === "producer" || role === "editor";
 
 const optionLabels = [
   ["undefined", "Visual Undefined"], ["oc", "On Camera"], ["clip", "Footage"],
@@ -128,6 +130,22 @@ export function z32Bindings(card, template, viewport) {
   return values;
 }
 
+// r36 draws no editing control for a Viewer. The saved type and hold stay as plain text
+// (r36 omits the hold value with its input, which would leave a bare "Hold s").
+function removeEditControls(document, root, card) {
+  for (const control of root.querySelectorAll("button, input, select")) {
+    const text = control.localName === "select" ? labels.get(card.kind) :
+      control.localName === "input" ? holdText(card.holdSeconds) : "";
+    if (text) {
+      const span = document.createElementNS("http://www.w3.org/1999/xhtml", "span");
+      span.append(document.createTextNode(text));
+      control.replaceWith(span);
+    } else if (control.localName === "input") {
+      root.querySelector('[data-df-node="0.1"]').remove(); // No saved hold: no Hold line.
+    } else control.remove();
+  }
+}
+
 export function createZ32Card(document, card, viewport, role) {
   const template = z32Template(card, role);
   const root = template.instantiate(document, viewport, z32Bindings(card, template, viewport));
@@ -139,6 +157,7 @@ export function createZ32Card(document, card, viewport, role) {
   root.setAttribute("data-z32-order", String(card.ordinal));
   root.setAttribute("data-z32-pending", String(card.pending));
   root.setAttribute("data-z32-selected", String(card.selected));
+  if (!canEdit(role)) removeEditControls(document, root, card);
   // Not wired yet: each control keeps r36's look, semantics and focus order, says "Not
   // available yet" on hover or keyboard focus (z32-cards.css) and changes nothing.
   for (const control of root.querySelectorAll("button, input, select")) {

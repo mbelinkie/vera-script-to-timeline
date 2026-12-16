@@ -48,7 +48,7 @@ test("runtime Markdown denylist covers every tracked Markdown path literal", () 
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const result = spawnSync(
     "git",
-    ["grep", "-I", "-h", "-o", "-E", "docs/[[:alnum:]_./-]+[.]md", "HEAD", "--", "python", "integrations", "packages", "tests"],
+    ["grep", "-I", "-h", "-o", "-E", "docs/[[:alnum:]_./-]+[.]md", "HEAD", "--", "python", "integrations", "packages", "tests", "docs/verification/video-formats/qualified-formats.json"],
     { cwd: root, encoding: "utf8" },
   );
   assert.equal(result.status, 0, result.stderr);

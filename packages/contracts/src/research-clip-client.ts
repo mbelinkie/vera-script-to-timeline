@@ -22,6 +22,10 @@ import {
   UnsupportedKeptStillError, type ResearchStillChoice,
 } from "./research-still-records.js";
 
+import { exactResearchPage, latestResearchPage, pageRevisionPath, MAX_PAGE_RASTER_BYTES,
+  MAX_PAGE_PIXELS, type ResearchPageKey } from "./research-page-records.js";
+export { pageSource, type ResearchPageKey } from "./research-page-records.js";
+
 export type { ResearchAudioChoice, ResearchAudioRole, AudioSelection, VerifiedAudioSelection } from "./research-music-records.js";
 
 export { publicResearchQuote, type ResearchQuoteChoice, type ResearchQuoteRecord } from "./research-quote-records.js";
@@ -48,7 +52,42 @@ function validId(value: unknown): value is string {
   return typeof value === "string" && UUID.test(value);
 }
 
-async function readKeptImage(response: Response, asset: ResearchStillAssetV2): Promise<Uint8Array> {
+export interface ResearchMemberName {
+  userId: string;
+  displayName: string;
+}
+
+export function boundedResearchMemberName(value: unknown): string | undefined {
+  // Reject forbidden characters before trimming; do not silently repair names.
+  if (typeof value !== "string" || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Surrogate}]/u.test(value)) return undefined;
+  const name = value.trim();
+  return name.length > 0 && name.length <= 80 ? name : undefined;
+}
+
+function readResearchMemberNames(value: unknown, projectId: string): ResearchMemberName[] {
+  const invalidRoster = () => new Error("Research returned an invalid member list.");
+  if (!Array.isArray(value)) throw invalidRoster();
+  const result: ResearchMemberName[] = [];
+  const seen = new Set<string>();
+  for (const row of value as unknown[]) {
+    // The nested user summary is available to all roles; Owner-only fields are ignored.
+    if (!record(row) || !validId(row.projectId) ||
+        row.projectId.toLowerCase() !== projectId.toLowerCase() ||
+        !validId(row.userId) || !record(row.user) ||
+        !validId(row.user.id) || row.user.id.toLowerCase() !== row.userId.toLowerCase() ||
+        typeof row.user.displayName !== "string") {
+      throw invalidRoster();
+    }
+    const userId = row.userId.toLowerCase();
+    if (seen.has(userId)) throw invalidRoster();
+    seen.add(userId);
+    const displayName = boundedResearchMemberName(row.user.displayName);
+    if (displayName !== undefined) result.push({ userId, displayName });
+  }
+  return result;
+}
+
+async function readKeptImage(response: Response, asset: ResearchStillAssetV2, signal?: AbortSignal): Promise<Uint8Array> {
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Research returned an empty kept image.");
   const bytes = new Uint8Array(asset.byteCount);
@@ -58,15 +97,19 @@ async function readKeptImage(response: Response, asset: ResearchStillAssetV2): P
     if (response.status !== 200 || response.headers.get("content-type") !== asset.mimeType ||
         (length !== null && length !== String(asset.byteCount))) throw new Error("Invalid Research image headers.");
     for (;;) {
-      const { done, value } = await reader.read();
+      const { done, value } = await (signal ? abortable(reader.read(), signal) : reader.read());
       if (done) break;
       if (offset + value.length > bytes.length) throw new Error("Research image exceeds its kept size.");
       bytes.set(value, offset);
       offset += value.length;
     }
   } finally {
-    await reader.cancel().catch(() => undefined);
+    if (signal) {
+      void reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    } else await reader.cancel().catch(() => undefined);
   }
+  signal?.throwIfAborted();
   if (offset !== bytes.length || createHash("sha256").update(bytes).digest("hex") !== asset.sha256) {
     throw new Error("Research image does not match the kept copy.");
   }
@@ -205,16 +248,84 @@ export function createResearchClient(options: {
     return response;
   }
 
-  async function requestJson(path: string, update?: LibraryUpdate): Promise<unknown> {
-    const response = await send(path, "application/json", update);
+  async function requestJson(path: string, update?: LibraryUpdate, signal?: AbortSignal): Promise<unknown> {
+    const response = await send(path, "application/json", update, 10_000, signal);
     try {
-      return await response.json() as unknown;
+      if (!signal) return await response.json() as unknown;
+      const reader = response.body?.getReader();
+      if (!reader) throw new Error("Missing Research JSON.");
+      const chunks: Uint8Array[] = [];
+      try {
+        for (;;) {
+          const part = await abortable(reader.read(), signal);
+          if (part.done) break;
+          chunks.push(part.value);
+        }
+        signal.throwIfAborted();
+        return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks))) as unknown;
+      } finally {
+        void reader.cancel().catch(() => undefined);
+        reader.releaseLock();
+      }
     } catch {
       throw new Error("Research returned invalid JSON.");
     }
   }
 
-  const get = (path: string) => requestJson(path);
+  const get = (path: string, signal?: AbortSignal) => requestJson(path, undefined, signal);
+
+  async function boundedPageBody(path: string, mime: string, max: number, signal?: AbortSignal): Promise<Buffer> {
+    const timeout = AbortSignal.timeout(20_000);
+    const stop = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const response = await send(path, mime, undefined, 20_000, stop);
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("Missing Research Page response.");
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      const length = response.headers.get("content-length");
+      if (response.status !== 200 || response.headers.get("content-type")?.split(";")[0] !== mime ||
+          (length !== null && (!/^\d+$/u.test(length) || Number(length) > max))) throw new Error();
+      for (;;) {
+        const part = await abortable(reader.read(), stop);
+        if (part.done) break;
+        size += part.value.byteLength;
+        if (size > max) throw new Error();
+        chunks.push(part.value);
+      }
+      stop.throwIfAborted();
+      if (!size || (length !== null && size !== Number(length))) throw new Error();
+      return Buffer.concat(chunks, size);
+    } catch {
+      throw new Error("Invalid or unavailable bounded Research Page response.");
+    } finally {
+      void reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  }
+  function parsePageJson(bytes: Buffer): unknown {
+    try { return JSON.parse(bytes.toString("utf8")) as unknown; }
+    catch { throw new Error("Research returned invalid Page JSON."); }
+  }
+  async function exactPageRevision(key: ResearchPageKey, signal?: AbortSignal) {
+    const bytes = await boundedPageBody(pageRevisionPath(key), "application/json", 4 * 1024 * 1024, signal);
+    return exactResearchPage(parsePageJson(bytes), key);
+  }
+  async function exactPageRaster(key: ResearchPageKey, signal?: AbortSignal) {
+    const revision = await exactPageRevision(key, signal);
+    if (revision.capture.width > MAX_PAGE_PIXELS / revision.capture.height) throw new Error("Research Page raster exceeds pixel limit.");
+    const bytes = await boundedPageBody(pageRevisionPath(key, true), "image/png", MAX_PAGE_RASTER_BYTES, signal);
+    if ("sha256:" + createHash("sha256").update(bytes).digest("hex") !== revision.capture.rasterDigest) {
+      throw new Error("Pinned Research Page raster changed.");
+    }
+    // The public-page-capture adapter performs strict PNG decoding before use.
+    return { revision, bytes };
+  }
+  async function latestPage(projectId: string, sourceId: string, signal?: AbortSignal) {
+    if (!UUID.test(projectId) || !UUID.test(sourceId)) throw new Error("Invalid Research Page source.");
+    const bytes = await boundedPageBody(`/api/projects/${projectId}/sources/${sourceId}/page`, "application/json", 4 * 1024 * 1024, signal);
+    return latestResearchPage(parsePageJson(bytes), projectId, sourceId);
+  }
 
   const manifest = async (projectId: string, itemId: string) =>
     readKeptStillManifest(await get(`${libraryPath(projectId, "stills", itemId)}/assets`));
@@ -351,23 +462,39 @@ export function createResearchClient(options: {
     return matchingResearchCutTranscript(await readClipTranscript(pin, signal), pin, clock);
   }
 
-  async function source(projectId: string, sourceId: string) {
+  async function source(projectId: string, sourceId: string, signal?: AbortSignal) {
     return readResearchLibrarySource(
-      await get(libraryPath(projectId, "sources", sourceId)), projectId, sourceId,
+      await get(libraryPath(projectId, "sources", sourceId), signal), projectId, sourceId,
     );
   }
 
-  async function quotePicture(projectId: string, quote: ResearchQuoteRecord, thumbnail = false) {
+  async function quotePicture(projectId: string, quote: ResearchQuoteRecord, thumbnail = false, signal?: AbortSignal) {
     if (!validId(projectId) || projectId.toLowerCase() !== quote.researchProjectId ||
         !validId(quote.sourceId) || !validId(quote.itemId)) {
       throw new Error("Research picture owner does not match the quote.");
     }
     projectId = projectId.toLowerCase();
     const project = `/api/projects/${projectId}`;
-    // Pictures are optional. A permission failure still refuses the operation.
-    async function optional<T>(read: () => T | Promise<T>): Promise<T | null> {
-      try { return await read(); } catch (error) {
+    // Original pins remain optional. For thumbnails, remember failed reads so
+    // exhaustion is distinguishable from a genuinely absent picture. A later
+    // verified fallback can still succeed; permission failures always stop.
+    // One deadline for discovery, fallback, body reads and revision recheck.
+    const deadline = thumbnail ? AbortSignal.timeout(8_000) : undefined;
+    const stop = deadline && signal ? AbortSignal.any([deadline, signal]) : deadline;
+    const unavailable = () => new Error("Research quote picture is unavailable.");
+    let thumbnailFailed = false;
+    async function optional<T>(read: () => T | Promise<T>, allowMissing = false): Promise<T | null> {
+      try {
+        if (stop?.aborted) throw unavailable();
+        const result = await read();
+        if (stop?.aborted) throw unavailable();
+        return result;
+      } catch (error) {
         if (error instanceof ResearchReadError && [401, 403].includes(error.status)) throw error;
+        if (stop?.aborted) throw unavailable();
+        if (thumbnail && !(allowMissing && error instanceof ResearchReadError && error.status === 404)) {
+          thumbnailFailed = true;
+        }
         return null;
       }
     }
@@ -375,8 +502,10 @@ export function createResearchClient(options: {
     async function top(): Promise<ResearchQuotePictureV2 | null> {
       const path = `${project}/sources/${quote.sourceId}/extension-captures`;
       for (let offset = 0; offset <= MAX_LIBRARY_OFFSET; offset += EXTENSION_CAPTURE_PAGE_SIZE) {
-        const page = await optional(() => get(`${path}?offset=${offset}`));
-        if (page === null) return null;
+        const result = await optional(async () => ({ page: await get(`${path}?offset=${offset}`, stop) }), true);
+        if (result === null) return null;
+        const { page } = result;
+        if (!thumbnail && page === null) return null;
         if (!Array.isArray(page) || page.length > EXTENSION_CAPTURE_PAGE_SIZE) {
           throw new Error("Invalid Research article picture list.");
         }
@@ -400,8 +529,12 @@ export function createResearchClient(options: {
 
     async function reference(ownerKind: "source" | "quote", ownerId: string) {
       const path = `${project}/library-reference-pictures/${ownerKind}/${ownerId}`;
+      // Only discovery can establish absence. A missing advertised asset or
+      // failed post-read verification is an unsuccessful thumbnail retrieval.
+      const result = await optional(async () => ({ manifest: await get(path, stop) }), true);
+      if (!result) return null;
+      const { manifest } = result;
       return optional(async () => {
-        const manifest = await get(path);
         if (!record(manifest) || !validId(manifest.revisionId) || !record(manifest.assets)) {
           throw new Error("Invalid Research attached picture revision.");
         }
@@ -409,11 +542,12 @@ export function createResearchClient(options: {
           revisionId: manifest.revisionId.toLowerCase(), original: readKeptOriginalAsset(manifest.assets.original) };
         const asset = thumbnail ? readKeptOriginalAsset(manifest.assets.thumbnail) : picture.original;
         const bytes = await readKeptImage(
-          await send(`${path}/${thumbnail ? "thumbnail" : "original"}`, asset.mimeType), asset,
+          await send(`${path}/${thumbnail ? "thumbnail" : "original"}`, asset.mimeType, undefined, 10_000, stop), asset, stop,
         );
-        const after = await get(path);
+        const after = await get(path, stop);
         if (!record(after) || after.revisionId !== manifest.revisionId || !record(after.assets) ||
-            JSON.stringify(readKeptOriginalAsset(after.assets.original)) !== JSON.stringify(picture.original)) {
+            JSON.stringify(readKeptOriginalAsset(after.assets.original)) !== JSON.stringify(picture.original) ||
+            (thumbnail && JSON.stringify(readKeptOriginalAsset(after.assets.thumbnail)) !== JSON.stringify(asset))) {
           throw new Error("The attached picture changed while its kept bytes were read.");
         }
         return { picture, bytes, mimeType: asset.mimeType };
@@ -426,16 +560,19 @@ export function createResearchClient(options: {
         const { ownerId, revisionId, original } = picture;
         const retained = await optional(async () => ({ picture, mimeType: original.mimeType,
           bytes: await readKeptImage(
-            await send(`${project}/extension-captures/${ownerId}/assets/top?revisionId=${revisionId}`, original.mimeType),
-            original,
+            await send(`${project}/extension-captures/${ownerId}/assets/top?revisionId=${revisionId}`, original.mimeType, undefined, 10_000, stop),
+            original, stop,
           ) }));
         if (retained) return retained;
       }
     }
-    return await reference("quote", quote.itemId) ?? reference("source", quote.sourceId);
+    const attached = await reference("quote", quote.itemId) ?? await reference("source", quote.sourceId);
+    if (!attached && thumbnailFailed) throw new Error("Research quote picture is unavailable.");
+    return attached;
   }
 
   return {
+    exactPageRevision, exactPageRaster, latestPage,
     item,
     matchedClipCues,
     matchedCutTranscript,
@@ -458,9 +595,9 @@ export function createResearchClient(options: {
       return { quotes, nextOffset: page.length > QUOTE_PAGE_SIZE && more <= MAX_LIBRARY_OFFSET ? more : null };
     },
 
-    async quote(projectId: string, quoteId: string): Promise<ResearchQuoteRecord> {
-      const quote = readResearchQuote(await get(libraryPath(projectId, "items", quoteId)), projectId, quoteId);
-      return describeResearchQuote(quote, await source(projectId, quote.sourceId));
+    async quote(projectId: string, quoteId: string, signal?: AbortSignal): Promise<ResearchQuoteRecord> {
+      const quote = readResearchQuote(await get(libraryPath(projectId, "items", quoteId), signal), projectId, quoteId);
+      return describeResearchQuote(quote, await source(projectId, quote.sourceId, signal));
     },
 
     async setQuoteDisplayText(projectId: string, quoteId: string, expectedVersion: number, latestDisplayText: string) {
@@ -495,8 +632,8 @@ export function createResearchClient(options: {
       }
     },
 
-    async projects(): Promise<ResearchProject[]> {
-      const result = await get("/api/projects");
+    async projects(signal?: AbortSignal): Promise<ResearchProject[]> {
+      const result = await get("/api/projects", signal);
       if (!Array.isArray(result) || !result.every((project: unknown) =>
         project !== null && typeof project === "object" && !Array.isArray(project) &&
         UUID.test(String((project as ResearchProject).id)) &&
@@ -505,6 +642,21 @@ export function createResearchClient(options: {
         throw new Error("Research returned an invalid project list.");
       }
       return result as ResearchProject[];
+    },
+
+    async members(projectId: string): Promise<ResearchMemberName[]> {
+      if (!validId(projectId)) throw new Error("Research project ID must be a UUID.");
+      // Enrichment is optional: do not delay an already-authorized catalog on a slow roster.
+      const deadline = AbortSignal.timeout(1_000);
+      const response = await send(`/api/projects/${projectId.toLowerCase()}/members`,
+        "application/json", undefined, 1_000, deadline);
+      let body: unknown;
+      try {
+        body = await abortable(response.json(), deadline);
+      } catch {
+        throw new Error("Research returned invalid or unavailable member JSON.");
+      }
+      return readResearchMemberNames(body, projectId);
     },
 
     async clips(projectId: string): Promise<ResearchLoggedCandidateInputV2[]> {
@@ -790,10 +942,30 @@ export interface ResearchTimedText {
   text: string;
 }
 
-export type ResearchCutTranscript = {
-  precision: "word" | "cue";
-  entries: ResearchTimedText[];
-};
+/** Exact acoustic timing, before frame quantization. End is not a presentation hold end. */
+export interface ResearchAcousticWord {
+  tokenId: string;
+  segmentId: string;
+  text: string;
+  startMs: number;
+  endMs: number;
+}
+
+export interface ResearchWordEvidence {
+  transcriptVersionId: string;
+  trackId: string;
+  trackVersion: number;
+  firstFrame: ResearchCutTranscriptClock["firstFrame"];
+  frameDuration: ResearchCutTranscriptClock["frameDuration"];
+  frameCount: number;
+  words: ResearchAcousticWord[];
+}
+
+export type ResearchSourceTrackRole = "original" | "english_only" | "english_with_distinct_original";
+
+export type ResearchCutTranscript =
+  | { precision: "cue"; entries: ResearchTimedText[] }
+  | { precision: "word"; entries: ResearchTimedText[]; wordEvidence: ResearchWordEvidence; sourceTrackRole: ResearchSourceTrackRole };
 
 /** Use source milliseconds only after matching them to this exact verified cut. */
 export function matchingResearchCutTranscript(
@@ -853,7 +1025,7 @@ export function matchingResearchCutTranscript(
   const relevantSegments = new Set<string>();
   const allSegments = new Set<string>();
   for (const segment of transcript.segments as unknown[]) {
-    if (!object(segment) || typeof segment.id !== "string" || allSegments.has(segment.id) ||
+    if (!object(segment) || typeof segment.id !== "string" || !segment.id.trim() || allSegments.has(segment.id) ||
         segment.trackId !== selection.trackId || !validInterval(segment)) return null;
     allSegments.add(segment.id);
     const timing = interval(segment);
@@ -866,12 +1038,13 @@ export function matchingResearchCutTranscript(
       cues.length === 0 || cues.length > 1000) return null;
 
   const words: ResearchTimedText[] = [];
+  const acousticWords: ResearchAcousticWord[] = [];
   const withTokens = new Set<string>();
   const seenTokens = new Set<string>();
   let previousWordEndMs = 0;
   for (const token of transcript.tokens as unknown[]) {
     if (!object(token) || typeof token.segmentId !== "string" || typeof token.id !== "string" ||
-        seenTokens.has(token.id) || !allSegments.has(token.segmentId)) return null;
+        !token.id.trim() || seenTokens.has(token.id) || !allSegments.has(token.segmentId)) return null;
     seenTokens.add(token.id);
     if (!relevantSegments.has(token.segmentId)) continue;
     if (token.alignmentStatus !== "acoustic" || token.endTiming !== undefined ||
@@ -883,6 +1056,8 @@ export function matchingResearchCutTranscript(
     if (timing) {
       if (token.startMs < previousWordEndMs) return { precision: "cue", entries: cues };
       words.push(timing);
+      acousticWords.push({ tokenId: token.id, segmentId: token.segmentId,
+        text: token.text, startMs: token.startMs, endMs: token.endMs });
       previousWordEndMs = token.endMs;
     }
   }
@@ -891,5 +1066,12 @@ export function matchingResearchCutTranscript(
   }
   if ((selection.firstTokenId && !seenTokens.has(selection.firstTokenId)) ||
       (selection.lastTokenId && !seenTokens.has(selection.lastTokenId))) return null;
-  return { precision: "word", entries: words };
+  const originalTrack = object(value.original) && object(value.original.track) ? value.original.track : null;
+  const sourceTrackRole = originalTrack?.id === selection.trackId ? "original"
+    : originalTrack ? "english_with_distinct_original" : "english_only";
+  return { precision: "word", entries: words, sourceTrackRole, wordEvidence: {
+    transcriptVersionId: clock.transcriptVersionId, trackId: clock.trackId, trackVersion: clock.trackVersion,
+    firstFrame: { ...clock.firstFrame }, frameDuration: { ...clock.frameDuration }, frameCount: clock.frameCount,
+    words: acousticWords,
+  } };
 }

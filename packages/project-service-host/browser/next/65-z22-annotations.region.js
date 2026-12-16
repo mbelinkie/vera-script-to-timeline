@@ -12,6 +12,11 @@ export default {
     "z22-highlight-continuation.generated.css",
     "z22-annotations.css",
   ],
+  async read(ctx, get, scope) {
+    const { readCommentEvidence } = await import("./z22-data.js");
+    const saved = ctx.savedProject;
+    saved.commentView = await readCommentEvidence(get, saved.head, saved.headerContext?.mode, scope);
+  },
   styleStates: ctx => capTemplates(ctx.savedProject.headerContext?.role),
   mount(ctx) {
     const mounted = mountAnnotations(ctx.requireSlot("z20Root"), ctx.savedProject, ctx.viewport());

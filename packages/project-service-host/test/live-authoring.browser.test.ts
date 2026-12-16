@@ -36,8 +36,15 @@ function firstNarration(page: Page) {
 }
 
 async function setOffsets(page: Page, anchor: number, focus = anchor, insertText?: string) {
-  await firstNarration(page).evaluate((root, offsets) => {
-    (root as HTMLElement).focus();
+  // A saved head can be visible before Chromium can focus the newly mounted
+  // editor (for example immediately after Stash Redo). Locator.evaluate does
+  // not wait for an actionable editing surface. Wait for native editability
+  // and selection in the same task as insertion, without retrying an edit.
+  const result = await page.waitForFunction((offsets) => {
+    const root = document.querySelector<HTMLElement>("[data-narration-editor]");
+    if (!root?.isContentEditable || root.closest("[inert]")) return false;
+    root.focus();
+    if (document.activeElement !== root) return false;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     const point = (offset: number) => {
       walker.currentNode = root;
@@ -45,17 +52,29 @@ async function setOffsets(page: Page, anchor: number, focus = anchor, insertText
         if (offset <= node.length) return [node, offset] as const;
         offset -= node.length;
       }
-      throw new Error("Selection is outside the fixture row");
+      return null;
     };
-    const [a, start] = point(offsets.anchor);
-    const [b, end] = point(offsets.focus);
+    const aPoint = point(offsets.anchor);
+    const bPoint = point(offsets.focus);
+    if (!aPoint || !bPoint) return { error: "Selection is outside the fixture row" };
+    const [a, start] = aPoint;
+    const [b, end] = bPoint;
     document.getSelection()!.setBaseAndExtent(a, start, b, end);
     // Keep fixture placement and this native input in one browser task, so
     // an unrelated projection refresh cannot intervene in the test setup.
-    if (offsets.insertText !== undefined && !document.execCommand("insertText", false, offsets.insertText)) {
-      throw new Error("Chromium could not insert edit at the fixture selection");
+    if (offsets.insertText !== undefined) {
+      if (!document.queryCommandEnabled("insertText")) return false;
+      if (!document.execCommand("insertText", false, offsets.insertText)) {
+        return { error: "Chromium could not insert edit at the fixture selection" };
+      }
     }
-  }, { anchor, focus, insertText });
+    return { error: null };
+  }, { anchor, focus, insertText }, { timeout: 15_000 });
+  try {
+    expect(await result.jsonValue()).toEqual({ error: null });
+  } finally {
+    await result.dispose();
+  }
 }
 
 async function offsets(page: Page) {

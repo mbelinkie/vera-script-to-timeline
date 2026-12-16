@@ -1,0 +1,775 @@
+"""Inbound Resolve review and #137 design comparisons.
+
+Production callers supply verified #102 inputs. The scenario runner also
+exercises outbound prototypes and can supply review history and future facts.
+Rule numbers (T1, T2 ...) match the TL#1403 target-rules write-up.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from typing import Any
+
+Json = dict[str, Any]
+
+DECIDE = ["Accept Resolve", "Keep current script", "Defer"]
+COMBINE = ["Accept Resolve", "Keep current script", "Combine both changes", "Defer"]
+IMAGE_PREFIXES = ("still-", "gfx-", "ph-")
+CROSS_HEADING = "One script visual cannot cross a section heading."
+RESOLVE_FIRST = "Resolve changed this row too. Review Resolve changes first."
+OFFLINE = "Media for this change is offline."
+
+
+# --------------------------------------------------------------------------
+# Shared helpers
+
+
+def _blocks(document: Mapping[str, Any]) -> list[Json]:
+    blocks: list[Json] = document["activeDraft"]["blocks"]
+    return blocks
+
+
+def _row_ids(document: Mapping[str, Any]) -> list[str]:
+    return [b["id"] for b in _blocks(document) if b["type"] != "section"]
+
+
+def _section_of(document: Mapping[str, Any]) -> dict[str, str | None]:
+    """Each row's section heading id."""
+    current: str | None = None
+    out: dict[str, str | None] = {}
+    for block in _blocks(document):
+        if block["type"] == "section":
+            current = block["id"]
+        else:
+            out[block["id"]] = current
+    return out
+
+
+def _stable_order(before: Sequence[str], after: Sequence[str]) -> set[str]:
+    """T4: the rows that moved, as the fewest rows that explain the new order.
+
+    Every unmoved subset must increase in old index. Conversely keep any
+    increasing subsequence and insert the other rows around it in target
+    order. Thus n minus the longest subsequence length is both necessary
+    and sufficient. Each optimum ending at i extends one earlier optimum
+    or starts at i. Ignore insertions and deletions even in tie-breaking.
+    On a tie, the rows that went later are the ones that moved (an editor picks
+    a passage up and drops it further on).
+    """
+    shared = set(before).intersection(after)
+    common = [r for r in after if r in shared]
+    old_index = {r: i for i, r in enumerate(r for r in before if r in shared)}
+    new_index = {r: i for i, r in enumerate(common)}
+    # best[i] = (length, earlier-or-same rows kept, previous index)
+    best: list[tuple[int, int, int]] = []
+    for i, row in enumerate(common):
+        keep = 1 if new_index[row] <= old_index[row] else 0
+        choice = (1, keep, -1)
+        for j in range(i):
+            if old_index[common[j]] < old_index[row]:
+                length, kept, _ = best[j]
+                candidate = (length + 1, kept + keep, j)
+                if candidate[:2] > choice[:2]:
+                    choice = candidate
+        best.append(choice)
+    if not best:
+        return set()
+    end = max(range(len(best)), key=lambda i: best[i][:2])
+    stay: set[str] = set()
+    while end != -1:
+        stay.add(common[end])
+        end = best[end][2]
+    return {r for r in common if r not in stay}
+
+
+def _runs(rows: Iterable[str], order: Sequence[str]) -> list[list[str]]:
+    """Group rows into runs that sit next to each other in ``order``."""
+    wanted = set(rows)
+    runs: list[list[str]] = []
+    for row in order:
+        if row in wanted:
+            if runs and order.index(runs[-1][-1]) == order.index(row) - 1:
+                runs[-1].append(row)
+            else:
+                runs.append([row])
+    return runs
+
+
+# --------------------------------------------------------------------------
+# Script side: what the script changed since the last agreed version
+
+
+def _events_by_row(manifest: Mapping[str, Any]) -> dict[str, list[Json]]:
+    out: dict[str, list[Json]] = {}
+    for event in manifest["events"]:
+        if event["kind"] not in {"music", "script_marker"}:
+            out.setdefault(event["provenance"].get("blockId"), []).append(event)
+    return out
+
+
+def _row_shape(events: Sequence[Mapping[str, Any]]) -> dict[str, tuple[Any, ...]]:
+    """Each clip relative to its row start, so a ripple leaves the shape alone."""
+    if not events:
+        return {}
+    start = min(e["recordRange"]["startFrame"] for e in events)
+    return {
+        e["eventId"]: (
+            e["kind"],
+            e["trackId"],
+            e["recordRange"]["startFrame"] - start,
+            e["recordRange"]["endFrame"] - e["recordRange"]["startFrame"],
+            # Placeholders have no source range.
+            (e.get("sourceRange") or {}).get("startFrame"),
+            (e.get("sourceRange") or {}).get("endFrame"),
+            e["provenance"].get("deliveredSourceHash"),
+            repr(e.get("pictureTreatment")),
+        )
+        for e in events
+    }
+
+
+def _music_shape(
+    manifest: Mapping[str, Any], row_starts: Mapping[str, int]
+) -> dict[str, tuple[Any, ...]]:
+    """T6: a music bed is described by its rows, offset, gain and length rule."""
+    out: dict[str, tuple[Any, ...]] = {}
+    for e in manifest["events"]:
+        if e["kind"] != "music":
+            continue
+        music = e["music"]
+        start, end = e["recordRange"]["startFrame"], e["recordRange"]["endFrame"]
+        fills = end == music["requestedEndFrame"]
+        out[e["eventId"]] = (
+            music["startRowId"],
+            music["endRowId"],
+            music["gainDb"],
+            start - row_starts.get(music["startRowId"], start),
+            "fill" if fills else end - start,
+            e["provenance"]["deliveredSourceHash"],
+        )
+    return out
+
+
+def _row_starts(manifest: Mapping[str, Any]) -> dict[str, int]:
+    return {
+        row: min(e["recordRange"]["startFrame"] for e in events)
+        for row, events in _events_by_row(manifest).items()
+    }
+
+
+def script_changes(fixture: Mapping[str, Any]) -> Json:
+    """The script's own edits, row by row (T1-T7)."""
+    b_doc, c_doc = fixture["baselineDocument"], fixture["currentDocument"]
+    b_man, c_man = fixture["baselineManifest"], fixture["currentManifest"]
+    b_rows, c_rows = _row_ids(b_doc), _row_ids(c_doc)
+    b_text = {b["id"]: b.get("text") for b in _blocks(b_doc)}
+    c_text = {b["id"]: b.get("text") for b in _blocks(c_doc)}
+    b_events, c_events = _events_by_row(b_man), _events_by_row(c_man)
+
+    added = [r for r in c_rows if r not in b_rows]
+    removed = [r for r in b_rows if r not in c_rows]
+    moved = _stable_order(b_rows, c_rows)
+    changed: dict[str, set[str]] = {}
+    for row in b_rows:
+        if row in removed:
+            continue
+        before, after = (
+            _row_shape(b_events.get(row, [])),
+            _row_shape(c_events.get(row, [])),
+        )
+        touched = {
+            e for e in before.keys() | after.keys() if before.get(e) != after.get(e)
+        }
+        if b_text.get(row) != c_text.get(row):
+            touched.add(f"{row}:text")
+        if touched:
+            changed[row] = touched
+
+    # T5: a removed row whose words now sit in the row before it was merged.
+    merged: dict[str, str] = {}
+    for row in removed:
+        index = b_rows.index(row)
+        words = b_text.get(row) or ""
+        for neighbour in b_rows[max(0, index - 1) : index]:
+            if words and words in (c_text.get(neighbour) or ""):
+                merged[row] = neighbour
+
+    b_music = _music_shape(b_man, _row_starts(b_man))
+    c_music = _music_shape(c_man, _row_starts(c_man))
+    music: dict[str, str] = {}
+    for bed in b_music.keys() | c_music.keys():
+        if b_music.get(bed) != c_music.get(bed):
+            owner = (b_music.get(bed) or c_music[bed])[0]
+            music[bed] = owner
+
+    # T8: section headings are markers with their own cards.
+    def headings(doc: Mapping[str, Any]) -> dict[str, tuple[str, str | None]]:
+        out: dict[str, tuple[str, str | None]] = {}
+        following: str | None = None
+        for block in reversed(_blocks(doc)):
+            if block["type"] == "section":
+                out[block["id"]] = (block.get("title", ""), following)
+            else:
+                following = block["id"]
+        return out
+
+    b_head, c_head = headings(b_doc), headings(c_doc)
+    markers = sorted(
+        s for s in b_head.keys() | c_head.keys() if b_head.get(s) != c_head.get(s)
+    )
+    return {
+        "added": added,
+        "removed": removed,
+        "merged": merged,
+        "moved": sorted(moved, key=c_rows.index),
+        "changed": changed,
+        "music": music,
+        "markers": markers,
+        "baselineRows": b_rows,
+        "currentRows": c_rows,
+    }
+
+
+def _script_rows(changes: Mapping[str, Any]) -> dict[str, set[str]]:
+    """Row -> what the script touched there (event ids, or a whole-row edit)."""
+    out: dict[str, set[str]] = {r: set(t) for r, t in changes["changed"].items()}
+    for row in changes["added"] + changes["removed"] + changes["moved"]:
+        out.setdefault(row, set()).add(f"{row}:row")
+    for bed, owner in changes["music"].items():
+        out.setdefault(owner, set()).add(bed)
+    return out
+
+
+# --------------------------------------------------------------------------
+# Resolve side: what the editor changed since the last agreed version
+
+
+def _kinds(manifest: Mapping[str, Any]) -> dict[str, str]:
+    return {e["eventId"]: e["kind"] for e in manifest["events"]}
+
+
+def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Json:
+    """The editor's edits, with ripple consequences removed (T1-T3, T9-T12)."""
+    # The saved map lists rows by id; the timeline order is by start frame.
+    saved = sorted(fixture["baselineMap"]["rows"], key=lambda row: row["startFrame"])
+    observation = fixture["observation"]["rows"]
+    kinds = _kinds(fixture["baselineManifest"])
+    sections = _section_of(fixture["baselineDocument"])
+    order = [row["rowId"] for row in saved]
+    base_items = {
+        item["resolveItemId"]: (row["rowId"], item)
+        for row in saved
+        for item in row["items"]
+    }
+    observed = {
+        item["resolveItemId"]: item
+        for row in observation
+        for item in row["items"]
+        if "added" not in item["status"]
+    }
+
+    def now(item_id: str) -> tuple[int, int] | None:
+        _, base = base_items[item_id]
+        seen = observed.get(item_id, {})
+        if "removed" in seen.get("status", []) and not seen.get("offline"):
+            return None
+        changes = seen.get("changes", {})
+        start = changes.get("startFrame", {}).get("after", base["startFrame"])
+        length = changes.get("durationFrames", {}).get("after", base["durationFrames"])
+        return start, length
+
+    music_tracks = {
+        item["trackIndex"]
+        for row in saved
+        for item in row["items"]
+        if kinds.get(item["eventId"]) == "music"
+    }
+
+    def is_music(item: Mapping[str, Any]) -> bool:
+        if "eventId" in item:
+            return kinds.get(item["eventId"]) == "music"
+        return (
+            item.get("trackKind") == "audio" and item.get("trackIndex") in music_tracks
+        )
+
+    # Rows as they sit in Resolve now (non-music clips only).
+    spans: dict[str, tuple[int, int]] = {}
+    removed_rows: list[str] = []
+    edited: dict[str, set[str]] = {}
+    for row in saved:
+        clips = [i for i in row["items"] if not is_music(i)]
+        placed = [(i, now(i["resolveItemId"])) for i in clips]
+        alive = [(i, p) for i, p in placed if p is not None]
+        if clips and not alive:
+            removed_rows.append(row["rowId"])
+            continue
+        # A cutaway can extend past either edge without moving its row.
+        # Use the common displacement, preferring narration on ties.
+        alive.sort(key=lambda pair: pair[0]["trackKind"] != "audio")
+        deltas = Counter(p[0] - i["startFrame"] for i, p in alive)
+        if alive:
+            slide = deltas.most_common(1)[0][0]
+            anchors = [p for i, p in alive if p[0] - i["startFrame"] == slide]
+            spans[row["rowId"]] = (
+                min(p[0] for p in anchors),
+                max(p[0] + p[1] for p in anchors),
+            )
+        # T1: a row whose clips all slid by the same amount is not a change.
+        touched = {
+            i["eventId"]
+            for i, p in placed
+            if p is None
+            or p[1] != i["durationFrames"]
+            or set(observed.get(i["resolveItemId"], {}).get("changes", {}))
+            - {"startFrame"}
+        }
+        if len(deltas) > 1:
+            touched |= {
+                i["eventId"] for i, p in alive if p[0] - i["startFrame"] != slide
+            }
+        if touched:
+            edited[row["rowId"]] = touched or {f"{row['rowId']}:row"}
+
+    in_place = [r for r in order if r in spans]
+    now_order = sorted(in_place, key=lambda r: spans[r][0])
+    moved = _stable_order(in_place, now_order)
+    # A moved row's own slide is the move, not an edit inside it.
+    for row in moved:
+        edited.setdefault(row, set()).add(f"{row}:row")
+
+    # T6: music beds belong to the row they start in.
+    music: dict[str, str] = {}
+    for item_id, (owner, item) in base_items.items():
+        if not is_music(item):
+            continue
+        place = now(item_id)
+        row_delta = (
+            (spans[owner][0] - _base_start(saved, owner)) if owner in spans else 0
+        )
+        if (
+            place is None
+            or place[1] != item["durationFrames"]
+            or (place[0] - item["startFrame"] != row_delta)
+        ):
+            music[item["eventId"]] = owner
+
+    # T3, T5, T6, T10-T12: clips the editor added.
+    added: list[Json] = []
+    for row in observation:
+        for item in row["items"]:
+            if "added" not in item["status"]:
+                continue
+            if item.get("startFrame") is None or item.get("durationFrames") is None:
+                raise ValueError("Cannot place added clip without readable timing")
+            start, end = item["startFrame"], item["startFrame"] + item["durationFrames"]
+            covered = [
+                r for r in now_order if spans[r][0] < end and start < spans[r][1]
+            ]
+            entry = {"item": item, "row": row["rowId"], "covers": covered}
+            if is_music(item):
+                entry["kind"] = "music"
+                entry["owner"] = covered[0] if covered else row["rowId"]
+            elif len(covered) == 1 or (item.get("trackKind") != "video" and covered):
+                entry["kind"] = "inside"
+                entry["owner"] = covered[0]
+                entry.update(_cover(item, covered[0], saved, spans, kinds, fixture))
+            elif not covered:
+                before = [r for r in now_order if spans[r][1] <= start]
+                entry["kind"] = "new-row"
+                entry["owner"] = f"{before[-1]}b" if before else "r0b"
+            elif len({sections.get(r) for r in covered}) > 1:
+                entry["kind"] = "crosses-heading"
+                entry["owner"] = covered[0]
+            else:
+                entry["kind"] = "merge"
+                entry["owner"] = covered[0]
+            added.append(entry)
+
+    # Track enumeration is not chronological. Reserve existing IDs too.
+    # Clips that overlap in one gap (such as linked video and audio) are one row.
+    occupied = set(order)
+    named: list[tuple[str, int, int, str]] = []
+    added.sort(key=lambda e: (e["item"]["startFrame"], e["item"]["resolveItemId"]))
+    for entry in added:
+        if entry["kind"] != "new-row":
+            continue
+        item = entry["item"]
+        start, end = item["startFrame"], item["startFrame"] + item["durationFrames"]
+        same = [
+            name
+            for gap_of, lo, hi, name in named
+            if gap_of == entry["owner"] and lo < end and start < hi
+        ]
+        if same:
+            entry["owner"] = same[0]
+            continue
+        base = entry["owner"]
+        stem = entry["owner"][:-1]
+        suffix = 2
+        while entry["owner"] in occupied:
+            suffix += 1
+            number, letters = suffix, ""
+            while number:
+                number, digit = divmod(number - 1, 26)
+                letters = chr(ord("a") + digit) + letters
+            entry["owner"] = stem + letters
+        occupied.add(entry["owner"])
+        named.append((base, start, end, entry["owner"]))
+
+    for item_id in future.get("framing", {}):
+        owner, item = base_items[item_id]
+        edited.setdefault(owner, set()).add(item["eventId"])
+
+    return {
+        "order": order,
+        "removed": removed_rows,
+        "nowOrder": now_order,
+        "moved": sorted(moved, key=now_order.index),
+        "edited": edited,
+        "music": music,
+        "added": added,
+        "sections": sections,
+    }
+
+
+def _base_start(saved: Sequence[Mapping[str, Any]], row_id: str) -> int:
+    for row in saved:
+        if row["rowId"] == row_id:
+            start: int = row["startFrame"]
+            return start
+    return 0
+
+
+def _cover(
+    item: Mapping[str, Any],
+    row_id: str,
+    saved: Sequence[Mapping[str, Any]],
+    spans: Mapping[str, tuple[int, int]],
+    kinds: Mapping[str, str],
+    fixture: Mapping[str, Any],
+) -> Json:
+    """T11/T12: does an added full-row picture hide what is under it?"""
+    span = spans.get(row_id)
+    name = item.get("name", "")
+    full = (
+        span is not None
+        and item["startFrame"] <= span[0]
+        and (item["startFrame"] + item["durationFrames"] >= span[1])
+    )
+    opaque = item.get("trackKind", "video") == "video" and not name.startswith(
+        IMAGE_PREFIXES
+    )
+    if not (full and opaque):
+        return {}
+    level = int(item.get("trackIndex", 1))
+    hidden = [
+        i
+        for row in saved
+        if row["rowId"] == row_id
+        for i in row["items"]
+        if i.get("trackKind") == "video" and i.get("trackIndex", 1) < level
+    ]
+    if not hidden:
+        return {}
+    if all(kinds.get(i["eventId"]) == "placeholder" for i in hidden):
+        return {"fulfils": True}
+    return {"dormant": True}
+
+
+# --------------------------------------------------------------------------
+# Cards
+
+
+def _card(direction: str, rows: Sequence[str], **fields: Any) -> Json:
+    return {"direction": direction, "rows": list(rows), **fields}
+
+
+def _merge_cards(cards: list[Json]) -> list[Json]:
+    """T13: changes that touch the same row are one card."""
+    merged: list[Json] = []
+    for card in cards:
+        # Existing groups are disjoint. One new visual can join several.
+        matches = [m for m in merged if set(card["rows"]).intersection(m["rows"])]
+        if not matches:
+            merged.append(card)
+            continue
+        first = matches[0]
+        for other in [*matches[1:], card]:
+            first["rows"].extend(r for r in other["rows"] if r not in first["rows"])
+            first["kinds"] = sorted(set(first["kinds"]) | set(other["kinds"]))
+            for key in ("blockedReason", "dormant", "fulfils"):
+                if other.get(key):
+                    first[key] = other[key]
+        for absorbed in matches[1:]:
+            merged.remove(absorbed)
+    return merged
+
+
+def inbound_review(
+    case: Mapping[str, Any], history: Mapping[str, Any] | None = None
+) -> Json:
+    """Report offline native identities independently of editorial decisions."""
+    offline = sorted(
+        item["resolveItemId"]
+        for row in case["observation"]["rows"]
+        for item in row["items"]
+        if item.get("offline")
+    )
+    return {"cards": inbound_cards(case, history or {}), "offline": offline}
+
+
+def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list[Json]:
+    """The #123 review: one card per editor change (T1-T17)."""
+    resolve = resolve_changes(fixture, future)
+    script = _script_rows(script_changes(fixture))
+    order = resolve["order"]
+    raw: list[Json] = []
+    for run in _runs(resolve["removed"], order):
+        raw.append(_card("inbound", run, kinds=["rows-removed"]))
+    # A passage must remain contiguous and in order at its destination.
+    original = {row: i for i, row in enumerate(order)}
+    for run in _runs(resolve["moved"], resolve["nowOrder"]):
+        previous: str | None = None
+        for row in run:
+            if previous is None or original[row] != original[previous] + 1:
+                raw.append(_card("inbound", [row], kinds=["rows-moved"]))
+            else:
+                raw[-1]["rows"].append(row)
+            previous = row
+    for row in order:
+        if row in resolve["edited"] and row not in resolve["moved"]:
+            raw.append(_card("inbound", [row], kinds=["row-edited"]))
+    for owner in sorted(set(resolve["music"].values()), key=order.index):
+        raw.append(_card("inbound", [owner], kinds=["music"]))
+    for entry in resolve["added"]:
+        if entry["kind"] == "merge":
+            raw.append(_card("inbound", entry["covers"], kinds=["merge"]))
+        elif entry["kind"] == "crosses-heading":
+            raw.append(
+                _card(
+                    "inbound",
+                    entry["covers"],
+                    kinds=["crosses-heading"],
+                    blockedReason=CROSS_HEADING,
+                )
+            )
+        else:
+            raw.append(
+                _card(
+                    "inbound",
+                    [entry["owner"]],
+                    kinds=[entry["kind"]],
+                    dormant=entry.get("dormant", False),
+                    fulfils=entry.get("fulfils", False),
+                )
+            )
+    cards = _merge_cards(raw)
+    deferred = set(future.get("deferred", []))
+    for card in cards:
+        rows = card["rows"]
+        resolve_touch = _resolve_touch(resolve, rows)
+        script_touch = set().union(*(script.get(r, set()) for r in rows))
+        if card.get("blockedReason"):
+            card.update(state="resolve_changed", blocked=True, choices=[])
+        elif script_touch:
+            compatible = not (script_touch & resolve_touch) and not any(
+                t.endswith(":row") for t in script_touch | resolve_touch
+            )
+            card.update(
+                state="both_compatible" if compatible else "both_conflict",
+                blocked=False,
+                choices=COMBINE if compatible else DECIDE,
+            )
+        else:
+            card.update(state="resolve_changed", blocked=False, choices=DECIDE)
+        card["carriedOver"] = bool(deferred & set(rows))
+        if card["blocked"]:
+            rows.sort(key=resolve["nowOrder"].index)
+        elif "merge" in card["kinds"]:
+            card["rows"] = [min(rows, key=resolve["nowOrder"].index)]
+    return cards
+
+
+def _resolve_touch(resolve: Mapping[str, Any], rows: Sequence[str]) -> set[str]:
+    touch: set[str] = set()
+    for row in rows:
+        touch |= resolve["edited"].get(row, set())
+        if row in resolve["removed"] or row in resolve["moved"]:
+            touch.add(f"{row}:row")
+    touch |= {bed for bed, owner in resolve["music"].items() if owner in rows}
+    touch |= {
+        e["item"]["resolveItemId"]
+        for e in resolve["added"]
+        if e.get("owner") in rows or set(e["covers"]) & set(rows)
+    }
+    return touch
+
+
+def outbound_resolve_rows(fixture: Mapping[str, Any]) -> set[str]:
+    # Framing read back from Resolve belongs to the inbound review only.
+    resolve = resolve_changes(fixture, {})
+    resolve_rows = (
+        set(resolve["edited"]) | set(resolve["removed"]) | set(resolve["moved"])
+    )
+    resolve_rows |= set(resolve["music"].values())
+    resolve_rows |= {
+        r for e in resolve["added"] for r in [e.get("owner"), *e["covers"]] if r
+    }
+    return resolve_rows
+
+
+def outbound_cards(
+    fixture: Mapping[str, Any], future: Mapping[str, Any]
+) -> tuple[list[Json], Json]:
+    """The S05 review: one card per script change (T1-T8, T13, T18-T22)."""
+    changes = script_changes(fixture)
+    order = changes["currentRows"]
+    b_order = changes["baselineRows"]
+    raw: list[Json] = []
+    for run in _runs(changes["added"], order):
+        raw.append(_card("outbound", run, kinds=["rows-added"]))
+    removed = [r for r in changes["removed"] if r not in changes["merged"]]
+    for run in _runs(removed, b_order):
+        raw.append(_card("outbound", run, kinds=["rows-removed"]))
+    for run in _runs(changes["moved"], order):
+        raw.append(_card("outbound", run, kinds=["rows-moved"]))
+    for row in b_order:
+        if row in changes["changed"] and row not in changes["moved"]:
+            raw.append(_card("outbound", [row], kinds=["row-edited"]))
+    for owner in sorted(set(changes["music"].values()), key=b_order.index):
+        raw.append(_card("outbound", [owner], kinds=["music"]))
+    cards = _merge_cards(raw)
+    for marker in changes["markers"]:
+        cards.append(_card("outbound", [marker], kinds=["marker"], marker=True))
+
+    offline = set(future.get("offline", []))
+    source_rows = {
+        e["provenance"]["blockId"]
+        for e in fixture["currentManifest"]["events"]
+        if e["provenance"].get("sourceId") in offline
+    }
+    resolve_rows = outbound_resolve_rows(fixture)
+    for card in cards:
+        rows = set(card["rows"])
+        if rows & resolve_rows:
+            card.update(disposition="blocked", blockedReason=RESOLVE_FIRST)
+        elif rows & source_rows:
+            card.update(disposition="blocked", blockedReason=OFFLINE)
+        else:
+            card.update(disposition="selected", blockedReason=None)
+    extra = {"newerVersion": bool(future.get("newerScriptVersion"))}
+    return cards, extra
+
+
+# --------------------------------------------------------------------------
+# T23: change marks (#137 design-fix brief, fix 5)
+#
+# Only the newer side is marked: the inbound review marks the Resolve view, the
+# outbound review marks the Script view, and a conflict (#123 C17) marks each
+# view's own change against the last agreed version. Green means new, red means
+# gone, and red is used for nothing else. "Footage may be too short" is amber.
+# The kinds below are what a review screen may draw; each has one colour.
+
+GREEN, RED, AMBER = "green", "red", "amber"
+MARK_COLOUR = {
+    "card-new": GREEN,  # card keeps its type fill; heavy green outline + NEW tag
+    "graphic-new": GREEN,  # new transparent Graphic: dashed green outline + NEW
+    "card-removed": RED,  # heavy red outline + REMOVED tag, crossed and faded
+    "box": GREEN,  # changed start, end, duration, words, framing or bed cap
+    "strike": RED,  # cut words
+    "strip-new": GREEN,  # a return strip that is new
+    "row-new": GREEN,  # added or merged row
+    "row-removed": RED,
+    "moved-from": RED,  # "Moved from here"
+    "moved-to": GREEN,  # "Moved here"
+    "music-new": GREEN,  # bar stays purple; chip outline + NEW
+    "music-removed": RED,  # faded dashed bar, struck title, REMOVED
+    "section-removed": RED,
+    "section-renamed": GREEN,
+    "too-short": AMBER,  # advisory, not a change
+}
+INBOUND_VIEW, OUTBOUND_VIEW = "RESOLVE", "SCRIPT"
+
+# What the marked view of each example must show, by mark kind. Every changed
+# start, end or duration also gets a box; the lists name the kinds each example
+# must contain at least once, not every element.
+_SHARED_MARKS: dict[str, list[str]] = {
+    "C01": ["box"],
+    "C02": ["strike", "box", "card-new", "strip-new"],
+    "C03a": ["box"],
+    "C03b": ["box"],
+    "C04": ["row-new"],
+    "C05": ["row-removed"],
+    "C06": ["moved-from", "moved-to"],
+    "C07": ["moved-from", "moved-to", "box"],
+    "C08": ["card-removed", "card-new"],
+    "C09": ["card-new", "box", "strip-new"],
+    "C10": ["graphic-new"],
+    "C11": ["card-removed"],
+    "C12": ["row-new", "graphic-new"],
+    "C13": ["card-new", "card-removed", "box"],
+    "C14": ["card-new", "card-removed"],
+    "C15a": ["music-new"],
+    "C15b": ["music-removed"],
+    "C15c": ["music-removed", "music-new"],
+    "C16": ["box"],
+    "C18": ["box"],
+}
+_INBOUND_MARKS: dict[str, list[str]] = {
+    "I01": ["card-new", "box", "too-short"],
+    "I02": ["card-new"],
+    "I03": ["card-new", "box"],
+    "I08": ["box"],
+}
+_OUTBOUND_MARKS: dict[str, list[str]] = {
+    "O02": ["box"],
+    "O03": ["box"],
+    "O05": ["row-new"],
+    "O07a": ["section-removed"],
+    "O07b": ["section-renamed"],
+    "O07c": ["moved-from", "moved-to"],
+}
+# Two-sided changes: each view marks its own change.
+_CONFLICT_MARKS: dict[str, dict[str, list[str]]] = {
+    "C17a": {"RESOLVE": ["box"], "SCRIPT": ["box"]},  # Graphic 1 end; new words
+    "C17b": {"RESOLVE": ["box"], "SCRIPT": ["box"]},  # each side's Graphic 1 end
+}
+_COMBINED = {
+    "CR-I": ("inbound", ["C01", "C03a", "C08", "C17a", "I01", "I08"]),
+    "CR-O": ("outbound", ["C09", "C05", "C01", "C16"]),
+}
+
+
+def _union(lists: Iterable[Sequence[str]]) -> list[str]:
+    out: list[str] = []
+    for kinds in lists:
+        out += [k for k in kinds if k not in out]
+    return out
+
+
+def expected_marks(example: str, review: str) -> dict[str, list[str]]:
+    """T23: the mark kinds each view of an example must show; [] means plain.
+
+    ``review`` is "inbound" (#123) or "outbound" (S05). Examples with no rows
+    (lifecycle, connection, render and result panels) are plain in both views.
+    """
+    if example in _COMBINED:
+        side, members = _COMBINED[example]
+        if side != review:
+            return {INBOUND_VIEW: [], OUTBOUND_VIEW: []}
+        views = [expected_marks(m, review) for m in members]
+        return {
+            view: _union(v[view] for v in views)
+            for view in (INBOUND_VIEW, OUTBOUND_VIEW)
+        }
+    marked = INBOUND_VIEW if review == "inbound" else OUTBOUND_VIEW
+    plain = OUTBOUND_VIEW if marked == INBOUND_VIEW else INBOUND_VIEW
+    if example in _CONFLICT_MARKS:
+        both = _CONFLICT_MARKS[example]
+        if review == "inbound":
+            return {view: list(kinds) for view, kinds in both.items()}
+        # S05 shows the script's own change; Resolve's is reviewed inbound first.
+        return {OUTBOUND_VIEW: list(both[OUTBOUND_VIEW]), INBOUND_VIEW: []}
+    table = _SHARED_MARKS | (_INBOUND_MARKS if review == "inbound" else _OUTBOUND_MARKS)
+    return {marked: list(table.get(example, [])), plain: []}

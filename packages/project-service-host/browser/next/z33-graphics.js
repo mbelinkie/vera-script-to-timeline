@@ -15,7 +15,7 @@ export function createGraphicCard(document, graphic, viewport, template = defaul
   const values = {
     "0:data-slot": graphic.id,
     "0:aria-label": cardLabel(graphic),
-    "0.0.0.0.0:text": String(graphic.number),
+    "0.0.0.0.0:text": graphic.number === null ? "" : String(graphic.number),
     "0.0.1.0.0:text": "Graphic",
     "0.1.0:aria-label": graphic.title,
     "0.1.0.0.0.0:text": graphic.title,

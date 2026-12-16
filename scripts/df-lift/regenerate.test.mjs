@@ -121,3 +121,14 @@ test("invalid family entries are refused before any browser starts", () => {
     { ...family, args: [...family.args, "--mode", "frame"] }, { ...family, args: ["--design", "s03-r36"] },
   ]) assert.throws(() => familyMembers(invalid), /Invalid|template|Duplicate/);
 });
+
+test("shards split the plan by whole region and together cover it exactly", () => {
+  const many = ["a", "b", "c", "d", "e"].map(region => ({ region, commands: [args(region + "x")] }));
+  const outs = many.flatMap(m => outputsFor(m.commands[0]));
+  const whole = planCommands(many, outs);
+  const parts = [1, 2, 3].map(index => planCommands(many, outs, { shard: { index, total: 3 } }));
+  assert.deepEqual(parts.flat().map(p => p.region).sort(), whole.map(p => p.region).sort());
+  assert.deepEqual(parts[0].map(p => p.region), ["a", "d"]);
+  // The inventory check still runs in every shard.
+  assert.throws(() => planCommands(many, outs.slice(1), { shard: { index: 3, total: 3 } }), /command names missing file/);
+});

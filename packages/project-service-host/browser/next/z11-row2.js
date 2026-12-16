@@ -34,11 +34,12 @@ export function renderRow2(document, viewport, state, counts) {
 
 // One row per breakpoint; counts may arrive later. A tab click asks the caller
 // to open that tab, an unwired control does nothing. No writes, no network.
-export function mountRow2(host, state, counts, media, openTab) {
+export function mountRow2(host, state, counts, media, openTab, decorate = () => {}) {
   let renderedViewport, current = counts;
   const render = () => {
     const viewport = media.matches ? "1024x768" : "1280x800";
     host.replaceChildren(renderRow2(host.ownerDocument, viewport, state, current));
+    decorate(host);
     renderedViewport = viewport;
   };
   const resize = () => {
@@ -53,6 +54,7 @@ export function mountRow2(host, state, counts, media, openTab) {
   host.addEventListener("click", click);
   return {
     update(next) { current = next; render(); },
+    decorate() { decorate(host); },
     stop() {
       media.removeEventListener("change", resize);
       host.removeEventListener("click", click);

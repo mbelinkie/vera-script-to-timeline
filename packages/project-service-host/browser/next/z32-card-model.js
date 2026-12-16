@@ -1,4 +1,4 @@
-import { z32Kind } from "./z20-card-order.js";
+import { visualOrdinals, z32Kind } from "./z20-card-order.js";
 import { z20Blocks } from "./z20-model.js";
 export { z32Kind };
 // Read-only projection of saved occurrences, not of timing or design samples.
@@ -82,14 +82,10 @@ export function z32Rows(document) {
         const cut = item => item?.relation?.kind === "cutaway";
         if (swappable(slot.payload) && !cut(slot) && !cut(content[i + 1])) swaps.add(slot.id);
       });
-      let numbered = 0;
+      // The shared r36 numbering: the card's bracket and lane carry the same number.
+      const ordinals = visualOrdinals(block, document);
       slots.forEach((slot, i) => {
-        if (slot.kind === "content") {
-          // Structural order only; exact timed overlay ordinals belong to the canonical
-          // appearance projection. r36 numbers neither On Camera nor Visual Undefined.
-          const timed = !["on_camera", "undefined"].includes(slot.payload?.kind);
-          add(slot.id, slot.payload, i, "content", timed ? ++numbered : null);
-        } else if (slot.kind === "return") reserve(slot.id);
+        if (slot.kind === "content") add(slot.id, slot.payload, i, "content", ordinals.get(slot.id) ?? null); else if (slot.kind === "return") reserve(slot.id);
       });
       (block.unattachedVisuals ?? []).forEach((item, i) =>
         add(item.slotId, item.payload, slots.length + i, "waiting", null));

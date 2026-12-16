@@ -43,12 +43,15 @@ async function assertRow2(page, state, viewport) {
     type: button.type, tabIndex: button.tabIndex, tab: button.hasAttribute("data-z11-tab"),
     unwired: button.hasAttribute("data-z11-unwired"),
     disabled: button.getAttribute("aria-disabled"), undo: button.hasAttribute("data-undo"),
+    menu: button.hasAttribute("data-undomenu"), sort: button.hasAttribute("data-z56-sort"),
   })));
   assert.ok(controls.length > 0);
   for (const control of controls) {
     assert.equal(control.type, "button");
     assert.equal(control.tabIndex, 0);
-    assert.notEqual(control.tab, control.unwired);
+    // DF-50: a writable session's Undo and its ▾ menu are wired (neither a tab nor unwired); z50-typing checks them.
+    // DF-56: Sort rows is wired too; z56-sorting checks it.
+    assert.notEqual(control.tab, control.unwired || control.undo || control.menu || control.sort);
     assert.equal(control.disabled, control.undo ? "true" : null);
   }
   // Unwired controls do nothing, and their note shows only on hover or focus.
@@ -78,7 +81,8 @@ async function assertRow2(page, state, viewport) {
 
 // Keyboard focus shows the note too (focus-visible needs a real Tab press).
 async function assertKeyboardNote(page) {
-  const first = page.locator(row2Selector + " button").first();
+  // The first unwired control (a writable session's Undo is wired, DF-50).
+  const first = page.locator(row2Selector + " button[data-z11-unwired]").first();
   await first.focus();
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Tab");

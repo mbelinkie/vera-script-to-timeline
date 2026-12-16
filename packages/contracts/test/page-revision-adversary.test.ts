@@ -174,8 +174,8 @@ it("S-3-ok a second writer recomputed against the winning head appends without s
   assert.ok(resolvePinnedRevision(retry.history, pin));
 });
 
-function approval(pin: PagePlacementPin, toRevision: number) {
-  return { kind: "explicit_apply" as const, placementId: pin.placementId, authorized: true, toRevision,
+function approval(pin: PagePlacementPin, toRevision: number, history: PageHistory) {
+  return { kind: "explicit_apply" as const, placementId: pin.placementId, authorized: true, toRevision, toRevisionHash: history.revisions[toRevision - 1]!.revisionHash,
     expectedPin: { ...pin, cuedGroupIds: [...pin.cuedGroupIds] } };
 }
 function missingCue() {
@@ -189,7 +189,7 @@ function missingCue() {
 // Finding 4: the pin the author saw must include its cues, or cue changes must advance version.
 it("S-4 [in] removing a missing cue cannot revive the same approval", () => {
   const { pin, history, toRevision } = missingCue();
-  const old = approval(pin, toRevision);
+  const old = approval(pin, toRevision, history);
   assert.equal(applyRevisionToPlacement(history, pin, old).ok, false);
   const uncued = { ...pin, cuedGroupIds: [] };
   assert.equal(applyRevisionToPlacement(history, uncued, old).ok, false);
@@ -197,7 +197,7 @@ it("S-4 [in] removing a missing cue cannot revive the same approval", () => {
 it("S-4-ok a newly approved uncued pin can apply", () => {
   const { pin, history, toRevision } = missingCue();
   const uncued = { ...pin, cuedGroupIds: [], placementVersion: pin.placementVersion + 1 };
-  assert.equal(applyRevisionToPlacement(history, uncued, approval(uncued, toRevision)).ok, true);
+  assert.equal(applyRevisionToPlacement(history, uncued, approval(uncued, toRevision, history)).ok, true);
 });
 
 // Finding 5: malformed serialized head/capture records return the identical previous history.
@@ -238,7 +238,7 @@ it("S-6-ok a stored pin cueing a present group resolves", () => {
 function versionCase(version: number) {
   const { history } = fixture();
   const pin = readPagePlacementPin({ ...pinNewPlacement(history, { placementId: ids.placementA }), placementVersion: version });
-  return { history, pin, input: approval(pin, pin.revision - 1) };
+  return { history, pin, input: approval(pin, pin.revision - 1, history) };
 }
 it("S-7 [in] applying at MAX_SAFE_INTEGER is refused", () => {
   const { history, pin, input } = versionCase(Number.MAX_SAFE_INTEGER);
@@ -321,13 +321,13 @@ it("A4-5 [in] apply refuses duplicate cues instead of emitting an unreadable pin
   const { history } = fixture();
   const pin = pinNewPlacement(history, { placementId: ids.placementA, cuedGroupIds: [ids.revenue] });
   const duplicate = { ...pin, cuedGroupIds: [ids.revenue, ids.revenue] };
-  const result = applyRevisionToPlacement(history, duplicate, approval(duplicate, pin.revision - 1));
+  const result = applyRevisionToPlacement(history, duplicate, approval(duplicate, pin.revision - 1, history));
   assert.equal(result.ok, false);
 });
 it("A4-5-ok a single present cue applies to a readable pin", () => {
   const { history } = fixture();
   const pin = pinNewPlacement(history, { placementId: ids.placementA, cuedGroupIds: [ids.revenue] });
-  const result = applyRevisionToPlacement(history, pin, approval(pin, pin.revision - 1));
+  const result = applyRevisionToPlacement(history, pin, approval(pin, pin.revision - 1, history));
   assert.ok(result.ok);
   assert.deepEqual(readPagePlacementPin(result.pin), result.pin);
 });
@@ -405,8 +405,8 @@ it("P-2-ok distinct placements can pin committed revisions independently across 
 function pinRace() {
   const { history } = fixture();
   const pin = pinNewPlacement(history, { placementId: ids.placementA });
-  const a = applyRevisionToPlacement(history, pin, approval(pin, 1));
-  const b = applyRevisionToPlacement(history, pin, approval(pin, 2));
+  const a = applyRevisionToPlacement(history, pin, approval(pin, 1, history));
+  const b = applyRevisionToPlacement(history, pin, approval(pin, 2, history));
   assert.ok(a.ok && b.ok);
   return { history, pin, a: a.pin, b: b.pin };
 }
@@ -443,7 +443,7 @@ it("P-3-ok reapproval against the winning pin can apply the second target", () =
   const { history, pin, a, b } = pinRace();
   const store = conditionalPinStore(pin);
   assert.equal(store.write(pin, a), true);
-  const retry = applyRevisionToPlacement(history, store.read(), approval(store.read(), b.revision));
+  const retry = applyRevisionToPlacement(history, store.read(), approval(store.read(), b.revision, history));
   assert.ok(retry.ok);
   assert.equal(store.write(a, retry.pin), true);
   assert.equal(store.read().placementVersion, pin.placementVersion + 2);
@@ -486,7 +486,7 @@ it("P-5 [in] new and updated pins reference only committed Research revisions", 
   const { history, a, b } = twoWriters();
   const old = pinNewPlacement(history, { placementId: ids.placementB });
   const speculative = pinNewPlacement(b, { placementId: ids.placementA });
-  const applied = applyRevisionToPlacement(b, old, approval(old, speculative.revision));
+  const applied = applyRevisionToPlacement(b, old, approval(old, speculative.revision, b));
   assert.ok(applied.ok);
   assert.ok(resolvePinnedRevision(b, speculative));
   assert.ok(resolvePinnedRevision(b, applied.pin));
@@ -504,7 +504,7 @@ it("P-5 [in] new and updated pins reference only committed Research revisions", 
 it("P-5-ok creation and apply from the winning committed history both resolve", () => {
   const { history, a, pin } = twoWriters();
   const old = pinNewPlacement(history, { placementId: ids.placementB });
-  const applied = applyRevisionToPlacement(a, old, approval(old, pin.revision));
+  const applied = applyRevisionToPlacement(a, old, approval(old, pin.revision, a));
   assert.ok(applied.ok);
   assert.ok(resolvePinnedRevision(a, pin));
   assert.ok(resolvePinnedRevision(a, applied.pin));
@@ -616,11 +616,11 @@ function cueChange(before: string[], after: string[]) {
 }
 it("C-5a [in] same-length cue replacement invalidates approval", () => {
   const { history, pin, changed, target } = cueChange([ids.revenue], [ids.qualification]);
-  assert.deepEqual(applyRevisionToPlacement(history, changed, approval(pin, target)), { ok: false, reason: "stale_pin" });
+  assert.deepEqual(applyRevisionToPlacement(history, changed, approval(pin, target, history)), { ok: false, reason: "stale_pin" });
 });
 it("C-5b [in] order-only cue change invalidates approval", () => {
   const { history, pin, changed, target } = cueChange([ids.revenue, ids.qualification], [ids.qualification, ids.revenue]);
-  assert.deepEqual(applyRevisionToPlacement(history, changed, approval(pin, target)), { ok: false, reason: "stale_pin" });
+  assert.deepEqual(applyRevisionToPlacement(history, changed, approval(pin, target, history)), { ok: false, reason: "stale_pin" });
 });
 it("C-5-ok fresh approvals with the replacement or reordered cues apply", () => {
   for (const [before, after] of [
@@ -628,7 +628,7 @@ it("C-5-ok fresh approvals with the replacement or reordered cues apply", () => 
     [[ids.revenue, ids.qualification], [ids.qualification, ids.revenue]],
   ] as [string[], string[]][]) {
     const { history, changed, target } = cueChange(before, after);
-    const applied = applyRevisionToPlacement(history, changed, approval(changed, target));
+    const applied = applyRevisionToPlacement(history, changed, approval(changed, target, history));
     assert.ok(applied.ok);
     assert.deepEqual(applied.pin.cuedGroupIds, after);
   }

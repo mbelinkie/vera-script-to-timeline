@@ -1,9 +1,10 @@
-/* global document, requestAnimationFrame */
+/* global document, getComputedStyle, requestAnimationFrame */
 import assert from "node:assert/strict";
 import { URL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 import { matchesZ34, z34Plan, z34Variant } from "./z34-connectors.measure-state.mjs";
+import { typedViewports, readyFrame, openTypedCopy, typeInside } from "./typed-bracket-fixture.mjs";
 import { savedConnectors } from "../../packages/project-service-host/browser/next/z34-connector-data.js";
 
 function canonical(saved) {
@@ -49,7 +50,8 @@ function assertOracle(saved, projected, ranges) {
   }
 }
 
-async function assertLive({ next, saved, viewport }, ranges) {
+async function assertLive({ next, saved, viewport }, ranges, state = "default") {
+  await next.locator('#next-doc-body[data-df-variant="' + viewport + '"]').waitFor();
   await next.evaluate(async () => {
     await document.fonts.ready;
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -58,12 +60,55 @@ async function assertLive({ next, saved, viewport }, ranges) {
     const { savedConnectors } = await import("/next/z34-connector-data.js");
     const root = document.getElementById("z20-script");
     const row = id => [...root.children].find(el => el.getAttribute("data-z20-block") === id);
+    // Measure effective zoom independently of the geometry oracle below. The
+    // document body alone owns r36's zoom; neither the page nor its surrounding
+    // chrome may inherit it, and both columns must inherit it exactly once.
+    const docBody = document.getElementById("next-doc-body");
+    const outside = ["html", "body", "#next-frame", '[data-product-nav="1"]',
+      "#next-z10-header", "#next-z11-row2", "#next-body-row", "#next-page-scroller",
+      "#next-script-change", "#next-script-panel", "#next-narration", "#next-side-panel",
+      '[data-df-lift="z40-library-header"]', '[data-df-lift="z40-library-shell"]', "#next-footer"];
+    const scale = {
+      outside: outside.map(selector => ({
+        selector, zooms: [...document.querySelectorAll(selector)].map(el => el.currentCSSZoom),
+      })),
+      body: docBody.currentCSSZoom,
+      localBody: Number(getComputedStyle(docBody).zoom),
+      root: root.currentCSSZoom,
+      directMount: root.parentElement === docBody,
+      rows: [...root.querySelectorAll("[data-z20-row-kind]")].map(el => ({
+        id: el.getAttribute("data-z20-block"), zoom: el.currentCSSZoom,
+        cells: [...el.children].filter(cell => cell.hasAttribute("data-z20-mount")).map(cell => ({
+          side: cell.getAttribute("data-z20-mount"), zoom: cell.currentCSSZoom,
+        })),
+      })),
+    };
     const cap = [...root.querySelectorAll("[data-z34-cap]")].map(el => ({
       id: el.getAttribute("data-z34-cap"), token: el.getAttribute("data-z34-token"),
-      edge: el.getAttribute("data-overlay-cap"), row: el.parentElement.getAttribute("data-leftcell"),
-      size: el.getAttribute("data-df-variant"), inert: el.getAttribute("aria-disabled"),
-      text: el.textContent, visible: el.getBoundingClientRect().width > 0,
+      edge: el.getAttribute("data-overlay-cap"), row: el.closest("[data-leftcell]").getAttribute("data-leftcell"),
+      size: el.getAttribute("data-df-variant"), tag: el.tagName, inProse: Boolean(el.closest("[data-prose]")),
+      text: el.textContent, glyph: getComputedStyle(el.firstElementChild, "::after").content,
+      visible: el.getBoundingClientRect().width > 0,
+      zoom: el.currentCSSZoom,
     }));
+    // r36 geometry: the pin sits 3px below the cap the lane starts from, and the
+    // dot ends on the card's left edge; a card's slot (Z35's insertion gap and the
+    // card, moved down by this region's offset) never sits higher than 14px above its cap.
+    const geometry = [...root.querySelectorAll("[data-z34-lane]")].map(el => {
+      const right = el.parentElement, cell = right.getBoundingClientRect();
+      const id = el.getAttribute("data-z34-lane");
+      const card = [...right.children].find(node => node.getAttribute("data-next-card-slot") === id);
+      const gap = card.previousElementSibling, offset = gap?.previousElementSibling;
+      const cap = document.getElementById("cap-" + id) ??
+        root.querySelector('[data-z22-cap="start"][data-z22-slot="' + id + '"]');
+      const capTop = cap.getBoundingClientRect().top - cell.top;
+      const dot = el.children[5].getBoundingClientRect();
+      const zoom = right.currentCSSZoom;
+      return { id, pinTop: parseFloat(el.style.top), capTop: capTop / zoom,
+        zone: gap?.getAttribute("data-z35-card-gap"), offset: offset?.getAttribute("data-z34-offset"),
+        anchorTop: (gap.getBoundingClientRect().top - cell.top) / zoom,
+        dotRight: Math.round((dot.right - card.getBoundingClientRect().left) / zoom) };
+    });
     const endpoints = ranges.map(range => {
       const block = row(range.rowId);
       const left = [...block.children].find(el => el.getAttribute("data-z20-mount") === "left");
@@ -78,7 +123,7 @@ async function assertLive({ next, saved, viewport }, ranges) {
       const cards = [...right.children].filter(el => el.getAttribute("data-slot") === range.occurrenceId);
       if (cards.length !== 1) return [];
       const cell = right.getBoundingClientRect(), card = cards[0].getBoundingClientRect();
-      const scale = cell.height / right.offsetHeight;
+      const scale = right.currentCSSZoom;
       return card.height > 0 && card.width > 0 && Math.round((card.left - cell.left) / scale) >= 25
         ? [range.occurrenceId] : [];
     });
@@ -88,20 +133,46 @@ async function assertLive({ next, saved, viewport }, ranges) {
       payload: el.getAttribute("data-z34-payload"), size: el.getAttribute("data-df-variant"),
       appearance: el.getAttribute("data-z34-appearance"),
       text: el.textContent, children: el.children.length, width: el.getBoundingClientRect().width,
+      zoom: el.currentCSSZoom,
     }));
-    return { projection: savedConnectors(savedDocument), cap, lane, expectedLanes, endpoints };
+    return { projection: savedConnectors(savedDocument), cap, lane, expectedLanes, endpoints, geometry, scale };
   }, { savedDocument: saved.document, ranges });
+  const expectedZoom = state === "text-small" ? 0.8 : 1;
+  const assertZoom = (value, expected, label) => {
+    assert.ok(Number.isFinite(value) && Math.abs(value - expected) < 1e-6,
+      state + " " + viewport + ": " + label + " zoom expected " + expected + ", got " + value);
+  };
+  for (const { selector, zooms } of actual.scale.outside) {
+    assert.equal(zooms.length, 1, "unique unscaled shell: " + selector);
+    assertZoom(zooms[0], 1, selector);
+  }
+  assert.ok(actual.scale.directMount, "script remains a direct child of the document body");
+  assertZoom(actual.scale.body, expectedZoom, "document body");
+  assertZoom(actual.scale.localBody, expectedZoom, "document body computed CSS");
+  assertZoom(actual.scale.root, expectedZoom, "script root");
+  assert.ok(actual.scale.rows.length > 0, "real saved rows mounted");
+  for (const row of actual.scale.rows) {
+    assertZoom(row.zoom, expectedZoom, row.id);
+    assert.deepEqual(row.cells.map(cell => cell.side), ["left", "right"], row.id);
+    for (const cell of row.cells) assertZoom(cell.zoom, expectedZoom, row.id + " " + cell.side);
+  }
+  for (const lane of actual.lane) assertZoom(lane.zoom, expectedZoom, lane.id + " lane");
   assert.deepEqual(actual.projection, ranges, "real browser projection from all saved rows");
   assert.deepEqual(actual.endpoints, ranges.map(range => ({ id: range.occurrenceId, first: 1, last: 1 })),
     "all saved ranges resolve to unique real rendered words in the matching row");
   const expectedCaps = ranges.filter(r => r.kind === "overlay").flatMap(r => [
     { id: r.occurrenceId, token: r.startTokenId, edge: "open", row: r.rowId, size: viewport,
-      inert: "true", text: "│" + r.ordinal, visible: true },
+      tag: "SPAN", inProse: true, text: "", glyph: '"│' + r.ordinal + '"', visible: true },
     { id: r.occurrenceId, token: r.lastTokenId, edge: "close", row: r.rowId, size: viewport,
-      inert: "true", text: r.ordinal + "│", visible: true },
+      tag: "SPAN", inProse: true, text: "", glyph: '"' + r.ordinal + '│"', visible: true },
   ]);
   const sortCaps = items => items.sort((a, b) => (a.id + a.edge).localeCompare(b.id + b.edge));
-  assert.deepEqual(sortCaps(actual.cap), sortCaps(expectedCaps), "actual saved overlay caps at " + viewport);
+  const observedCaps = actual.cap.map(({ zoom, ...cap }) => {
+    assertZoom(zoom, expectedZoom, cap.id + " " + cap.edge);
+    return cap;
+  });
+  assert.deepEqual(sortCaps(observedCaps), sortCaps(expectedCaps),
+    "actual saved overlay caps at " + viewport);
   assert.deepEqual(actual.lane.map(l => l.id).sort(), actual.expectedLanes.sort(),
     "lanes only for real uniquely mounted card targets");
   for (const lane of actual.lane) {
@@ -110,6 +181,97 @@ async function assertLive({ next, saved, viewport }, ranges) {
       [range.rowId, range.startTokenId, range.lastTokenId, range.payloadId, String(range.start), viewport, String(range.ordinal), 6]);
     assert.ok(lane.width > 0);
   }
+  for (const g of actual.geometry) {
+    assert.equal(g.zone, g.id, "a lane's card opens with Z35's insertion gap");
+    assert.equal(g.offset, g.id, "the alignment offset sits above that gap");
+    assert.ok(Math.abs(g.pinTop - Math.round(g.capTop + 3)) <= 0, "pin 3px below its cap: " + JSON.stringify(g));
+    assert.ok(g.anchorTop >= g.capTop - 14 - 0.5, "no card slot above its cap's line: " + JSON.stringify(g));
+    assert.ok(g.dotRight >= 1, "the dot reaches the card: " + JSON.stringify(g));
+  }
+}
+
+async function typedResizeCases(context) {
+  const { next, origin, saved: seed } = context;
+  const errors = [], writes = [];
+  const pageerror = error => errors.push(error.message);
+  const request = req => { if (req.method() !== "GET") writes.push(req.url()); };
+  next.on("pageerror", pageerror);
+  next.on("request", request);
+  try {
+    // Primary lanes only: the writer refuses a typed change to an overlay's end
+    // word (STALE_PLACEMENT_ANCHOR), so there is no saved state to check (#1647).
+    for (const size of typedViewports) {
+      for (const edge of ["startTokenId", "lastTokenId"]) {
+        const copy = await openTypedCopy(context, size);
+        const ranges = savedConnectors(copy.head.document);
+        let chosen;
+        for (const range of ranges) {
+          if (range.kind === "overlay") continue;
+          const row = copy.head.document.activeDraft.blocks.find(block => block.id === range.rowId);
+          const token = row.tokens.find(t => t.id === range[edge]);
+          if (!token || !/^[a-z]{3,}$/iu.test(token.value)) continue;
+          const prose = next.locator(`[data-prose="${row.id}"][contenteditable=true]`);
+          const lane = next.locator(`[data-z34-lane="${range.occurrenceId}"]`);
+          if (await prose.count() !== 1 || await lane.count() !== 1) continue;
+          chosen = { range, row, token, prose, lane }; break;
+        }
+        assert.ok(chosen, "seed has a visible writable primary lane with an editable " + edge);
+        const { range, row, token, prose, lane } = chosen;
+        const root = await next.locator("#z20-script").elementHandle();
+        const originalProse = await prose.elementHandle();
+        const typed = await typeInside(next, prose, row, token);
+        const typedHead = await copy.read();
+        const live = typedHead.document.activeDraft.blocks.find(block => block.id === row.id);
+        assert.equal(live.text, typed);
+        assert.ok(live.tokens.some(t => t.id === token.id && t.value !== token.value), "typed token kept its saved identity");
+        const before = writes.length;
+        const other = typedViewports.find(v => v.width !== size.width);
+        for (const target of [other, size]) {
+          await next.setViewportSize(target);
+          const viewport = target.width + "x" + target.height;
+          // Assert the exact same live mount, not a fresh page that would
+          // conceal the pre-blur lane disappearance.
+          await next.evaluate(async () => {
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          });
+          assert.ok(await root.evaluate(el => el.isConnected && el === document.getElementById("z20-script")));
+          assert.ok(await originalProse.evaluate(el => el.isConnected && el === document.activeElement));
+          assert.equal(await lane.count(), 1, edge + " survives " + viewport);
+          assert.deepEqual(await lane.evaluate(el => [el.dataset.z34Start, el.dataset.z34Last,
+            el.dataset.z34Payload, el.dataset.dfVariant]),
+          [range.startTokenId, range.lastTokenId, range.payloadId, viewport]);
+          assert.equal(await next.locator(`[data-z34-offset="${range.occurrenceId}"]`).count(), 1);
+          assert.equal(await prose.textContent(), typed);
+          await assertLive({ next, saved: copy.head, viewport }, ranges);
+          assert.equal(writes.length, before, "resize never saves");
+        }
+        assert.deepEqual((await copy.read()).document, typedHead.document);
+        await next.reload();
+        await next.locator(readyFrame).waitFor({ timeout: 30_000 });
+        assert.equal(await prose.textContent(), typed);
+        assert.equal(await lane.count(), 1, "saved lane remains after reload");
+        await assertLive({ next, saved: typedHead, viewport: size.width + "x" + size.height },
+          savedConnectors(typedHead.document));
+        await originalProse.dispose();
+        await root.dispose();
+        assert.deepEqual(errors, [], edge + " page errors");
+      }
+    }
+  } finally {
+    next.off("pageerror", pageerror);
+    next.off("request", request);
+    await next.goto(origin + "/next/?project=" + seed.document.projectId);
+    await next.locator(readyFrame).waitFor({ timeout: 30_000 });
+  }
+}
+
+async function assertState(context, ranges, state) {
+  const { next, saved } = context;
+  await assertLive(context, ranges, state);
+  const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
+  assert.deepEqual(receipt.head, saved);
+  assert.ok(await next.locator('[data-prose][data-df-lift="z21-prose-' + state + '"]').count() > 0,
+    "the real narration state, not merely a cap template");
 }
 
 export default {
@@ -131,13 +293,13 @@ export default {
   },
   async afterResize(_context, _state, root) { await root.dispose(); },
   async perViewportStates(context, { ranges }) {
-    const { next, saved, inputs, viewport, url, frame, requests, origin } = context;
+    const { next, inputs, viewport, size, url, frame, requests, frames, origin } = context;
     const owned = inputs.regions.regions.filter(region => matchesZ34(region));
-    assert.equal(owned.length, 6, "complete Z34 cap/state matrix");
+    assert.equal(owned.length, 9, "complete Z34 cap/state matrix and the three lane pins");
     try {
       for (const state of ["default", "text-small", "thumbs-off"]) {
         const regions = owned.filter(region => z34Variant(region) === state);
-        assert.equal(regions.length, 2);
+        assert.equal(regions.length, state === "default" ? 5 : 2);
         const plan = z34Plan(regions[0]);
         assert.ok(plan);
         const target = new URL(url);
@@ -147,24 +309,52 @@ export default {
           if (reload) await next.reload();
           else await next.goto(target.href);
           await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
-          await assertLive(context, ranges);
+          assert.equal(next.url(), target.href, "state query survives navigation and reload");
+          await assertState(context, ranges, state);
           for (const region of regions) {
-            assert.equal(region.status, "pending");
+            // DF-34 lock (#1149): Text small waits on measured exact-size evidence (#1449).
+            assert.equal(region.status, state === "text-small" ? "pending" : "locked");
             assert.equal(await next.locator(region.app.selector).count(), 1);
             await z34Plan(region).verify({ page: next, viewport });
           }
-          const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
-          assert.deepEqual(receipt.head, saved);
-          assert.ok(await next.locator('[data-prose][data-df-lift="z21-prose-' + state + '"]').count() > 0,
-            "the real narration state, not merely a cap template");
+        }
+        // In-place resize replaces the shell but must retain the saved script
+        // mount and its state. A load-only zoom adapter would fail this check.
+        const root = await next.locator("#z20-script").elementHandle();
+        let body = await next.locator("#next-doc-body").elementHandle();
+        const beforeResize = requests.length, beforeFrames = frames.length;
+        try {
+          const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
+          for (const variant of [alternate, viewport]) {
+            const [width, height] = variant.split("x").map(Number);
+            const resizedContext = { ...context, viewport: variant, size: { width, height } };
+            await next.setViewportSize(resizedContext.size);
+            await assertState(resizedContext, ranges, state);
+            assert.ok(await root.evaluate(node => node.isConnected && node === document.getElementById("z20-script")),
+              "responsive shell preserves the real script root");
+            assert.ok(await body.evaluate(node => !node.isConnected), "responsive shell was replaced");
+            await body.dispose();
+            body = await next.locator("#next-doc-body").elementHandle();
+            assert.equal(next.url(), target.href);
+          }
+          assert.equal(requests.length, beforeResize, "state resize makes no project requests");
+          assert.equal(frames.length, beforeFrames, "state resize makes no frame reads");
+        } finally {
+          await root.dispose();
+          await body.dispose();
         }
         assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
       }
     } finally {
+      await next.setViewportSize(size);
       await next.goto(url);
       await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
     }
+    assert.equal(next.url(), url);
+    await assertState(context, ranges, "default");
+    assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
   },
-  async empty({ next }) { assert.equal(await next.locator("[data-z34-cap], [data-z34-lane]").count(), 0); },
-  async denied({ denied }) { assert.equal(await denied.locator("[data-z34-cap], [data-z34-lane]").count(), 0); },
+  async afterStates(context) { await typedResizeCases(context); },
+  async empty({ next }) { assert.equal(await next.locator("[data-z34-cap], [data-z34-lane], [data-z34-offset]").count(), 0); },
+  async denied({ denied }) { assert.equal(await denied.locator("[data-z34-cap], [data-z34-lane], [data-z34-offset]").count(), 0); },
 };

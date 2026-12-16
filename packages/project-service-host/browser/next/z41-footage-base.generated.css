@@ -82,6 +82,7 @@
   background-attachment: scroll;
   background-blend-mode: normal;
   background-clip: border-box;
+  background-color: rgba(0, 0, 0, 0);
   background-image: none;
   background-origin: padding-box;
   background-position: 0% 0%;
@@ -536,10 +537,6 @@
   object-fit: fill;
   object-position: 50% 50%;
   opacity: 1;
-  outline-color: rgb(231, 228, 221);
-  outline-offset: 0px;
-  outline-style: none;
-  outline-width: 3px;
   overflow-wrap: normal;
   overflow-x: visible;
   overflow-y: visible;
@@ -893,10 +890,10 @@
   object-fit: fill;
   object-position: 50% 50%;
   opacity: 1;
-  outline-color: rgb(196, 155, 80);
-  outline-offset: 1px;
-  outline-style: solid;
-  outline-width: 2px;
+  outline-color: rgb(22, 24, 28);
+  outline-offset: 0px;
+  outline-style: none;
+  outline-width: 3px;
   overflow-wrap: anywhere;
   overflow-x: visible;
   overflow-y: visible;
@@ -4196,6 +4193,7 @@
   background-attachment: scroll;
   background-blend-mode: normal;
   background-clip: border-box;
+  background-color: rgba(0, 0, 0, 0);
   background-image: none;
   background-origin: padding-box;
   background-position: 0% 0%;
@@ -5007,10 +5005,10 @@
   object-fit: fill;
   object-position: 50% 50%;
   opacity: 1;
-  outline-color: rgb(196, 155, 80);
-  outline-offset: 1px;
-  outline-style: solid;
-  outline-width: 2px;
+  outline-color: rgb(22, 24, 28);
+  outline-offset: 0px;
+  outline-style: none;
+  outline-width: 3px;
   overflow-wrap: anywhere;
   overflow-x: visible;
   overflow-y: visible;

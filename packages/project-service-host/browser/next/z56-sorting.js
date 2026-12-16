@@ -1,0 +1,644 @@
+// DF-56 (#1163): the Sorting list on /next/, built only from parts lifted from
+// S03 r36 (scripts/df-lift/regions/z56.lift.json) and bound to the saved script
+// (z56-sort-model.js). Only the verified trial controller may change order.
+import * as headOpen from "./z56-sort-head-open.generated.js";
+import * as headCollapsed from "./z56-sort-head-collapsed.generated.js";
+import * as rowSplit from "./z56-sort-row-split.generated.js";
+import * as rowLater from "./z56-sort-row-later.generated.js";
+import * as rowFootage from "./z56-sort-row-footage.generated.js";
+import * as rowOnce from "./z56-sort-row-once.generated.js";
+import * as rowVisualOnly from "./z56-sort-row-visual-only.generated.js";
+import * as wordBold from "./z56-sort-word-bold.generated.js";
+import * as wordPlain from "./z56-sort-word-plain.generated.js";
+import * as tileCamera from "./z56-sort-tile-on-camera.generated.js";
+import * as tileImage from "./z56-sort-tile-image.generated.js";
+import * as tileNone from "./z56-sort-tile-none.generated.js";
+import * as tileMore from "./z56-sort-tile-more.generated.js";
+import { instantiate as tabpanelShell } from "./z56-sort-tabpanel.generated.js";
+import { instantiate as pageShell } from "./z56-sort-page.generated.js";
+import { instantiate as bodyShell } from "./z56-sort-body.generated.js";
+import { renderSortBack, renderSortToolbar, renderSortStatus } from "./z56-sort-bar.js";
+import { canSort, scriptAddress } from "./z56-sort-bar-model.js";
+import { laterReserve, rowCount, rowExcerpt, rowName, sortTiles, sortingView } from "./z56-sort-model.js";
+
+import { toggleSelection, extendSelection, selectionRun, rowIdsForHandle, moveRowGaps,
+  moveRowsCommand, moveSectionGaps, moveSectionCommand } from "./z56-sort-actions.js";
+
+export const z56Templates = [headOpen, headCollapsed, rowSplit, rowLater, rowFootage, rowOnce, rowVisualOnly,
+  wordBold, wordPlain, tileCamera, tileImage, tileNone, tileMore];
+
+// The Sorting view is an address, like the sidebar tabs: Sort rows opens it.
+export const sortingRequested = params => params.get("z56-state") === "sorting";
+export function sortingAddress(href) {
+  const url = new URL(href);
+  url.searchParams.set("z56-state", "sorting");
+  return url.href;
+}
+
+// Row 2 is regenerated on resize and count arrival. The address is not permission.
+export function decorateSortRows(root, savedProject, sorting, viewport) {
+  const row = root.children[0];
+  if (!row) return;
+  const sort = row.querySelectorAll("[data-otosort]")[0];
+  if (!canSort(savedProject)) { sort?.remove(); return; }
+  if (!sorting) {
+    if (!sort) return;
+    sort.removeAttribute("data-z11-unwired");
+    sort.setAttribute("data-z56-sort", "");
+    return;
+  }
+  if (!sort) return; // already decorated
+  sort.replaceWith(renderSortBack(root.ownerDocument, viewport));
+  for (const marker of ["data-topundo", "data-r32hist-btn", "data-cxbtn", "data-foot-btn", "data-r32build-btn"]) {
+    for (const element of row.querySelectorAll("[" + marker + "]")) element.remove();
+  }
+  // r36's normal-only dividers flank History and Build; retain the flex spacer.
+  for (const element of [...row.children]) {
+    if (["0.2", "0.7"].includes(element.getAttribute("data-df-node"))) element.remove();
+  }
+}
+
+const focusKey = "vera.next.sort-back-focus";
+export function consumeSortFocus(view, button) {
+  try {
+    const destination = view.sessionStorage.getItem(focusKey);
+    view.sessionStorage.removeItem(focusKey);
+    if (!button || destination !== view.location.href) return false;
+  } catch { return false; }
+  button.focus({ preventScroll: true });
+  return true;
+}
+
+export function createSortNavigation(view, savedProject, sorting) {
+  let pending;
+  const reset = attempt => {
+    if (!attempt || pending !== attempt) return;
+    pending = undefined;
+    if (sorting) try {
+      if (view.sessionStorage.getItem(focusKey) === attempt.destination) view.sessionStorage.removeItem(focusKey);
+    } catch { /* Storage is optional. */ }
+  };
+  const restored = event => { if (event.persisted) reset(pending); };
+  view.addEventListener?.("pageshow", restored);
+  const navigate = event => {
+    if (!canSort(savedProject) || pending) return;
+    const selector = sorting ? "[data-oback]" : "[data-otosort][data-z56-sort]";
+    if (!event.target.closest?.(selector)) return;
+    const href = view.location.href;
+    if (sortingRequested(new URL(href).searchParams) !== sorting) return;
+    const destination = sorting ? scriptAddress(href) : sortingAddress(href);
+    const go = () => {
+      const attempt = pending = { destination };
+      if (sorting) {
+        try { view.sessionStorage.setItem(focusKey, destination); } catch { /* Navigation still works. */ }
+      }
+      try {
+        // Chromium's Navigation API reports a cancelled beforeunload instead of
+        // leaving the button latched for the lifetime of this document.
+        if (view.navigation?.navigate) {
+          const { committed, finished } = view.navigation.navigate(destination, { history: sorting ? "replace" : "push" });
+          committed.catch(() => reset(attempt));
+          finished.catch(() => reset(attempt));
+        } else {
+          // Older browsers do not report cancellation. Release the double-click
+          // guard if the source document is still live after the attempt.
+          if (sorting) view.location.replace(destination);
+          else view.location.assign(destination);
+          view.setTimeout?.(() => { if (view.location.href === href) reset(attempt); }, 1500);
+        }
+      } catch { reset(attempt); }
+    };
+    if (sorting) requestSortExit(view, savedProject, go);
+    else go();
+  };
+  navigate.dispose = () => view.removeEventListener?.("pageshow", restored);
+  return navigate;
+}
+
+// Frame siblings, outside the scroller. Restore exactly the inline displays
+// borrowed, even if the shell has already replaced those elements on resize.
+export function mountSortChrome(document, viewport, delta, actions) {
+  const script = document.getElementById("next-script-panel");
+  const row = document.getElementById("next-body-row");
+  const footer = document.getElementById("next-footer");
+  if (!script || !row || !footer) throw Error("Missing Sorting shell");
+  const toolbar = renderSortToolbar(document, viewport, delta);
+  const status = renderSortStatus(document, viewport, delta);
+  const hide = node => {
+    const value = node.style.getPropertyValue("display");
+    const priority = node.style.getPropertyPriority("display");
+    node.style.setProperty("display", "none");
+    return () => value ? node.style.setProperty("display", value, priority) : node.style.removeProperty("display");
+  };
+  const restoreScript = hide(script), restoreFooter = hide(footer);
+  row.before(toolbar);
+  footer.after(status);
+  const disposeToolbar = guardSortChrome(toolbar, actions), disposeStatus = guardSortChrome(status, actions);
+  return { toolbar, status, dispose() {
+    disposeToolbar(); disposeStatus();
+    toolbar.remove(); status.remove();
+    restoreScript(); restoreFooter();
+  } };
+}
+
+// Buttons stay focusable, including aria-disabled ones. Block native and
+// delegated activation, without changing the captured enabled appearance.
+export function guardSortChrome(root, actions) {
+  // The description belongs to the hover/focus hint. Keep it while either
+  // interaction is active, including when a pointer leaves a focused button.
+  const hints = new AbortController();
+  for (const control of root.querySelectorAll("button")) {
+    const action = actions && Object.keys(actions).find(marker => control.hasAttribute(marker));
+    if (action) continue;
+    control.setAttribute("data-z56-unwired", "");
+    let hovered = false, focused = false;
+    const describe = ({ type }) => {
+      if (type === "focus" || type === "blur") focused = type === "focus";
+      else hovered = type === "pointerenter";
+      if (hovered || focused) control.setAttribute("aria-description", "Not available yet");
+      else control.removeAttribute("aria-description");
+    };
+    for (const type of ["pointerenter", "pointerleave", "focus", "blur"]) {
+      control.addEventListener(type, describe, { signal: hints.signal });
+    }
+  }
+  const stop = event => {
+    const marker = actions && Object.keys(actions).find(key => event.target.closest?.("[" + key + "]"));
+    if (marker) {
+      if (event.type !== "click") return;
+      event.preventDefault();
+      event.stopPropagation();
+      const target = event.target.closest("[" + marker + "]");
+      if (target.getAttribute("aria-disabled") !== "true") actions[marker]();
+      return;
+    }
+    if (!event.target.closest?.("[data-z56-unwired]")) return;
+    if (event.type !== "click" && !["Enter", " "].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+  for (const name of ["click", "keydown", "keyup"]) root.addEventListener(name, stop);
+  return () => {
+    hints.abort();
+    for (const name of ["click", "keydown", "keyup"]) root.removeEventListener(name, stop);
+  };
+}
+
+const markers = ["data-orow", "data-ogutter", "data-oselmark", "data-ohandle", "data-oslot", "data-obody", "data-otext",
+  "data-oclip", "data-open", "data-close", "data-oonce", "data-odist", "data-ovis", "data-othumb", "data-omusic",
+  "data-ohead", "data-osechandle", "data-ocollapse", "data-b"];
+const markerOf = node => markers.find(name => Object.hasOwn(node.attrs ?? {}, name)) ??
+  (Object.hasOwn(node.attrs ?? {}, "data-omit") ? "data-omit" : null);
+const elements = node => [node, ...(node.children ?? []).filter(child => child.tag).flatMap(elements)];
+
+// Every slot of the instantiated part is bound from `values(marker, key, textIndex)`.
+// An unknown slot fails rather than falling back to anything captured.
+function bindings(node, values, shallow = false) {
+  const result = {};
+  const visit = (element, inherited, texts) => {
+    const marker = markerOf(element) ?? inherited;
+    const own = marker === inherited ? texts : { count: 0 };
+    for (const value of Object.values(element.attrs ?? {})) {
+      if (typeof value === "string") continue;
+      const attribute = value.slot.slice(value.slot.indexOf(":") + 1);
+      result[value.slot] = values(marker, attribute);
+    }
+    if (shallow && element === node) return;
+    for (const child of element.children ?? []) {
+      if (child.tag) visit(child, marker, own);
+      else if (child.slot) result[child.slot] = values(marker, "text", own.count++);
+    }
+  };
+  visit(node, null, { count: 0 });
+  for (const [key, value] of Object.entries(result)) {
+    if (typeof value !== "string") throw Error("Unbound Sorting slot: " + key);
+  }
+  return result;
+}
+
+function part(document, template, viewport, find, values, shallow = false) {
+  const node = elements(template.variants[viewport].tree).find(find);
+  if (!node) throw Error("Missing Sorting template part in " + template.name);
+  return template.instantiate(document, viewport, bindings(node, values, shallow), { path: node.path, shallow });
+}
+const root = node => node.path === "0";
+const has = name => node => Object.hasOwn(node.attrs ?? {}, name);
+
+function headElement(document, viewport, section, collapsed) {
+  const template = collapsed ? headCollapsed : headOpen;
+  const title = section.title;
+  const values = (marker, key, index) => {
+    if (marker === "data-ohead" && key === "data-ohead") return section.key;
+    if (marker === "data-osechandle") return { "data-osechandle": section.key, "aria-label": "Move section " + title +
+      ". Drag, or press Enter for Move to…", title: "Drag to move this section, or click for Move to…", text: "⠿" }[key];
+    if (marker === "data-ocollapse") return { "data-ocollapse": section.key, "aria-label": (collapsed ? "Expand " : "Collapse ") +
+      "section " + title, text: collapsed ? "▸" : "▾" }[key];
+    if (marker === "data-ohead" && key === "text") return [title, collapsed ? rowCount(section.rows.length) + " hidden" :
+      section.countLabel][index];
+    return undefined;
+  };
+  return part(document, template, viewport, root, values);
+}
+
+function rowTemplate(row, excerpt) {
+  if (excerpt.vo) return rowVisualOnly;
+  if (row.kind === "clip") return rowFootage;
+  if (row.later) return rowLater;
+  return excerpt.once ? rowOnce : rowSplit;
+}
+
+const omitted = row => "Middle of this row’s " + (row.kind === "clip" ? "clip transcript" : "narration") +
+  " is not shown in the summary.";
+
+function tileAria(tile) {
+  if (tile.more) return tile.more + " more planned visual" + (tile.more === 1 ? "" : "s") +
+    " between the first and last, not shown in the summary";
+  const beat = tile.beat;
+  return tile.which + " visual: " + (beat.kind === "on-camera" ? "presenter on camera" :
+    beat.name + (tile.picture ? "" : ". Thumbnail unavailable"));
+}
+
+function tileElement(document, viewport, tile) {
+  const label = tile.beat?.undefinedVisual ? "No visual yet" : "No thumbnail";
+  const template = tile.more ? tileMore : tile.beat.kind === "on-camera" ? tileCamera : tile.picture ? tileImage : tileNone;
+  const values = (marker, key) => {
+    if (key === "aria-label") return tileAria(tile);
+    if (marker === "data-omit") return { "data-omit": "visual", title: tileAria(tile), text: "+" + tile.more }[key];
+    return { "data-othumb": tile.which === "Last" ? "L" : "F", "data-otile": template === tileCamera ? "OC" :
+      template === tileNone ? "none" : "picture", title: label, text: template === tileCamera ? "On camera" : label }[key];
+  };
+  const element = part(document, template, viewport, root, values);
+  if (tile.picture) element.style.backgroundImage = `url("${tile.picture}")`;
+  return element;
+}
+
+function wordElements(document, viewport, words) {
+  return words.map(word => part(document, word.b ? wordBold : wordPlain, viewport, root,
+    (marker, key) => key === "data-b" ? (word.b ? "1" : "0") : key === "text" ? word.t : undefined));
+}
+
+function rowElement(document, viewport, row, excerpt, pictures, selected = false) {
+  const template = rowTemplate(row, excerpt);
+  const name = rowName(row);
+  const tiles = sortTiles(row.beats).map(tile => ({ ...tile, picture: tile.beat ? pictures(tile.beat) : null }));
+  const values = (marker, key, index) => {
+    const id = row.id;
+    switch (marker) {
+      case "data-orow": return { "data-orow": id, "aria-label": name }[key];
+      case "data-ogutter": return { "data-ogutter": id, "aria-label": "Select row: " + name }[key];
+      case "data-oselmark": return String(selected);
+      case "data-ohandle": return { "data-ohandle": id, "aria-label": "Move this row",
+        title: "Drag to move this row, or click for Move to…", text: "⠿" }[key];
+      case "data-oslot": case "data-ovis": case "data-omusic": return id;
+      case "data-obody": return { "data-obody": id, title: "Row summary" }[key];
+      case "data-otext": case "data-open": case "data-close": return "1";
+      case "data-oonce": return key === "text" ? "Visual only · no narration" : "1";
+      case "data-oclip": return key === "text" ? "Footage" : "1";
+      case "data-omit": return { "data-omit": "text", "aria-label": omitted(row), title: omitted(row), text: "…" }[key];
+      case "data-odist": return key === "data-odist" ? id : key === "title" ?
+        "Phrase from later in this row. Another row has the same opening and ending." : ["later", "“", row.later, "”"][index];
+      default: return undefined;
+    }
+  };
+  const element = part(document, template, viewport, root, values);
+  element.removeAttribute("aria-expanded");
+  element.querySelector("[data-ogutter]").setAttribute("aria-pressed", String(selected));
+  if (selected) element.setAttribute("data-z56-selected", "");
+  const slot = selector => element.querySelector(selector);
+  if (excerpt.once && template !== rowOnce && template !== rowVisualOnly) {
+    // The whole row fits: r36 shows it once, without the omission and ending.
+    slot("[data-open]").append(...wordElements(document, viewport, excerpt.once));
+    slot("[data-omit]")?.remove();
+    slot("[data-close]")?.remove();
+  } else if (excerpt.once) slot("[data-oonce]").append(...wordElements(document, viewport, excerpt.once));
+  else if (excerpt.open) {
+    slot("[data-open]").append(...wordElements(document, viewport, excerpt.open));
+    slot("[data-close]").append(...wordElements(document, viewport, excerpt.close));
+  }
+  // r36 places each visual's cell by its column: one alone sits in the last.
+  const cells = [...element.querySelectorAll("[data-ovis] > div")];
+  const cell = cells[0];
+  for (const extra of cells) extra.remove();
+  const vis = slot("[data-ovis]");
+  for (const tile of tiles) {
+    const holder = cell.cloneNode(false);
+    holder.style.gridColumn = String(tile.column);
+    holder.append(tileElement(document, viewport, tile));
+    vis.append(holder);
+  }
+  return element;
+}
+
+// Text is measured the way r36 measures it (srtMw): canvas text in Inter.
+function canvasMeasure(document) {
+  const context = document.createElement("canvas").getContext("2d");
+  const cache = new Map();
+  return (text, font) => {
+    const key = font + "|" + text;
+    if (!cache.has(key)) {
+      context.font = font + " Inter, system-ui, sans-serif";
+      cache.set(key, context.measureText(text).width);
+    }
+    return cache.get(key);
+  };
+}
+
+// The Sorting stage: r36's tabpanel, page and body in their Sorting look. The
+// collapsed sections are view state only, as in r36; nothing is saved.
+export function mountSorting(change, savedProject, viewport, pictures, collapsed = new Set(), interaction) {
+  const document = change.ownerDocument;
+  const view = sortingView(interaction?.document() ?? savedProject.head.document);
+  view.sections.forEach((section, index) => { section.key = section.id ?? "unsectioned-" + index; });
+  const panel = tabpanelShell(document, viewport, { "0:id": "next-sort-panel", "0:aria-labelledby": "next-script-change" });
+  const page = pageShell(document, viewport, {});
+  const body = bodyShell(document, viewport, {});
+  body.id = "next-sort-body";
+  body.dataset.z56State = "sorting";
+  page.append(body);
+  panel.append(page);
+  change.append(panel);
+  const measure = canvasMeasure(document);
+  let width = null;
+  const render = () => {
+    body.replaceChildren();
+    const canAct = interaction?.enabled();
+    const selected = new Set(interaction?.selected());
+    view.sections.forEach((section, index) => {
+      const shut = collapsed.has(section.key);
+      if (section.title !== null) {
+        const head = headElement(document, viewport, section, shut);
+        head.dataset.z56SectionIndex = String(index);
+        body.append(head);
+      }
+      if (shut) return;
+      for (const row of section.rows) {
+        const excerpt = width === null ? (row.words.length ? { open: [], close: [] } : { vo: true }) :
+          rowExcerpt(row, { width, measure, reserve: laterReserve(row.later, measure) });
+        const element = rowElement(document, viewport, row, excerpt, pictures, selected.has(row.id));
+        element.dataset.z56RowIndex = String(section.rows.indexOf(row));
+        element.dataset.z56SectionIndex = String(index);
+        body.append(element);
+      }
+    });
+    for (const control of body.querySelectorAll("[data-ogutter], [data-ohandle], [data-osechandle], [data-obody]")) {
+      if (!interaction?.supported || control.hasAttribute("data-obody")) {
+        control.setAttribute("data-z56-unwired", "");
+      }
+      if (control.tagName === "BUTTON") control.setAttribute("aria-disabled", String(!canAct));
+      if (canAct && !control.hasAttribute("data-ogutter") && !control.hasAttribute("data-obody")) control.draggable = true;
+    }
+  };
+  // r36 measures its text column, then fits every row's words into it.
+  const fit = () => {
+    render();
+    if (width !== null) return;
+    const measured = body.querySelector("[data-otext]")?.clientWidth;
+    if (measured > 0) {
+      width = measured;
+      render();
+    }
+  };
+  fit();
+  const toggle = event => {
+    const key = event.target.closest?.("[data-ocollapse]")?.getAttribute("data-ocollapse");
+    if (!key) {
+      if (!interaction?.enabled()) return;
+      const select = event.target.closest?.("[data-ogutter]");
+      const row = event.target.closest?.("[data-ohandle]");
+      const section = event.target.closest?.("[data-osechandle]");
+      if (select) interaction.toggle(select.getAttribute("data-ogutter"));
+      else if (row) interaction.openRows(row.getAttribute("data-ohandle"));
+      else if (section) interaction.openSection(section.getAttribute("data-osechandle"));
+      return;
+    }
+    if (collapsed.has(key)) collapsed.delete(key); else collapsed.add(key);
+    fit();
+    body.querySelector(`[data-ocollapse="${CSS.escape(key)}"]`)?.focus();
+  };
+  body.addEventListener("click", toggle);
+  const disposeActions = interaction ? bindSortList(body, view.sections, interaction) : () => {};
+  return { panel, collapsed, dispose() { disposeActions(); body.removeEventListener("click", toggle); panel.remove(); } };
+}
+
+// A native modal keeps keyboard focus within a choice until dismissed. The
+// preview list remains visible underneath; no saved state lives in the dialog.
+function sortDialog(document, title) {
+  if (document.querySelector("[data-z56-dialog]")) return null;
+  const origin = document.activeElement;
+  const marker = ["data-omoveto", "data-ohandle", "data-osechandle", "data-orow", "data-oback",
+    "data-stash-btn", "data-cmt-view-btn", "data-lib-btn"].find(key => origin?.hasAttribute(key));
+  const identity = marker && origin.getAttribute(marker);
+  const dialog = document.createElement("dialog");
+  dialog.setAttribute("data-z56-dialog", "");
+  dialog.setAttribute("aria-label", title);
+  const heading = document.createElement("h2");
+  heading.textContent = title;
+  dialog.append(heading);
+  const button = (marker, label, action) => {
+    const node = document.createElement("button");
+    node.type = "button";
+    node.setAttribute(marker, "");
+    node.textContent = label;
+    node.addEventListener("click", action);
+    dialog.append(node);
+    return node;
+  };
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+    if (marker && document.activeElement === document.body) {
+      [...document.querySelectorAll("[" + marker + "]")].find(node =>
+        node.getAttribute(marker) === identity)?.focus({ preventScroll: true });
+    }
+  }, { once: true });
+  document.body.append(dialog);
+  return { dialog, button, show: () => dialog.showModal(), close: () => dialog.close() };
+}
+
+// Use the same exit decision for Back and address-changing sidebar tabs.
+// Never silently discard on navigation, and never abandon an uncertain PUT.
+export function requestSortExit(view, saved, go) {
+  const trial = saved.sortTrial;
+  const state = trial?.read();
+  if (state?.busy) return;
+  if (!state?.pending && !state?.stale) { go(); return; }
+  const modal = sortDialog(view.document, "Sorting changes");
+  if (!modal) return;
+  const { dialog, button, close } = modal;
+  const message = view.document.createElement("p");
+  message.setAttribute("role", "status");
+  message.textContent = state.message || "Review the trial order. Accept to save it, or discard to restore the previous order.";
+  dialog.append(message);
+  let running = false;
+  const run = async action => {
+    if (running) return;
+    running = true;
+    for (const control of dialog.querySelectorAll("button")) control.disabled = true;
+    try {
+      const result = await action();
+      if (result?.ok) { close(); go(); return; }
+      message.textContent = result?.message || trial.read().message || "Sorting could not be completed.";
+      // An uncertain or stale result requires a fresh choice, never a stale
+      // Discard control. Reopen from Back to retry.
+      close();
+    } finally { running = false; }
+  };
+  dialog.addEventListener("cancel", event => { if (running) event.preventDefault(); });
+  if (!state.stale || state.uncertain) button("data-oaccept", state.uncertain ? "Retry acceptance" : "Accept", () => void run(() => trial.accept()));
+  if (!state.uncertain) button("data-odiscardall", state.stale ? "Abandon and reload" : "Discard", () => {
+    if (!view.confirm(state.stale ? "Abandon this trial and reload the saved script?" : "Discard all Sorting changes?")) return;
+    void run(() => state.stale ? { ok: trial.abandon() } : trial.discard());
+  });
+  button("data-oreturn", "Return to sorting", close).autofocus = true;
+  modal.show();
+}
+
+export function createSortInteraction(saved, document, changed) {
+  const trial = saved.sortTrial;
+  let selection = { ids: [], anchorId: null };
+  const current = () => trial?.read();
+  const doc = () => current()?.document ?? saved.head.document;
+  const sections = () => sortingView(doc()).sections;
+  const enabled = () => { const state = current(); return state?.writable === true && !state.busy; };
+  const set = next => {
+    if (!next) return;
+    selection = next;
+    changed();
+  };
+  const clear = () => { if (selection.ids.length) set({ ids: [], anchorId: null }); };
+  const source = rowId => rowIdsForHandle(sections(), selection.ids, rowId);
+  const dispatch = (kind, value, gap) => {
+    if (!enabled()) return;
+    const currentSections = sections();
+    const command = kind === "row" ? moveRowsCommand(currentSections, value, gap) :
+      moveSectionCommand(currentSections, value, gap);
+    if (command) void trial.move(command);
+  };
+  const picker = (kind, value) => {
+    if (!enabled()) return;
+    const list = sections();
+    const gaps = kind === "row" ? moveRowGaps(list, value) : moveSectionGaps(list, value);
+    const modal = sortDialog(document, "Move to…");
+    if (!modal) return;
+    const { button, close, dialog } = modal;
+    const title = id => list.find(section => section.id === id)?.title ?? "Unsectioned";
+    for (const gap of gaps) {
+      const section = list.find(section => section.id === gap.sectionId);
+      const row = section?.rows.find(item => item.id === (gap.beforeRowId ?? gap.afterRowId));
+      const label = kind === "section" ?
+        gap.beforeSectionId ? "Before " + title(gap.beforeSectionId) : "After " + title(gap.afterSectionId) :
+        title(gap.sectionId) + " · " + (gap.beforeRowId ? "Before " + rowName(row) :
+          gap.afterRowId ? "After " + rowName(row) : "Empty section");
+      const choice = button("data-z56-destination", label, () => { close(); dispatch(kind, value, gap); });
+      // Identity, not text, identifies the exact proposed gap for accessibility/tests.
+      for (const [key, id] of Object.entries(gap)) choice.dataset[key] = id ?? "";
+    }
+    if (!gaps.length) {
+      const empty = document.createElement("p");
+      empty.textContent = "No available destinations.";
+      dialog.append(empty);
+    }
+    button("data-z56-cancel", "Cancel", close);
+    modal.show();
+  };
+  const undo = () => { if (enabled() && current().undoDepth) void trial.undo(); };
+  return {
+    document: doc, enabled, supported: Boolean(trial), selected: () => [...selection.ids], source, dispatch,
+    reconcile() { if (selection.ids.length && !selectionRun(sections(), selection.ids)) selection = { ids: [], anchorId: null }; },
+    toggle(id) { if (enabled()) set(toggleSelection(sections(), selection, id)); },
+    extend(from, to) {
+      if (!enabled()) return null;
+      const next = extendSelection(sections(), selection.anchorId ?? from, to);
+      set(next);
+      return next;
+    },
+    clear, undo,
+    openRows(id) { picker("row", id ? source(id) : selection.ids); },
+    openSection(id) { picker("section", id); },
+    discard() {
+      if (enabled() && current().pending && document.defaultView.confirm("Discard all Sorting changes?")) void trial.discard();
+    },
+  };
+}
+
+function bindSortList(body, sections, interaction) {
+  const controller = new AbortController();
+  const on = (name, handler) => body.addEventListener(name, handler, { signal: controller.signal });
+  const rows = () => [...body.querySelectorAll("[data-orow]")];
+  on("keydown", event => {
+    if (!interaction.enabled() || event.altKey || event.metaKey || event.ctrlKey) return;
+    const row = event.target.closest?.("[data-orow]");
+    if (!row) return;
+    const id = row.getAttribute("data-orow");
+    if (event.key === " " && event.target === row) {
+      event.preventDefault(); interaction.toggle(id);
+    } else if (event.key.toLowerCase() === "m") {
+      event.preventDefault(); interaction.openRows(id);
+    } else if (event.key === "Escape") {
+      event.preventDefault(); interaction.clear();
+    } else if (["ArrowUp", "ArrowDown"].includes(event.key)) {
+      const all = rows();
+      const target = all[all.indexOf(row) + (event.key === "ArrowUp" ? -1 : 1)];
+      if (!target) return;
+      event.preventDefault();
+      const to = target.getAttribute("data-orow");
+      const extended = event.shiftKey ? interaction.extend(id, to) : null;
+      // Selection changes rebuild the list; find the row in the new panel.
+      // A range never crosses the section boundary.
+      const focus = extended?.boundaryReached ? id : to;
+      const next = body.ownerDocument.getElementById("next-sort-body");
+      [...(next?.querySelectorAll("[data-orow]") ?? [])].find(node => node.getAttribute("data-orow") === focus)?.focus();
+    }
+  });
+  let drag, highlight;
+  const reset = () => { highlight?.removeAttribute("data-z56-drop"); highlight = null; };
+  on("dragstart", event => {
+    if (!interaction.enabled()) { event.preventDefault(); return; }
+    const row = event.target.closest?.("[data-ohandle]");
+    const section = event.target.closest?.("[data-osechandle]");
+    if (!row && !section) return;
+    drag = row ? { kind: "row", value: interaction.source(row.getAttribute("data-ohandle")) } :
+      { kind: "section", value: section.getAttribute("data-osechandle") };
+    event.dataTransfer.setData("text/plain", "Sorting");
+    event.dataTransfer.effectAllowed = "move";
+  });
+  const destination = event => {
+    if (!drag || !interaction.enabled()) return null;
+    const target = event.target.closest?.("[data-orow], [data-ohead]");
+    if (!target) return null;
+    const section = sections[Number(target.dataset.z56SectionIndex)];
+    if (!section) return null;
+    const rect = target.getBoundingClientRect();
+    const after = event.clientY >= rect.top + rect.height / 2;
+    let gap;
+    if (drag.kind === "section") {
+      if (!target.hasAttribute("data-ohead")) return null;
+      const headings = sections.filter(item => item.id !== null);
+      const index = headings.indexOf(section) + Number(after);
+      gap = { afterSectionId: headings[index - 1]?.id ?? null, beforeSectionId: headings[index]?.id ?? null };
+      if (!moveSectionCommand(sections, drag.value, gap)) return null;
+    } else {
+      const index = target.hasAttribute("data-ohead") ? 0 : Number(target.dataset.z56RowIndex) + Number(after);
+      gap = { sectionId: section.id, afterRowId: section.rows[index - 1]?.id ?? null, beforeRowId: section.rows[index]?.id ?? null };
+      if (!moveRowsCommand(sections, drag.value, gap)) return null;
+    }
+    return { target, gap, edge: target.hasAttribute("data-ohead") && drag.kind === "row" || after ? "after" : "before" };
+  };
+  on("dragover", event => {
+    reset();
+    const found = destination(event);
+    if (!found) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    highlight = found.target;
+    highlight.setAttribute("data-z56-drop", found.edge);
+  });
+  on("dragleave", event => { if (!body.contains(event.relatedTarget)) reset(); });
+  on("drop", event => {
+    const found = destination(event);
+    reset();
+    if (found) { event.preventDefault(); interaction.dispatch(drag.kind, drag.value, found.gap); }
+    drag = null;
+  });
+  on("dragend", () => { drag = null; reset(); });
+  return () => { reset(); controller.abort(); };
+}

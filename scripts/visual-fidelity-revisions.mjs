@@ -97,7 +97,12 @@ async function captureUnits(page, units) {
     await page.clock.runFor(500);
     try {
       const bytes = await screenshotRegion(page, unit.selector);
-      captures.set(unit.id, { bytes, png: PNG.sync.read(bytes), structure: await collectStructure(page, unit.selector) });
+      const structure = await collectStructure(page, unit.selector);
+      // A transient element (r30's undo menu) can close between the screenshot and the
+      // structure read; collectStructure then returns null. Record it as unreachable
+      // rather than crash the whole run (DF-50, #1387).
+      if (!structure) throw new Error("the element was gone before its structure was read");
+      captures.set(unit.id, { bytes, png: PNG.sync.read(bytes), structure });
     } catch (error) {
       captures.set(unit.id, { error: String(error?.message ?? error).split("\n")[0] });
     }

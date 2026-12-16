@@ -1,0 +1,246 @@
+// DF-68 (#1171): the Extras view, Stash's "From the script" (TL1107 r4).
+// Lifted shapes from the locked design, bound only to the saved project.
+import * as few from "./z68-extras-few.generated.js";
+import * as empty from "./z68-extras-empty.generated.js";
+import { row2Selected } from "./z11-row2-data.js";
+import { projectZ68, extrasBreakdown, extrasCountLine } from "./z68-extras-model.js";
+
+// The address keeps the view: Stash tab plus `stash-view=script`.
+export const z68View = params => params.get("z11-state") === "stash" && params.get("stash-view") === "script" ? "script" : null;
+
+export function z68Template(savedProject, params) {
+  const role = savedProject?.headerContext?.role;
+  if (!savedProject?.head?.document || !["producer", "editor"].includes(role) ||
+      row2Selected(role, params.get("z11-state")) !== "stash" || z68View(params) !== "script") return null;
+  const model = projectZ68(savedProject.head.document);
+  if (!model) return null;
+  return model.extras.length ? few : empty;
+}
+
+// The address that shows a Stash view. Notes and All are the Stash panel as built
+// today (DF-44); only From the script is this view.
+export function viewAddress(href, view) {
+  const url = new URL(href);
+  url.searchParams.set("z11-state", "stash");
+  if (view === "script") url.searchParams.set("stash-view", "script");
+  else url.searchParams.delete("stash-view");
+  return url.href;
+}
+
+const elements = node => [node, ...(node.children ?? []).filter(child => child.tag).flatMap(elements)];
+const nodeAt = (template, viewport, path) => {
+  const node = elements(template.variants[viewport].tree).find(candidate => candidate.path === path);
+  if (!node) throw Error("Missing captured Extras path " + path);
+  return node;
+};
+const markerOf = node => Object.keys(node.attrs ?? {}).find(key => key.startsWith("data-") && key !== "data-trunc" && key !== "data-kind");
+
+// Instantiate one captured shape. `bind(key, marker, path)` answers every slot it
+// holds; an unknown slot throws instead of falling back to design data.
+function part(document, template, viewport, path, bind, { shallow = false, skip = () => false } = {}) {
+  const node = nodeAt(template, viewport, path), values = {};
+  function visit(element, inherited, skipped) {
+    const marker = markerOf(element) ?? inherited;
+    for (const [key, value] of Object.entries(element.attrs ?? {})) {
+      if (typeof value !== "string") values[value.slot] = skipped ? "" : String(bind(key, marker, element.path));
+    }
+    if (shallow && element === node) return;
+    for (const child of element.children ?? []) {
+      if (child.tag) visit(child, marker, skipped || skip(child));
+      else if (child.slot) values[child.slot] = skipped ? "" : String(bind("text", marker, child.slot.split(":")[0]));
+    }
+  }
+  visit(node, null, false);
+  const built = template.instantiate(document, viewport, values, { path, shallow });
+  for (const child of [...built.querySelectorAll("[data-df-node]")]) {
+    const captured = elements(node).find(item => item.path === child.getAttribute("data-df-node"));
+    if (captured && skip(captured)) child.remove();
+  }
+  return built;
+}
+const unknown = (what, key, marker, path) => { throw Error("Unknown Extras " + what + " binding: " + key + " " + marker + " " + path); };
+
+// The captured TL1107 shapes (few): never a saved item, only a kind of item.
+const shapes = {
+  firstBlock: "0.1.0", block: "0.1.1",
+  row: "0.1.0.2", visualRow: "0.1.0.1", nestedRow: "0.1.1.1", group: "0.1.2.1", goneRow: "0.1.3.1",
+};
+// TL1107 r4 has no adder or date in the saved Stash: its "@name date" line is left out.
+const noAttribution = node => Object.hasOwn(node.attrs ?? {}, "data-by");
+
+const viewLabels = { notes: "Notes", script: "From the script", all: "All" };
+const sliderTitle = "Stash text size, on top of the Authoring size. Double-click resets.";
+const sliderLabel = "Stash text size, 100% of the Authoring size";
+
+function chrome(document, template, viewport, path, model, section, options = {}) {
+  const views = ["notes", "script", "all"];
+  return part(document, template, viewport, path, (key, marker, nodePath) => {
+    if (key === "data-xshow-opt") return views[Number(nodePath.split(".").at(-1))];
+    if (key.startsWith("data-")) return "1";
+    if (key === "aria-label") {
+      if (marker === "data-xshow") return "Show in Stash";
+      if (marker === "data-xsec") return "Original section";
+      if (marker === "data-strel") return sliderLabel;
+      if (marker === "data-tree") return "Stash items from the script";
+    }
+    if (key === "title") return sliderTitle;
+    if (key === "value" && marker === "data-strel") return "100";
+    if (key === "text") {
+      if (marker === "data-xshow-opt" || marker === "data-xshow") {
+        const view = views[Number(nodePath.split(".")[3])];
+        return viewLabels[view] + " (" + model.counts[view] + ")";
+      }
+      if (marker === "data-breakdown") return extrasBreakdown(model.extras);
+      if (marker === "data-xcount") return extrasCountLine(model, section, true);
+      if (marker === "data-empty") return nodePath.startsWith("0.1.0") ? "Nothing from the script is in Stash" :
+        "Rows, visuals and quotes you stash from the script show here, grouped by the section they came from, so you can put them back.";
+      if (marker === "data-stashctl" || (marker === null && nodePath === path + ".0.0")) return "Aa";
+    }
+    return unknown("chrome", key, marker, nodePath);
+  }, options);
+}
+
+function blockPart(document, viewport, path, block, options) {
+  return part(document, few, viewport, path, (key, marker, nodePath) => {
+    if (key.startsWith("data-")) return block.key;
+    if (key === "aria-label") return "From " + block.title;
+    if (key === "text") return nodePath.endsWith(".0.0.0") ? block.title : block.sub;
+    return unknown("section", key, marker, nodePath);
+  }, options);
+}
+
+function itemPart(document, viewport, path, item, options) {
+  return part(document, few, viewport, path, (key, marker, nodePath) => {
+    if (key === "data-kind") return item.kind;
+    if (key === "data-trunc") return "1";
+    if (key.startsWith("data-")) return item.id;
+    if (key === "aria-level") return "1";
+    if (key === "aria-haspopup") return "menu";
+    if (key === "aria-label") {
+      if (marker === "data-sitem") return item.aria;
+      if (marker === "data-xrestore") return item.restoreAria;
+      if (marker === "data-more") return "Actions for " + item.sum;
+    }
+    const tail = nodePath.split(".").slice(path.split(".").length).join(".");
+    if (key === "title") {
+      if (marker === "data-where") return item.where;
+      if (marker === "data-grpopen") return tail.startsWith("0") ? item.first : item.last;
+      return item.text;
+    }
+    if (key === "text") {
+      if (marker === "data-more") return "⋯";
+      if (marker === "data-xrestore") return item.restore;
+      if (marker === "data-restorewhy") return item.why;
+      if (marker === "data-where") return item.where;
+      if (marker === "data-rowopen") return tail === "0.0.0" ? item.badge : item.text;
+      if (marker === "data-grpopen") return tail === "0.0.0.0" ? item.badge : tail.startsWith("0.") ? item.first : item.last;
+    }
+    return unknown("item", key, marker, nodePath);
+  }, options);
+}
+
+function renderItem(document, viewport, item, parentWhere) {
+  const shape = item.kind === "group" ? shapes.group : item.visual ? shapes.visualRow : parentWhere ? shapes.nestedRow : shapes.row;
+  const node = itemPart(document, viewport, shape, item, { shallow: true });
+  node.setAttribute("role", "treeitem"); // TL1107's role; the lift does not carry role attributes.
+  node.append(itemPart(document, viewport, shape + ".0", item), itemPart(document, viewport, shape + ".1", item));
+  const box = itemPart(document, viewport, shape + ".2", item, { shallow: true });
+  box.append(itemPart(document, viewport, shape + ".2.0", item));
+  // Where it goes back (none when its section was deleted), then Restore and, when
+  // Restore can only open Sorting, why.
+  if (item.where) box.append(itemPart(document, viewport, (item.kind === "group" ? shapes.group : parentWhere ? shapes.nestedRow : shapes.row) + ".2.2", item));
+  if (item.why) box.append(itemPart(document, viewport, shapes.goneRow + ".2.2", item));
+  else box.append(itemPart(document, viewport, shape + ".2.3", item));
+  node.append(box, itemPart(document, viewport, shape + ".3", item));
+  return node;
+}
+
+// Not wired yet: Restore, ⋯ and the text size. Each keeps TL1107's look and
+// focus order, says "Not available yet" on hover or keyboard focus (z68-extras.css),
+// and changes nothing.
+const keep = event => { if (event.key !== "Tab") event.preventDefault(); };
+const stop = event => event.preventDefault();
+function inert(control) {
+  control.removeAttribute("disabled");
+  control.setAttribute("data-z68-unwired", "");
+  control.addEventListener("click", stop);
+  if (control.localName === "input") {
+    control.setAttribute("type", "range");
+    control.setAttribute("min", "80");
+    control.setAttribute("max", "200");
+    control.setAttribute("step", "5");
+    control.value = "100";
+    control.addEventListener("keydown", keep);
+    control.addEventListener("pointerdown", stop);
+    control.addEventListener("mousedown", stop);
+  }
+}
+
+export function renderZ68(document, viewport, savedProject, { section = "all", pick = () => {}, filter = () => {} } = {}) {
+  const model = projectZ68(savedProject.head.document);
+  if (!model) throw Error("Invalid saved Stash projection");
+  const template = model.extras.length ? few : empty;
+  if (!model.blocks.some(block => block.key === section)) section = "all";
+  const root = chrome(document, template, viewport, "0", model, section, { shallow: true });
+  const controls = chrome(document, template, viewport, "0.0", model, section, { shallow: true });
+  controls.append(chrome(document, template, viewport, "0.0.0", model, section), chrome(document, template, viewport, "0.0.1", model, section));
+  const row = chrome(document, template, viewport, "0.0.2", model, section, { shallow: true });
+  root.append(controls);
+  if (template === few) {
+    const select = chrome(document, template, viewport, "0.0.2.0", model, section, { shallow: true });
+    for (const [index, option] of model.options.entries()) {
+      select.append(part(document, few, viewport, index ? "0.0.2.0.1" : "0.0.2.0.0", (key, marker, nodePath) =>
+        key === "value" ? option.key : key === "text" ? option.label : unknown("option", key, marker, nodePath)));
+    }
+    select.removeAttribute("disabled");
+    select.value = section;
+    select.addEventListener("change", () => filter(select.value));
+    row.append(select, chrome(document, few, viewport, "0.0.2.1", model, section), chrome(document, few, viewport, "0.0.2.2", model, section));
+    controls.append(row, chrome(document, few, viewport, "0.0.3", model, section));
+  } else {
+    row.append(chrome(document, empty, viewport, "0.0.2.0", model, section), chrome(document, empty, viewport, "0.0.2.1", model, section));
+    controls.append(row);
+    root.append(chrome(document, empty, viewport, "0.1", model, section));
+  }
+  const tree = chrome(document, template, viewport, template === few ? "0.1" : "0.2", model, section, { shallow: true });
+  tree.setAttribute("role", "tree");
+  root.append(tree);
+  const blocks = model.blocks.filter(block => section === "all" || block.key === section);
+  for (const [index, block] of blocks.entries()) {
+    const path = index ? shapes.block : shapes.firstBlock;
+    const group = blockPart(document, viewport, path, block, { shallow: true });
+    group.append(blockPart(document, viewport, path + ".0", block));
+    for (const item of block.items) group.append(renderItem(document, viewport, item, item.where.includes("Under note")));
+    tree.append(group);
+  }
+  // One tab stop in the list (TL1107: the first item), arrow keys move along it.
+  const items = [...tree.querySelectorAll("[data-sitem]")];
+  items.forEach((item, index) => {
+    item.setAttribute("tabindex", index ? "-1" : "0");
+    item.addEventListener("keydown", event => {
+      if (event.target !== undefined && event.target !== item) return;
+      const next = { ArrowDown: items[index + 1], ArrowUp: items[index - 1], Home: items[0], End: items.at(-1) }[event.key];
+      if (!next) return;
+      event.preventDefault();
+      item.setAttribute("tabindex", "-1");
+      next.setAttribute("tabindex", "0");
+      next.focus?.();
+    });
+  });
+  for (const control of [...root.querySelectorAll("[data-xrestore]"), ...root.querySelectorAll("[data-more]"), ...root.querySelectorAll("[data-strel]")]) inert(control);
+  // The view picker is wired: TL1107's radio group, arrow keys included.
+  const views = ["notes", "script", "all"];
+  for (const option of root.querySelectorAll("[data-xshow-opt]")) {
+    option.addEventListener("click", () => pick(option.getAttribute("data-xshow-opt")));
+  }
+  const radios = root.querySelectorAll("[data-xshow]")[0];
+  radios.setAttribute("role", "radiogroup"); // TL1107's role; the lift does not carry it.
+  radios.addEventListener("keydown", event => {
+    const step = /^Arrow(Right|Down)$/u.test(event.key) ? 1 : /^Arrow(Left|Up)$/u.test(event.key) ? 2 : 0;
+    if (!step) return;
+    event.preventDefault();
+    pick(views[(views.indexOf("script") + step) % 3]);
+  });
+  root.setAttribute("data-z68-extras", "");
+  return root;
+}
