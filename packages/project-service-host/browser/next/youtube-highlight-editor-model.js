@@ -105,8 +105,7 @@ export function reviseHighlightTiming(saved, base, groupId, action, boxId) {
   const off = proposal.end === null ? null : anchorAt(base, proposal.end);
   if (!on || (proposal.end !== null && !off)) return null;
   const next = { ...group, on };
-  // An edge edit must not manufacture optional duration properties (including
-  // undefined keys that cannot survive the exact JSON receipt round-trip).
+  // Edge changes retain both authored durations; a step changes just its field.
   if (action.kind === "fade") {
     if (action.field === "fadeIn") next.fadeInSeconds = proposal.fadeIn;
     else next.fadeOutSeconds = proposal.fadeOut;

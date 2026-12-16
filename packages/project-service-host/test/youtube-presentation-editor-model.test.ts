@@ -584,16 +584,14 @@ describe("placement-local manual highlight proposals", () => {
     group.on = { ...group.on, ordinal: 2 };
     expect(reviseHighlightTiming(saved, base, group.id, { kind: "end", target: "beyond" })).toBeNull();
   });
-  it("preserves absent optional fade fields across anchor changes and materializes only the edited duration", () => {
+  it("preserves both authored durations on edge edits and changes only the selected fade", () => {
     const saved = state(), group = saved.groups[0]!;
-    delete group.fadeInSeconds;
-    delete group.fadeOutSeconds;
+    group.fadeInSeconds = .8;
+    group.fadeOutSeconds = 1.4;
     const end = reviseHighlightTiming(saved, base, group.id, { kind: "end", target: 3 })!;
-    expect(end.groups[0]).not.toHaveProperty("fadeInSeconds");
-    expect(end.groups[0]).not.toHaveProperty("fadeOutSeconds");
+    expect(end.groups[0]).toMatchObject({ off: anchor(3), fadeInSeconds: .8, fadeOutSeconds: 1.4 });
     const fade = reviseHighlightTiming(saved, base, group.id, { kind: "fade", field: "fadeIn", direction: 1 })!;
-    expect(fade.groups[0]).toHaveProperty("fadeInSeconds", .4);
-    expect(fade.groups[0]).not.toHaveProperty("fadeOutSeconds");
+    expect(fade.groups[0]).toMatchObject({ fadeInSeconds: .9, fadeOutSeconds: 1.4 });
   });
   it("constructs only a changed authored command on the exact saved projection", () => {
     const { head, row, card } = fixture();
