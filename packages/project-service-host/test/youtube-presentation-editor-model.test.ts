@@ -9,8 +9,10 @@ import { ProjectAuthError } from "@vera/project-authorization";
 import { researchCandidate, researchId, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { appliedInspectorWidth, preferredInspectorWidth, placementSummary, selectionFromViewport,
   viewportSelection, selectionFromTimeline, reconcileSelection, presentationReadBody,
-  matchesPresentationProjection, toggleBody } from "../browser/next/youtube-presentation-model.js";
+  matchesPresentationProjection, toggleBody, setAuthoredBody } from "../browser/next/youtube-presentation-model.js";
 import { createPresentationEditorController, type PresentationEditorIntent } from "../browser/next/youtube-presentation-editor.js";
+import { anchorAt, anchorIndex, drawHighlight, highlightGeometry, reviseHighlightBox, removeHighlight,
+  highlightTiming, reviseHighlightTiming } from "../browser/next/youtube-highlight-editor-model.js";
 import { validateTimeline } from "../browser/next/youtube-timeline-model.js";
 import { projectYouTubePresentation, verifiedCapture, type PresentationEvidence } from "../src/youtube-presentation-projection.js";
 import { handleResearchMedia } from "../src/research-media-authoring.js";
@@ -341,5 +343,119 @@ describe("mounted presentation parent controller", () => {
         liveRect: { x: 0, y: 0, width: projection.pageWidth, height: projection.pageWidth * 9 / 16 } },
       timeline: { sourceTimeSeconds: null, clockAvailable: false, playing: false, holds: [], highlights: [] },
     });
+  });
+});
+
+describe("placement-local manual highlight proposals", () => {
+  const base = timing.status === "word" ? timing.sourceBasis : full;
+  const groupId = researchId(990008), boxId = researchId(990009), extraBoxId = researchId(990010);
+  const drag = { phase: "end" as const, start: { x: 50, y: 60 }, point: { x: 80, y: 100 },
+    startScreen: { x: 200, y: 240 }, screenPoint: { x: 320, y: 400 }, scale: 4 };
+  it("binds exact full-cut repeated words, and rejects ambiguous or stale witnesses", () => {
+    expect(anchorAt(base, 2)).toEqual(anchor(2));
+    expect(anchorIndex(base, anchor(2))).toBe(2);
+    expect(anchorIndex(base, { ...anchor(2), ordinal: 1 })).toBeNull();
+    expect(anchorIndex(base, { ...anchor(2), text: "other" })).toBeNull();
+    expect(anchorIndex(base, { ...anchor(2), ref: { ...anchor(2).ref, trackVersion: 99 } })).toBeNull();
+    const ambiguous = structuredClone(base);
+    ambiguous.holds[0]!.ref = { ...ambiguous.holds[2]!.ref };
+    expect(anchorIndex(ambiguous, anchor(2))).toBeNull();
+  });
+  it("does not persist an undrawn or canceled draft; creates independent groups and append-only boxes", () => {
+    const saved = state();
+    const before = structuredClone(saved);
+    const target = { kind: "new" as const, anchor: anchor(1) };
+    expect(drawHighlight(saved, base, target, { ...drag, phase: "cancel" }, boxId, groupId)).toBeNull();
+    expect(drawHighlight(saved, base, target, { ...drag, screenPoint: { x: 206, y: 400 } }, boxId, groupId)).toBeNull();
+    expect(drawHighlight(saved, base, target, drag, boxId, saved.frames[0]!.id)).toBeNull();
+    const created = drawHighlight(saved, base, target, drag, boxId, groupId)!;
+    expect(created.selection).toEqual({ kind: "highlight", id: groupId, boxId });
+    expect(created.groups[0]).toBe(saved.groups[0]);
+    expect(created.groups[1]).toEqual({ id: groupId, on: anchor(1), fadeInSeconds: 0.3, fadeOutSeconds: 0.3,
+      boxes: [{ id: boxId, x: 50, y: 60, width: 30, height: 40 }] });
+    const next = { ...saved, groups: created.groups };
+    expect(drawHighlight(next, base, { kind: "existing", id: groupId }, drag, boxId.toUpperCase())).toBeNull();
+    const appended = drawHighlight(next, base, { kind: "existing", id: groupId }, drag, extraBoxId)!;
+    expect(appended.groups[0]).toBe(saved.groups[0]);
+    expect(appended.groups[1]!.boxes[0]).toBe(created.groups[1]!.boxes[0]);
+    expect(appended.groups[1]!.boxes).toHaveLength(2);
+    expect(saved).toEqual(before);
+  });
+  it("uses original geometry at 400%, commits terminal changes only, and distinguishes box from group removal", () => {
+    const saved = state();
+    const group = saved.groups[0]!, box = group.boxes[1]!;
+    const original = structuredClone(saved);
+    const move = { ...drag, start: { x: 100, y: 200 }, point: { x: 121.25, y: 231.5 } };
+    expect(highlightGeometry(saved, group.id, box.id, { ...move, phase: "move" })).toEqual({
+      x: 121.25, y: 231.5, width: 80, height: 90 });
+    expect(reviseHighlightBox(saved, group.id, box.id, { ...move, phase: "move" })).toBeNull();
+    const moved = reviseHighlightBox(saved, group.id, box.id, move)!;
+    expect(moved.groups[0]!.boxes[0]).toBe(group.boxes[0]);
+    expect(moved.groups[0]!.boxes[1]).toEqual({ ...box, x: 121.25, y: 231.5 });
+    const resized = reviseHighlightBox(saved, group.id, box.id, { ...move, point: { x: 1000, y: 1000 } }, "nw")!;
+    expect(resized.groups[0]!.boxes[1]).toEqual({ id: box.id, x: 176, y: 286, width: 4, height: 4 });
+    const removed = removeHighlight(saved, group.id, box.id)!;
+    expect(removed.groups[0]!.boxes).toEqual([group.boxes[0]]);
+    expect(removed.selection).toEqual({ kind: "highlight", id: group.id, boxId: group.boxes[0].id });
+    expect(removeHighlight({ ...saved, groups: removed.groups }, group.id, group.boxes[0].id)).toEqual({ groups: [], selection: null });
+    expect(removeHighlight(saved, group.id)).toEqual({ groups: [], selection: null });
+    expect(saved).toEqual(original);
+  });
+  it("steps and repairs a legacy tie only when the selected edge is explicitly revised", () => {
+    const saved = state();
+    const group = saved.groups[0]!;
+    group.off = structuredClone(group.on);
+    const sibling = { ...structuredClone(group), id: groupId, boxes: [{ ...group.boxes[0], id: boxId }] } as typeof group;
+    saved.groups.push(sibling);
+    const before = structuredClone(saved);
+    expect(highlightTiming(base, group)).toEqual({ start: 1, end: 1, fadeIn: 0.3, fadeOut: 0.3 });
+    const fade = reviseHighlightTiming(saved, base, group.id, { kind: "fade", field: "fadeOut", direction: 1 })!;
+    expect(fade.groups[0]).toEqual({ ...group, fadeOutSeconds: 0.4 });
+    expect(fade.groups[1]).toBe(sibling);
+    const later = reviseHighlightTiming(saved, base, group.id, { kind: "end", target: 3 })!;
+    expect(later.groups[0]!.off).toEqual(anchor(3));
+    const earlier = reviseHighlightTiming(saved, base, group.id, { kind: "start", target: 0 })!;
+    expect(earlier.groups[0]!.on).toEqual(anchor(0));
+    expect(earlier.groups[0]!.off).toEqual(anchor(1));
+    const open = reviseHighlightTiming(saved, base, group.id, { kind: "end", target: "beyond" })!;
+    expect(open.groups[0]).not.toHaveProperty("off");
+    expect(open.groups[0]!.fadeOutSeconds).toBe(0.3);
+    expect(reviseHighlightTiming({ ...saved, groups: open.groups }, base, group.id,
+      { kind: "fade", field: "fadeOut", direction: 1 })).toBeNull();
+    expect(saved).toEqual(before);
+  });
+  it("distinguishes final word from beyond, clamps independent fades and rejects stale anchors", () => {
+    const saved = state(), group = saved.groups[0]!;
+    const later = reviseHighlightTiming(saved, base, group.id, { kind: "end", target: 3 })!;
+    expect(later.groups[0]!.off).toEqual(anchor(3));
+    expect(reviseHighlightTiming({ ...saved, groups: later.groups }, base, group.id, { kind: "end", target: 3 })).toBeNull();
+    const open = reviseHighlightTiming({ ...saved, groups: later.groups }, base, group.id, { kind: "end", target: "beyond" })!;
+    expect(open.groups[0]!.off).toBeUndefined();
+    group.fadeInSeconds = 2; group.fadeOutSeconds = 0.1;
+    expect(reviseHighlightTiming(saved, base, group.id, { kind: "fade", field: "fadeIn", direction: 1 })).toBeNull();
+    expect(reviseHighlightTiming(saved, base, group.id, { kind: "fade", field: "fadeOut", direction: -1 })).toBeNull();
+    const down = reviseHighlightTiming(saved, base, group.id, { kind: "fade", field: "fadeIn", direction: -1 })!;
+    expect(down.groups[0]).toMatchObject({ fadeInSeconds: 1.9, fadeOutSeconds: 0.1 });
+    group.on = { ...group.on, ordinal: 2 };
+    expect(reviseHighlightTiming(saved, base, group.id, { kind: "end", target: "beyond" })).toBeNull();
+  });
+  it("constructs only a changed authored command on the exact saved projection", () => {
+    const { head, row, card } = fixture();
+    row.payload.youtubePresentation = state();
+    const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence)!;
+    const saved = projection.saved!;
+    const proposal = drawHighlight(saved, base, { kind: "new", anchor: anchor(1) }, drag, boxId, groupId)!;
+    const id = researchId(990500);
+    expect(setAuthoredBody(head.document.projectId, head, card, projection, saved.frames, saved.groups, id)).toBeNull();
+    const request = setAuthoredBody(head.document.projectId, head, card, projection, saved.frames, proposal.groups, id)!;
+    expect(request).toEqual({ timelineProjectId: head.document.projectId, expectedRevision: head.revision,
+      expectedDigest: head.digest, expectedRowEditRevision: head.document.rowEditRevision ?? 0, clientMutationId: id,
+      command: { kind: "edit_youtube_presentation", rowId: row.id, payloadId: card.payloadId,
+        expectedRowVersion: row.version, expectedSequenceVersion: null, expectedSlotVersion: null,
+        edit: { kind: "set_authored", frames: saved.frames, groups: proposal.groups } } });
+    expect(setAuthoredBody(head.document.projectId, { ...head, revision: head.revision + 1 },
+      card, projection, saved.frames, proposal.groups, id)).toBeNull();
+    expect(setAuthoredBody(head.document.projectId, head, { ...card, placementId: groupId },
+      projection, saved.frames, proposal.groups, id)).toBeNull();
   });
 });

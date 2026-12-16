@@ -145,6 +145,21 @@ export function createEdits({ document, status, remount }) {
       if (result.ok) await redraw();
       return result;
     },
+    async setAuthoredPresentation(card, projection, frames, groups, label, focus) {
+      const owner = writer;
+      if (!owner) return { ok: false };
+      const result = await owner.setAuthoredPresentation(card, projection, frames, groups, label, focus);
+      // The mounted editor owns the refresh and must not be remounted during
+      // its transaction. A replacement writer cannot adopt this response.
+      return owner === writer ? result : { ok: false, message: "The script changed. Reopen this footage." };
+    },
+    async presentationHistory(direction) {
+      const owner = writer;
+      if (!owner || (direction !== "undo" && direction !== "redo")) return { ok: false };
+      receiptSequence += 1;
+      const result = await owner[direction]();
+      return owner === writer ? result : { ok: false, message: "The script changed. Reopen this footage." };
+    },
     async bindFootage(basis, owner, focus) {
       const result = await writer.bindFootage(basis, owner, focus);
       if (result.ok) await redraw();
