@@ -47,7 +47,7 @@ import {
   sha256,
 } from "./model.js";
 import { reconcileCommentsForDocumentRevision } from "./comments.js";
-import { compareDocuments, compareDocumentsStructured, type SemanticChange,
+import { compareDocuments, compareDocumentsStructured, summarizeRevisionChange, type SemanticChange,
   type StructuredChange } from "./semantic-diff.js";
 import { applyExtrasHistory } from "./extras-history.js";
 import { applyExtrasStorageOperation, parseExtrasOperationCommand } from "./extras-operations.js";
@@ -194,9 +194,14 @@ export interface DocumentRevisionSummary {
   createdAt: string;
   restoreOrigin: { checkpointId: string; sourceRevision: number; sourceDigest: string } | null;
 }
+/** Presentation enrichment is list-only; immutable detail and compare receipts stay unchanged. */
+export interface DocumentHistoryEntry extends DocumentRevisionSummary {
+  changeSummary?: string;
+  actorDisplayName?: string;
+}
 export interface DocumentHistoryPage {
   projectId: string;
-  revisions: readonly DocumentRevisionSummary[];
+  revisions: readonly DocumentHistoryEntry[];
   /** Exclusive cursor for the next page, or null when fully consumed. */
   nextBeforeRevision: number | null;
 }
@@ -235,9 +240,13 @@ export interface CheckpointView extends CheckpointSummary {
   projectId: string;
   document: ScriptDocumentV2;
 }
+export interface CheckpointHistoryEntry extends CheckpointSummary {
+  createdByDisplayName?: string;
+  approvedByDisplayName?: string;
+}
 export interface CheckpointPage {
   projectId: string;
-  checkpoints: readonly CheckpointSummary[];
+  checkpoints: readonly CheckpointHistoryEntry[];
   nextBeforeCheckpointId: string | null;
 }
 export interface CheckpointCreateReceipt extends Omit<CheckpointView, "approval"> {
@@ -689,12 +698,40 @@ export interface ProjectQuoteTemplates {
     ReturnType<ListQuoteTemplates> | Promise<ReturnType<ListQuoteTemplates>>;
 }
 
+/** Host-owned, project-scoped lookup of verified Timeline actor IDs. No identity inference. */
+export type HistoryAuthorNames = (projectId: string, actorIds: readonly string[]) => ReadonlyMap<string, string>;
+
+function verifiedDisplayName(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const name = value.trim();
+  if (!name || name.length > 100 || /[\p{Cc}\p{Cf}]/u.test(name) ||
+      /@|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/iu.test(name)) return undefined;
+  return name;
+}
+
 export class ProjectDocumentService {
   constructor(
     private readonly pool: SqlPool,
     private readonly auth: ProjectAuthorizationService,
     private readonly quoteTemplates?: ProjectQuoteTemplates,
+    private readonly historyAuthorNames?: HistoryAuthorNames,
   ) {}
+
+  private historyNames(projectId: string, actorIds: readonly string[]): ReadonlyMap<string, string> {
+    try {
+      const ids = [...new Set(actorIds)];
+      const supplied = this.historyAuthorNames?.(projectId, ids);
+      const names = new Map<string, string>();
+      for (const id of ids) {
+        const name = verifiedDisplayName(supplied?.get(id));
+        if (name && name !== id) names.set(id, name);
+      }
+      return names;
+    } catch {
+      // Presentation metadata is optional and must not prevent authorized history reads.
+      return new Map();
+    }
+  }
 
   private async selectableQuoteTemplates(projectId: string, actor: string): Promise<SelectableQuoteTemplate[]> {
     const result = await this.quoteTemplates?.listSelectableQuoteTemplates({ id: actor, grants: [
@@ -1070,8 +1107,16 @@ export class ProjectDocumentService {
           " ORDER BY c.checkpoint_id DESC LIMIT $3",
         [projectId, before, limit + 1],
       );
-      const checkpoints = result.rows.slice(0, limit)
+      const summaries = result.rows.slice(0, limit)
         .map((row) => checkpointSummary(verifiedCheckpoint(projectId, row)));
+      const names = this.historyNames(projectId, summaries.flatMap(row =>
+        [row.createdBy, ...(row.approval ? [row.approval.approvedBy] : [])]));
+      const checkpoints: CheckpointHistoryEntry[] = summaries.map(row => {
+        const createdByDisplayName = names.get(row.createdBy);
+        const approvedByDisplayName = row.approval ? names.get(row.approval.approvedBy) : undefined;
+        return { ...row, ...(createdByDisplayName ? { createdByDisplayName } : {}),
+          ...(approvedByDisplayName ? { approvedByDisplayName } : {}) };
+      });
       return { projectId, checkpoints, nextBeforeCheckpointId: result.rows.length > limit ?
         (checkpoints[checkpoints.length - 1]?.checkpointId ?? null) : null };
     });
@@ -1200,8 +1245,22 @@ export class ProjectDocumentService {
           " ORDER BY r.revision DESC LIMIT $3",
         [projectId, before, limit + 1],
       );
-      const revisions = result.rows.slice(0, limit)
-        .map((row) => verifiedRevision(projectId, row).attribution);
+      // The existing lookahead row is also the oldest displayed row's predecessor.
+      // Verify both snapshots before deriving any presentation data.
+      const snapshots = result.rows.map(row => verifiedRevision(projectId, row));
+      const displayed = snapshots.slice(0, limit);
+      const names = this.historyNames(projectId, displayed.map(row => row.attribution.actorId));
+      const revisions: DocumentHistoryEntry[] = displayed.map((row, index) => {
+        const previous = snapshots[index + 1];
+        if (row.revision > 0 && (!previous || previous.revision !== row.revision - 1 ||
+            previous.document.id !== row.document.id)) throw unavailable();
+        if (row.revision === 0 && previous) throw unavailable();
+        const actorDisplayName = names.get(row.attribution.actorId);
+        const changeSummary = row.attribution.restoreOrigin
+          ? "Restored from revision " + row.attribution.restoreOrigin.sourceRevision
+          : previous ? summarizeRevisionChange(previous.document, row.document) : "Created script";
+        return { ...row.attribution, changeSummary, ...(actorDisplayName ? { actorDisplayName } : {}) };
+      });
       return { projectId, revisions, nextBeforeRevision: result.rows.length > limit ?
         (revisions[revisions.length - 1]?.revision ?? null) : null };
     });

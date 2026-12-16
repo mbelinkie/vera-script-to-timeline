@@ -70,6 +70,23 @@ test("the region is gated before lazy import; only the exact History selection o
   assert.equal(mountZ62(f.ctx, () => assert.fail("no saved project")), undefined);
 });
 
+test("history presentation uses names, local short times and saved change summaries", { todo: "Phase 2 renderer" }, () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const f = fixture();
+    const result = { ...available, revisions: [
+      { ...available.revisions[0], actorDisplayName: "Mira" },
+      { ...available.revisions[1], actorDisplayName: "Dana", changeSummary: "Updated script title" },
+    ] };
+    const root = renderHistory(f.ctx.document, viewport, saved, result);
+    const time = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+      .format(new Date(result.revisions[0].createdAt));
+    assert.ok(root.textContent.includes("Current: revision 4 · Mira · " + time));
+    assert.match(root.textContent, /Revision 3 · Dana · \d{2}:\d{2}/);
+    assert.match(root.textContent, /Updated script title/);
+    assert.doesNotMatch(root.textContent, /saved-actor|other-actor|2026-12-01T/);
+  }
+});
+
 test("both variants bind only real saved revisions and inert checkpoint controls", () => {
   for (const viewport of ["1280x800", "1024x768"]) {
     const f = fixture();

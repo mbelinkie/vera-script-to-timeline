@@ -78,6 +78,18 @@ describe("immutable, authorized project checkpoints", () => {
     expect(inspected.document).toEqual(project.document);
     expect((await service.listCheckpoints(project.projectId, viewer)).checkpoints[0]?.approval)
       .toEqual(inspected.approval);
+    const enriched = new ProjectDocumentService(pool, auth, undefined, (projectId, actorIds) => {
+      expect(projectId).toBe(project.projectId);
+      expect(actorIds).toEqual([editor.principalId, owner.principalId]);
+      return new Map([[editor.principalId, "Mira"], [owner.principalId, "Dana"]]);
+    });
+    expect((await enriched.listCheckpoints(project.projectId, viewer)).checkpoints[0]).toEqual({
+      checkpointId: inspected.checkpointId, name: inspected.name, documentId: inspected.documentId,
+      sourceRevision: inspected.sourceRevision, sourceDigest: inspected.sourceDigest,
+      createdBy: inspected.createdBy, createdAt: inspected.createdAt, approval: inspected.approval,
+      createdByDisplayName: "Mira", approvedByDisplayName: "Dana",
+    });
+    expect(await enriched.getCheckpoint(project.projectId, viewer, request.checkpointId)).toEqual(inspected);
     for (const table of ["stt_document_checkpoints", "stt_checkpoint_approvals"]) {
       await expect(db.query(`UPDATE ${table} SET project_id=project_id WHERE project_id=$1`,
         [project.projectId])).rejects.toThrow();
