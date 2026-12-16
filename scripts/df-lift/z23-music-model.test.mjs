@@ -167,3 +167,23 @@ test("two-bed measurement plan rejects a default or wrong saved receipt", async 
   await assert.rejects(verify(doc([primary, second], blocks.filter(block => block.id !== "k1"))), /visual-only row/u);
   assert.equal(stateHook.plan({ ...region, id: "s03.dfz-z23-music-face.role-viewer", state: "s03.role-viewer" }), null);
 });
+
+test("the gate measures the bed over the visuals-only row at both sizes, revealed per region", async () => {
+  const { loadFidelityInputs, designSideOf } = await import("../visual-fidelity.mjs");
+  const { planRenderWork } = await import("../visual-fidelity-capture.mjs");
+  const { isZ23AudioVisualOnly } = await import("./z23-music-brackets.measure-state.mjs");
+  const { regions, states } = await loadFidelityInputs();
+  const wanted = regions.regions.filter(isZ23AudioVisualOnly);
+  assert.equal(wanted.length, 6);
+  const state = states.states.find(item => item.id === "s03.audio-visual-only");
+  for (const { groups, viewportName } of planRenderWork([state], wanted, states)) {
+    const routed = groups.filter(group => group.routed);
+    assert.equal(routed.length, 6, viewportName);
+    for (const group of routed) {
+      const [region] = group.regions;
+      assert.equal(region.status, "pending");
+      assert.deepEqual(designSideOf(region, states).setup, [...state.setup, ...region.design.setup]);
+      assert.deepEqual(group.side.setup, designSideOf(region, states).setup);
+    }
+  }
+});
