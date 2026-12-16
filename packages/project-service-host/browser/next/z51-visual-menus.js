@@ -24,23 +24,60 @@ const CHANGE_TO = { undefined: { type: "visual_undefined" }, placeholder: { type
 const WORDLESS_ADD = { placeholder: "onscreen_placeholder", needfind: "need_to_find" };
 const R36_KIND = { still: "still", "web-capture": "capture", placeholder: "placeholder", "need-to-find": "needfind", undefined: "undefined" };
 
-function kindOf(payload) {
+function kindOf(payload, pin = payload?.researchClip) {
   if (payload?.kind === "on_camera") return "oc";
-  const owner = cardOwner(payload);
+  const owner = cardOwner(payload, { pin });
   if (owner === "z31") return "clip";
   if (owner === "z33") return "graphic";
-  return R36_KIND[z32Kind(payload)] ?? null;
+  return R36_KIND[z32Kind(payload, pin)] ?? null;
 }
 
-/** The saved visual behind a card's ⋯: its row, slot and r36 kind, or null if it is not a row's own visual. */
+/** The saved visual behind a card's ⋯, matched by the renderer's row-scoped occurrence identity. */
 export function visualOf(savedDocument, rowId, slotId) {
+  if (typeof slotId !== "string" || !slotId) return null;
   const row = savedDocument.activeDraft.blocks.find(block => block.id === rowId);
-  const slot = row?.type === "narration" ? row.primaryVisualSequence?.slots.find(item => item.id === slotId && item.kind === "content") : null;
-  const kind = slot ? kindOf(slot.payload) : null;
-  if (!kind) return null;
-  return { rowId, slotId, kind, words: row.tokens.some(token => token.spoken !== false),
-    cutaway: slot.relation?.kind === "cutaway", pinned: !!slot.payload.researchClip };
+  if (!row) return null;
+  let payload, pin, placement, cutaway = false, words = false;
+  if (row.type === "narration") {
+    const slot = row.primaryVisualSequence?.slots.find(item => item.id === slotId);
+    if (slot) {
+      if (slot.kind !== "content") return null;
+      payload = slot.payload;
+      placement = "placed";
+      cutaway = slot.relation?.kind === "cutaway";
+      words = (row.tokens ?? []).some(token => token.spoken !== false);
+    } else {
+      const waiting = (row.unattachedVisuals ?? []).find(item => item.slotId === slotId);
+      if (!waiting) return null;
+      payload = waiting.payload;
+      placement = "waiting";
+    }
+    pin = payload?.researchClip;
+  } else if (row.type === "visual_only") {
+    const items = [row, ...(row.additionalVisuals ?? [])];
+    const matches = items.filter((item, index) => {
+      const p = item.payload;
+      const owner = cardOwner(p, { pin: item.researchClip ?? p?.researchClip });
+      if (!owner || owner === "z30") return false;
+      // Z32 uses the payload ID even on the first card; Z31/Z33 use the row
+      // ID on the first card and the payload ID on subsequent cards.
+      return (owner === "z32" || index > 0 ? p?.payloadId : row.id) === slotId;
+    });
+    if (matches.length !== 1) return null;
+    payload = matches[0].payload;
+    pin = matches[0].researchClip ?? payload?.researchClip;
+    placement = "standalone";
+  } else return null;
+  const kind = kindOf(payload, pin);
+  if (!kind || (placement === "waiting" && (kind === "oc" || kind === "undefined"))) return null;
+  return { rowId, slotId, kind, words, cutaway, pinned: !!pin, placement };
 }
+
+// The current host's delete and type-change commands address narration slots,
+// including waiting slots, not visual-only rows. Never manufacture such a command.
+const canDelete = visual => !!visual && visual.kind !== "oc" && visual.placement !== "standalone";
+const canChange = (visual, type) => canDelete(visual) && !visual.pinned &&
+  Object.hasOwn(CHANGE_TO, type) && !(visual.placement === "waiting" && type === "undefined");
 
 const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { meta } : {}) });
 
@@ -50,8 +87,8 @@ const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { met
  * not change a pinned Research clip in place (research-choices.ts
  * assertFrozenResearchPinsOnPut). Those items wait, unwired.
  */
-export function cardMenu({ kind, words, pinned }) {
-  const visual = kind !== "oc";
+export function cardMenu({ kind, words, pinned, placement }) {
+  const visual = canDelete({ kind, placement });
   const items = [];
   const named = kind === "clip" || kind === "still";
   if (named) items.push(entry("Rename…", null, "this placement only; the source file keeps its name"));
@@ -64,9 +101,9 @@ export function cardMenu({ kind, words, pinned }) {
 }
 
 /** r36 "vtype": every type except the card's own; a cutaway cannot become On Camera. */
-export function typeMenu({ kind, cutaway }) {
+export function typeMenu({ kind, cutaway, pinned, placement }) {
   return { label: "Change type", items: ADD_ORDER.filter(type => type !== kind && !(cutaway && type === "oc"))
-    .map(type => entry(KIND_NAME[type], CHANGE_TO[type] ? "change:" + type : null)) };
+    .map(type => entry(KIND_NAME[type], canChange({ kind, pinned, placement }, type) ? "change:" + type : null)) };
 }
 
 /** r36 "add": + Visual. Only a row with no words can save a new visual with no words chosen. */
@@ -84,12 +121,12 @@ export function selectionMenu(words, shortcut) {
 
 /** A wired pick as the model's command and r36's Undo label; null when it only opens another menu. */
 export function menuAction(action, { visual, rowId }, newId) {
-  if (action === "delete") {
+  if (action === "delete" && canDelete(visual)) {
     return { command: { kind: "delete_visual", blockId: visual.rowId, slotId: visual.slotId },
       label: "Delete " + SHORT_NAME[visual.kind] };
   }
   const [verb, type] = String(action).split(":");
-  if (verb === "change" && CHANGE_TO[type]) {
+  if (verb === "change" && canChange(visual, type)) {
     return { command: { kind: "change_visual_type", blockId: visual.rowId, slotId: visual.slotId, to: CHANGE_TO[type] },
       label: "Change type to " + KIND_NAME[type] };
   }
@@ -150,18 +187,48 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     triggers.push({ button, rowId, visual, expands,
       wordless: !row.tokens?.some(token => token.spoken !== false) });
   }
-  let open = null;
-  const close = (restore, leave = true) => {
+  let open = null, release = null, pointer = null, cancelTimer = null;
+  const triggerOf = target => {
+    const button = target.closest?.("[data-vmore], [data-addvisual]");
+    return triggers.find(candidate => candidate.button === button && root.contains(button));
+  };
+  const focusFor = (trigger, deleted = false) => ({ selector:
+    '#z20-script [data-rowid="' + CSS.escape(trigger.rowId) + '"] ' +
+    (trigger.visual && !deleted ? '[data-vmore="' + CSS.escape(trigger.visual.slotId) + '"]'
+      : '[data-addvisual="' + CSS.escape(trigger.rowId) + '"]') });
+  const hold = () => { release ??= edits.holdBlurRefresh(); };
+  const endHold = (focus) => {
+    const done = release;
+    release = null;
+    void done?.(focus);
+  };
+  const endPointer = () => {
+    window.clearTimeout(cancelTimer);
+    cancelTimer = null;
+    pointer = null;
+    if (!open) endHold();
+  };
+  const liveTrigger = trigger => {
+    const state = edits.state();
+    if (!state?.writable || !root.contains(trigger.button)) return null;
+    const row = state.document.activeDraft.blocks.find(block => block.id === trigger.rowId);
+    if (!row || row.state === "excluded") return null;
+    const visual = trigger.visual && visualOf(state.document, trigger.rowId, trigger.visual.slotId);
+    if (trigger.visual && (!visual || ["kind", "placement", "pinned", "cutaway"].some(key => visual[key] !== trigger.visual[key]))) return null;
+    return { ...trigger, visual, wordless: !row.tokens?.some(token => token.spoken !== false) };
+  };
+  const close = (restore, keepHold = false, leave = true) => {
     if (!open) return;
     const { node, trigger } = open;
     open = null;
+    node.remove();
     if (trigger.expands) trigger.button.setAttribute("aria-expanded", "false");
     if (restore) (trigger.prose ?? trigger.button)?.focus();
-    node.remove();
+    if (!pointer && !keepHold) endHold(restore && trigger.button ? { ...focusFor(trigger), ifActive: trigger.button } : undefined);
     if (trigger.snapshot && leave) void edits.leave(null);
   };
   const show = (trigger, menu, keyboard) => {
-    close(false, false);
+    close(false, true, false);
     if (!trigger.snapshot) onOpen?.();
     const node = renderMenu(document, viewport(), menu);
     node.style.visibility = "hidden";
@@ -180,40 +247,74 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (keyboard) node.querySelector("[role=menuitem]")?.focus({ preventScroll: true });
     else if (trigger.snapshot) { node.tabIndex = -1; node.focus({ preventScroll: true }); }
   };
-  const pick = (choice, keyboard) => {
-    const { trigger } = open;
+  const pick = async (choice, keyboard) => {
+    const selected = open;
+    if (selected.picking) return;
+    const { trigger } = selected;
     const action = choice.getAttribute("data-z51-action");
-    if (action === "type") { show(trigger, typeMenu(trigger.visual), keyboard); return; }
+    if (!action) return;
     if (trigger.snapshot) {
-      const type = action?.startsWith("select:") ? action.slice(7) : null;
+      const type = action.startsWith("select:") ? action.slice(7) : null;
       if (!selectionTypeAvailable(type) || !edits.writable) return;
-      close(false, false);
+      close(false, false, false);
       void edits.visual(trigger.rowId, { kind: "selected_words_visual", type, snapshot: trigger.snapshot },
         undefined, { rowId: trigger.rowId, offset: trigger.words.endOffset });
       return;
     }
-    const picked = menuAction(action, trigger, () => window.crypto.randomUUID());
+    selected.picking = true;
+    // Typing may still be saving. Re-resolve against the authoritative document
+    // once it settles, rather than send an action for a vanished or changed card.
+    await edits.settled();
+    if (open !== selected) return;
+    selected.picking = false;
+    const live = liveTrigger(trigger);
+    if (!live) { close(false); return; }
+    const choices = action === "type" ? cardMenu(live.visual) : live.visual
+      ? (action.startsWith("change:") ? typeMenu(live.visual) : cardMenu(live.visual)) : addMenu(live);
+    if (!choices.items.some(item => item.action === action)) { close(false); return; }
+    if (action === "type") { show(trigger, typeMenu(live.visual), keyboard); return; }
+    const picked = menuAction(action, live, () => window.crypto.randomUUID());
     if (!picked) return;
+    // Queue the action before releasing the hold: its explicit redraw owns
+    // reconciliation and focus, even on refusal.
+    void edits.visual(trigger.rowId, picked.command, picked.label, focusFor(trigger, action === "delete"));
     close(false);
-    const focus = trigger.visual && action !== "delete" ? '[data-vmore="' + trigger.visual.slotId + '"]'
-      : '[data-addvisual="' + trigger.rowId + '"]';
-    void edits.visual(trigger.rowId, picked.command, picked.label, { selector: "#z20-script " + focus });
   };
   const click = (event) => {
-    const button = event.target.closest?.("[data-vmore], [data-addvisual]");
-    const trigger = triggers.find(candidate => candidate.button === button);
+    const trigger = triggerOf(event.target);
     const keyboard = event.detail === 0;
-    if (trigger) {
-      if (open?.trigger === trigger) { close(false); return; }
-      show(trigger, trigger.visual ? cardMenu(trigger.visual) : addMenu(trigger), keyboard);
-      return;
+    const live = trigger && liveTrigger(trigger);
+    if (live) {
+      hold();
+      if (open?.trigger === trigger) close(false);
+      else {
+        if (open) close(false, true);
+        show(trigger, live.visual ? cardMenu(live.visual) : addMenu(live), keyboard);
+      }
+    } else if (trigger) {
+      close(false);
+    } else {
+      const choice = open && event.target.closest?.("[data-menu-pop] [role=menuitem]");
+      if (choice && open.node.contains(choice)) void pick(choice, keyboard);
     }
-    const choice = open && event.target.closest?.("[data-menu-pop] [role=menuitem]");
-    if (choice && open.node.contains(choice)) pick(choice, keyboard);
+    endPointer();
   };
   const pointerdown = (event) => {
+    if (event.isPrimary && event.button === 0 && (open || (edits.writable && triggerOf(event.target)))) {
+      window.clearTimeout(cancelTimer);
+      hold();
+      pointer = event.pointerId;
+    }
     if (open && !open.node.contains(event.target) && !open.trigger.button?.contains(event.target)) close(false);
   };
+  const pointerup = event => {
+    if (pointer !== event.pointerId) return;
+    // A native click follows pointerup. A drag off the trigger may never
+    // produce one, so release in the next task if click did not consume it.
+    cancelTimer = window.setTimeout(endPointer, 0);
+  };
+  const pointercancel = event => { if (pointer === event.pointerId) endPointer(); };
+  const windowBlur = () => { endPointer(); close(false); };
   // r36 menuKey: arrows, Home and End move between items; Escape closes back to the
   // trigger. Tab leaves the menu and closes it, as a menu does (WAI-ARIA menu button).
   const keydown = (event) => {
@@ -242,6 +343,9 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   };
   document.addEventListener("click", click);
   document.addEventListener("pointerdown", pointerdown, true);
+  document.addEventListener("pointerup", pointerup, true);
+  document.addEventListener("pointercancel", pointercancel, true);
+  window.addEventListener("blur", windowBlur);
   document.addEventListener("keydown", keydown);
   const focusout = event => {
     if (open?.trigger.snapshot && open.node.contains(event.target) &&
@@ -250,10 +354,15 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   document.addEventListener("scroll", scroll, true);
   document.addEventListener("focusout", focusout);
   const dispose = () => {
-    close(false, false);
+    endPointer();
+    close(false, false, false);
+    endHold();
     document.removeEventListener("focusout", focusout);
     document.removeEventListener("click", click);
     document.removeEventListener("pointerdown", pointerdown, true);
+    document.removeEventListener("pointerup", pointerup, true);
+    document.removeEventListener("pointercancel", pointercancel, true);
+    window.removeEventListener("blur", windowBlur);
     document.removeEventListener("keydown", keydown);
     document.removeEventListener("scroll", scroll, true);
   };

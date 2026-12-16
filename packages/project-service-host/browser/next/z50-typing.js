@@ -72,7 +72,11 @@ export function createEdits({ document, status, remount }) {
     for (const listener of listeners) listener(state);
   };
   let restoreTyping;
+  let pendingBlur = null;
+  const blurHolds = new Set();
   const redraw = (focus) => {
+    pendingBlur = null;
+    blurHolds.clear();
     restoreTyping = undefined;
     redraws++;
     remounting = remounting.catch(() => undefined).then(() => remount(writer.read().document, () => {
@@ -84,6 +88,20 @@ export function createEdits({ document, status, remount }) {
     })).finally(() => { redraws--; });
     typedSinceMount = false;
     return remounting;
+  };
+  // Only the blur refresh waits for a menu gesture. Explicit model redraws
+  // supersede it, including a refused edit, and invalidate old mount holds.
+  const drainBlur = async () => {
+    const pending = pendingBlur;
+    if (!pending) return;
+    await writer.settled();
+    if (pending !== pendingBlur || blurHolds.size || editableProse(document.activeElement) ||
+        selectionControl(document.activeElement) || writer.read().restoreLocked) return;
+    pendingBlur = null;
+    if (typedSinceMount) {
+      const focus = pending.focus;
+      await redraw(focus?.ifActive && focus.ifActive !== document.activeElement ? null : focus);
+    }
   };
   const edits = {
     onTypingUndo(restore) { restoreTyping = restore; },
@@ -116,12 +134,22 @@ export function createEdits({ document, status, remount }) {
       return result;
     },
     boundary() { writer?.boundary(); },
+    settled: () => writer?.settled(),
+    /** A mount-owned gesture token; releasing an obsolete token is harmless. */
+    holdBlurRefresh() {
+      const token = {};
+      blurHolds.add(token);
+      return (focus) => {
+        if (!blurHolds.delete(token)) return;
+        if (pendingBlur && focus) pendingBlur.focus = focus;
+        return drainBlur();
+      };
+    },
     /** Focus left the script's text: once the queue settles, redraw the other regions. */
     async leave(focus) {
-      if (!writer) return;
-      await writer.settled();
-      const active = editableProse(document.activeElement);
-      if (typedSinceMount && !active && !writer.read().restoreLocked && !selectionControl(document.activeElement)) await redraw(focus);
+      if (!writer || !typedSinceMount) return;
+      pendingBlur = { focus };
+      await drainBlur();
     },
     /** Tab, Backspace at a row's start, or a paste of several rows: redraw and put the caret where r36 does. */
     async structural(rowId, intent) {
@@ -145,6 +173,8 @@ export function createEdits({ document, status, remount }) {
      */
     async visual(rowId, command, label, focus) {
       if (!writer || writer.read().restoreLocked) return { ok: false };
+      // A menu pick is already queued for its own authoritative redraw.
+      pendingBlur = null;
       const result = await writer.visual(rowId, command, label, focus);
       await redraw(focus);
       return result;
@@ -156,6 +186,7 @@ export function createEdits({ document, status, remount }) {
       if (result.ok) {
         if (from === "keyboard" && typedSinceMount && restoreTyping?.(result)) {
           typedSinceMount = false;
+          pendingBlur = null;
           return;
         }
         await redraw(from === "keyboard" ? result.focus
