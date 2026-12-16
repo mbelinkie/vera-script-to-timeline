@@ -173,6 +173,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         adopt(saved) {
           if (!current() || revision !== basis.revision || digest !== basis.digest) return false;
           undo.push({ document, label: "Sort rows", focus: null });
+          historyChanged();
           redo.length = 0;
           document = saved.document;
           revision = saved.revision;
