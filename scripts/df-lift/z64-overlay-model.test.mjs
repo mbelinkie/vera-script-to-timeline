@@ -70,7 +70,7 @@ test("Z64 toast variants require caller text and only the actionable shape inclu
 });
 
 import { createToastClock, toastCanUndo, toastClock, toastDelay, holdToast, resumeToast } from "../../packages/project-service-host/browser/next/z64-overlay-model.js";
-import { renderToast } from "../../packages/project-service-host/browser/next/z64-toast.js";
+import { mountToast, renderToast } from "../../packages/project-service-host/browser/next/z64-toast.js";
 
 test("toast counts active time; refusal persists; resume gives at least one second", () => {
   let c = toastClock("action", 0);
@@ -129,47 +129,223 @@ test("only the exact still-writable newest action offers Undo", () => {
   assert.equal(walk(rendered).filter(n => n.tag === "button").length, 1);
 });
 
-test("mounted toast dismisses, releases subscriptions, and ignores detached-node events after remount", async () => {
-  const { mountToast } = await import("../../packages/project-service-host/browser/next/z64-toast.js");
+// The real mount runs against a connected tree, including focus transitions
+// and focus loss on removal. A manual clock lets cancelled callbacks run too.
+function mountedToast(t) {
+  const document = {};
+  function fire(node, name, props = {}) {
+    const event = { target: node, prevented: false, stopped: false,
+      preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; }, ...props };
+    for (let target = node; target; target = target.parent) {
+      target.events?.[name]?.(event);
+      if (event.stopped || name.startsWith("pointer")) break;
+    }
+    return event;
+  }
   const makeNode = tag => ({
     tag, attrs: {}, children: [], events: {},
+    get isConnected() { return this === document.body || !!this.parent?.isConnected; },
     setAttribute(key, value) { this.attrs[key] = value; },
     append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } },
-    remove() { if (this.parent) this.parent.children = this.parent.children.filter(n => n !== this); this.parent = null; },
+    contains(node) { return walk(this).includes(node); },
+    remove() {
+      if (this.contains(document.activeElement)) document.body.focus();
+      if (this.parent) this.parent.children = this.parent.children.filter(n => n !== this);
+      this.parent = null;
+    },
+    focus() {
+      if (!this.isConnected || this.disabled || this.hidden || this === document.activeElement) return;
+      const previous = document.activeElement;
+      document.activeElement = this;
+      if (previous) fire(previous, "focusout", { relatedTarget: this });
+      fire(this, "focusin", { relatedTarget: previous });
+    },
     addEventListener(name, fn) { this.events[name] = fn; },
-    querySelector(selector) { return walk(this).find(n => Object.hasOwn(n.attrs ?? {}, selector.slice(1, -1))); },
-    closest(selector) { return Object.hasOwn(this.attrs, selector.slice(1, -1)) ? this : null; },
+    querySelector(selector) { return walk(this).find(n => Object.hasOwn(n.attrs ?? {}, selector.slice(1, -1))) ?? null; },
+    closest(selector) { return Object.hasOwn(this.attrs, selector.slice(1, -1)) ? this : this.parent?.closest(selector) ?? null; },
   });
-  const document = { createElementNS: (_, tag) => makeNode(tag), createTextNode: text => ({ text }) };
-  const frame = makeNode("div");
+  document.body = makeNode("body");
+  document.activeElement = document.body;
+  document.createElementNS = (_, tag) => makeNode(tag);
+  document.createTextNode = text => ({ text });
+  document.querySelector = selector => document.body.querySelector(selector);
+  const frame = makeNode("div"), prior = makeNode("button"), other = makeNode("button");
+  const fallback = makeNode("button");
+  fallback.setAttribute("data-vs-btn", "");
+  document.body.append(frame, prior, other, fallback);
   const receiptListeners = new Set(), stateListeners = new Set(), undone = [];
-  const state = { writable: true, undoEpoch: 7, undo: [{ label: "Same" }] };
+  let state = { writable: true, undoEpoch: 7, undo: [{ label: "Same" }] }, resize, now = 0;
+  const jobs = [];
+  const clockOptions = { now: () => now, schedule(fn, delay) {
+    jobs.push({ fn, delay, cancelled: false }); return jobs.length - 1;
+  }, cancel(i) { jobs[i].cancelled = true; } };
   const edits = {
     state: () => state,
     subscribeReceipt(fn) { receiptListeners.add(fn); return () => receiptListeners.delete(fn); },
     subscribe(fn) { stateListeners.add(fn); return () => stateListeners.delete(fn); },
     undoAction(token) { undone.push(token); },
   };
-  const mount = () => mountToast({ document, frame, edits, viewport: () => sizes[0], onResize() {} });
-  const show = () => { for (const fn of receiptListeners) fn({ kind: "action", message: "Stashed row.", undoToken: 7 }); };
-  const cleanup = mount();
-  show();
-  const old = frame.children[0];
-  old.events.click({ target: old.querySelector("[data-cmt-toast-x]") });
-  assert.equal(frame.children.length, 0);
-  show();
+  const mount = () => {
+    const cleanup = mountToast({ document, frame, edits, viewport: () => sizes[0], onResize(fn) { resize = fn; } }, clockOptions);
+    t.after(cleanup);
+    return cleanup;
+  };
+  const show = (kind = "action") => {
+    for (const fn of receiptListeners) fn({ kind, message: "Stashed row.", undoToken: 7 });
+    return frame.children[0];
+  };
+  return { document, frame, prior, other, fallback, makeNode, fire, jobs, undone, mount, show,
+    receiptListeners, stateListeners, resize: () => resize(), tick(ms) { now += ms; },
+    update(next, notify = true) {
+      state = { ...state, ...next };
+      if (notify) for (const fn of stateListeners) fn(state);
+    } };
+}
+const closeButton = root => root.querySelector("[data-cmt-toast-x]");
+const undoButton = root => root.querySelector("[data-cmt-undo]");
+
+test("mounted Escape and X restore the latest preceding control, without stealing outside focus", t => {
+  const f = mountedToast(t);
+  f.mount();
+  f.prior.focus();
+  let root = f.show();
+  assert.equal(f.document.activeElement, f.prior, "show does not autofocus");
+  f.other.focus();
+  undoButton(root).focus();
+  closeButton(root).focus();
+  const event = f.fire(closeButton(root), "keydown", { key: "Escape" });
+  assert.ok(event.prevented && event.stopped);
+  assert.equal(f.frame.children.length, 0);
+  assert.equal(f.document.activeElement, f.other, "Escape restores the latest outside control");
+  root = f.show("ordinary");
+  closeButton(root).focus();
+  f.fire(closeButton(root), "click"); // native keyboard activation also dispatches click
+  assert.equal(f.document.activeElement, f.other);
+  assert.equal(f.frame.children.length, 0);
+  root = f.show();
+  f.prior.focus();
+  f.fire(closeButton(root), "click");
+  assert.equal(f.document.activeElement, f.prior, "outside focus is not stolen");
+  root = f.show();
+  closeButton(root).focus();
+  f.other.focus();
+  f.resize();
+  assert.equal(f.document.activeElement, f.other);
+  assert.equal(f.frame.children.length, 0);
+  f.show();
+  f.show("ordinary");
+  assert.equal(f.document.activeElement, f.other, "replacement does not steal outside focus");
+});
+
+test("mounted dismissal resolves a fresh fallback when prior focus is gone or unfocusable", t => {
+  const f = mountedToast(t);
+  f.mount();
+  f.prior.focus();
+  let root = f.show();
+  closeButton(root).focus();
+  f.prior.remove();
+  f.fallback.remove();
+  const fresh = f.makeNode("button");
+  fresh.setAttribute("data-vs-btn", "");
+  f.document.body.append(fresh);
+  f.fire(closeButton(root), "keydown", { key: "Escape" });
+  assert.equal(f.document.activeElement, fresh);
+  f.other.focus();
+  root = f.show();
+  closeButton(root).focus();
+  f.other.hidden = true;
+  f.fire(closeButton(root), "click");
+  assert.equal(f.document.activeElement, fresh, "failed focus attempt falls back");
+});
+
+test("mounted pointer and focus events independently hold the active clock", t => {
+  const f = mountedToast(t);
+  f.mount();
+  f.prior.focus();
+  const root = f.show();
+  assert.equal(f.jobs[0].delay, 6000);
+  f.tick(2000);
+  f.fire(root, "pointerenter");
+  undoButton(root).focus();
+  assert.ok(f.jobs[0].cancelled);
+  f.jobs[0].fn();
+  assert.equal(f.frame.children[0], root, "cancelled callback cannot expire held toast");
+  f.fire(root, "pointerleave");
+  closeButton(root).focus();
+  assert.equal(f.jobs.length, 1, "pointer leave and internal focus movement retain focus hold");
+  f.tick(7000);
+  f.fire(root, "pointerenter");
+  f.other.focus();
+  assert.equal(f.jobs.length, 1, "focus leave retains pointer hold");
+  f.fire(root, "pointerleave");
+  assert.equal(f.jobs[1].delay, 4000);
+  f.tick(4000);
+  f.jobs[1].fn();
+  assert.equal(f.frame.children.length, 0);
+  assert.equal(f.document.activeElement, f.other);
+  const refusal = f.show("refusal");
+  closeButton(refusal).focus();
+  f.fire(refusal, "pointerenter");
+  f.other.focus();
+  f.fire(refusal, "pointerleave");
+  assert.equal(f.jobs.length, 2, "refusal never schedules expiry");
+  assert.equal(f.frame.children[0], refusal);
+  f.fire(closeButton(refusal), "click");
+  assert.equal(f.frame.children.length, 0);
+});
+
+test("mounted stale nodes and callbacks cannot dismiss replacements or dispatch Undo", t => {
+  const f = mountedToast(t);
+  const cleanup = f.mount();
+  const old = f.show();
+  const replacement = f.show();
+  f.jobs[0].fn();
+  f.fire(undoButton(old), "click");
+  f.fire(closeButton(old), "keydown", { key: "Escape" });
+  f.fire(old, "pointerenter");
+  assert.equal(f.frame.children[0], replacement);
+  assert.deepEqual(f.undone, []);
+  assert.equal(f.jobs[1].cancelled, false);
   cleanup();
-  assert.equal(frame.children.length, 0);
-  assert.equal(receiptListeners.size, 0);
-  assert.equal(stateListeners.size, 0);
-  const cleanup2 = mount();
-  show();
-  old.events.click({ target: old.querySelector("[data-cmt-undo]") });
-  assert.equal(frame.children.length, 1);
-  assert.deepEqual(undone, []);
-  const current = frame.children[0];
-  current.events.click({ target: current.querySelector("[data-cmt-undo]") });
-  assert.deepEqual(undone, [7]);
-  assert.equal(frame.children.length, 0);
+  assert.equal(f.frame.children.length, 0);
+  assert.equal(f.receiptListeners.size, 0);
+  assert.equal(f.stateListeners.size, 0);
+  const cleanup2 = f.mount();
+  const current = f.show();
+  f.jobs[1].fn();
+  f.fire(undoButton(replacement), "click");
+  assert.equal(f.frame.children[0], current);
+  f.prior.focus();
+  undoButton(current).focus();
+  f.fire(undoButton(current), "click");
+  assert.deepEqual(f.undone, [7]);
+  assert.equal(f.frame.children.length, 0);
+  assert.equal(f.document.activeElement, f.prior);
   cleanup2();
+});
+
+test("mounted invalidated focused Undo moves to X and cannot invoke a stale token", t => {
+  const f = mountedToast(t);
+  f.mount();
+  f.prior.focus();
+  const root = f.show();
+  const button = undoButton(root);
+  button.focus();
+  // Even before the subscriber redraws the button, the live state is authoritative.
+  f.update({ undoEpoch: 8 }, false);
+  f.fire(button, "click");
+  assert.deepEqual(f.undone, []);
+  assert.equal(f.frame.children[0], root);
+  f.update({ undoEpoch: 8 });
+  assert.equal(undoButton(root), null);
+  assert.equal(f.document.activeElement, closeButton(root));
+  assert.equal(f.jobs.length, 1, "focus hold survives removal of Undo");
+  root.events.click({ target: button });
+  assert.deepEqual(f.undone, []);
+  assert.equal(f.frame.children[0], root);
+  f.fire(closeButton(root), "keydown", { key: "Escape" });
+  assert.equal(f.document.activeElement, f.prior);
+  assert.equal(f.frame.children.length, 0);
+  f.update({ undoEpoch: 7, writable: false });
+  assert.equal(undoButton(f.show()), null);
 });
