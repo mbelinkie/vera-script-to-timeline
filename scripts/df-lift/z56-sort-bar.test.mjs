@@ -12,7 +12,7 @@ test("only saved editor and producer sessions can sort", () => {
   assert.equal(canSort(undefined), false);
 });
 test("Back removes only the sorting address, idempotently", () => {
-  const url = "https://local.example/next/?project=p&z11-state=stash&other=1#row";
+  const url = "https://local.example/next/?project=p&panel=stash&other=1#row";
   assert.equal(scriptAddress(sortingAddress(url)), url);
   assert.equal(scriptAddress(scriptAddress(sortingAddress(url))), url);
 });
@@ -165,7 +165,7 @@ test("row2 decorates only authorized sorting, removes normal-only controls and p
 });
 
 test("Back uses exact inverse destination, ignores double activation and consumes focus once", () => {
-  const href = "https://example.test/next/?project=p&z11-state=stash#row";
+  const href = "https://example.test/next/?project=p&panel=stash#row";
   const store = new Map(), navigated = [];
   const view = {
     location: { href: sortingAddress(href), replace: url => navigated.push(url), assign: url => navigated.push(url) },
@@ -315,7 +315,7 @@ test("row2 region carries exact Back focus across resize without stealing other 
     for (const child of [...host.children]) child.remove();
     for (const node of nodes) host.append(node);
   };
-  const href = "https://example.test/next/?project=p&z11-state=stash";
+  const href = "https://example.test/next/?project=p&panel=stash";
   const store = new Map();
   document.defaultView = {
     location: { href: sortingAddress(href), replace() {} },
