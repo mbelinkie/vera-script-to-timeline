@@ -196,7 +196,7 @@ export function needsViewer(region) {
     viewerFraming(region) !== null || isZ32StillViewer(region) ||
     (region.state === "s03.role-viewer" &&
       ["s03.dfz-z35-return.role-viewer", "s03.dfz-z35-addzone.role-viewer",
-        "s03.dfz-z21-prose.role-viewer"].includes(region.id)) ||
+        "s03.dfz-z21-prose.role-viewer", "s03.dfz-z11-header-row2.role-viewer"].includes(region.id)) ||
     (region.id === "s03.dfz-z51-selection.role-viewer" && region.state === "s03.selected-words-role-viewer") ||
     (region.id === "s03.dfz-z51-selection.invalid.role-viewer" && region.state === "s03.selected-words-invalid")
   );
