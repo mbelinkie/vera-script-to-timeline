@@ -1,5 +1,5 @@
 import { mountRow2, row2StyleStates } from "./z11-row2.js";
-import { row2Counts, row2Selected, sidebarPanel, tabAddress } from "./z11-row2-data.js";
+import { row2Counts, row2Selected, sidebarPanel, tabAddress, historyAddress } from "./z11-row2-data.js";
 import { readLibraryBadgeCounts } from "./z11-library-counts.js";
 import { authorizedQuoteCatalog } from "./z42-catalog.js";
 import { shouldMountLibrary } from "./z40-library.js";
@@ -58,6 +58,15 @@ export default {
       libraryVisible ? undefined : saved.libraryBadgeCounts), ctx.compact,
       tab => {
         const go = () => view.location.assign(tabAddress(view.location.href, tab));
+        if (sorting) requestSortExit(view, saved, go); else go();
+      },
+      () => {
+        const href = view.location.href;
+        const destination = historyAddress(href);
+        if (destination === href || ctx.edits?.state()?.restoreLocked) return;
+        // Use the normal address navigation (including beforeunload for
+        // unacknowledged edits) and the same sorting exit guard as tabs.
+        const go = () => view.location.assign(destination);
         if (sorting) requestSortExit(view, saved, go); else go();
       },
       root => {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeCommentCount, libraryCount, row2Bindings, row2Counts, row2OmittedBadges, row2Selected, row2State, row2States, row2Tab, savedStashCount, sidebarPanel, tabAddress } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
+import { activeCommentCount, libraryCount, row2Bindings, row2Counts, row2OmittedBadges, row2Selected, row2State, row2States, row2Tab, savedStashCount, sidebarPanel, tabAddress, historyAddress } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
 import { mountRow2, renderRow2 } from "../../packages/project-service-host/browser/next/z11-row2.js";
 import row2Region from "../../packages/project-service-host/browser/next/20-z11-row2.region.js";
 
@@ -126,6 +126,16 @@ test("Z11 a tab opens the same project with that tab's state", () => {
   assert.deepEqual(row2States.map(row2Tab), ["library", "library", "library", "stash", "comments"]);
 });
 
+test("Z11 History replaces the exclusive float, preserves the full address and does not reload an open History", () => {
+  const base = "https://local.example/next/?project=p&panel=stash&stash-view=script&other=1";
+  for (const float of ["", "&float=music", "&float=lower-third", "&float=unknown&float=music"]) {
+    assert.equal(historyAddress(base + float + "#row"), base + "&float=history#row");
+  }
+  const open = base + "&float=history#row";
+  assert.equal(historyAddress(open), open);
+  assert.throws(() => tabAddress(open, "history"), /sidebar tab/);
+});
+
 test("Z11 every generated slot is explicitly bound in all five states and both sizes", async () => {
   for (const state of row2States) {
     const template = await import("../../packages/project-service-host/browser/next/z11-row2-" + state + ".generated.js");
@@ -159,7 +169,8 @@ test("Z11 every generated slot is explicitly bound in all five states and both s
       for (const button of root.querySelectorAll("button")) {
         assert.equal(button.attrs.type, "button");
         assert.equal(button.attrs.tabindex, undefined, "every control is reachable by keyboard");
-        assert.ok(Object.hasOwn(button.attrs, "data-z11-tab") !== Object.hasOwn(button.attrs, "data-z11-unwired"));
+        assert.equal(["data-z11-tab", "data-z11-unwired", "data-r32hist-btn"].filter(key => Object.hasOwn(button.attrs, key)).length, 1);
+        if (button.attrs["data-r32hist-btn"]) assert.equal(button.attrs["aria-controls"], "r32-history");
         // Only r36's own disabled Undo carries aria-disabled.
         assert.equal(button.attrs["aria-disabled"], button.attrs["data-undo"] ? "true" : undefined);
       }
@@ -194,8 +205,11 @@ test("Z11 mount re-renders on breakpoint and count changes, opens tabs and relea
     removeEventListener(type, fn) { assert.equal(type, "click"); clicks.delete(fn); },
   };
   const opened = [];
-  const click = (node) => { for (const fn of clicks) fn({ target: { closest: () => node.attrs["data-z11-tab"] !== undefined ? node : null } }); };
-  const row = mountRow2(host, "comments", unknown, media, (tab) => opened.push(tab));
+  const click = (node) => { for (const fn of clicks) fn({ target: { closest: selector => {
+    const key = /^button\[([^\]]+)\]$/.exec(selector)?.[1];
+    return key && node.hasAttribute(key) ? node : null;
+  } } }); };
+  const row = mountRow2(host, "comments", unknown, media, (tab) => opened.push(tab), () => opened.push("history"));
   const first = host.children[0];
   assert.equal(first.attrs["data-df-variant"], viewports[0]);
   assert.equal(content(marker(first, "data-cmt-view-btn")), "Comments—");
@@ -215,8 +229,16 @@ test("Z11 mount re-renders on breakpoint and count changes, opens tabs and relea
   click(marker(host.children[0], "data-cmt-view-btn"));
   click(marker(host.children[0], "data-r32hist-btn"));
   click(marker(host.children[0], "data-foot-btn"));
-  assert.deepEqual(opened, ["stash", "library"], "only the other tabs open; unwired controls do nothing");
+  assert.deepEqual(opened, ["stash", "history", "library"], "History and other tabs open; unwired controls do nothing");
+  click(marker(first, "data-r32hist-btn"));
+  assert.deepEqual(opened, ["stash", "history", "library"], "detached History does not navigate");
   row.stop();
+  for (const state of row2States) {
+    const mounted = mountRow2(host, state, known, media, () => assert.fail("History is not a tab"), () => opened.push(state));
+    click(marker(host.children[0], "data-r32hist-btn"));
+    mounted.stop();
+  }
+  assert.deepEqual(opened.slice(3), row2States);
   assert.equal(host.children.length, 0);
   assert.equal(listeners.size, 0);
   assert.equal(clicks.size, 0);
@@ -285,9 +307,9 @@ test("Z11 Stash and Comments pre-read only the count route; the actual Viewer ke
 });
 
 test("Z11 hidden mount consumes the count projection without fetching quotes and preserves Undo", () => {
-  const fetches = [], cleanup = [], clickListeners = new Set();
+  const fetches = [], cleanup = [], clickListeners = new Set(), destinations = [];
   const view = {
-    location: { href: "http://127.0.0.1:4000/next/?project=00000000-0000-4000-8000-000000000005&panel=stash", assign() {} },
+    location: { href: "http://127.0.0.1:4000/next/?project=00000000-0000-4000-8000-000000000005&panel=stash&float=music#row", assign(href) { destinations.push(href); this.href = href; } },
     localStorage: { getItem: () => "" },
     fetch: async path => { fetches.push(path); throw new Error("hidden Library must not fetch the quote catalog"); },
   };
@@ -305,7 +327,8 @@ test("Z11 hidden mount consumes the count projection without fetching quotes and
     head: { document: { ...base, projectId: "00000000-0000-4000-8000-000000000005" } },
     headerContext: { role: "producer" }, libraryBadgeCounts: { quotes: 0, clips: 0 },
   };
-  const result = row2Region.mount({ savedProject, document, compact, params: new URLSearchParams("panel=stash"),
+  let restoreLocked = false;
+  const result = row2Region.mount({ savedProject, document, compact, edits: { state: () => ({ restoreLocked }) }, params: new URLSearchParams("panel=stash"),
     requireSlot: () => host, defer: fn => cleanup.push(fn) });
   assert.equal(result, undefined, "the hidden count was already awaited by the ordered pre-read");
   assert.equal(fetches.length, 0);
@@ -316,6 +339,21 @@ test("Z11 hidden mount consumes the count projection without fetching quotes and
   // DF-56: a Producer's Sort rows is wired, not marked unwired.
   assert.equal(marker(root, "data-otosort").attrs["data-z56-sort"], "");
   assert.equal(marker(root, "data-otosort").attrs["data-z11-unwired"], undefined);
+  const history = marker(root, "data-r32hist-btn");
+  const clickHistory = () => { for (const fn of clickListeners) fn({ target: {
+    closest: selector => selector === "button[data-r32hist-btn]" ? history : null,
+  } }); };
+  clickHistory();
+  assert.deepEqual(destinations, ["http://127.0.0.1:4000/next/?project=00000000-0000-4000-8000-000000000005&panel=stash&float=history#row"]);
+  clickHistory();
+  assert.equal(destinations.length, 1, "already open History does not navigate");
+  view.location.href = destinations[0].replace("&float=history", "");
+  restoreLocked = true;
+  clickHistory();
+  assert.equal(destinations.length, 1, "an unresolved restore cannot navigate");
+  restoreLocked = false;
+  clickHistory();
+  assert.deepEqual(destinations, [destinations[0], destinations[0]], "closing the float allows reopening");
   for (const dispose of cleanup) dispose();
   assert.equal(host.children.length, 0);
   assert.equal(clickListeners.size, 0);
