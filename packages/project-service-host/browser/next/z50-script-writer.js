@@ -8,7 +8,7 @@
 // starts a new row (split_row, join_rows, create_row), and Redo and Undo through
 // an older action follow r36's undoThrough and redo.
 
-import { presentationReadBody, matchesPresentationProjection, toggleBody } from "./youtube-presentation-model.js";
+import { presentationReadBody, matchesPresentationProjection, toggleBody, authoredBody } from "./youtube-presentation-model.js";
 
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
 function owners(doc) {
@@ -215,14 +215,25 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return !signal?.aborted && !failure && !dirty && !pending && !saving && !trustedPending &&
       matchesPresentationProjection(headNow(), card, projection) ? projection : null;
   }
-  async function toggle(card, projection, enabled) {
+  async function editPresentation(card, projection, edit) {
     group = null;
     refusal = "";
     if (!await acknowledged()) return refuse("Finish saving before changing presentation.");
-    const body = toggleBody(projectId, headNow(), card, projection, enabled, newId());
-    if (!body) return refuse("The saved footage changed or presentation is unavailable. Reopen this footage.");
     const prior = presentationOf(document, card);
-    if (!same(prior ?? null, projection.saved ?? null)) return refuse("The saved presentation changed. Reopen this footage.");
+    if (!matchesPresentationProjection(headNow(), card, projection) ||
+        !same(prior ?? null, projection?.saved ?? null))
+      return refuse("The saved presentation changed. Reopen this footage.");
+    const authored = edit.kind === "set_authored";
+    if (authored && prior?.enabled && projection.resolution?.status === "ready" &&
+        same(prior.frames, edit.frames) && same(prior.groups, edit.groups))
+      return { ok: true, changed: false, document };
+    const body = authored
+      ? authoredBody(projectId, headNow(), card, projection, edit, newId())
+      : toggleBody(projectId, headNow(), card, projection, edit.enabled, newId());
+    if (!body) return refuse("The saved footage changed or presentation is unavailable. Reopen this footage.");
+    const expected = prior && (authored
+      ? { ...prior, frames: body.command.edit.frames, groups: body.command.edit.groups }
+      : { ...prior, enabled: edit.enabled });
     trustedPending = true;
     changed();
     try {
@@ -241,9 +252,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (receipt?.projectId !== projectId || receipt.clientMutationId !== body.clientMutationId ||
           receipt.revision !== revision + 1 || !/^sha256:[a-f0-9]{64}$/.test(receipt.digest) ||
           next?.projectId !== projectId || next.id !== document.id || !versioned ||
-          state?.enabled !== enabled || !state.capture || !state.template ||
+          state?.enabled !== (authored ? prior.enabled : edit.enabled) || !state.capture || !state.template ||
           !Array.isArray(state.frames) || !Array.isArray(state.groups) ||
-          (prior ? !same({ ...prior, enabled }, state) : state.frames.length !== 0 || state.groups.length !== 0)) {
+          (expected ? !same(expected, state) : state.frames.length !== 0 || state.groups.length !== 0)) {
         return refuse("Presentation save could not be confirmed. Reload the saved script.", true);
       }
       // Already committed by the dedicated endpoint. Never PUT the receipt.
@@ -256,7 +267,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         entry.batch?.forEach(rebase);
       };
       [...undo, ...redo].forEach(rebase);
-      return { ok: true, document };
+      return { ok: true, changed: true, document };
     } catch {
       return refuse("Presentation save could not be confirmed. Reload the saved script.", true);
     } finally {
@@ -271,11 +282,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     let projection;
     try { projection = await projectPresentation(entry.presentation.card); } catch { /* no mutation */ }
     if (!projection) return refuse("Presentation history is unavailable. Reopen this footage.");
-    const { card, enabled } = entry.presentation;
-    const result = await toggle(card, projection, enabled);
+    const { card, edit, reverse, expected } = entry.presentation;
+    if (expected && !same(projection.saved, expected))
+      return refuse("Presentation history no longer matches the saved footage.");
+    const result = await editPresentation(card, projection, edit);
+    if (result.ok && !result.changed) return refuse("Presentation history is unchanged.");
     if (result.ok) {
       from.pop();
-      to.push({ ...entry, presentation: { card, enabled: !enabled } });
+      to.push({ ...entry, presentation: { card, edit: reverse, reverse: edit,
+        expected: expected ? structuredClone(presentationOf(document, card)) : undefined } });
       changed();
     }
     return { ...result, focus: entry.focus };
@@ -291,10 +306,29 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     },
     togglePresentation(card, projection, enabled, focus) {
       return run(async () => {
-        const result = await toggle(card, projection, enabled);
-        if (result.ok) {
+        const result = await editPresentation(card, projection, { kind: "set_enabled", enabled });
+        if (result.ok && result.changed) {
           undo.push({ label: enabled ? "Enable YouTube presentation" : "Disable YouTube presentation",
-            focus, presentation: { card, enabled: !enabled } });
+            focus, presentation: { card: structuredClone(card), edit: { kind: "set_enabled", enabled: !enabled },
+              reverse: { kind: "set_enabled", enabled } } });
+          redo.length = 0;
+          changed();
+        }
+        return result;
+      });
+    },
+    setAuthoredPresentation(card, projection, authored, label, focus) {
+      // Snapshot the gesture before it enters the shared writer queue.
+      const edit = { kind: "set_authored", frames: structuredClone(authored.frames), groups: structuredClone(authored.groups) };
+      const target = structuredClone(card);
+      return run(async () => {
+        const prior = presentationOf(document, target);
+        const result = await editPresentation(target, projection, edit);
+        if (result.ok && result.changed) {
+          const state = structuredClone(presentationOf(document, target));
+          undo.push({ label, focus, presentation: { card: target, expected: state,
+            edit: { kind: "set_authored", frames: structuredClone(prior.frames), groups: structuredClone(prior.groups) },
+            reverse: { kind: "set_authored", frames: state.frames, groups: state.groups } } });
           redo.length = 0;
           changed();
         }
@@ -582,7 +616,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     undoAction(token) {
       return run(async () => {
         if (!Number.isSafeInteger(token) || token !== undoEpoch || !undo.length || failure === "conflict") return { ok: false };
-        return swap(undo, redo, undo.length - 1);
+        return historyStep(undo, redo);
       });
     },
     redo() {

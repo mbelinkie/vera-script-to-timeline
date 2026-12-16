@@ -1,3 +1,4 @@
+import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
 // UI-only state. The host owns eligibility, timing and capture evidence.
 export const DEFAULT_INSPECTOR_WIDTH = 360;
 export function preferredInspectorWidth(value) {
@@ -90,10 +91,23 @@ export function toggleBody(projectId, head, card, projection, enabled, clientMut
       typeof enabled !== "boolean" || typeof clientMutationId !== "string" ||
       enabled === (projection.saved?.enabled ?? false) ||
       (enabled ? !projection.canEnable : !projection.canDisable)) return null;
+  return commandBody(projectId, projection, { kind: "set_enabled", enabled }, clientMutationId);
+}
+
+function commandBody(projectId, projection, edit, clientMutationId) {
   const i = projection.identity;
   return { timelineProjectId: projectId, expectedRevision: i.revision, expectedDigest: i.digest,
     expectedRowEditRevision: i.rowEditRevision, clientMutationId,
     command: { kind: "edit_youtube_presentation", rowId: i.rowId, payloadId: i.payloadId,
       expectedRowVersion: i.rowVersion, expectedSequenceVersion: i.sequenceVersion,
-      expectedSlotVersion: i.slotVersion, edit: { kind: "set_enabled", enabled } } };
+      expectedSlotVersion: i.slotVersion, edit } };
+}
+
+export function authoredBody(projectId, head, card, projection, authored, clientMutationId) {
+  if (!matchesPresentationProjection(head, card, projection) || head.document.projectId !== projectId ||
+      !projection.saved?.enabled || projection.resolution?.status !== "ready" ||
+      typeof clientMutationId !== "string" || !Array.isArray(authored?.frames) || !Array.isArray(authored?.groups) ||
+      (same(authored.frames, projection.saved.frames) && same(authored.groups, projection.saved.groups))) return null;
+  return commandBody(projectId, projection, { kind: "set_authored",
+    frames: structuredClone(authored.frames), groups: structuredClone(authored.groups) }, clientMutationId);
 }

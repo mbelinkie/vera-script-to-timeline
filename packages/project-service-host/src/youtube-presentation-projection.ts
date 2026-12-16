@@ -3,7 +3,8 @@ import { findYouTubePresentationOwnerV2, resolveYouTubePresentationV2, evaluateY
   DEFAULT_FADE_SECONDS, PAGE_WIDTH, PAGE_HEIGHT, validateScriptDocumentV2, type YouTubePresentationResolutionV2 } from "@vera/contracts/authoring-v2";
 import type { ResearchPresentationTiming, PresentationTime } from "@vera/contracts/research-presentation-timing";
 import type { ScriptDocumentV2, YouTubePresentationV2 } from "@vera/contracts/v2";
-import { validateTimeline, type SourceSpan, type TimelineInput } from "../browser/next/youtube-timeline-model.js";
+import { evaluateYouTubeCamera } from "@vera/contracts/youtube-presentation-evaluator";
+import { validateTimeline, wordAction, type SourceSpan, type TimelineInput } from "../browser/next/youtube-timeline-model.js";
 
 export type PresentationPins = Pick<YouTubePresentationV2, "capture" | "template">;
 export type PresentationHead = { revision: number; digest: string; document: ScriptDocumentV2 };
@@ -53,6 +54,7 @@ export type YouTubePresentationProjection = {
   timing: ResearchPresentationTiming;
   resolution: YouTubePresentationResolutionV2 | null;
   timeline: TimelineInput | null;
+  cameraSamples: Record<string, ReturnType<typeof evaluateYouTubeCamera>["crop"]>;
   staticPreview: ReturnType<typeof evaluateYouTubePresentation> | null;
   pageWidth: number;
   pageHeight: number;
@@ -84,6 +86,7 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
   const resolution = candidate && validCandidate ? resolveYouTubePresentationV2(candidate, timing) : null;
   const use = timing.status === "word" || timing.status === "needs_choice" ? span(timing.sourceBasis.playerRange) : null;
   let timeline: TimelineInput | null = null;
+  const cameraSamples: YouTubePresentationProjection["cameraSamples"] = {};
   let staticPreview: ReturnType<typeof evaluateYouTubePresentation> | null = null;
   if (timing.status === "word" && footage && use && resolution?.status === "ready") {
     const { input, frames, groups } = resolution;
@@ -100,7 +103,13 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
         return endSeconds > startSeconds ? [{ id: g.id, label: label(groups, g.id), startSeconds, endSeconds }] : [];
       }),
     });
-    if (timeline) staticPreview = evaluateYouTubePresentation(input, use.startSeconds);
+    if (timeline) {
+      staticPreview = evaluateYouTubePresentation(input, use.startSeconds);
+      for (const word of timeline.words) {
+        if (wordAction(timeline, word.id, "camera", true))
+          cameraSamples[word.id] = evaluateYouTubeCamera(input, word.startSeconds).crop;
+      }
+    }
   }
   const capture = validCandidate ? verifiedCapture(pins?.capture, raster) : null;
   return {
@@ -110,7 +119,7 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
       sequenceVersion: owner.sequence?.version ?? null, slotVersion: owner.slot?.version ?? null,
       researchProjectId: owner.researchClip.researchProjectId, clipId: owner.researchClip.clipId,
       clipVersion: owner.researchClip.clipVersion },
-    saved, timing, resolution, timeline, staticPreview,
+    saved, timing, resolution, timeline, cameraSamples, staticPreview,
     pageWidth: PAGE_WIDTH, pageHeight: PAGE_HEIGHT, capture,
     captureStatus: capture ? "ready" as const : pins ? "unavailable" as const : "selection_unavailable" as const,
     canEnable: !saved?.enabled && owner.payload.pictureKind === "clip" && !!owner.frameBinding &&

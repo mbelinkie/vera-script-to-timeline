@@ -9,8 +9,11 @@ import { ProjectAuthError } from "@vera/project-authorization";
 import { researchCandidate, researchId, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { appliedInspectorWidth, preferredInspectorWidth, placementSummary, selectionFromViewport,
   viewportSelection, selectionFromTimeline, reconcileSelection, presentationReadBody,
-  matchesPresentationProjection, toggleBody } from "../browser/next/youtube-presentation-model.js";
+  matchesPresentationProjection, toggleBody, authoredBody } from "../browser/next/youtube-presentation-model.js";
 import { createPresentationEditorController, type PresentationEditorIntent } from "../browser/next/youtube-presentation-editor.js";
+import { addCameraFrame, cameraLayout, changeCameraCrop, changeCameraEdge, changeCameraTransition,
+  deleteCameraFrame } from "../browser/next/youtube-camera-editor-model.js";
+import { evaluateYouTubeCamera } from "@vera/contracts/youtube-presentation-evaluator";
 import { validateTimeline } from "../browser/next/youtube-timeline-model.js";
 import { projectYouTubePresentation, verifiedCapture, type PresentationEvidence } from "../src/youtube-presentation-projection.js";
 import { handleResearchMedia } from "../src/research-media-authoring.js";
@@ -130,6 +133,64 @@ describe("YouTube presentation editor placement projection", () => {
     row.version++;
     expect(matchesPresentationProjection(head, card, projection)).toBe(false);
     expect(presentationReadBody(head.document.projectId, head, { ...card, kind: "overlay" })).toBeNull();
+  });
+
+  it("samples exact pre-insertion camera crops at eligible source onsets, including a nonlinear move", () => {
+    const { head, row, card } = fixture();
+    row.payload.youtubePresentation = state();
+    row.payload.youtubePresentation.frames[0]!.last = anchor(0);
+    const fullEvidence: PresentationEvidence = { ...evidence, timing: { status: "word",
+      sourceTrackRole: "english_only", sourceBasis: full } };
+    const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, fullEvidence)!;
+    const saved = projection.saved!;
+    const word = anchor(2).ref.tokenId;
+    expect(Object.keys(projection.cameraSamples)).toEqual([anchor(1).ref.tokenId, word]);
+    if (projection.resolution?.status !== "ready") throw new Error("expected ready");
+    const crop = evaluateYouTubeCamera(projection.resolution.input, 3.7).crop;
+    expect(crop.y).toBeCloseTo(194.4);
+    expect(projection.cameraSamples[word]).toEqual(crop);
+    expect(crop).not.toEqual(projection.staticPreview!.crop);
+    const newId = researchId(990099);
+    const frames = addCameraFrame(projection, word, newId)!;
+    expect(frames.at(-1)).toEqual({ id: newId, first: anchor(2), last: anchor(2), crop, outgoing: "ease" });
+    expect(frames.slice(0, -1)).toEqual(saved.frames);
+    expect(frames[0]).not.toBe(saved.frames[0]);
+    expect(addCameraFrame(projection, anchor(0).ref.tokenId, newId)).toBeNull();
+    expect(addCameraFrame(projection, word, saved.frames[0]!.id)).toBeNull();
+    expect(authoredBody(head.document.projectId, head, card, projection, { frames, groups: saved.groups }, researchId(990098)))
+      .toMatchObject({ command: { edit: { kind: "set_authored", frames, groups: saved.groups } } });
+    expect(authoredBody(head.document.projectId, head, card, projection, saved, researchId(990098))).toBeNull();
+    expect(authoredBody(head.document.projectId, { ...head, revision: 5 }, card, projection,
+      { frames, groups: saved.groups }, researchId(990098))).toBeNull();
+    // Trim excludes earlier and later onset; the full clipped last word is retained.
+    const trimmed = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence)!;
+    expect(addCameraFrame(trimmed, anchor(3).ref.tokenId, newId)).toBeNull();
+    expect(addCameraFrame(trimmed, word, newId)!.at(-1)?.last).toEqual(anchor(2));
+    expect(saved.frames).toHaveLength(2);
+  });
+
+  it("adapts full-source anchors, immutable page crop and directed choices without overlap", () => {
+    const saved = state(), a = saved.frames[0]!, b = saved.frames[1]!;
+    expect(cameraLayout(saved, full).pairs).toEqual([{ from: a.id, to: b.id, gap: 1, canMove: true, effective: "ease" }]);
+    const moved = changeCameraCrop(saved, a.id, { hit: { kind: "frame", id: a.id, role: "body" },
+      start: { x: 0, y: 0 }, point: { x: 9999, y: 9999 } })!;
+    expect(moved[0]!.crop).toEqual({ x: 640, y: 2520, width: 640 });
+    expect(changeCameraCrop(saved, a.id, { hit: { kind: "frame", id: a.id, role: "body" },
+      start: { x: 0, y: 0 }, point: { x: 0, y: 0 } })).toBeNull();
+    const touching = { ...saved, frames: changeCameraEdge(saved, full, a.id, "end", 999)! };
+    expect(touching.frames[0]!.last).toEqual(anchor(2));
+    expect(cameraLayout(touching, full).pairs[0]).toMatchObject({ gap: 0, canMove: false, effective: "cut" });
+    expect(changeCameraTransition(touching, full, a.id, b.id, "linear")).toBeNull();
+    expect(changeCameraEdge(touching, full, a.id, "end", 3)).toBeNull();
+    const reopened = { ...touching, frames: changeCameraEdge(touching, full, a.id, "end", 1)! };
+    expect(cameraLayout(reopened, full).pairs[0]!.effective).toBe("ease");
+    expect(changeCameraTransition(reopened, full, a.id, b.id, "linear")![0]!.outgoing).toBe("linear");
+    expect(deleteCameraFrame(saved, b.id)).toEqual([a]);
+    expect(deleteCameraFrame(saved, "missing")).toBeNull();
+    const wrong = structuredClone(saved);
+    wrong.frames[0]!.first.ref = anchor(1).ref;
+    expect(() => cameraLayout(wrong, full)).toThrow("Unresolved camera anchor");
+    expect(saved.frames[0]!.crop).toEqual({ x: 0, y: 0, width: 640 });
   });
 
   it("keeps selected box across timeline selection and never matches a label", () => {

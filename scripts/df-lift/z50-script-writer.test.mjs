@@ -214,7 +214,7 @@ function presentationFixture({ refusedStatus, corruptReceipt, initialState } = {
       return response({ identity: { projectId, documentId: saved.id, revision, digest: digestAt(revision),
         rowEditRevision: saved.rowEditRevision, rowId: r.id, placementId: r.id, payloadId: r.payload.payloadId,
         rowVersion: r.version, slotVersion: null, sequenceVersion: null, ...pin },
-        saved: current ?? null, canEnable: !current?.enabled, canDisable: !!current?.enabled });
+        saved: current ?? null, resolution: { status: "ready" }, canEnable: !current?.enabled, canDisable: !!current?.enabled });
     }
     if (path === "/authoring/research-trim") {
       const next = structuredClone(saved);
@@ -231,10 +231,16 @@ function presentationFixture({ refusedStatus, corruptReceipt, initialState } = {
     assert.equal(command.expectedSlotVersion, null);
     assert.equal(command.expectedSequenceVersion, null);
     const previous = state(saved, r.id) ?? { capture: { id: "pin" }, template: { id: "template" }, frames: [], groups: [] };
-    r.payload.youtubePresentation = { ...previous, enabled: command.edit.enabled };
+    r.payload.youtubePresentation = command.edit.kind === "set_authored"
+      ? { ...previous, frames: structuredClone(command.edit.frames), groups: structuredClone(command.edit.groups) }
+      : { ...previous, enabled: command.edit.enabled };
     r.version++; saved.rowEditRevision++; revision++;
-    return response({ projectId, clientMutationId: bad ? "wrong" : body.clientMutationId, revision,
-      digest: digestAt(revision), document: saved });
+    return response({ projectId, clientMutationId: bad === true ? "wrong" : body.clientMutationId, revision,
+      digest: digestAt(revision), document: bad === "arrays" ? (() => {
+        const corrupt = structuredClone(saved);
+        state(corrupt, r.id).frames = [];
+        return corrupt;
+      })() : saved });
   };
   let serial = 0;
   const w = createScriptWriter({ projectId, head: { document: structuredClone(saved), revision, digest: digestAt(revision) },
@@ -397,4 +403,68 @@ test("history changes, conflict and writer replacement invalidate action receipt
   assert.equal((await conflict.w.undoAction(c.undoToken)).ok, false);
   assert.equal(conflict.fake.calls.length, calls);
   assert.equal(conflict.w.read().document.activeDraft.blocks[0].text, "Conflict");
+});
+
+test("authored gestures use exact trusted history with typing, trim, no-op and independent placements", async () => {
+  const initialState = { enabled: true, capture: { id: "pin" }, template: { id: "template" },
+    frames: [], groups: [{ id: "highlight", boxes: [{ id: "box" }] }] };
+  const { w, calls, card, state } = presentationFixture({ initialState });
+  const c = card("v1");
+  const first = { frames: [{ id: "camera", crop: { x: 0, y: 0, width: 640 } }], groups: initialState.groups };
+  const second = { ...first, frames: [{ ...first.frames[0], crop: { x: 25, y: 40, width: 640 } }] };
+  await w.edit("r1", "before", "after");
+  const p = await w.presentation(c);
+  assert.equal((await w.setAuthoredPresentation(c, p, first, "Add camera")).changed, true);
+  assert.deepEqual(state("v1"), { ...initialState, ...first });
+  assert.equal(state("v2"), undefined);
+  assert.equal((await w.setAuthoredPresentation(c, p, second, "Stale")).ok, false);
+  assert.equal((await w.setAuthoredPresentation(card("v2"), await w.presentation(c), second, "Wrong placement")).ok, false);
+  const fresh = await w.presentation(c), count = calls.length, before = w.read();
+  assert.equal((await w.setAuthoredPresentation(c, fresh, first, "No-op")).changed, false);
+  assert.equal(calls.length, count);
+  assert.deepEqual(w.read().undo, before.undo);
+  assert.equal(w.read().revision, before.revision);
+  assert.equal((await w.setAuthoredPresentation(c, fresh, second, "Move camera")).ok, true);
+  assert.equal((await w.undoAction(w.read().undoEpoch)).ok, true);
+  assert.deepEqual(state("v1"), { ...initialState, ...first });
+  const redo = w.read().redo;
+  assert.equal((await w.setAuthoredPresentation(c, await w.presentation(c), first, "No-op")).changed, false);
+  assert.deepEqual(w.read().redo, redo);
+  assert.equal((await w.redo()).ok, true);
+  assert.deepEqual(state("v1"), { ...initialState, ...second });
+  await w.edit("r1", "after", "final");
+  assert.equal((await w.undo(4)).ok, true);
+  await w.settled();
+  assert.deepEqual(state("v1"), initialState);
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "before");
+  assert.equal((await w.redo()).ok, true);
+  await w.settled();
+  assert.deepEqual(state("v1"), { ...initialState, ...second });
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "final");
+  assert.equal(state("v2"), undefined);
+  assert.ok(calls.filter(c => c.path === "/authoring/youtube-presentation").every(c => c.body.command.edit.kind === "set_authored"));
+});
+
+test("authored denial and exact-array receipt mismatch do not adopt or advance history", async () => {
+  const initialState = { enabled: true, capture: { id: "pin" }, template: { id: "template" }, frames: [], groups: [] };
+  const { w, card, state, setDeny, setBad, hostState } = presentationFixture({ initialState });
+  const c = card("v1"), authored = { frames: [{ id: "camera" }], groups: [] };
+  setDeny(403);
+  assert.equal((await w.setAuthoredPresentation(c, await w.presentation(c), authored, "Add")).ok, false);
+  assert.deepEqual(state("v1"), initialState);
+  assert.equal(w.read().undo.length, 0);
+  setDeny(undefined);
+  assert.equal((await w.setAuthoredPresentation(c, await w.presentation(c), authored, "Add")).ok, true);
+  setDeny(403);
+  assert.equal((await w.undo()).ok, false);
+  assert.equal(w.read().undo.length, 1);
+  assert.equal(w.read().redo.length, 0);
+  setDeny(undefined);
+  setBad("arrays");
+  const changed = { frames: [{ id: "another-camera" }], groups: [] };
+  assert.equal((await w.setAuthoredPresentation(c, await w.presentation(c), changed, "Change")).ok, false);
+  assert.deepEqual(state("v1").frames, authored.frames);
+  assert.deepEqual(hostState("v1").frames, changed.frames);
+  assert.equal(w.read().writable, false);
+  assert.equal(w.read().undo.length, 1);
 });
