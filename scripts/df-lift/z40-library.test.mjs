@@ -320,3 +320,18 @@ test("only proven Library-wide empty hides filter chrome and both retained slots
     }
   }
 });
+
+test("Z40 filter capture reloads once when the quote read settles unavailable", async () => {
+  const plan = stateHook.plan({ id: "s03.dfz-z40-filters.quote-select", state: "s03.quote-select",
+    app: { selector: "#next-side-panel [data-df-lift=\"z40-library-controls\"]" } });
+  const states = ["unavailable", "available"], steps = [];
+  const page = {
+    locator: selector => ({
+      waitFor: async () => steps.push("wait " + (selector.includes("next-frame") ? "frame" : "quotes")),
+      getAttribute: async () => states.shift(),
+    }),
+    reload: async () => steps.push("reload"),
+  };
+  await assert.rejects(plan.verify({ page }));
+  assert.deepEqual(steps, ["wait quotes", "reload", "wait frame", "wait quotes"]);
+});
