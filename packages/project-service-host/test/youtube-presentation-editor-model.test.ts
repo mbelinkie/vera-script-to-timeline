@@ -341,12 +341,12 @@ describe("mounted presentation parent controller", () => {
     row.payload.youtubePresentation = { ...state(), capture: raster.pin };
     const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, raster)!;
     let fresh = projection, live = true, id = 991000;
-    const commit = vi.fn(async (before: typeof projection, frames: YouTubePresentationV2["frames"], groups: YouTubePresentationV2["groups"]): Promise<{ ok: true; projection: typeof projection } | { ok: false; message: string }> => {
+    const commit = vi.fn((before: typeof projection, frames: YouTubePresentationV2["frames"], groups: YouTubePresentationV2["groups"]): Promise<{ ok: true; projection: typeof projection } | { ok: false; message: string }> => {
       expect(before).toBe(fresh);
       row.payload.youtubePresentation = { ...before.saved!, frames, groups };
       row.version++; head.revision++; head.document.rowEditRevision = (head.document.rowEditRevision ?? 0) + 1;
       fresh = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, raster)!;
-      return { ok: true as const, projection: fresh };
+      return Promise.resolve({ ok: true as const, projection: fresh });
     });
     const controller = createPresentationEditorController({ projection, current: () => live, publish: vi.fn(),
       intent: vi.fn(), close: vi.fn(), commit, newId: () => researchId(++id) });
@@ -435,7 +435,7 @@ describe("mounted presentation parent controller", () => {
   it("commits exact selected word-edge and independent fade edits once, not no-ops or stale intents", async () => {
     const { controller, projection, commit, stale } = editableSetup();
     const group = projection.saved!.groups[0]!;
-    const edge = controller.timelineCallbacks.onHighlightEdge!;
+    const edge = controller.timelineCallbacks.onHighlightEdge!.bind(controller.timelineCallbacks);
     controller.timelineCallbacks.onSelect({ kind: "highlight", id: group.id });
     expect(controller.snapshot().timeline?.highlights?.[0]?.edges).toEqual({
       startWordId: anchor(1).ref.tokenId, endWordId: anchor(2).ref.tokenId,

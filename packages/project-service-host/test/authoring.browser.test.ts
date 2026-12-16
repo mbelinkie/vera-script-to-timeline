@@ -2738,7 +2738,7 @@ describe("browser authoring over the local project service", () => {
         await expect.poll(() => editor.getByRole("button", { name: "Undo", exact: true }).isEnabled()).toBe(true);
         const first = await read();
         expect(first.revision).toBe(initial.revision + 1);
-        const group = first.saved!.groups[0]!, box = group.boxes[0]!;
+        const group = first.saved!.groups[0]!, box = group.boxes[0];
         expect(group.on).toMatchObject({ text: "repeat", ref: { tokenId: tokens[1]!.id }, ordinal: 1 });
         expect(group).toMatchObject({ fadeInSeconds: .3, fadeOutSeconds: .3 });
         expect(group.off).toBeUndefined();
@@ -2762,7 +2762,7 @@ describe("browser authoring over the local project service", () => {
           const before = await read();
           await dragSelected(role, dx, dy);
           await expect.poll(async () => (await read()).revision, { timeout: 30_000 }).toBe(before.revision + 1);
-          const resized = (await read()).saved!.groups[0]!.boxes[0]!;
+          const resized = (await read()).saved!.groups[0]!.boxes[0];
           expect(resized.id).toBe(box.id);
           expect(resized.width).toBeCloseTo(box.width + 3, 1);
           expect(resized.height).toBeCloseTo(box.height + 3, 1);
