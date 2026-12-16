@@ -18,7 +18,7 @@ const browserFiles = {
   [host]: [
     "account.browser", "clip-breaker.browser", "collaboration-authoring.browser",
     "collaboration-card-reorder.browser", "collaboration-sorting.browser", "comments-authoring.browser",
-    "history-authoring.browser", "history-restore.browser", "live-authoring.browser",
+    "history-authoring.browser", "history-m3.browser", "history-restore.browser", "live-authoring.browser",
     "research-still-panel.browser", "youtube-timeline.browser", "youtube-viewport.browser",
     "collaboration-panel", "comments-composer", "comments-panel", "contributions-annotations",
     "contributions-panel", "next-z22-account", "next-z45-account", "next-z58-account",
@@ -78,14 +78,16 @@ const mixedFiles = {
   },
 };
 
-// lift.test.mjs dynamically imports these two mixed files. Skip only their three
+// lift.test.mjs dynamically imports these three mixed files. Skip only their
 // real Chromium cases; the fake-DOM and value tests stay in the lift invocation.
 const liftBrowserCases = {
+  "z10-account.test.mjs": ["live account menu: keyboard, resize, outside dismissal and fake signout"],
   "z10-report.test.mjs": [
+    "live header accepts keyboard input throughout a held script redraw",
     "the header's bug button opens the panel, sends to the endpoint and shows each state",
     "Report a problem survives a script remount and a viewport switch",
   ],
-  "z10-row1-tips.test.mjs": ["row 1 shows the gear tooltip and 'Not available yet' only on hover or focus"],
+  "z10-row1-tips.test.mjs": ["header long title truncates before the switch and role at both sizes", "row 1 shows the gear tooltip and 'Not available yet' only on hover or focus"],
 };
 
 const rootBrowserFiles = {
