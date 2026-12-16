@@ -4,7 +4,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { screenshotRegion } from "../visual-fidelity-capture.mjs";
 import { measureReference } from "./measure-seed.mjs";
-import { headerFixtureKeys, headerFixtureFor, setupHeader, restoreHeader } from "./z10-header.measure-state.mjs";
+import { headerFixtureKeys, headerFixtureFor, setupHeader, restoreHeader, syncFixtureIds, syncFixtureFor, setupSyncFixture, verifySyncFixture } from "./z10-header.measure-state.mjs";
 
 const shellSelector = '#next-frame > [data-product-nav="1"]';
 
@@ -213,6 +213,33 @@ export default {
         await restoreHeader({ page: next, viewport });
         const live = await setupHeader({ page: next, viewport, state: "role-producer" });
         await assertPresentation(header, viewport, live);
+      }
+    }
+    for (const id of syncFixtureIds) {
+      const region = inputs.regions.regions.find(item => item.id === id);
+      const entry = syncFixtureFor(region);
+      assert.ok(entry && region.status === "pending", id);
+      const before = requests.length;
+      try {
+        await setupSyncFixture({ page: next, viewport, entry });
+        await verifySyncFixture({ page: next, viewport, entry });
+        if (entry.key === "retry") {
+          const button = next.locator(region.app.selector);
+          await button.evaluate(element => element.click());
+          await button.press("Enter");
+          await button.evaluate(element => element.blur());
+        }
+        const result = await measureReference({ browser, server, inputs, staged,
+          page: next, region, viewport, fixture: entry.key === "saved"
+            ? "live acknowledged writer" : "synthetic scoped save presentation" });
+        await verifySyncFixture({ page: next, viewport, entry });
+        assert.equal(requests.length, before, "status comparison cannot write the seed");
+        await writeFile(path.join(evidence, "z10-save-" + entry.key + "-" + viewport + ".json"),
+          JSON.stringify(result, null, 2) + "\n");
+      } finally {
+        await restoreHeader({ page: next, viewport });
+        const live = await setupHeader({ page: next, viewport, state: "role-producer" });
+        await assertPresentation(next.locator("#next-z10-header [data-topline1]"), viewport, live);
       }
     }
     assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
