@@ -222,14 +222,25 @@ test("Z11 mount re-renders on breakpoint and count changes, opens tabs and relea
   assert.equal(clicks.size, 0);
 });
 
-test("Z11 reads only the real panel query, never role or obsolete preview values", () => {
+test("Z11 reads only real panel addresses, not role queries or invalid panel values", () => {
   for (const [query, panel] of [
     ["", "library"], ["panel=stash", "stash"], ["panel=comments", "comments"],
     ["panel=library", "library"], ["panel=role-producer", "library"],
     ["panel=role-viewer", "library"], ["panel=bogus", "library"],
-    ["z11-state=stash", "library"], ["z11-state=role-producer&panel=comments", "comments"],
+    ["role=producer", "library"], ["role=viewer&panel=comments", "comments"],
+    ["role=administrator&panel=stash", "stash"], ["panel=administrator", "library"],
   ]) assert.equal(sidebarPanel(new URLSearchParams(query)), panel, query);
   assert.equal(sidebarPanel(undefined), "library");
+  const href = "https://local.example/next/?project=p&role=producer#row";
+  for (const tab of ["stash", "comments", "library"]) {
+    const address = new URL(tabAddress(href, tab));
+    assert.equal(address.searchParams.get("project"), "p");
+    assert.equal(address.hash, "#row");
+    const requested = sidebarPanel(address.searchParams);
+    assert.equal(requested, tab);
+    assert.equal(row2Selected("viewer", requested), "role-viewer", "URL cannot promote the actual Viewer");
+    assert.equal(row2Selected("editor", requested), tab === "library" ? "default" : tab);
+  }
 });
 
 test("Z11 panel selection cannot override the real role or select a hidden panel without an editing role", () => {

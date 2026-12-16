@@ -163,10 +163,19 @@ export default {
         console.log("Seeded Z11 regional measurement:", JSON.stringify(result));
       }
     }
-    for (const query of ["panel=administrator", "panel=role-viewer", "z11-state=stash", "z11-state=role-viewer", "z11-state=role-producer", "role=viewer"]) {
+    for (const [query, state, panelSelector] of [
+      ["panel=administrator", "default", "#next-side-panel > [data-fpanel]"],
+      ["panel=role-viewer", "default", "#next-side-panel > [data-fpanel]"],
+      ["panel=role-producer", "default", "#next-side-panel > [data-fpanel]"],
+      ["role=viewer", "default", "#next-side-panel > [data-fpanel]"],
+      ["role=viewer&panel=comments", "comments", "#next-side-panel[data-z45-comments-panel]"],
+      ["role=administrator&panel=stash", "stash", "#next-side-panel > [data-cmt-stash]"],
+    ]) {
       await next.goto(url + "&" + query);
       await next.locator(frame + '[data-state="ready"]').waitFor();
-      await assertRow2(next, "default", Object.keys(VIEWPORTS).at(-1));
+      await assertRow2(next, state, Object.keys(VIEWPORTS).at(-1));
+      assert.equal(await next.locator(panelSelector).count(), 1, query);
+      assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
     }
     assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
     await assertTabs(next, url, frame);
@@ -177,10 +186,12 @@ export default {
     assert.equal(await denied.locator("[data-topline2]").count(), 0);
   },
   async deniedVariants({ denied, url, frame, assertDenied }) {
-    for (const query of ["panel=stash", "panel=comments", "panel=role-producer", "panel=role-viewer", "z11-state=role-producer"]) {
+    for (const query of ["panel=stash", "panel=comments", "panel=role-producer", "panel=role-viewer",
+      "role=producer", "role=producer&panel=stash", "role=producer&panel=comments"]) {
       await denied.goto(url + "&" + query);
       await denied.locator(frame + '[data-state="error"]').waitFor();
       await assertDenied(denied);
+      assert.equal(await denied.locator(row2Selector).count(), 0, query);
     }
   },
 };
