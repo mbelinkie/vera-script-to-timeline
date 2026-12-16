@@ -1,6 +1,6 @@
 import { footageFrameRequest, footageOccurrences } from "./z31-footage-model.js";
-import { mountSortChrome, mountSorting, sortingRequested, z56Templates } from "./z56-sorting.js";
-import { canSort } from "./z56-sort-bar-model.js";
+import { mountSortChrome, mountSorting, sortingRequested, z56Templates, createSortInteraction } from "./z56-sorting.js";
+import { canSort, trialBarDelta } from "./z56-sort-bar-model.js";
 import { sortBarStyles } from "./z56-sort-bar.js";
 import { measuredFonts } from "./z56-sort-model.js";
 
@@ -39,21 +39,73 @@ export default {
     const script = () => ctx.document.getElementById("next-script-panel");
     if (!ctx.document.getElementById("next-script-change") || !script()) throw Error("Missing the script page for Sorting");
     let mounted, chrome, found, cancelled = false;
-    ctx.defer(() => { cancelled = true; mounted?.dispose(); chrome?.dispose(); });
+    const trial = saved.sortTrial;
+    const document = ctx.document;
+    const interaction = createSortInteraction(saved, document, () => render());
+    const actions = trial ? {
+      "data-omoveto": () => interaction.openRows(),
+      "data-oundo": interaction.undo,
+      "data-ostatusundo": interaction.undo,
+      "data-odiscard": interaction.discard,
+    } : undefined;
+    const focusMarkers = ["data-orow", "data-ogutter", "data-ohandle", "data-osechandle",
+      "data-ocollapse", "data-omoveto", "data-oundo", "data-ostatusundo", "data-odiscard", "data-ostashsel"];
+    const roots = () => [mounted?.panel, chrome?.toolbar, chrome?.status].filter(Boolean);
+    let remembered;
+    const remember = node => {
+      if (!roots().some(root => root.contains?.(node))) return undefined;
+      const marker = focusMarkers.find(key => node.hasAttribute?.(key));
+      return marker ? [marker, node.getAttribute(marker)] : undefined;
+    };
+    const focusin = event => { remembered = remember(event.target); };
+    document.addEventListener?.("focusin", focusin);
+    ctx.defer(() => {
+      cancelled = true;
+      document.removeEventListener?.("focusin", focusin);
+      document.querySelector?.("[data-z56-dialog]")?.remove();
+      mounted?.dispose(); chrome?.dispose();
+    });
     const pictures = beat => found?.get(beat.rowId + "\n" + beat.payloadId) ?? null;
-    const renderList = () => {
-      if (!found) return;
+    const render = () => {
+      if (cancelled) return;
+      const active = document.activeElement;
+      const focus = remember(active) ?? (active === document.body ? remembered : undefined);
+      const scroller = document.getElementById("next-page-scroller");
+      const scroll = scroller?.scrollTop;
       const collapsed = mounted?.collapsed;
       mounted?.dispose();
-      mounted = mountSorting(ctx.document.getElementById("next-script-change"), saved, ctx.viewport(), pictures, collapsed);
-    };
-    const render = () => {
+      mounted = undefined;
       chrome?.dispose();
-      chrome = mountSortChrome(ctx.document, ctx.viewport());
-      renderList();
+      interaction.reconcile();
+      chrome = mountSortChrome(document, ctx.viewport(), trialBarDelta(trial?.read(), interaction.selected()), actions);
+      if (found) mounted = mountSorting(document.getElementById("next-script-change"), saved, ctx.viewport(), pictures, collapsed, interaction);
+      if (scroller && scroll !== undefined) scroller.scrollTop = scroll;
+      if (focus) {
+        const [marker, value] = focus;
+        const target = roots().flatMap(root => [...root.querySelectorAll("[" + marker + "]")])
+          .find(node => node.getAttribute(marker) === value);
+        target?.focus({ preventScroll: true });
+      }
     };
-    // Replace the normal frame immediately, even while optional pictures and
-    // font measurement are pending. Resize must also replace the new shell.
+    const keys = event => {
+      if (!interaction.enabled() || document.querySelector("[data-z56-dialog]")) return;
+      if (!roots().some(root => root.contains(event.target))) return;
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        interaction.undo();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        interaction.clear();
+      }
+    };
+    if (trial) {
+      document.addEventListener("keydown", keys, true);
+      ctx.defer(() => document.removeEventListener("keydown", keys, true));
+      ctx.defer(trial.subscribe(render));
+    }
+    // Replace chrome immediately; the controller survives every redraw.
     render();
     ctx.onResize(render);
     // Text is measured in Inter; wait for every face it uses (r36 srtMeasure does the same).
@@ -61,7 +113,7 @@ export default {
     return Promise.all([loadPictures(saved), fonts]).then(([loaded]) => {
       if (cancelled) return;
       found = loaded;
-      renderList();
+      render();
     });
   },
 };

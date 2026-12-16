@@ -648,3 +648,21 @@ test("history changes, conflict and writer replacement invalidate action receipt
   assert.equal(conflict.fake.calls.length, calls);
   assert.equal(conflict.w.read().document.activeDraft.blocks[0].text, "Conflict");
 });
+
+test("adopting a durable Sorting result invalidates the previous action's undo receipt", async () => {
+  const { w, fake } = writer();
+  const action = await w.action(replaceLast("r1", "Edited"), "Action", null);
+  await w.settled();
+  const basis = w.read();
+  const lease = w.acquireSorting(basis);
+  assert.ok(lease);
+  const document = { ...basis.document, activeDraft: { blocks: [...basis.document.activeDraft.blocks].reverse() } };
+  assert.equal(lease.adopt({ document, revision: basis.revision + 1, digest: "sha256:" + "c".repeat(64) }), true);
+  lease.release();
+  const count = fake.calls.length;
+  assert.deepEqual(await w.undoAction(action.undoToken), { ok: false });
+  assert.equal(fake.calls.length, count);
+  assert.notEqual(w.read().undoEpoch, action.undoToken);
+  assert.equal(w.read().undo.at(-1).label, "Sort rows");
+  assert.deepEqual(w.read().document, document);
+});
