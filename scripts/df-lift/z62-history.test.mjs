@@ -23,7 +23,7 @@ test("History selection does not mount the existing dark panel", () => {
   });
 });
 
-import { projectHistoryPage, projectCheckpointPage, readHistory } from "../../packages/project-service-host/browser/next/z62-history-data.js";
+import { acknowledgedHistoryBasis, projectHistoryPage, projectCheckpointPage, readHistory } from "../../packages/project-service-host/browser/next/z62-history-data.js";
 
 const projectId = "12345678-1234-1234-1234-123456789abc";
 const actorId = "abcdefab-abcd-abcd-abcd-abcdefabcdef";
@@ -62,6 +62,25 @@ const assertUnavailable = result => {
   assert.deepEqual(result.revisions, []);
   assert.ok(result.reason);
 };
+
+test("acknowledged basis advances immutably only for a valid settled same-document writer", () => {
+  const initial = saved(), next = { ...initial.head, revision: 3, digest: hash("c"), save: "saved" };
+  assert.equal(acknowledgedHistoryBasis(initial, undefined), initial);
+  assert.equal(acknowledgedHistoryBasis(initial, { ...initial.head, save: "saved" }), initial);
+  const advanced = acknowledgedHistoryBasis(initial, next);
+  assert.equal(advanced.head.revision, 3);
+  assert.equal(advanced.head.digest, hash("c"));
+  assert.equal(initial.head.revision, 2);
+  assert.ok(Object.isFrozen(advanced) && Object.isFrozen(advanced.head));
+  for (const patch of [
+    { save: "saving" }, { save: "failed" }, { save: "conflict" }, { save: "uncertain" },
+    { document: { ...next.document, projectId: checkpointId } },
+    { document: { ...next.document, id: actorId } }, { revision: 1 },
+    { revision: 2 }, { revision: 3.5 }, { digest: "invalid" },
+  ]) assert.equal(acknowledgedHistoryBasis(initial, { ...next, ...patch }), null);
+  assert.equal(acknowledgedHistoryBasis(advanced, { ...initial.head, save: "saved" }), null);
+  assert.equal(acknowledgedHistoryBasis(advanced, { ...next, digest: hash("d") }), null);
+});
 
 test("projects actual revision DTO including restored attribution, without invented checkpoint names", () => {
   const body = page();

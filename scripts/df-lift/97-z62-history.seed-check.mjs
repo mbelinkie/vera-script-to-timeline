@@ -251,14 +251,32 @@ async function exerciseHistory({ next, page, origin, frame, viewport, evidence }
     const comparison = root.locator("[data-z62-comparison]");
     await card.locator("[data-r32cp-compare]").click();
     await comparison.getByText("No changes between these saved revisions.", { exact: true }).waitFor();
-    await root.locator("[data-r32hist-close]").click();
     const prose = editor.locator('[data-prose="' + rowId + '"]');
     await prose.waitFor();
     await prose.evaluate(async el => {
       el.focus();
       (await import("/next/z50-typing.js")).placeCaret(el, 8);
     });
-    await editor.keyboard.insertText(" later");
+    const documentURL = origin + projectPath + "/document";
+    const held = Promise.withResolvers();
+    const holdSave = async route => {
+      if (route.request().method() === "PUT") await held.promise;
+      await route.continue();
+    };
+    await editor.route(documentURL, holdSave);
+    try {
+      const sent = editor.waitForRequest(req => req.url() === documentURL && req.method() === "PUT", { timeout: 10_000 });
+      await editor.keyboard.insertText(" later");
+      await sent;
+      await editor.locator(selector + '[data-z62-history="stale"]').waitFor();
+      assert.equal(await root.locator("[data-r32cp-save]").isEnabled(), false);
+      assert.equal(await card.locator("[data-r32cp-compare]").isEnabled(), false);
+      assert.equal(await prose.evaluate(el => document.activeElement === el), true, "History retains the typing focus while saving");
+      assert.deepEqual(await fixtureRequest(page, projectPath + "/document"), original, "the held PUT has not committed");
+    } finally {
+      held.resolve();
+      await editor.unroute(documentURL, holdSave);
+    }
     await editor.evaluate(async () => { globalThis.z62TestEdits = (await import("/next/app.js")).currentEdits; });
     await editor.waitForFunction(rowId => {
       const state = globalThis.z62TestEdits();
@@ -268,8 +286,20 @@ async function exerciseHistory({ next, page, origin, frame, viewport, evidence }
     assert.equal(later.revision, original.revision + 1);
     assert.notEqual(later.digest, original.digest);
     assert.equal(later.document.activeDraft.blocks.find(row => row.id === rowId).text, "Original later");
-    await editor.goto(target);
-    await ready(editor, frame, later);
+    await editor.locator(selector + '[data-z62-history="available"] [data-z62-revision="' + later.revision + '"]').waitFor();
+    assert.equal(await root.locator("[data-r32cp-save]").isEnabled(), true);
+    assert.equal(await prose.evaluate(async el => document.activeElement === el &&
+      (await import("/next/z50-typing.js")).caretOffset(el, document.getSelection()) === "Original later".length), true,
+    "acknowledged save and History refresh preserve typing focus and caret");
+    assert.equal(await editor.evaluate(async () => (await import("/next/app.js")).currentProject().head.revision),
+      original.revision, "the History refresh did not remount the script");
+    // Normal blur is still allowed to remount the script. Keep the same
+    // selected History float and verify the new owner, without navigation.
+    await prose.evaluate(el => el.blur());
+    await editor.waitForFunction(async revision => (await import("/next/app.js")).currentProject().head.revision === revision,
+      later.revision, { timeout: 15_000 });
+    await editor.locator(selector + '[data-z62-history="available"] [data-z62-revision="' + later.revision + '"]').waitFor();
+    assert.equal(editor.url(), target);
     await card.locator("[data-r32cp-compare]").click();
     await comparison.getByText("Before: Original", { exact: true }).waitFor();
     await comparison.getByText("After: Original later", { exact: true }).waitFor();

@@ -15,6 +15,20 @@ export function currentProjectId(saved) {
     matches(digest, head.digest) ? projectId : null;
 }
 
+// Advance only from an acknowledged writer state, within the same mounted
+// project/document. Keep the previous basis immutable for in-flight operations.
+export function acknowledgedHistoryBasis(previous, state) {
+  const projectId = currentProjectId(previous);
+  if (!projectId) return null;
+  if (!state) return previous; // Verified read-only session.
+  const { revision, digest: headDigest, document } = state;
+  if (state.save !== "saved" || document?.projectId !== projectId ||
+      document.id !== previous.head.document.id || !revisionNumber(revision) ||
+      revision < previous.head.revision || !matches(digest, headDigest)) return null;
+  if (revision === previous.head.revision) return headDigest === previous.head.digest ? previous : null;
+  return Object.freeze({ ...previous, head: Object.freeze({ projectId, revision, digest: headDigest, document }) });
+}
+
 // Project the authorized saved revision page; never use design sample data.
 export function projectHistoryPage(body, saved, beforeRevision = null) {
   const projectId = currentProjectId(saved);
