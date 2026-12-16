@@ -1,3 +1,4 @@
+import { createPageAuthoringPort, type PageAuthoringInfrastructure } from "./page-authoring.js";
 import { execFile, execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 import type { Server } from "node:http";
@@ -15,7 +16,8 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
 import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
-  type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type ResearchAuthorizedReadPort, SubtitleCopyService } from "@vera/project-documents";
+  type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type ResearchAuthorizedReadPort, SubtitleCopyService,
+  PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { createAccountAuthoringHandler, type AccountMode } from "./account-session.js";
@@ -66,9 +68,14 @@ export interface QaHostInfrastructure {
   researchCatalog?: AuthoringResearchCatalog;
   /** Independent per-principal Research read boundary, not the host catalog bearer. */
   researchChoiceReadPort?: ResearchAuthorizedReadPort;
+  /** Exact capture and per-principal Research verification; absent fails closed. */
+  pageAuthoringPort?: PageAuthoringPort;
+  pageAuthoring?: PageAuthoringInfrastructure;
   researchMedia?: ResearchMediaConfig;
   /** Optional trusted capture/template selection port; no client-supplied pins. */
   youtubePresentationSelection?: NonNullable<YouTubePresentationHostPort["selectedPins"]>;
+  /** Optional authorized reader of an immutable pinned capture. No acquisition here. */
+  youtubePresentationCapture?: NonNullable<YouTubePresentationHostPort["readCapture"]>;
   /** Without a token, Report a problem answers that it is not set up. */
   problemReports?: ProblemReportConfig;
   /** Trusted, already-validated quote registry; absent means legacy EV24 only. */
@@ -190,8 +197,10 @@ export async function startQaServer(
     await collaboration.recover();
     const researchChoices = infrastructure.researchChoiceReadPort
       ? new ResearchChoiceReadService(documents, infrastructure.researchChoiceReadPort) : undefined;
+    const pagePort = infrastructure.pageAuthoringPort ?? (infrastructure.pageAuthoring ? createPageAuthoringPort(infrastructure.pageAuthoring) : undefined);
     const projects = createProjectApiHandler({ identity, authorization: auth, documents,
       ...(researchChoices && { researchChoices }),
+      ...(pagePort && { pageAuthoring: new PageAuthoringService(documents, pagePort, (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)) }),
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
       savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis) });
@@ -236,7 +245,8 @@ export async function startQaServer(
     const authoring = infrastructure.accountMode || authorization === undefined ? undefined :
       createAuthoringHandler(origin, authorization, handleApi, research, false, authorizeTimelineProject,
         infrastructure.researchMedia, saveFootageReplacement, undefined, readSavedHead, { save: saveYouTubePresentation,
-          ...(infrastructure.youtubePresentationSelection ? { selectedPins: infrastructure.youtubePresentationSelection } : {}) });
+          ...(infrastructure.youtubePresentationSelection ? { selectedPins: infrastructure.youtubePresentationSelection } : {}),
+          ...(infrastructure.youtubePresentationCapture ? { readCapture: infrastructure.youtubePresentationCapture } : {}) });
     const accountAuthoring = infrastructure.accountMode && createAccountAuthoringHandler(
       origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia,
     );

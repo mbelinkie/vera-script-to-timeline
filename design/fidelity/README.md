@@ -168,6 +168,20 @@ its path in the design's structure (`"div>div:3>button:1 aria.aria-label"`);
 prefer the scoped form, so the same property on other elements is still
 compared.
 
+For the DF-40 Any-only dropdown approval (#1568), the opt-in
+`structure.omitDesignOptions` is a nonempty list of unique, measured design
+paths to direct sample option children (indices greater than zero) and to
+each listed option's text span (`>span:0`). It is
+limited to the six DF-40 filter regions, with an explicit viewport. Each path
+must exist only on the design side, under a select with the same exact
+`aria-label` on both sides ("Logged by" or "Label"), with the first option
+retained as "Any logger" or "Any label" respectively and no extra app options.
+The remaining paths must match in order and their properties are still
+compared; no ignored properties may apply to that region and viewport.
+Omissions never mask pixels or relax size, stability, routes or self-render
+checks. New real logger/label options require fresh review. Record measured
+paths and any separately approved bounded pixel masks, not guessed values.
+
 ## The three levels
 
 1. **Structure.** For each element: tag, role, text, `aria-*`, box, and a fixed
