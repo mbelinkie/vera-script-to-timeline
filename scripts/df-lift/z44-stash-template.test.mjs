@@ -188,3 +188,21 @@ test("a genuine empty Stash retains saved headings without manufacturing items",
     assert.match(root.querySelectorAll("[data-sechead]")[0].textContent, /Retained heading/);
   }
 });
+
+test("only writable Stash item triggers are connected; saved row provenance comes from its original gap", () => {
+  const saved = receipt([rows[0]]);
+  saved.head.document.activeDraft = { blocks: [{ id: "section1", type: "section", title: "Opening" }] };
+  saved.head.document.stash[0].originalGap = { sectionId: "section1", afterRowId: null, beforeRowId: null };
+  for (const viewport of sizes) {
+    const root = renderZ44Shell(dom, viewport, saved, populated, true);
+    const trigger = root.querySelectorAll("[data-more]")[0];
+    assert.equal(trigger.hasAttribute("data-z44-unwired"), false);
+    assert.equal(trigger.getAttribute("aria-expanded"), "false");
+    for (const button of root.querySelectorAll("button").filter(button => button !== trigger)) {
+      assert.ok(button.hasAttribute("data-z44-unwired"));
+    }
+    assert.equal(root.querySelectorAll("[data-r32from]")[0].textContent, "From Opening");
+    const readonly = renderZ44Shell(dom, viewport, saved, populated, false);
+    assert.ok(readonly.querySelectorAll("[data-more]")[0].hasAttribute("data-z44-unwired"));
+  }
+});
