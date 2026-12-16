@@ -1,4 +1,4 @@
-/* global document */
+/* global document, URL */
 import assert from "node:assert/strict";
 import { AppSession, seedId, startHost } from "../seed-design-script.mjs";
 

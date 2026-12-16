@@ -88,10 +88,10 @@ export function presentationSeedPorts(document: ScriptDocumentV2) {
   const youtubePresentationSelection: NonNullable<QaHostInfrastructure["youtubePresentationSelection"]> =
     (doc, row, payload) => Promise.resolve(owns(doc, row, payload) ? pins : undefined);
   const youtubePresentationCapture: NonNullable<QaHostInfrastructure["youtubePresentationCapture"]> =
-    (doc, row, payload, pin, signal) => {
-      if (signal.aborted) return Promise.reject(signal.reason as unknown);
-      return Promise.resolve(owns(doc, row, payload) && isDeepStrictEqual(pin, raster.pin) ? raster : undefined);
-    };
+    (doc, row, payload, pin, signal) => Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return owns(doc, row, payload) && isDeepStrictEqual(pin, raster.pin) ? raster : undefined;
+    });
   return { youtubePresentationSelection, youtubePresentationCapture };
 }
 
