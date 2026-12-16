@@ -311,3 +311,148 @@ test("isolated fixture provisioning requires a matching creation and saved head 
   await assert.rejects(provisionZ68Fixture(fake(response => ({ ...response, body: { ...response.body, digest: "wrong" } })), { baseProjectId }));
   await assert.rejects(provisionZ68Fixture(fake(response => ({ ...response, body: { ...response.body, document: { ...response.body.document, stash: [] } } })), { baseProjectId }));
 });
+
+// #1681: use the same persisted shape as the existing host-provisioned scene,
+// but keep these candidate fixtures local to the tests until the untouched
+// main fidelity baseline has been captured.
+const fixtureId = n => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
+async function fourOrdinaryItems({ few = false } = {}) {
+  const { z68FixtureDocument } = await import("./z68-extras-fixture.mjs");
+  const document = z68FixtureDocument();
+  const note = document.stash[0].rows[0];
+  const clip = structuredClone(document.stash[1].rows[0]);
+  clip.id = fixtureId(800001);
+  clip.orderKey = "row-800001";
+  clip.payload.payloadId = fixtureId(800002);
+  clip.researchClip.clipId = fixtureId(800003);
+  clip.researchClip.video.title = "Gulls lift off the breakwater";
+  Object.assign(clip.researchClip.loggedSelection, { exportStartMs: 1000, exportEndMs: 10000,
+    transcriptStartMs: 1000, transcriptEndMs: 10000 });
+  const question = (n, text) => {
+    const result = structuredClone(note);
+    result.id = fixtureId(n);
+    result.orderKey = `row-${n}`;
+    result.text = text;
+    result.tokens = [...text.matchAll(/\S+/gu)].map((match, i) => ({
+      id: fixtureId(n + 1 + i), value: match[0], startOffset: match.index,
+      endOffset: match.index + match[0].length,
+    }));
+    result.primaryVisualSequence.id = fixtureId(n + 90);
+    result.primaryVisualSequence.slots[0].id = fixtureId(n + 91);
+    return result;
+  };
+  const ask = question(801000, "Ask the harbor authority for the date of the maintenance bulletin.");
+  const status = question(802000, "Is the west gauge still on the public status page?");
+  status.stashChecklist = { completed: true, manualRevision: 1 };
+  if (!few) {
+    document.stash = document.stash.slice(0, 1);
+    document.stashOutline = document.stashOutline.slice(0, 1);
+    document.stashGroups = [];
+  }
+  const sectionId = fixtureId(803000);
+  document.stashSections = [{ id: sectionId, title: "Questions for the harbor authority", rowIds: [] }];
+  for (const [index, item, kind, section] of [
+    [1, clip, "clip", null], [2, ask, "note", sectionId], [3, status, "note", sectionId],
+  ]) {
+    document.stash.push({ id: fixtureId(804000 + index), rows: [item], supportingItems: [] });
+    document.stashOutline.push({ rowId: item.id, kind, sectionId: section, parentRowId: null });
+  }
+  return { document, note, clip };
+}
+
+function assertTabs(document, expected) {
+  const saved = { headerContext: { role: "producer" }, head: { document } };
+  for (const viewport of sizes) {
+    const root = renderZ68(dom, viewport, saved, { section: "all" });
+    assert.deepEqual(root.querySelectorAll("[data-xshow-opt]").map(option => option.textContent),
+      [`Notes (${expected.notes})`, `From the script (${expected.script})`, `All (${expected.all})`]);
+    assert.equal(root.querySelectorAll("[data-by]").length, 0);
+    assert.equal(root.querySelectorAll("[data-sitem]").length, expected.script);
+  }
+}
+
+test("#1681 isolated empty: three notes and an ordinary compact clip are four saved items, not script extras", async () => {
+  const { document } = await fourOrdinaryItems();
+  const before = structuredClone(document);
+  const expected = { notes: 4, script: 0, all: 4 };
+  assert.deepEqual(projectZ68(document).counts, expected);
+  assertTabs(document, expected);
+  assert.deepEqual(document, before);
+});
+
+test("#1681 few: ordinary compact footage does not become a visual-only script row; the nested extra overlaps Notes", async () => {
+  const { document, clip } = await fourOrdinaryItems({ few: true });
+  const before = structuredClone(document);
+  const expected = { notes: 5, script: 5, all: 9 };
+  const model = projectZ68(document);
+  assert.deepEqual(model.counts, expected);
+  assert.equal(model.extras.some(item => item.id === clip.id), false);
+  assertTabs(document, expected);
+  assert.deepEqual(document, before);
+});
+
+test("#1681 frozen Research quote without a script gap remains in Notes/All, not a fabricated script extra", async () => {
+  const { document, note } = await fourOrdinaryItems();
+  document.stashResearchItems = [{
+    id: fixtureId(805000), sectionId: null, noteRowId: note.id, kind: "quote",
+    quote: { researchQuoteId: fixtureId(805001), researchProjectId: fixtureId(805002),
+      researchSourceId: fixtureId(805003), researchQuoteVersion: 1,
+      displayText: "Frozen display wording", spokenText: "Original spoken wording",
+      speakerName: "Synthetic speaker", speakerTitle: "", citationText: "Synthetic citation",
+      italicSpan: null, templateRevision: "template-v1" },
+    background: null,
+  }];
+  const before = structuredClone(document);
+  const expected = { notes: 5, script: 0, all: 5 };
+  assert.deepEqual(projectZ68(document).counts, expected);
+  assertTabs(document, expected);
+  assert.deepEqual(document, before);
+});
+
+test("#1681 note-owned footage contributes once to Notes and All, not to From the script",
+  { todo: "Activate in phase 2 after baseline; current Z68 ignores entry.attachment" }, async () => {
+    const { document, note, clip } = await fourOrdinaryItems();
+    document.stash = document.stash.filter(bundle => bundle.rows[0].id !== clip.id);
+    document.stashOutline = document.stashOutline.filter(entry => entry.rowId !== clip.id);
+    note.attachedFootage = { clip };
+    const before = structuredClone(document);
+    const expected = { notes: 4, script: 0, all: 4 };
+    assert.deepEqual(projectZ68(document).counts, expected);
+    assertTabs(document, expected);
+    assert.deepEqual(document, before);
+  });
+
+test("#1681 a compact clip returned from a Draft row has a saved row gap, not an invented word anchor",
+  { todo: "Activate in phase 2 after baseline; stash_rows preserves originalGap even for returned compact clips" }, async () => {
+    const { document, clip: ordinaryClip } = await fourOrdinaryItems({ few: true });
+    const clip = structuredClone(ordinaryClip);
+    clip.id = fixtureId(806000);
+    clip.orderKey = "row-806000";
+    clip.payload.payloadId = fixtureId(806001);
+    clip.researchClip.clipId = fixtureId(806002);
+    clip.researchClip.video.title = "Channel light · wake reaches the piling";
+    Object.assign(clip.researchClip.loggedSelection, { exportStartMs: 8000, exportEndMs: 14600,
+      transcriptStartMs: 8000, transcriptEndMs: 14600 });
+    const [section, , anchor] = document.activeDraft.blocks;
+    document.stash.push({ id: fixtureId(806003), rows: [clip], supportingItems: [],
+      originalGap: { sectionId: section.id, afterRowId: anchor.id, beforeRowId: null } });
+    document.stashOutline.push({ rowId: clip.id, kind: "clip", sectionId: null, parentRowId: null });
+    const before = structuredClone(document);
+    const model = projectZ68(document);
+    // Four ordinary items plus the nested script row overlap in Notes; the
+    // returned compact clip has genuine row-gap provenance. Count the group once.
+    const expected = { notes: 5, script: 6, all: 10 };
+    assert.deepEqual(model.counts, expected);
+    const item = model.extras.find(candidate => candidate.id === clip.id);
+    assert.equal(item.kind, "clip");
+    assert.equal(model.extras.some(candidate => candidate.id === ordinaryClip.id), false);
+    assert.match(item.where, /^After “Down at the piling, the…/u);
+    assert.match(extrasBreakdown(model.extras), / · 1 clip\. A group counts as one item\.$/u);
+    assertTabs(document, expected);
+    for (const viewport of sizes) {
+      const root = renderZ68(dom, viewport, { headerContext: { role: "producer" }, head: { document } }, { section: "all" });
+      assert.match(root.one("[data-clipopen]").textContent, /Channel light · wake reaches the piling/u);
+      assert.match(root.one("[data-cliprange]").textContent, /0:07 · logged 0:08–0:15/u);
+    }
+    assert.deepEqual(document, before);
+  });
