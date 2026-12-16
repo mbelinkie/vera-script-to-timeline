@@ -21,12 +21,13 @@ export function presenceModel(snapshot, rows) {
       messages.push(name + " selected " + (card < 0 ? "" : "visual " + (card + 1) + " in ") + "row " + row.number);
     }
   }
-  return { initials: peers.keys().next().value.slice(0, 2).toUpperCase(), label: messages.join(" · ") };
+  return { initials: peers.keys().next().value.slice(0, 2).toUpperCase(),
+    additionalPeers: peers.size - 1, label: messages.join(" · ") };
 }
 
 export function createPresenceStatus(host) {
   const doc = host.ownerDocument;
-  let status, label, tip, timer;
+  let status, avatar, label, count, tip, timer;
   const dismiss = () => { clearTimeout(timer); tip?.remove(); tip = undefined; };
   function measure() {
     if (!status?.isConnected) return false;
@@ -68,6 +69,7 @@ export function createPresenceStatus(host) {
     doc.removeEventListener("keydown", escape, true);
     status?.remove();
     status = undefined;
+    count = undefined;
   }
   function update(model) {
     if (!model) return clear();
@@ -79,6 +81,7 @@ export function createPresenceStatus(host) {
         "0.0.1:data-r35pres-label": "1", "0.0.1.0.0:text": model.label,
       });
       label = status.querySelector("[data-r35pres-label]");
+      avatar = label.previousElementSibling;
       status.addEventListener("mouseenter", reveal);
       status.addEventListener("focus", reveal);
       status.addEventListener("mouseleave", leave);
@@ -88,9 +91,25 @@ export function createPresenceStatus(host) {
       resize.observe(label);
     } else if (status.getAttribute("aria-label") !== model.label) {
       status.setAttribute("aria-label", model.label);
-      label.previousElementSibling.textContent = model.initials;
       label.firstElementChild.textContent = model.label;
       if (tip) tip.firstElementChild.textContent = model.label;
+    }
+    if (avatar.textContent !== model.initials) avatar.textContent = model.initials;
+    // r36 only specifies a single peer. Preserve that template and use a
+    // bounded, decorative +N for additional verified peers; the status and
+    // its reveal already name each member and their activity.
+    if (model.additionalPeers > 0) {
+      if (!count) {
+        count = doc.createElement("span");
+        count.setAttribute("data-presence-more", "");
+        count.setAttribute("aria-hidden", "true");
+        label.before(count);
+      }
+      const more = "+" + model.additionalPeers;
+      if (count.textContent !== more) count.textContent = more;
+    } else {
+      count?.remove();
+      count = undefined;
     }
     measure();
   }

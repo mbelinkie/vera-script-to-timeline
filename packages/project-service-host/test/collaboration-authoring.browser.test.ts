@@ -643,6 +643,117 @@ it("shows verified Script activity on /next/ and shares selections without editi
   }
 }, 90_000);
 
+it("shows three peers in /next/ presence and shrinks the additional count as they leave", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch();
+  try {
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.outsider!.principalId, "viewer");
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const url = `${h.origin}/next/?project=${h.projectId}`;
+    const open = async (who: string) => {
+      const context = await actorContext(browser, h, who);
+      const tab = await trackedPage(context);
+      await tab.page.goto(url);
+      await tab.page.locator('#next-frame[data-state="ready"]').waitFor();
+      await expect.poll(() => tab.sockets.size).toBe(1);
+      return { ...tab, context };
+    };
+    const viewer = await open("viewer");
+    const { page } = viewer;
+    const chip = page.locator("[data-r32pres]");
+    const more = chip.locator("[data-presence-more]");
+    const avatar = chip.locator('[data-df-node="0.0.0"]');
+    const label = () => chip.getAttribute("aria-label", { timeout: 3000 });
+    const name = (who: string) => "Member " + h.actors[who]!.principalId.slice(0, 8);
+    const peers = new Map<string, Awaited<ReturnType<typeof open>>>();
+    async function expectPeers() {
+      const expected = [...peers.keys()].map(who => name(who) + " is present").sort();
+      await expect.poll(async () => (await label())?.split(" · ").sort()).toEqual(expected);
+      const first = (await label())!.split(" · ")[0]!;
+      expect(await avatar.textContent()).toBe(first.slice(7, 9).toUpperCase());
+      expect(await chip.count()).toBe(1);
+      if (peers.size > 1) {
+        expect(await more.count()).toBe(1);
+        expect(await more.textContent()).toBe("+" + (peers.size - 1));
+        expect(await more.getAttribute("aria-hidden")).toBe("true");
+        expect(await more.getAttribute("tabindex")).toBeNull();
+      } else expect(await more.count()).toBe(0);
+    }
+    expect(await chip.count()).toBe(0);
+    for (const who of ["owner", "editor", "outsider"]) {
+      peers.set(who, await open(who));
+      await expectPeers();
+    }
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.locator('[data-r32pres][tabindex="0"]').focus();
+    const tip = chip.getByRole("tooltip", { includeHidden: true });
+    expect(await tip.textContent()).toBe(await label());
+    await page.keyboard.press("Escape");
+    expect(await tip.count()).toBe(0);
+
+    // Remove the peer whose avatar is displayed first, not an arbitrary peer.
+    const first = (await label())!.split(" · ")[0]!;
+    const firstWho = [...peers.keys()].find(who => first === name(who) + " is present")!;
+    for (const who of [firstWho, ...[...peers.keys()].filter(who => who !== firstWho)]) {
+      const tab = peers.get(who)!;
+      expect(tab.errors).toEqual([]);
+      await tab.context.close();
+      peers.delete(who);
+      if (peers.size) await expectPeers();
+      else await expect.poll(() => chip.count()).toBe(0);
+    }
+    expect(await more.count()).toBe(0);
+    expect(await tip.count()).toBe(0);
+    expect(viewer.opened()).toBe(1);
+    expect(viewer.errors).toEqual([]);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+  } finally {
+    await browser.close();
+    await h.stop();
+  }
+}, 90_000);
+
+it("shows exact /next/ presence labels for a selected row and visual", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch();
+  try {
+    const projectId = await addProject(h, "Synthetic selection labels", true);
+    await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.viewer!.principalId, "viewer");
+    const before = await h.documents.getDocument(projectId, h.actors.owner!);
+    const url = `${h.origin}/next/?project=${projectId}`;
+    const observer = await trackedPage(await actorContext(browser, h, "viewer"));
+    const sender = await trackedPage(await actorContext(browser, h, "editor"));
+    await observer.page.goto(url);
+    await observer.page.locator('#next-frame[data-state="ready"]').waitFor();
+    await sender.page.goto(url);
+    await sender.page.locator('#next-frame[data-state="ready"]').waitFor();
+    const chip = observer.page.locator("[data-r32pres]");
+    const label = () => chip.getAttribute("aria-label", { timeout: 3000 });
+    const name = "Member " + h.actors.editor!.principalId.slice(0, 8);
+    await expect.poll(label).toBe(name + " is present");
+    await sender.page.bringToFront();
+    const rows = sender.page.locator("#next-page-scroller [data-rowband]");
+    expect(await rows.count()).toBe(2);
+    await rows.first().locator("[data-leftcell]").click();
+    await expect.poll(label).toBe(name + " selected row 1");
+    const second = rows.nth(1);
+    await second.locator("[data-leftcell]").click();
+    await expect.poll(label).toBe(name + " selected row 2");
+    const visual = second.locator("[data-next-card-slot]");
+    expect(await visual.count()).toBe(1);
+    await visual.click();
+    await expect.poll(label).toBe(name + " selected visual 1 in row 2");
+    await second.locator("[data-leftcell]").click();
+    await expect.poll(label).toBe(name + " selected row 2");
+    expect(sender.errors).toEqual([]);
+    expect(observer.errors).toEqual([]);
+    expect(await h.documents.getDocument(projectId, h.actors.owner!)).toEqual(before);
+  } finally {
+    await browser.close();
+    await h.stop();
+  }
+}, 90_000);
+
 it("reconnects /next/ presence after a role change that retains Script access", async () => {
   const h = await accountFixture();
   const browser = await chromium.launch();
