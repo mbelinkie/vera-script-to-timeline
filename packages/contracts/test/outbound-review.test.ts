@@ -7,10 +7,10 @@ const context = { source: "script", target: "timeline", baseline: "original" };
 
 function reviewInput(id: string, resolveChangedRows: string[] = []): OutboundComparison {
   const folder = new URL(`../../../tests/data/review_scenarios/${id}/`, import.meta.url);
-  const read = (name: string) => JSON.parse(readFileSync(new URL(name, folder), "utf8"));
+  const read = <T>(name: string) => JSON.parse(readFileSync(new URL(name, folder), "utf8")) as T;
   return {
-    ...read("outbound.json"), resolveChangedRows,
-    offlineSourceIds: ["CR-O", "O09"].includes(id) ? read("future.json").offline : [],
+    ...read<OutboundComparison>("outbound.json"), resolveChangedRows,
+    offlineSourceIds: ["CR-O", "O09"].includes(id) ? read<{ offline: string[] }>("future.json").offline : [],
   };
 }
 
@@ -49,18 +49,20 @@ it("O09 verifies C09, C05 and C01 without attempting C16", async () => {
   let fingerprint = context.baseline;
   const applied: string[] = [];
   const result = await executeOutbound({
-    exclusive: work => work(), load: async () => attempt,
-    save: async next => { attempt = next; },
+    exclusive: work => work(), load: () => Promise.resolve(attempt),
+    save: next => { attempt = next; return Promise.resolve(); },
   }, {
-    observe: async () => ({ ...context, fingerprint }),
-    apply: async change => {
+    observe: () => Promise.resolve({ ...context, fingerprint }),
+    apply: change => {
       applied.push(String(change.edits[0]!.rowId));
       const before = fingerprint;
       fingerprint = change.id;
-      return { plan: plan.hash, change: change.id, target: context.target, before, after: fingerprint };
+      return Promise.resolve({ plan: plan.hash, change: change.id, target: context.target, before, after: fingerprint });
     },
-    verify: async (receipt, change) => receipt.change === change.id && applied.includes(String(change.edits[0]!.rowId)),
-    reconcile: async () => "unknown",
+    verify: (receipt, change) => Promise.resolve(
+      receipt.change === change.id && applied.includes(String(change.edits[0]!.rowId)),
+    ),
+    reconcile: () => Promise.resolve("unknown" as const),
   });
   expect(applied).toEqual(["r5", "r11", "r18"]);
   expect(result.outcomes.map(item => item.status)).toEqual(["verified", "verified", "verified", "blocked"]);
