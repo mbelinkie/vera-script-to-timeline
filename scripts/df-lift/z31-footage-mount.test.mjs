@@ -70,7 +70,7 @@ test("all six lifted templates bind real text and inert chrome at both sizes", (
           assert.equal(marker.textContent, `❝ ${card.commentCount}`);
           assert.equal(marker.getAttribute("aria-label"), card.commentCount === 1
             ? "Visual · <saved> & literal. 1 comment. Opens in the Comments sidebar."
-            : card.commentCount + " comment threads on this visual. Opens the discussion.");
+            : "Visual · <saved> & literal. " + card.commentCount + " comments. Opens in the Comments sidebar.");
         } else assert.equal(marker, null);
         assert.equal(node.querySelector("[src]"), null);
         assert.equal(node.querySelector("[href]"), null);
@@ -144,7 +144,7 @@ test("region reads only authorized exact-head card thread counts and loads the m
   const marker = mounts[1].right.querySelector("[data-cmt-marker]");
   assert.equal(marker.textContent, "❝ 2");
   assert.equal(marker.textContent, "❝ " + cardCommentCount(raw, "b", "p-b"));
-  assert.match(marker.getAttribute("aria-label"), /^2 comment threads /);
+  assert.match(marker.getAttribute("aria-label"), /^Visual · .*\. 2 comments\. Opens in the Comments sidebar\.$/);
   assert.equal(mounts[0].right.querySelector("[data-cmt-marker]"), null);
   disposals.reverse().forEach(f => f());
   context.savedProject.headerContext.role = "viewer";

@@ -285,6 +285,26 @@ export default {
           assert.equal(legacyCount.revision, saved.revision);
           assert.equal(legacyCount.count, 1, "one real script thread for this seeded Research clip");
           assert.equal(legacyCount.marker, "❝ " + legacyCount.count);
+          // The classic app must actually paint the same saved occurrence's count.
+          const classic = await browser.newPage({ storageState: account.storageState, viewport: size });
+          try {
+            await classic.goto(account.origin + "/?project=" + saved.projectId);
+            const sameClip = classic.locator('[data-row-id="' + oracle.rowId + '"] .visual-card[data-payload-id="' +
+              oracle.payloadId + '"][data-footage-placement="' + oracle.placementId + '"]');
+            const classicMarker = sameClip.locator("[data-comment-marker]");
+            await classicMarker.waitFor({ state: "attached", timeout: 60_000 });
+            assert.equal(await sameClip.count(), 1);
+            assert.equal(await classicMarker.innerText(), legacyCount.count + " comment");
+          } finally { await classic.close(); }
+          // The row, not the card box or a screenshot mask, supplies the corner tint.
+          const card = page.locator(region.app.selector);
+          const rowTint = () => card.evaluate(el => globalThis.getComputedStyle(el.closest("[data-rowband]")).backgroundColor);
+          await card.hover();
+          assert.equal(await rowTint(), "rgb(253, 253, 252)", "standalone hover tint");
+          await page.mouse.move(0, 0);
+          await card.focus();
+          assert.equal(await rowTint(), "rgb(253, 253, 252)", "standalone focus tint");
+          await card.evaluate(el => el.blur());
           const result = await compare(page);
           assert.ok(recorded.requests.every(req => req.method === "GET" && req.url.startsWith(account.origin + "/")));
           return result;
