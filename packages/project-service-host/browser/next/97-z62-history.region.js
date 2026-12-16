@@ -18,13 +18,23 @@ export function mountZ62(ctx, load = () => import("./z62-history.js")) {
         state.document?.projectId === saved.project.projectId &&
         state.document?.id === saved.head.document?.id));
   };
+  // The runtime takes cleanup and resize registrations only during this call,
+  // so claim both now and hand the lazy module a view that fills them later.
+  const cleanups = [];
+  let redraw;
   ctx.defer(() => {
     controller.abort();
     owners.delete(frame);
+    cleanups.splice(0).reverse().forEach(dispose => dispose());
+  });
+  ctx.onResize?.(() => redraw?.());
+  const late = Object.assign(Object.create(ctx), {
+    defer: dispose => { if (controller.signal.aborted) dispose(); else cleanups.push(dispose); },
+    onResize: render => { redraw = render; },
   });
   if (!current()) return;
   return load().then(module => {
-    if (current()) return module.mountHistory(ctx, saved, current, controller);
+    if (current()) return module.mountHistory(late, saved, current, controller);
   });
 }
 
