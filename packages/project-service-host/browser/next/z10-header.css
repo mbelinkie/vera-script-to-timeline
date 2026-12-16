@@ -47,7 +47,10 @@
   outline-offset: 2px;
 }
 #next-z10-header [data-df-variant="1280x800"] [data-r35pres-label] {
+  min-width: 0;
   max-width: clamp(92px, 100vw - 1040px, 290px);
+}
+#next-z10-header [data-r35pres-label][data-clipped] {
   overflow: hidden;
   text-overflow: ellipsis;
 }

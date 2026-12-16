@@ -29,6 +29,7 @@ export function createPresenceStatus(host) {
   const dismiss = () => { clearTimeout(timer); tip?.remove(); tip = undefined; };
   function measure() {
     const clipped = label.scrollWidth > label.clientWidth;
+    label.toggleAttribute("data-clipped", clipped);
     status.tabIndex = clipped ? 0 : -1;
     if (!clipped) dismiss();
     return clipped;
