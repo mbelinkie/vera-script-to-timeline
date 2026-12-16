@@ -208,6 +208,43 @@ test("create receipt requires exact anchored message; lost delivery retries byte
   assert.deepEqual(refused,{posted:false,stale:true});
 });
 
+test("a rejected create CAS followed by a newer saved document invalidates capture without applying the new view", async () => {
+  const {postCreate} = await import("../../packages/project-service-host/browser/next/z58-discussion-state.js");
+  const capture = {projectId, documentRevision:4, liveSequence:7,
+    anchor:{kind:"text",blockId:"row",startTokenId:"a",endTokenId:"a"},
+    liveText:{startRelative:"AA==",endRelative:"AQ==",quote:"hello",characterDigest:"a".repeat(64)}};
+  const newer = {...view(10), documentRevision:5};
+  for (const [read, expected] of [
+    [() => response(newer), {posted:false,stale:true,refreshRequired:true}],
+    [() => response({...newer,projectId:lease}), {posted:false,refreshRequired:true}],
+    [() => response({...newer,commentRevision:9}), {posted:false,refreshRequired:true}],
+    [() => response({...newer,documentRevision:"5"}), {posted:false,refreshRequired:true}],
+    [() => response({...newer,documentRevision:3}), {posted:false,refreshRequired:true}],
+    [() => response({...newer,commentRevision:"10"}), {posted:false,refreshRequired:true}],
+    [() => response({...newer,threads:null}), {posted:false,refreshRequired:true}],
+    [() => response(newer,403), {posted:false,refreshRequired:true}],
+  ]) {
+    const f = fixture({submit:() => response({error:"version_conflict",currentCommentRevision:10},409),read});
+    const original = f.saved.commentDiscussions;
+    assert.deepEqual(await postCreate(f.saved,capture,"keep draft",{makeId}),expected);
+    assert.equal(f.saved.commentDiscussions,original);
+    assert.equal(f.calls.filter(c=>c.path.endsWith("/operations")).length,1);
+  }
+  const sameBasis = fixture({submit:() => response({error:"version_conflict",currentCommentRevision:10},409),
+    read:() => response(view(10))});
+  const sameResult = await postCreate(sameBasis.saved,capture,"keep draft",{makeId});
+  assert.equal(sameResult.stale,undefined);
+  assert.equal(sameResult.view.documentRevision,4);
+  const committed = fixture({read:() => response(newer)});
+  assert.deepEqual(await postCreate(committed.saved,capture,"keep draft",{makeId}),{posted:true,refreshRequired:true});
+  const revoked = fixture({submit:() => response({error:"version_conflict",currentCommentRevision:10},409)});
+  revoked.saved.commentAccount = {
+    ...revoked.capability, get active() { return revoked.capability.active; },
+    async read() { revoked.capability.dispose(); return newer; },
+  };
+  assert.deepEqual(await postCreate(revoked.saved,capture,"keep draft",{makeId}),{posted:false,refreshRequired:true});
+});
+
 test("seed selection skips already occupied anchors and excluded or direction rows", async () => {
   const {unusedWord} = await import("./98-z58-discussion.seed-check.mjs");
   const tokens = ["a","b","c","d"].map(id=>({id,spoken:true}));

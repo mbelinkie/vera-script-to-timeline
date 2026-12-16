@@ -2,7 +2,7 @@ import { sameCommentAnchor } from "../comments-composer.js";
 // DF-58 (#1165): the saved comments behind Z58, and a reply through the
 // existing comment operations (comments-client.js, authoring-v2-comments).
 import { createCommentsClient } from "../comments-client.js";
-import { readCommentReply } from "./z22-data.js";
+import { matchingCommentView, readCommentReply } from "./z22-data.js";
 import { commentPanelView, commentTargets } from "./z45-comments-model.js";
 import { replyRequest, statusRequest, createRequest } from "./z58-discussion-model.js";
 
@@ -154,8 +154,17 @@ export async function postCreate(saved, capture, draft, {makeId, retry} = {}) {
   const committed = acceptsMutationReceipt(receipt, cap.projectId, body);
   if (!committed && !Number.isSafeInteger(conflict)) return {posted:false,retry:body};
   const view = await cap.read().catch(() => null);
+  const minimumRevision = Math.max(current.view.commentRevision, conflict ?? receipt.commentRevision);
+  // A document replacement also advances the comment CAS revision. That
+  // rejection precedes the server's anchor check. A verified newer basis
+  // invalidates the frozen selection, but must never be applied to old rows.
+  if (!committed && cap.active &&
+      view?.documentRevision > saved.head.revision && view.commentRevision >= minimumRevision &&
+      matchingCommentView(view, {projectId:cap.projectId, revision:view.documentRevision})) {
+    return {posted:false, stale:true, refreshRequired:true};
+  }
   const next = discussions(view, saved.head);
-  if (!cap.active || !next || view.commentRevision < Math.max(current.view.commentRevision, conflict ?? receipt.commentRevision))
+  if (!cap.active || !next || view.commentRevision < minimumRevision)
     return {posted:committed, refreshRequired:true};
   const thread = view.threads.find(t => t.id === body.operation.threadId);
   if (committed && (!thread || !next.openable.has(thread.id) ||

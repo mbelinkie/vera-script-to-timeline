@@ -605,10 +605,19 @@ it("creates selected-word discussions as owner and Viewer, reopens the exact act
           clientMutationId:randomUUID(),document:{...before.document,title:"Changed basis after capture"}});
         const refused = page.waitForResponse(response=>response.url().endsWith("/comments/operations") && response.request().method()==="POST");
         await page.locator("[data-cmt-post]").click();
-        expect((await refused).status()).toBe(409);
-        await expect.poll(()=>page.locator("[data-z58-discussion] [role=alert]").innerText()).toContain("These words changed");
+        const rejected = await refused;
+        expect(rejected.status()).toBe(409);
+        // Replacing the saved document also advances the comment CAS. The
+        // rejection occurs before the anchor check, so read the newer basis
+        // without attaching it to the old page or attempting a new write.
+        expect(await rejected.json()).toEqual({error:"version_conflict",currentCommentRevision:3});
+        await expect.poll(()=>page.locator("[data-z58-discussion] [role=alert]").innerText()).toContain("The script changed. Copy your draft, reload and select the words again.");
         expect(await page.locator("[data-cmt-composer]").inputValue()).toBe("Keep stale draft");
-        expect((await view()).threads).toHaveLength(2);
+        const after = await view();
+        expect(after.documentRevision).toBe(before.revision+1);
+        expect(after.commentRevision).toBe(3);
+        expect(after.threads).toHaveLength(2);
+        expect(operations).toHaveLength(3);
       }
       await page.context().close();
     }

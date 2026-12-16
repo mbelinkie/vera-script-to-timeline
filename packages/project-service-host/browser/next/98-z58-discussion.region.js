@@ -142,6 +142,7 @@ function mountDiscussion(ctx) {
       refreshRequired = !!result.refreshRequired || !!result.denied;
       createStale = !!result.stale;
       createNotice = result.denied ? "Comment access changed. Reload before trying again." :
+        result.stale && result.refreshRequired ? "The script changed. Copy your draft, reload and select the words again." :
         result.refreshRequired ? (result.posted ? "Comment saved. Reload to see it." : "Couldn’t refresh comments. Reload before trying again.") :
         result.stale ? "These words changed. Copy your draft and select the words again." :
         createRetry ? "Couldn’t confirm your comment. Try the same Post again." :
