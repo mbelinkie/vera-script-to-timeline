@@ -2,7 +2,7 @@ import { mountYouTubePresentationEditor } from "./youtube-presentation-editor.js
 import { mountOccurrenceFootage } from "../research-panel.js";
 import { cueExcerpt } from "../footage-trim-timing.js";
 import { footageOccurrences } from "./z31-footage-model.js";
-import { matchesPresentationProjection, placementSummary } from "./youtube-presentation-model.js";
+import { matchesPresentationProjection, placementSummary, presentationReadBody } from "./youtube-presentation-model.js";
 
 export function footageCardIndex(doc) {
   return new Map(footageOccurrences(doc).filter(card => card.clipId).map(card => [JSON.stringify([card.rowId, card.placementId, card.payloadId]), card]));
@@ -23,6 +23,81 @@ export function summaryText(projection) {
       summary.groups.active + "/" + summary.groups.total + " highlights"
     : { empty: "Empty", off: "Off", review: "Needs review" }[summary.state];
   return [label, summary.duration].filter(Boolean).join(" · ");
+}
+
+// The panel owns one exact occurrence, not a clip shared by several cards.
+function occurrenceKey(card) {
+  return JSON.stringify([card.rowId, card.placementId, card.payloadId]);
+}
+
+// Subscribe to the acknowledged head rather than a DOM event. Record the
+// attempted identity before calling the read (which may itself notify).
+// A failed/unavailable read is not a reason to spin on the same head.
+export function subscribePresentation({ edits, selection, signal, paint }) {
+  let attempt, indexedDocument, cardIndex;
+  const cancel = () => { attempt?.controller.abort(); attempt = undefined; };
+  const active = () => !signal.aborted && edits.footage === selection;
+  const update = () => {
+    if (!active()) { cancel(); return; }
+    const state = edits.state();
+    if (!state?.writable || state.save !== "saved") {
+      paint({ card: attempt?.card, projection: null, settled: false });
+      return;
+    }
+    if (indexedDocument !== state.document) {
+      indexedDocument = state.document;
+      cardIndex = footageCardIndex(indexedDocument);
+    }
+    const card = cardIndex.get(occurrenceKey(selection.card));
+    const body = presentationReadBody(state.document.projectId, state, card);
+    if (!body) {
+      cancel();
+      paint({ card, projection: null, settled: true });
+      return;
+    }
+    const key = JSON.stringify([state.document.id, body, card.kind, card.placementId, card.clipKey, card.clipVersion]);
+    if (attempt?.key === key) {
+      paint({ card, projection: matchesPresentationProjection(state, card, attempt.value) ? attempt.value : null,
+        settled: attempt.settled });
+      return;
+    }
+    cancel();
+    const pending = { key, card, controller: new AbortController(), settled: false };
+    attempt = pending;
+    paint({ card, projection: null, settled: false });
+    if (!active() || attempt !== pending) return;
+    // Defer invocation until the attempt is registered even for synchronous
+    // notifications, and ignore responses from cancelled or superseded reads.
+    void Promise.resolve().then(() => active() && attempt === pending
+      ? edits.presentation(card, pending.controller.signal) : null).then(value => {
+      if (!active() || attempt !== pending) return;
+      pending.value = value;
+      pending.settled = true;
+      update();
+    }, () => {
+      if (!active() || attempt !== pending) return;
+      pending.settled = true;
+      update();
+    });
+  };
+  const unsubscribe = edits.subscribe(update);
+  const dispose = () => { cancel(); unsubscribe(); signal.removeEventListener("abort", dispose); };
+  signal.addEventListener("abort", dispose, { once: true });
+  update();
+  return dispose;
+}
+
+export function paintPresentationControls({ entry, toggle, edit, summary }, projection, settled) {
+  toggle.checked = !!projection?.saved?.enabled;
+  toggle.disabled = !projection || !(toggle.checked ? projection.canDisable : projection.canEnable);
+  edit.disabled = !projection || !toggle.checked;
+  if (projection) {
+    entry.hidden = false;
+    summary.textContent = summaryText(projection) +
+      (projection.captureStatus === "ready" ? "" : " · Capture unavailable");
+  } else {
+    summary.textContent = settled ? "Presentation unavailable" : "Checking presentation…";
+  }
 }
 
 // Same real occurrence trim controls and controller as classic Authoring;
@@ -160,60 +235,63 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
   });
 
   const entry = panel.querySelector("[data-youtube-presentation-entry]");
-  let projection;
+  let projection, projectionCard;
   const toggle = document.createElement("input"); toggle.type = "checkbox";
   const label = document.createElement("label"); label.append(toggle, " Present on YouTube page");
   const summary = document.createElement("p"); summary.setAttribute("role", "status");
   const edit = document.createElement("button"); edit.type = "button"; edit.textContent = "Edit presentation";
   entry.append(label, summary, edit);
-  const refresh = () => {
-    if (!projection || disposed || controller.signal.aborted) return;
-    const matches = matchesPresentationProjection(edits.state(), card, projection) && edits.state().save === "saved";
-    toggle.checked = !!projection.saved?.enabled;
-    toggle.disabled = !matches || !(toggle.checked ? projection.canDisable : projection.canEnable);
-    edit.disabled = !matches || !toggle.checked;
-    summary.textContent = summaryText(projection) +
-      (projection.captureStatus === "ready" ? "" : " · Capture unavailable");
-  };
-  toggle.addEventListener("change", async () => {
-    if (disposed || controller.signal.aborted || edits.footage !== selection) return;
-    const enabled = toggle.checked;
-    toggle.disabled = edit.disabled = true;
-    const result = await edits.togglePresentation(card, projection, enabled, focus);
-    if (!disposed && !controller.signal.aborted && !result.ok) { refresh(); summary.textContent = result.message; }
-  });
+  const controls = { entry, toggle, edit, summary };
+  paintPresentationControls(controls, null, false);
   let disposeEditor;
   const current = () => !disposed && !controller.signal.aborted && edits.footage === selection &&
-    edits.state().save === "saved" && matchesPresentationProjection(edits.state(), card, projection);
+    edits.state().save === "saved" && edits.state().writable &&
+    matchesPresentationProjection(edits.state(), projectionCard, projection);
+  toggle.addEventListener("change", async () => {
+    if (!current()) { paintPresentationControls(controls, null, false); return; }
+    const enabled = toggle.checked;
+    toggle.disabled = edit.disabled = true;
+    const result = await edits.togglePresentation(projectionCard, projection, enabled, focus);
+    if (!disposed && !controller.signal.aborted && !result.ok) {
+      paintPresentationControls(controls, current() ? projection : null, true);
+      summary.textContent = result.message;
+    }
+  });
   const closeEditor = () => {
     disposeEditor?.(); disposeEditor = undefined;
     selection.editor = false;
     if (disposed || controller.signal.aborted || edits.footage !== selection) return;
     trim.show(card.rowId, card.placementId, selection.trim);
-    refresh();
     if (!edit.disabled) edit.focus({ preventScroll: true });
   };
   const openEditor = () => {
     if (disposeEditor || !current() || !projection.saved?.enabled) return;
     selection.editor = true;
     trim.close(false);
-    disposeEditor = mountYouTubePresentationEditor({ frame, card, projection, current, onDone: closeEditor });
+    const openedProjection = projection;
+    disposeEditor = mountYouTubePresentationEditor({ frame, card: projectionCard, projection,
+      current: () => current() && projection === openedProjection, onDone: closeEditor });
   };
   edit.addEventListener("click", openEditor);
-  const unsubscribe = edits.subscribe(() => {
-    if (disposed || controller.signal.aborted) return;
-    refresh();
-    if (disposeEditor && !current()) closeEditor();
-    if (!disposeEditor) trim.update();
-  });
-  void edits.presentation(card, controller.signal).then(value => {
-    if (disposed || controller.signal.aborted || !value ||
-        !matchesPresentationProjection(edits.state(), card, value)) {
-      if (!disposed && selection.editor) closeEditor();
-      return;
-    }
-    projection = value; entry.hidden = false; refresh();
-    if (selection.editor) { if (current() && projection.saved?.enabled) openEditor(); else closeEditor(); }
-  }).catch(() => { if (selection.editor && !disposed) closeEditor(); });
+  const unsubscribe = subscribePresentation({ edits, selection, signal: controller.signal,
+    paint({ card: latest, projection: value, settled }) {
+      if (disposed || controller.signal.aborted) return;
+      const changedProjection = projection !== value;
+      projectionCard = latest;
+      projection = value;
+      paintPresentationControls(controls, value, settled);
+      if (settled && !latest) {
+        disposeEditor?.(); disposeEditor = undefined;
+        selection.editor = false;
+        trim.close(false);
+        edits.closeFootage(); controller.abort(); node.setAttribute("aria-expanded", "false");
+        return;
+      }
+      if (disposeEditor && (changedProjection || !current())) closeEditor();
+      else if (selection.editor && settled) {
+        if (current() && projection.saved?.enabled) openEditor(); else closeEditor();
+      }
+      if (!disposeEditor) trim.update();
+    } });
   return () => { disposed = true; disposeEditor?.(); controller.abort(); unsubscribe(); trim.dispose(); panel.remove(); disposeListeners(); };
 }

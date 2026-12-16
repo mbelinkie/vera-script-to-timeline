@@ -242,6 +242,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return result;
   };
 
+  // A read-only barrier must not enqueue work or change the typing generation.
+  async function settled() {
+    for (;;) {
+      const tail = queue;
+      await tail;
+      if (saving) await saving;
+      if (tail === queue && !saving) return;
+    }
+  }
   const headNow = () => ({ document, revision, digest });
   const refuse = (message, conflict = false) => {
     refusal = message;
@@ -364,10 +373,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       };
     },
     async presentation(card, signal) {
-      // Wait for the queue, then release it during the read. A late read must
-      // match the still-acknowledged basis and not outlive its panel.
-      if (!await run(acknowledged) || signal?.aborted) return null;
-      return projectPresentation(card, signal);
+      // Observe the existing queue without joining it: presentation refreshes
+      // must not interrupt typing or announce their own saving state.
+      await settled();
+      if (signal?.aborted || !read().writable || read().save !== "saved") return null;
+      const projection = await projectPresentation(card, signal);
+      return !signal?.aborted && read().writable && read().save === "saved" &&
+        matchesPresentationProjection(headNow(), card, projection) ? projection : null;
     },
     togglePresentation(card, projection, enabled, focus) {
       return run(async () => {
@@ -770,13 +782,6 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     },
     dispose() { disposed = true; clearRetry(); },
     /** Resolves once every queued edit has run and no save is in flight. */
-    async settled() {
-      for (;;) {
-        const tail = queue;
-        await tail;
-        if (saving) await saving;
-        if (tail === queue && !saving) return;
-      }
-    },
+    settled,
   };
 }
