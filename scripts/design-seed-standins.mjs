@@ -41,8 +41,9 @@ const seconds = (length) => {
 };
 
 /** The two music beds the script uses, at the length the design's music menu lists. */
-export function musicStandins(seed) {
+export function musicStandins(seed, { audioVisualOnly = false } = {}) {
   const used = new Set(Object.keys(seed.script.music.beds).map((bed) => seed.script.music.cues[bed].title));
+  if (audioVisualOnly) used.add("Pier Morning Strings");
   return seed.script.music.library.filter((track) => used.has(track.title))
     .map((track, index) => ({ file: `${track.title}.wav`, title: track.title, seconds: seconds(track.len),
       // A different quiet tone per bed, so the two are never mistaken for each other.
@@ -67,7 +68,7 @@ const VIDEO_OUT = ["-vf", "scale=1280:720:force_original_aspect_ratio=decrease,p
   "-flags:v", "+bitexact", "-flags:a", "+bitexact"];
 
 /** Write the stand-in source videos and music beds under `outDirectory`. */
-export async function makeStandins(seed, mediaDirectory, outDirectory) {
+export async function makeStandins(seed, mediaDirectory, outDirectory, options) {
   await mkdir(path.join(outDirectory, "footage"), { recursive: true });
   await mkdir(path.join(outDirectory, "music"), { recursive: true });
   const written = [];
@@ -78,7 +79,7 @@ export async function makeStandins(seed, mediaDirectory, outDirectory) {
       "-t", String(item.seconds), ...VIDEO_OUT, "-f", "mov", out]);
     written.push(out);
   }
-  for (const item of musicStandins(seed)) {
+  for (const item of musicStandins(seed, options)) {
     const out = path.join(outDirectory, "music", item.file);
     await run("ffmpeg", ["-v", "error", "-nostdin", "-y", "-f", "lavfi",
       "-i", `sine=frequency=${item.frequency}:sample_rate=${SAMPLE_RATE}:duration=${item.seconds}`,
