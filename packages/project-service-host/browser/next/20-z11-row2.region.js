@@ -5,7 +5,7 @@ import { authorizedQuoteCatalog } from "./z42-catalog.js";
 import { shouldMountLibrary } from "./z40-library.js";
 import { decorateUndo } from "./z50-typing.js";
 import { mountUndoMenu } from "./z50-undo-menu.js";
-import { decorateSortRows, sortingRequested, createSortNavigation, consumeSortFocus } from "./z56-sorting.js";
+import { decorateSortRows, sortingRequested, createSortNavigation, consumeSortFocus, requestSortExit } from "./z56-sorting.js";
 
 import { canSort } from "./z56-sort-bar-model.js";
 
@@ -56,7 +56,10 @@ export default {
     const libraryVisible = shouldMountLibrary(ctx);
     const row = mountRow2(host, selected(ctx), row2Counts(saved, null,
       libraryVisible ? undefined : saved.libraryBadgeCounts), ctx.compact,
-      tab => view.location.assign(tabAddress(view.location.href, tab)),
+      tab => {
+        const go = () => view.location.assign(tabAddress(view.location.href, tab));
+        if (sorting) requestSortExit(view, saved, go); else go();
+      },
       root => {
         if (edits) { decorateUndo(root, edits); menu.decorate(); }
         if (saved.headerContext?.role === "viewer" && saved.commentAccount?.active && selected(ctx) === "role-viewer") {

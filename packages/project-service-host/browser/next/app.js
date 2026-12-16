@@ -7,6 +7,7 @@ import { regions } from "./regions-index.js";
 import { createRegionRuntime, loadStyles } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits } from "./z50-typing.js";
+import { createSortingTrial } from "./sorting-trial.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
@@ -25,6 +26,7 @@ let commentAccount;
 let sessionGet;
 let openingComment = false;
 let appearanceSettings;
+let sortTrial;
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 
@@ -36,7 +38,7 @@ async function remount(scriptDocument, restore) {
   const project = { ...savedProject, head: { ...savedProject.head, document: scriptDocument,
     revision: state.revision, digest: state.digest } };
   try {
-    await runtime.remount({ ...project, pictures, requestHeaders, actorId, appearanceSettings, commentAccount, openComment });
+    await runtime.remount({ ...project, pictures, requestHeaders, actorId, appearanceSettings, sortTrial, commentAccount, openComment });
     savedProject = project;
   } catch {
     failProject();
@@ -123,23 +125,35 @@ async function start() {
     const context = project.headerContext;
     if (context?.role) appearanceSettings = createAppearanceSettings({ projectId, headers: requestHeaders, role: context.role });
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
-      edits.attach(createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
+      const writer = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
         onChange: state => {
           frame.dataset.revision = String(state.revision);
           frame.dataset.save = state.save;
           edits.changed();
-        } }));
+        } });
+      if (params.get("z56-state") === "sorting") {
+        sortTrial = createSortingTrial({ projectId, head: project.head, context, headers: pictureHeaders, writer,
+          onAccepted: head => { savedProject = { ...savedProject, head }; } });
+        if (sortTrial) edits.attach(writer);
+      } else edits.attach(writer);
     }
+    // Guard the provisional trial as well as ordinary unsaved typing, even
+    // while optional region reads are still settling.
+    addEventListener("beforeunload", event => {
+      const writing = edits.state(), trial = sortTrial?.read();
+      if ((writing && writing.save !== "saved") || trial?.pending || trial?.busy) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    });
     await runtime.loadStateStyles(project);
-    const settled = runtime.mount({ ...project, pictures, requestHeaders, actorId, appearanceSettings, commentAccount, openComment });
+    const settled = runtime.mount({ ...project, pictures, requestHeaders, actorId, appearanceSettings, sortTrial, commentAccount, openComment });
     savedProject = project;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
     await settled;
     status.textContent = "";
     frame.dataset.state = "ready";
-    // Keep unsaved typing from being lost to a reload or a closed tab.
-    addEventListener("beforeunload", event => { if (edits.state() && edits.state().save !== "saved") event.preventDefault(); });
   } catch {
     failProject();
   }
@@ -148,6 +162,8 @@ async function start() {
 function failProject() {
   // A real teardown, not a remount: regions also release what outlives remounts.
   try { runtime.close(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }
+  sortTrial?.dispose();
+  sortTrial = undefined;
   appearanceSettings?.dispose();
   appearanceSettings = undefined;
   pictures?.dispose();
