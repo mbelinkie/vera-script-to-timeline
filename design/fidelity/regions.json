@@ -2926,7 +2926,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-kind=\"heading\"]:first-of-type + [data-z20-kind=\"row\"]"
       },
-      "note": "Whole first row band including both child mounts and strip. The frame's own elements (band, both cells, comment marks, strip, row menu) match r36 at both sizes; its height and pixels follow the prose (Z21/Z22), the connector (Z34) and the cards (Z30-Z35) inside it (#1141)."
+      "note": "Whole first row band including both child mounts and strip. Height follows the prose (Z21/Z22), connector (Z34) and cards (Z30-Z35) inside it (#1141). #1649 ancestor CI run 49669626445: design/app heights 348/348 at 1280x800, 382/365 at 1024x768; pixel/structure residuals remain. Pending until fresh both-size geometry and fidelity evidence establishes a match; no approved exception."
     },
     {
       "id": "s03.dfz-z20-section.role-viewer",
@@ -3020,7 +3020,8 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#next-page-scroller"
-      }
+      },
+      "note": "#1649 ancestor CI run 49669626445: equal 933x610 and 717x580 crops, but unexplained descendant pixel/structure differences at both sizes. Pending until fresh full-region comparisons pass; no approved exception."
     },
     {
       "id": "s03.dfz-z21-prose.default",
