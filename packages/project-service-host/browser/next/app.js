@@ -5,7 +5,7 @@ import { regions } from "./regions-index.js";
 import { createRegionRuntime, loadStyles } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits } from "./z50-typing.js";
-import { createSortingTrial } from "./z56-sort-trial.js";
+import { createSortingTrial } from "./sorting-trial.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");

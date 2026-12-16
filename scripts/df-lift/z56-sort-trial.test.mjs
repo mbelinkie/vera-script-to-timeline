@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createSortingTrial } from "../../packages/project-service-host/browser/next/z56-sort-trial.js";
+import { createSortingTrial } from "../../packages/project-service-host/browser/next/sorting-trial.js";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 
 const projectId = "11111111-2222-4333-8444-555555555555";

@@ -1,4 +1,5 @@
-// DF-56: a stateless host replay pinned to one verified, exclusively owned
+// Page-owned Sorting transaction controller (independent of view regions).
+// A stateless host replay pinned to one verified, exclusively owned
 // local saved head. A preview is never a writer document; only a verified
 // acceptance receipt and readback can advance the saved writer.
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
