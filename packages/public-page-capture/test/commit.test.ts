@@ -40,6 +40,7 @@ import {
   OUTPUT_WIDTH,
 } from "../src/profile.js";
 import { CaptureService } from "../src/service.js";
+import { previewAuthoringCapture, readPinnedLocalCapture, stageAuthoringCapture } from "../src/authoring-capture.js";
 import { retryPublicPagePicture } from "../src/page-pictures.js";
 
 const PROJECT_ID = "11111111-1111-4111-8111-111111111111";
@@ -646,6 +647,14 @@ describe("atomic capture commit", () => {
       service.readRasterArtifact(PROJECT_ID, revisionId, target, PRINCIPAL),
     ).rejects.toMatchObject({ code: "resource_not_found" });
 
+    const candidate = await previewAuthoringCapture(service, PROJECT_ID, committed.response.revision.jobId, target, PRINCIPAL);
+    expect(candidate.identity).toMatchObject({ captureId, revisionId, status: "ready",
+      rasterDigest: sha256(rasterBytes), provenanceId: committed.response.revision.provenance.artifactId });
+    expect(candidate.bytes).toEqual(rasterBytes);
+    await expect(previewAuthoringCapture(service, PROJECT_ID, committed.response.revision.jobId, target,
+      { ...PRINCIPAL, principalId: randomUUID() })).rejects.toMatchObject({ code: "resource_not_found" });
+    await expect(readPinnedLocalCapture(service, candidate.identity, target, PRINCIPAL)).rejects.toMatchObject({ code: "resource_not_found" });
+
     const pinRequest = {
       schemaVersion: "public-page-capture-api/v1",
       messageType: "add_explicit_pin",
@@ -687,6 +696,10 @@ describe("atomic capture commit", () => {
       identity: { projectId: PROJECT_ID, revisionId },
       recordType: "revision_observation",
     });
+
+    expect(await readPinnedLocalCapture(service, candidate.identity, target, PRINCIPAL)).toEqual(rasterBytes);
+    await expect(readPinnedLocalCapture(service, { ...candidate.identity, rasterDigest: sha256("wrong") },
+      target, PRINCIPAL)).rejects.toThrow("identity changed");
 
     const selection = await service.selectRevision(
       {
@@ -789,6 +802,17 @@ describe("atomic capture commit", () => {
       requiredUseDecisionId: null,
     } as const;
 
+    const occurrence: DraftOccurrenceReference = { projectId: PROJECT_ID, kind: "draft_occurrence",
+      resourceId: target.resourceId, resourceVersionDigest: target.resourceVersionDigest, occurrenceId: randomUUID() };
+    await expect(previewAuthoringCapture(service, PROJECT_ID, committed.response.revision.jobId, occurrence,
+      { ...PRINCIPAL, principalId: randomUUID() })).rejects.toMatchObject({ code: "resource_not_found" });
+    await expect(previewAuthoringCapture(service, PROJECT_ID, committed.response.revision.jobId,
+      { ...occurrence, projectId: randomUUID() }, PRINCIPAL)).rejects.toMatchObject({ code: "resource_not_found" });
+    const preview = await previewAuthoringCapture(service, PROJECT_ID, committed.response.revision.jobId, occurrence, PRINCIPAL);
+    expect(preview.identity).toMatchObject({ status: "review_required", warningCodes: ["blocked_web_font"] });
+    await expect(readPinnedLocalCapture(service, preview.identity, occurrence, PRINCIPAL)).rejects.toThrow("requires review");
+    await expect(readPinnedLocalCapture(service, { ...preview.identity, useDecisionId: randomUUID() },
+      occurrence, PRINCIPAL)).rejects.toMatchObject({ code: "revision_requires_review" });
     expect(committed.response.revision.status).toBe("review_required");
     await expect(service.selectRevision(selection, PRINCIPAL)).rejects.toMatchObject({
       code: "revision_requires_review",
@@ -810,6 +834,15 @@ describe("atomic capture commit", () => {
     expect(
       await service.recordRevisionUseDecision(decisionRequest, PRINCIPAL),
     ).toMatchObject({ effectId: decision.effectId, duplicateDelivery: true });
+    const freshDecisionRequest = { ...decisionRequest, clientRequestId: randomUUID(),
+      idempotencyKey: "review-decision-0002" };
+    expect(await service.recordRevisionUseDecision(freshDecisionRequest, PRINCIPAL))
+      .toMatchObject({ effectId: decision.effectId, duplicateDelivery: false });
+    expect(await service.recordRevisionUseDecision(freshDecisionRequest, PRINCIPAL))
+      .toMatchObject({ effectId: decision.effectId, duplicateDelivery: true });
+    await expect(service.recordRevisionUseDecision({ ...freshDecisionRequest,
+      context: { ...target, resourceId: randomUUID() } }, PRINCIPAL))
+      .rejects.toMatchObject({ code: "idempotency_key_reused" });
     const selected = await service.selectRevision(
       { ...selection, requiredUseDecisionId: decision.effectId },
       PRINCIPAL,
@@ -827,6 +860,29 @@ describe("atomic capture commit", () => {
     ).toMatchObject({
       rows: [{ decisions: 1, selections: 1, protections: 1 }],
     });
+    const input = { commandId: randomUUID(), jobId: committed.response.revision.jobId,
+      revisionId, rasterDigest: preview.identity.rasterDigest, expectedPreviousSelectionId: null,
+      acknowledgeWarnings: true };
+    await expect(stageAuthoringCapture(service, PRINCIPAL, occurrence, { ...input, acknowledgeWarnings: false }))
+      .rejects.toMatchObject({ code: "revision_requires_review" });
+    expect(await service.getAuthoringSelectionHead(PROJECT_ID, occurrence, PRINCIPAL)).toBeNull();
+    const saved = await stageAuthoringCapture(service, PRINCIPAL, occurrence, input);
+    expect(saved).toMatchObject({ revisionId, selectionReferenceDigest: occurrence.resourceVersionDigest,
+      status: "review_required" });
+    expect(saved.useDecisionId).toBeDefined();
+    const selectedHead = await service.getAuthoringSelectionHead(PROJECT_ID, occurrence, PRINCIPAL);
+    expect(selectedHead).not.toBeNull();
+    expect(await stageAuthoringCapture(service, PRINCIPAL, occurrence, input)).toEqual(saved);
+    expect(await service.getAuthoringSelectionHead(PROJECT_ID, occurrence, PRINCIPAL)).toBe(selectedHead);
+    await expect(stageAuthoringCapture(service, PRINCIPAL, occurrence, { ...input, commandId: randomUUID() }))
+      .rejects.toMatchObject({ code: "selection_conflict" });
+    expect(await service.getAuthoringSelectionHead(PROJECT_ID, occurrence, PRINCIPAL)).toBe(selectedHead);
+    expect(await db.query(`SELECT count(*)::int AS decisions FROM capture_revision_use_decisions`))
+      .toMatchObject({ rows: [{ decisions: 2 }] });
+    const reloaded = { ...occurrence, resourceVersionDigest: sha256("later saved document") };
+    expect(await readPinnedLocalCapture(service, saved, reloaded, PRINCIPAL)).toEqual(preview.bytes);
+    await expect(readPinnedLocalCapture(service, saved, { ...reloaded, occurrenceId: randomUUID() }, PRINCIPAL))
+      .rejects.toMatchObject({ code: "revision_requires_review" });
   }, 90_000);
 
   it("publishes terminal evidence without creating a revision", async () => {

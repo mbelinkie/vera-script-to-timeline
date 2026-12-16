@@ -261,7 +261,9 @@ test("Z40 filter and header regions: every state the design shows them in, reach
         await hits[0][1]({ fulfill: async reply => answered.push([reply.status, JSON.parse(reply.body)]) });
       }
       assert.deepEqual(answered, [[200, { clips: [] }], [200, { quotes: [], nextOffset: null }]]);
-      for (const path of ["/authoring/research/p1/projects/r1/clips?offset=1", "/authoring/research/p1/projects/r1/quotes/q1/thumbnail",
+      const paged = [...routes].filter(([match]) => match(at("/authoring/research/p1/projects/r1/quotes?offset=0")));
+      assert.equal(paged.length, 1, "Z42's first quote page is answered too");
+      for (const path of ["/authoring/research/p1/projects/r1/quotes?offset=1", "/authoring/research/p1/projects/r1/clips?offset=1", "/authoring/research/p1/projects/r1/quotes/q1/thumbnail",
         "/authoring/projects/p1", "/next/app.js"]) {
         assert.equal([...routes].some(([match]) => match(at(path))), false, path);
       }

@@ -1,0 +1,465 @@
+import { isDeepStrictEqual } from "node:util";
+import type { PrincipalRef, DraftOccurrenceReference, CreateCaptureRequest } from "@vera/contracts";
+import type { LocalPageCaptureIdentityV2, NarratedVisualPayloadV2, StandaloneVisualPayloadV2,
+  PageFramingV2, PageSpotlightCueV2, ScriptDocumentV2, NarrationBlockV2 } from "@vera/contracts/v2";
+import { applyExactPageRevision, readPageRevision, type PageRevision, type ExplicitApply } from "@vera/contracts/page-revision";
+import { pageSource, type ResearchPageKey } from "@vera/contracts/research-clip-client";
+import { advancePageCuePin } from "@vera/contracts/authoring-v2-page";
+import { planSpotlightCues, spokenTokensV2 } from "@vera/contracts/authoring-v2";
+import { ProjectDocumentError, ProjectDocumentInputError, requireObject, requireRevision, requireUuid } from "./model.js";
+import type { DocumentView, ProjectDocumentService, PageWriteGuard } from "./service.js";
+
+type Visual = NarratedVisualPayloadV2 | StandaloneVisualPayloadV2;
+type Owner = { version: number };
+type Occurrence = { payload: Visual; owners: Owner[]; row: NarrationBlockV2 | undefined; start: number | undefined; end: number | undefined };
+const invalid = () => new ProjectDocumentInputError("Invalid Page command.");
+const stale = () => new ProjectDocumentError("version_conflict", 409);
+const unavailable = () => new ProjectDocumentError("service_unavailable", 503);
+const digest = (value: unknown): string => {
+  if (typeof value !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(value)) throw invalid();
+  return value;
+};
+function exact(value: unknown, keys: string[], optional: string[] = []) {
+  const r = requireObject(value);
+  if (keys.some(k => !Object.hasOwn(r, k)) || Object.keys(r).some(k => !keys.includes(k) && !optional.includes(k))) throw invalid();
+  return r;
+}
+function positive(value: unknown) {
+  const number = requireRevision(value);
+  if (!number) throw invalid();
+  return number;
+}
+function pageKey(value: unknown): ResearchPageKey {
+  const r = exact(value, ["researchProjectId", "sourceId", "pageId", "revision", "revisionHash"]);
+  return { researchProjectId: requireUuid(r.researchProjectId), sourceId: requireUuid(r.sourceId),
+    pageId: requireUuid(r.pageId), revision: positive(r.revision), revisionHash: digest(r.revisionHash) };
+}
+function framing(value: unknown): PageFramingV2 {
+  const r = exact(value, ["startPercent", "endPercent", "target"]);
+  const t = requireObject(r.target);
+  if (typeof r.startPercent !== "number" || typeof r.endPercent !== "number" ||
+      !Number.isFinite(r.startPercent) || !Number.isFinite(r.endPercent) ||
+      r.startPercent < 0 || r.endPercent > 100 || r.startPercent > r.endPercent) throw invalid();
+  let target: PageFramingV2["target"];
+  if (t.kind === "auto") { exact(t, ["kind"]); target = { kind: "auto" }; }
+  else if (t.kind === "group") {
+    exact(t, ["kind", "groupId"]); target = { kind: "group", groupId: requireUuid(t.groupId) };
+  } else if (t.kind === "box") {
+    exact(t, ["kind", "rect"]);
+    const box = exact(t.rect, ["x", "y", "width", "height"]);
+    target = { kind: "box", rect: { x: requireRevision(box.x), y: requireRevision(box.y),
+      width: positive(box.width), height: positive(box.height) } };
+  } else throw invalid();
+  return { startPercent: r.startPercent, endPercent: r.endPercent, target };
+}
+type PinExpectation = ExplicitApply["expectedPin"];
+function expectation(value: unknown): PinExpectation {
+  const r = exact(value, ["revision", "revisionHash", "placementVersion", "cuedGroupIds"]);
+  if (!Array.isArray(r.cuedGroupIds)) throw invalid();
+  return { revision: positive(r.revision), revisionHash: digest(r.revisionHash),
+    placementVersion: positive(r.placementVersion), cuedGroupIds: r.cuedGroupIds.map(requireUuid) };
+}
+export type PageForwardCommand =
+  | { kind: "insert_research"; target: ResearchPageKey; framing: PageFramingV2 }
+  | { kind: "insert_local"; jobId: string; revisionId: string; rasterDigest: string; acknowledgeWarnings: boolean; expectedPreviousSelectionId: string | null; framing: PageFramingV2 }
+  | { kind: "apply"; expectedPin: PinExpectation; target: ResearchPageKey; comparison?: ExplicitApply["comparison"] }
+  | { kind: "cues"; expectedPin: PinExpectation; cues: PageSpotlightCueV2[] };
+export type PageCommand = PageForwardCommand |
+  { kind: "undo"; originalRevision: number; originalMutationId: string; originalCommand: PageForwardCommand };
+export interface PageBasis { occurrenceId: string; expectedRevision: number; expectedDigest: string; writeSessionId?: string }
+export interface PageOperation extends PageBasis { clientMutationId: string; command: PageCommand }
+
+function cues(value: unknown): PageSpotlightCueV2[] {
+  if (!Array.isArray(value) || value.length > 256) throw invalid();
+  return value.map(item => {
+    const c = exact(item, ["id", "anchor", "changes"]);
+    const a = exact(c.anchor, ["blockId", "tokenId", "affinity", "quotedWord", "anchorVersion"]);
+    if (a.affinity !== "before" || typeof a.quotedWord !== "string" ||
+        !Array.isArray(c.changes) || !c.changes.length || c.changes.length > 256) throw invalid();
+    return { id: requireUuid(c.id), anchor: { blockId: requireUuid(a.blockId), tokenId: requireUuid(a.tokenId),
+      affinity: a.affinity, quotedWord: a.quotedWord, anchorVersion: positive(a.anchorVersion) },
+    changes: c.changes.map((change: unknown): PageSpotlightCueV2["changes"][number] => {
+      const g = exact(change, ["groupId", "direction"]);
+      if (g.direction !== "on" && g.direction !== "off") throw invalid();
+      return { groupId: requireUuid(g.groupId), direction: g.direction };
+    }) as PageSpotlightCueV2["changes"] };
+  });
+}
+export function parsePageOperation(value: unknown): PageOperation {
+  const r = exact(value, ["occurrenceId", "expectedRevision", "expectedDigest", "clientMutationId", "command"], ["writeSessionId"]);
+  const c = requireObject(r.command);
+  let command: PageCommand;
+  switch (c.kind) {
+    case "insert_research":
+      exact(c, ["kind", "target", "framing"]); command = { kind: c.kind, target: pageKey(c.target), framing: framing(c.framing) }; break;
+    case "insert_local":
+      exact(c, ["kind", "jobId", "revisionId", "rasterDigest", "acknowledgeWarnings", "expectedPreviousSelectionId", "framing"]);
+      if (typeof c.acknowledgeWarnings !== "boolean") throw invalid();
+      command = { kind: c.kind, jobId: requireUuid(c.jobId), revisionId: requireUuid(c.revisionId),
+        rasterDigest: digest(c.rasterDigest), acknowledgeWarnings: c.acknowledgeWarnings, expectedPreviousSelectionId: c.expectedPreviousSelectionId === null ? null : requireUuid(c.expectedPreviousSelectionId), framing: framing(c.framing) }; break;
+    case "apply": {
+      exact(c, ["kind", "expectedPin", "target"], ["comparison"]);
+      const comparison = c.comparison === undefined ? undefined : exact(c.comparison, ["fromCaptureId", "toCaptureId"]);
+      command = { kind: c.kind, expectedPin: expectation(c.expectedPin), target: pageKey(c.target),
+        ...(comparison && { comparison: { fromCaptureId: requireUuid(comparison.fromCaptureId), toCaptureId: requireUuid(comparison.toCaptureId) } }) }; break;
+    }
+    case "cues":
+      exact(c, ["kind", "expectedPin", "cues"]); command = { kind: c.kind, expectedPin: expectation(c.expectedPin), cues: cues(c.cues) }; break;
+    case "undo": {
+      exact(c, ["kind", "originalRevision", "originalMutationId", "originalCommand"]);
+      const original = requireObject(c.originalCommand);
+      if (original.kind === "undo") throw invalid();
+      const parsed = parsePageOperation({ ...r, command: original }).command;
+      if (parsed.kind === "undo") throw invalid();
+      command = { kind: c.kind, originalRevision: requireRevision(c.originalRevision),
+        originalMutationId: requireUuid(c.originalMutationId), originalCommand: parsed }; break;
+    }
+    default: throw invalid();
+  }
+  return { ...parseBasis(r), clientMutationId: requireUuid(r.clientMutationId), command };
+}
+function parseBasis(r: Record<string, unknown>): PageBasis {
+  return { occurrenceId: requireUuid(r.occurrenceId), expectedRevision: requireRevision(r.expectedRevision),
+    expectedDigest: digest(r.expectedDigest), ...(r.writeSessionId !== undefined && { writeSessionId: requireUuid(r.writeSessionId) }) };
+}
+export function parsePageCompare(value: unknown): PageBasis & { target: ResearchPageKey } {
+  const r = exact(value, ["occurrenceId", "expectedRevision", "expectedDigest", "target"], ["writeSessionId"]);
+  return { ...parseBasis(r), target: pageKey(r.target) };
+}
+
+export type PageCaptureCommand =
+  | { kind: "acquire"; commandId: string; url: string; regionIntent: CreateCaptureRequest["regionIntent"] }
+  | { kind: "refresh"; commandId: string; captureId: string; expectedCaptureRowVersion: number }
+  | { kind: "retry"; jobId: string; expectedCaptureRowVersion: number }
+  | { kind: "job" | "preview"; jobId: string };
+export function parsePageCapture(value: unknown, route: string): PageBasis & { command: PageCaptureCommand } {
+  const r = exact(value, ["occurrenceId", "expectedRevision", "expectedDigest", "command"], ["writeSessionId"]);
+  const c = requireObject(r.command);
+  let command: PageCaptureCommand;
+  if (route === "acquire" && c.kind === "acquire") {
+    exact(c, ["kind", "commandId", "url", "regionIntent"]);
+    if (typeof c.url !== "string" || c.url.length > 8192) throw invalid();
+    const region = requireObject(c.regionIntent);
+    let regionIntent: CreateCaptureRequest["regionIntent"];
+    if (region.kind === "full_viewport") {
+      exact(region, ["kind"]); regionIntent = { kind: "full_viewport" };
+    } else if (region.kind === "rectangle") {
+      exact(region, ["kind", "x", "y", "width", "height"]);
+      regionIntent = { kind: "rectangle", x: requireRevision(region.x), y: requireRevision(region.y),
+        width: positive(region.width), height: positive(region.height) };
+    } else if (region.kind === "passage") {
+      exact(region, ["kind", "exact"], ["prefix", "suffix"]);
+      if (typeof region.exact !== "string" || !region.exact.trim() || region.exact.length > 4096 ||
+          region.prefix !== undefined && typeof region.prefix !== "string" ||
+          region.suffix !== undefined && typeof region.suffix !== "string") throw invalid();
+      regionIntent = { kind: "passage", exact: region.exact,
+        ...(typeof region.prefix === "string" && { prefix: region.prefix }),
+        ...(typeof region.suffix === "string" && { suffix: region.suffix }) };
+    } else throw invalid();
+    command = { kind: "acquire", commandId: requireUuid(c.commandId), url: c.url, regionIntent };
+  } else if (route === "acquire" && c.kind === "refresh") {
+    exact(c, ["kind", "commandId", "captureId", "expectedCaptureRowVersion"]);
+    command = { kind: "refresh", commandId: requireUuid(c.commandId), captureId: requireUuid(c.captureId),
+      expectedCaptureRowVersion: positive(c.expectedCaptureRowVersion) };
+  } else if (route === "acquire" && c.kind === "retry") {
+    exact(c, ["kind", "jobId", "expectedCaptureRowVersion"]);
+    command = { kind: "retry", jobId: requireUuid(c.jobId), expectedCaptureRowVersion: positive(c.expectedCaptureRowVersion) };
+  } else if ((route === "job" || route === "preview") && c.kind === route) {
+    exact(c, ["kind", "jobId"]); command = { kind: route, jobId: requireUuid(c.jobId) };
+  } else throw invalid();
+  return { ...parseBasis(r), command };
+}
+
+/** Traverse every actual visual payload, including parked/stashed copies, for the shared write guard. */
+function protectedPages(document: unknown): Map<string, unknown[]> {
+  const found = new Map<string, unknown[]>();
+  function visit(value: unknown) {
+    if (Array.isArray(value)) { value.forEach(visit); return; }
+    if (!value || typeof value !== "object") return;
+    const object = value as Record<string, unknown>;
+    if (object.kind === "visual" && typeof object.payloadId === "string") {
+      const p = object as unknown as Visual;
+      if (selected(p)) {
+        const list = found.get(p.payloadId) ?? [];
+        list.push({ source: p.source, pagePin: p.pagePin, pageCues: p.pageCues, pageFraming: p.pageFraming });
+        found.set(p.payloadId, list);
+      }
+    }
+    Object.values(object).forEach(visit);
+  }
+  visit(document);
+  return found;
+}
+function selected(p: Visual) {
+  return p.source?.kind === "research_page_revision" || p.source?.kind === "capture_revision" && p.source.identity !== undefined;
+}
+/** Generic writes may delete or move an existing exact occurrence, never introduce or edit protected Page intent. */
+export function assertPageWrites(previous: unknown, next: unknown) {
+  const old = previous ? protectedPages(previous) : new Map<string, unknown[]>();
+  function rejectDowngrade(value: unknown): void {
+    if (Array.isArray(value)) { value.forEach(rejectDowngrade); return; }
+    if (!value || typeof value !== "object") return;
+    const record = value as Record<string, unknown>;
+    if (record.kind === "visual" && typeof record.payloadId === "string" && old.has(record.payloadId)) {
+      const p = record as unknown as Visual;
+      if (p.source?.kind === "capture_revision" && !p.source.identity)
+        throw new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
+    }
+    Object.values(record).forEach(rejectDowngrade);
+  }
+  rejectDowngrade(next);
+  for (const [id, values] of protectedPages(next)) {
+    const candidates = [...old.get(id) ?? []];
+    for (const value of values) {
+      const index = candidates.findIndex(candidate => isDeepStrictEqual(candidate, value));
+      if (index === -1) throw new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
+      candidates.splice(index, 1);
+    }
+  }
+}
+
+/** Commands only address actual active visual owners, not projected or parked duplicates. */
+export function pageOccurrence(document: ScriptDocumentV2, id: string): Occurrence {
+  const found: Occurrence[] = [];
+  function add(payload: Visual, owners: Owner[], row?: NarrationBlockV2, start?: number, end?: number) {
+    if (payload.payloadId === id) found.push({ payload, owners, row, start, end });
+  }
+  for (const row of document.activeDraft.blocks) {
+    if (row.type === "visual_only") {
+      add(row.payload, [row]);
+      for (const child of row.additionalVisuals ?? []) add(child.payload, [row]);
+    } else if (row.type === "narration") {
+      const seq = row.primaryVisualSequence;
+      if (seq) {
+        const slots = seq.slots;
+        const boundary = (index: number): number | undefined => {
+          const slot = slots[index];
+          if (!slot) return spokenTokensV2(row).length;
+          if (slot.kind === "return") {
+            if (!slot.inpoint) return undefined;
+            const index = spokenTokensV2(row).findIndex(t => t.id === slot.inpoint?.tokenId);
+            return index < 0 ? undefined : index + (slot.inpoint.affinity === "after" ? 1 : 0);
+          }
+          const b = slot.boundaryBefore;
+          if (b.kind === "row_start") return 0;
+          if (b.kind !== "spoken_word" && b.kind !== "audible_word_end") return undefined;
+          const n = spokenTokensV2(row).findIndex(t => t.id === b.anchor.tokenId);
+          return n < 0 ? undefined : n + (b.kind === "audible_word_end" ? 1 : 0);
+        };
+        slots.forEach((slot, i) => {
+          if (slot.kind === "content" && slot.payload.kind === "visual")
+            add(slot.payload, [row, seq, slot], row, boundary(i), boundary(i + 1));
+        });
+      }
+      // Overlay timing can be media-relative: no guessed cue word interval.
+      for (const event of row.overlayEvents) {
+        const offset = (point: typeof event.timing.start): number | undefined => {
+          if (!point || point.kind !== "word" && point.kind !== "audible_word_end") return undefined;
+          const index = spokenTokensV2(row).findIndex(t => t.id === point.anchor.tokenId);
+          return index < 0 ? undefined : index + (point.kind === "audible_word_end" ? 1 : 0);
+        };
+        add(event.payload, [row, event], row, offset(event.timing.start), offset(event.timing.end));
+      }
+    }
+  }
+  if (found.length !== 1 || (protectedPages(document).get(id)?.length ?? 0) > 1) throw stale();
+  return found[0]!;
+}
+export interface VerifiedPageEvidence {
+  current?: PageRevision;
+  target?: PageRevision;
+  local?: LocalPageCaptureIdentityV2;
+}
+export interface PageAuthoringPort {
+  /** Independent per-principal exact Research raster verification. */
+  readResearch(principal: PrincipalRef, key: ResearchPageKey): Promise<PageRevision>;
+  latestResearch(principal: PrincipalRef, key: ResearchPageKey): Promise<PageRevision>;
+  /** Verify candidate, warning decision and durable protection for this draft reference. */
+  verifyLocal?(principal: PrincipalRef, reference: DraftOccurrenceReference, identity: LocalPageCaptureIdentityV2): Promise<void>;
+  capture?(principal: PrincipalRef, reference: DraftOccurrenceReference, command: PageCaptureCommand): Promise<unknown>;
+  stageLocal(principal: PrincipalRef, reference: DraftOccurrenceReference,
+    operation: PageOperation & { command: Extract<PageCommand, {kind: "insert_local"}> }): Promise<LocalPageCaptureIdentityV2>;
+}
+function verifyRevision(value: unknown, key: ResearchPageKey): PageRevision {
+  let r: PageRevision;
+  try { r = readPageRevision(value); } catch { throw stale(); }
+  if (r.pageId !== key.pageId || r.sourceId !== key.sourceId || r.revision !== key.revision || r.revisionHash !== key.revisionHash) throw stale();
+  return r;
+}
+function checkBasis(head: DocumentView, input: PageBasis) {
+  if (head.revision !== input.expectedRevision || head.digest !== input.expectedDigest) throw stale();
+}
+function checkPin(p: Visual, expected: PinExpectation) {
+  const pin = p.pagePin;
+  if (!pin || pin.revision !== expected.revision || pin.revisionHash !== expected.revisionHash ||
+      pin.placementVersion !== expected.placementVersion || !isDeepStrictEqual(pin.cuedGroupIds, expected.cuedGroupIds)) throw stale();
+  return pin;
+}
+function checkGroups(p: Visual, r: PageRevision) {
+  const group = p.pageFraming?.target;
+  if (group?.kind === "group" && !r.groups.some(g => g.id === group.groupId))
+    throw new ProjectDocumentError("version_conflict", 409, { operationCode: "PAGE_FRAMING_GROUP_MISSING" });
+}
+function bump(owners: Owner[]) {
+  for (const owner of owners) {
+    if (!Number.isSafeInteger(owner.version) || owner.version >= Number.MAX_SAFE_INTEGER) throw stale();
+    owner.version++;
+  }
+}
+function install(p: Visual, source: Visual["source"], framing: PageFramingV2, localSwitch = false) {
+  if ((!localSwitch && selected(p)) || p.pictureKind !== "capture" && p.pictureKind !== "unresolved_visual" && p.pictureKind !== "intentional_placeholder") throw stale();
+  p.source = source;
+  p.pictureKind = "capture";
+  p.audioPolicy = "mute";
+  p.pageFraming = framing;
+  p.framingPolicy ??= "contain";
+  if ("sourceUsage" in p) p.sourceUsage = null;
+  delete p.selectedSourceRange;
+}
+/** Recomputed on the locked head; evidence never comes from the request. */
+export function editPage(document: ScriptDocumentV2, input: PageOperation, evidence: VerifiedPageEvidence,
+  original?: ScriptDocumentV2): ScriptDocumentV2 {
+  const copy = structuredClone(document);
+  const occurrence = pageOccurrence(copy, input.occurrenceId);
+  const p = occurrence.payload;
+  const c = input.command;
+  if ((c.kind === "insert_local" || c.kind === "insert_research") &&
+      (p.researchClip || p.frameBinding || occurrence.owners.some(owner => "researchClip" in owner && owner.researchClip ||
+        "frameBinding" in owner && owner.frameBinding))) throw invalid();
+  if (c.kind === "insert_local") {
+    const local = evidence.local;
+    if (!local || local.projectId !== document.projectId || local.revisionId !== c.revisionId || local.rasterDigest !== c.rasterDigest ||
+      (local.status === "review_required" && (!c.acknowledgeWarnings || !local.useDecisionId))) throw stale();
+    const localSwitch = p.source.kind === "capture_revision" && p.source.identity !== undefined;
+    if (localSwitch && p.source.kind === "capture_revision" && p.source.revisionId === local.revisionId) throw stale();
+    install(p, { kind: "capture_revision", captureId: local.captureId, revisionId: local.revisionId, identity: local }, c.framing, localSwitch);
+  } else if (c.kind === "insert_research") {
+    const target = verifyRevision(evidence.target, c.target);
+    install(p, pageSource(c.target.researchProjectId, target), c.framing);
+    p.pagePin = { schema: "vera.page-placement-pin.v1", placementId: p.payloadId, pageId: target.pageId,
+      revision: target.revision, revisionHash: target.revisionHash, captureId: target.capture.captureId,
+      cuedGroupIds: [], placementVersion: 1 };
+    checkGroups(p, target);
+  } else if (c.kind === "undo") {
+    if (!original || !selected(p)) throw stale();
+    const before = structuredClone(pageOccurrence(original, input.occurrenceId).payload);
+    if (before.source.kind === "capture_revision" && before.source.identity && !isDeepStrictEqual(evidence.local, before.source.identity)) throw stale();
+    if (before.source.kind === "research_page_revision") {
+      const old = verifyRevision(evidence.target, before.source);
+      if (!isDeepStrictEqual(pageSource(before.source.researchProjectId, old), before.source)) throw stale();
+      checkGroups(before, old);
+    }
+    if (p.pagePin && before.pagePin) {
+      if (p.pagePin.placementVersion >= Number.MAX_SAFE_INTEGER) throw stale();
+      before.pagePin = { ...before.pagePin, placementVersion: p.pagePin.placementVersion + 1 };
+    }
+    // Restore only Page-specific fields, not unrelated document changes.
+    for (const key of ["source", "pictureKind", "audioPolicy", "pagePin", "pageCues", "pageFraming", "framingPolicy", "sourceUsage", "selectedSourceRange"] as const) {
+      if (Object.hasOwn(before, key)) Object.assign(p, { [key]: before[key] });
+      else delete p[key];
+    }
+  } else {
+    if (p.source.kind !== "research_page_revision") throw stale();
+    const pin = checkPin(p, c.expectedPin);
+    const current = verifyRevision(evidence.current, p.source);
+    if (!isDeepStrictEqual(pageSource(p.source.researchProjectId, current), p.source)) throw stale();
+    if (c.kind === "apply") {
+      if (c.target.researchProjectId !== p.source.researchProjectId) throw stale();
+      const target = verifyRevision(evidence.target, c.target);
+      const result = applyExactPageRevision(current, target, pin, { kind: "explicit_apply", authorized: true,
+        placementId: p.payloadId, expectedPin: c.expectedPin, toRevision: c.target.revision,
+        toRevisionHash: c.target.revisionHash, comparison: c.comparison });
+      if (!result.ok) throw new ProjectDocumentError("version_conflict", 409, { operationCode: result.reason,
+        ...(result.missingGroupIds && { missingGroupIds: result.missingGroupIds.join(",") }) });
+      p.source = pageSource(p.source.researchProjectId, target);
+      p.pagePin = result.pin;
+      checkGroups(p, target);
+    } else {
+      if (isDeepStrictEqual(p.pageCues ?? [], c.cues)) throw invalid();
+      if (c.cues.length) {
+        if (!occurrence.row || occurrence.start === undefined || occurrence.end === undefined) throw invalid();
+        const plan = planSpotlightCues({ row: occurrence.row, startTokenIndex: occurrence.start,
+          endTokenIndexExclusive: occurrence.end, cues: c.cues, groupIds: current.groups.map(g => g.id), fadeMs: 0 });
+        if (!plan.ok) throw new ProjectDocumentError("invalid_request", 400, { operationCode: plan.code });
+      }
+      if (pin.placementVersion >= Number.MAX_SAFE_INTEGER) throw stale();
+      p.pagePin = advancePageCuePin(pin, current, c.cues);
+      p.pageCues = c.cues;
+    }
+  }
+  bump(occurrence.owners);
+  return copy;
+}
+
+export class PageAuthoringService {
+  constructor(private readonly documents: ProjectDocumentService, private readonly port: PageAuthoringPort,
+    private readonly writeGuard?: PageWriteGuard) {}
+  async capture(projectId: string, principal: PrincipalRef, input: PageBasis & { command: PageCaptureCommand }) {
+    if (!this.port.capture) throw unavailable();
+    const head = await this.documents.getEditableResearchChoiceDocument(projectId, principal, input.writeSessionId);
+    checkBasis(head, input);
+    const p = pageOccurrence(head.document, input.occurrenceId).payload;
+    const result = await this.port.capture(principal, { projectId, kind: "draft_occurrence", resourceId: head.document.id,
+      resourceVersionDigest: head.document.liveContentHash, occurrenceId: p.payloadId }, input.command);
+    checkBasis(await this.documents.getEditableResearchChoiceDocument(projectId, principal, input.writeSessionId), input);
+    return result;
+  }
+  async compare(projectId: string, principal: PrincipalRef, input: PageBasis & { target: ResearchPageKey }) {
+    const head = await this.documents.getEditableResearchChoiceDocument(projectId, principal, input.writeSessionId);
+    checkBasis(head, input);
+    const p = pageOccurrence(head.document, input.occurrenceId).payload;
+    if (p.source.kind !== "research_page_revision" || !p.pagePin ||
+      p.source.researchProjectId !== input.target.researchProjectId ||
+      p.source.pageId !== input.target.pageId || p.source.sourceId !== input.target.sourceId) throw stale();
+    const current = verifyRevision(await this.port.readResearch(principal, p.source), p.source);
+    if (!isDeepStrictEqual(pageSource(p.source.researchProjectId, current), p.source)) throw stale();
+    const target = verifyRevision(await this.port.readResearch(principal, input.target), input.target);
+    checkBasis(await this.documents.getEditableResearchChoiceDocument(projectId, principal, input.writeSessionId), input);
+    return { occurrenceId: p.payloadId, revision: head.revision, digest: head.digest, pin: p.pagePin,
+      current: pageSource(p.source.researchProjectId, current), target: pageSource(input.target.researchProjectId, target),
+      missingGroupIds: p.pagePin.cuedGroupIds.filter(id => !target.groups.some(g => g.id === id)) };
+  }
+  async apply(projectId: string, principal: PrincipalRef, input: PageOperation) {
+    const replay = await this.documents.getPageReplay(projectId, principal, input);
+    if (replay) return replay;
+    const head = await this.documents.getEditableResearchChoiceDocument(projectId, principal, input.writeSessionId);
+    if (head.revision !== input.expectedRevision || head.digest !== input.expectedDigest) {
+      const concurrentReplay = await this.documents.getPageReplay(projectId, principal, input);
+      if (concurrentReplay) return concurrentReplay;
+      throw stale();
+    }
+    const p = pageOccurrence(head.document, input.occurrenceId).payload;
+    const c = input.command;
+    const evidence: VerifiedPageEvidence = {};
+    if (c.kind === "insert_research") {
+      evidence.target = verifyRevision(await this.port.latestResearch(principal, c.target), c.target);
+    } else if (c.kind === "insert_local") {
+      if (p.source.kind === "research_page_revision") throw stale();
+      evidence.local = await this.port.stageLocal(principal, { kind: "draft_occurrence", projectId,
+        resourceId: head.document.id, resourceVersionDigest: head.document.liveContentHash, occurrenceId: p.payloadId },
+        { ...input, command: c });
+    } else if (c.kind === "apply" || c.kind === "cues") {
+      if (p.source.kind !== "research_page_revision") throw stale();
+      checkPin(p, c.expectedPin);
+      evidence.current = verifyRevision(await this.port.readResearch(principal, p.source), p.source);
+      if (c.kind === "apply") {
+        if (c.target.researchProjectId !== p.source.researchProjectId || c.target.pageId !== p.source.pageId ||
+          c.target.sourceId !== p.source.sourceId) throw stale();
+        evidence.target = verifyRevision(await this.port.readResearch(principal, c.target), c.target);
+      }
+    } else if (c.kind === "undo") {
+      if (c.originalRevision + 1 !== head.revision) throw stale();
+      const original = await this.documents.getDocumentRevision(projectId, principal, c.originalRevision);
+      const before = pageOccurrence(original.document, input.occurrenceId).payload;
+      if (before.source.kind === "research_page_revision") {
+        evidence.target = verifyRevision(await this.port.readResearch(principal, before.source), before.source);
+      } else if (before.source.kind === "capture_revision" && before.source.identity) {
+        if (!this.port.verifyLocal) throw unavailable();
+        await this.port.verifyLocal(principal, { projectId, kind: "draft_occurrence", resourceId: original.document.id,
+          resourceVersionDigest: original.document.liveContentHash, occurrenceId: before.payloadId }, before.source.identity);
+        evidence.local = before.source.identity;
+      }
+    }
+    return await this.documents.applyPageOperation(projectId, principal, input, evidence, this.writeGuard);
+  }
+}
