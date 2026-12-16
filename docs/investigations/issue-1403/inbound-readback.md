@@ -68,10 +68,12 @@ further edits, including a split passage. It never creates a card on its own.
 A new completed review replaces the list, including with an empty list.
 Previewing answers leaves it alone.
 
-For outbound review, keep the original `--script` and `--dependencies` frozen.
-Run the same comparison with `--outbound` and pass `--latest-script` on refresh
-to compare those cards with the current script. In TypeScript, use
-`buildOutboundReviewCards(opened, latestDocument)`. Affected cards supply
+For outbound review, pass the script shown at opening and the latest script
+to `flagNewerScriptRows(cards, openedDocument, latestDocument)`. This returns
+fresh cards with the original selections, IDs and block reasons. The original
+plan stays frozen. The initial card builder also accepts a later document as
+its second argument. In Python, pass `latest_document` to `outbound_cards`.
+Affected cards supply
 `newerRows`, the badge “Newer script version available” and the action
 “Update row”. Continuing uses the frozen version. The caller can refresh
 the indicated rows explicitly. This comparison never runs a timeline update.

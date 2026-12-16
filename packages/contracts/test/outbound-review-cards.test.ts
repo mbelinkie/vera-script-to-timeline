@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  buildOutboundReviewCards,
+  buildOutboundReviewCards, flagNewerScriptRows,
   type OutboundReviewInput,
 } from "../src/outbound-review-cards.js";
 
@@ -95,6 +95,22 @@ describe("outbound review — complete saved #137 examples", () => {
     expect(buildOutboundReviewCards(input, opened.currentDocument)).toEqual(buildOutboundReviewCards(input));
     expect(input).toEqual(opened);
     expect(() => buildOutboundReviewCards(input, { ...latest, id: "different" })).toThrow(/another project/);
+  });
+
+  it("refreshes an already selected review without resetting skips or block reasons", () => {
+    const cards = [
+      { id: "a", rows: ["r1"], disposition: "skipped" },
+      { id: "b", rows: ["r2"], disposition: "blocked", blockedReason: "offline" },
+    ];
+    const opened = doc("r1", "r2");
+    const latest = structuredClone(opened);
+    latest.activeDraft.blocks[0]!.text = "New wording";
+    const marked = flagNewerScriptRows(cards, opened, latest);
+    expect(marked[0]).toMatchObject({ ...cards[0], action: "Update row", newerRows: ["r1"] });
+    expect(marked[1]).toEqual(cards[1]);
+    expect(flagNewerScriptRows(marked, latest, latest)).toEqual(cards);
+    expect(marked[0]?.badge).toBe("Newer script version available");
+    expect(cards[0]).not.toHaveProperty("action");
   });
 
   it("keeps the badge on the affected music owner across a multi-card review", () => {

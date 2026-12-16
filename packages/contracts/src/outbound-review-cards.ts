@@ -49,13 +49,16 @@ export interface OutboundReviewInput {
   readonly currentManifest: ManifestSnapshot;
 }
 
-export interface OutboundReviewCard {
-  rows: string[];
-  kinds: string[];
-  disposition: "selected";
+interface VersionNotice {
   newerRows?: string[];
   badge?: "Newer script version available";
   action?: "Update row";
+}
+
+export interface OutboundReviewCard extends VersionNotice {
+  rows: string[];
+  kinds: string[];
+  disposition: "selected";
 }
 
 export interface OutboundReviewResult {
@@ -255,6 +258,27 @@ function newerRows(opened: DocumentSnapshot, latest: DocumentSnapshot): Set<stri
   return changed;
 }
 
+/** Refresh existing S05 cards without rebuilding their IDs, dispositions or frozen plan. */
+export function flagNewerScriptRows<T extends { readonly rows: readonly string[] }>(
+  cards: readonly T[], opened: DocumentSnapshot, latest: DocumentSnapshot,
+): (T & VersionNotice)[] {
+  const changed = newerRows(opened, latest);
+  return cards.map(card => {
+    const entry: T & VersionNotice = { ...card };
+    const affected = card.rows.filter(row => changed.has(row));
+    if (affected.length) {
+      entry.newerRows = affected;
+      entry.badge = "Newer script version available";
+      entry.action = "Update row";
+    } else {
+      delete entry.newerRows;
+      delete entry.badge;
+      delete entry.action;
+    }
+    return entry;
+  });
+}
+
 export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: DocumentSnapshot): OutboundReviewResult {
   const { baselineDocument, currentDocument, baselineManifest, currentManifest } = input;
   const before = rowIds(baselineDocument);
@@ -313,16 +337,8 @@ export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: Do
   const order = presentationOrder(baselineDocument, currentDocument);
   const rank = (entry: OutboundReviewCard) => Math.min(...entry.rows.map((row) => order.get(row)!));
   cards.sort((a, b) => rank(a) - rank(b));
-  if (latest) {
-    const newer = newerRows(currentDocument, latest);
-    for (const entry of cards) {
-      const affected = entry.rows.filter(row => newer.has(row));
-      if (affected.length) {
-        entry.newerRows = affected;
-        entry.badge = "Newer script version available";
-        entry.action = "Update row";
-      }
-    }
-  }
-  return { cards, counts: { selected: cards.length, skipped: 0, blocked: 0 } };
+  return {
+    cards: latest ? flagNewerScriptRows(cards, currentDocument, latest) : cards,
+    counts: { selected: cards.length, skipped: 0, blocked: 0 },
+  };
 }
