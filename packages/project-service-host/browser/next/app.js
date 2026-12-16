@@ -107,6 +107,11 @@ async function start() {
     await settled;
     status.textContent = "";
     frame.dataset.state = "ready";
+    // Keep unsaved typing from being lost to a reload or a closed tab.
+    addEventListener("beforeunload", event => {
+      const state = edits.state();
+      if (state && (state.save !== "saved" || (state.restoreLocked && !state.restoreVerified))) event.preventDefault();
+    });
   } catch {
     failProject();
   }
