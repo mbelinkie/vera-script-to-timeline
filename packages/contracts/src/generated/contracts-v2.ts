@@ -936,6 +936,7 @@ export interface SectionBlock {
 }
 export interface ResolveCutV2 {
   narrationFrames?: number;
+  narrationSourceStartFrame?: number;
   clips: ResolveClipV2[];
   fulfilsRequest?: boolean;
 }

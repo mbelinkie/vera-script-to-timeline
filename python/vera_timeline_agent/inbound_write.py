@@ -45,7 +45,13 @@ def _cut(saved: Json, start: int, seen: Json, history: Json, kinds: Json) -> Jso
         if key in history.get("framing", {}):
             item["framing"] = history["framing"][key]["after"]
         if kinds[before["eventId"]] == "narration":
-            if item["durationFrames"] != before["durationFrames"]:
+            # A head trim moves the source in point as well as the length.
+            # Keep both, or the build would replay the cut head.
+            head = item.get("sourceStartFrame")
+            if head is not None and head != before.get("sourceStartFrame", 0):
+                cut["narrationSourceStartFrame"] = head
+                cut["narrationFrames"] = item["durationFrames"]
+            elif item["durationFrames"] != before["durationFrames"]:
                 cut["narrationFrames"] = item["durationFrames"]
         else:
             clips.append(_clip(item, start))
@@ -64,16 +70,20 @@ def _insert(blocks: list[Json], passage: list[Json], start: int, starts: Json) -
     blocks[index:index] = passage
 
 
-def _wordless(case: Json, entry: Json) -> Json:
-    item = entry["item"]
+def _wordless(case: Json, entries: list[Json]) -> Json:
+    # Linked picture and sound in one gap are one new row with every clip.
+    items = [e["item"] for e in entries]
+    first = min(items, key=lambda i: (i["startFrame"], i["resolveItemId"]))
+    start = first["startFrame"]
+    end = max(i["startFrame"] + i["durationFrames"] for i in items)
     # The abbreviated harbour fixtures use a 24 fps spine.
     rate = (
         case["baselineManifest"]
         .get("timeline", {})
         .get("frameRate", {"numerator": 24, "denominator": 1})
     )
-    duration = Fraction(item["durationFrames"] * rate["denominator"], rate["numerator"])
-    identity = f"{case['currentDocument']['id']}:{item['resolveItemId']}"
+    duration = Fraction((end - start) * rate["denominator"], rate["numerator"])
+    identity = f"{case['currentDocument']['id']}:{first['resolveItemId']}"
     return {
         "type": "visual_only",
         "id": str(uuid5(NAMESPACE_URL, identity)),
@@ -84,7 +94,7 @@ def _wordless(case: Json, entry: Json) -> Json:
             "pictureKind": "intentional_placeholder",
             "source": {
                 "kind": "intentional_placeholder",
-                "text": item.get("name") or "Resolve clip",
+                "text": first.get("name") or "Resolve clip",
             },
             "audioPolicy": "mute",
             "framingPolicy": "contain",
@@ -93,8 +103,27 @@ def _wordless(case: Json, entry: Json) -> Json:
             "kind": "visual_only",
             "durationOverrideMs": int(duration * 1000),
         },
-        "resolveCut": {"clips": [_clip(item, item["startFrame"])]},
+        "resolveCut": {"clips": [_clip(item, start) for item in items]},
     }
+
+
+def _removed_beds(case: Json, rows: list[str], seen: Json) -> set[str]:
+    """Authored music spans whose native bed left Resolve with these rows."""
+    ids = {
+        i["eventId"]: i["resolveItemId"]
+        for r in case["baselineMap"]["rows"]
+        for i in r["items"]
+    }
+    gone = set()
+    for e in case["baselineManifest"]["events"]:
+        if e["kind"] != "music" or "music" not in e:
+            continue
+        if e["provenance"]["blockId"] not in rows:
+            continue
+        now = seen.get(ids.get(e["eventId"], ""))
+        if now is None or "removed" in now.get("status", ()):
+            gone.add(e["music"]["spanId"])
+    return gone
 
 
 def reconcile_script(
@@ -127,26 +156,50 @@ def reconcile_script(
     structural = False
     for card in writes:
         keys = card["rows"]
-        if card["kinds"] == ["new-row"]:
-            entry = next(e for e in changes["added"] if e["owner"] == keys[0])
-            block = _wordless(case, entry)
-            start = entry["item"]["startFrame"]
+        card_kinds = set(card["kinds"])
+        if card_kinds == {"new-row"}:
+            entries = [e for e in changes["added"] if e["owner"] == keys[0]]
+            block = _wordless(case, entries)
+            start = min(e["item"]["startFrame"] for e in entries)
             _insert(blocks, [block], start, starts)
             starts[block["id"]] = start
             structural = True
             continue
-        if card["kinds"] in (["rows-removed"], ["rows-moved"]):
-            passage = [b for b in blocks if b["id"] in keys]
+        if card_kinds - {
+            "row-edited",
+            "inside",
+            "merge",
+            "music",
+            "rows-moved",
+            "rows-removed",
+        }:
+            raise ValueError("Unsupported inbound change")
+        if "rows-removed" in card_kinds:
             blocks[:] = [b for b in blocks if b["id"] not in keys]
             structural = True
-            if "rows-removed" in card["kinds"]:
-                continue
+            # A bed the editor deleted with its row goes with the row.
+            if "rowAudioSpans" in document:
+                gone = _removed_beds(case, keys, seen)
+                document["rowAudioSpans"] = [
+                    s for s in document["rowAudioSpans"] if s["id"] not in gone
+                ]
+            continue
+        if "rows-moved" in card_kinds:
+            current = {b["id"]: b for b in blocks}
+            # A row the script deleted is restored from the baseline.
+            passage = [current.get(k) or deepcopy(baseline[k]) for k in keys]
+            blocks[:] = [b for b in blocks if b["id"] not in keys]
+            structural = True
             _insert(blocks, passage, starts[keys[0]], starts)
-        elif set(card["kinds"]) - {"row-edited", "inside", "merge", "music"}:
-            raise ValueError("Unsupported inbound change")
         for key in card["rows"]:
-            index = next(i for i, b in enumerate(blocks) if b["id"] == key)
-            if card["decision"] == "Accept Resolve" and card["state"].startswith(
+            index = next((i for i, b in enumerate(blocks) if b["id"] == key), None)
+            if index is None:
+                # The script deleted the row the editor changed. Accepting
+                # Resolve restores it from the frozen baseline in place.
+                _insert(blocks, [deepcopy(baseline[key])], starts[key], starts)
+                structural = True
+                index = next(i for i, b in enumerate(blocks) if b["id"] == key)
+            elif card["decision"] == "Accept Resolve" and card["state"].startswith(
                 "both_"
             ):
                 blocks[index] = deepcopy(baseline[key])

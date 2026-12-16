@@ -23,7 +23,8 @@ def test_initial(path: Path) -> None:
     assert not judge_inbound(
         json.loads(path.with_name("design.json").read_text())["inbound"], cards
     )
-    assert not review["canReconcile"]
+    # Blocked cards never hold Reconcile back; I01 has only a Blocked card.
+    assert review["canReconcile"] == all(c["blocked"] for c in cards)
     for card in cards:
         if card["blocked"]:
             assert card["blockedReason"] and not card["choices"]
