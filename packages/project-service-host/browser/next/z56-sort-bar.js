@@ -1,4 +1,4 @@
-// DF-56 slice 2: detached, lifted chrome. Mounting and navigation belong to
+// DF-56: detached, lifted chrome. Mounting and navigation belong to
 // the region lifecycle; this renderer has no event handlers or network calls.
 import * as normalToolbar from "./z56-sort-toolbar-sorting.generated.js";
 import * as pendingToolbar from "./z56-sort-toolbar-sorting-pending.generated.js";
@@ -48,6 +48,13 @@ export function renderSortToolbar(document, viewport, delta) {
     "0.6:data-odiscard": "1",
     "0.6.0:text": "Discard all",
   });
+  if (delta?.live) {
+    root.setAttribute("data-z56-live", "");
+    for (const [marker, enabled] of [["data-omoveto", delta.canMove], ["data-oundo", delta.canUndo],
+      ["data-odiscard", delta.canDiscard], ["data-ostashsel", false]]) {
+      root.querySelector("[" + marker + "]").setAttribute("aria-disabled", String(!enabled));
+    }
+  }
   root.id = "next-sort-toolbar";
   return root;
 }

@@ -79,7 +79,7 @@ export function createEdits({ document, status, remount }) {
   }
   const notify = () => {
     const state = writer?.read();
-    // The failed-save look belongs to DF-61; until then the page's live status says it.
+    // Preserve the writer's explanation independently of the header status.
     if (state) status.textContent = state.message;
     for (const listener of listeners) listener(state);
   };
@@ -122,6 +122,12 @@ export function createEdits({ document, status, remount }) {
     attach(next) { receiptSequence += 1; writer = next; notify(); },
     get writable() { return !!writer && writer.read().writable; },
     state: () => writer?.read(),
+    retrySave() {
+      const owner = writer;
+      const state = owner?.read();
+      if (state?.save !== "failed" || state.writable !== true) return Promise.resolve();
+      return owner.retry();
+    },
     captureSelection: target => writer?.captureSelection(target) ?? Promise.resolve(null),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     subscribeReceipt(listener) { receiptListeners.add(listener); return () => receiptListeners.delete(listener); },
@@ -202,7 +208,7 @@ export function createEdits({ document, status, remount }) {
     async action(command, label, { undoFocus = null, after = null } = {}) {
       if (!writer || writer.read().restoreLocked) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
-      const result = await owner.action(command, label, undoFocus);
+      const result = await owner.action(command, label, undoFocus, after);
       if (owner !== writer) return result;
       if (result.ok) await redraw(after);
       const message = command.kind === "stash_rows" && label.startsWith("Stash ")
@@ -210,6 +216,13 @@ export function createEdits({ document, status, remount }) {
           bundle.id === command.bundleId && bundle.rows?.some(row => command.rowIds.includes(row.id))) ? " as a row." : ".")
         : label + " completed.";
       await actionReceipt(owner, sequence, result, message);
+      return result;
+    },
+    /** DF-57: one verified saved placement, with separate Undo and Redo focus. */
+    async placement(intent, label, { undoFocus = null, after = null } = {}) {
+      if (!edits.writable) return { ok: false };
+      const result = await writer.placement(intent, label, { undoFocus, redoFocus: after });
+      if (result.ok) await redraw(result.focus);
       return result;
     },
     /**

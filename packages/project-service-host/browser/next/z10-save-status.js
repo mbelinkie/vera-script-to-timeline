@@ -1,0 +1,88 @@
+import * as retryTemplate from "./z10-sync-retry.generated.js";
+
+// DF-61: project the writer's acknowledged state, not its last message or
+// revision number. A receipt-only fallback is presentation, never authority.
+export function savePresentation(state, fallback = "") {
+  if (!state) return { label: fallback, tone: fallback ? "saved" : "none", retry: false };
+  switch (state.save) {
+    case "saved": return { label: "Saved", tone: "saved", retry: false };
+    case "saving": return { label: "Saving…", tone: "saving", retry: false };
+    case "failed": return { label: "Sync failed", tone: "failed", retry: state.writable === true };
+    case "conflict":
+    case "uncertain": return { label: "Sync failed", tone: "failed", retry: false };
+    default: return { label: "", tone: "none", retry: false };
+  }
+}
+
+// The status subtree is already lifted in the row. Only the retry control is
+// an additional lift; attach it beside the status, never replace the header.
+export function createSaveStatus(edits, fallback) {
+  let attachment, disposed = false, retrying = false;
+  function removeRetry(keepFocus = false) {
+    const retry = attachment?.retry;
+    if (!retry) return;
+    const { row, status } = attachment;
+    const transfer = keepFocus && row.ownerDocument.activeElement === retry.button;
+    retry.button.removeEventListener("click", retry.activate);
+    retry.button.remove();
+    attachment.retry = undefined;
+    if (transfer) {
+      attachment.restoreRetryFocus = true;
+      status.setAttribute("tabindex", "-1");
+      status.focus({ preventScroll: true });
+    }
+  }
+  function detach() {
+    removeRetry();
+    attachment = undefined;
+  }
+  function update() {
+    if (disposed || !attachment) return;
+    const { row, viewport, status, label, group, wrap } = attachment;
+    const current = savePresentation(edits.state(), fallback);
+    if (label.textContent !== current.label) label.textContent = current.label;
+    if (wrap.getAttribute("data-save-tone") !== current.tone) wrap.setAttribute("data-save-tone", current.tone);
+    if (!current.retry) {
+      removeRetry(true);
+      if (current.tone === "saved") attachment.restoreRetryFocus = false;
+      return;
+    }
+    if (attachment.retry) return;
+    const button = retryTemplate.instantiate(row.ownerDocument, viewport, {
+      "0:data-sync-retry": "1", "0.0:text": "Try again",
+    });
+    async function activate() {
+      if (disposed || retrying || attachment?.retry?.button !== button ||
+          !savePresentation(edits.state(), fallback).retry) return;
+      retrying = true;
+      try { await edits.retrySave(); }
+      finally { retrying = false; }
+    }
+    button.addEventListener("click", activate);
+    attachment.retry = { button, activate };
+    // The approved button is a sibling immediately after the status wrapper.
+    group.insertBefore(button, row.querySelector("[data-pres]") ?? row.querySelector("[data-chip-pad]"));
+    if (attachment.restoreRetryFocus && row.ownerDocument.activeElement === status) {
+      button.focus({ preventScroll: true });
+    }
+    attachment.restoreRetryFocus = false;
+  }
+  const unsubscribe = edits.subscribe(update);
+  return {
+    attach(row, viewport) {
+      if (disposed) return;
+      detach();
+      const status = row.querySelector("[data-sync]");
+      attachment = { row, viewport, status, label: status.querySelector("span"),
+        wrap: status.parentNode, group: row.querySelector("[data-topstatus]") };
+      update();
+    },
+    detach,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      detach();
+      unsubscribe();
+    },
+  };
+}
