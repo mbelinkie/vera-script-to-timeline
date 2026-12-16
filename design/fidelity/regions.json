@@ -4104,7 +4104,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-block=\"1c101240-9434-5ef3-93ec-34b36bcfc578\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])"
       },
-      "note": "Viewer reference shape; no query may impersonate an authorized viewer. Explicitly unreachable in the enrolled default seed."
+      "note": "Viewer reference shape; requires the separate enrolled account with actual Viewer membership and the same first saved still occurrence. Unreachable in the enrolled default seed; both-size evidence pending."
     },
     {
       "id": "s03.dfz-z32-unpicked.default",

@@ -572,6 +572,15 @@ test("Viewer fixture routes only opted-in exact states and authenticates the sav
   assert.equal(needsViewer({ ...region, id: "s03.dfz-z35-addzone.role-viewer" }), true);
   assert.equal(needsViewer({ ...region, id: "s03.dfz-z20-row-frame.role-viewer" }), false);
   assert.equal(needsViewer({ ...region, state: "s03.default" }), false);
+  const still = { id: "s03.dfz-z32-still.role-viewer", state: "s03.role-viewer" };
+  assert.equal(needsViewer(still), true);
+  for (const state of [undefined, null, "s03.default", "s03.selected-words-role-viewer"]) {
+    assert.equal(needsViewer({ ...still, state }), false);
+  }
+  for (const id of ["s03.dfz-z32-still.default", "s03.dfz-z32-still.extra.role-viewer",
+    "s03.dfz-z32-unpicked.role-viewer", "s03.dfz-z32-hold.role-viewer"]) {
+    assert.equal(needsViewer({ ...still, id }), false);
+  }
   const selectionViewer = { id: "s03.dfz-z51-selection.role-viewer", state: "s03.selected-words-role-viewer" };
   const selectionInvalid = { id: "s03.dfz-z51-selection.invalid.role-viewer", state: "s03.selected-words-invalid" };
   assert.equal(needsViewer(selectionViewer), true);
