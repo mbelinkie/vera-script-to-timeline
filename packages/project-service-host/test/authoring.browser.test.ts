@@ -2810,6 +2810,8 @@ describe("browser authoring over the local project service", () => {
         await expect.poll(async () => (await read()).saved?.groups.at(-1)?.off?.ref.tokenId, { timeout: 30_000 }).toBe(tokens.at(-1)!.id);
         await editor.getByRole("button", { name: "Increase fade out" }).click();
         await expect.poll(async () => (await read()).saved?.groups.at(-1)?.fadeOutSeconds, { timeout: 30_000 }).toBe(.4);
+        // The document can be saved before the editor refreshes. Unlike click(), press() doesn't wait for enabled.
+        await expect.poll(() => end.isEnabled(), { timeout: 30_000 }).toBe(true);
         await end.press("ArrowRight");
         await expect.poll(async () => (await read()).saved?.groups.at(-1)?.off, { timeout: 30_000 }).toBeUndefined();
         const firstItem = lane.locator(`[data-item-id="${group.id}"]`);
