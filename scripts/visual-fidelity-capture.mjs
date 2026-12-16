@@ -366,13 +366,19 @@ export async function collectStructure(page, selector) {
         .join("")
         .replace(/\s+/g, " ")
         .trim();
+      // A closed select's options have no layout box, so their rectangle is all
+      // zeros and "relative to the region" would only record where the region
+      // sits on its page, which differs between the design and the app.
+      const select = element.closest("select");
+      const boxless = select !== null && select !== element && element.getClientRects().length === 0;
       elements.push({
         path: trail,
         tag: element.tagName.toLowerCase(),
         role: element.getAttribute("role") ?? "",
         text,
         aria,
-        box: { x: round(rect.x - origin.x), y: round(rect.y - origin.y), width: round(rect.width), height: round(rect.height) },
+        box: boxless ? { x: 0, y: 0, width: 0, height: 0 } :
+          { x: round(rect.x - origin.x), y: round(rect.y - origin.y), width: round(rect.width), height: round(rect.height) },
         // Embedded pictures become fresh blob: URLs on every load; their pixels are compared at level 2.
         style: Object.fromEntries(properties.map((property) => [property,
           style.getPropertyValue(property).replace(/blob:[^")]+/g, "blob:")])),
@@ -727,13 +733,13 @@ export function evidenceImages(source, candidate) {
 }
 
 /** Compare two captures of the same region at all three levels. */
-export function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], sizes = [], exactWidths = [], limits = [] } = {}) {
+export function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], sizes = [], exactWidths = [], limits = [], omitDesignOptions = [] } = {}) {
   const leftPng = rectangles.length ? maskRectangles(left.base.png, rectangles) : left.base.png;
   const rightPng = rectangles.length ? maskRectangles(right.base.png, rectangles) : right.base.png;
   const pixels = compareRgba(leftPng, rightPng, { sizes, rectangles });
   const maskLimits = checkMaskLimits(left.base.png, right.base.png, limits, { acceptedSize: pixels.acceptedSize });
   const structure = left.base.structure && right.base.structure ?
-    compareStructure(left.base.structure, right.base.structure, { ignoreProperties, exactWidths }) :
+    compareStructure(left.base.structure, right.base.structure, { ignoreProperties, exactWidths, omitDesignOptions }) :
     { match: false, differenceCount: 1, differences: [{ property: "region root", design: Boolean(left.base.structure), app: Boolean(right.base.structure) }] };
   const routes = (left.routes ?? []).map((route, index) => {
     const other = right.routes?.[index];
