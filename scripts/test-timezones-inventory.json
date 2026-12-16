@@ -268,7 +268,12 @@
       "test/youtube-timeline.browser.test.ts",
       "test/youtube-trim-impact.test.ts",
       "test/youtube-viewport-model.test.ts",
-      "test/youtube-viewport.browser.test.ts"
+      "test/youtube-viewport.browser.test.ts",
+      "test/countdown-authoring.test.ts",
+      "test/countdown-sequence.test.ts",
+      "test/countdown-settings.browser.test.ts",
+      "test/countdown-settings.test.ts",
+      "test/countdown-store.test.ts"
     ],
     "public-page-capture": [
       "test/acceptance.test.ts",
