@@ -1,4 +1,5 @@
-import { assertPageWrites, editPage, pageOccurrence, type PageOperation, type VerifiedPageEvidence } from "./page-authoring.js";
+import { isDeepStrictEqual } from "node:util";
+import { assertPageWrites, editPage, pageOccurrence, pageRestorationState, pageWriteRestorations, type PageOperation, type VerifiedPageEvidence } from "./page-authoring.js";
 import { randomUUID } from "node:crypto";
 
 import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
@@ -913,6 +914,51 @@ export class ProjectDocumentService {
     }
   }
 
+  /** The most recent actual occurrence, including an unselected or parked
+   * owner, is authoritative. Never skip an incompatible state for an older pin. */
+  private async lastSavedPageState(db: SqlClient, projectId: string, documentId: string,
+    beforeRevision: number, payloadId: string): Promise<unknown> {
+    let before = beforeRevision;
+    for (;;) {
+      const result = await db.query<RevisionRow>(
+        "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+          " WHERE r.project_id=$1 AND r.document_id=$2 AND r.revision < $3" +
+          " AND strpos(lower(r.document_json), $4) > 0 ORDER BY r.revision DESC LIMIT 16",
+        [projectId, documentId, before, payloadId.toLowerCase()],
+      );
+      for (const row of result.rows) {
+        const saved = verifiedRevision(projectId, row);
+        const state = pageRestorationState(saved.document, payloadId);
+        if (state !== undefined) return state;
+        before = saved.revision;
+      }
+      if (result.rows.length < 16) return undefined;
+    }
+  }
+
+  private async verifyPageRestorations(db: SqlClient, projectId: string, saved: ScriptDocumentV2,
+    revision: number, restorations: Map<string, unknown>): Promise<void> {
+    for (const [id, proposed] of restorations) {
+      const current = pageRestorationState(saved, id);
+      const authoritative = current === undefined
+        ? await this.lastSavedPageState(db, projectId, saved.id, revision, id) : current;
+      if (!isDeepStrictEqual(authoritative, proposed))
+        throw new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
+    }
+  }
+
+  /** Live ingress is already authorized and serialized by collaboration.
+   * For a pending deletion the locked saved head itself is the proof. */
+  async assertLivePageWrites(db: SqlClient, projectId: string, previous: unknown, next: unknown): Promise<void> {
+    const restorations = pageWriteRestorations(previous, next);
+    if (!restorations.size) return;
+    const basis = await this.readLiveBasis(db, projectId);
+    const proposed = requireObject(next);
+    if (proposed.id !== basis.documentId || proposed.projectId !== projectId)
+      throw new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
+    await this.verifyPageRestorations(db, projectId, basis.document, basis.documentRevision, restorations);
+  }
+
   /** Append a new immutable revision before CAS, all in the caller's authorized transaction. */
   private async appendDocumentHead(
     db: SqlClient, projectId: string, current: HeadRow, previousDocument: ScriptDocumentV2,
@@ -924,7 +970,8 @@ export class ProjectDocumentService {
   ): Promise<MutationReceipt> {
     if (!restore) {
       assertFrozenQuotePinsOnPut(previousDocument, next.document);
-      if (!verifiedPageCommand) assertPageWrites(previousDocument, next.document);
+      if (!verifiedPageCommand) await this.verifyPageRestorations(db, projectId, previousDocument, expected,
+        pageWriteRestorations(previousDocument, next.document));
       if (!trustedPresentationEdit) await assertFrozenYouTubePresentationsOnPut(previousDocument, next.document,
         payloadId => this.lastSavedYouTubeOwner(db, projectId, current.document_id, expected, payloadId));
     }

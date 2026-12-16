@@ -10,8 +10,8 @@ import { ProjectDocumentError, ProjectDocumentInputError, requireObject, require
 import type { DocumentView, ProjectDocumentService, PageWriteGuard } from "./service.js";
 
 type Visual = NarratedVisualPayloadV2 | StandaloneVisualPayloadV2;
-type Owner = { version: number };
-type Occurrence = { payload: Visual; owners: Owner[]; row: NarrationBlockV2 | undefined; start: number | undefined; end: number | undefined };
+type Owner = { id: string; version: number };
+type Occurrence = { payload: Visual; owners: Owner[]; location: string; row: NarrationBlockV2 | undefined; start: number | undefined; end: number | undefined };
 const invalid = () => new ProjectDocumentInputError("Invalid Page command.");
 const stale = () => new ProjectDocumentError("version_conflict", 409);
 const unavailable = () => new ProjectDocumentError("service_unavailable", 503);
@@ -170,20 +170,18 @@ export function parsePageCapture(value: unknown, route: string): PageBasis & { c
   return { ...parseBasis(r), command };
 }
 
-/** Traverse every actual visual payload, including parked/stashed copies, for the shared write guard. */
-function protectedPages(document: unknown): Map<string, unknown[]> {
-  const found = new Map<string, unknown[]>();
+/** Traverse all actual visual payloads, including parked/stashed copies. */
+function visualsById(document: unknown): Map<string, Visual[]> {
+  const found = new Map<string, Visual[]>();
   function visit(value: unknown) {
     if (Array.isArray(value)) { value.forEach(visit); return; }
     if (!value || typeof value !== "object") return;
     const object = value as Record<string, unknown>;
     if (object.kind === "visual" && typeof object.payloadId === "string") {
-      const p = object as unknown as Visual;
-      if (selected(p)) {
-        const list = found.get(p.payloadId) ?? [];
-        list.push({ source: p.source, pagePin: p.pagePin, pageCues: p.pageCues, pageFraming: p.pageFraming });
-        found.set(p.payloadId, list);
-      }
+      const id = object.payloadId.toLowerCase();
+      const list = found.get(id) ?? [];
+      list.push(object as unknown as Visual);
+      found.set(id, list);
     }
     Object.values(object).forEach(visit);
   }
@@ -193,41 +191,74 @@ function protectedPages(document: unknown): Map<string, unknown[]> {
 function selected(p: Visual) {
   return p.source?.kind === "research_page_revision" || p.source?.kind === "capture_revision" && p.source.identity !== undefined;
 }
-/** Generic writes may delete or move an existing exact occurrence, never introduce or edit protected Page intent. */
-export function assertPageWrites(previous: unknown, next: unknown) {
-  const old = previous ? protectedPages(previous) : new Map<string, unknown[]>();
-  function rejectDowngrade(value: unknown): void {
-    if (Array.isArray(value)) { value.forEach(rejectDowngrade); return; }
-    if (!value || typeof value !== "object") return;
-    const record = value as Record<string, unknown>;
-    if (record.kind === "visual" && typeof record.payloadId === "string" && old.has(record.payloadId)) {
-      const p = record as unknown as Visual;
-      if (p.source?.kind === "capture_revision" && !p.source.identity)
-        throw new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
-    }
-    Object.values(record).forEach(rejectDowngrade);
+function protectedIntent(p: Visual) {
+  return { payloadId: p.payloadId, source: p.source, pagePin: p.pagePin, pageCues: p.pageCues, pageFraming: p.pageFraming };
+}
+function protectedPages(visualsById: Map<string, Visual[]>): Map<string, unknown[]> {
+  const found = new Map<string, unknown[]>();
+  for (const [id, visuals] of visualsById) {
+    const values = visuals.filter(selected).map(protectedIntent);
+    if (values.length) found.set(id, values);
   }
-  rejectDowngrade(next);
-  for (const [id, values] of protectedPages(next)) {
+  return found;
+}
+const pageCommandRequired = () => new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
+
+/** Undefined means absent. Null means present but not an unambiguous active
+ * protected owner; in history this is a tombstone, not permission to skip back. */
+export function pageRestorationState(document: unknown, id: string): unknown {
+  const copies = visualsById(document).get(id.toLowerCase());
+  if (!copies?.length) return undefined;
+  if (copies.length !== 1 || !selected(copies[0]!)) return null;
+  try {
+    const occurrence = pageOccurrence(document as ScriptDocumentV2, copies[0]!.payloadId);
+    if (occurrence.owners.some(owner => typeof owner.id !== "string")) return null;
+    return { location: occurrence.location, owners: occurrence.owners.map(owner => owner.id),
+      intent: protectedIntent(occurrence.payload) };
+  } catch { return null; }
+}
+
+/** Validate ordinary writes and identify only genuinely absent exact owners
+ * that require server-owned history proof. Existing Pages may still move. */
+export function pageWriteRestorations(previous: unknown, next: unknown): Map<string, unknown> {
+  const oldVisuals = visualsById(previous);
+  const old = protectedPages(oldVisuals);
+  const nextVisuals = visualsById(next);
+  const restorations = new Map<string, unknown>();
+  for (const [id, visuals] of nextVisuals) {
+    if (old.has(id) && visuals.some(p => p.source?.kind === "capture_revision" && !p.source.identity))
+      throw pageCommandRequired();
+  }
+  for (const [id, values] of protectedPages(nextVisuals)) {
     const candidates = [...old.get(id) ?? []];
     for (const value of values) {
       const index = candidates.findIndex(candidate => isDeepStrictEqual(candidate, value));
-      if (index === -1) throw new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
-      candidates.splice(index, 1);
+      if (index === -1) {
+        if (oldVisuals.has(id) || values.length !== 1) throw pageCommandRequired();
+        const state = pageRestorationState(next, id);
+        if (state == null) throw pageCommandRequired();
+        restorations.set(id, state);
+      } else candidates.splice(index, 1);
     }
   }
+  return restorations;
+}
+
+/** No trusted history is available at this boundary (including creation). */
+export function assertPageWrites(previous: unknown, next: unknown) {
+  if (pageWriteRestorations(previous, next).size) throw pageCommandRequired();
 }
 
 /** Commands only address actual active visual owners, not projected or parked duplicates. */
 export function pageOccurrence(document: ScriptDocumentV2, id: string): Occurrence {
   const found: Occurrence[] = [];
-  function add(payload: Visual, owners: Owner[], row?: NarrationBlockV2, start?: number, end?: number) {
-    if (payload.payloadId === id) found.push({ payload, owners, row, start, end });
+  function add(payload: Visual, owners: Owner[], location: string, row?: NarrationBlockV2, start?: number, end?: number) {
+    if (payload.payloadId === id) found.push({ payload, owners, location, row, start, end });
   }
   for (const row of document.activeDraft.blocks) {
     if (row.type === "visual_only") {
-      add(row.payload, [row]);
-      for (const child of row.additionalVisuals ?? []) add(child.payload, [row]);
+      add(row.payload, [row], "visual_only");
+      for (const child of row.additionalVisuals ?? []) add(child.payload, [row], "additional");
     } else if (row.type === "narration") {
       const seq = row.primaryVisualSequence;
       if (seq) {
@@ -248,7 +279,7 @@ export function pageOccurrence(document: ScriptDocumentV2, id: string): Occurren
         };
         slots.forEach((slot, i) => {
           if (slot.kind === "content" && slot.payload.kind === "visual")
-            add(slot.payload, [row, seq, slot], row, boundary(i), boundary(i + 1));
+            add(slot.payload, [row, seq, slot], "primary", row, boundary(i), boundary(i + 1));
         });
       }
       // Overlay timing can be media-relative: no guessed cue word interval.
@@ -258,11 +289,11 @@ export function pageOccurrence(document: ScriptDocumentV2, id: string): Occurren
           const index = spokenTokensV2(row).findIndex(t => t.id === point.anchor.tokenId);
           return index < 0 ? undefined : index + (point.kind === "audible_word_end" ? 1 : 0);
         };
-        add(event.payload, [row, event], row, offset(event.timing.start), offset(event.timing.end));
+        add(event.payload, [row, event], "overlay", row, offset(event.timing.start), offset(event.timing.end));
       }
     }
   }
-  if (found.length !== 1 || (protectedPages(document).get(id)?.length ?? 0) > 1) throw stale();
+  if (found.length !== 1 || (protectedPages(visualsById(document)).get(id.toLowerCase())?.length ?? 0) > 1) throw stale();
   return found[0]!;
 }
 export interface VerifiedPageEvidence {

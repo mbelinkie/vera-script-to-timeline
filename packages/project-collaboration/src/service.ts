@@ -12,7 +12,6 @@ import {
 } from "@vera/project-authorization";
 import {
   checkedDocument,
-  assertPageWrites,
   ProjectDocumentError,
   ProjectDocumentInputError,
   requireUuid,
@@ -428,7 +427,7 @@ export class ProjectCollaborationService {
     if (!changed) return false;
     // Refuse protected Page changes before logging or broadcasting the client update.
     // The transaction/serial error path discards the mutated room cache.
-    try { assertPageWrites(previousDocument, readRoot(room.doc).document); }
+    try { await this.documents.assertLivePageWrites(db, projectId, previousDocument, readRoot(room.doc).document); }
     catch { throw new CollaborationError("update_refused"); }
     await this.log(db, projectId, room, actor, "client", update, clients);
     room.lastActor = actor;

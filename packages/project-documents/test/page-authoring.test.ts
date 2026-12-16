@@ -102,10 +102,41 @@ it("round trips exact local capture identity and framing through the saved docum
     await expect(service.putDocument(projectId, owner, { expectedRevision: 2, clientMutationId: randomUUID(), document: foreign }))
       .rejects.toThrow("Invalid typed authoring document");
     expect((await service.getDocument(projectId, owner)).document).toEqual(edited);
+    const deleted = structuredClone(edited);
+    deleted.activeDraft.blocks.shift();
+    await service.putDocument(projectId, owner, { expectedRevision: 2, clientMutationId: randomUUID(), document: deleted });
+    const absent = await service.getDocument(projectId, owner);
+    const wrongOwner = structuredClone(edited);
+    wrongOwner.activeDraft.blocks[0]!.id = randomUUID();
+    await expect(service.putDocument(projectId, owner, {
+      expectedRevision: 3, clientMutationId: randomUUID(), document: wrongOwner,
+    })).rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+    const forged = structuredClone(edited);
+    const forgedPayload = (forged.activeDraft.blocks[0] as VisualOnlyBlockV2).payload;
+    forgedPayload.pageFraming = { startPercent: 0, endPercent: 10, target: { kind: "auto" } };
+    await expect(service.putDocument(projectId, owner, {
+      expectedRevision: 3, clientMutationId: randomUUID(), document: forged,
+    })).rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+    const copiedAfterDeletion = structuredClone(edited);
+    (copiedAfterDeletion.activeDraft.blocks[0] as VisualOnlyBlockV2).payload.payloadId = randomUUID();
+    await expect(service.putDocument(projectId, owner, {
+      expectedRevision: 3, clientMutationId: randomUUID(), document: copiedAfterDeletion,
+    })).rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+    const duplicate = structuredClone(edited);
+    duplicate.activeDraft.blocks.push({ ...structuredClone(duplicate.activeDraft.blocks[0]!), id: randomUUID(), orderKey: "3" });
+    await expect(service.putDocument(projectId, owner, {
+      expectedRevision: 3, clientMutationId: randomUUID(), document: duplicate,
+    })).rejects.toThrow();
+    expect(await service.getDocument(projectId, owner)).toEqual(absent);
+    await expect(service.putDocument(projectId, owner, {
+      expectedRevision: 2, clientMutationId: randomUUID(), document: edited,
+    })).rejects.toMatchObject({ status: 409 });
+    await service.putDocument(projectId, owner, { expectedRevision: 3, clientMutationId: randomUUID(), document: edited });
+    expect((await service.getDocument(projectId, owner)).document).toEqual(edited);
   } finally {
     await db.close();
   }
-});
+}, 30_000);
 
 it("persists Research identity independently of local capture identity and refuses copied pins", async () => {
   const { service, owner, db } = await harness();
@@ -153,10 +184,44 @@ it("persists Research identity independently of local capture identity and refus
     await expect(service.putDocument(projectId, owner, { expectedRevision: 2, clientMutationId: randomUUID(), document: copied }))
       .rejects.toThrow("Invalid typed authoring document");
     expect((await service.getDocument(projectId, owner)).document).toEqual(edited);
+    const deleted = structuredClone(edited);
+    deleted.activeDraft.blocks.shift();
+    await service.putDocument(projectId, owner, { expectedRevision: 2, clientMutationId: randomUUID(), document: deleted });
+    const absent = await service.getDocument(projectId, owner);
+    const wrongOwner = structuredClone(edited);
+    wrongOwner.activeDraft.blocks[0]!.id = randomUUID();
+    await expect(service.putDocument(projectId, owner, {
+      expectedRevision: 3, clientMutationId: randomUUID(), document: wrongOwner,
+    })).rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+    const forged = structuredClone(edited);
+    const forgedPayload = (forged.activeDraft.blocks[0] as VisualOnlyBlockV2).payload;
+    forgedPayload.pageFraming = { startPercent: 0, endPercent: 10, target: { kind: "auto" } };
+    await expect(service.putDocument(projectId, owner, {
+      expectedRevision: 3, clientMutationId: randomUUID(), document: forged,
+    })).rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+    const duplicate = structuredClone(edited);
+    duplicate.activeDraft.blocks.push({ ...structuredClone(duplicate.activeDraft.blocks[0]!), id: randomUUID(), orderKey: "3" });
+    await expect(service.putDocument(projectId, owner, {
+      expectedRevision: 3, clientMutationId: randomUUID(), document: duplicate,
+    })).rejects.toThrow();
+    expect(await service.getDocument(projectId, owner)).toEqual(absent);
+    await expect(service.putDocument(projectId, owner, {
+      expectedRevision: 2, clientMutationId: randomUUID(), document: edited,
+    })).rejects.toMatchObject({ status: 409 });
+    await service.putDocument(projectId, owner, { expectedRevision: 3, clientMutationId: randomUUID(), document: edited });
+    expect((await service.getDocument(projectId, owner)).document).toEqual(edited);
+    const otherProject = randomUUID(), otherDocument = documentFor(otherProject);
+    await service.createProject(owner, { projectId: otherProject, title: otherDocument.title,
+      clientRequestId: randomUUID(), document: otherDocument });
+    const transplanted = { ...otherDocument, activeDraft: { ...otherDocument.activeDraft, blocks: [block] } };
+    await expect(service.putDocument(otherProject, owner, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: transplanted,
+    })).rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+    expect((await service.getDocument(otherProject, owner)).document).toEqual(otherDocument);
   } finally {
     await db.close();
   }
-});
+}, 30_000);
 
 it("CAS switches one Page, preserves historical/sibling pins, rejects bypass, and replays after a lost response", async () => {
   const h = await harness();
@@ -250,6 +315,19 @@ it("CAS switches one Page, preserves historical/sibling pins, rejects bypass, an
       originalMutationId: operation.clientMutationId, originalCommand: operation.command } };
     expect((await post("/operations", undo)).status).toBe(200);
     expect((await head()).document.activeDraft.blocks[0]).toMatchObject({ payload: { pagePin: { revisionHash: first.revisionHash, placementVersion: 3 } } });
+    const latest = await head();
+    const removed = structuredClone(latest.document);
+    removed.activeDraft.blocks.shift();
+    await h.service.putDocument(projectId, h.owner, { expectedRevision: latest.revision, clientMutationId: randomUUID(), document: removed });
+    const absent = await head();
+    for (const candidate of [before.document, after.document]) {
+      await expect(h.service.putDocument(projectId, h.owner, {
+        expectedRevision: absent.revision, clientMutationId: randomUUID(), document: candidate,
+      })).rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+    }
+    expect(await head()).toEqual(absent);
+    await h.service.putDocument(projectId, h.owner, { expectedRevision: absent.revision, clientMutationId: randomUUID(), document: latest.document });
+    expect((await head()).document).toEqual(latest.document);
     await h.auth.changeMembership(projectId, h.owner, h.editor.principalId, "viewer");
     expect((await post("/operations", operation)).status).toBe(403);
   } finally { await h.db.close(); }
