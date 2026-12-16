@@ -551,7 +551,7 @@ def inbound_review(
         "cards": cards,
         "offline": offline,
         # Blocked cards never hold Reconcile back (I01 has only those).
-        "canReconcile": "Undecided" not in decisions,
+        "canReconcile": bool(cards) and "Undecided" not in decisions,
     }
 
 
