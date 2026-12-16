@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { URLSearchParams } from "node:url";
 import { claimOverlay, releaseOverlay, dismissOverlay } from "../../packages/project-service-host/browser/next/z64-overlays.js";
 import { mountUndoMenu } from "../../packages/project-service-host/browser/next/z50-undo-menu.js";
 import { createViewSettings, viewValues } from "../../packages/project-service-host/browser/next/z64-view-settings.js";
