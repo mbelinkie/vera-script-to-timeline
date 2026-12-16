@@ -125,6 +125,11 @@ export function createHistoryControls({ api, makeId = () => crypto.randomUUID(),
   return { snapshot, setContext, loadHistory: () => load("history"), loadCheckpoints: () => load("checkpoints"), refresh, create, approve, retry };
 }
 
+// Stored instants stay UTC ISO; format only the text shown to the viewer.
+function historyTime(instant) {
+  return new Date(instant).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
 export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRestore, showCheckpointDetails = false }) {
   const node = (tag, text = "") => {
     const element = root.ownerDocument.createElement(tag);
@@ -257,8 +262,8 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
     }
     list("Checkpoints", checkpoints, controls.loadCheckpoints, c => {
       const li = node("li"); li.dataset.checkpointId = c.checkpointId;
-      li.append(node("strong", c.name), node("p", "Revision " + c.sourceRevision + " · " + c.createdBy + " · " + c.createdAt),
-        node("p", c.approval ? "Approved · " + c.approval.approvedBy + " · " + c.approval.approvedAt : "Not approved"));
+      li.append(node("strong", c.name), node("p", "Revision " + c.sourceRevision + " · " + c.createdBy + " · " + historyTime(c.createdAt)),
+        node("p", c.approval ? "Approved · " + c.approval.approvedBy + " · " + historyTime(c.approval.approvedAt) : "Not approved"));
       if (showCheckpointDetails) li.append(mark(button("View " + c.name, () => { void chooseCheckpoint(state, c); }), "view-" + c.checkpointId));
       if (Number.isSafeInteger(context.savedHead) && onCompare) li.append(mark(button("Compare with now", () => { void chooseCheckpoint(state, c, true); }), "compare-" + c.checkpointId));
       if (state.canApprove && !c.approval) {
@@ -283,7 +288,7 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
     });
     list("Revisions", history, controls.loadHistory, revision => {
       const li = node("li"); li.dataset.revision = String(revision.revision);
-      li.append(node("strong", "Revision " + revision.revision), node("p", revision.actorId + " · " + revision.createdAt));
+      li.append(node("strong", "Revision " + revision.revision), node("p", revision.actorId + " · " + historyTime(revision.createdAt)));
       if (revision.restoreOrigin) li.append(node("p", "Restored checkpoint " + revision.restoreOrigin.checkpointId + " · revision " + revision.restoreOrigin.sourceRevision));
       return li;
     });
