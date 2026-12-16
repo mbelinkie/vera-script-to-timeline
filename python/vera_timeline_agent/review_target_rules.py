@@ -619,6 +619,8 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
         else:
             card.update(state="resolve_changed", blocked=False, choices=DECIDE)
         card["carriedOver"] = bool(deferred & set(rows))
+        if card["carriedOver"]:
+            card["badge"] = "Deferred last review"
         if card["blocked"]:
             rows.sort(key=resolve["nowOrder"].index)
         elif "merge" in card["kinds"]:

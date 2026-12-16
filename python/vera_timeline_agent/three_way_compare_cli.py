@@ -18,6 +18,7 @@ from .build_jobs import BuildJobError, NeedsAction
 from .build_stage_receipt import canonical_json
 from .inbound_write import reconcile_script
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
+from .review_memory import last_review, memory_path, remember_review
 from .review_target_rules import inbound_review
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
 from .three_way_compare import compare_three_way_rows
@@ -220,11 +221,15 @@ def compare_offline(
             "currentDocument": current,
             "observation": observed,
         }
-        comparison["inboundReview"] = inbound_review(case, answers=answers)
+        memory = memory_path(current, saved)
+        history = last_review(memory)
+        review = inbound_review(case, history, answers)
+        comparison["inboundReview"] = review
         if reconciled_script is not None:
-            replacement = reconcile_script(current_bytes, case, answers or {})
+            replacement = reconcile_script(current_bytes, case, answers or {}, history)
             with reconciled_script.open("xb") as target:
                 target.write(replacement)
+            remember_review(memory, review)
     return comparison
 
 
