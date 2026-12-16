@@ -259,12 +259,12 @@ export default {
           assert.deepEqual(receipt.head, saved);
           assert.equal(receipt.headerContext.mode, "account");
           const result = await compare(page);
-          assert.ok(recorded.requests.every(req => req.method === "GET" && req.url.startsWith(account.origin + "/")));
+          assert.ok(recorded.requests.every(req => req.method === "GET" && new URL(req.url).origin === account.origin));
           return result;
         } finally { await page.close(); }
       };
       await measureRegions(capture, selected, viewport, evidence, "Z31 whole-card baseline:");
-      assert.ok(requests.every(req => req.method === "GET" && req.url.startsWith(origin + "/")));
+      assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
     }
     await next.goto(url);
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
