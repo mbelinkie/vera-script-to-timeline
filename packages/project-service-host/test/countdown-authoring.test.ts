@@ -10,8 +10,36 @@ import { createCountdownAuthoringHandler, isCountdownBrowserRoute } from "../src
 import { CountdownStore, COUNTDOWN_CHUNK_BYTES } from "../src/countdown-store.js";
 import { createAuthoringHandler } from "../src/authoring.js";
 import { createAccountAuthoringHandler } from "../src/account-session.js";
+import { accountFixture } from "./account-fixture.js";
 
 describe("countdown authoring gateway", () => {
+  it("accepts and retains a countdown across host restart with no configured storage root", async () => {
+    const h = await accountFixture();
+    try {
+      const base = "/authoring/projects/" + h.projectId + "/countdown";
+      const started = await h.request(base + "/uploads", "owner", {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ folderName: "default-root", frameCount: 1 }),
+      });
+      expect(started.status).toBe(201);
+      const { assetId } = await started.json() as { assetId: string };
+      const upload = base + "/uploads/" + assetId;
+      const png = PNG.sync.write(new PNG({ width: 16, height: 9 }));
+      expect((await h.request(upload + "/frames/1", "owner", {
+        method: "PUT", headers: { "content-type": "application/octet-stream", "x-vera-frame-name": "f1.png",
+          "x-vera-frame-length": String(png.length), "x-vera-frame-offset": "0" },
+        body: new Uint8Array(png),
+      })).status).toBe(200);
+      const finished = await h.request(upload + "/finish", "owner", { method: "POST" });
+      expect(finished.status).toBe(200);
+      expect(await finished.json()).toMatchObject({ assetId, frameCount: 1, folderName: "default-root" });
+      await h.restart();
+      const preview = await h.request(base + "/assets/" + assetId + "/frames/1", "viewer");
+      expect(preview.status).toBe(200);
+      expect(Buffer.from(await preview.arrayBuffer())).toEqual(png);
+    } finally { await h.stop(); }
+  }, 30_000);
+
   it("requires the current role on every operation, preserves the ordinary body boundary, and scopes previews", async () => {
     const root = mkdtempSync(join(tmpdir(), "countdown-route-"));
     try {

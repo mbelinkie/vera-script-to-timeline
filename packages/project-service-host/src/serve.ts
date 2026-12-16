@@ -2,7 +2,7 @@ import { CountdownStore } from "./countdown-store.js";
 import { createCountdownAuthoringHandler } from "./countdown-authoring.js";
 import { createPageAuthoringPort, type PageAuthoringInfrastructure } from "./page-authoring.js";
 import { execFile, execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import type { Server } from "node:http";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -161,7 +161,8 @@ export async function startQaServer(
     return closing;
   };
   try {
-    const qaIdentity = await loadQaIdentity(config.identityFile, protectedCheckoutRoots());
+    const checkoutRoots = protectedCheckoutRoots();
+    const qaIdentity = await loadQaIdentity(config.identityFile, checkoutRoots);
     const accountIdentity = infrastructure.accountMode?.identity;
     // Account cookies are consumed only by the browser gateway and its ticketed upgrade.
     // Raw API and WebSocket identity adapters receive bearer credentials only.
@@ -183,8 +184,18 @@ export async function startQaServer(
     await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
     if (idleFailed) throw new QaStartupRefusal();
     const auth = new ProjectAuthorizationService(pool);
-    const countdownStore = infrastructure.countdownRoot === undefined ? undefined :
-      new CountdownStore(infrastructure.countdownRoot, protectedCheckoutRoots());
+    // Keep the default beside the verified private identity, not in the
+    // checkout or a temporary directory. Distinct databases use distinct roots.
+    let countdownRoot = infrastructure.countdownRoot;
+    if (countdownRoot === undefined) {
+      if (!/^vera_stt_qa_[a-z0-9_]+$/u.test(config.databaseName)) throw new QaStartupRefusal();
+      countdownRoot = resolve(dirname(realpathSync(config.identityFile)), "countdowns-" + config.databaseName);
+      try { mkdirSync(countdownRoot, { mode: 0o700 }); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+    const countdownStore = new CountdownStore(countdownRoot, checkoutRoots);
     const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates, countdownStore);
     const countdown = createCountdownAuthoringHandler(auth, identity, documents, countdownStore);
     const agents = new ProjectAgentAuthenticationService(pool, auth);

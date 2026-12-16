@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
@@ -27,6 +27,20 @@ function send(store: CountdownStore, assetId: string, ordinal: number, name: str
 }
 
 describe("private immutable countdown storage", () => {
+  it("refuses public, symlinked and checkout-local roots without changing permissions", () => {
+    const { root } = setup();
+    const candidate = join(root, "assets");
+    mkdirSync(candidate, { mode: 0o700 });
+    chmodSync(candidate, 0o755);
+    expect(() => new CountdownStore(candidate)).toThrow("invalid_request");
+    chmodSync(candidate, 0o700);
+    expect(() => new CountdownStore(candidate, [root])).toThrow("invalid_request");
+    const link = join(root, "link");
+    symlinkSync(candidate, link);
+    expect(() => new CountdownStore(link)).toThrow("invalid_request");
+    expect(() => new CountdownStore(candidate)).not.toThrow();
+  });
+
   it("copies original bytes in numeric order, binds the descriptor and persists over restart", () => {
     const { root, store } = setup();
     const { assetId } = store.begin(project, actor, "count down", 2);

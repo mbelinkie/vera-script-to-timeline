@@ -45,7 +45,8 @@ export class CountdownStore {
   constructor(root: string, protectedRoots: readonly string[] = []) {
     if (!isAbsolute(root)) throw invalid();
     const stat = lstatSync(root);
-    if (!stat.isDirectory() || (stat.mode & 0o077) !== 0) throw invalid();
+    if (!stat.isDirectory() || (stat.mode & 0o777) !== 0o700 ||
+        (process.getuid !== undefined && stat.uid !== process.getuid())) throw invalid();
     this.root = realpathSync(root);
     for (const checkout of protectedRoots) {
       const rel = relative(realpathSync(checkout), this.root);
