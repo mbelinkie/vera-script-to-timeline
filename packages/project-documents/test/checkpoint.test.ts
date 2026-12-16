@@ -78,7 +78,7 @@ describe("immutable, authorized project checkpoints", () => {
     expect(inspected.document).toEqual(project.document);
     expect((await service.listCheckpoints(project.projectId, viewer)).checkpoints[0]?.approval)
       .toEqual(inspected.approval);
-    const enriched = new ProjectDocumentService(pool, auth, undefined, (projectId, actorIds) => {
+    const enriched = new ProjectDocumentService(pool, auth, undefined, undefined, (projectId, actorIds) => {
       expect(projectId).toBe(project.projectId);
       expect(actorIds).toEqual([editor.principalId, owner.principalId]);
       return new Map([[editor.principalId, "Mira"], [owner.principalId, "Dana"]]);
