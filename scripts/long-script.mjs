@@ -156,8 +156,8 @@ export function check(result, timings = "enforce") {
   // temporary 2.5 s. Reaching 1 s needs a generator change (see the held follow-up issue).
   //
   // Wall-clock budgets swing about 1.5x between GitHub's shared runners (the 600-row load took
-  // 1.64-1.73 s on most runners and 2.28-2.64 s on slow ones, on the same code), so a PR only
-  // reports an over-budget timing ("report"); main pushes and manual runs enforce it. Undo
+  // 1.64-1.73 s on most runners and 2.28-2.64 s on slow ones, on the same code), so PRs and main
+  // only report an over-budget timing ("report"); manual runs enforce it (Producer, 2026-12-16). Undo
   // correctness does not depend on runner speed and is always enforced.
   const over = Object.entries(BUDGETS)
     .filter(([name, limit]) => !(result[name] <= limit))
