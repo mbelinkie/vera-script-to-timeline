@@ -306,6 +306,12 @@ export function createEdits({ document, status, remount }) {
     },
     get writable() { return !!writer && writer.read().writable; },
     state: () => writer?.read(),
+    retrySave() {
+      const owner = writer;
+      const state = owner?.read();
+      if (state?.save !== "failed" || state.writable !== true) return Promise.resolve();
+      return owner.retry();
+    },
     captureSelection: target => writer?.captureSelection(target) ?? Promise.resolve(null),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     subscribeReceipt(listener) { receiptListeners.add(listener); return () => receiptListeners.delete(listener); },

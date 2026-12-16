@@ -36,12 +36,33 @@ export default {
       await next.goto(origin + "/next/?project=" + copyId);
       await next.locator(frame).waitFor({ timeout: 30_000 });
       const view = next.locator("[data-vs-btn]");
+      const panel = next.locator("#r33-view");
+      async function expectViewClosed() {
+        assert.equal(await panel.count(), 0);
+        assert.equal(await view.getAttribute("aria-expanded"), "false");
+        assert.ok(await view.evaluate(el => el === document.activeElement));
+      }
       await view.click();
-      await next.locator("#r33-view").waitFor();
-      assert.equal(await next.locator("#r33-view").getAttribute("role"), "dialog");
+      await panel.waitFor();
+      assert.equal(await panel.getAttribute("role"), "dialog");
       await next.keyboard.press("Escape");
-      assert.equal(await next.locator("#r33-view").count(), 0);
-      assert.ok(await view.evaluate(el => el === document.activeElement));
+      await expectViewClosed();
+
+      await view.click();
+      await panel.getByText("Only changes your view. Others don’t see it.", { exact: true }).click();
+      assert.equal(await panel.count(), 1, "plain panel text does not dismiss View");
+      await next.keyboard.press("Escape");
+      await expectViewClosed();
+
+      await view.click();
+      const focusInView = () => view.evaluate(el => el.closest('[data-popwrap="vs"]').contains(document.activeElement));
+      assert.ok(await focusInView());
+      for (let n = 0; n < 6 && await focusInView(); n++) await next.keyboard.press("Tab");
+      assert.ok(!await focusInView(), "Tab can leave nonmodal View");
+      assert.ok(await next.evaluate(() => document.activeElement !== document.body), "Tab reached a page control");
+      assert.equal(await panel.count(), 1, "Tab leaves View open");
+      await next.keyboard.press("Escape");
+      await expectViewClosed();
 
       await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).click();
       await next.locator('[data-cmt-rm-item="stash"]').click();
@@ -57,8 +78,25 @@ export default {
       await next.waitForFunction(() => document.querySelector("[data-cmt-toast]")?.textContent.includes("Action undone."));
       assert.equal(await notice.locator("[data-cmt-undo]").count(), 0);
       assert.deepEqual((await fixture(page, path)).document, original.document);
-      await notice.locator("[data-cmt-toast-x]").click();
+      // A known live control precedes entry into the ordinary Undo receipt.
+      // Exercise both native keyboard dismissal paths across the two sizes.
+      await notice.hover();
+      await view.focus();
+      assert.ok(await view.evaluate(el => el === document.activeElement));
+      if (size.width === 1280) {
+        // Keyboard opening has no outside pointerdown. Both overlays can coexist;
+        // Escape on the toast must not strand either overlay or steal its focus return.
+        await next.keyboard.press("Enter");
+        await panel.waitFor();
+        await view.focus();
+      }
+      const close = notice.locator("[data-cmt-toast-x]");
+      await close.focus();
+      assert.ok(await close.evaluate(el => el === document.activeElement));
+      await next.keyboard.press(size.width === 1280 ? "Escape" : "Enter");
       assert.equal(await notice.count(), 0);
+      await expectViewClosed();
+      assert.deepEqual((await fixture(page, path)).document, original.document);
     }
     await next.goto(origin + "/next/?project=" + seed.document.projectId);
     await next.locator(frame).waitFor({ timeout: 30_000 });

@@ -194,6 +194,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       dirty = false;
       retryUsed = false;
     }
+    // Both an explicit retry and a subsequent edit can restart a failed PUT.
+    // Keep its pending mutation intact, but report saving while it is in flight.
+    if (failure === "failed") failure = null;
     saving = (async () => {
       let retryable = false;
       try {
@@ -763,7 +766,6 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     boundary() { group = null; },
     retry() {
       if (disposed || sortingOwner || failure !== "failed") return Promise.resolve();
-      failure = null;
       return save();
     },
     dispose() { disposed = true; clearRetry(); },
