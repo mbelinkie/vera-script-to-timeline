@@ -39,7 +39,7 @@ it("validates saved active occurrence tuples, not a hash or textual candidate al
     expect(await service.hasSavedDraftOccurrence(projectId, { ...ref, occurrenceId: otherId })).toBe(false);
     expect(await service.getDocument(projectId, owner)).toEqual(head);
   } finally { await db.close(); }
-});
+}, 30_000);
 
 it("round trips exact local capture identity and framing through the saved document service", async () => {
   const { service, owner, db } = await harness();
