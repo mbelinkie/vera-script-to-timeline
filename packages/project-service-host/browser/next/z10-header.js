@@ -10,6 +10,7 @@ import * as demoted from "./z10-header-other-demoted.generated.js";
 import { headerLabels, headerModel } from "./z10-header-model.js";
 import { createReportController, reportTemplates } from "./z10-report.js";
 import { createAccountController } from "./z10-account.js";
+import { createSaveStatus } from "./z10-save-status.js";
 import { wireRowTips } from "./z10-row1-tips.js";
 
 import { attachAppearanceGear } from "./highlight-appearance-settings.js";
@@ -157,7 +158,10 @@ export function headerGear(host) { return reports.get(host)?.gear; }
 /** Row tooltip listeners must follow the rendered row, including fixture restoration. */
 export function headerRowTips(host) { return reports.get(host)?.tips; }
 
-export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)"), appearanceSettings, viewFactory) {
+/** Live save-status attachment, separate from synthetic measurement rows. */
+export function headerSaveStatus(host) { return reports.get(host)?.saveStatus; }
+
+export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)"), appearanceSettings, viewFactory, edits) {
   const model = headerModel(receipt);
   let entry = reports.get(host);
   if (!entry) {
@@ -169,6 +173,11 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
     entry.view = viewFactory?.(() => entry.report.state().open);
   }
   entry.receipt = receipt;
+  entry.saveStatus?.dispose();
+  const saveStatus = receipt.headerContext?.mode === "local" &&
+    (model.role === "producer" || model.role === "editor") && edits
+    ? createSaveStatus(edits, model.saveStatus) : undefined;
+  entry.saveStatus = saveStatus;
   const { report } = entry;
   entry.account?.dispose();
   const account = createAccountController({ document: host.ownerDocument, receipt: () => receipt });
@@ -192,6 +201,7 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
   };
   entry.tips = tips;
   const render = () => {
+    saveStatus?.detach();
     gear.detach();
     const viewport = media.matches ? "1024x768" : "1280x800";
     tips.detach();
@@ -200,6 +210,7 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
     entry.view?.detach();
     const row = renderHeader(host.ownerDocument, viewport, model);
     host.replaceChildren(row);
+    saveStatus?.attach(row, viewport);
     report.attach(host.querySelector('[data-popwrap="report"]'), viewport);
     account.attach(host.querySelector('[data-popwrap="acct"]'), viewport);
     entry.view?.attach(host.querySelector('[data-popwrap="vs"]'), viewport);
@@ -211,6 +222,7 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
   media.addEventListener("change", render);
   return () => {
     media.removeEventListener("change", render);
+    saveStatus?.dispose();
     tips.detach();
     report.detach();
     entry.view?.detach();
@@ -226,6 +238,7 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
  */
 export function releaseHeader(host) {
   const entry = reports.get(host);
+  entry?.saveStatus?.dispose();
   entry?.tips?.detach();
   entry?.gear?.detach();
   entry?.report.dispose();
