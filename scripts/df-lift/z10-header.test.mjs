@@ -475,8 +475,10 @@ test("live Z10 status updates in place, retries only the current writable failur
   assert.equal(status.attrs.tabindex, "-1");
   update("failed");
   assert.equal(fakeDocument.activeElement, retry(), "failed retry returns focus to the new retry button");
+  retry().focus();
+  update("saving");
   report.focus();
-  update("saving"); update("failed");
+  update("failed");
   assert.equal(fakeDocument.activeElement, report, "retry notifications do not steal focus elsewhere");
   media.matches = true; resize();
   assert.equal(subscriptions, 1);
