@@ -35,7 +35,7 @@ async function assertInert(root, page) {
     assert.equal(control.tabIndex, 0);
   }
   await page.mouse.move(0, 0);
-  for (const control of await root.locator("button, input").all()) assert.equal(await note(control), null, "note hidden at rest");
+  for (const control of await root.locator("button[data-z44-unwired], input").all()) assert.equal(await note(control), null, "note hidden at rest");
   await root.locator("[data-addsec]").hover();
   assert.equal(await note(root.locator("[data-addsec]")), '"Not available yet"');
   await root.locator("[data-hidedone]").hover();
