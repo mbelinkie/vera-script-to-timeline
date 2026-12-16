@@ -545,8 +545,9 @@ test("Z10 retry rechecks authority at click time and coalesces an unresolved act
     const activate = find(host.children[0], "data-sync-retry").listeners.get("click");
     // No notification has arrived: the visible control is stale.
     state = { save: "failed", writable: false };
-    await activate();
+    const stale = activate();
     assert.equal(calls, 0);
+    await stale;
     state = { save: "failed", writable: true };
     const first = activate();
     const duplicate = activate();
