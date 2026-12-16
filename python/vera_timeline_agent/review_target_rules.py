@@ -637,8 +637,17 @@ def outbound_cards(
     for row in b_order:
         if row in changes["changed"] and row not in changes["moved"]:
             raw.append(_card("outbound", [row], kinds=["row-edited"]))
-    for owner in sorted(set(changes["music"].values()), key=b_order.index):
-        raw.append(_card("outbound", [owner], kinds=["music"]))
+    owners = set(changes["music"].values())
+    baseline_rows = set(b_order)
+    owner_order = [*b_order, *(row for row in order if row not in baseline_rows)]
+    unknown = owners.difference(owner_order)
+    if unknown:
+        raise ValueError(
+            "Music review owner is absent from both snapshots: " + sorted(unknown)[0]
+        )
+    for owner in owner_order:
+        if owner in owners:
+            raw.append(_card("outbound", [owner], kinds=["music"]))
     cards = _merge_cards(raw)
     for marker in changes["markers"]:
         cards.append(_card("outbound", [marker], kinds=["marker"], marker=True))
