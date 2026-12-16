@@ -3,16 +3,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from vera_timeline_agent.review_target_cli import DEFAULT_ROOT, judge_inbound
+from vera_timeline_agent.review_target_cli import (
+    DEFAULT_ROOT,
+    judge_inbound,
+    scenario_history,
+)
 from vera_timeline_agent.review_target_rules import inbound_review
 
 
 def example(name: str) -> tuple[dict[str, Any], dict[str, Any]]:
     folder = DEFAULT_ROOT / name
-    future = folder / "future.json"
-    return json.loads((folder / "inbound.json").read_text()), (
-        json.loads(future.read_text()) if future.exists() else {}
-    )
+    return json.loads((folder / "inbound.json").read_text()), scenario_history(folder)
 
 
 @pytest.mark.parametrize("path", sorted(DEFAULT_ROOT.glob("*/inbound.json")))

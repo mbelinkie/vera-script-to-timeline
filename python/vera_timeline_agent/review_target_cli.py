@@ -20,6 +20,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from .review_memory import deferred_rows
 from .review_target_rules import inbound_review, outbound_cards
 
 DEFAULT_ROOT = (
@@ -135,15 +136,25 @@ def judge_outbound(
     return notes
 
 
+def scenario_history(folder: Path) -> Json:
+    future = folder / "future.json"
+    history = _load(future) if future.exists() else {}
+    previous = folder / "previous-answers.json"
+    if previous.exists():
+        earlier = _load(folder.parent / "C03b" / "inbound.json")
+        history["deferred"] = deferred_rows(
+            inbound_review(earlier, answers=_load(previous))
+        )
+    return history
+
+
 def run(root: Path) -> list[Json]:
     index = _load(root / "index.json")
     report: list[Json] = []
     for eid in index["live"]:
         folder = root / eid
         design = _load(folder / "design.json")
-        future = (
-            _load(folder / "future.json") if (folder / "future.json").exists() else {}
-        )
+        future = scenario_history(folder)
         entry: Json = {"id": eid, "story": design["story"]}
         ran = False
         if "inbound" in design and (folder / "inbound.json").exists():
@@ -154,7 +165,12 @@ def run(root: Path) -> list[Json]:
             }
             ran = True
         if "outbound" in design and (folder / "outbound.json").exists():
-            cards, extra = outbound_cards(_load(folder / "outbound.json"), future)
+            latest = folder / "latest-script.json"
+            cards, extra = outbound_cards(
+                _load(folder / "outbound.json"),
+                future,
+                latest_document=_load(latest) if latest.exists() else None,
+            )
             entry["outbound"] = {
                 "notes": judge_outbound(design["outbound"], cards, extra),
                 "cards": cards,

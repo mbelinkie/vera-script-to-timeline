@@ -19,7 +19,7 @@ from .build_stage_receipt import canonical_json
 from .inbound_write import reconcile_script
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .review_memory import last_review, memory_path, remember_review
-from .review_target_rules import inbound_review
+from .review_target_rules import inbound_review, outbound_cards
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
 from .three_way_compare import compare_three_way_rows
 from .timeline_baseline import load_baseline, read_record
@@ -122,6 +122,8 @@ def compare_offline(
     *,
     bridge: Bridge = invoke_bridge,
     inbound: bool = False,
+    outbound: bool = False,
+    latest_script: Path | None = None,
     answers: Mapping[str, str] | None = None,
     reconciled_script: Path | None = None,
 ) -> dict[str, Any]:
@@ -212,7 +214,7 @@ def compare_offline(
     comparison = compare_three_way_rows(
         baseline_manifest, saved, baseline_document, manifest, current, observed
     )
-    if inbound:
+    if inbound or outbound:
         case = {
             "baselineManifest": baseline_manifest,
             "baselineMap": saved,
@@ -221,6 +223,11 @@ def compare_offline(
             "currentDocument": current,
             "observation": observed,
         }
+    if outbound:
+        latest = _json_file(latest_script, "latest script") if latest_script else None
+        cards, extra = outbound_cards(case, {}, latest_document=latest)
+        comparison["outboundReview"] = {"cards": cards, **extra}
+    if inbound:
         memory = memory_path(current, saved)
         history = last_review(memory)
         review = inbound_review(case, history, answers)
@@ -275,6 +282,16 @@ def parser() -> argparse.ArgumentParser:
         help="include inbound review cards and offline clip IDs",
     )
     command.add_argument(
+        "--outbound",
+        action="store_true",
+        help="include the frozen outbound review cards",
+    )
+    command.add_argument(
+        "--latest-script",
+        type=Path,
+        help="compare outbound cards with this later script",
+    )
+    command.add_argument(
         "--answers",
         type=Path,
         help="JSON object keyed by first row of each inbound card",
@@ -290,6 +307,8 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     command = parser()
     args = command.parse_args(argv)
+    if args.latest_script and not args.outbound:
+        command.error("--latest-script requires --outbound")
     if (args.answers and not args.inbound) or (
         args.reconciled_script and not args.answers
     ):
@@ -298,7 +317,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     inputs = (args.baseline_output, args.observation, args.script, args.dependencies)
     if (
-        args.example and (args.inbound or any(value is not None for value in inputs))
+        args.example
+        and (
+            args.inbound or args.outbound or any(value is not None for value in inputs)
+        )
     ) or (not args.example and any(value is None for value in inputs)):
         command.error("use --example alone or supply all four offline file options")
     try:
@@ -308,6 +330,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             else compare_offline(
                 *(cast(Path, path) for path in inputs),
                 inbound=args.inbound,
+                outbound=args.outbound,
+                latest_script=args.latest_script,
                 answers=_json_file(args.answers, "answers") if args.answers else None,
                 reconciled_script=args.reconciled_script,
             )

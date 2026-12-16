@@ -1245,10 +1245,6 @@ def define() -> None:
         design=_design(
             "Graphic 2 still starts later; deferred last review",
             inbound=in_row(["r13"], carriedOver=True),
-            not_expressible=[
-                "'Deferred last review' needs a record of an earlier decision; no "
-                "existing format holds one."
-            ],
         ),
     )
 
@@ -1283,10 +1279,6 @@ def define() -> None:
         design=_design(
             "Reviewed row r15 changed again ('in plain words'); newer script version",
             outbound=out_rows(["r15"], newerVersion=True),
-            not_expressible=[
-                "'Newer script version available' compares a frozen plan with a later "
-                "script; the plan hash exists but nothing in these rules raises it."
-            ],
         ),
     )
     example(
@@ -1420,19 +1412,14 @@ RETIRED = {
 }
 
 
-# What a future read-back and review history would add (TL#1403 target rules).
+# What a future read-back would add (TL#1403 target rules).
 # Kept apart from the #101/#102 formats, which these facts are not part of.
 KEEPER = "res-r18-v1-oc-keeper"
 FUTURE: dict[str, Json] = {
     "C01": {"framing": {KEEPER: {"before": "wide", "after": "tight"}}},
-    "CR-I": {
-        "framing": {KEEPER: {"before": "wide", "after": "tight"}},
-        "deferred": ["r13"],
-    },
-    "I08": {"deferred": ["r13"]},
+    "CR-I": {"framing": {KEEPER: {"before": "wide", "after": "tight"}}},
     "CR-O": {"offline": ["src-harbor-lights-theme"]},
     "O09": {"offline": ["src-harbor-lights-theme"]},
-    "O03": {"newerScriptVersion": True},
 }
 
 
@@ -1460,6 +1447,14 @@ def main() -> None:
             fixture, delivery = three_way(script, resolve, base_hook=hook)
             write(folder / "outbound.json", fixture)
             write(folder / "outbound.delivery.json", delivery)
+        if eid in {"I08", "CR-I"}:
+            # In both stories the earlier review was the single C03b graphic edit.
+            write(folder / "previous-answers.json", {"r13": "Defer"})
+        if eid == "O03":
+            latest = copy.deepcopy(fixture["currentDocument"])
+            row = next(b for b in latest["activeDraft"]["blocks"] if b["id"] == "r15")
+            row["text"] = row["text"].replace("in words", "in plain words")
+            write(folder / "latest-script.json", latest)
         write(folder / "design.json", spec["design"])
         if eid in FUTURE:
             write(folder / "future.json", FUTURE[eid])

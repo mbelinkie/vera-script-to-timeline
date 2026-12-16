@@ -643,8 +643,27 @@ def _resolve_touch(resolve: Mapping[str, Any], rows: Sequence[str]) -> set[str]:
     return touch
 
 
+def _newer_rows(opened: Mapping[str, Any], latest: Mapping[str, Any]) -> set[str]:
+    """T22 compares the open review to the live script, not the build baseline."""
+    if any(opened.get(k) != latest.get(k) for k in ("projectId", "id")):
+        raise ValueError("Newer script belongs to another project or document")
+
+    def contents(doc: Mapping[str, Any]) -> Json:
+        rows: Json = {b["id"]: (b, []) for b in _blocks(doc)}
+        for span in doc.get("rowAudioSpans", []):
+            rows[span["startRowId"]][1].append(span)
+        return rows
+
+    before, after = contents(opened), contents(latest)
+    changed = {r for r in before.keys() | after.keys() if before.get(r) != after.get(r)}
+    return changed | _stable_order(list(before), list(after))
+
+
 def outbound_cards(
-    fixture: Mapping[str, Any], future: Mapping[str, Any]
+    fixture: Mapping[str, Any],
+    future: Mapping[str, Any],
+    *,
+    latest_document: Mapping[str, Any] | None = None,
 ) -> tuple[list[Json], Json]:
     """The S05 review: one card per script change (T1-T8, T13, T18-T22)."""
     changes = script_changes(fixture)
@@ -690,7 +709,20 @@ def outbound_cards(
             card.update(disposition="blocked", blockedReason=OFFLINE)
         else:
             card.update(disposition="selected", blockedReason=None)
-    extra = {"newerVersion": bool(future.get("newerScriptVersion"))}
+    newer = (
+        _newer_rows(fixture["currentDocument"], latest_document)
+        if latest_document is not None
+        else set()
+    )
+    for card in cards:
+        affected = [row for row in card["rows"] if row in newer]
+        if affected:
+            card.update(
+                newerRows=affected,
+                badge="Newer script version available",
+                action="Update row",
+            )
+    extra = {"newerVersion": any("newerRows" in card for card in cards)}
     return cards, extra
 
 

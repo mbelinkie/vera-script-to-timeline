@@ -53,3 +53,37 @@ def test_red_means_gone() -> None:
         "music-removed",
         "section-removed",
     }
+
+
+def test_review_memory_from_prior_answers_and_live_script() -> None:
+    for example in ("I08", "CR-I"):
+        cards = REPORT[example]["inbound"]["cards"]
+        assert [
+            c["rows"] for c in cards if c.get("badge") == "Deferred last review"
+        ] == [["r13"]]
+    (card,) = REPORT["O03"]["outbound"]["cards"]
+    assert card["badge"] == "Newer script version available"
+    assert card["action"] == "Update row"
+    assert card["newerRows"] == ["r15"]
+
+
+def test_only_changed_open_cards_offer_update() -> None:
+    import copy
+    import json
+
+    from vera_timeline_agent.review_target_rules import outbound_cards
+
+    case = json.loads((cli.DEFAULT_ROOT / "O02/outbound.json").read_bytes())
+    frozen = case["currentDocument"]
+    latest = copy.deepcopy(frozen)
+    rows = {b["id"]: b for b in latest["activeDraft"]["blocks"]}
+    rows["r1"]["text"] = "Outside the review"
+    assert not outbound_cards(case, {}, latest_document=latest)[1]["newerVersion"]
+    rows["r13"]["text"] = "Rewritten after opening"
+    cards, extra = outbound_cards(case, {}, latest_document=latest)
+    assert extra["newerVersion"]
+    assert [c["rows"] for c in cards if "action" in c] == [["r13"]]
+    assert not outbound_cards(case, {}, latest_document=frozen)[1]["newerVersion"]
+    latest["id"] = "another-script"
+    with pytest.raises(ValueError, match="another project or document"):
+        outbound_cards(case, {}, latest_document=latest)
