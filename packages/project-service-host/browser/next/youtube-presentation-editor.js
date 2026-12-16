@@ -23,11 +23,11 @@ export function createPresentationEditorController({ projection, current, publis
   const snapshot = () => {
     const frames = (imageSrc ? saved?.frames ?? [] : []).map(frame => {
       const label = labelFor(ready?.frames, frame.id);
-      return { id: frame.id, rect: cropRect(frame.crop), label: label?.label, inactive: !label || label.status === "inactive" };
+      return { id: frame.id, rect: cropRect(frame.crop), label: label?.label, inactive: label ? label.status === "inactive" : undefined, trimStatus: label?.status };
     });
     const highlights = (imageSrc ? saved?.groups ?? [] : []).flatMap(group => {
       const label = labelFor(ready?.groups, group.id);
-      return group.boxes.map(box => ({ id: box.id, rect: box, label: label?.label, inactive: !label || label.status === "inactive" }));
+      return group.boxes.map(box => ({ id: box.id, rect: box, label: label?.label, inactive: label ? label.status === "inactive" : undefined, trimStatus: label?.status }));
     });
     const item = selection?.kind === "camera" ? saved.frames.find(frame => frame.id === selection.id)
       : selection?.kind === "highlight" ? saved.groups.find(group => group.id === selection.id) : null;
@@ -168,6 +168,15 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       make("h3", "yt-editor__heading", details, (state.selection.kind === "camera" ? "Camera frame" : "Highlight") +
         (state.selectedLabel ? " " + state.selectedLabel.label : ""));
       make("p", "", details, state.selectedLabel?.status ?? "Timing needs review");
+      if (state.selectedLabel?.status === "inactive") {
+        const laneItem = state.timeline?.[state.selection.kind === "camera" ? "holds" : "highlights"]
+          ?.find(value => value.id === state.selection.id);
+        make("p", "yt-editor__hint", details, laneItem && laneItem.startSeconds === laneItem.endSeconds
+          ? "This highlight has no duration. Its boxes are kept; change its On or Off timing to give it a visible interval."
+          : "Outside the current trim. Your work is kept and returns automatically when you extend the trim to include it.");
+      } else if (state.selectedLabel?.status === "clipped") {
+        make("p", "yt-editor__hint", details, "Shortened by the current trim. Extend the trim to restore the original timing automatically.");
+      }
       if (state.selection.kind === "camera") {
         make("p", "", details, 'Hold: “' + item.first.text + '” – “' + item.last.text + '”');
         make("p", "", details, "Outgoing: " + item.outgoing);

@@ -89,17 +89,20 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
   let staticPreview: ReturnType<typeof evaluateYouTubePresentation> | null = null;
   if (timing.status === "word" && footage && use && resolution?.status === "ready") {
     const { input, frames, groups } = resolution;
-    const label = (items: typeof frames, id: string) => items.find(item => item.id === id)!.label;
+    const laneLabel = (items: typeof frames, id: string) => {
+      const { label, status } = items.find(item => item.id === id)!;
+      return { label, status };
+    };
     timeline = validateTimeline({
       footage, use,
       words: timing.sourceBasis.holds.map(h => ({ id: h.ref.tokenId, text: h.text, ...span(h.loggedHold) })),
-      holds: input.frames.map(f => ({ id: f.id, label: label(frames, f.id), ...f.hold })),
+      holds: input.frames.map(f => ({ id: f.id, ...laneLabel(frames, f.id), ...f.hold })),
       highlights: input.groups.flatMap(g => {
         // Display only the support within the full cut; keep authored refs in saved state.
         const startSeconds = Math.max(footage.startSeconds, g.onSeconds);
         const endSeconds = Math.min(footage.endSeconds, g.offSeconds === undefined ? Infinity :
           g.offSeconds === g.onSeconds ? g.onSeconds : g.offSeconds + (g.fadeOutSeconds ?? DEFAULT_FADE_SECONDS));
-        return endSeconds > startSeconds ? [{ id: g.id, label: label(groups, g.id), startSeconds, endSeconds }] : [];
+        return endSeconds >= startSeconds ? [{ id: g.id, ...laneLabel(groups, g.id), startSeconds, endSeconds }] : [];
       }),
     });
     if (timeline) staticPreview = evaluateYouTubePresentation(input, use.startSeconds);

@@ -226,7 +226,7 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     const active = doc.activeElement;
     const focusedWord = [...wordNodes].find(([, node]) => node === active)?.[0];
     const focusedLane = laneNodes.find(({ node }) => node === active);
-    const left = viewport.scrollLeft;
+    const left = viewport.scrollLeft, top = viewport.scrollTop;
     wordNodes = new Map();
     laneNodes = [];
     current = null;
@@ -254,13 +254,16 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
       lane.style.height = px(count * 28);
       lane.dataset.kind = kind;
       if (!packed.length) {
-        lane.append(make("span", "empty", `No ${kind === "camera" ? "camera frames" : "highlights"} in use range`));
+        lane.append(make("span", "empty", `No ${kind === "camera" ? "camera frames" : "highlights"}`));
       }
-      for (const { item, startSeconds, endSeconds, row } of packed) {
+      for (const { item, status, startSeconds, endSeconds, row } of packed) {
         const node = button("item", item.label ?? kindLabel(kind));
         node.dataset.itemId = item.id;
-        node.title = item.label ?? kindLabel(kind);
+        node.dataset.trimStatus = status;
+        node.title = (item.label ?? kindLabel(kind)) + (status === "active" ? "" :
+          status === "inactive" ? " · Inactive" : " · Shortened by trim");
         node.setAttribute("aria-label", node.title);
+        if (startSeconds === endSeconds) node.classList.add("is-point");
         node.style.top = px(row * 28);
         place(node, startSeconds, endSeconds);
         lane.append(node);
@@ -273,6 +276,7 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     place(outMark, state.use.endSeconds);
     refreshChoice();
     viewport.scrollLeft = left;
+    viewport.scrollTop = top;
     if (focusedWord !== undefined) focus(wordNodes.get(focusedWord));
     if (focusedLane) focus(laneNodes.find(item => item.kind === focusedLane.kind && item.id === focusedLane.id)?.node);
     refreshMenu();
@@ -362,7 +366,7 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
       const node = event.target.closest("button[data-item-id]");
       const items = kind === "camera" ? state?.holds : state?.highlights;
       if (node && lane.contains(node) && state?.editable &&
-          items.some(item => item.id === node.dataset.itemId && item.startSeconds < state.use.endSeconds && item.endSeconds > state.use.startSeconds)) {
+          items.some(item => item.id === node.dataset.itemId)) {
         closeMenu();
         clearMode();
         callbacks.onSelect({ kind, id: node.dataset.itemId });

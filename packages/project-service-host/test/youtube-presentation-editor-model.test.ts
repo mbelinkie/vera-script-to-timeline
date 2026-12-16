@@ -15,7 +15,7 @@ import { appliedInspectorWidth, preferredInspectorWidth, placementSummary, selec
   viewportSelection, selectionFromTimeline, reconcileSelection, presentationReadBody,
   matchesPresentationProjection, toggleBody } from "../browser/next/youtube-presentation-model.js";
 import { createPresentationEditorController, type PresentationEditorIntent } from "../browser/next/youtube-presentation-editor.js";
-import { validateTimeline } from "../browser/next/youtube-timeline-model.js";
+import { layoutLane, validateTimeline } from "../browser/next/youtube-timeline-model.js";
 import { projectYouTubePresentation, verifiedCapture, type PresentationEvidence } from "../src/youtube-presentation-projection.js";
 import { handleResearchMedia } from "../src/research-media-authoring.js";
 import type { AuthoringResearchAccess } from "../src/authoring.js";
@@ -392,6 +392,50 @@ describe("mounted presentation parent controller", () => {
     expect(publish).toHaveBeenCalledTimes(calls);
     expect(controller.snapshot().viewport.liveRect).toEqual({ ...projection.staticPreview!.crop,
       height: projection.staticPreview!.crop.width * 9 / 16 });
+  });
+
+  it("retains selectable inactive frames and group boxes, including selection across surfaces", () => {
+    const { controller, projection, intent } = setup();
+    const before = structuredClone(projection.saved);
+    const inactive = projection.saved!.frames[1]!;
+    const clipped = projection.saved!.frames[0]!;
+    controller.capture("blob:synthetic");
+    controller.timelineCallbacks.onSelect({ kind: "camera", id: inactive.id });
+    const snapshot = controller.snapshot();
+    expect(snapshot.selectedLabel?.status).toBe("inactive");
+    expect(snapshot.viewport.frames).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: inactive.id, inactive: true, trimStatus: "inactive" }),
+      expect.objectContaining({ id: clipped.id, inactive: false, trimStatus: "clipped" }),
+    ]));
+    expect(snapshot.viewport.selectedFrameId).toBe(inactive.id);
+    expect(layoutLane(snapshot.timeline!.holds, snapshot.timeline!.use)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ item: expect.objectContaining({ id: inactive.id }), status: "inactive",
+        startSeconds: 4.5, endSeconds: 5.5 }),
+    ]));
+    controller.viewportCallbacks.onSelect({ kind: "frame", id: clipped.id });
+    expect(controller.snapshot().selectedLabel?.status).toBe("clipped");
+    expect(controller.snapshot().timeline?.selected?.id).toBe(clipped.id);
+    expect(projection.saved).toEqual(before);
+    expect(intent).not.toHaveBeenCalled();
+  });
+
+  it("keeps zero-duration highlight support as a selectable point and does not invent a fade", () => {
+    const { head, row, card } = fixture();
+    const raster = captureFixture();
+    const authored = state();
+    authored.groups[0]!.off = authored.groups[0]!.on;
+    row.payload.youtubePresentation = { ...authored, capture: raster.pin };
+    const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, raster)!;
+    const group = authored.groups[0]!;
+    const controller = createPresentationEditorController({ projection, current: () => true,
+      publish: vi.fn(), intent: vi.fn(), close: vi.fn() });
+    controller.capture("blob:synthetic");
+    controller.timelineCallbacks.onSelect({ kind: "highlight", id: group.id });
+    const snapshot = controller.snapshot();
+    expect(snapshot.selectedLabel?.status).toBe("inactive");
+    expect(snapshot.timeline?.highlights).toEqual([expect.objectContaining({ id: group.id, status: "inactive",
+      startSeconds: 2.5, endSeconds: 2.5 })]);
+    expect(snapshot.viewport.highlights?.map(x => [x.id, x.trimStatus])).toEqual(group.boxes.map(box => [box.id, "inactive"]));
   });
 
   it("routes exact full-cut word references, rejects excluded/occupied/unknown words, and cancels without writes", () => {
