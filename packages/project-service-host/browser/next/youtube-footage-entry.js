@@ -167,8 +167,12 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
   const summary = document.createElement("p"); summary.setAttribute("role", "status");
   const edit = document.createElement("button"); edit.type = "button"; edit.textContent = "Edit presentation";
   entry.append(label, summary, edit);
+  let toggling;
   const refresh = () => {
     if (!projection || disposed || controller.signal.aborted) return;
+    // While a toggle saves, keep showing the user's choice; the save's own
+    // state changes must not flip the box back to the old saved value.
+    if (toggling) { toggle.checked = toggling.enabled; toggle.disabled = edit.disabled = true; return; }
     const matches = edits.state().writable && matchesPresentationProjection(edits.state(), card, projection) && edits.state().save === "saved";
     toggle.checked = !!projection.saved?.enabled;
     toggle.disabled = !matches || !(toggle.checked ? projection.canDisable : projection.canEnable);
@@ -180,7 +184,10 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     if (disposed || controller.signal.aborted || edits.footage !== selection || disposeEditor) { refresh(); return; }
     const enabled = toggle.checked;
     toggle.disabled = edit.disabled = true;
-    const result = await edits.togglePresentation(card, projection, enabled, focus);
+    const attempt = toggling = { enabled };
+    let result;
+    try { result = await edits.togglePresentation(card, projection, enabled, focus); }
+    finally { if (toggling === attempt) toggling = undefined; }
     if (!disposed && !controller.signal.aborted && !result.ok) { refresh(); summary.textContent = result.message; }
   });
   let disposeEditor, owned;
