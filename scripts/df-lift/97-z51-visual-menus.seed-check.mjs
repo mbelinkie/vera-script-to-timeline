@@ -502,19 +502,27 @@ export default {
     const text = "Z51 excluded fixture";
     const placeholder = () => ({ kind: "visual", payloadId: randomUUID(),
       pictureKind: "intentional_placeholder", source: { kind: "intentional_placeholder", text: "Z51 unavailable fixture" },
-      sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" });
+      audioPolicy: "mute", framingPolicy: "contain" });
     copy.activeDraft.blocks.push({ id: excludedId, type: "narration", orderKey: "row-" + excludedId, version: 1,
       text, tokens: [...text.matchAll(/\S+/gu)].map(match => ({ id: randomUUID(), value: match[0],
         startOffset: match.index, endOffset: match.index + match[0].length })),
       primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{
         id: randomUUID(), version: 1, kind: "content", relation: { kind: "base" },
-        boundaryBefore: { kind: "row_start" }, payload: placeholder(), playoutPolicy: "match_structural_interval",
+        boundaryBefore: { kind: "row_start" }, payload: { ...placeholder(), sourceUsage: null }, playoutPolicy: "match_structural_interval",
       }] }, overlayEvents: [], timingPolicy: "narration_spine", state: "excluded", notes: [] });
     if (!standaloneCards({ document: copy }).some(card => card.kind !== "Footage")) {
       const id = randomUUID();
       copy.activeDraft.blocks.push({ id, type: "visual_only", orderKey: "row-" + id, version: 1,
         payload: placeholder(), visualOnlyTiming: { kind: "visual_only" } });
     }
+    // The standalone payload has a different schema from a narrated payload.
+    // Fail with the real contract diagnostics rather than an opaque HTTP 400.
+    const validation = JSON.parse(execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { readFileSync } from "node:fs";
+      import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+      console.log(JSON.stringify(validateScriptDocumentV2(JSON.parse(readFileSync(0, "utf8")))));
+    `], { cwd: REPOSITORY_ROOT, input: JSON.stringify(copy), encoding: "utf8" }));
+    assert.equal(validation.valid, true, JSON.stringify(validation.diagnostics));
     await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
       clientRequestId: randomUUID(), document: copy });
     const original = await fixture(page, `/authoring/projects/${copyId}/document`);
