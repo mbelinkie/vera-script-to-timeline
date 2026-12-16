@@ -1449,7 +1449,10 @@ def main() -> None:
             write(folder / "outbound.delivery.json", delivery)
         if eid in {"I08", "CR-I"}:
             # In both stories the earlier review was the single C03b graphic edit.
-            write(folder / "previous-answers.json", {"r13": "Defer"})
+            write(
+                folder / "previous-review.json",
+                {"example": "C03b", "answers": {"r13": "Defer"}},
+            )
         if eid == "O03":
             latest = copy.deepcopy(fixture["currentDocument"])
             row = next(b for b in latest["activeDraft"]["blocks"] if b["id"] == "r15")

@@ -139,11 +139,12 @@ def judge_outbound(
 def scenario_history(folder: Path) -> Json:
     future = folder / "future.json"
     history = _load(future) if future.exists() else {}
-    previous = folder / "previous-answers.json"
+    previous = folder / "previous-review.json"
     if previous.exists():
-        earlier = _load(folder.parent / "C03b" / "inbound.json")
+        review = _load(previous)
+        earlier = _load(folder.parent / review["example"] / "inbound.json")
         history["deferred"] = deferred_rows(
-            inbound_review(earlier, answers=_load(previous))
+            inbound_review(earlier, answers=review["answers"])
         )
     return history
 
