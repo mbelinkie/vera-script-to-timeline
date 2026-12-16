@@ -340,6 +340,8 @@ test("mounted invalidated focused Undo moves to X and cannot invoke a stale toke
   assert.equal(undoButton(root), null);
   assert.equal(f.document.activeElement, closeButton(root));
   assert.equal(f.jobs.length, 1, "focus hold survives removal of Undo");
+  // Isolate the detached-target guard even if the current token becomes valid again.
+  f.update({ undoEpoch: 7 }, false);
   root.events.click({ target: button });
   assert.deepEqual(f.undone, []);
   assert.equal(f.frame.children[0], root);
