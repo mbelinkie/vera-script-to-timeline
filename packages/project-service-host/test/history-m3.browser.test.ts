@@ -27,7 +27,9 @@ it("#75 a Producer can save, name, approve, compare and restore one cut without 
   let browser: Browser | undefined;
   try {
     browser = await chromium.launch();
-    const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 800 }, locale: "en-US", timezoneId: "America/New_York",
+    });
     await context.addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
       url: h.origin, httpOnly: true, sameSite: "Strict" }]);
     const page = await context.newPage();
@@ -78,7 +80,12 @@ it("#75 a Producer can save, name, approve, compare and restore one cut without 
     await expect.poll(() => panel(page).innerText(), wait).toContain("Saved revision " + before.revision);
     const revisionRow = panel(page).locator('[data-revision="' + before.revision + '"]');
     await expect.poll(() => revisionRow.innerText(), wait).toContain(owner.principalId);
-    expect(await revisionRow.innerText()).toContain((await getRevision(before.revision)).attribution.createdAt);
+    const createdAt = (await getRevision(before.revision)).attribution.createdAt;
+    expect(new Date(createdAt).toISOString()).toBe(createdAt);
+    const displayed = await page.evaluate(instant => new Intl.DateTimeFormat("en-US", {
+      timeZone: "America/New_York", dateStyle: "medium", timeStyle: "short",
+    }).format(new Date(instant)), createdAt);
+    expect(await revisionRow.innerText()).toContain(displayed);
     await row.getByRole("button", { name: "Compare with now" }).click();
     const comparison = panel(page).locator(".history-compare");
     await expect.poll(() => comparison.innerText(), wait).toContain("Before: " + original);
