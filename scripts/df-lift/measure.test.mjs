@@ -632,3 +632,65 @@ test("Viewer fixture routes only opted-in exact states and authenticates the sav
     httpOnly: true, sameSite: "Strict" }], "closed"]);
 
 });
+
+test("Z11 Viewer enrollment is exact and the capture page proves the real account at both sizes", async () => {
+  const { needsViewer } = await import("./measure-seed.mjs");
+  const { stateHook } = await import("./z11-row2.measure-state.mjs");
+  const { regions } = await loadFidelityInputs();
+  const region = regions.regions.find(r => r.id === "s03.dfz-z11-header-row2.role-viewer");
+  assert.ok(region);
+  assert.equal(needsViewer(region), true);
+  for (const state of [undefined, null, "s03.default", "s03.stash", "s03.role-producer"]) {
+    const wrong = { ...region, state };
+    assert.equal(needsViewer(wrong), false);
+    assert.equal(stateHook.plan(wrong, { role: "viewer" }), null);
+  }
+  for (const id of ["s03.dfz-z20-row-frame.role-viewer", region.id + ".extra.role-viewer",
+    "s03.dfz-z11-header-row2.default"]) {
+    const wrong = { ...region, id };
+    assert.equal(needsViewer(wrong), false);
+    assert.equal(stateHook.plan(wrong, { role: "viewer" }), null);
+  }
+  for (const role of [undefined, "producer", "editor"]) {
+    assert.equal(resolveState(region, [stateHook], { role }), null);
+    assert.equal(stateHook.plan(region, { role }), null);
+  }
+  const plan = resolveState(region, [stateHook], { role: "viewer" });
+  assert.deepEqual(plan.query, {});
+  assert.equal(plan.signedIn, undefined);
+  assert.equal(plan.provisionFixture, undefined);
+  assert.deepEqual(region.viewports, sizes);
+  for (const viewport of sizes) {
+    let receipt = { mode: "account", role: "viewer" };
+    let count = 1, template = "z11-row2-role-viewer", variant = viewport;
+    const page = {
+      evaluate: async () => receipt,
+      locator(selector) {
+        assert.equal(selector, region.app.selector);
+        return { count: async () => count, getAttribute: async key => {
+          assert.ok(["data-df-lift", "data-df-variant"].includes(key));
+          return key === "data-df-lift" ? template : variant;
+        } };
+      },
+    };
+    const verify = () => plan.verify({ page, viewport });
+    await verify();
+    for (receipt of [null, { mode: "local", role: "viewer" }, { role: "viewer" }]) {
+      await assert.rejects(verify(), /account receipt/);
+    }
+    for (const role of ["producer", "editor", undefined]) {
+      receipt = { mode: "account", role };
+      await assert.rejects(verify(), /real Viewer receipt/);
+    }
+    receipt = { mode: "account", role: "viewer" };
+    for (count of [0, 2]) await assert.rejects(verify(), /matched/);
+    count = 1;
+    template = "z11-row2-default";
+    await assert.rejects(verify(), /wrong seeded state/);
+    template = "z11-row2-role-viewer";
+    variant = sizes.find(size => size !== viewport);
+    await assert.rejects(verify(), /wrong seeded state/);
+    variant = viewport;
+    await verify();
+  }
+});
