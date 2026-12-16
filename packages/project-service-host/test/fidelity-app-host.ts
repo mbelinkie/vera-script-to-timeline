@@ -183,13 +183,28 @@ async function main(): Promise<void> {
     return applied;
   } : migratePGlite;
   const researchMedia = researchMediaFromEnvironment(process.env);
-  const host = await startQaServer(config, { createPool: () => pool, migrate, ...(researchCatalog ? { researchCatalog } : {}),
+  // Only the canonical synthetic seed project gets its verified fixture identities.
+  const historyProject = process.env.VERA_FIDELITY_HISTORY_PROJECT;
+  const historyNames = new Map<string, string>();
+  const historyAuthorNames: NonNullable<QaHostInfrastructure["historyAuthorNames"]> = (projectId, actorIds) =>
+    new Map(projectId === historyProject ? actorIds.flatMap(id => {
+      const name = historyNames.get(id);
+      return name ? [[id, name] as const] : [];
+    }) : []);
+  const host = await startQaServer(config, { createPool: () => pool, migrate, historyAuthorNames, ...(researchCatalog ? { researchCatalog } : {}),
     ...(researchMedia ? { researchMedia } : {}) });
   if (!host.authoringLaunchCode) throw new Error("the host did not issue an authoring launch code");
   const auth = new ProjectAuthorizationService(pool);
+  const fixtureNames: Record<string, string> = historyProject ?
+    JSON.parse(process.env.VERA_FIDELITY_HISTORY_NAMES ?? "{}") : {};
+  if (historyProject && fixtureNames.owner) {
+    const owner = await auth.resolveActor({ issuer, subject: "fidelity-gate-owner" });
+    historyNames.set(owner.principalId, fixtureNames.owner);
+  }
   const peopleOut: Record<string, { bearer: string; actorId: string }> = {};
   for (const person of people) {
     const actor = await auth.resolveActor({ issuer, subject: person.subject });
+    if (fixtureNames[person.key]) historyNames.set(actor.principalId, fixtureNames[person.key]!);
     peopleOut[person.key] = { bearer: `Bearer ${person.token}`, actorId: actor.principalId };
   }
   if (people.length) {
@@ -211,7 +226,7 @@ async function main(): Promise<void> {
     let active = true;
     const accountHost = await startQaServer({ ...config, port }, {
       createPool: () => ({ ...pool, close: async () => {} }),
-      migrate: () => Promise.resolve([]),
+      migrate: () => Promise.resolve([]), historyAuthorNames,
       ...(researchMedia ? { researchMedia } : {}),
       accountMode: {
         // Each screenshot gateway is its own server. Keep its snapshot GET-only.
