@@ -196,7 +196,7 @@ async function main(): Promise<void> {
   if (!host.authoringLaunchCode) throw new Error("the host did not issue an authoring launch code");
   const auth = new ProjectAuthorizationService(pool);
   const fixtureNames: Record<string, string> = historyProject ?
-    JSON.parse(process.env.VERA_FIDELITY_HISTORY_NAMES ?? "{}") : {};
+    JSON.parse(process.env.VERA_FIDELITY_HISTORY_NAMES ?? "{}") as Record<string, string> : {};
   if (historyProject && fixtureNames.owner) {
     const owner = await auth.resolveActor({ issuer, subject: "fidelity-gate-owner" });
     historyNames.set(owner.principalId, fixtureNames.owner);

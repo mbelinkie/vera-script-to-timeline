@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import type { NarrationBlockV2 } from "@vera/contracts/v2";
 import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
@@ -105,6 +105,45 @@ describe("project-scoped attributed revision history", () => {
     expect(genesis.revisions[0]).toMatchObject({ changeSummary: "Created script" });
     const detail = await service.getDocumentRevision(initial.projectId, owner, 1);
     expect(detail.attribution).not.toHaveProperty("changeSummary");
+  });
+
+  it("refuses a missing, nonadjacent or foreign-document lookahead predecessor", async () => {
+    const { service, pool, owner } = await setup();
+    const initial = initialProject();
+    await service.createProject(owner, initial);
+    for (let expectedRevision = 0; expectedRevision < 2; expectedRevision++) {
+      await service.putDocument(initial.projectId, owner, {
+        expectedRevision, clientMutationId: randomUUID(),
+        document: { ...initial.document, title: "Title " + expectedRevision },
+      });
+    }
+    const foreignId = randomUUID();
+    const foreignJson = JSON.stringify({ ...initial.document, id: foreignId });
+    const foreignDigest = "sha256:" + createHash("sha256").update(foreignJson).digest("hex");
+    const alterations: Array<(rows: Record<string, unknown>[]) => Record<string, unknown>[]> = [
+      rows => rows.slice(0, 1),
+      rows => [rows[0]!, { ...rows[1]!, revision: "0", expected_revision: null }],
+      rows => [rows[0]!, { ...rows[1]!, document_id: foreignId, document_json: foreignJson, content_digest: foreignDigest }],
+      rows => [rows[0]!, { ...rows[1]!, content_digest: "sha256:" + "0".repeat(64) }],
+    ];
+    for (const alter of alterations) {
+      const forgedPool: SqlPool = { connect: async () => {
+        const real = await pool.connect();
+        return {
+          query: async <T>(sql: string, args?: readonly unknown[]) => {
+            const result = await real.query<T>(sql, args);
+            if (!sql.includes("FROM stt_document_revisions r")) return result;
+            return { rows: alter(result.rows as Record<string, unknown>[]) as T[] };
+          },
+          release: () => { real.release?.(); },
+        } satisfies SqlClient;
+      } };
+      const corrupt = new ProjectDocumentService(forgedPool, new ProjectAuthorizationService(forgedPool));
+      await expect(corrupt.listDocumentRevisions(initial.projectId, owner, { limit: 1 }))
+        .rejects.toMatchObject({ status: 503 });
+    }
+    expect((await service.listDocumentRevisions(initial.projectId, owner, { limit: 1 })).revisions[0])
+      .toMatchObject({ changeSummary: "Updated script title" });
   });
 
   it("enriches only requested project actors and tolerates absent or invalid names", async () => {
