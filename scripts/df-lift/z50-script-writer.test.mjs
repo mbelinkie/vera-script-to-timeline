@@ -419,6 +419,10 @@ test("authored gestures use exact trusted history with typing, trim, no-op and i
   assert.equal(state("v2"), undefined);
   assert.equal((await w.setAuthoredPresentation(c, p, second, "Stale")).ok, false);
   assert.equal((await w.setAuthoredPresentation(card("v2"), await w.presentation(c), second, "Wrong placement")).ok, false);
+  const trim = { kind: "trim_research_clip", clipRowId: "v1", edge: "range", startFrame: 5, endFrame: 10 };
+  assert.equal((await w.trim(w.read(), trim)).ok, true);
+  const trimOf = () => w.read().document.activeDraft.blocks.find(b => b.id === "v1").trim;
+  assert.equal(trimOf(), 5);
   const fresh = await w.presentation(c), count = calls.length, before = w.read();
   assert.equal((await w.setAuthoredPresentation(c, fresh, first, "No-op")).changed, false);
   assert.equal(calls.length, count);
@@ -433,14 +437,16 @@ test("authored gestures use exact trusted history with typing, trim, no-op and i
   assert.equal((await w.redo()).ok, true);
   assert.deepEqual(state("v1"), { ...initialState, ...second });
   await w.edit("r1", "after", "final");
-  assert.equal((await w.undo(4)).ok, true);
+  assert.equal((await w.undo(5)).ok, true);
   await w.settled();
   assert.deepEqual(state("v1"), initialState);
+  assert.equal(trimOf(), undefined);
   assert.equal(w.read().document.activeDraft.blocks[0].text, "before");
   assert.equal((await w.redo()).ok, true);
   await w.settled();
   assert.deepEqual(state("v1"), { ...initialState, ...second });
   assert.equal(w.read().document.activeDraft.blocks[0].text, "final");
+  assert.equal(trimOf(), 5);
   assert.equal(state("v2"), undefined);
   assert.ok(calls.filter(c => c.path === "/authoring/youtube-presentation").every(c => c.body.command.edit.kind === "set_authored"));
 });
