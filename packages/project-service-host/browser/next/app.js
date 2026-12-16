@@ -26,20 +26,24 @@ export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 
 async function remount(scriptDocument, restore) {
+  if (!savedProject) return;
   const scroller = document.getElementById("next-page-scroller");
   const scrollTop = scroller?.scrollTop ?? 0;
   const state = edits.state();
   const project = { ...savedProject, head: { ...savedProject.head, document: scriptDocument,
     revision: state.revision, digest: state.digest } };
-  runtime.dispose();
-  await runtime.loadStateStyles(project);
-  savedProject = project;
-  await runtime.mount({ ...project, pictures, requestHeaders, actorId, appearanceSettings, sortTrial });
+  try {
+    await runtime.remount({ ...project, pictures, requestHeaders, actorId, appearanceSettings, sortTrial });
+    savedProject = project;
+  } catch {
+    failProject();
+    return;
+  }
   const next = document.getElementById("next-page-scroller");
   if (next) next.scrollTop = scrollTop;
   // Someone working in an open dialog (writing a problem report) keeps their place: the
   // script's focus target (after an undo or a structural edit) never pulls focus out of it.
-  if (!document.activeElement?.closest?.('[role="dialog"]')) restore();
+  if (!document.activeElement?.closest?.('[role="dialog"], #next-z10-header')) restore();
 }
 
 async function start() {
@@ -99,21 +103,25 @@ async function start() {
     status.textContent = "";
     frame.dataset.state = "ready";
   } catch {
-    // A real teardown, not a remount: regions also release what outlives remounts.
-    try { runtime.close(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }
-    sortTrial?.dispose();
-    sortTrial = undefined;
-    appearanceSettings?.dispose();
-    appearanceSettings = undefined;
-    pictures?.dispose();
-    pictures = undefined;
-    requestHeaders = undefined;
-    actorId = undefined;
-    savedProject = undefined;
-    delete frame.dataset.projectId;
-    delete frame.dataset.revision;
-    frame.dataset.state = "error";
-    status.textContent = "Could not load the project. Open it in an authorized browser.";
+    failProject();
   }
+}
+
+function failProject() {
+  // A real teardown, not a remount: regions also release what outlives remounts.
+  try { runtime.close(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }
+  sortTrial?.dispose();
+  sortTrial = undefined;
+  appearanceSettings?.dispose();
+  appearanceSettings = undefined;
+  pictures?.dispose();
+  pictures = undefined;
+  requestHeaders = undefined;
+  actorId = undefined;
+  savedProject = undefined;
+  delete frame.dataset.projectId;
+  delete frame.dataset.revision;
+  frame.dataset.state = "error";
+  status.textContent = "Could not load the project. Open it in an authorized browser.";
 }
 void start();

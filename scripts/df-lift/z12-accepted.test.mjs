@@ -43,10 +43,17 @@ const byId = Object.fromEntries(z12.map((exception) => [exception.id, exception]
 const tag = (viewport) => viewport.split("x")[0];
 const inside = (r, box) => r.x >= box.x && r.y >= box.y && r.x + r.width <= box.x + box.width && r.y + r.height <= box.y + box.height;
 
-test("the footer is locked; the page scroller stays pending (rows and #1137's status margin)", () => {
+test("the footer and section stay locked; scroller and row frame remain pending until both sizes match", () => {
   const status = (id) => inputs.regions.regions.find((region) => region.id === id)?.status;
   assert.equal(status(REGION), "locked");
+  assert.equal(status("s03.dfz-z20-section.default"), "locked");
   assert.equal(status("s03.dfz-page-scroller.default"), "pending");
+  assert.equal(status("s03.dfz-z20-row-frame.default"), "pending");
+});
+
+test("#1649 scroller and row frame have no approved exceptions", () => {
+  const regions = new Set(["s03.dfz-page-scroller.default", "s03.dfz-z20-row-frame.default"]);
+  assert.deepEqual(inputs.exceptions.exceptions.filter((exception) => regions.has(exception.region)), []);
 });
 
 test("the footer has exactly the three accepted differences at each size, linked to the Producer", () => {

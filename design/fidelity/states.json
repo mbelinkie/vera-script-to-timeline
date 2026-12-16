@@ -6713,6 +6713,507 @@
           }
         }
       ]
+    },
+    {
+      "id": "s03.z57-stash-saved-row-menu",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Stash: saved row menu",
+      "governing": "s03-r29",
+      "setup": [
+        {
+          "action": "focus",
+          "target": {
+            "selector": "[data-rowmenu=\"nrq30\"]"
+          }
+        },
+        {
+          "action": "press",
+          "key": "Enter"
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-cmt-rm-item=\"stash\"]"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-stash-btn]"
+          }
+        },
+        {
+          "action": "focus",
+          "target": {
+            "selector": "[data-more=\"nrq30\"]"
+          }
+        },
+        {
+          "action": "press",
+          "key": "Enter"
+        }
+      ]
+    },
+    {
+      "id": "s03.z57-stash-note-menu",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Stash: note menu",
+      "governing": "s03-r29",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-stash-btn]"
+          }
+        },
+        {
+          "action": "focus",
+          "target": {
+            "selector": "[data-more=\"sn1\"]"
+          }
+        },
+        {
+          "action": "press",
+          "key": "Enter"
+        }
+      ]
+    },
+    {
+      "id": "s03.z57-stash-note-with-footage-menu",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Stash: note with footage menu",
+      "governing": "s03-r29",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-stash-btn]"
+          }
+        },
+        {
+          "action": "focus",
+          "target": {
+            "selector": "[data-more=\"sn2\"]"
+          }
+        },
+        {
+          "action": "press",
+          "key": "Enter"
+        }
+      ]
+    },
+    {
+      "id": "s03.z57-stash-clip-menu",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Stash: clip menu",
+      "governing": "s03-r29",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-stash-btn]"
+          }
+        },
+        {
+          "action": "focus",
+          "target": {
+            "selector": "[data-more=\"sc1\"]"
+          }
+        },
+        {
+          "action": "press",
+          "key": "Enter"
+        }
+      ]
+    },
+    {
+      "id": "s03.z57-stash-saved-row-chooser",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Stash: saved row chooser",
+      "governing": "s03-r29",
+      "setup": [
+        {
+          "action": "focus",
+          "target": {
+            "selector": "[data-rowmenu=\"nrq30\"]"
+          }
+        },
+        {
+          "action": "press",
+          "key": "Enter"
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-cmt-rm-item=\"stash\"]"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-stash-btn]"
+          }
+        },
+        {
+          "action": "focus",
+          "target": {
+            "selector": "[data-more=\"nrq30\"]"
+          }
+        },
+        {
+          "action": "press",
+          "key": "Enter"
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-smenu=\"nrq30\"] [data-sact=\"place\"]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "s03.z57-stash-copy-chooser",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Stash: copy chooser",
+      "governing": "s03-r36",
+      "setup": [
+        {
+          "action": "focus",
+          "target": {
+            "selector": "[data-rowmenu=\"nrq30\"]"
+          }
+        },
+        {
+          "action": "press",
+          "key": "Enter"
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-cmt-rm-item=\"stash\"]"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-stash-btn]"
+          }
+        },
+        {
+          "action": "focus",
+          "target": {
+            "selector": "[data-more=\"nrq30\"]"
+          }
+        },
+        {
+          "action": "press",
+          "key": "Enter"
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-smenu=\"nrq30\"] [data-sact=\"copy\"]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "s03.z57-stash-note-with-descendants-chooser",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Stash: note with descendants chooser",
+      "governing": "s03-r29",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-stash-btn]"
+          }
+        },
+        {
+          "action": "focus",
+          "target": {
+            "selector": "[data-more=\"sn2\"]"
+          }
+        },
+        {
+          "action": "press",
+          "key": "Enter"
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-smenu=\"sn2\"] [data-sact=\"place\"]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "s03.z57-stash-clip-chooser",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Stash: clip chooser",
+      "governing": "s03-r29",
+      "setup": [
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-stash-btn]"
+          }
+        },
+        {
+          "action": "focus",
+          "target": {
+            "selector": "[data-more=\"sc1\"]"
+          }
+        },
+        {
+          "action": "press",
+          "key": "Enter"
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-smenu=\"sc1\"] [data-sact=\"place\"]"
+          }
+        }
+      ]
+    },
+    {
+      "id": "s03.z57-stash-saved-row-provenance",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame=\"1\"]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Stash: saved row provenance",
+      "governing": "s03-r36",
+      "setup": [
+        {
+          "action": "focus",
+          "target": {
+            "selector": "[data-rowmenu=\"nrq30\"]"
+          }
+        },
+        {
+          "action": "press",
+          "key": "Enter"
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-cmt-rm-item=\"stash\"]"
+          }
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-stash-btn]"
+          }
+        }
+      ]
     }
   ]
 }
