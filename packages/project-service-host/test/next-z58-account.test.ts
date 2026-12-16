@@ -516,17 +516,35 @@ it("creates selected-word discussions as owner and Viewer, reopens the exact act
     const view = async () => await (await h.request(path+"/comments")).json() as import("@vera/project-documents").CommentView;
     const operations: {payload: unknown; leased: boolean}[] = [];
     const otherWrites: string[] = [];
-    const open = async (page: Page, tokenId: string, keyboard = false) => {
-      const word = page.locator(`[data-prose="${row.id}"] [data-w="${tokenId}"]`);
-      await word.scrollIntoViewIfNeeded();
-      await word.evaluate(el => {
-        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-        const node = walker.nextNode() as Text | null;
-        if (!node?.length) throw new Error("Expected native word text");
+    const open = async (page: Page, token: typeof tokens[number], keyboard = false) => {
+      // The narration renderer coalesces plain words into style runs; only
+      // annotated words necessarily have data-w leaves. Select actual prose
+      // by its saved UTF-16 offsets, including either occurrence of "hello".
+      const prose = page.locator(`[data-prose="${row.id}"]`);
+      await prose.scrollIntoViewIfNeeded();
+      await prose.evaluate((el, {startOffset,endOffset,value,text}) => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+          acceptNode: node => node.parentElement?.closest("[data-cap]")
+            ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+        });
+        const nodes: Text[] = [];
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if ((node as Text).length) nodes.push(node as Text);
+        }
+        if (nodes.map(node=>node.data).join("") !== text) throw new Error("Rendered prose differs from saved text");
+        const point = (offset: number, end: boolean): [Text,number] => {
+          for (const node of nodes) {
+            if (offset < node.length || (offset === node.length && (end || node === nodes.at(-1)))) return [node,offset];
+            offset -= node.length;
+          }
+          throw new Error("Saved word offset outside rendered prose");
+        };
         // Reverse native range, not an offset or anchor sent by a test port.
-        document.getSelection()!.setBaseAndExtent(node,node.length,node,0);
+        const selection = document.getSelection()!;
+        selection.setBaseAndExtent(...point(endOffset,true),...point(startOffset,false));
+        if (selection.toString() !== value) throw new Error("Native range does not select the saved word");
         el.dispatchEvent(new MouseEvent("mouseup",{bubbles:true}));
-      });
+      }, {startOffset:token.startOffset,endOffset:token.endOffset,value:token.value,text:row.text});
       const button = page.locator('[data-cmt-selbtn="comment"]');
       await button.waitFor();
       expect(await button.getAttribute("data-z51-unwired")).toBe(null);
@@ -548,7 +566,7 @@ it("creates selected-word discussions as owner and Viewer, reopens the exact act
       });
       await page.goto(address);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
-      await open(page,token.id,who==="viewer");
+      await open(page,token,who==="viewer");
       expect(operations).toHaveLength(index);
       expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe("new");
       expect(await page.locator("[data-cmt-echo]").innerText()).toBe("“"+token.value+"”");
@@ -574,12 +592,12 @@ it("creates selected-word discussions as owner and Viewer, reopens the exact act
       await page.locator(`[data-cmt-item="${thread.id}"]`).click();
       expect(await page.locator("[data-cmt-msgs]").innerText()).toContain("Selected "+who);
       await page.locator("[data-cmt-close]").click();
-      await open(page,token.id);
+      await open(page,token);
       expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe(thread.id);
       expect(operations).toHaveLength(index+1);
       if (who==="viewer") {
         await page.locator("[data-cmt-close]").click();
-        await open(page,tokens[2]!.id);
+        await open(page,tokens[2]!);
         expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe("new");
         await page.locator("[data-cmt-composer]").fill("Keep stale draft");
         // Another actor changes the saved basis after the original live capture.
