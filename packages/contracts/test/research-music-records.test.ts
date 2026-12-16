@@ -64,7 +64,7 @@ describe("Research audio record readers", () => {
 
   it("refuses malformed assets and selections outside their duration in either projection", () => {
     for (const invalid of [{ ...manifest, origin: undefined }, { ...manifest, origin: { kind: "other" } },
-      { ...manifest, durationMs: 399 }, { ...manifest, playbackDurationMs: 999 },
+      { ...manifest, durationMs: 399, playbackDurationMs: 399 }, { ...manifest, playbackDurationMs: 999 },
       { ...manifest, mimeType: "video/mp4" }, { ...manifest, playbackSha256: "bad" }]) {
       expect(readAudioAsset(invalid, selection)).toEqual({ status: "unavailable" });
       expect(readMusicAsset(invalid, selection)).toEqual({ status: "unavailable" });
