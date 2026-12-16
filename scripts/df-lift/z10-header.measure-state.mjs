@@ -35,7 +35,7 @@ export async function setupHeader({ page, viewport, state }) {
   return page.evaluate(async ({ viewport, state, template }) => {
     const { currentProject } = await import("/next/app.js");
     const { headerModel, headerLabels } = await import("/next/z10-header-model.js");
-    const { headerTemplate, renderHeader, headerReport, headerGear, headerRowTips, headerAccount } = await import("/next/z10-header.js");
+    const { headerTemplate, renderHeader, headerReport, headerGear, headerRowTips, headerAccount, headerView } = await import("/next/z10-header.js");
     const { loadStateStyles } = await import("/next/region-runtime.js");
     const host = document.getElementById("next-z10-header");
     const actual = headerModel(currentProject());
@@ -67,6 +67,7 @@ export async function setupHeader({ page, viewport, state }) {
       headerGear(host)?.detach();
       headerReport(host)?.detach();
       headerAccount(host)?.detach();
+      headerView(host)?.detach();
       const row = renderHeader(document, viewport, model, template);
       host.replaceChildren(row);
       headerRowTips(host)?.attach(row, viewport);
@@ -83,16 +84,18 @@ export async function restoreHeader({ page, viewport }) {
   return page.evaluate(async (viewport) => {
     const { currentProject } = await import("/next/app.js");
     const { headerModel } = await import("/next/z10-header-model.js");
-    const { renderHeader, headerReport, headerGear, headerRowTips, headerAccount } = await import("/next/z10-header.js");
+    const { renderHeader, headerReport, headerGear, headerRowTips, headerAccount, headerView } = await import("/next/z10-header.js");
     const host = document.getElementById("next-z10-header");
     headerRowTips(host)?.detach();
     headerGear(host)?.detach();
     headerReport(host)?.detach();
     headerAccount(host)?.detach();
+    headerView(host)?.detach();
     const row = renderHeader(document, viewport, headerModel(currentProject()));
     host.replaceChildren(row);
     headerReport(host)?.attach(host.querySelector('[data-popwrap="report"]'), viewport);
     headerAccount(host)?.attach(host.querySelector('[data-popwrap="acct"]'), viewport);
+    headerView(host)?.attach(host.querySelector('[data-popwrap="vs"]'), viewport);
     headerGear(host)?.attach(host.querySelector('[data-popwrap="settings"]'));
     headerRowTips(host)?.attach(row, viewport);
   }, viewport);

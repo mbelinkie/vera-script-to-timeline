@@ -1,3 +1,4 @@
+import { createViewSettings } from "./z64-view-settings.js";
 import { mountHeaderShell } from "./header-shell.js";
 import { headerStyleStates, mountHeader, releaseHeader } from "./z10-header.js";
 
@@ -18,6 +19,8 @@ export default {
     // Row 1's own tooltips: the gear's and "Not available yet" (z10-row1-tips.js).
     "z10-gear-tip.generated.css",
     "z10-na-tip.generated.css",
+    "z64-view-settings.generated.css",
+    "z64-overlays.css",
   ],
   styleStates: ctx => headerStyleStates(ctx.savedProject),
   prepare(ctx) {
@@ -27,7 +30,8 @@ export default {
     mountHeaderShell(ctx);
     const host = ctx.requireSlot("header");
     ctx.defer(() => host.replaceChildren());
-    ctx.defer(mountHeader(host, ctx.savedProject, ctx.compact, ctx.savedProject.appearanceSettings));
+    ctx.defer(mountHeader(host, ctx.savedProject, ctx.compact, ctx.savedProject.appearanceSettings, reportOpen =>
+      createViewSettings({ document: ctx.document, params: ctx.params, reportOpen })));
   },
   // Report a problem outlives remounts; a real teardown ends it.
   release(ctx) { releaseHeader(ctx.requireSlot("header")); },

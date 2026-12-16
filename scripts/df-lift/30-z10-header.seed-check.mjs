@@ -79,17 +79,25 @@ async function assertPresentation(header, viewport, expected) {
   assert.doesNotMatch(await header.textContent(), /Alex Rivera|alex@harborlights|Jonah edited|Timeline project|Script to Timeline|\bMembers\b|\d+ members?\b/);
 }
 
-async function assertInertControls(header, liveGear = false) {
+async function assertInertControls(header, live = false) {
   assert.equal(await header.locator("a").count(), 3);
   assert.equal(await header.locator("button").count(), 4);
-  // Only the live Report and project Highlight appearance gear are interactive.
-  if (liveGear) {
+  // Report stays live in fixtures; the mounted row also enables gear, View settings and account.
+  if (live) {
     const gear = header.locator("[data-gear]");
     assert.equal(await gear.getAttribute("aria-disabled"), null);
     assert.equal(await gear.getAttribute("aria-expanded"), "false");
     assert.equal(await gear.getAttribute("aria-controls"), "highlight-appearance-dialog");
   }
-  const selector = liveGear ? "a,button:not([data-report]):not([data-gear]):not([data-acct-btn])" : "a,button:not([data-report])";
+  if (live) {
+    const view = header.locator("[data-vs-btn]");
+    assert.equal(await view.getAttribute("aria-disabled"), null);
+    assert.equal(await view.getAttribute("aria-controls"), "r33-view");
+    const account = header.locator("[data-acct-btn]");
+    assert.equal(await account.getAttribute("aria-disabled"), null);
+    assert.equal(await account.getAttribute("aria-controls"), "tl-account");
+  }
+  const selector = "a,button:not([data-report])" + (live ? ":not([data-gear]):not([data-vs-btn]):not([data-acct-btn])" : "");
   for (const control of await header.locator(selector).all()) {
     assert.equal(await control.getAttribute("aria-disabled"), "true");
     for (const attr of ["href", "aria-controls", "aria-describedby", "onclick"]) {
