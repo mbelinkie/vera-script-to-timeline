@@ -126,7 +126,7 @@ it("refuses malformed, foreign and unauthorized saved heads before catalog reads
 it("rejects foreign, duplicate and malformed catalog cards rather than returning partial totals", async () => {
   const h = fixture();
   for (const invalid of [
-    { ...candidate, projectId: second },
+    { ...candidate, id: researchId(900011), projectId: second },
     { ...candidate, id: candidate.id.toUpperCase() },
     { ...candidate, id: researchId(900004), version: 0 },
   ]) {
