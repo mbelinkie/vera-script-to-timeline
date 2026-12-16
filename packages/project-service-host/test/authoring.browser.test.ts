@@ -2748,8 +2748,32 @@ describe("browser authoring over the local project service", () => {
         await assertSaved(0, 7);
         await expect.poll(() => notice.isVisible()).toBe(true);
         expect(await notice.getAttribute("data-warning")).toBeNull();
-        await notice.getByRole("button", { name: "Undo trim" }).click();
-        const restored = await assertSaved(0, 8);
+        // The ordinary media descriptor may arrive before the independent
+        // presentation read after Undo. Do not let the rail start a gesture
+        // against that gap, or it silently loses the pre-save consequences.
+        let releaseProjection: () => void = () => undefined;
+        const heldProjection = new Promise<void>(resolve => { releaseProjection = resolve; });
+        let projectionRequested = false;
+        await page.route("**/authoring/research-media", async route => {
+          const request = route.request().postDataJSON() as { action?: string; expectedRevision?: number } | null;
+          if (request?.action === "presentation" && (request.expectedRevision ?? 0) > initial.revision) {
+            projectionRequested = true;
+            await heldProjection;
+          }
+          await route.continue();
+        });
+        let restored: SavedDocument;
+        try {
+          await notice.getByRole("button", { name: "Undo trim" }).click();
+          restored = await assertSaved(0, 8);
+          await expect.poll(() => projectionRequested).toBe(true);
+          await expect.poll(() => panel.locator("[data-occurrence-play]").isEnabled()).toBe(true);
+          expect(await panel.locator("[data-occurrence-out]").isDisabled()).toBe(true);
+          expect(await preview.isHidden()).toBe(true);
+        } finally {
+          releaseProjection();
+          await page.unroute("**/authoring/research-media");
+        }
         expect(row(restored).payload.youtubePresentation).toEqual(row(initial).payload.youtubePresentation);
         const out = await propose("out", 1);
         expect(await preview.textContent()).toContain("All presentation items excluded");

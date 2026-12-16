@@ -1511,7 +1511,7 @@ const mediaUnavailable = error => {
   }
 };
 
-export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, mediaRequest, bind, excerpt, findCard, onClose, onProposal }) {
+export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, mediaRequest, bind, excerpt, findCard, onClose, onProposal, canTrim }) {
   const find = name => root.querySelector(`[data-occurrence-${name}]`);
   const toggle = find("toggle");
   const controls = root.querySelector("#occurrence-trim-controls");
@@ -1705,6 +1705,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
 
   const whole = () => interval?.start === interval?.min && interval?.end === interval?.max;
   const ready = () => Boolean(descriptor?.bound && interval && basis && !pending);
+  const trimReady = () => ready() && (!canTrim || canTrim(basis));
   const overlapsRange = (entry, start, end) => entry.startFrame < end && entry.endFrame > start;
   const overlapsSaved = entry => overlapsRange(entry, interval.start, interval.end);
   function writeCardTiming(card, timing, bounds) {
@@ -1809,8 +1810,8 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     previous.setAttribute("aria-disabled", String(!enabled || frameRequest !== null || (playhead ?? interval?.min) <= interval?.min));
     next.setAttribute("aria-disabled", String(!enabled || frameRequest !== null || (playhead ?? interval?.min) >= interval?.max - 1));
     scrub.disabled = !enabled;
-    setIn.disabled = !enabled || playhead == null || playhead >= interval?.end || playhead === interval?.start;
-    setOut.disabled = !enabled || playhead == null || playhead <= interval?.start || playhead === interval?.end;
+    setIn.disabled = !trimReady() || playhead == null || playhead >= interval?.end || playhead === interval?.start;
+    setOut.disabled = !trimReady() || playhead == null || playhead <= interval?.start || playhead === interval?.end;
     if (interval) {
       scrub.min = String(interval.min);
       scrub.max = String(interval.max - 1);
@@ -1839,7 +1840,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
   }
 
   function render() {
-    const editable = ready();
+    const editable = trimReady();
     const currentOwner = owner();
     renderTransport();
     renderCardExcerpt();
@@ -1855,6 +1856,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       !(descriptor?.bindable || lookupError?.body?.bindable);
     bindButton.disabled = pending || !basis;
     inputIn.disabled = inputOut.disabled = !editable;
+    if (canTrim) for (const bracket of transcript.querySelectorAll("[data-occurrence-word-edge]")) bracket.disabled = !editable;
     reset.disabled = !editable || whole();
     clearOut.disabled = !editable || interval?.end === interval?.max;
     find("anchor-note").hidden = !occurrence.fixedNarration;
@@ -2010,10 +2012,10 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
   });
 
   const begin = () => {
-    if (!gesture && ready()) gesture = basis;
+    if (!gesture && trimReady()) gesture = basis;
   };
   function announceProposal(command, proof = basis) {
-    if (!command || !selected || !openTrim || !ready() || proof !== basis || getDocument() !== model) {
+    if (!command || !selected || !openTrim || !trimReady() || proof !== basis || getDocument() !== model) {
       onProposal?.(null); return;
     }
     const start = command.edge === "reset" ? interval.min : command.startFrame;
@@ -2022,7 +2024,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       { basis: proof, interval: { ...interval }, command: { ...command, ...owner() } });
   }
   async function apply(command, proof) {
-    if (!selected || !proof || basis !== proof || !ready() || getDocument() !== model) {
+    if (!selected || !proof || basis !== proof || !trimReady() || getDocument() !== model) {
       onProposal?.(null);
       resetInputs();
       return;
@@ -2044,7 +2046,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
   }
 
   function setAtPlayhead(edge) {
-    if (!openTrim || !ready() || playhead == null) return;
+    if (!openTrim || !trimReady() || playhead == null) return;
     const startFrame = edge === "in" ? playhead : interval.start;
     const endFrame = edge === "out" ? playhead : interval.end;
     if (startFrame < endFrame && (startFrame !== interval.start || endFrame !== interval.end)) {
@@ -2138,7 +2140,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
   transcript.addEventListener("keydown", event => {
     const edge = event.target.dataset.occurrenceWordEdge;
     const timing = descriptor?.transcriptTiming;
-    if (!edge || !openTrim || !ready() || timing?.precision !== "word" ||
+    if (!edge || !openTrim || !trimReady() || timing?.precision !== "word" ||
         !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const current = edge === "in" ? interval.start : interval.end;
@@ -2151,7 +2153,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
 
   transcript.addEventListener("pointerdown", event => {
     const edge = event.target.dataset.occurrenceWordEdge;
-    if (!edge || event.button !== 0 || !openTrim || !ready()) return;
+    if (!edge || event.button !== 0 || !openTrim || !trimReady()) return;
     begin();
     if (!gesture) return;
     event.target.focus({ preventScroll: true });

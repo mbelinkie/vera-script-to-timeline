@@ -164,6 +164,19 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     return result;
   };
   let projection, projectionFinished = false;
+  // The descriptor and presentation are independent authorized reads. Do not
+  // allow a new trim against a remounted (e.g. undone) range before its exact
+  // presentation read has settled. A terminal unavailable read still permits
+  // ordinary trim; stale results never unlock a different saved basis.
+  const projectionBasis = getBasis();
+  const canTrim = basis => {
+    const row = basis.document.activeDraft.blocks.find(item => item.id === card.rowId);
+    const payload = card.kind === "visual_only" && card.placementId === card.rowId ? row?.payload
+      : card.kind === "primary" ? row?.primaryVisualSequence?.slots.find(slot =>
+        slot.kind === "content" && slot.id === card.placementId)?.payload : null;
+    const enabled = payload?.payloadId === card.payloadId && payload.youtubePresentation?.enabled;
+    return !enabled || (projectionFinished && basis === projectionBasis);
+  };
   const preview = panel.querySelector("[data-youtube-trim-preview]");
   function renderProposal(proposal) {
     const result = proposal && matchesPresentationProjection(proposal.basis, card, projection) &&
@@ -177,7 +190,7 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
   }
   const focus = { selector: '[data-z31-footage="' + CSS.escape(card.key) + '"]' };
   const trim = mountOccurrenceFootage({ root: panel, getDocument: () => edits.state().document, getBasis,
-    mediaRequest, excerpt: cueExcerpt, findCard, onProposal: renderProposal, onClose() {
+    mediaRequest, excerpt: cueExcerpt, findCard, canTrim, onProposal: renderProposal, onClose() {
       edits.closeFootage(); node.setAttribute("aria-expanded", "false");
       disposePanel(); node.focus();
     }, commit: (basis, command) => edits.trimFootage(basis, command, focus, projection),
@@ -305,16 +318,18 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     if (disposed || controller.signal.aborted || !value ||
         !matchesPresentationProjection(edits.state(), card, value)) {
       if (!disposed && !controller.signal.aborted) {
-        if (selection.trimReceipt) { projectionFinished = true; entry.hidden = false; toggle.disabled = edit.disabled = true; renderReceipt(true); }
+        projectionFinished = true; trim.update();
+        if (selection.trimReceipt) { entry.hidden = false; toggle.disabled = edit.disabled = true; renderReceipt(true); }
         if (selection.editor) closeEditor();
       }
       return;
     }
-    projection = value; projectionFinished = true; entry.hidden = false; refresh();
+    projection = value; projectionFinished = true; entry.hidden = false; refresh(); trim.update();
     if (selection.editor) { if (current() && projection.saved?.enabled) openEditor(); else closeEditor(); }
   }).catch(() => {
     if (disposed || controller.signal.aborted) return;
-    if (selection.trimReceipt) { projectionFinished = true; entry.hidden = false; toggle.disabled = edit.disabled = true; renderReceipt(true); }
+    projectionFinished = true; trim.update();
+    if (selection.trimReceipt) { entry.hidden = false; toggle.disabled = edit.disabled = true; renderReceipt(true); }
     if (selection.editor) closeEditor();
   });
   function disposePanel() {
