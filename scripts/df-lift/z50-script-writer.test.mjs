@@ -688,7 +688,19 @@ function controlledSaveWriter() {
   });
   edits.attach(w);
   const put = async index => {
-    while (!puts[index]) await new Promise(resolve => waiters.push(resolve));
+    while (!puts[index]) {
+      let timer;
+      try {
+        await Promise.race([
+          new Promise(resolve => waiters.push(resolve)),
+          new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new assert.AssertionError({
+              message: "Expected pending PUT " + index + " to enter",
+            })), 3000);
+          }),
+        ]);
+      } finally { clearTimeout(timer); }
+    }
     return puts[index];
   };
   const reply = (attempt, code, revision) => attempt.resolve({

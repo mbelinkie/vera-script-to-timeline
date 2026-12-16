@@ -531,3 +531,31 @@ test("Z10 receipt-only and synthetic rows never expose a live retry", () => {
   const synthetic = renderHeader(fakeDocument, "1280x800", { ...producer, saveStatus: "Sync failed" });
   assert.equal(find(synthetic, "data-sync-retry"), undefined);
 });
+
+test("Z10 retry rechecks authority at click time and coalesces an unresolved activation", async () => {
+  const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; },
+    querySelector(selector) { return this.children[0].querySelector(selector); } };
+  const media = { matches: false, addEventListener() {}, removeEventListener() {} };
+  let state = { save: "failed", writable: true }, calls = 0;
+  const pending = Promise.withResolvers();
+  const edits = { state: () => state, subscribe: () => () => {},
+    retrySave() { calls++; return pending.promise; } };
+  const cleanup = mountHeader(host, receipt({ mode: "local", role: "producer" }), media, undefined, undefined, edits);
+  try {
+    const activate = find(host.children[0], "data-sync-retry").listeners.get("click");
+    // No notification has arrived: the visible control is stale.
+    state = { save: "failed", writable: false };
+    await activate();
+    assert.equal(calls, 0);
+    state = { save: "failed", writable: true };
+    const first = activate();
+    const duplicate = activate();
+    assert.equal(calls, 1);
+    pending.resolve();
+    await Promise.all([first, duplicate]);
+  } finally {
+    pending.resolve();
+    cleanup();
+    releaseHeader(host);
+  }
+});
