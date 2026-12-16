@@ -296,8 +296,20 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return { ...result, focus: entry.focus };
   }
 
+  // Only exclusively same-occurrence authored history may keep its mounted
+  // editor alive. Mixed/ordinary history follows the usual redraw.
+  function presentationHistoryFor(card, direction, steps = 1) {
+    const stack = direction === "undo" ? undo : direction === "redo" ? redo : [];
+    if (!Number.isSafeInteger(steps) || steps < 1 || stack.length < steps) return false;
+    const matches = entry => entry.batch ? entry.batch.every(matches) :
+      entry.presentation?.edit.kind === "set_authored" &&
+      ["kind", "rowId", "placementId", "payloadId"].every(key => entry.presentation.card[key] === card[key]);
+    return stack.slice(-steps).every(matches);
+  }
+
   return {
     read,
+    presentationHistoryFor,
     async presentation(card, signal) {
       // Wait for the queue, then release it during the read. A late read must
       // match the still-acknowledged basis and not outlive its panel.
@@ -591,8 +603,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       });
     },
     /** Undo the newest action, or (from the recent-actions menu) every action through the `steps`-th newest. */
-    undo(steps = 1) {
+    undo(steps = 1, presentationCard) {
       return run(async () => {
+        if (presentationCard && !presentationHistoryFor(presentationCard, "undo", steps))
+          return refuse("Presentation history changed. Try Undo again.");
         const index = undo.length - steps;
         if (index < 0 || steps < 1 || failure === "conflict") return { ok: false };
         // r36 undoThrough: one Redo step returns to now, named for the action picked.
@@ -619,8 +633,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return historyStep(undo, redo);
       });
     },
-    redo() {
+    redo(presentationCard) {
       return run(async () => {
+        if (presentationCard && !presentationHistoryFor(presentationCard, "redo"))
+          return refuse("Presentation history changed. Try Redo again.");
         if (!redo.length || failure === "conflict") return { ok: false };
         const batch = redo.at(-1).batch;
         if (!batch) return historyStep(redo, undo);

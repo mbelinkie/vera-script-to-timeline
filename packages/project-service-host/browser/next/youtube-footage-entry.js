@@ -182,12 +182,14 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     const result = await edits.togglePresentation(card, projection, enabled, focus);
     if (!disposed && !controller.signal.aborted && !result.ok) { refresh(); summary.textContent = result.message; }
   });
-  let disposeEditor;
+  let disposeEditor, unregisterEditor, editorAbort, ownedPending = false;
   const current = () => !disposed && !controller.signal.aborted && edits.footage === selection &&
-    edits.state().save === "saved" && matchesPresentationProjection(edits.state(), card, projection);
+    edits.state().writable && edits.state().save === "saved" && matchesPresentationProjection(edits.state(), card, projection);
   const closeEditor = () => {
+    editorAbort?.abort(); editorAbort = undefined;
     disposeEditor?.(); disposeEditor = undefined;
-    selection.editor = false;
+    selection.editor = false; ownedPending = false;
+    unregisterEditor?.(); unregisterEditor = undefined;
     if (disposed || controller.signal.aborted || edits.footage !== selection) return;
     trim.show(card.rowId, card.placementId, selection.trim);
     refresh();
@@ -197,13 +199,56 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     if (disposeEditor || !current() || !projection.saved?.enabled) return;
     selection.editor = true;
     trim.close(false);
-    disposeEditor = mountYouTubePresentationEditor({ frame, card, projection, current, onDone: closeEditor });
+    disposeEditor = mountYouTubePresentationEditor({ frame, card, projection, current, onDone: closeEditor,
+      commit: (basis, authored, label, desired) => {
+        void edits.authoredPresentation(card, basis, authored, label, focus, desired);
+      } });
+    const mount = disposeEditor;
+    const signal = (editorAbort = new AbortController()).signal;
+    unregisterEditor = edits.registerPresentation(selection, {
+      begin() {
+        if (disposeEditor !== mount || !current() || !mount.begin()) return false;
+        ownedPending = true;
+        return true;
+      },
+      async finish(result, desired) {
+        if (disposeEditor !== mount || disposed || edits.footage !== selection) return false;
+        if (!result.ok || result.changed === false) {
+          ownedPending = false;
+          if (!current()) { closeEditor(); return false; }
+          mount.resume(result.message);
+          return true;
+        }
+        // Only the exact acknowledged receipt may replace this mount's basis.
+        // A concurrent change or capture/pin change must close the old editor.
+        const receipt = result.document;
+        let next;
+        try {
+          if (edits.state().document === receipt)
+            next = await edits.presentation(card, signal);
+        } catch { /* fail closed */ }
+        if (disposeEditor !== mount || disposed || edits.footage !== selection) return false;
+        ownedPending = false;
+        const sameCapture = next?.captureStatus === projection.captureStatus &&
+          next?.saved?.capture.captureId === projection.saved.capture.captureId &&
+          next?.saved?.capture.revisionId === projection.saved.capture.revisionId &&
+          next?.saved?.capture.rasterDigest === projection.saved.capture.rasterDigest;
+        if (!next?.saved?.enabled || !sameCapture || edits.state().document !== receipt ||
+            edits.state().save !== "saved" || !edits.state().writable ||
+            !matchesPresentationProjection(edits.state(), card, next)) {
+          closeEditor(); return false;
+        }
+        projection = next;
+        refresh();
+        return mount.refresh(next, desired);
+      },
+    });
   };
   edit.addEventListener("click", openEditor);
   const unsubscribe = edits.subscribe(() => {
     if (disposed || controller.signal.aborted) return;
     refresh();
-    if (disposeEditor && !current()) closeEditor();
+    if (disposeEditor && (!edits.state().writable || edits.footage !== selection || (!current() && !ownedPending))) closeEditor();
     if (!disposeEditor) trim.update();
   });
   void edits.presentation(card, controller.signal).then(value => {
@@ -215,5 +260,9 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     projection = value; entry.hidden = false; refresh();
     if (selection.editor) { if (current() && projection.saved?.enabled) openEditor(); else closeEditor(); }
   }).catch(() => { if (selection.editor && !disposed) closeEditor(); });
-  return () => { disposed = true; disposeEditor?.(); controller.abort(); unsubscribe(); trim.dispose(); panel.remove(); disposeListeners(); };
+  return () => {
+    disposed = true;
+    if (disposeEditor) selection.editor = false;
+    editorAbort?.abort(); disposeEditor?.(); unregisterEditor?.(); controller.abort(); unsubscribe(); trim.dispose(); panel.remove(); disposeListeners();
+  };
 }

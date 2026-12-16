@@ -120,3 +120,62 @@ test("explicit Undo or refused typing redraw despite a hold; stale disposal cann
   await again();
   assert.deepEqual(s.draws, [{ text: "before" }, { text: "before" }]);
 });
+
+test("mounted presentation owns one pending change and matching Undo/Redo; closing flushes the script once", async () => {
+  const document = { querySelector: () => null }, draws = [];
+  let head = { revision: 1 }, gate = deferred(), busy = false, finished = [];
+  const card = { kind: "visual_only", rowId: "r", placementId: "r", payloadId: "p" };
+  const edits = createEdits({ document, status: {}, remount: async value => { draws.push(value); } });
+  const writer = {
+    read: () => ({ document: head, writable: true, save: "saved", undo: [1], redo: [1] }),
+    settled: async () => {},
+    async setAuthoredPresentation() { await gate.promise; head = { revision: 2 }; return { ok: true, changed: true, document: head }; },
+    presentationHistoryFor: (owner, direction) => owner === card && ["undo", "redo"].includes(direction),
+    async undo() { head = { revision: 3 }; return { ok: true, document: head }; },
+    async redo() { head = { revision: 4 }; return { ok: true, document: head }; },
+  };
+  edits.attach(writer);
+  await edits.openFootage(card);
+  const selection = edits.footage;
+  selection.editor = true;
+  const release = edits.registerPresentation(selection, {
+    begin() { assert.equal(busy, false); busy = true; return true; },
+    async finish(result, desired) { assert.equal(busy, true); busy = false; finished.push([result.document, desired]); return true; },
+  });
+  const desired = { kind: "camera", id: "frame" };
+  const pending = edits.authoredPresentation(card, {}, {}, "Add camera", null, desired);
+  assert.equal(busy, true);
+  assert.equal((await edits.authoredPresentation(card, {}, {}, "Duplicate")).ok, false);
+  await edits.undo("keyboard");
+  gate.resolve();
+  assert.equal((await pending).ok, true);
+  await edits.undo("keyboard");
+  await edits.redo();
+  assert.deepEqual(finished, [[{ revision: 2 }, desired], [{ revision: 3 }, undefined], [{ revision: 4 }, undefined]]);
+  assert.deepEqual(draws, [{ revision: 1 }]);
+  selection.editor = false;
+  await release();
+  assert.deepEqual(draws, [{ revision: 1 }, { revision: 4 }]);
+});
+
+test("closing a pending presentation never refreshes or reopens its disposed mount", async () => {
+  const gate = deferred(), draws = [];
+  const card = { kind: "visual_only", rowId: "r", placementId: "r", payloadId: "p" };
+  let head = { revision: 1 }, finishes = 0;
+  const edits = createEdits({ document: {}, status: {}, remount: async value => { draws.push(value); } });
+  edits.attach({
+    read: () => ({ document: head, writable: true, save: "saved" }), settled: async () => {},
+    async setAuthoredPresentation() { await gate.promise; head = { revision: 2 }; return { ok: true, document: head }; },
+  });
+  await edits.openFootage(card);
+  edits.footage.editor = true;
+  const release = edits.registerPresentation(edits.footage, { begin: () => true, finish: () => { finishes++; return true; } });
+  const pending = edits.authoredPresentation(card, {}, {}, "Add");
+  edits.footage.editor = false;
+  release();
+  gate.resolve();
+  await pending;
+  assert.equal(finishes, 0);
+  assert.equal(edits.footage.editor, false);
+  assert.deepEqual(draws, [{ revision: 1 }, { revision: 2 }]);
+});

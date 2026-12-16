@@ -297,8 +297,19 @@ describe("mounted presentation parent controller", () => {
       undefined, ready ? raster : undefined)!;
     let current = true;
     const publish = vi.fn(), close = vi.fn(), intent = vi.fn<(value: PresentationEditorIntent) => void>();
-    const controller = createPresentationEditorController({ projection, current: () => current, publish, close, intent });
-    return { projection, controller, publish, close, intent, stale: () => { current = false; } };
+    type Commit = Parameters<typeof createPresentationEditorController>[0]["commit"];
+    const commit = vi.fn<Commit>(() => { expect(controller.begin()).toBe(true); });
+    const controller = createPresentationEditorController({ projection, current: () => current, publish, close, intent, commit });
+    function ack() {
+      const call = commit.mock.lastCall!;
+      row.payload.youtubePresentation = { ...row.payload.youtubePresentation!, ...call[1] };
+      head.revision++;
+      const next = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, raster)!;
+      current = true;
+      expect(controller.refresh(next, call[3])).toBe(true);
+      return next;
+    }
+    return { projection, controller, publish, close, intent, commit, ack, stale: () => { current = false; } };
   }
 
   it("publishes one shared selection for both child snapshots and the inspector, preserving the second box", () => {
@@ -323,12 +334,12 @@ describe("mounted presentation parent controller", () => {
     const calls = publish.mock.calls.length;
     controller.viewportCallbacks.onSelect({ kind: "highlight", id: group.id });
     expect(publish).toHaveBeenCalledTimes(calls);
-    expect(controller.snapshot().viewport.liveRect).toEqual({ ...projection.staticPreview!.crop,
-      height: projection.staticPreview!.crop.width * 9 / 16 });
+    expect(controller.snapshot().viewport.liveRect).toEqual({ ...camera.crop,
+      height: camera.crop.width * 9 / 16 });
   });
 
   it("routes exact full-cut word references, rejects excluded/occupied/unknown words, and cancels without writes", () => {
-    const { controller, projection, intent, close } = setup();
+    const { controller, projection, intent, close, commit, ack } = setup();
     const before = JSON.stringify(projection);
     controller.capture("blob:synthetic");
     const callback = (value: Parameters<typeof controller.timelineCallbacks.onAdd>[0]) =>
@@ -344,9 +355,29 @@ describe("mounted presentation parent controller", () => {
     expect(intent).toHaveBeenLastCalledWith({ identity: projection.identity, type: "cancel-add", kind: "highlight", anchor: anchor(1) });
     expect(controller.snapshot().pending).toBeNull();
     callback({ kind: "camera", wordId: anchor(2).ref.tokenId });
-    expect(controller.snapshot().pending?.anchor).toEqual(anchor(2));
+    expect(commit).toHaveBeenCalledTimes(1);
+    const [basis, authored, label, desired] = commit.mock.lastCall!;
+    expect(basis).toBe(projection);
+    expect(authored.groups).toEqual(projection.saved!.groups);
+    expect(authored.frames.at(-1)).toMatchObject({
+      first: anchor(2), last: anchor(2), crop: projection.cameraSamples[anchor(2).ref.tokenId], outgoing: "ease",
+    });
+    expect(label).toBe("Add camera frame");
+    expect(controller.snapshot()).toMatchObject({ pending: null, busy: true, timeline: { editable: false } });
+    callback({ kind: "camera", wordId: anchor(2).ref.tokenId });
+    expect(commit).toHaveBeenCalledTimes(1);
+    const acknowledged = ack();
+    expect(controller.snapshot()).toMatchObject({ selection: desired, busy: false,
+      viewport: { editable: true, selectedFrameId: desired!.id, imageSrc: "blob:synthetic" },
+      timeline: { selected: desired, clockAvailable: false } });
+    controller.deleteCamera();
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect(commit.mock.lastCall).toEqual([acknowledged, { frames: projection.saved!.frames, groups: projection.saved!.groups },
+      "Delete camera frame", null]);
+    ack();
+    expect(controller.snapshot()).toMatchObject({ selection: null, busy: false });
     controller.done();
-    expect(intent).toHaveBeenLastCalledWith({ identity: projection.identity, type: "cancel-add", kind: "camera", anchor: anchor(2) });
+    expect(intent).toHaveBeenLastCalledWith({ identity: projection.identity, type: "cancel-add", kind: "highlight", anchor: anchor(1) });
     expect(close).toHaveBeenCalledTimes(1);
     callback({ kind: "highlight", wordId: anchor(1).ref.tokenId });
     controller.done();
@@ -357,13 +388,13 @@ describe("mounted presentation parent controller", () => {
   it("cancels a versioned geometry sample on Done and ignores stale callbacks and delayed capture", () => {
     const { controller, projection, intent, close, publish, stale } = setup();
     controller.capture("blob:synthetic");
-    const frame = projection.saved!.frames[0]!;
-    controller.timelineCallbacks.onSelect({ kind: "camera", id: frame.id });
-    const sample = { phase: "start" as const, pointerId: 1, hit: { kind: "frame" as const, id: frame.id, role: "nw" as const },
+    const group = projection.saved!.groups[0]!, box = group.boxes[0]!;
+    controller.viewportCallbacks.onSelect({ kind: "highlight", id: box.id });
+    const sample = { phase: "start" as const, pointerId: 1, hit: { kind: "highlight" as const, id: box.id, role: "nw" as const },
       start: { x: 0, y: 0 }, point: { x: 0, y: 0 }, startScreen: { x: 0, y: 0 }, screenPoint: { x: 0, y: 0 }, scale: 1 };
     controller.viewportCallbacks.onEditIntent(sample);
     expect(intent).toHaveBeenLastCalledWith({ identity: projection.identity, type: "geometry",
-      selection: { kind: "camera", id: frame.id }, sample });
+      selection: { kind: "highlight", id: group.id, boxId: box.id }, sample });
     controller.cancel();
     expect(intent.mock.lastCall?.[0]).toMatchObject({ type: "geometry", sample: { phase: "cancel" } });
     stale();
@@ -376,6 +407,53 @@ describe("mounted presentation parent controller", () => {
     expect(intent).toHaveBeenCalledTimes(intents);
     expect(close).not.toHaveBeenCalled();
     controller.dispose();
+  });
+
+  it("previews from the original page crop, returns or cancels without a write, and commits only the final sample", () => {
+    const { controller, projection, commit, ack, stale, intent } = setup();
+    const frame = projection.saved!.frames[0]!;
+    const before = structuredClone(frame);
+    controller.capture("blob:synthetic");
+    controller.timelineCallbacks.onSelect({ kind: "camera", id: frame.id });
+    const edit = controller.viewportCallbacks.onEditIntent;
+    const sample = { phase: "start" as const, pointerId: 1, hit: { kind: "frame" as const, id: frame.id, role: "body" as const },
+      start: { x: 100, y: 100 }, point: { x: 100, y: 100 }, startScreen: { x: 0, y: 0 }, screenPoint: { x: 0, y: 0 }, scale: 4 };
+    edit(sample);
+    edit({ ...sample, phase: "move", point: { x: 200, y: 300 } });
+    expect(controller.snapshot().viewport.liveRect).toEqual({ x: 100, y: 200, width: 640, height: 360 });
+    expect(controller.snapshot().viewport.frames?.[0]?.rect).toEqual({ x: 100, y: 200, width: 640, height: 360 });
+    edit({ ...sample, phase: "move", pointerId: 2, point: { x: 500, y: 600 } });
+    expect(controller.snapshot().viewport.liveRect).toMatchObject({ x: 100, y: 200 });
+    edit({ ...sample, phase: "end" });
+    expect(commit).not.toHaveBeenCalled();
+    expect(controller.snapshot().item).toEqual(before);
+    edit(sample);
+    edit({ ...sample, phase: "move", point: { x: 5000, y: 5000 } });
+    expect(controller.snapshot().viewport.liveRect).toEqual({ x: 640, y: 2520, width: 640, height: 360 });
+    edit({ ...sample, phase: "cancel" });
+    expect(controller.snapshot().item).toEqual(before);
+    expect(commit).not.toHaveBeenCalled();
+    const corner = { ...sample, hit: { ...sample.hit, role: "se" as const } };
+    edit(corner);
+    edit({ ...corner, phase: "move", point: { x: -1000, y: 9000 } });
+    expect(controller.snapshot().viewport.liveRect).toEqual({ x: 0, y: 0, width: 160, height: 90 });
+    edit({ ...corner, phase: "end", point: { x: 420, y: 9000 } });
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(commit.mock.lastCall?.[1]).toMatchObject({ frames: [{ ...frame, crop: { x: 0, y: 0, width: 960 } }, projection.saved!.frames[1]],
+      groups: projection.saved!.groups });
+    expect(frame).toEqual(before);
+    expect(intent).not.toHaveBeenCalled();
+    edit({ ...corner, phase: "end", point: { x: 640, y: 100 } });
+    expect(commit).toHaveBeenCalledTimes(1);
+    ack();
+    expect(controller.snapshot().viewport.liveRect).toEqual({ x: 0, y: 0, width: 960, height: 540 });
+    edit(sample);
+    edit({ ...sample, phase: "move", point: { x: 140, y: 140 } });
+    stale();
+    edit({ ...sample, phase: "end", point: { x: 180, y: 180 } });
+    controller.deleteCamera();
+    controller.dispose();
+    expect(commit).toHaveBeenCalledTimes(1);
   });
 
   it("keeps width preference independent of the applied width and resets it; missing capture never enables intents", () => {

@@ -14,10 +14,14 @@ export type PresentationEditorIntent = { identity: YouTubePresentationProjection
   { type: "add" | "cancel-add" } & Pending |
   { type: "geometry"; selection: EditorSelection; sample: YouTubeViewportEditIntent }
 );
+type Authored = Pick<YouTubePresentationV2, "frames" | "groups">;
+type Commit = (projection: YouTubePresentationProjection, authored: Authored, label: string, desired: EditorSelection | null) => void;
 type Snapshot = {
   selection: EditorSelection | null;
   item: YouTubePresentationV2["frames"][number] | YouTubePresentationV2["groups"][number] | null;
   pending: Pending | null;
+  busy: boolean;
+  message: string;
   preferredWidth: number;
   selectedLabel: { label: string; status: string } | null | undefined;
   viewport: YouTubeViewportProps;
@@ -29,9 +33,14 @@ export function createPresentationEditorController(args: {
   publish: (snapshot: Snapshot) => void;
   intent: (intent: PresentationEditorIntent) => void;
   close: () => void;
+  commit: Commit;
   preferred?: number;
 }): {
   snapshot(): Snapshot;
+  begin(): boolean;
+  refresh(next: YouTubePresentationProjection, desired?: EditorSelection | null): boolean;
+  resume(reason?: string): void;
+  deleteCamera(): void;
   capture(src: string | null): void;
   viewportCallbacks: Required<YouTubeViewportCallbacks>;
   timelineCallbacks: YoutubeTimelineCallbacks;
@@ -47,4 +56,9 @@ export function mountYouTubePresentationEditor(args: {
   projection: YouTubePresentationProjection;
   current: () => boolean;
   onDone: () => void;
-}): () => void;
+  commit: Commit;
+}): (() => void) & {
+  begin(): boolean;
+  refresh(next: YouTubePresentationProjection, desired?: EditorSelection | null): boolean;
+  resume(reason?: string): void;
+};

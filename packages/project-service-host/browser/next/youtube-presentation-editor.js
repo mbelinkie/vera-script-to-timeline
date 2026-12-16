@@ -2,7 +2,9 @@ import { mountYouTubeViewport } from "./youtube-viewport.js";
 import { mountYoutubeTimeline } from "./youtube-timeline.js";
 import { validateTimeline, wordAction } from "./youtube-timeline-model.js";
 import { appliedInspectorWidth, preferredInspectorWidth, selectionFromViewport,
-  selectionFromTimeline, viewportSelection } from "./youtube-presentation-model.js";
+  selectionFromTimeline, viewportSelection, reconcileSelection } from "./youtube-presentation-model.js";
+
+import { addCameraFrame, changeCameraCrop, deleteCameraFrame } from "./youtube-camera-editor-model.js";
 
 const cropRect = crop => ({ ...crop, height: crop.width * 9 / 16 });
 const labelFor = (items, id) => items?.find(item => item.id === id);
@@ -10,18 +12,19 @@ const WIDTH_KEY = "vera.next.youtubePresentation.inspectorWidth";
 const MIN_CANVAS = 300;
 const DIVIDER = 8;
 
-// One session owns both snapshots. This is a read-only projection of the
-// acknowledged placement, not a second document model or playback clock.
-export function createPresentationEditorController({ projection, current, publish, intent, close, preferred }) {
-  const saved = projection.saved;
-  const timeline = validateTimeline(projection.timeline);
-  const ready = projection.resolution?.status === "ready" ? projection.resolution : null;
+// One session owns the acknowledged projection and ephemeral gesture preview.
+// Only the trusted writer commits; there is no second document or playback clock.
+export function createPresentationEditorController({ projection, current, publish, intent, close, commit, preferred }) {
+  let saved = projection.saved;
+  let timeline = validateTimeline(projection.timeline);
+  let ready = projection.resolution?.status === "ready" ? projection.resolution : null;
   let imageSrc = null, selection = null, pending = null, gesture = null, disposed = false;
-  let width = preferredInspectorWidth(preferred);
+  let width = preferredInspectorWidth(preferred), busy = false, message = "";
   const active = () => !disposed && current();
-  const editable = () => !!(saved?.enabled && ready && timeline && imageSrc);
+  const editable = () => !busy && !!(saved?.enabled && ready && timeline && imageSrc);
   const snapshot = () => {
-    const frames = (imageSrc ? saved?.frames ?? [] : []).map(frame => {
+    const displayedFrames = gesture?.frames ?? saved?.frames ?? [];
+    const frames = (imageSrc ? displayedFrames : []).map(frame => {
       const label = labelFor(ready?.frames, frame.id);
       return { id: frame.id, rect: cropRect(frame.crop), label: label?.label, inactive: !label || label.status === "inactive" };
     });
@@ -29,14 +32,15 @@ export function createPresentationEditorController({ projection, current, publis
       const label = labelFor(ready?.groups, group.id);
       return group.boxes.map(box => ({ id: box.id, rect: box, label: label?.label, inactive: !label || label.status === "inactive" }));
     });
-    const item = selection?.kind === "camera" ? saved.frames.find(frame => frame.id === selection.id)
+    const item = selection?.kind === "camera" ? displayedFrames.find(frame => frame.id === selection.id)
       : selection?.kind === "highlight" ? saved.groups.find(group => group.id === selection.id) : null;
     return {
-      selection, item, pending, preferredWidth: width,
+      selection, item, pending, busy, message, preferredWidth: width,
       selectedLabel: selection && labelFor(selection.kind === "camera" ? ready?.frames : ready?.groups, selection.id),
       viewport: { pageWidth: projection.pageWidth, pageHeight: projection.pageHeight, imageSrc,
         sourceId: imageSrc ? saved.capture.rasterDigest : undefined, frames, highlights,
-        ...viewportSelection(selection, saved), liveRect: imageSrc && projection.staticPreview ? cropRect(projection.staticPreview.crop) : null,
+        ...viewportSelection(selection, saved), liveRect: imageSrc && (selection?.kind === "camera" && item ? cropRect(item.crop)
+          : projection.staticPreview ? cropRect(projection.staticPreview.crop) : null),
         editable: editable(), mode: "select" },
       timeline: timeline ? { ...timeline, sourceTimeSeconds: null, playing: false, clockAvailable: false,
         editable: editable(), selected: selection && { kind: selection.kind, id: selection.id } } : null,
@@ -45,16 +49,45 @@ export function createPresentationEditorController({ projection, current, publis
   const change = () => { if (active()) publish(snapshot()); };
   const emit = value => { if (active()) intent({ identity: projection.identity, ...value }); };
   const cancel = () => {
-    if (pending) emit({ type: "cancel-add", kind: pending.kind, anchor: pending.anchor });
-    if (gesture) emit({ type: "geometry", selection: gesture.target, sample: { ...gesture.sample, phase: "cancel" } });
+    const addition = pending, editing = gesture;
     pending = null; gesture = null;
+    if (addition) emit({ type: "cancel-add", kind: addition.kind, anchor: addition.anchor });
+    if (editing?.target.kind === "highlight")
+      emit({ type: "geometry", selection: editing.target, sample: { ...editing.sample, phase: "cancel" } });
   };
   const select = next => {
-    if (!active() || !saved?.enabled || !imageSrc || !next) return;
+    if (!active() || busy || !saved?.enabled || !imageSrc || !next) return;
     cancel(); selection = next; change();
+  };
+  const submit = (frames, label, nextSelection = selection) => {
+    if (!active() || !editable() || !frames) return;
+    // The mount claims the operation synchronously before the writer queues it.
+    commit(projection, { frames, groups: structuredClone(saved.groups) }, label, nextSelection);
   };
   return {
     snapshot,
+    begin() {
+      if (!active() || busy) return false;
+      cancel(); busy = true; message = ""; change(); return true;
+    },
+    refresh(next, desired = selection) {
+      if (disposed || !busy) return false;
+      projection = next; saved = next.saved;
+      timeline = validateTimeline(next.timeline);
+      ready = next.resolution?.status === "ready" ? next.resolution : null;
+      selection = reconcileSelection(desired, saved);
+      busy = false; message = ""; change(); return true;
+    },
+    resume(reason) {
+      if (!active() || !busy) return;
+      busy = false; message = reason || ""; change();
+    },
+    deleteCamera() {
+      if (selection?.kind === "camera" && editable() && active()) {
+        cancel();
+        submit(deleteCameraFrame(saved, selection.id), "Delete camera frame", null);
+      }
+    },
     capture(src) {
       if (!active() || projection.captureStatus !== "ready" || !projection.capture || !saved?.enabled) return;
       imageSrc = src; change();
@@ -67,14 +100,29 @@ export function createPresentationEditorController({ projection, current, publis
         if (sample.phase === "start") {
           if (!target || !selection || target.kind !== selection.kind || target.id !== selection.id ||
               target.boxId !== selection.boxId) return;
-          gesture = { pointerId: sample.pointerId, target, sample };
+          if (gesture) return;
+          gesture = { pointerId: sample.pointerId, target, sample, start: sample.start, hit: sample.hit };
         }
         if (!gesture || gesture.pointerId !== sample.pointerId || !target ||
             target.kind !== gesture.target.kind || target.id !== gesture.target.id || target.boxId !== gesture.target.boxId) return;
-        gesture.sample = sample;
-        const targetAtStart = gesture.target;
-        if (sample.phase === "end" || sample.phase === "cancel") gesture = null;
-        emit({ type: "geometry", selection: targetAtStart, sample });
+        const editing = gesture;
+        if (sample.hit?.role !== editing.hit?.role) return;
+        editing.sample = sample;
+        if (editing.target.kind === "camera") {
+          if (sample.phase === "cancel") { gesture = null; change(); return; }
+          const candidate = changeCameraCrop(saved, target.id, { ...sample, start: editing.start, hit: editing.hit });
+          if (sample.phase === "end") {
+            gesture = null;
+            if (candidate) submit(candidate, "Change camera crop");
+            change();
+          } else {
+            editing.frames = candidate;
+            change();
+          }
+        } else {
+          if (sample.phase === "end" || sample.phase === "cancel") gesture = null;
+          emit({ type: "geometry", selection: editing.target, sample });
+        }
       },
     },
     timelineCallbacks: {
@@ -87,20 +135,26 @@ export function createPresentationEditorController({ projection, current, publis
         const hold = projection.timing.sourceBasis.holds[ordinal];
         if (!hold || hold.text !== timeline.words.find(word => word.id === wordId)?.text) return;
         cancel();
+        if (kind === "camera") {
+          const id = globalThis.crypto.randomUUID();
+          submit(addCameraFrame(projection, wordId, id), "Add camera frame", { kind: "camera", id });
+          change();
+          return;
+        }
         pending = { kind, anchor: { ref: { ...hold.ref }, text: hold.text, ordinal } };
         selection = null; change(); emit({ type: "add", ...pending });
       },
     },
-    cancel() { if (active()) { cancel(); change(); } },
+    cancel() { if (active() && !busy) { cancel(); change(); } },
     resize(available) { return appliedInspectorWidth(width, available, MIN_CANVAS, DIVIDER); },
     setWidth(value) { if (active()) width = preferredInspectorWidth(value); return width; },
-    done() { if (!active()) return; cancel(); disposed = true; close(); },
+    done() { if (disposed || (!active() && !busy)) return; cancel(); disposed = true; close(); },
     dispose() { disposed = true; pending = gesture = null; },
   };
 }
 
 // Position within the script workspace, not over or in the existing Library.
-export function mountYouTubePresentationEditor({ frame, card, projection, current, onDone }) {
+export function mountYouTubePresentationEditor({ frame, card, projection, current, onDone, commit }) {
   const doc = frame.ownerDocument, win = doc.defaultView;
   const abort = new win.AbortController();
   const listen = (node, type, fn) => node.addEventListener(type, fn, { signal: abort.signal });
@@ -120,6 +174,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   const title = make("div", "yt-editor__identity", header);
   make("h2", "yt-editor__title", title, "YouTube presentation");
   make("p", "yt-editor__clip", title, card.title);
+  const saveStatus = make("p", "yt-editor__hint", header); saveStatus.setAttribute("role", "status");
   const done = button(header, "Done", () => controller.done());
   const upper = make("div", "yt-editor__upper", shell);
   const source = make("section", "yt-editor__source", upper);
@@ -144,9 +199,9 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   const timelineMount = make("div", "yt-editor__timeline", shell);
   let preferred;
   try { const stored = win.localStorage.getItem(WIDTH_KEY); preferred = stored === null ? undefined : Number(stored); } catch { /* UI only */ }
-  let viewport, timeline, url, disposed = false, drag = null;
+  let viewport, timeline, url, decoded = false, disposed = false, drag = null;
   const controller = createPresentationEditorController({ projection, current: () => !disposed && current(),
-    preferred, close: onDone, publish: render,
+    preferred, close: onDone, commit, publish: render,
     intent: detail => {
       // Downstream owners may consume this exact versioned intent; this shell
       // neither creates draft geometry nor reports a persisted change.
@@ -154,9 +209,22 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
     } });
   function render(state) {
     if (disposed) return;
+    saveStatus.textContent = state.busy ? "Saving presentation…" : state.message;
+    shell.setAttribute("aria-busy", String(state.busy));
     viewport?.update(state.viewport);
     sourceStatus.hidden = !!state.viewport.imageSrc;
     timeline?.update(state.timeline);
+    const crop = state.viewport.liveRect;
+    if (state.viewport.imageSrc && crop) {
+      shot.style.width = 100 * projection.pageWidth / crop.width + "%";
+      shot.style.left = -100 * crop.x / crop.width + "%";
+      shot.style.top = -100 * crop.y / crop.height + "%";
+      shot.hidden = false; previewStatus.hidden = true;
+    } else {
+      shot.hidden = true; previewStatus.hidden = false;
+      if (state.viewport.imageSrc) previewStatus.textContent = "Camera preview needs verified timing";
+    }
+    const hadDetailsFocus = details.contains(doc.activeElement);
     details.replaceChildren();
     if (state.pending) {
       make("h3", "yt-editor__heading", details, state.pending.kind === "camera" ? "Add camera frame" : "Add highlight");
@@ -172,18 +240,23 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
         make("p", "", details, 'Hold: “' + item.first.text + '” – “' + item.last.text + '”');
         make("p", "", details, "Outgoing: " + item.outgoing);
         make("p", "", details, "Crop: " + item.crop.width + " × " + item.crop.width * 9 / 16);
+        const remove = button(details, "Delete camera frame", () => controller.deleteCamera());
+        remove.disabled = !state.viewport.editable;
+        make("p", "yt-editor__hint", details, "Drag the frame or a corner to change its crop.");
       } else {
         make("p", "", details, 'On: “' + item.on.text + '”' + (item.off ? ' · Off: “' + item.off.text + '”' : " · Through end"));
         const box = item.boxes.find(value => value.id === state.selection.boxId);
         make("p", "", details, item.boxes.length + " boxes" + (box ? " · Selected: " + box.width + " × " + box.height : ""));
       }
-      make("p", "yt-editor__hint", details, "Geometry and timing editing is not available yet.");
+      if (state.selection.kind === "highlight")
+        make("p", "yt-editor__hint", details, "Geometry and timing editing is not available yet.");
     } else {
       make("h3", "yt-editor__heading", details, "Presentation");
       make("p", "", details, projection.timeline ? "Choose a word to add a camera frame or highlight, or select an existing item."
         : "Verified word timing is unavailable. Saved work is kept.");
       if (!state.viewport.imageSrc) make("p", "yt-editor__hint", details, "An authorized page capture is required to edit.");
     }
+    if (hadDetailsFocus) (details.querySelector("button:not(:disabled)") ?? done).focus({ preventScroll: true });
   }
   const initial = controller.snapshot();
   viewport = mountYouTubeViewport(sourceMount, initial.viewport, {
@@ -261,20 +334,15 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       url = win.URL.createObjectURL(new win.Blob([bytes], { type: capture.mimeType }));
       shot.src = url;
       void shot.decode().then(() => {
-        if (disposed || !current()) return;
+        if (disposed) return;
         if (shot.naturalWidth !== capture.width || shot.naturalHeight !== capture.height) throw new Error("Capture size changed");
-        controller.capture(url);
-        const crop = projection.staticPreview?.crop;
-        if (!crop) { previewStatus.textContent = "Camera preview needs verified timing"; return; }
-        shot.style.width = 100 * projection.pageWidth / crop.width + "%";
-        shot.style.left = -100 * crop.x / crop.width + "%";
-        shot.style.top = -100 * crop.y / (crop.width * 9 / 16) + "%";
-        shot.hidden = false; previewStatus.hidden = true;
+        decoded = true;
+        if (current()) controller.capture(url);
       }).catch(() => { if (!disposed && current()) previewStatus.textContent = sourceStatus.textContent = "Capture unavailable"; });
     } catch { previewStatus.textContent = sourceStatus.textContent = "Capture unavailable"; }
   }
 
-  return () => {
+  const dispose = () => {
     if (disposed) return;
     disposed = true; controller.dispose(); abort.abort(); observer.disconnect();
     if (drag && divider.hasPointerCapture(drag.id)) divider.releasePointerCapture(drag.id);
@@ -283,4 +351,19 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
     if (url) win.URL.revokeObjectURL(url);
     shell.remove();
   };
+  return Object.assign(dispose, {
+    begin: () => controller.begin(),
+    refresh(next, desired) {
+      const previous = controller.snapshot().selection;
+      projection = next;
+      const result = controller.refresh(next, desired);
+      if (decoded) controller.capture(url);
+      if (result && desired?.id && desired.id !== previous?.id) viewport.revealSelection();
+      return result;
+    },
+    resume(reason) {
+      controller.resume(reason);
+      if (decoded) controller.capture(url);
+    },
+  });
 }

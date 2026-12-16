@@ -15,6 +15,9 @@
   font: inherit; color: inherit; border: 1px solid #555a63; border-radius: 5px;
   background: #30343c; padding: 5px 12px; cursor: pointer;
 }
+.yt-editor__button:disabled { opacity: .5; cursor: default; }
+.yt-editor__header > [role="status"] { margin: 0; text-align: right; }
+.yt-editor__header > [role="status"]:empty { display: none; }
 .yt-editor__button:focus-visible, .yt-editor__divider:focus-visible { outline: 2px solid #e4c792; outline-offset: -2px; }
 .yt-editor__upper {
   --inspector-width: 360px;

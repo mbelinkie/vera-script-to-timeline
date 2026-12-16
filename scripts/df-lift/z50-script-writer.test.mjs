@@ -474,3 +474,28 @@ test("authored denial and exact-array receipt mismatch do not adopt or advance h
   assert.equal(w.read().writable, false);
   assert.equal(w.read().undo.length, 1);
 });
+
+test("mounted history ownership accepts only the exact authored occurrence and rechecks inside the queue", async () => {
+  const initialState = { enabled: true, capture: { id: "pin" }, template: { id: "template" }, frames: [], groups: [] };
+  const { w, card, calls } = presentationFixture({ initialState });
+  const c = card("v1"), other = card("v2");
+  const first = { frames: [{ id: "camera", crop: { x: 0, y: 0, width: 640 } }], groups: [] };
+  const second = { frames: [{ id: "camera", crop: { x: 50, y: 60, width: 640 } }], groups: [] };
+  await w.setAuthoredPresentation(c, await w.presentation(c), first, "Add camera");
+  await w.setAuthoredPresentation(c, await w.presentation(c), second, "Crop");
+  assert.equal(w.presentationHistoryFor(c, "undo", 2), true);
+  assert.equal(w.presentationHistoryFor(other, "undo"), false);
+  assert.equal(w.presentationHistoryFor({ ...c, payloadId: "different" }, "undo"), false);
+  assert.equal((await w.undo(2, c)).ok, true);
+  assert.equal(w.presentationHistoryFor(c, "redo"), true);
+  assert.equal((await w.redo(c)).ok, true);
+  const queued = w.edit("r1", "before", "after");
+  const stale = w.undo(1, c);
+  assert.equal((await queued).ok, true);
+  assert.equal((await stale).ok, false);
+  await w.settled();
+  assert.equal(w.presentationHistoryFor(c, "undo"), false);
+  assert.equal(w.presentationHistoryFor(c, "undo", 2), false);
+  assert.equal(w.read().undo.length, 3);
+  assert.equal(calls.filter(call => call.path === "/authoring/youtube-presentation").length, 6);
+});
