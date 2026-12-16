@@ -21,6 +21,20 @@ async function selectWord(next, row, token) {
   return button;
 }
 
+// Executed inside the signed-in synthetic browser, just like readProjectSession.
+// Never export the session proof or bypass the authoring route's CSRF guard.
+export async function readSeedComments(path, request = globalThis.fetch) {
+  const headers = {"X-VERA-Authoring":"1"};
+  const account = await request("/authoring/account",{headers,credentials:"same-origin",cache:"no-store"});
+  const identity = await account.json();
+  if (!account.ok || identity?.mode !== "account" || typeof identity.csrfToken !== "string" || !identity.csrfToken) {
+    throw Error("Comment seed account unavailable: "+account.status);
+  }
+  const response = await request(path,{headers:{...headers,"X-VERA-CSRF":identity.csrfToken},credentials:"same-origin",cache:"no-store"});
+  if (!response.ok) throw Error("Comment seed read failed: "+response.status);
+  return response.json();
+}
+
 // The account journeys run once all reference measurements are finished:
 // comment writes must not alter another owner's seeded badge/count fixture.
 export async function accountDiscussionSeed({browser,account,projectId,viewports}) {
@@ -29,11 +43,7 @@ export async function accountDiscussionSeed({browser,account,projectId,viewports
     const page = await context.newPage();
     const address = account.origin+"/next/?project="+projectId;
     const path = "/authoring/projects/"+projectId+"/comments";
-    const read = async () => await page.evaluate(async path => {
-      const response = await fetch(path,{headers:{"X-VERA-Authoring":"1"}});
-      if (!response.ok) throw Error("Comment seed read failed: "+response.status);
-      return response.json();
-    },path);
+    const read = async () => await page.evaluate(readSeedComments,path);
     const writes = [];
     page.on("request",request=>{
       if (request.method()==="POST" && new URL(request.url()).pathname===path+"/operations")

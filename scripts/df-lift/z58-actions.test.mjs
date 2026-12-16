@@ -217,3 +217,23 @@ test("seed selection skips already occupied anchors and excluded or direction ro
   assert.deepEqual(unusedWord(saved,[thread]),{row,token:tokens[2]});
   assert.throws(()=>unusedWord({document:{activeDraft:{blocks:[]}}},[]),/No unused/);
 });
+
+test("account seed read uses the signed-in session's CSRF proof, never a local enrollment", async () => {
+  const {readSeedComments} = await import("./98-z58-discussion.seed-check.mjs");
+  const path = "/authoring/projects/synthetic/comments";
+  const calls = [];
+  const request = async (url, options) => {
+    calls.push([url, options.headers]);
+    if (url === "/authoring/account") return new Response(JSON.stringify({mode:"account",csrfToken:"synthetic-proof"}));
+    return options.headers["X-VERA-CSRF"] === "synthetic-proof"
+      ? new Response(JSON.stringify({threads:[],commentRevision:0})) : new Response(null,{status:403});
+  };
+  assert.deepEqual(await readSeedComments(path,request),{threads:[],commentRevision:0});
+  assert.deepEqual(calls,[["/authoring/account",{"X-VERA-Authoring":"1"}],[path,{"X-VERA-Authoring":"1","X-VERA-CSRF":"synthetic-proof"}]]);
+  let attempts=0;
+  await assert.rejects(readSeedComments(path,async()=>{
+    attempts++;
+    return new Response(JSON.stringify({mode:"local"}),{status:404});
+  }),/Comment seed account unavailable/);
+  assert.equal(attempts,1);
+});
