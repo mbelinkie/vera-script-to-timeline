@@ -40,11 +40,6 @@ const settledAs = async (next, rowId, text) => {
   });
 };
 
-// A keyboard undo is refused while the previous one's writing handoff is still
-// remounting: wait until the row's authoritative prose has focus and the input sink is gone.
-const undoReady = (next, rowId) => next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id &&
-  !document.querySelector('textarea[aria-label="Continue typing while the script updates"]'), rowId);
-
 // Slice 2: Tab, Backspace at a row's start, a pasted blank line, the ▾ menu and Redo.
 const headOf = (page, id) => fixture(page, `/authoring/projects/${id}/document`);
 // One structural action: wait for a new saved revision, failing with the writer's message if refused.
@@ -141,9 +136,7 @@ async function rapidWriting(next, page, copyId, row, original) {
   assert.equal(head.document.activeDraft.blocks[index + 1].id, created.id);
   assert.deepEqual(head.document.activeDraft.blocks.slice(index + 2), original.document.activeDraft.blocks.slice(index + 1));
   await next.keyboard.press("ControlOrMeta+z");
-  await settledAs(next, created.id, suffix);
-  await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [created.id, suffix]);
-  await undoReady(next, created.id);
+  // The second press follows at once; it must queue behind the first Undo.
   await next.keyboard.press("ControlOrMeta+z");
   await settledAs(next, row.id, row.text);
   head = await headOf(page, copyId);
@@ -236,9 +229,7 @@ async function rapidComposition(next, page, copyId, row, original) {
   assert.equal(created.text, "に" + suffix);
   await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, created.id);
   await next.keyboard.press("ControlOrMeta+z");
-  await settledAs(next, created.id, suffix);
-  await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [created.id, suffix]);
-  await undoReady(next, created.id);
+  // The second press follows at once; it must queue behind the first Undo.
   await next.keyboard.press("ControlOrMeta+z");
   await settledAs(next, row.id, row.text);
   head = await headOf(page, copyId);

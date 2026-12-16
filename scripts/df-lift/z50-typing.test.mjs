@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createEdits, mountWritingInput, writingIntent, replayText, inputRange } from "../../packages/project-service-host/browser/next/z50-typing.js";
+import { createEdits, mountUndoKeys, mountWritingInput, writingIntent, replayText, inputRange } from "../../packages/project-service-host/browser/next/z50-typing.js";
 
 function writingGate() {
   let resolve, reject;
@@ -499,4 +499,21 @@ test("explicit Undo or refused typing redraw despite a hold; stale disposal cann
   await s.type();
   await again();
   assert.deepEqual(s.draws, [{ text: "before" }, { text: "before" }]);
+});
+
+test("Undo key reaches history from the controller's own hidden input but not from other fields", () => {
+  const handlers = {};
+  const doc = { addEventListener: (name, fn) => { handlers[name] = fn; }, removeEventListener() {}, activeElement: null };
+  const calls = [];
+  const sink = { closest: () => ({}) };
+  const other = { closest: () => ({}) };
+  const edits = { writable: true, writingTarget: target => target === sink ? {} : null,
+    undo: from => calls.push(["undo", from]), redo: () => calls.push(["redo"]) };
+  mountUndoKeys(doc, edits);
+  const press = (target, extra = {}) => { let prevented = false;
+    handlers.keydown({ target, key: "z", ctrlKey: true, preventDefault: () => { prevented = true; }, ...extra }); return prevented; };
+  assert.equal(press(sink), true);
+  assert.equal(press(sink, { shiftKey: true }), true);
+  assert.equal(press(other), false);
+  assert.deepEqual(calls, [["undo", "keyboard"], ["redo"]]);
 });

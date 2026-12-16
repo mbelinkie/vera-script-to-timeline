@@ -636,7 +636,8 @@ export function mountUndoKeys(document, edits) {
     if (!edits.writable || !(event.metaKey || event.ctrlKey) || event.altKey || !/^[zZyY]$/u.test(event.key)) return;
     const target = event.target;
     const field = target?.closest?.("input, textarea, select") || (target?.isContentEditable && !editableProse(target));
-    if (field) return;
+    // The hidden input that holds typing during a remount is the controller's own, not another field.
+    if (field && !edits.writingTarget(target)) return;
     event.preventDefault();
     // r36: Cmd/Ctrl+Shift+Z is Redo. Ctrl+Y is swallowed so the browser's own redo can't desynchronise a row.
     if (/^[yY]$/u.test(event.key)) return;
