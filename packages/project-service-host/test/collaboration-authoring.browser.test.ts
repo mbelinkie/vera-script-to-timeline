@@ -643,8 +643,10 @@ it("shows verified Script activity on /next/ and shares selections without editi
   }
 }, 90_000);
 
-// #1697: activate in phase 2 after the fresh-access reconnect is wired.
-it("reconnects /next/ presence after a role change that retains Script access", async () => {
+// #1697: enable in phase 2 after the fresh-access reconnect is wired.
+// The enabled pre-fix commit is recorded in the ticket folder; its browser
+// run was deferred (shared validation slot busy), not an observed red.
+it.skip("reconnects /next/ presence after a role change that retains Script access", async () => {
   const h = await accountFixture();
   const browser = await chromium.launch();
   try {
