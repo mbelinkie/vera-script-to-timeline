@@ -335,6 +335,112 @@ describe("mounted presentation parent controller", () => {
     expect(controller.resize(717)).toBe(360);
   });
 
+  function editableSetup() {
+    const { head, row, card } = fixture();
+    const raster = captureFixture();
+    row.payload.youtubePresentation = { ...state(), capture: raster.pin };
+    const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, raster)!;
+    let fresh = projection, live = true, id = 991000;
+    const commit = vi.fn(async (before: typeof projection, frames: YouTubePresentationV2["frames"], groups: YouTubePresentationV2["groups"]): Promise<{ ok: true; projection: typeof projection } | { ok: false; message: string }> => {
+      expect(before).toBe(fresh);
+      row.payload.youtubePresentation = { ...before.saved!, frames, groups };
+      row.version++; head.revision++; head.document.rowEditRevision = (head.document.rowEditRevision ?? 0) + 1;
+      fresh = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, raster)!;
+      return { ok: true as const, projection: fresh };
+    });
+    const controller = createPresentationEditorController({ projection, current: () => live, publish: vi.fn(),
+      intent: vi.fn(), close: vi.fn(), commit, newId: () => researchId(++id) });
+    controller.capture("blob:synthetic");
+    const sample = { phase: "start" as const, pointerId: 1, hit: null, start: { x: 50, y: 60 },
+      point: { x: 50, y: 60 }, startScreen: { x: 200, y: 240 }, screenPoint: { x: 200, y: 240 }, scale: 4 };
+    const draw = () => {
+      controller.viewportCallbacks.onEditIntent(sample);
+      const end = { ...sample, phase: "end" as const, point: { x: 80, y: 100 }, screenPoint: { x: 320, y: 400 } };
+      controller.viewportCallbacks.onEditIntent({ ...end, phase: "move" });
+      expect(controller.snapshot().viewport.draftRect).toEqual({ x: 50, y: 60, width: 30, height: 40 });
+      controller.viewportCallbacks.onEditIntent(end);
+      controller.viewportCallbacks.onEditIntent(end);
+    };
+    const start = () => controller.timelineCallbacks.onAdd({ kind: "highlight", wordId: anchor(1).ref.tokenId });
+    return { controller, commit, projection, sample, draw, start, stale: () => { live = false; } };
+  }
+  it("commits only the terminal draw, appends boxes to the acknowledged group, then removes one or all", async () => {
+    const { controller, commit, projection, draw, start } = editableSetup();
+    start();
+    expect(controller.snapshot().viewport.mode).toBe("draw");
+    draw();
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(controller.snapshot().busy).toBe(true);
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    const selected = controller.snapshot().selection!;
+    if (selected.kind !== "highlight") throw new Error("expected highlight");
+    expect(controller.snapshot().viewport.imageSrc).toBe("blob:synthetic");
+    expect(controller.snapshot().viewport.frames).toHaveLength(projection.saved!.frames.length);
+    controller.addBox(); draw();
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect(controller.snapshot().selection?.id).toBe(selected.id);
+    expect(controller.snapshot().item).toMatchObject({ boxes: [{ id: selected.boxId }, { id: researchId(991003) }] });
+    controller.remove(true);
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().selection).toEqual(selected);
+    controller.remove(true);
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().selection).toBeNull();
+    expect(commit).toHaveBeenCalledTimes(4);
+    expect(commit.mock.lastCall?.[2]).toEqual(projection.saved!.groups);
+  });
+  it("cancels drafts and ignores late terminal samples, then locks after a refused save", async () => {
+    const { controller, commit, start, draw, sample, stale } = editableSetup();
+    start(); controller.viewportCallbacks.onEditIntent(sample);
+    controller.cancel();
+    controller.viewportCallbacks.onEditIntent({ ...sample, phase: "end", point: { x: 80, y: 100 },
+      screenPoint: { x: 320, y: 400 } });
+    expect(commit).not.toHaveBeenCalled();
+    commit.mockResolvedValueOnce({ ok: false, message: "Presentation was not confirmed." });
+    start(); draw();
+    await vi.waitFor(() => expect(controller.snapshot().locked).toBe(true));
+    expect(controller.snapshot().viewport.editable).toBe(false);
+    expect(controller.snapshot().message).toBe("Presentation was not confirmed.");
+    start(); stale(); controller.remove(false);
+    expect(commit).toHaveBeenCalledTimes(1);
+  });
+  it("moves and resizes the selected box from its original geometry at 400% with one write per gesture", async () => {
+    const { controller, commit, projection } = editableSetup();
+    const box = projection.saved!.groups[0]!.boxes[1]!;
+    controller.viewportCallbacks.onSelect({ kind: "highlight", id: box.id });
+    const edit = controller.viewportCallbacks.onEditIntent;
+    const move = { phase: "start" as const, pointerId: 2, hit: { kind: "highlight" as const, id: box.id, role: "body" as const },
+      start: { x: 100, y: 200 }, point: { x: 100, y: 200 }, startScreen: { x: 400, y: 800 },
+      screenPoint: { x: 400, y: 800 }, scale: 4 };
+    edit(move);
+    const end = { ...move, point: { x: 120, y: 230 }, screenPoint: { x: 480, y: 920 } };
+    edit({ ...end, phase: "move" });
+    expect(controller.snapshot().viewport.draftRect).toEqual({ x: 120, y: 230, width: 80, height: 90 });
+    expect(commit).not.toHaveBeenCalled();
+    edit({ ...end, phase: "end" });
+    edit({ ...end, phase: "cancel" });
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(commit).toHaveBeenCalledTimes(1);
+    const resize = { ...move, pointerId: 3, hit: { ...move.hit, role: "se" as const },
+      start: { x: 200, y: 320 }, point: { x: 200, y: 320 } };
+    edit(resize);
+    edit({ ...resize, phase: "end", point: { x: 205, y: 330 } });
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect(controller.snapshot().viewport.highlights?.find(h => h.id === box.id)?.rect).toMatchObject({
+      x: 120, y: 230, width: 85, height: 100 });
+    expect(controller.snapshot().viewport.selectedHighlightId).toBe(box.id);
+  });
+  it("does not adopt a late refresh after session invalidation", async () => {
+    const { controller, commit, start, draw, stale } = editableSetup();
+    start(); draw(); stale();
+    await Promise.resolve(); await Promise.resolve();
+    expect(controller.snapshot().selection).toBeNull();
+    expect(commit).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
   it("keeps a ready empty presentation at the canonical top crop without a fake clock", () => {
     const { controller, projection } = setup(true, true);
     controller.capture("blob:synthetic");

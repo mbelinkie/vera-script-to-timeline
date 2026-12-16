@@ -153,11 +153,14 @@ export function createEdits({ document, status, remount }) {
       // its transaction. A replacement writer cannot adopt this response.
       return owner === writer ? result : { ok: false, message: "The script changed. Reopen this footage." };
     },
-    async presentationHistory(direction) {
+    presentationHistoryAvailable(card, direction) {
+      return !!writer?.presentationHistoryAvailable(card, direction);
+    },
+    async presentationHistory(card, projection, direction) {
       const owner = writer;
       if (!owner || (direction !== "undo" && direction !== "redo")) return { ok: false };
       receiptSequence += 1;
-      const result = await owner[direction]();
+      const result = await owner.presentationHistory(card, projection, direction, owner.read().undoEpoch);
       return owner === writer ? result : { ok: false, message: "The script changed. Reopen this footage." };
     },
     async bindFootage(basis, owner, focus) {
@@ -446,6 +449,7 @@ export function mountUndoKeys(document, edits) {
   const keydown = (event) => {
     if (!(event.metaKey || event.ctrlKey) || event.altKey || !/^[zZyY]$/u.test(event.key)) return;
     const target = event.target;
+    if (target?.closest?.(".yt-editor")) return;
     const field = target?.closest?.("input, textarea, select") || (target?.isContentEditable && !editableProse(target));
     if (field) return;
     event.preventDefault();

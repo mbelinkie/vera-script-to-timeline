@@ -42,3 +42,6 @@
   .yt-editor__upper { flex-basis: 0; }
   .yt-editor__timeline .youtube-timeline__scroll { max-height: 24vh; }
 }
+
+.yt-editor__actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.yt-editor__button:disabled { opacity: .5; cursor: default; }

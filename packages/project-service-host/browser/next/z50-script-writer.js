@@ -336,8 +336,24 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return { ...result, focus: entry.focus };
   }
 
+  const presentationHistoryEntry = (card, direction) => {
+    const entry = (direction === "undo" ? undo : direction === "redo" ? redo : []).at(-1)?.presentation;
+    return entry?.kind === "set_authored" && ["rowId", "payloadId", "placementId", "kind"].every(key => entry.card[key] === card[key]);
+  };
+
   return {
     read,
+    presentationHistoryAvailable(card, direction) {
+      return read().save === "saved" && read().writable && presentationHistoryEntry(card, direction);
+    },
+    presentationHistory(card, projection, direction, epoch) {
+      return run(async () => {
+        if (epoch !== undoEpoch || !presentationHistoryEntry(card, direction) ||
+            !await acknowledged() || !matchesPresentationProjection(headNow(), card, projection))
+          return refuse("Presentation history changed. Reopen this footage.");
+        return direction === "undo" ? historyStep(undo, redo) : historyStep(redo, undo);
+      });
+    },
     // The trial owns the saved writer for the entire Sorting page, including
     // its read-only acceptance preview. Acquire only an idle, durable basis.
     acquireSorting(basis) {

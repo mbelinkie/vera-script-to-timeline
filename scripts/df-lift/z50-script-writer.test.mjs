@@ -921,3 +921,26 @@ for (const corruptReceipt of [true, "state", "sibling", "pin", "owner", "digest"
     assert.equal(calls.filter(x => x.method === "PUT").length, 0);
   });
 }
+
+
+test("panel history shares the writer stack but only operates on this placement's newest authored action", async () => {
+  const { w, calls, card, state } = presentationFixture({ initialState: authoredInitial });
+  const c = card("v1"), projection = await w.presentation(c);
+  assert.equal(!!w.presentationHistoryAvailable(c, "undo"), false);
+  assert.equal((await saveAuthored(w, c, projection)).ok, true);
+  assert.equal(w.presentationHistoryAvailable(c, "undo"), true);
+  assert.equal(!!w.presentationHistoryAvailable(card("v2"), "undo"), false);
+  const latest = await w.presentation(c);
+  const epoch = w.read().undoEpoch;
+  assert.equal((await w.presentationHistory(c, latest, "undo", epoch - 1)).ok, false);
+  assert.equal((await w.presentationHistory(card("v2"), latest, "undo", epoch)).ok, false);
+  assert.equal((await w.presentationHistory(c, latest, "undo", epoch)).ok, true);
+  assert.deepEqual(state("v1"), authoredInitial);
+  assert.equal(w.presentationHistoryAvailable(c, "redo"), true);
+  assert.equal((await w.presentationHistory(c, await w.presentation(c), "redo", w.read().undoEpoch)).ok, true);
+  assert.deepEqual(state("v1").groups, authoredGroups);
+  await w.edit("r1", "before", "after");
+  await w.settled();
+  assert.equal(!!w.presentationHistoryAvailable(c, "undo"), false);
+  assert.equal(calls.filter(x => x.path === "/authoring/youtube-presentation").length, 3);
+});

@@ -2,6 +2,7 @@ import { mountYouTubePresentationEditor } from "./youtube-presentation-editor.js
 import { mountOccurrenceFootage } from "../research-panel.js";
 import { cueExcerpt } from "../footage-trim-timing.js";
 import { footageOccurrences } from "./z31-footage-model.js";
+import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
 import { matchesPresentationProjection, placementSummary } from "./youtube-presentation-model.js";
 
 export function footageCardIndex(doc) {
@@ -168,7 +169,7 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
   entry.append(label, summary, edit);
   const refresh = () => {
     if (!projection || disposed || controller.signal.aborted) return;
-    const matches = matchesPresentationProjection(edits.state(), card, projection) && edits.state().save === "saved";
+    const matches = edits.state().writable && matchesPresentationProjection(edits.state(), card, projection) && edits.state().save === "saved";
     toggle.checked = !!projection.saved?.enabled;
     toggle.disabled = !matches || !(toggle.checked ? projection.canDisable : projection.canEnable);
     edit.disabled = !matches || !toggle.checked;
@@ -176,34 +177,93 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
       (projection.captureStatus === "ready" ? "" : " · Capture unavailable");
   };
   toggle.addEventListener("change", async () => {
-    if (disposed || controller.signal.aborted || edits.footage !== selection) return;
+    if (disposed || controller.signal.aborted || edits.footage !== selection || disposeEditor) { refresh(); return; }
     const enabled = toggle.checked;
     toggle.disabled = edit.disabled = true;
     const result = await edits.togglePresentation(card, projection, enabled, focus);
     if (!disposed && !controller.signal.aborted && !result.ok) { refresh(); summary.textContent = result.message; }
   });
-  let disposeEditor;
-  const current = () => !disposed && !controller.signal.aborted && edits.footage === selection &&
-    edits.state().save === "saved" && matchesPresentationProjection(edits.state(), card, projection);
+  let disposeEditor, owned;
+  const sameSession = () => !disposed && !controller.signal.aborted && edits.footage === selection;
+  const current = () => {
+    if (!sameSession()) return false;
+    const state = edits.state();
+    if (!state?.writable) return false;
+    if (owned) {
+      // Only this transaction may span the old saved head and its next
+      // revision; neither state is editable until its exact receipt and read.
+      const i = owned.before.identity;
+      return ["saving", "saved"].includes(state.save) && state.document.id === i.documentId &&
+        state.document.projectId === i.projectId &&
+        (state.revision === i.revision && state.document === owned.document && state.digest === i.digest ||
+         state.revision === i.revision + 1 && state.document.rowEditRevision === i.rowEditRevision + 1);
+    }
+    return state.save === "saved" && matchesPresentationProjection(state, card, projection);
+  };
   const closeEditor = () => {
+    owned = undefined;
     disposeEditor?.(); disposeEditor = undefined;
     selection.editor = false;
-    if (disposed || controller.signal.aborted || edits.footage !== selection) return;
+    if (!sameSession()) return;
     trim.show(card.rowId, card.placementId, selection.trim);
     refresh();
     if (!edit.disabled) edit.focus({ preventScroll: true });
+  };
+  const transact = async (before, action) => {
+    if (owned || before !== projection || !current()) return { ok: false, message: "Presentation changed. Reopen this footage." };
+    const token = { before, document: edits.state().document };
+    owned = token;
+    let result;
+    try {
+      result = await action();
+      if (owned !== token || !current()) return { ok: false };
+      if (!result?.ok) return { ok: false, message: result?.message || "Presentation was not saved. Reopen this footage." };
+      const head = edits.state();
+      if (head.save !== "saved" || head.document !== result.document || head.revision !== before.identity.revision + 1)
+        return { ok: false, message: "Presentation receipt changed. Reopen this footage." };
+      const next = await edits.presentation(card, controller.signal);
+      if (owned !== token || !current()) return { ok: false };
+      const after = edits.state();
+      const row = head.document.activeDraft.blocks.find(value => value.id === card.rowId);
+      const payload = row?.type === "visual_only" ? row.payload :
+        row?.primaryVisualSequence?.slots.find(slot => slot.id === card.placementId && slot.kind === "content")?.payload;
+      if (!next || !same(next.saved, payload?.youtubePresentation) || after.document !== head.document || after.revision !== head.revision || after.digest !== head.digest ||
+          after.save !== "saved" || !matchesPresentationProjection(after, card, next))
+        return { ok: false, message: "Presentation refresh failed. Reopen this footage." };
+      projection = next;
+      return { ok: true, projection: next };
+    } catch {
+      return { ok: false, message: "Presentation refresh failed. Reopen this footage." };
+    } finally {
+      if (owned === token) {
+        owned = undefined;
+        refresh();
+        if (!current()) {
+          closeEditor();
+          summary.textContent = "Presentation changed. Reopen this footage.";
+        }
+      }
+    }
   };
   const openEditor = () => {
     if (disposeEditor || !current() || !projection.saved?.enabled) return;
     selection.editor = true;
     trim.close(false);
-    disposeEditor = mountYouTubePresentationEditor({ frame, card, projection, current, onDone: closeEditor });
+    disposeEditor = mountYouTubePresentationEditor({ frame, card, projection, current, onDone: closeEditor,
+      commit: (before, frames, groups, label) => transact(before,
+        () => edits.setAuthoredPresentation(card, before, frames, groups, label, focus)),
+      history: (before, direction) => transact(before, () => edits.presentationHistory(card, before, direction)),
+      historyAvailable: direction => edits.presentationHistoryAvailable(card, direction),
+    });
   };
   edit.addEventListener("click", openEditor);
   const unsubscribe = edits.subscribe(() => {
     if (disposed || controller.signal.aborted) return;
     refresh();
-    if (disposeEditor && !current()) closeEditor();
+    if (disposeEditor && !current()) {
+      closeEditor();
+      summary.textContent = "Presentation changed. Reopen this footage.";
+    }
     if (!disposeEditor) trim.update();
   });
   void edits.presentation(card, controller.signal).then(value => {
@@ -215,5 +275,5 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     projection = value; entry.hidden = false; refresh();
     if (selection.editor) { if (current() && projection.saved?.enabled) openEditor(); else closeEditor(); }
   }).catch(() => { if (selection.editor && !disposed) closeEditor(); });
-  return () => { disposed = true; disposeEditor?.(); controller.abort(); unsubscribe(); trim.dispose(); panel.remove(); disposeListeners(); };
+  return () => { disposed = true; owned = undefined; if (disposeEditor) selection.editor = false; disposeEditor?.(); controller.abort(); unsubscribe(); trim.dispose(); panel.remove(); disposeListeners(); };
 }
