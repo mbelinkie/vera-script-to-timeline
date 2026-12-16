@@ -1,5 +1,5 @@
 import { row2Tab } from "./sidebar-navigation.js";
-export { row2States, row2State, row2Selected, row2Tab, tabAddress } from "./sidebar-navigation.js";
+export { row2States, row2State, row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 
 // The locked stCount counts saved rows individually (including group members),
 // notes, clip cards and clips attached to notes. The current product additionally

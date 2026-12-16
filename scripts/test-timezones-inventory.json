@@ -353,6 +353,7 @@
     "scripts/df-lift/z20-card-order.test.mjs",
     "scripts/df-lift/z20-gate.test.mjs",
     "scripts/df-lift/z20-row-frame.test.mjs",
+    "scripts/df-lift/z21-accepted.test.mjs",
     "scripts/df-lift/z21-gate.test.mjs",
     "scripts/df-lift/z21-prose.test.mjs",
     "scripts/df-lift/z21-viewer-state.test.mjs",

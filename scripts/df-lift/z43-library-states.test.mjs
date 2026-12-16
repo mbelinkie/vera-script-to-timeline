@@ -114,7 +114,7 @@ test("ordered Library region reads share one catalog and respect actual sidebar 
       return catalog(path) ?? Response.json({ error: "not_found" }, { status: 404 });
     }, { includeHeaderContext: true });
     assert.ok(!calls.some(([path]) => path.includes("/research/")), "core never reads Library");
-    const params = new URLSearchParams(selected === null ? {} : { "z11-state": selected });
+    const params = new URLSearchParams(selected === null ? {} : { "panel": selected });
     await createRegionRuntime({ params }, regions).readRegions(result, get);
     return { result, calls };
   };

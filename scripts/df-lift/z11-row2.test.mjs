@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeCommentCount, libraryCount, row2Bindings, row2Counts, row2OmittedBadges, row2Selected, row2State, row2States, row2Tab, savedStashCount, tabAddress } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
+import { activeCommentCount, libraryCount, row2Bindings, row2Counts, row2OmittedBadges, row2Selected, row2State, row2States, row2Tab, savedStashCount, sidebarPanel, tabAddress } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
 import { mountRow2, renderRow2 } from "../../packages/project-service-host/browser/next/z11-row2.js";
 import row2Region from "../../packages/project-service-host/browser/next/20-z11-row2.region.js";
 
@@ -115,10 +115,14 @@ test("Z11 labels use r36's wording with the real counts", () => {
 });
 
 test("Z11 a tab opens the same project with that tab's state", () => {
-  const href = "http://127.0.0.1:4000/next/?project=p&z11-state=stash";
-  assert.equal(tabAddress(href, "comments"), "http://127.0.0.1:4000/next/?project=p&z11-state=comments");
+  const href = "http://127.0.0.1:4000/next/?project=p&panel=stash";
+  assert.equal(tabAddress(href, "comments"), "http://127.0.0.1:4000/next/?project=p&panel=comments");
   assert.equal(tabAddress(href, "library"), "http://127.0.0.1:4000/next/?project=p");
-  assert.equal(tabAddress("http://127.0.0.1:4000/next/?project=p", "stash"), "http://127.0.0.1:4000/next/?project=p&z11-state=stash");
+  assert.equal(tabAddress("http://127.0.0.1:4000/next/?project=p", "stash"), "http://127.0.0.1:4000/next/?project=p&panel=stash");
+  const extras = "https://local.example/next/?project=p&panel=stash&stash-view=script&other=1#row";
+  assert.equal(tabAddress(extras, "comments"), extras.replace("panel=stash", "panel=comments"));
+  assert.equal(tabAddress(extras, "library"), extras.replace("&panel=stash", ""));
+  assert.throws(() => tabAddress(href, "role-producer"), /sidebar tab/);
   assert.deepEqual(row2States.map(row2Tab), ["library", "library", "library", "stash", "comments"]);
 });
 
@@ -218,16 +222,34 @@ test("Z11 mount re-renders on breakpoint and count changes, opens tabs and relea
   assert.equal(clicks.size, 0);
 });
 
-test("Z11 viewer chrome follows only the real role", () => {
-  assert.equal(row2Selected("producer", "role-viewer"), "default");
-  assert.equal(row2Selected(undefined, "role-viewer"), "default");
-  assert.equal(row2Selected("viewer", null), "role-viewer");
-  assert.equal(row2Selected("viewer", "stash"), "role-viewer");
+test("Z11 reads only the real panel query, never role or obsolete preview values", () => {
+  for (const [query, panel] of [
+    ["", "library"], ["panel=stash", "stash"], ["panel=comments", "comments"],
+    ["panel=library", "library"], ["panel=role-producer", "library"],
+    ["panel=role-viewer", "library"], ["panel=bogus", "library"],
+    ["z11-state=stash", "library"], ["z11-state=role-producer&panel=comments", "comments"],
+  ]) assert.equal(sidebarPanel(new URLSearchParams(query)), panel, query);
+  assert.equal(sidebarPanel(undefined), "library");
+});
+
+test("Z11 panel selection cannot override the real role or select a hidden panel without an editing role", () => {
+  for (const role of ["producer", "editor", "viewer", undefined, "unknown"]) {
+    const library = role === "producer" ? "role-producer" : role === "viewer" ? "role-viewer" : "default";
+    for (const value of [null, "", "library", "default", "role-viewer", "role-producer", "bogus"]) {
+      assert.equal(row2Selected(role, value), library, `${role}: ${value}`);
+    }
+    for (const panel of ["stash", "comments"]) {
+      const expected = ["producer", "editor"].includes(role) ? panel : role === "viewer" && panel === "comments" ? "viewer-comments" : library;
+      assert.equal(row2Selected(role, panel), expected);
+    }
+  }
+});
+
+test("Z11 a Viewer can open Comments but never the Stash", () => {
   assert.equal(row2Selected("viewer", "comments"), "viewer-comments");
   assert.equal(row2Tab(row2Selected("viewer", "comments")), "comments");
-  assert.equal(row2Selected("producer", "viewer-comments"), "default");
-  assert.equal(row2Selected("producer", "stash"), "stash");
-  assert.equal(row2Selected("producer", "bogus"), "default");
+  assert.equal(row2Selected("viewer", "stash"), "role-viewer");
+  assert.equal(row2Selected("producer", "viewer-comments"), "role-producer");
 });
 
 test("Z11 Stash and Comments pre-read only the count route; Viewer defaults to Library but can open Comments", async () => {
@@ -241,7 +263,7 @@ test("Z11 Stash and Comments pre-read only the count route; Viewer defaults to L
     const paths = [];
     let release;
     const held = new Promise((resolve) => { release = resolve; });
-    const reading = row2Region.read({ savedProject, params: new URLSearchParams(`z11-state=${state}`) }, async (path) => {
+    const reading = row2Region.read({ savedProject, params: new URLSearchParams(`panel=${state}`) }, async (path) => {
       paths.push(path);
       return await held;
     });
@@ -260,7 +282,7 @@ test("Z11 Stash and Comments pre-read only the count route; Viewer defaults to L
 
   const viewer = makeSaved("viewer");
   const viewerPaths = [];
-  await row2Region.read({savedProject:viewer,params:new URLSearchParams("z11-state=comments")},async path=>{
+  await row2Region.read({savedProject:viewer,params:new URLSearchParams("panel=comments")},async path=>{
     viewerPaths.push(path); return Response.json({quotes:1,clips:2});
   });
   assert.deepEqual(viewerPaths,["/authoring/research/00000000-0000-4000-8000-000000000005/library-counts"]);
@@ -268,7 +290,7 @@ test("Z11 Stash and Comments pre-read only the count route; Viewer defaults to L
   for (const [role, state] of [["producer", null], ["viewer", "stash"], ["viewer", null]]) {
     const savedProject = makeSaved(role);
     const paths = [];
-    await row2Region.read({ savedProject, params: new URLSearchParams(state ? `z11-state=${state}` : "") }, async path => {
+    await row2Region.read({ savedProject, params: new URLSearchParams(state ? `panel=${state}` : "") }, async path => {
       paths.push(path);
       return Response.json({ quotes: 1, clips: 2 });
     });
@@ -280,7 +302,7 @@ test("Z11 Stash and Comments pre-read only the count route; Viewer defaults to L
 test("Z11 hidden mount consumes the count projection without fetching quotes and preserves Undo", () => {
   const fetches = [], cleanup = [], clickListeners = new Set();
   const view = {
-    location: { href: "http://127.0.0.1:4000/next/?project=00000000-0000-4000-8000-000000000005&z11-state=stash", assign() {} },
+    location: { href: "http://127.0.0.1:4000/next/?project=00000000-0000-4000-8000-000000000005&panel=stash", assign() {} },
     localStorage: { getItem: () => "" },
     fetch: async path => { fetches.push(path); throw new Error("hidden Library must not fetch the quote catalog"); },
   };
@@ -299,7 +321,7 @@ test("Z11 hidden mount consumes the count projection without fetching quotes and
     headerContext: { role: "producer" }, libraryBadgeCounts: { quotes: 0, clips: 0 },
   };
   const frame = new EventTarget();
-  const result = row2Region.mount({ savedProject, document, compact, frame, params: new URLSearchParams("z11-state=stash"),
+  const result = row2Region.mount({ savedProject, document, compact, frame, params: new URLSearchParams("panel=stash"),
     requireSlot: () => host, defer: fn => cleanup.push(fn) });
   assert.equal(result, undefined, "the hidden count was already awaited by the ordered pre-read");
   assert.equal(fetches.length, 0);

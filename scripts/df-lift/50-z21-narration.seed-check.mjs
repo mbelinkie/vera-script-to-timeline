@@ -313,7 +313,7 @@ export default {
     for (const [state, query] of z21States) {
       const prose = inputs.regions.regions.find(item => item.id === "s03.dfz-z21-prose." + state);
       assert.ok(prose);
-      assert.equal(prose.status, "pending");
+      assert.ok(["pending", "locked"].includes(prose.status)); // Exact lock/exception status is pinned in z21-accepted.test.mjs.
       requests.length = 0;
       for (const reload of [false, true]) {
         if (reload) await next.reload();

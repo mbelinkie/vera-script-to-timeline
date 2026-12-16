@@ -10,7 +10,7 @@ export const stateHook = {
     const group = state === "resolved" ? "res" : "active";
     const draft = "Agreed.";
     return {
-      signedIn: true, query: {"z11-state": "comments"}, label: "saved account discussion " + state,
+      signedIn: true, query: {panel: "comments"}, label: "saved account discussion " + state,
       async setup({page}) {
         if (state === "resolved") await page.locator('[data-cmt-grp="res"]').click();
         await page.locator('[data-cmt-group="' + group + '"] [data-cmt-item]').first().click();

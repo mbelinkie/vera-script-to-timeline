@@ -1,14 +1,14 @@
 import { sameCommentAnchor } from "../comments-composer.js";
 import { matchingCommentView } from "./z22-data.js";
 import { commentTargets } from "./z45-comments-model.js";
-import { row2Tab, row2Selected } from "./z11-row2-data.js";
+import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
 import { discussionTemplates, renderDiscussion, paintDiscussionPicture } from "./z58-discussion.js";
 import { discussionView, discussionPictureRequest, newDiscussionView } from "./z58-discussion-model.js";
 import { postReply, postStatus, postCreate, readDiscussions } from "./z58-discussion-state.js";
 
 // DF-58 (#1165): a saved discussion opened from the Comments list (Z45), in
 // r36's discussion view, with a real reply. It shares Z45's side panel.
-const showing = ctx => row2Tab(row2Selected(ctx.savedProject.headerContext?.role, ctx.params.get("z11-state"))) === "comments";
+const showing = ctx => row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) === "comments";
 const CONTROLS = ["data-cmt-composer", "data-cmt-close", "data-cmt-post", "data-cmt-discard", "data-cmt-resolve"];
 
 export default {

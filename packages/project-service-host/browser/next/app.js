@@ -1,4 +1,4 @@
-import { row2Selected, row2Tab, tabAddress } from "./sidebar-navigation.js";
+import { row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
 import { createCountdownSettings } from "./countdown-settings.js";
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
@@ -68,7 +68,7 @@ function openComment(anchor) {
       if (!capture || project !== savedProject || !commentAccount.active) throw Error("Stale selection");
       status.textContent = "";
       status.setAttribute("role", "status");
-      if (row2Tab(row2Selected(project.headerContext?.role, params.get("z11-state"))) === "comments") {
+      if (row2Tab(row2Selected(project.headerContext?.role, sidebarPanel(params))) === "comments") {
         if (!project.commentDiscussions) throw Error("Comments unavailable");
         frame.dispatchEvent(new CustomEvent("vera-open-comment", {detail:capture}));
         return;
@@ -76,7 +76,7 @@ function openComment(anchor) {
       const scrollTop = document.getElementById("next-page-scroller")?.scrollTop ?? 0;
       const next = {project:project.project, head:project.head, headerContext:project.headerContext};
       runtime.dispose();
-      params.set("z11-state", "comments");
+      params.set("panel", "comments");
       try {
         await runtime.readRegions(next, sessionGet);
         if (!next.commentDiscussions) throw Error("Comments unavailable");

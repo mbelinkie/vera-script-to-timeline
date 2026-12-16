@@ -140,7 +140,7 @@ test("Z45 GET projection is explicit, authorized, same-revision and distinct fro
       return Response.json({project:{projectId,title:"Synthetic"}});
     };
     const {savedProject: result, get}=await readProjectSession(projectId,"a".repeat(64),request,{includeHeaderContext:true});
-    const runtime = createRegionRuntime({params:new URLSearchParams({ "z11-state":selected==="viewer-comments"?"comments":selected })}, [annotations, comments]);
+    const runtime = createRegionRuntime({params:new URLSearchParams({ "panel":selected==="viewer-comments"?"comments":selected })}, [annotations, comments]);
     await runtime.readRegions(result,get);
     assert.equal(Object.hasOwn(result,"get"),false);
     assert.equal(Object.hasOwn(result,"pictureHeaders"),false);

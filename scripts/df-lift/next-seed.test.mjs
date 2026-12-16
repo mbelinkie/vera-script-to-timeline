@@ -129,7 +129,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
       const signedIn = await browser.newContext({ storageState: account.storageState });
       try {
         const comments = await signedIn.newPage();
-        await comments.goto(account.origin + "/next/?project=" + projectId + "&z11-state=comments");
+        await comments.goto(account.origin + "/next/?project=" + projectId + "&panel=comments");
         await comments.locator('#next-frame[data-state="ready"]').waitFor();
         assert.ok(await comments.locator("[data-z45-comments-panel] [data-cmt-item]").count() > 0);
         const items = comments.locator("[data-z45-comments-panel] [data-cmt-item]");

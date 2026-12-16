@@ -207,7 +207,7 @@ test("region mounts only an owned floating panel, resizes and disposes without d
 
 test("only the three explicit float values are recognized", () => {
   for (const [query, expected] of [["", null], ["float=", null], ["float=music", "music"],
-    ["float=lower-third", "lower-third"], ["float=history", "history"], ["float=unknown", null], ["z11-state=stash", null]]) {
+    ["float=lower-third", "lower-third"], ["float=history", "history"], ["float=unknown", null], ["panel=stash", null]]) {
     assert.equal(requestedFloat(new URLSearchParams(query)), expected);
   }
 });
