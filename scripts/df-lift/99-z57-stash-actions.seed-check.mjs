@@ -49,7 +49,7 @@ export default {
     const original = await fixture(page, `/authoring/projects/${copyId}/document`);
     const row = original.document.activeDraft.blocks.find(block => block.type === "narration" && !block.plainDirection && block.text.length > 20);
     await next.setViewportSize({ width: 1280, height: 800 });
-    await next.goto(origin + "/next/?project=" + copyId + "&z11-state=stash");
+    await next.goto(origin + "/next/?project=" + copyId + "&panel=stash");
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
     await next.evaluate(async () => { globalThis.z57Edits = (await import("/next/app.js")).currentEdits; });
     const button = next.locator(`#z20-script [data-rowmenu="${row.id}"]`);

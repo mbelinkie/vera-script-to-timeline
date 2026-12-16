@@ -250,7 +250,7 @@ export default {
         assert.notEqual(await next.locator("#next-script-panel").evaluate(node => getComputedStyle(node).display), "none");
         // Direct entry preserves the selected sidebar and ignores two rapid activations.
         const script = new URL(url);
-        script.searchParams.set("z11-state", "stash");
+        script.searchParams.set("panel", "stash");
         const direct = new URL(script);
         direct.searchParams.set("z56-state", "sorting");
         await next.goto(direct.href);

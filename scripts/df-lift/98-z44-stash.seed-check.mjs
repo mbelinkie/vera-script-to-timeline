@@ -4,7 +4,7 @@ import { VIEWPORTS } from "../visual-fidelity.mjs";
 const selector = "#next-side-panel > [data-cmt-stash]";
 const ready = (page, frame) => page.locator(frame + '[data-state="ready"]').waitFor();
 const receipt = page => page.evaluate(async () => (await import("/next/app.js")).currentProject().head);
-const openStash = url => url + "&z11-state=stash";
+const openStash = url => url + "&panel=stash";
 
 const note = locator => locator.evaluate(node => {
   const host = node.localName === "input" && node.hasAttribute("data-done") ? node.closest("[data-sitem]") :
@@ -134,7 +134,7 @@ export default {
         await assertPopulated(next, saved, viewport);
         assert.equal(requests.length, reads, "resize and inert controls make no requests");
       }
-      await next.goto(url + "&z11-state=comments");
+      await next.goto(url + "&panel=comments");
       await ready(next, frame);
       assert.equal(await next.locator(selector).count(), 0);
       assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
