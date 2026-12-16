@@ -161,8 +161,9 @@ export function createSortingTrial({ projectId, head, context, headers, writer, 
       return run(async () => {
         if (!acceptance) {
           const result = await replay("accept", operations);
-          if (typeof result.changed !== "boolean" ||
-              !same(content(result.document), content(document)) ||
+          // The strict comparison with a boolean also rejects missing or
+          // non-boolean changed flags.
+          if (!same(content(result.document), content(document)) ||
               result.changed !== !same(content(result.document), content(basis.document)) ||
               (result.changed && result.document.rowEditRevision !== (basis.document.rowEditRevision ?? 0) + 1) ||
               (!result.changed && !same(result.document, basis.document))) throw new Error("The accepted Sorting document could not be verified.");

@@ -105,14 +105,18 @@ test("lost PUT response preserves trial and retries exactly the same body and mu
 
 test("invalid receipt, foreign readback or wrong saved content never advances canonical head", async () => {
   for (const patch of [{ projectId: "other" }, { clientMutationId: "wrong" }, { revision: 9 }, { digest: "bad" }]) {
-    const { trial, writer } = setup({ intercept(c, fallback) {
-      if (c.method === "PUT") return response({ projectId, clientMutationId: "mutation-1", revision: 8, digest: nextDigest, ...patch });
+    const { trial, writer, calls } = setup({ intercept(c, fallback) {
+      if (c.method === "PUT") {
+        fallback(); // A real write happened; only the receipt was corrupted.
+        return response({ projectId, clientMutationId: "mutation-1", revision: 8, digest: nextDigest, ...patch });
+      }
       return fallback();
     } });
     await trial.move(command);
     assert.equal((await trial.accept()).ok, false);
     assert.equal(trial.read().uncertain, true);
     assert.equal(writer.read().revision, 7);
+    assert.equal(calls.some(c => c.method === "GET"), false, "reject the receipt before readback");
   }
   for (const patch of [{ projectId: "other" }, { revision: 9 }, { digest }, { document: baseline }]) {
     const { trial, writer, calls } = setup({ intercept(c, fallback) {
@@ -162,17 +166,23 @@ test("wrong preview identity is refused; no-change acceptance never PUTs", async
 });
 
 test("single flight rejects overlapping actions and disposed previews cannot adopt late replies", async () => {
-  let release;
+  const releases = [];
   const { trial, writer, calls } = setup({ intercept(c, fallback) {
-    if (c.body?.action === "preview") return new Promise(resolve => { release = () => resolve(fallback()); });
+    if (c.body?.action === "preview") return new Promise(resolve => { releases.push(() => resolve(fallback())); });
     return fallback();
   } });
   const pending = trial.move(command);
   assert.equal(trial.read().busy, true);
-  assert.equal((await trial.move(command)).ok, false);
-  assert.equal((await trial.accept()).ok, false);
-  trial.dispose();
-  release();
+  const overlapping = trial.move(command);
+  const accepting = trial.accept();
+  try {
+    assert.equal(calls.length, 1, "no overlapping request may start");
+    assert.equal((await overlapping).ok, false);
+    assert.equal((await accepting).ok, false);
+  } finally {
+    trial.dispose();
+    for (const release of releases) release();
+  }
   assert.equal((await pending).ok, false);
   assert.deepEqual(trial.read().document, baseline);
   assert.equal(writer.read().revision, 7);
@@ -273,6 +283,44 @@ test("the acceptance and discard response must describe the replayed document, n
   await trial.move(command);
   assert.equal((await trial.discard()).ok, false);
   assert.equal(trial.read().pending, true);
+});
+
+test("missing success flags, false change flags and zero-depth replies cannot advance the trial", async () => {
+  for (const patch of [{ ok: undefined }, { ok: false }]) {
+    const { trial } = setup({ intercept(c, fallback) {
+      if (c.body?.action === "preview") return response({ document: moved, movedRowIds: ["a"], undoDepth: 1, ...patch });
+      return fallback();
+    } });
+    assert.equal((await trial.move(command)).ok, false);
+    assert.deepEqual(trial.read().document, baseline);
+  }
+  const { trial: undoTrial } = setup({ intercept(c, fallback) {
+    if (c.body?.action === "preview" && !c.body.operations.length)
+      return response({ ok: true, document: moved, movedRowIds: [], undoDepth: 0 });
+    return fallback();
+  } });
+  await undoTrial.move(command);
+  assert.equal((await undoTrial.undo()).ok, false);
+  assert.equal(undoTrial.read().undoDepth, 1);
+  const { trial: discardTrial } = setup({ intercept(c, fallback) {
+    if (c.body?.action === "discard") return response({ ok: true, changed: true, document: baseline });
+    return fallback();
+  } });
+  await discardTrial.move(command);
+  assert.equal((await discardTrial.discard()).ok, false);
+  assert.equal(discardTrial.read().pending, true);
+  const { trial: acceptTrial, calls } = setup({ intercept(c, fallback) {
+    if (c.body?.action === "accept") return response({ ok: true, changed: true, document: { ...baseline, rowEditRevision: 5 } });
+    return fallback();
+  } });
+  assert.equal((await acceptTrial.accept()).ok, false, "cannot claim a content-identical save changed the draft");
+  assert.equal(calls.some(c => c.method === "PUT"), false);
+});
+
+test("a writer on a different content basis cannot be leased even with identical revision and digest", () => {
+  const writer = createScriptWriter({ projectId, head: { ...head, document: moved }, headers });
+  assert.equal(createSortingTrial({ projectId, head, context: { role: "producer", mode: "local" }, headers, writer }), null);
+  assert.equal(writer.read().writable, true);
 });
 
 test("the caller cannot mutate pinned operations or the returned provisional snapshot", async () => {

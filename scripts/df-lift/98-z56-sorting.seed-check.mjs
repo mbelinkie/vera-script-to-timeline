@@ -436,21 +436,43 @@ async function assertViewer({ browser, viewer, origin, projectId, saved, frame }
         assert.deepEqual(await page.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
         assert.ok(traffic.requests.every(request => request.method === "GET"));
       }
-      // A direct authenticated Viewer POST is refused too; hiding the control
-      // alone is not permission enforcement. No synthetic header or role.
-      const status = await page.evaluate(async ({ projectId, revision, digest }) => {
+      // Direct authenticated requests with a real legal move are refused too;
+      // hiding the control alone is not permission enforcement.
+      const statuses = await page.evaluate(async ({ projectId, revision, digest }) => {
         const { readProjectSession } = await import("/next/read-project.js");
+        const { sortingView } = await import("/next/z56-sort-model.js");
+        const { moveRowGaps, moveRowsCommand } = await import("/next/z56-sort-actions.js");
         const { savedProject } = await readProjectSession(projectId, "", globalThis.fetch,
           { includePictureHeaders: true, includeHeaderContext: true });
         if (savedProject.headerContext.role !== "viewer") throw Error("Expected verified Viewer");
-        const response = await globalThis.fetch("/authoring/projects/" + projectId + "/sorting-trial", {
-          method: "POST", credentials: "same-origin", headers: { ...savedProject.pictureHeaders, "Content-Type": "application/json" },
-          body: JSON.stringify({ expectedRevision: revision, expectedDigest: digest, operations: [], action: "preview" }),
-        });
-        return response.status;
+        const sections = sortingView(savedProject.head.document).sections;
+        const source = sections.find(section => section.rows.length > 0);
+        const ids = [source.rows[0].id];
+        const gap = moveRowGaps(sections, ids).find(item => item.sectionId !== source.id);
+        const command = moveRowsCommand(sections, ids, gap);
+        if (!command) throw Error("Viewer test needs a legal cross-section move");
+        const path = "/authoring/projects/" + projectId;
+        const send = async (suffix, method, body) => (await globalThis.fetch(path + suffix, {
+          method, credentials: "same-origin", headers: { ...savedProject.pictureHeaders, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        })).status;
+        const statuses = [];
+        for (const action of ["preview", "accept", "discard"]) {
+          statuses.push(await send("/sorting-trial", "POST", { expectedRevision: revision, expectedDigest: digest,
+            operations: [{ kind: "command", command }], action, ...(action === "accept" ? { outcome: "all" } : {}) }));
+        }
+        const proposed = structuredClone(savedProject.head.document);
+        proposed.activeDraft.blocks = proposed.activeDraft.blocks.filter(block => block.id !== ids[0]);
+        const moved = savedProject.head.document.activeDraft.blocks.find(block => block.id === ids[0]);
+        const index = gap.beforeRowId ? proposed.activeDraft.blocks.findIndex(block => block.id === gap.beforeRowId) :
+          proposed.activeDraft.blocks.findIndex(block => block.id === (gap.afterRowId ?? gap.sectionId)) + 1;
+        proposed.activeDraft.blocks.splice(index, 0, moved);
+        statuses.push(await send("/document", "PUT", { expectedRevision: revision,
+          clientMutationId: globalThis.crypto.randomUUID(), document: proposed }));
+        return statuses;
       }, { projectId, revision: saved.revision, digest: saved.digest });
-      assert.equal(status, 403);
-      assert.equal(traffic.requests.filter(request => request.method !== "GET").length, 1);
+      assert.deepEqual(statuses, [403, 403, 403, 403]);
+      assert.equal(traffic.requests.filter(request => request.method !== "GET").length, 4);
       await page.reload();
       await ready(page, frame);
       assert.deepEqual(await page.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
