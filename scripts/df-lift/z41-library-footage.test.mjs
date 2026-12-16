@@ -126,7 +126,7 @@ test("core reader and app expose only core options, not region imports or projec
     // Every other region import (including dynamic imports) remains prohibited.
     const readSource = file === "app.js" ? source
       .replace('import { createScriptWriter } from "./z50-script-writer.js";', "")
-      .replace('import { createEdits, mountWritingInput } from "./z50-typing.js";', "") : source;
+      .replace('import { createEdits, mountUndoKeys, mountWritingInput } from "./z50-typing.js";', "") : source;
     assert.doesNotMatch(source, /include(?!HeaderContext\b|PictureHeaders\b)[A-Z]\w*|libraryFootage|libraryStatus|commentView|commentPanelView/);
     assert.doesNotMatch(readSource, /(?:import|from)\s*\(?\s*["']\.\/z\d/);
   }
