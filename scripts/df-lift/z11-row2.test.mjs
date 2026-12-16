@@ -288,7 +288,8 @@ test("Z11 hidden mount consumes the count projection without fetching quotes and
     head: { document: { ...base, projectId: "00000000-0000-4000-8000-000000000005" } },
     headerContext: { role: "producer" }, libraryBadgeCounts: { quotes: 0, clips: 0 },
   };
-  const result = row2Region.mount({ savedProject, document, compact, params: new URLSearchParams("z11-state=stash"),
+  const frame = new EventTarget();
+  const result = row2Region.mount({ savedProject, document, compact, frame, params: new URLSearchParams("z11-state=stash"),
     requireSlot: () => host, defer: fn => cleanup.push(fn) });
   assert.equal(result, undefined, "the hidden count was already awaited by the ordered pre-read");
   assert.equal(fetches.length, 0);
@@ -299,7 +300,12 @@ test("Z11 hidden mount consumes the count projection without fetching quotes and
   // DF-56: a Producer's Sort rows is wired, not marked unwired.
   assert.equal(marker(root, "data-otosort").attrs["data-z56-sort"], "");
   assert.equal(marker(root, "data-otosort").attrs["data-z11-unwired"], undefined);
+  savedProject.commentPanelView = { groups: [{ key: "active", count: 1, items: [] }] };
+  frame.dispatchEvent(new Event("vera-comments-changed"));
+  assert.match(marker(host.children[0], "data-cmt-view-btn").attrs["aria-label"], /1 active/);
+  assert.equal(content(marker(host.children[0], "data-fpcount")), "0");
   for (const dispose of cleanup) dispose();
+  frame.dispatchEvent(new Event("vera-comments-changed"));
   assert.equal(host.children.length, 0);
   assert.equal(clickListeners.size, 0);
 });
