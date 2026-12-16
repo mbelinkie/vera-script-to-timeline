@@ -87,6 +87,13 @@ test("spine geometry follows r36's bedMeasure from the live boxes", () => {
   assert.deepEqual(spineGeometry([{ top: 0, bottom: 10 }], null, null), [{ top: 0, endY: null }]);
 });
 
+test("Text small: zoomed boxes give the same CSS offsets as full size", () => {
+  const cells = [{ top: 100, bottom: 200 }, { top: 210, bottom: 300 }, { top: 310, bottom: 500 }];
+  const small = box => Object.fromEntries(Object.entries(box).map(([side, value]) => [side, value * 0.8]));
+  assert.deepEqual(spineGeometry(cells.map(small), small({ top: 150 }), small({ bottom: 450 }), 0.8),
+    spineGeometry(cells, { top: 150 }, { bottom: 450 }));
+});
+
 test("rows are named as r36 names them in bed labels", () => {
   assert.equal(rowLabel("The amber lantern was never the brightest object in the room, marker for a shared moment.", "x"),
     "The amber lantern… marker for a shared moment.");
