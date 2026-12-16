@@ -1,5 +1,7 @@
+/* global structuredClone */
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setImmediate, setTimeout, clearTimeout } from "node:timers";
 import { createScriptWriter, textEdit, undoTitle } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 import { captureSavedPlacement } from "../../packages/project-service-host/browser/stash-actions.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";

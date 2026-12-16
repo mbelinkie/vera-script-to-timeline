@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
+import { setTimeout, clearTimeout } from "node:timers";
 import path from "node:path";
 import { waitForAsync } from "./wait-async.mjs";
 
@@ -223,9 +224,12 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
     assert.equal(await retry.textContent(), "Try again");
     assert.equal(await retry.getAttribute("aria-disabled"), null);
     await capture("failed");
-    await retry.click();
+    await retry.focus();
+    await retry.press("Enter");
     await enteredPut(1);
     records.retrying = await snapshot("saving", "Saving…", 0);
+    assert.equal(await header.locator("[data-sync]").evaluate(status => document.activeElement === status), true,
+      "keyboard focus remains at the status during retry");
     assert.deepEqual(attempts[1], attempts[0], "retry reuses exact mutation ID, expected revision and body");
     assert.deepEqual(await headOf(page, copyId), original, "retry still held");
     second.resolve();
@@ -246,9 +250,11 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
     assert.equal(records.reloaded.revision, head.revision);
     assert.equal(records.reloaded.digest, head.digest);
     assert.deepEqual(await headOf(page, copyId), head);
+    const receipt = { viewport, copyId, records, attempts: attempts.length,
+      mutationId: attempts[0].clientMutationId, text };
     await writeFile(path.join(evidence, "df61-" + viewport + ".json"),
-      JSON.stringify({ viewport, copyId, records, attempts: attempts.length,
-        mutationId: attempts[0].clientMutationId, text }, null, 2) + "\n");
+      JSON.stringify(receipt, null, 2) + "\n");
+    console.log("DF-61 verified live recovery:", JSON.stringify(receipt));
   } finally {
     first.resolve();
     second.resolve();

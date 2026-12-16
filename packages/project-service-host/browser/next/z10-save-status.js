@@ -18,12 +18,19 @@ export function savePresentation(state, fallback = "") {
 // an additional lift; attach it beside the status, never replace the header.
 export function createSaveStatus(edits, fallback) {
   let attachment, disposed = false, retrying = false;
-  function removeRetry() {
+  function removeRetry(keepFocus = false) {
     const retry = attachment?.retry;
     if (!retry) return;
+    const { row, status } = attachment;
+    const transfer = keepFocus && row.ownerDocument.activeElement === retry.button;
     retry.button.removeEventListener("click", retry.activate);
     retry.button.remove();
     attachment.retry = undefined;
+    if (transfer) {
+      attachment.restoreRetryFocus = true;
+      status.setAttribute("tabindex", "-1");
+      status.focus({ preventScroll: true });
+    }
   }
   function detach() {
     removeRetry();
@@ -31,11 +38,15 @@ export function createSaveStatus(edits, fallback) {
   }
   function update() {
     if (disposed || !attachment) return;
-    const { row, viewport, label, group, wrap } = attachment;
+    const { row, viewport, status, label, group, wrap } = attachment;
     const current = savePresentation(edits.state(), fallback);
     if (label.textContent !== current.label) label.textContent = current.label;
     if (wrap.getAttribute("data-save-tone") !== current.tone) wrap.setAttribute("data-save-tone", current.tone);
-    if (!current.retry) { removeRetry(); return; }
+    if (!current.retry) {
+      removeRetry(true);
+      if (current.tone === "saved") attachment.restoreRetryFocus = false;
+      return;
+    }
     if (attachment.retry) return;
     const button = retryTemplate.instantiate(row.ownerDocument, viewport, {
       "0:data-sync-retry": "1", "0.0:text": "Try again",
@@ -51,6 +62,10 @@ export function createSaveStatus(edits, fallback) {
     attachment.retry = { button, activate };
     // The approved button is a sibling immediately after the status wrapper.
     group.insertBefore(button, row.querySelector("[data-pres]") ?? row.querySelector("[data-chip-pad]"));
+    if (attachment.restoreRetryFocus && row.ownerDocument.activeElement === status) {
+      button.focus({ preventScroll: true });
+    }
+    attachment.restoreRetryFocus = false;
   }
   const unsubscribe = edits.subscribe(update);
   return {
@@ -58,7 +73,7 @@ export function createSaveStatus(edits, fallback) {
       if (disposed) return;
       detach();
       const status = row.querySelector("[data-sync]");
-      attachment = { row, viewport, label: status.querySelector("span"),
+      attachment = { row, viewport, status, label: status.querySelector("span"),
         wrap: status.parentNode, group: row.querySelector("[data-topstatus]") };
       update();
     },
