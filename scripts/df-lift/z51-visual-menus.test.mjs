@@ -159,6 +159,13 @@ test("the writer saves a visual command as one Undo step with its expected versi
   assert.equal(w.read().message, "Keep one visual.");
 });
 
+test("Trim is wired only when the actual occurrence controller is supported", () => {
+  assert.equal(cardMenu({ kind: "clip", pinned: true, trim: true }).items.find(i => i.label === "Trim").action, "trim");
+  assert.equal(cardMenu({ kind: "clip", pinned: true }).items.find(i => i.label === "Trim").action, null);
+  assert.deepEqual(cardMenu({ kind: "clip", pinned: true, trim: true, standalone: true }).items.filter(i => i.action).map(i => i.action), ["trim"]);
+  assert.equal(menuAction("trim", {}, () => "unused"), null);
+});
+
 test("waiting cards use the waiting slot ID, never payload ID or narrated words", () => {
   const payload = { kind: "visual", payloadId: "wp", pictureKind: "intentional_placeholder" };
   const d = { activeDraft: { blocks: [{ ...row, unattachedVisuals: [
