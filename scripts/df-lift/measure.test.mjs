@@ -583,6 +583,7 @@ test("Viewer fixture routes only opted-in exact states and authenticates the sav
   const region = { id: "s03.dfz-z35-return.role-viewer", state: "s03.role-viewer" };
   assert.equal(needsViewer(region), true);
   assert.equal(needsViewer({ ...region, id: "s03.dfz-z35-addzone.role-viewer" }), true);
+  assert.equal(needsViewer({ ...region, id: "s03.dfz-z21-prose.role-viewer" }), true);
   assert.equal(needsViewer({ ...region, id: "s03.dfz-z20-row-frame.role-viewer" }), false);
   assert.equal(needsViewer({ ...region, state: "s03.default" }), false);
   const still = { id: "s03.dfz-z32-still.role-viewer", state: "s03.role-viewer" };

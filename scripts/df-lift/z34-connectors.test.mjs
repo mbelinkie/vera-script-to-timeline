@@ -37,6 +37,7 @@ class Node {
   }
   get attributes() { return [...this.attrs].map(([name, value]) => ({ name, value })); }
   get textContent() { return this.text ?? this.nodes.map(node => node.textContent).join(""); }
+  set textContent(value) { this.text = value; }
   get offsetWidth() { return this.getBoundingClientRect().width; }
   getAttribute(name) { return this.attrs.has(name) ? this.attrs.get(name) : null; }
   hasAttribute(name) { return this.attrs.has(name); }
@@ -218,8 +219,8 @@ test("missing, duplicate, foreign and compact targets cannot acquire a lane", ()
     f => f.cards[0].setAttribute("data-next-card-owner", "z35"),
     f => f.annotations.dispose(),
     f => f.right.setAttribute("data-rowid", "foreign"),
-    // The target word itself was typed over (DF-50 redraws on leave): it no longer stands at its saved offsets.
-    f => { locateWord(f.prose, f.ranges[0].startTokenId).node.text = "foreign"; },
+    // A detached text node no longer belongs to the mounted token.
+    f => { locateWord(f.prose, f.ranges[0].startTokenId).node.remove(); },
     f => { f.cards[0].remove(); f.left.append(f.cards[0]); },
   ]) {
     const f = fixture();
@@ -315,4 +316,29 @@ test("nearby pins rank by actual ordinal, nudge apart and derive track and drop 
     { ordinal: 2, pinTop: 26, edge: 50, port: 170 }], 302);
   assert.deepEqual([still.track, still.elbow, still.dot, still.width], [41, 20, 44, 53]);
   assert.deepEqual([graphic.nudge, graphic.stem, graphic.stemHeight, graphic.track, graphic.elbow], [18, 18, 0, 33, 123]);
+});
+
+test("resize retains primary and overlay lanes when their own endpoint was edited", () => {
+  for (const index of [0,1]) for (const edge of ["startTokenId","lastTokenId"]) {
+    const f = fixture();
+    const mounted = mountConnectors(f.root,f.saved,"1280x800","editor");
+    const range = f.ranges[index];
+    const ownedLanes = () => lanes(f).filter(lane => lane.getAttribute("data-z34-lane") === range.occurrenceId);
+    assert.equal(ownedLanes().length,1);
+    const {node,offset} = locateWord(f.prose,range[edge]);
+    node.text = node.textContent.slice(0,offset+1) + "q" + node.textContent.slice(offset+1);
+    const shown = f.prose.textContent;
+    for (const size of ["1024x768","1280x800"]) {
+      mounted.resize(size);
+      assert.equal(ownedLanes().length,1,range.kind+" "+edge);
+      assert.equal(ownedLanes()[0].getAttribute("data-z34-start"),range.startTokenId);
+      assert.equal(ownedLanes()[0].getAttribute("data-z34-last"),range.lastTokenId);
+      assert.equal(ownedLanes()[0].getAttribute("data-df-variant"),size);
+      assert.equal(f.prose.textContent,shown);
+      assert.equal(zones(f).length,2);
+    }
+    mounted.dispose();
+    f.annotations.dispose();
+    assert.equal(f.prose.textContent,shown);
+  }
 });

@@ -207,12 +207,13 @@ export function groupSeedPairs(pairs, hooks) {
   return groups;
 }
 
-// Only explicitly enrolled region/state pairs use the separate Viewer session.
+// Only explicitly enrolled region/state pairs (#1555, #1561 and #1585 selection) use the separate Viewer session.
 export function needsViewer(region) {
   return isViewerState(region) && (
     viewerFraming(region) !== null || isZ32StillViewer(region) ||
     (region.state === "s03.role-viewer" &&
-      ["s03.dfz-z35-return.role-viewer", "s03.dfz-z35-addzone.role-viewer"].includes(region.id)) ||
+      ["s03.dfz-z35-return.role-viewer", "s03.dfz-z35-addzone.role-viewer",
+        "s03.dfz-z21-prose.role-viewer"].includes(region.id)) ||
     (region.id === "s03.dfz-z51-selection.role-viewer" && region.state === "s03.selected-words-role-viewer") ||
     (region.id === "s03.dfz-z51-selection.invalid.role-viewer" && region.state === "s03.selected-words-invalid")
   );
