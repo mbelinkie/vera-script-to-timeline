@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { compareRgba, exceptionsFor, loadFidelityInputs } from "../visual-fidelity.mjs";
 
 const prefix = "s03.dfz-z21-prose.";
-const states = ["default", "text-small", "thumbs-off"];
+const states = ["default", "role-viewer", "text-small", "thumbs-off"];
 const compactAllowed = ["default", "thumbs-off"];
 const inputs = await loadFidelityInputs();
 
@@ -46,9 +46,11 @@ test("Z21 permits only the two measured exact compact geometry pairs, with no ma
     assert.deepEqual(exceptionsFor(inputs.exceptions, region, "1280x800"),
       { rectangles: [], ignoreProperties: [], sizes: [], ids: [], limits: [] });
   }
-  for (const viewport of ["1280x800", "1024x768"]) {
-    assert.deepEqual(exceptionsFor(inputs.exceptions, prefix + "text-small", viewport),
-      { rectangles: [], ignoreProperties: [], sizes: [], ids: [], limits: [] });
+  for (const state of ["text-small", "role-viewer"]) {
+    for (const viewport of ["1280x800", "1024x768"]) {
+      assert.deepEqual(exceptionsFor(inputs.exceptions, prefix + state, viewport),
+        { rectangles: [], ignoreProperties: [], sizes: [], ids: [], limits: [] });
+    }
   }
 });
 
