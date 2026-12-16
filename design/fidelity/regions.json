@@ -2689,6 +2689,126 @@
       "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
     },
     {
+      "id": "s03.dfz-z10.header-row1.role-researcher",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.authoring-researcher",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topline1]"
+      },
+      "note": "DF-10 synthetic presentation only; no rollout, role, presence or sync capability is granted."
+    },
+    {
+      "id": "s03.dfz-z10.header-row1.long-sync-failed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.authoring-long-sync-failed",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topline1]"
+      },
+      "note": "DF-10 synthetic presentation only; no rollout, role, presence or sync capability is granted."
+    },
+    {
+      "id": "s03.dfz-z10.header-row1.researcher-long-sync",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.authoring-researcher-long-sync",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topline1]"
+      },
+      "note": "DF-10 synthetic presentation only; no rollout, role, presence or sync capability is granted."
+    },
+    {
+      "id": "s03.dfz-z10.header-row1.authoring-gated",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.authoring-not-available",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topline1]"
+      },
+      "note": "DF-10 synthetic presentation only; no rollout, role, presence or sync capability is granted."
+    },
+    {
+      "id": "s03.dfz-z10.account-menu.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.account-menu",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-pop=\"acct\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-pop=\"acct\"]"
+      },
+      "note": "DF-10 synthetic Account popup presentation; no live account or sign-out request."
+    },
+    {
       "id": "s03.dfz-z10.report-tip.default",
       "kind": "region",
       "status": "pending",
@@ -2857,7 +2977,7 @@
       "note": "DF-10 (#1138) the gear's Project settings tooltip on the live seeded header (hover)."
     },
     {
-      "id": "s03.dfz-z10.na-tip.research",
+      "id": "s03.dfz-z10.na-tip.authoring",
       "kind": "region",
       "status": "pending",
       "authority": "tl1104-shell-r3",
@@ -2878,7 +2998,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-z10-header #na-tip"
       },
-      "note": "DF-10 (#1138) r3's Not available yet tooltip, hung from the mode switch; /next/ shows it on hover or focus of Research, which is not wired yet."
+      "note": "DF-10 (#1138) r3's Not available yet tooltip on the explicit synthetic gated Authoring segment."
     },
     {
       "id": "s03.dfz-z20-section.default",
@@ -2926,7 +3046,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-kind=\"heading\"]:first-of-type + [data-z20-kind=\"row\"]"
       },
-      "note": "Whole first row band including both child mounts and strip. The frame's own elements (band, both cells, comment marks, strip, row menu) match r36 at both sizes; its height and pixels follow the prose (Z21/Z22), the connector (Z34) and the cards (Z30-Z35) inside it (#1141)."
+      "note": "Whole first row band including both child mounts and strip. Height follows the prose (Z21/Z22), connector (Z34) and cards (Z30-Z35) inside it (#1141). #1649 ancestor CI run 49669626445: design/app heights 348/348 at 1280x800, 382/365 at 1024x768; pixel/structure residuals remain. Pending until fresh both-size geometry and fidelity evidence establishes a match; no approved exception."
     },
     {
       "id": "s03.dfz-z20-section.role-viewer",
@@ -3020,7 +3140,8 @@
         "state": "next-project",
         "title": "Harbor Lights Explainer",
         "selector": "#next-page-scroller"
-      }
+      },
+      "note": "#1649 ancestor CI run 49669626445: equal 933x610 and 717x580 crops, but unexplained descendant pixel/structure differences at both sizes. Pending until fresh full-region comparisons pass; no approved exception."
     },
     {
       "id": "s03.dfz-z21-prose.default",
@@ -3593,7 +3714,7 @@
         "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"open\"]",
         "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }]
       },
-      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). The design focuses c3's paragraph and the app its first card, to scroll the row into view without r36's hover wash."
+      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). The design focuses c3's paragraph and the app its first card, to scroll the row into view without r36's hover wash. Exact-size comparison with the zoomed script (&text=small), 1280x800 and 1024x768: 0 px changed of 165 (15x11) at both sizes, design vs itself 0 px. Two structure differences remain at both sizes, the same two the Producer accepted at default size (z34-overlay-cap-inert-mark): the cap is a span where r36 draws a button, and its label text is empty where r36 has '│2'. Left pending until the Producer approves those two for Text small (#1149)."
     },
     {
       "id": "s03.dfz-z34-overlay-close.text-small",
@@ -3659,7 +3780,7 @@
         "selector": "#z20-script > [data-rowband=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-leftcell=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] [data-z34-cap=\"4262333a-16ba-5b1e-a1cd-7eb3ce99677a\"][data-overlay-cap=\"close\"]",
         "setup": [{ "action": "focus", "target": { "selector": "#z20-script > [data-z20-block=\"5f3effa5-d8d8-5842-9810-252582cf134b\"] > [data-z20-mount=\"right\"] > [data-next-card-order=\"0\"]" } }]
       },
-      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). The design focuses c3's paragraph and the app its first card, to scroll the row into view without r36's hover wash."
+      "note": "Full saved C3 overlay cap, inline in the prose as r36 draws it (DF-34). The design focuses c3's paragraph and the app its first card, to scroll the row into view without r36's hover wash. Exact-size comparison with the zoomed script (&text=small), 1280x800 and 1024x768: 0 px changed of 165 (15x11) at both sizes, design vs itself 0 px. Two structure differences remain at both sizes, the same two the Producer accepted at default size (z34-overlay-cap-inert-mark): the cap is a span where r36 draws a button, and its label text is empty where r36 has '2│'. Left pending until the Producer approves those two for Text small (#1149)."
     },
     {
       "id": "s03.dfz-z34-overlay-open.thumbs-off",
@@ -3983,7 +4104,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-block=\"1c101240-9434-5ef3-93ec-34b36bcfc578\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])"
       },
-      "note": "Viewer reference shape; no query may impersonate an authorized viewer. Explicitly unreachable in the enrolled default seed."
+      "note": "Viewer reference shape; requires the separate enrolled account with actual Viewer membership and the same first saved still occurrence. Unreachable in the enrolled default seed; both-size evidence pending."
     },
     {
       "id": "s03.dfz-z32-unpicked.default",

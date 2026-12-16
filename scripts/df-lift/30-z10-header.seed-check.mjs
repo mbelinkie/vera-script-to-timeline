@@ -63,7 +63,8 @@ async function assertPresentation(header, viewport, expected) {
   assert.equal(await header.locator("[data-modeswitch]").getAttribute("aria-label"), "Mode");
   assert.equal(await header.locator("[data-mode=research]").textContent(), "Research");
   assert.equal(await header.locator("[data-mode=authoring]").textContent(), "Authoring");
-  assert.equal(await header.locator("[data-mode=authoring]").getAttribute("aria-current"), "page");
+  assert.equal(await header.locator("[data-mode=authoring]").getAttribute("aria-current"),
+    expected.authoringUnavailable ? "false" : "page");
   assert.notEqual(await header.locator("[data-mode=research]").getAttribute("aria-current"), "page");
   assert.equal(await header.locator("[data-report]").getAttribute("aria-label"), "Report a problem");
   assert.equal(await header.locator("[data-report]").getAttribute("aria-disabled"), null);
@@ -78,27 +79,29 @@ async function assertPresentation(header, viewport, expected) {
   assert.doesNotMatch(await header.textContent(), /Alex Rivera|alex@harborlights|Jonah edited|Timeline project|Script to Timeline|\bMembers\b|\d+ members?\b/);
 }
 
-async function assertInertControls(header, liveGear = false, liveView = false) {
+async function assertInertControls(header, live = false) {
   assert.equal(await header.locator("a").count(), 3);
   assert.equal(await header.locator("button").count(), 4);
-  // Only the live Report and project Highlight appearance gear are interactive.
-  if (liveGear) {
+  // Report stays live in fixtures; the mounted row also enables gear, View settings and account.
+  if (live) {
     const gear = header.locator("[data-gear]");
     assert.equal(await gear.getAttribute("aria-disabled"), null);
     assert.equal(await gear.getAttribute("aria-expanded"), "false");
     assert.equal(await gear.getAttribute("aria-controls"), "highlight-appearance-dialog");
   }
-  // The mounted page also has View settings live; synthetic header fixtures re-render it inert.
-  if (liveView) {
+  if (live) {
     const view = header.locator("[data-vs-btn]");
     assert.equal(await view.getAttribute("aria-disabled"), null);
     assert.equal(await view.getAttribute("aria-controls"), "r33-view");
+    const account = header.locator("[data-acct-btn]");
+    assert.equal(await account.getAttribute("aria-disabled"), null);
+    assert.equal(await account.getAttribute("aria-controls"), "tl-account");
   }
-  const selector = "a,button:not([data-report])" + (liveGear ? ":not([data-gear])" : "") + (liveView ? ":not([data-vs-btn])" : "");
+  const selector = "a,button:not([data-report])" + (live ? ":not([data-gear]):not([data-vs-btn]):not([data-acct-btn])" : "");
   for (const control of await header.locator(selector).all()) {
     assert.equal(await control.getAttribute("aria-disabled"), "true");
     for (const attr of ["href", "aria-controls", "aria-describedby", "onclick"]) {
-      assert.equal(await control.getAttribute(attr), null);
+      if (attr !== "aria-describedby") assert.equal(await control.getAttribute(attr), null);
     }
     if (await control.evaluate(element => element.tagName) === "BUTTON") {
       assert.equal(await control.getAttribute("type"), "button");
@@ -108,6 +111,8 @@ async function assertInertControls(header, liveGear = false, liveView = false) {
     }
     await control.evaluate(element => element.click());
     await control.press("Enter");
+    await control.press("Escape");
+    assert.equal(await control.getAttribute("aria-describedby"), null);
   }
 }
 
@@ -132,7 +137,7 @@ export default {
     assert.ok(roster.members.length > 0);
     assert.equal(receipt.headerContext.memberCount, roster.members.length);
     const before = requests.length;
-    await assertInertControls(header, true, true);
+    await assertInertControls(header, true);
     assert.equal(requests.length, before, "inert controls make no requests");
     assert.equal(next.url(), url);
     assert.equal(await header.count(), 1);
@@ -168,13 +173,15 @@ export default {
       try {
         await assertHeaderShell(next, viewport);
         assert.equal(expected.template, entry.template);
-        assert.equal(expected.title, state === "long-title" ? saved.document.title.repeat(8) : saved.document.title);
+        assert.equal(expected.title, ["long-title", "long-sync-failed", "researcher-long-sync"].includes(state) ? saved.document.title.repeat(8) : saved.document.title);
         assert.equal(expected.role, ["role-producer", "presence-jonah"].includes(state) ? "Producer"
-          : ["role-viewer", "made-viewer"].includes(state) ? "Viewer · read only" : "Editor");
+          : ["role-viewer", "made-viewer"].includes(state) ? "Viewer · read only"
+            : ["role-researcher", "researcher-long-sync"].includes(state) ? "Researcher · read only" : "Editor");
         const statuses = { "sync-offline": "Offline · changes kept here", "sync-hold": "Checking before saving",
-          "role-viewer": "", "made-viewer": "" };
+          "role-viewer": "", "made-viewer": "", "role-researcher": "", "authoring-gated": "",
+          "long-sync-failed": "Sync failed", "researcher-long-sync": "Sync failed" };
         assert.equal(expected.saveStatus, statuses[state] ?? "Saved");
-        assert.deepEqual(expected.presence, state === "presence-jonah"
+        assert.deepEqual(expected.presence, ["presence-jonah", "long-sync-failed"].includes(state)
           ? { label: "Synthetic participant activity", initials: "SP" } : null);
         await assertPresentation(header, viewport, expected);
         const box = await header.boundingBox();

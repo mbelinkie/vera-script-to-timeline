@@ -5,7 +5,7 @@ import { instantiate as page } from "./dfz-page-shell.generated.js";
 import { instantiate as body } from "./dfz-doc-body-shell.generated.js";
 
 // Only the locked shell belongs here. Later row drafts mount into next-doc-body.
-export function createPageScroller(document, viewport, savedProject) {
+export function createPageScroller(document, viewport, savedProject, params) {
   const root = scroller(document, viewport, { "0:data-scroller": "1" });
   root.id = "next-page-scroller";
   const section = change(document, viewport, {
@@ -22,6 +22,8 @@ export function createPageScroller(document, viewport, savedProject) {
   sheet.id = "next-narration";
   const rowMount = body(document, viewport, {});
   rowMount.id = "next-doc-body";
+  // r36 scales the whole document body (not the page or surrounding chrome).
+  if (params?.get("text") === "small") rowMount.style.zoom = "0.8";
   sheet.append(rowMount);
   panel.append(sheet);
   section.append(panel);

@@ -916,7 +916,7 @@ function errorLine(error) {
 /**
  * The render groups for one viewport. A state is rendered once per pass and
  * every region in it is cropped from that render. A region with interaction
- * routes, or one without a state (the DF-01 form), gets a render of its own.
+ * routes or its own reveal step, or one without a state (the DF-01 form), gets a render of its own.
  */
 function renderGroups(viewportName, selectedStates, selectedRegions, book) {
   const groups = [];
@@ -927,13 +927,15 @@ function renderGroups(viewportName, selectedStates, selectedRegions, book) {
       side: designSideOf({ state: state.id }, book),
       screen: state.frame ?? null,
       regions: selectedRegions.filter((region) => region.state === state.id && !region.routes?.length &&
-        region.viewports.includes(viewportName)),
+        !region.design?.setup?.length && region.viewports.includes(viewportName)),
     });
   }
   for (const region of selectedRegions.filter((candidate) => candidate.viewports.includes(viewportName) &&
-    (!candidate.state || candidate.routes?.length))) {
+    (!candidate.state || candidate.routes?.length || candidate.design?.setup?.length))) {
     const state = region.state ? book.states.find((candidate) => candidate.id === region.state) : null;
-    groups.push({ key: region.id, state, side: designSideOf(region, book), screen: region.design.selector ?? null, regions: [region], routed: true });
+    // With its own reveal the state's steps may be what draws the region, so wait for the state's screen.
+    const screen = (region.design.setup?.length ? state?.frame : region.design.selector) ?? null;
+    groups.push({ key: region.id, state, side: designSideOf(region, book), screen, regions: [region], routed: true });
   }
   return groups;
 }
@@ -983,6 +985,8 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
   let appStorage;
   let nextApp;
   let nextStorage;
+  let twoBedApp;
+  let twoBedStorage;
   const results = [];
   const stateResults = [];
   try {
@@ -997,6 +1001,13 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       const { needsViewer } = await import("./df-lift/measure-seed.mjs");
       nextApp = await startSeededApp(undefined, { viewer: work.some(({ groups }) => groups.some(group => group.regions.some(needsViewer))) });
       nextStorage = await enrollAppStorage(browser, nextApp);
+      // Z23's audio over a visuals-only row needs the separate two-bed project.
+      const { isZ23AudioVisualOnly } = await import("./df-lift/z23-music-brackets.measure-state.mjs");
+      if (work.some(({ groups }) => groups.some(group => group.regions.some(isZ23AudioVisualOnly)))) {
+        const { withSeed } = await import("./df-lift/measure-seed.mjs");
+        twoBedApp = await startSeededApp((use, options) => withSeed(use, { ...options, audioVisualOnly: true }));
+        twoBedStorage = await enrollAppStorage(browser, twoBedApp);
+      }
     }
     for (const { viewportName, groups } of work) {
       if (!verification.pass) break;
@@ -1035,6 +1046,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     await browser.close();
     await app?.stop();
     await nextApp?.stop();
+    await twoBedApp?.stop();
     await server.close();
   }
 
@@ -1151,7 +1163,9 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       }
 
       const onNext = region.app?.state === "next-project";
-      const [regionApp, regionStorage] = onNext ? [nextApp, nextStorage] : [app, appStorage];
+      const { isZ23AudioVisualOnly } = await import("./df-lift/z23-music-brackets.measure-state.mjs");
+      const [regionApp, regionStorage] = !onNext ? [app, appStorage]
+        : isZ23AudioVisualOnly(region) ? [twoBedApp, twoBedStorage] : [nextApp, nextStorage];
       let appResult;
       if (region.app === null) appResult = { measured: false, reason: "not reachable in the app yet" };
       else if (!regionStorage) appResult = { measured: false, reason: skipApp ? "app skipped (--no-app)" : "app not started" };

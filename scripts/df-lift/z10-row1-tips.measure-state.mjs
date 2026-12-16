@@ -1,12 +1,13 @@
 /* global document */
 // DF-10 (#1138): header row 1's own tooltips on the live seeded header. The
 // measurement hovers the control, as the design's state does.
+import { setupHeader, restoreHeader } from "./z10-header.measure-state.mjs";
 import { verifyTemplate } from "./measure-region.mjs";
 
 const tips = Object.freeze({
   "s03.dfz-z10.gear-tip.default": { state: "tl1104.gear-tooltip", control: "[data-gear]", template: "z10-gear-tip" },
-  // r3 draws "Not available yet" from the mode switch; /next/ shows it for Research.
-  "s03.dfz-z10.na-tip.research": { state: "tl1104.authoring-not-available-tip", control: '[data-mode="research"]',
+  // r3 draws the note on the explicitly synthetic gated Authoring target.
+  "s03.dfz-z10.na-tip.authoring": { state: "tl1104.authoring-not-available-tip", control: '[data-mode="authoring"]', gated: true,
     template: "z10-na-tip" },
 });
 
@@ -31,9 +32,15 @@ export const stateHook = {
     if (!entry) return null;
     return {
       query: {},
-      label: "live seeded header, hover " + entry.control,
-      setup: args => hoverControl({ ...args, control: entry.control }),
-      restore: leaveControl,
+      label: (entry.gated ? "synthetic gated header, hover " : "live seeded header, hover ") + entry.control,
+      setup: async args => {
+        if (entry.gated) await setupHeader({ ...args, state: "authoring-gated" });
+        return hoverControl({ ...args, control: entry.control });
+      },
+      restore: async args => {
+        await leaveControl(args);
+        if (entry.gated) await restoreHeader(args);
+      },
       verify: args => verifyTemplate({ ...args, selector: region.app.selector, template: entry.template }),
     };
   },
