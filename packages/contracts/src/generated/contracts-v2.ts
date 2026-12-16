@@ -61,12 +61,16 @@ export type NarratedVisualPayloadV2 = {
   source:
     | MediaReferenceSource
     | CaptureRevisionSource
+    | ResearchPageRevisionSourceV2
     | GraphicRevisionSource
     | UnresolvedVisualSource
     | IntentionalPlaceholderSource
     | UrlSource;
   sourceUsage: SourceUsage | null;
   audioPolicy: "mute" | "quiet";
+  pagePin?: PagePlacementPinV2;
+  pageCues?: PageSpotlightCueV2[];
+  pageFraming?: PageFramingV2;
   framingPolicy?: "contain" | "cover" | "native";
   /**
    * Per-occurrence still-image override; absent inherits the frozen authoring default.
@@ -230,6 +234,7 @@ export type StandaloneVisualPayloadV2 = {
     | (
         | MediaReferenceSource
         | CaptureRevisionSource
+        | ResearchPageRevisionSourceV2
         | GraphicRevisionSource
         | UnresolvedVisualSource
         | IntentionalPlaceholderSource
@@ -237,6 +242,9 @@ export type StandaloneVisualPayloadV2 = {
       )
     | WallOfTextSource;
   audioPolicy: "mute" | "quiet" | "full";
+  pagePin?: PagePlacementPinV2;
+  pageCues?: PageSpotlightCueV2[];
+  pageFraming?: PageFramingV2;
   framingPolicy?: "contain" | "cover" | "native";
   /**
    * Per-occurrence still-image override; absent inherits the frozen authoring default.
@@ -311,6 +319,7 @@ export type SupportingItemV2 = {
   source?:
     | MediaReferenceSource
     | CaptureRevisionSource
+    | ResearchPageRevisionSourceV2
     | GraphicRevisionSource
     | UnresolvedVisualSource
     | IntentionalPlaceholderSource
@@ -404,6 +413,10 @@ export type OccurrenceMediaResolutionV2 = {
         blockId: string;
       };
   mediaReferenceId: string;
+  /**
+   * Exact independently verified saved Page identity, not merely equal raster bytes.
+   */
+  selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
   sourceSnapshot: {
     system: "research" | "local_import" | "captured_frame" | "graphic_asset";
     snapshotId: string;
@@ -425,6 +438,10 @@ export type PreparedMediaBindingV1 = {
 } & {
   requirementKey: string;
   mode: "verified_reuse" | "derived_cfr";
+  /**
+   * Exact independently verified saved Page identity, not merely equal raster bytes.
+   */
+  selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
   originalSource: {
     mediaReferenceId: string;
     contentHash: string;
@@ -1111,6 +1128,57 @@ export interface CaptureRevisionSource {
   kind: "capture_revision";
   captureId: string;
   revisionId: string;
+  identity?: LocalPageCaptureIdentityV2;
+}
+export interface LocalPageCaptureIdentityV2 {
+  schema: "vera.local-page-capture.v1";
+  projectId: string;
+  captureId: string;
+  revisionId: string;
+  artifactId: string;
+  rasterDigest: string;
+  byteLength: number;
+  provenanceId: string;
+  provenanceDigest: string;
+  profileId: string;
+  profileVersion: 1 | 2;
+  profileDigest: string;
+  settingsDigest: string;
+  width: number;
+  height: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  deviceScaleFactor: number;
+  region: PageRasterRectV2;
+  committedAt: string;
+  /**
+   * @maxItems 64
+   */
+  warningCodes: string[];
+  status: "ready" | "review_required";
+  useDecisionId?: string;
+  /**
+   * Exact previously authorized draft reference version under which the capture selection was protected.
+   */
+  selectionReferenceDigest?: string;
+}
+export interface PageRasterRectV2 {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+export interface ResearchPageRevisionSourceV2 {
+  kind: "research_page_revision";
+  researchProjectId: string;
+  sourceId: string;
+  pageId: string;
+  revision: number;
+  revisionHash: string;
+  captureId: string;
+  rasterDigest: string;
+  width: number;
+  height: number;
 }
 export interface GraphicRevisionSource {
   kind: "graphic_revision";
@@ -1135,6 +1203,49 @@ export interface UrlSource {
 }
 export interface SourceUsage {
   sourceInFrame: number;
+}
+export interface PagePlacementPinV2 {
+  schema: "vera.page-placement-pin.v1";
+  placementId: string;
+  pageId: string;
+  revision: number;
+  revisionHash: string;
+  captureId: string;
+  cuedGroupIds: string[];
+  placementVersion: number;
+}
+export interface PageSpotlightCueV2 {
+  id: string;
+  anchor: WordInpointAnchor;
+  /**
+   * @minItems 1
+   */
+  changes: [
+    {
+      groupId: string;
+      direction: "on" | "off";
+    },
+    ...{
+      groupId: string;
+      direction: "on" | "off";
+    }[],
+  ];
+}
+export interface PageFramingV2 {
+  startPercent: number;
+  endPercent: number;
+  target:
+    | {
+        kind: "auto";
+      }
+    | {
+        kind: "group";
+        groupId: string;
+      }
+    | {
+        kind: "box";
+        rect: PageRasterRectV2;
+      };
 }
 /**
  * Source-normalized focus and scale relative to the selected framing policy; runtime qualification, not this schema, decides the safe Resolve envelope.
@@ -2423,6 +2534,10 @@ export interface TimelineManifestV2 {
 export interface VisualManifestSourceV2 {
   id: string;
   mediaReferenceId: string;
+  /**
+   * Exact independently verified saved Page identity, not merely equal raster bytes.
+   */
+  selectedPage?: LocalPageCaptureIdentityV2 | ResearchPageRevisionSourceV2;
   originalHash: string;
   originalProbeHash: string;
   deliveredHash: string;
