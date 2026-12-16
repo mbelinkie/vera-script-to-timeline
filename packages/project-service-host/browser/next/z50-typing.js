@@ -275,7 +275,7 @@ export function createEdits({ document, status, remount }) {
       const prose = document.querySelector(`[data-prose="${CSS.escape(rowId)}"]`);
       // A refused edit, or one the model saved differently from what the row shows
       // (with nothing typed since), redraws the row from the writer's document.
-      const resultText = result.ok && result.row.type === "visual_only" && result.row.clearedNarration ? "" : result.row?.text;
+      const resultText = result.ok && result.row?.type === "visual_only" && result.row.clearedNarration ? "" : result.row?.text;
       const stale = result.ok && prose?.textContent === after && resultText !== after;
       // Refusal is not a saved edit. Keep the attempted text available to copy
       // before restoring the authoritative row, including a model timing refusal.
