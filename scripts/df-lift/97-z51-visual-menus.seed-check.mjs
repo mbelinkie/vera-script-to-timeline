@@ -432,12 +432,13 @@ export default {
     const words = spoken(camera);
     const first = 1, last = 2;
     const before = await head();
-    // The saved revision can advance before the asynchronous region redraw and
-    // focus restoration finish. Do not start a native drag on the old prose.
-    await waitForAsync(next, async revision => {
-      const { currentProject } = await import("/next/app.js");
-      return currentProject()?.head.revision === revision;
-    }, before.revision);
+    // The saved revision advances before the asynchronous region redraw and focus
+    // restoration finish. Do not start a native drag on the old prose. Delete and
+    // Undo both return focus to this row's add button, so also require the restored
+    // card. (The page's own head.revision stays at the pre-save value here.)
+    await next.waitForFunction(({ rowId, slotId }) =>
+      !!document.querySelector(`#z20-script [data-vmore="${slotId}"]`) &&
+      document.activeElement?.getAttribute("data-addvisual") === rowId, { rowId: camera.id, slotId: clip.id });
     // Hit the interiors of the target words, not a shared caret boundary where
     // native hit-testing can choose the previous run. The product must snap the
     // partial selection to the exact whole words. afterLoad still tests edges.
