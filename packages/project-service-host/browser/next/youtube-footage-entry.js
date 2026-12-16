@@ -175,7 +175,8 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
       : card.kind === "primary" ? row?.primaryVisualSequence?.slots.find(slot =>
         slot.kind === "content" && slot.id === card.placementId)?.payload : null;
     const enabled = payload?.payloadId === card.payloadId && payload.youtubePresentation?.enabled;
-    return !enabled || (projectionFinished && basis === projectionBasis);
+    return !enabled || (projectionFinished && (basis === projectionBasis ||
+      matchesPresentationProjection(basis, card, projection)));
   };
   const preview = panel.querySelector("[data-youtube-trim-preview]");
   function renderProposal(proposal) {
