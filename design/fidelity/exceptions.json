@@ -3678,6 +3678,1208 @@
           }
         ]
       }
+    },
+    {
+      "id": "z40-e1-any-only-default-1280",
+      "region": "s03.dfz-z40-filters.default",
+      "viewport": "1280x800",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-default-1280",
+      "region": "s03.dfz-z40-filters.default",
+      "viewport": "1280x800",
+      "difference": "Glyph placement in the search placeholder and count line. 1916 px, at most 177/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 57,
+            "height": 13
+          },
+          {
+            "x": 272,
+            "y": 47,
+            "width": 16,
+            "height": 9
+          },
+          {
+            "x": 0,
+            "y": 211,
+            "width": 56,
+            "height": 13
+          }
+        ],
+        "limit": {
+          "changedPixels": 1916,
+          "maxChannelDelta": 177
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-library-quotes-1280",
+      "region": "s03.dfz-z40-filters.library-quotes",
+      "viewport": "1280x800",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-library-quotes-1280",
+      "region": "s03.dfz-z40-filters.library-quotes",
+      "viewport": "1280x800",
+      "difference": "Glyph placement in the search placeholder and count line. 3249 px, at most 177/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 57,
+            "height": 13
+          },
+          {
+            "x": 272,
+            "y": 47,
+            "width": 16,
+            "height": 9
+          },
+          {
+            "x": 0,
+            "y": 211,
+            "width": 19,
+            "height": 11
+          },
+          {
+            "x": 23,
+            "y": 211,
+            "width": 47,
+            "height": 11
+          },
+          {
+            "x": 74,
+            "y": 211,
+            "width": 87,
+            "height": 12
+          },
+          {
+            "x": 165,
+            "y": 211,
+            "width": 88,
+            "height": 11
+          },
+          {
+            "x": 257,
+            "y": 211,
+            "width": 47,
+            "height": 11
+          }
+        ],
+        "limit": {
+          "changedPixels": 3249,
+          "maxChannelDelta": 177
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-library-footage-1280",
+      "region": "s03.dfz-z40-filters.library-footage",
+      "viewport": "1280x800",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-library-footage-1280",
+      "region": "s03.dfz-z40-filters.library-footage",
+      "viewport": "1280x800",
+      "difference": "Glyph placement in the search placeholder and count line, and the block's last two pixel rows. 2227 px, at most 138/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 57,
+            "height": 13
+          },
+          {
+            "x": 272,
+            "y": 47,
+            "width": 16,
+            "height": 9
+          },
+          {
+            "x": 0,
+            "y": 219,
+            "width": 311,
+            "height": 2
+          }
+        ],
+        "limit": {
+          "changedPixels": 2227,
+          "maxChannelDelta": 138
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-library-unavailable-1280",
+      "region": "s03.dfz-z40-filters.library-unavailable",
+      "viewport": "1280x800",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-library-unavailable-1280",
+      "region": "s03.dfz-z40-filters.library-unavailable",
+      "viewport": "1280x800",
+      "difference": "Sub-pixel rounding, with no text change: the block's last pixel row and select corners (the design places the block on a fractional row; /next/ is on whole pixels). 335 px, at most 17/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 97,
+            "width": 2,
+            "height": 4
+          },
+          {
+            "x": 103,
+            "y": 97,
+            "width": 2,
+            "height": 4
+          },
+          {
+            "x": 111,
+            "y": 97,
+            "width": 2,
+            "height": 4
+          },
+          {
+            "x": 253,
+            "y": 97,
+            "width": 2,
+            "height": 4
+          },
+          {
+            "x": 0,
+            "y": 234,
+            "width": 311,
+            "height": 1
+          }
+        ],
+        "limit": {
+          "changedPixels": 335,
+          "maxChannelDelta": 17
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-quote-caret-1280",
+      "region": "s03.dfz-z40-filters.quote-caret",
+      "viewport": "1280x800",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-quote-caret-1280",
+      "region": "s03.dfz-z40-filters.quote-caret",
+      "viewport": "1280x800",
+      "difference": "Glyph placement in the search placeholder and count line. 1916 px, at most 177/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 57,
+            "height": 13
+          },
+          {
+            "x": 272,
+            "y": 47,
+            "width": 16,
+            "height": 9
+          },
+          {
+            "x": 0,
+            "y": 211,
+            "width": 56,
+            "height": 13
+          }
+        ],
+        "limit": {
+          "changedPixels": 1916,
+          "maxChannelDelta": 177
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-quote-select-1280",
+      "region": "s03.dfz-z40-filters.quote-select",
+      "viewport": "1280x800",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-quote-select-1280",
+      "region": "s03.dfz-z40-filters.quote-select",
+      "viewport": "1280x800",
+      "difference": "Glyph placement in the search placeholder and count line. 1916 px, at most 177/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 57,
+            "height": 13
+          },
+          {
+            "x": 272,
+            "y": 47,
+            "width": 16,
+            "height": 9
+          },
+          {
+            "x": 0,
+            "y": 211,
+            "width": 56,
+            "height": 13
+          }
+        ],
+        "limit": {
+          "changedPixels": 1916,
+          "maxChannelDelta": 177
+        }
+      }
+    },
+    {
+      "id": "z40-close-corner-library-empty-1280",
+      "region": "s03.dfz-z40-header.library-empty",
+      "viewport": "1280x800",
+      "difference": "Close-button corner antialiasing on the empty Library header: 35 px, at most 2/255, with 0 structure differences.",
+      "reason": "Accepted corner antialiasing. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 287,
+            "y": 0,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 306,
+            "y": 0,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 39,
+            "y": 9,
+            "width": 1,
+            "height": 1
+          },
+          {
+            "x": 287,
+            "y": 19,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 306,
+            "y": 19,
+            "width": 5,
+            "height": 5
+          }
+        ],
+        "limit": {
+          "changedPixels": 35,
+          "maxChannelDelta": 2
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-default-1024",
+      "region": "s03.dfz-z40-filters.default",
+      "viewport": "1024x768",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-default-1024",
+      "region": "s03.dfz-z40-filters.default",
+      "viewport": "1024x768",
+      "difference": "Glyph placement in the search placeholder and count line. 1865 px, at most 177/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 37,
+            "height": 13
+          },
+          {
+            "x": 0,
+            "y": 231,
+            "width": 33,
+            "height": 13
+          },
+          {
+            "x": 37,
+            "y": 231,
+            "width": 56,
+            "height": 13
+          }
+        ],
+        "limit": {
+          "changedPixels": 1865,
+          "maxChannelDelta": 177
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-library-quotes-1024",
+      "region": "s03.dfz-z40-filters.library-quotes",
+      "viewport": "1024x768",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-library-quotes-1024",
+      "region": "s03.dfz-z40-filters.library-quotes",
+      "viewport": "1024x768",
+      "difference": "Glyph placement in the search placeholder and count line. 2613 px, at most 177/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 37,
+            "height": 13
+          },
+          {
+            "x": 0,
+            "y": 231,
+            "width": 54,
+            "height": 11
+          },
+          {
+            "x": 58,
+            "y": 231,
+            "width": 47,
+            "height": 11
+          },
+          {
+            "x": 109,
+            "y": 231,
+            "width": 87,
+            "height": 12
+          },
+          {
+            "x": 200,
+            "y": 232,
+            "width": 39,
+            "height": 10
+          }
+        ],
+        "limit": {
+          "changedPixels": 2613,
+          "maxChannelDelta": 177
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-library-footage-1024",
+      "region": "s03.dfz-z40-filters.library-footage",
+      "viewport": "1024x768",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-library-footage-1024",
+      "region": "s03.dfz-z40-filters.library-footage",
+      "viewport": "1024x768",
+      "difference": "Glyph placement in the search placeholder and count line. 1684 px, at most 177/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 37,
+            "height": 13
+          },
+          {
+            "x": 0,
+            "y": 231,
+            "width": 56,
+            "height": 13
+          }
+        ],
+        "limit": {
+          "changedPixels": 1684,
+          "maxChannelDelta": 177
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-library-unavailable-1024",
+      "region": "s03.dfz-z40-filters.library-unavailable",
+      "viewport": "1024x768",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-library-unavailable-1024",
+      "region": "s03.dfz-z40-filters.library-unavailable",
+      "viewport": "1024x768",
+      "difference": "Sub-pixel rounding, with no text change: the block's last pixel row and select corners (the design places the block on a fractional row; /next/ is on whole pixels). 296 px, at most 17/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 97,
+            "width": 2,
+            "height": 4
+          },
+          {
+            "x": 103,
+            "y": 97,
+            "width": 2,
+            "height": 4
+          },
+          {
+            "x": 111,
+            "y": 97,
+            "width": 2,
+            "height": 4
+          },
+          {
+            "x": 253,
+            "y": 97,
+            "width": 2,
+            "height": 4
+          },
+          {
+            "x": 84,
+            "y": 195,
+            "width": 1,
+            "height": 1
+          },
+          {
+            "x": 0,
+            "y": 254,
+            "width": 271,
+            "height": 1
+          }
+        ],
+        "limit": {
+          "changedPixels": 296,
+          "maxChannelDelta": 17
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-quote-caret-1024",
+      "region": "s03.dfz-z40-filters.quote-caret",
+      "viewport": "1024x768",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-quote-caret-1024",
+      "region": "s03.dfz-z40-filters.quote-caret",
+      "viewport": "1024x768",
+      "difference": "Glyph placement in the search placeholder and count line. 1865 px, at most 177/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 37,
+            "height": 13
+          },
+          {
+            "x": 0,
+            "y": 231,
+            "width": 33,
+            "height": 13
+          },
+          {
+            "x": 37,
+            "y": 231,
+            "width": 56,
+            "height": 13
+          }
+        ],
+        "limit": {
+          "changedPixels": 1865,
+          "maxChannelDelta": 177
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-quote-select-1024",
+      "region": "s03.dfz-z40-filters.quote-select",
+      "viewport": "1024x768",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-quote-select-1024",
+      "region": "s03.dfz-z40-filters.quote-select",
+      "viewport": "1024x768",
+      "difference": "Glyph placement in the search placeholder and count line. 1865 px, at most 177/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 37,
+            "height": 13
+          },
+          {
+            "x": 0,
+            "y": 231,
+            "width": 33,
+            "height": 13
+          },
+          {
+            "x": 37,
+            "y": 231,
+            "width": 56,
+            "height": 13
+          }
+        ],
+        "limit": {
+          "changedPixels": 1865,
+          "maxChannelDelta": 177
+        }
+      }
+    },
+    {
+      "id": "z40-close-corner-library-empty-1024",
+      "region": "s03.dfz-z40-header.library-empty",
+      "viewport": "1024x768",
+      "difference": "Close-button corner antialiasing on the empty Library header: 35 px, at most 2/255, with 0 structure differences.",
+      "reason": "Accepted corner antialiasing. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 247,
+            "y": 0,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 266,
+            "y": 0,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 39,
+            "y": 9,
+            "width": 1,
+            "height": 1
+          },
+          {
+            "x": 247,
+            "y": 19,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 266,
+            "y": 19,
+            "width": 5,
+            "height": 5
+          }
+        ],
+        "limit": {
+          "changedPixels": 35,
+          "maxChannelDelta": 2
+        }
+      }
     }
   ]
 }

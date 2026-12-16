@@ -27,7 +27,7 @@ export default {
     });
     const render = () => {
       const viewport = ctx.viewport();
-      const { root, rowMount } = createPageScroller(ctx.document, viewport, ctx.savedProject);
+      const { root, rowMount } = createPageScroller(ctx.document, viewport, ctx.savedProject, ctx.params);
       const { row, splitter, panel } = createBodyRow(ctx.document, viewport);
       row.append(root, splitter, panel);
       const footer = createFooter(ctx.document, viewport, ctx.savedProject);
