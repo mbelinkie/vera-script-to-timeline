@@ -151,7 +151,7 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
   const focus = { selector: '[data-z31-footage="' + CSS.escape(card.key) + '"]' };
   const trim = mountOccurrenceFootage({ root: panel, getDocument: () => edits.state().document, getBasis,
     mediaRequest, excerpt: cueExcerpt, findCard, onClose() {
-      edits.closeFootage(); controller.abort(); node.setAttribute("aria-expanded", "false"); node.focus(); panel.hidden = true;
+      edits.closeFootage(); node.setAttribute("aria-expanded", "false"); node.focus(); disposePanel();
     }, commit: (basis, command) => edits.trimFootage(basis, command, focus),
     bind: (basis, owner) => edits.bindFootage(basis, owner, focus) });
   if (!selection.editor) trim.show(card.rowId, card.placementId, selection.trim);
@@ -260,9 +260,11 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     projection = value; entry.hidden = false; refresh();
     if (selection.editor) { if (current() && projection.saved?.enabled) openEditor(); else closeEditor(); }
   }).catch(() => { if (selection.editor && !disposed) closeEditor(); });
-  return () => {
+  function disposePanel() {
+    if (disposed) return;
     disposed = true;
     if (disposeEditor) selection.editor = false;
-    editorAbort?.abort(); disposeEditor?.(); unregisterEditor?.(); controller.abort(); unsubscribe(); trim.dispose(); panel.remove(); disposeListeners();
-  };
+    editorAbort?.abort(); disposeEditor?.(); unregisterEditor?.(); controller.abort(); unsubscribe(); trim.dispose(); panel.remove();
+  }
+  return () => { disposePanel(); disposeListeners(); };
 }
