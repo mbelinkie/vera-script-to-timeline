@@ -347,6 +347,33 @@ function splitRoutePage({ publishRequest = false, typeError = null, sendSplit = 
   return { page, calls, finished: async () => { await pending; assert.equal(routeError, undefined); } };
 }
 
+test("independent split setup waits for the mounted document and restored editable focus", async () => {
+  const { restoredProseReady } = await import("./90-z50-typing.seed-check.mjs");
+  const expected = { rowId: "source", text: "The harbor light" };
+  const prose = { isContentEditable: true, textContent: expected.text };
+  const state = { save: "saved", document: {} };
+  let mounted = {};
+  const root = { activeElement: prose, querySelector: selector => {
+    assert.equal(selector, '[data-prose="source"]');
+    return prose;
+  } };
+  const app = { currentEdits: () => state, currentProject: () => ({ head: { document: mounted } }) };
+  const ready = () => restoredProseReady(expected, app, root);
+  // Matching writer receipt, DOM text and focus alone do not prove the
+  // remount has completed: its final restoration can still move the caret.
+  assert.equal(ready(), false);
+  mounted = state.document;
+  root.activeElement = {};
+  assert.equal(ready(), false);
+  root.activeElement = prose;
+  assert.equal(ready(), true);
+  prose.isContentEditable = false;
+  assert.equal(ready(), false);
+  prose.isContentEditable = true;
+  state.save = "saving";
+  assert.equal(ready(), false);
+});
+
 test("rapid-writing seed observes the actual held route and drains it before removal", async () => {
   const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
   const s = splitRoutePage();

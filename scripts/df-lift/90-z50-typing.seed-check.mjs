@@ -29,7 +29,10 @@ const undoState = next => next.locator("#next-z11-row2 [data-undo]").evaluate(bu
 const footNote = next => next.locator('#next-footer [data-zone="2"] [role="status"] .z50-foot-note').count();
 // Settled: the writer is idle and its saved row holds the expected text.
 const settledAs = async (next, rowId, text) => {
-  await next.evaluate(async () => { globalThis.z50Edits = (await import("/next/app.js")).currentEdits; });
+  await next.evaluate(async () => {
+    globalThis.z50App = await import("/next/app.js");
+    globalThis.z50Edits = globalThis.z50App.currentEdits;
+  });
   await next.waitForFunction(({ rowId, text }) => {
     const state = globalThis.z50Edits();
     return state?.save === "saved" && state.document.activeDraft.blocks.find(block => block.id === rowId)?.text === text;
@@ -62,6 +65,20 @@ const caretAt = (next, rowId, offset) => next.evaluate(async ([rowId, offset]) =
 }, [rowId, offset]);
 const focusedRow = next => next.evaluate(() => document.activeElement?.getAttribute("data-prose"));
 const rowIds = head => head.document.activeDraft.blocks.map(block => block.id);
+
+// A saved writer receipt and newly rendered text can precede completion of the
+// asynchronous region remount (including restoration of the Undo caret).
+// Starting the next independent gesture before that point lets the remount
+// steal the focus/caret we just set up for Tab.
+export function restoredProseReady({ rowId, text }, app = globalThis.z50App, root = document) {
+  const state = app.currentEdits();
+  const prose = root.querySelector(`[data-prose="${rowId}"]`);
+  return state?.save === "saved" && app.currentProject()?.head.document === state.document &&
+    prose?.isContentEditable === true && prose.textContent === text && root.activeElement === prose;
+}
+async function waitForRestoredProse(next, rowId, text) {
+  await next.waitForFunction(restoredProseReady, { rowId, text }, { timeout: 15_000 });
+}
 
 export async function typeDuringHeldSplit(next, timeoutMs = 30_000) {
   let release, observe, timeout;
@@ -114,6 +131,11 @@ async function rapidWriting(next, page, copyId, row, original) {
   const index = rowIds(original).indexOf(row.id);
   const suffix = row.text.slice(at);
   await caretAt(next, row.id, at);
+  assert.equal(await next.evaluate(async id => {
+    const { caretOffset } = await import("/next/z50-typing.js");
+    const prose = document.querySelector(`[data-prose="${id}"]`);
+    return document.activeElement === prose ? caretOffset(prose, document.getSelection()) : null;
+  }, row.id), at, "the independent split starts at the intended word in the focused prose");
   const intercepted = await typeDuringHeldSplit(next);
   await next.waitForFunction(({ index, suffix, length }) => {
     const state = globalThis.z50Edits();
@@ -676,10 +698,10 @@ export default {
     // Undo from the keyboard: the break, then the word, back to the exact original.
     await next.keyboard.press("ControlOrMeta+z");
     await settledAs(next, row.id, row.text + " ahoy");
-    await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [row.id, row.text + " ahoy"]);
+    await waitForRestoredProse(next, row.id, row.text + " ahoy");
     await next.keyboard.press("ControlOrMeta+z");
     await settledAs(next, row.id, row.text);
-    await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [row.id, row.text]);
+    await waitForRestoredProse(next, row.id, row.text);
     head = await fixture(page, `/authoring/projects/${copyId}/document`);
     assert.deepEqual(head.document, original.document);
     assert.equal(await next.locator(`[data-prose="${row.id}"]`).textContent(), row.text);
