@@ -115,6 +115,27 @@ describe("authoring project settings v2 schema", () => {
       ...[-1, 41, 5.5, "5", null, NaN, Infinity].map(featherPageUnits => ({ dimPercent: 55, featherPageUnits })),
     ]) invalid({ highlightAppearance: appearance });
   });
+  it("accepts only a closed immutable countdown reference with optional one-based thumbnail", () => {
+    const sequence = {
+      assetId: id, contentHash: hash, folderName: "countdown v3",
+      projectRelativeLocator: "countdowns/" + id, frameCount: 120, width: 3840, height: 2160,
+    };
+    valid({ wallOfTextCountdown: sequence });
+    valid({ wallOfTextCountdown: { ...sequence, thumbnailFrame: 1 } });
+    valid({ wallOfTextCountdown: { ...sequence, thumbnailFrame: 120 } });
+    for (const key of Object.keys(sequence)) {
+      invalid({ wallOfTextCountdown: Object.fromEntries(Object.entries(sequence).filter(([k]) => k !== key)) });
+    }
+    for (const candidate of [
+      null, [], { ...sequence, duration: 5 }, { ...sequence, assetId: "not-a-uuid" },
+      { ...sequence, contentHash: "bad" },
+      ...["", ".", "..", "a/b", "a\\b", "a\n"].map(folderName => ({ ...sequence, folderName })),
+      ...["", "/absolute", "../outside", "a/../b", "a/./b", "a//b", "a/", "C:/absolute", "a\\b", "a\n"]
+        .map(projectRelativeLocator => ({ ...sequence, projectRelativeLocator })),
+      ...["width", "height", "frameCount", "thumbnailFrame"].flatMap(key =>
+        [0, -1, 1.5, "1", null, Number.MAX_SAFE_INTEGER + 1].map(value => ({ ...sequence, [key]: value }))),
+    ]) invalid({ wallOfTextCountdown: candidate });
+  });
   it("rejects explicit null, unknown root fields and malformed identity", () => {
     for (const key of ["narrationPace", "narratorVoice", "videoFormat", "imageBackground", "framingProfile", "presenterStill", "visualOnlyStillDurationMs", "imageMotionDefault", "hideEncodedBars"]) invalid({ [key]: null });
     invalid({ unknown: true });
