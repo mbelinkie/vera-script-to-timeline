@@ -40,6 +40,14 @@ test("every tracked browser region owns a seeded check", async () => {
   assertSeedOwners(seedNames, browserNames);
 });
 
+test("YouTube Footage owner registers the separate viewport interaction without changing its load hook", async () => {
+  const checks = await loadSeedChecks(new URL(".", import.meta.url),
+    new URL("../../packages/project-service-host/browser/next/", import.meta.url), { only: ["youtube-footage-entry"] });
+  assert.equal(checks.length, 1);
+  assert.equal(typeof checks[0].afterLoad, "function");
+  assert.equal(typeof checks[0].perViewportStates, "function");
+});
+
 test("dispatcher retains private setup state, sequential execution and reverse resize cleanup", async () => {
   const log = [];
   const owner = id => ({

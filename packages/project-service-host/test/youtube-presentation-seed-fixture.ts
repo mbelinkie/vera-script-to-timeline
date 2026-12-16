@@ -16,7 +16,7 @@ const projectId = researchId(168300);
 const rowId = researchId(168301);
 const payloadId = researchId(168302);
 const candidate = researchCandidate();
-const clock: Omit<ResearchCutTranscriptClock, "mediaSha256"> = {
+export const presentationSeedClock: Omit<ResearchCutTranscriptClock, "mediaSha256"> = {
   schemaVersion: 1, transcriptVersionId: researchId(168303),
   trackId: candidate.selection.trackId, trackVersion: 4,
   trackContentSha256: "b".repeat(64), alignmentFingerprint: "c".repeat(64),
@@ -24,6 +24,7 @@ const clock: Omit<ResearchCutTranscriptClock, "mediaSha256"> = {
   firstFrame: { numerator: 2, denominator: 1 },
   frameDuration: { numerator: 1001, denominator: 24000 }, frameCount: 8,
 };
+const clock = presentationSeedClock;
 const tokenId = researchId(168304);
 
 export function presentationSeedDocument(binding: ResearchFrameBindingV2): ScriptDocumentV2 {

@@ -57,8 +57,8 @@ async function exerciseEditor(browser, size) {
       if (new URL(req.url()).origin !== host.origin && !req.url().startsWith("blob:")) remote.push(req.url());
       if (req.method() === "GET") return;
       const body = req.postDataJSON();
-      if (req.url() === host.origin + "/authoring/research-media") {
-        if (body?.action === "presentation") reads.push(body);
+      if (req.url() === host.origin + "/authoring/research-media" && ["presentation", "describe", "frame"].includes(body?.action)) {
+        reads.push(body);
       } else writes.push({ method: req.method(), path: new URL(req.url()).pathname, body });
     });
     await page.goto(host.origin + "/next/?project=" + projectId);
@@ -91,10 +91,14 @@ async function exerciseEditor(browser, size) {
     // Require a new projection for the acknowledged revision before leaving
     // the prose or interacting with the card again (mount-only reads fail).
     const prose = page.locator('[data-prose="' + narration.id + '"][contenteditable=true]');
+    const typedProse = await prose.elementHandle();
+    const openPanel = await panel.elementHandle();
     await prose.focus();
     await prose.press("End");
     const refreshedRead = page.waitForResponse(res => presentationRead(res, host.origin, owner, enabled.identity.revision), { timeout });
-    await page.keyboard.type(" x");
+    // One input event avoids accidentally accepting an intermediate saved
+    // revision while the second character is still queued.
+    await page.keyboard.type("x");
     const refreshed = await projectionOf(await refreshedRead, owner);
     assert.equal(refreshed.saved.enabled, true);
     assert.equal(refreshed.captureStatus, "ready");
@@ -103,8 +107,11 @@ async function exerciseEditor(browser, size) {
       const state = (await import("/next/app.js")).currentEdits();
       return state?.save === "saved" && state.revision === revision &&
         state.document.activeDraft.blocks.find(block => block.id === rowId)?.text === expectedText;
-    }, { rowId: narration.id, expectedText: narration.text + " x", revision: refreshed.identity.revision }, { timeout });
-    assert.equal(await prose.evaluate(el => document.activeElement === el), true);
+    }, { rowId: narration.id, expectedText: narration.text + "x", revision: refreshed.identity.revision }, { timeout });
+    assert.equal(await typedProse.evaluate(el => el.isConnected && document.activeElement === el), true,
+      "the same prose retains typing focus");
+    assert.equal(await openPanel.evaluate(el => el.isConnected && !el.hidden), true,
+      "the same Footage panel stays open without a remount");
     assert.equal(await panel.isVisible(), true);
     assert.equal(await card.getAttribute("aria-expanded"), "true");
     assert.equal(await toggle.isEnabled(), true);
@@ -129,10 +136,16 @@ async function exerciseEditor(browser, size) {
     assert.equal(await card.getAttribute("aria-expanded"), "false");
     assert.deepEqual(await session.request(docPath), acknowledged, "Edit and Done never save");
     assert.deepEqual(remote, [], "synthetic page is same-origin only");
-    assert.ok(reads.length >= 3);
-    assert.ok(reads.every(body => body.timelineProjectId === projectId && body.rowId === row.id && body.payloadId === owner.payloadId));
+    assert.ok(reads.filter(body => body.action === "presentation").length >= 3);
+    assert.ok(reads.every(body => body.timelineProjectId === projectId &&
+      (body.action === "presentation" ? body.rowId === row.id && body.payloadId === owner.payloadId :
+        body.clipRowId === row.id)), "all media reads belong to the isolated occurrence");
     assert.equal(writes.filter(write => write.path === "/authoring/youtube-presentation").length, 1);
-    assert.ok(writes.filter(write => write.path === "/authoring/command").every(write => write.body.command.kind === "edit_narration_text"));
+    const commands = writes.filter(write => write.path === "/authoring/command");
+    assert.equal(commands.length, 1);
+    assert.equal(commands[0].body.command.kind, "edit_narration_text");
+    assert.equal(commands[0].body.command.rowId, narration.id);
+    assert.equal(writes.filter(write => write.method === "PUT" && write.path === docPath).length, 1);
     assert.ok(writes.every(write => write.path === "/authoring/youtube-presentation" ||
       write.path === "/authoring/command" || write.method === "PUT" && write.path === docPath),
     "only the enable gesture and typing may write: " + JSON.stringify(writes.map(({ method, path }) => ({ method, path }))));
