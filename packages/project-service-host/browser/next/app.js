@@ -25,6 +25,7 @@ let requestHeaders;
 let actorId;
 let appearanceSettings;
 let sortTrial;
+let scriptWriter;
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 
@@ -55,7 +56,6 @@ async function start() {
     frame.dataset.state = "loading";
     status.textContent = "Loading project…";
   }
-  let scriptWriter;
   try {
     // The region CSS and the project session are independent requests: start both,
     // and let nothing read or mount until the CSS has settled (a failure still fails closed).
