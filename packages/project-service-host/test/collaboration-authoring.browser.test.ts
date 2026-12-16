@@ -642,3 +642,60 @@ it("shows verified Script activity on /next/ and shares selections without editi
     await h.stop();
   }
 }, 90_000);
+
+// #1697: activate in phase 2 after the fresh-access reconnect is wired.
+it("reconnects /next/ presence after a role change that retains Script access", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch();
+  try {
+    const actorId = h.actors.editor!.principalId;
+    const serverSockets = actorSockets(h, "editor");
+    const editor = await trackedPage(await actorContext(browser, h, "editor"));
+    const observer = await trackedPage(await actorContext(browser, h, "viewer"));
+    const ticketBodies: unknown[] = [];
+    editor.page.on("request", request => {
+      if (request.url().endsWith("/collaboration-ticket")) ticketBodies.push(request.postDataJSON());
+    });
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const url = `${h.origin}/next/?project=${h.projectId}`;
+    await editor.page.goto(url);
+    await editor.page.locator('#next-frame[data-state="ready"]').waitFor();
+    await observer.page.goto(url);
+    await observer.page.locator('#next-frame[data-state="ready"]').waitFor();
+    const chip = observer.page.locator("[data-r32pres]");
+    const name = "Member " + actorId.slice(0, 8);
+    const label = () => chip.getAttribute("aria-label", { timeout: 3000 });
+    await expect.poll(label).toBe(name + " is present");
+    await expect.poll(() => serverSockets.size).toBe(1);
+    const oldSocket = [...serverSockets][0]!;
+    expect(ticketBodies).toEqual([{ actorId, membershipVersion: 1 }]);
+    let navigations = 0;
+    editor.page.on("framenavigated", frame => { if (frame === editor.page.mainFrame()) navigations += 1; });
+
+    expect((await h.request(`/authoring/projects/${h.projectId}/members/${actorId}`, "owner", {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: "viewer" }),
+    })).status).toBe(200);
+    const access = await h.request(`/authoring/projects/${h.projectId}/access`, "editor");
+    expect(access.status).toBe(200);
+    expect(await access.json()).toMatchObject({ actorId, role: "viewer", membershipVersion: 2 });
+    await expect.poll(() => serverSockets.has(oldSocket)).toBe(false);
+    // This is the reported regression: the old binding ends, but a fresh ticket
+    // for the still-authorized member must be requested without a navigation.
+    await expect.poll(() => ticketBodies).toEqual([
+      { actorId, membershipVersion: 1 }, { actorId, membershipVersion: 2 },
+    ]);
+    await expect.poll(() => serverSockets.size).toBe(1);
+    await expect.poll(label).toBe(name + " is present");
+    await editor.page.bringToFront();
+    await editor.page.locator("[data-rowband]").first().click();
+    await expect.poll(label).toBe(name + " selected row 1");
+    expect(navigations).toBe(0);
+    expect(editor.opened()).toBe(2);
+    expect(editor.sockets.size).toBe(1);
+    expect(editor.errors).toEqual([]);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+  } finally {
+    await browser.close();
+    await h.stop();
+  }
+}, 90_000);
