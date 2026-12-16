@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { footageOccurrences } from "../../packages/project-service-host/browser/next/z31-footage-model.js";
 import { createFootageCard, footageTemplate, mountFootage } from "../../packages/project-service-host/browser/next/z31-footage.js";
 import region from "../../packages/project-service-host/browser/next/81-z31-footage.region.js";
+import { cardCommentCount } from "../../packages/project-service-host/browser/comments-panel.js";
 
 class Node {
   constructor(tag, attrs = {}) { this.tag = tag; this.attrs = attrs; this.children = []; this.ownerDocument = dom; }
@@ -31,7 +32,7 @@ const rows = [
   { id: "b", type: "visual_only", payload: p("p-b"), visualOnlyTiming: { selectedSourceRange: { startFrame: 0, durationFrames: 5 } } },
 ];
 function fixture() {
-  const saved = { activeDraft: { blocks: structuredClone(rows) } };
+  const saved = { activeDraft: { blocks: globalThis.structuredClone(rows) } };
   const root = Object.assign(new Node("div"), { id: "z20-script" });
   const mounts = rows.map(row => {
     const block = new Node("div", { "data-z20-block": row.id, "data-z20-kind": "row",
@@ -51,7 +52,8 @@ test("all six lifted templates bind real text and inert chrome at both sizes", (
   const cards = footageOccurrences(fixture().saved);
   for (const size of ["1280x800", "1024x768"]) {
     for (const role of ["producer", "viewer"]) {
-      for (const card of [cards[0], cards[1], { ...cards[1], commentCount: 1 }, { ...cards[1], commentCount: 3 }]) {
+      for (const card of [cards[0], { ...cards[0], commentCount: 2 }, cards[1],
+        ...[1, 2, 3].map(commentCount => ({ ...cards[1], commentCount }))]) {
         const node = createFootageCard(dom, card, size, role);
         assert.equal(node.getAttribute("data-df-lift"), footageTemplate(card, role).name);
         assert.equal(node.getAttribute("data-slot"), card.placementId);
@@ -60,14 +62,15 @@ test("all six lifted templates bind real text and inert chrome at both sizes", (
         assert.equal(node.hasAttribute("data-z31-unwired"), true);
         assert.match(node.textContent, /<saved> & literal/u);
         assert.match(node.textContent, /Selected range unavailable/u);
-        assert.equal(node.querySelectorAll("button").length, Number(role !== "viewer") + Number(card.commentCount > 0));
+        const hasMarker = card.kind === "visual_only" && card.commentCount > 0;
+        assert.equal(node.querySelectorAll("button").length, Number(role !== "viewer") + Number(hasMarker));
         assert.ok(node.querySelectorAll("button").every(b => b.hasAttribute("data-z31-unwired") && !b.hasAttribute("aria-disabled") && b.getAttribute("type") === "button"));
         const marker = node.querySelector("[data-cmt-marker]");
-        if (card.commentCount > 0) {
+        if (hasMarker) {
           assert.equal(marker.textContent, `❝ ${card.commentCount}`);
           assert.equal(marker.getAttribute("aria-label"), card.commentCount === 1
             ? "Visual · <saved> & literal. 1 comment. Opens in the Comments sidebar."
-            : "3 comment threads on this visual. Opens the discussion.");
+            : "Visual · <saved> & literal. " + card.commentCount + " comments. Opens in the Comments sidebar.");
         } else assert.equal(marker, null);
         assert.equal(node.querySelector("[src]"), null);
         assert.equal(node.querySelector("[href]"), null);
@@ -125,7 +128,8 @@ test("region reads only authorized exact-head card thread counts and loads the m
   const raw = { projectId: "project", documentRevision: 4, commentRevision: 7,
     threads: [thread("one"), thread("two"), thread("resolved", "p-b", { resolved: true }),
       thread("wrong", "b"), thread("stale", "p-b", { attachment: { status: "stale", anchor: { kind: "card", blockId: "b", cardId: "p-b" }, tokens: [] } }),
-      thread("other-row", "p-b", { attachment: { status: "attached", anchor: { kind: "card", blockId: "a", cardId: "p-b" }, tokens: [] } })] };
+      thread("other-row", "p-b", { attachment: { status: "attached", anchor: { kind: "card", blockId: "a", cardId: "p-b" }, tokens: [] } }),
+      thread("narrated", "slot", { attachment: { status: "attached", anchor: { kind: "card", blockId: "a", cardId: "slot" }, tokens: [] } })] };
   const context = { savedProject: { head, headerContext: { role: "producer", mode: "account" } } };
   let reads = 0;
   const get = async path => { assert.equal(path, "/authoring/projects/project/comments"); reads++; return { ok: true, json: async () => raw }; };
@@ -139,7 +143,8 @@ test("region reads only authorized exact-head card thread counts and loads the m
   region.mount({ ...context, requireSlot: () => root, viewport: () => "1280x800", defer: f => disposals.push(f), onResize() {} });
   const marker = mounts[1].right.querySelector("[data-cmt-marker]");
   assert.equal(marker.textContent, "❝ 2");
-  assert.match(marker.getAttribute("aria-label"), /^2 comment threads /);
+  assert.equal(marker.textContent, "❝ " + cardCommentCount(raw, "b", "p-b"));
+  assert.match(marker.getAttribute("aria-label"), /^Visual · .*\. 2 comments\. Opens in the Comments sidebar\.$/);
   assert.equal(mounts[0].right.querySelector("[data-cmt-marker]"), null);
   disposals.reverse().forEach(f => f());
   context.savedProject.headerContext.role = "viewer";

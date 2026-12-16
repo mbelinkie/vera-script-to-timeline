@@ -93,9 +93,12 @@ async function assertCards(next, saved, viewport, expected) {
     remote: !!el.querySelector("img[src], video, audio, a[href], iframe"),
     strip: el.parentElement.querySelector(":scope > [data-rowstrip]")?.getAttribute("data-rowstrip"),
   })));
-  assert.deepEqual(actual.map(({ slot, right, mount, variant, media, inert, chromeIntact, remote, strip, more,
-    body, rangeLabel, sound, thumbnail, template, label, buttons, box, paint, ...fields }) => fields),
-  expected.map(({ title, transcript, duration, audio, ...fields }) => fields));
+  const without = (record, fields) => Object.fromEntries(
+    Object.entries(record).filter(([key]) => !fields.includes(key)));
+  assert.deepEqual(actual.map(card => without(card, ["slot", "right", "mount", "variant", "media", "inert",
+    "chromeIntact", "remote", "strip", "more", "body", "rangeLabel", "sound", "thumbnail", "template", "label",
+    "buttons", "box", "paint"])),
+  expected.map(card => without(card, ["title", "transcript", "duration", "audio"])));
   for (const [index, card] of actual.entries()) {
     const oracle = expected[index];
     const standalone = oracle.kind === "visual_only";
@@ -138,7 +141,7 @@ export default {
     console.log("Z31 canonical live seed oracle:", JSON.stringify(expected));
     return { expected, regions, allRows: report.allRows };
   },
-  async afterLoad({ next, saved, viewport, requests, frames }, { expected }) {
+  async afterLoad({ next, saved, viewport, requests }, { expected }) {
     await assertCards(next, saved, viewport, expected);
     const cards = next.locator("[data-z31-footage]");
     const before = requests.length;
@@ -189,7 +192,7 @@ export default {
     await scroller.evaluate((el, top) => { el.scrollTop = top; }, originalScroll);
     await next.evaluate(() => new Promise(resolve => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))));
     assert.equal(next.url(), url);
-    assert.ok(requests.slice(before).every(r => r.method === "GET" || (r.method === "POST" && new URL(r.url).pathname === "/authoring/research-media")), "opening and closing Footage only reads");
+    assert.ok(requests.slice(before).every(r => r.method === "GET" || (r.method === "POST" && new globalThis.URL(r.url).pathname === "/authoring/research-media")), "opening and closing Footage only reads");
     // Those reads are this check's own; the page-load GET-only assertion runs after it.
     requests.splice(before);
     await assertCards(next, saved, viewport, expected);
@@ -266,6 +269,50 @@ export default {
           const receipt = await page.evaluate(async () => (await import("/next/app.js")).currentProject());
           assert.deepEqual(receipt.head, saved);
           assert.equal(receipt.headerContext.mode, "account");
+          // Compare the actual saved clip's marker to the legacy authoring
+          // paint path, which calls cardCommentCount without an assumed
+          // Research discussion. A Research pin alone is not thread evidence.
+          const legacyCount = await page.evaluate(async ({ projectId, rowId, payloadId, clipId }) => {
+            const { cardCommentCount } = await import("/comments-panel.js");
+            // Account GETs require the authoring header and the session's CSRF
+            // proof. Reuse the real read transport rather than an unauthenticated
+            // fetch (the account gateway correctly rejects it).
+            const { readProjectSession } = await import("/next/read-project.js");
+            const { get } = await readProjectSession(projectId);
+            const response = await get("/authoring/projects/" + projectId + "/comments");
+            if (!response.ok) throw Error("Missing legacy comment receipt: HTTP " + response.status);
+            const view = await response.json();
+            const card = [...document.querySelectorAll("[data-z31-footage]")].find(el =>
+              el.getAttribute("data-z31-row") === rowId &&
+              el.getAttribute("data-z31-payload") === payloadId &&
+              el.getAttribute("data-z31-clip") === clipId);
+            if (!card) throw Error("Missing exact seeded clip");
+            return { count: cardCommentCount(view, rowId, payloadId), revision: view.documentRevision,
+              marker: card.querySelector("[data-cmt-marker]")?.textContent };
+          }, { projectId: saved.projectId, rowId: oracle.rowId, payloadId: oracle.payloadId, clipId: oracle.clipId });
+          assert.equal(legacyCount.revision, saved.revision);
+          assert.equal(legacyCount.count, 1, "one real script thread for this seeded Research clip");
+          assert.equal(legacyCount.marker, "❝ " + legacyCount.count);
+          // The classic app must actually paint the same saved occurrence's count.
+          const classic = await browser.newPage({ storageState: account.storageState, viewport: size });
+          try {
+            await classic.goto(account.origin + "/?project=" + saved.projectId);
+            const sameClip = classic.locator('[data-row-id="' + oracle.rowId + '"] .visual-card[data-payload-id="' +
+              oracle.payloadId + '"][data-footage-placement="' + oracle.placementId + '"]');
+            const classicMarker = sameClip.locator("[data-comment-marker]");
+            await classicMarker.waitFor({ state: "attached", timeout: 60_000 });
+            assert.equal(await sameClip.count(), 1);
+            assert.equal(await classicMarker.innerText(), legacyCount.count + " comment");
+          } finally { await classic.close(); }
+          // The row, not the card box or a screenshot mask, supplies the corner tint.
+          const card = page.locator(region.app.selector);
+          const rowTint = () => card.evaluate(el => globalThis.getComputedStyle(el.closest("[data-rowband]")).backgroundColor);
+          await card.hover();
+          assert.equal(await rowTint(), "rgb(253, 253, 252)", "standalone hover tint");
+          await page.mouse.move(0, 0);
+          await card.focus();
+          assert.equal(await rowTint(), "rgb(253, 253, 252)", "standalone focus tint");
+          await card.evaluate(el => el.blur());
           const result = await compare(page);
           assert.ok(recorded.requests.every(req => req.method === "GET" && req.url.startsWith(account.origin + "/")));
           return result;
