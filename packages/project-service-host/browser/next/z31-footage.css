@@ -22,6 +22,13 @@
 #z20-script [data-z31-footage]:focus {
   border-color: #6b98b5;
 }
+/* r36 focusCard sets hoverRow as well as hoverSlot. Tint the row beneath
+   standalone footage so its rounded corners and bottom edge pick up the
+   correct background without changing card geometry. */
+#z20-script [data-rowband]:hover:has(> [data-z20-mount="right"] > [data-z31-footage][data-z31-kind="visual_only"]),
+#z20-script [data-rowband]:has(> [data-z20-mount="right"] > [data-z31-footage][data-z31-kind="visual_only"]:focus) {
+  background-color: #fdfdfc;
+}
 #z20-script [data-z31-footage]:focus-visible {
   outline: 2px solid #c49b50;
   outline-offset: 2px;

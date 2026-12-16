@@ -4392,7 +4392,7 @@
         "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"575\"][data-z31-repeat-count=\"1\"]",
         "setup": [{"action": "click", "viewport": "1024x768", "target": {"selector": "#z20-script > [data-z20-kind=\"heading\"]:first-of-type [data-secmore]"}}, {"action": "focus", "target": {"selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"575\"][data-z31-repeat-count=\"1\"]"}}]
       },
-      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence. Design comment chrome has no authorized count in the current next receipt; compare the actual unmodified saved card."
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence. Measure the signed-in saved card thread count. Pending: Linux CI 49732931329 shows residual duration-label structure differences; #1662 records only the measured authorized marker, thumbnail, saved excerpt and page-phase text exceptions."
     },
     {
       "id": "s03.dfz-z31-k2.default",
@@ -4437,7 +4437,7 @@
         "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"527\"][data-z31-repeat-count=\"1\"]",
         "setup": [{"action": "click", "viewport": "1024x768", "target": {"selector": "#z20-script > [data-z20-kind=\"heading\"]:first-of-type [data-secmore]"}}, {"action": "focus", "target": {"selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"527\"][data-z31-repeat-count=\"1\"]"}}]
       },
-      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence. Design comment chrome has no authorized count in the current next receipt; compare the actual unmodified saved card."
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence. Measure the signed-in saved card thread count. Pending: Linux CI 49732931329 shows residual duration-label structure differences; #1662 records only the measured authorized marker, thumbnail, saved excerpt and page-phase text exceptions."
     },
     {
       "id": "s03.dfz-z31-fpr1.default",
