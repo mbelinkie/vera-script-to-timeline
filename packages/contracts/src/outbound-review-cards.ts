@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 // The review snapshots need only the fields read by review_target_rules.py.
 interface Block {
   readonly id: string;
@@ -7,6 +9,9 @@ interface Block {
 }
 
 interface DocumentSnapshot {
+  readonly id?: string;
+  readonly projectId?: string;
+  readonly rowAudioSpans?: readonly { readonly startRowId: string }[];
   readonly activeDraft: { readonly blocks: readonly Block[] };
 }
 
@@ -48,6 +53,9 @@ export interface OutboundReviewCard {
   rows: string[];
   kinds: string[];
   disposition: "selected";
+  newerRows?: string[];
+  badge?: "Newer script version available";
+  action?: "Update row";
 }
 
 export interface OutboundReviewResult {
@@ -227,7 +235,27 @@ function presentationOrder(baseline: DocumentSnapshot, current: DocumentSnapshot
   return new Map(order.map((id, index) => [id, index]));
 }
 
-export function buildOutboundReviewCards(input: OutboundReviewInput): OutboundReviewResult {
+// T22 is relative to the opened script. Do not replace that snapshot or
+// recompute the user's selection just because more edits have arrived.
+function newerRows(opened: DocumentSnapshot, latest: DocumentSnapshot): Set<string> {
+  if (opened.id !== latest.id || opened.projectId !== latest.projectId) {
+    throw new Error("Newer script belongs to another project or document");
+  }
+  function contents(doc: DocumentSnapshot) {
+    const rows = new Map(doc.activeDraft.blocks.map(block => [block.id, { block, spans: [] as unknown[] }]));
+    for (const span of doc.rowAudioSpans ?? []) rows.get(span.startRowId)?.spans.push(span);
+    return rows;
+  }
+  const before = contents(opened);
+  const after = contents(latest);
+  const changed = movedRows([...before.keys()], [...after.keys()]);
+  for (const row of new Set([...before.keys(), ...after.keys()])) {
+    if (!isDeepStrictEqual(before.get(row), after.get(row))) changed.add(row);
+  }
+  return changed;
+}
+
+export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: DocumentSnapshot): OutboundReviewResult {
   const { baselineDocument, currentDocument, baselineManifest, currentManifest } = input;
   const before = rowIds(baselineDocument);
   const after = rowIds(currentDocument);
@@ -285,5 +313,16 @@ export function buildOutboundReviewCards(input: OutboundReviewInput): OutboundRe
   const order = presentationOrder(baselineDocument, currentDocument);
   const rank = (entry: OutboundReviewCard) => Math.min(...entry.rows.map((row) => order.get(row)!));
   cards.sort((a, b) => rank(a) - rank(b));
+  if (latest) {
+    const newer = newerRows(currentDocument, latest);
+    for (const entry of cards) {
+      const affected = entry.rows.filter(row => newer.has(row));
+      if (affected.length) {
+        entry.newerRows = affected;
+        entry.badge = "Newer script version available";
+        entry.action = "Update row";
+      }
+    }
+  }
   return { cards, counts: { selected: cards.length, skipped: 0, blocked: 0 } };
 }

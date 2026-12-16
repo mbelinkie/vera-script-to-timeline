@@ -81,6 +81,29 @@ describe("outbound review — complete saved #137 examples", () => {
     ["CR-O", combined],
   ] as const;
   const root = new URL("../../../tests/data/review_scenarios/", import.meta.url);
+  it("O03 offers Update row only for a new edit since opening", () => {
+    const input = fixture("O03");
+    const opened = structuredClone(input);
+    const latest = JSON.parse(readFileSync(new URL("O03/latest-script.json", root), "utf8")) as OutboundReviewInput["currentDocument"];
+    expect(buildOutboundReviewCards(input, latest)).toEqual({
+      cards: [{
+        ...card(["r15"], "row-edited"), newerRows: ["r15"],
+        badge: "Newer script version available", action: "Update row",
+      }],
+      counts: { selected: 1, skipped: 0, blocked: 0 },
+    });
+    expect(buildOutboundReviewCards(input, opened.currentDocument)).toEqual(buildOutboundReviewCards(input));
+    expect(input).toEqual(opened);
+    expect(() => buildOutboundReviewCards(input, { ...latest, id: "different" })).toThrow(/another project/);
+  });
+
+  it("keeps the badge on the affected music owner across a multi-card review", () => {
+    const input = fixture("O09");
+    const latest = { ...input.currentDocument, rowAudioSpans: [{ startRowId: "r19", endRowId: "r22" }] };
+    const { cards } = buildOutboundReviewCards(input, latest);
+    expect(cards.filter(c => c.badge).map(c => c.newerRows)).toEqual([["r19"]]);
+  });
+
   it("covers every live outbound fixture exactly once", () => {
     const index = JSON.parse(readFileSync(new URL("index.json", root), "utf8")) as { live: string[] };
     expect(examples.map(([id]) => id)).toEqual(
