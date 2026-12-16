@@ -65,6 +65,7 @@
       "test/research-stash-audio-v2.test.ts",
       "test/research-stash-v2.test.ts",
       "test/research-still-browser-insert.test.ts",
+      "test/resolve-cut.test.ts",
       "test/row-audio-cue.test.ts",
       "test/row-audio-music.test.ts",
       "test/row-content-v2.test.ts",

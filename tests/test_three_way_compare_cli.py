@@ -343,7 +343,7 @@ def test_invalid_cli_args_or_missing_inputs_exit_two(
 
 
 def test_reconcile_to_new_script(case: dict[str, Any], tmp_path: Path) -> None:
-    observation = case["observation"]
+    observation = copy.deepcopy(case["observation"])
     row = observation["rows"][0]
     item = row["items"][0]
     item.update(
