@@ -1,6 +1,7 @@
 /* global document, getComputedStyle, DataTransfer, InputEvent */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { waitForAsync } from "./wait-async.mjs";
 
 const frame = "#next-frame";
 const hint = "Return: paragraph · Tab: split row · Esc: leave text";
@@ -198,7 +199,7 @@ export default {
     // Redrawn from the saved document: the typed word has its own token.
     const last = head.document.activeDraft.blocks.find(block => block.id === row.id).tokens.at(-1);
     assert.equal(last.value,"x");
-    await next.waitForFunction(async ({id,last}) => {
+    await waitForAsync(next, async ({id,last}) => {
       const { locateWord } = await import("/next/narration-region.js");
       const point = locateWord(document.querySelector(`[data-prose="${id}"]`),last.id);
       return point?.node.data.slice(point.offset) === "x";
