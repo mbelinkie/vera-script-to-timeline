@@ -65,22 +65,25 @@ export default {
       await next.keyboard.press("Escape");
       await expectViewClosed();
 
-      await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).click();
-      await next.locator('[data-cmt-rm-item="stash"]').click();
       const notice = next.locator(toast);
-      await notice.waitFor();
-      assert.match(await notice.textContent(), /Stashed /u);
-      assert.equal(await notice.getAttribute("role"), "status");
-      const stashed = await fixture(page, path);
-      assert.ok(!stashed.document.activeDraft.blocks.some(b => b.id === row.id));
-      assert.ok(stashed.document.stash.some(b => b.rows.some(r => r.id === row.id)));
-      await notice.locator("[data-cmt-undo]").click();
-      await notice.waitFor();
-      await next.waitForFunction(() => document.querySelector("[data-cmt-toast]")?.textContent.includes("Action undone."));
-      assert.equal(await notice.locator("[data-cmt-undo]").count(), 0);
-      assert.deepEqual((await fixture(page, path)).document, original.document);
+      async function stashAndUndo() {
+        await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).click();
+        await next.locator('[data-cmt-rm-item="stash"]').click();
+        await notice.waitFor();
+        assert.match(await notice.textContent(), /Stashed /u);
+        assert.equal(await notice.getAttribute("role"), "status");
+        const stashed = await fixture(page, path);
+        assert.ok(!stashed.document.activeDraft.blocks.some(b => b.id === row.id));
+        assert.ok(stashed.document.stash.some(b => b.rows.some(r => r.id === row.id)));
+        await notice.locator("[data-cmt-undo]").click();
+        await notice.waitFor();
+        await next.waitForFunction(() => document.querySelector("[data-cmt-toast]")?.textContent.includes("Action undone."));
+        assert.equal(await notice.locator("[data-cmt-undo]").count(), 0);
+        assert.deepEqual((await fixture(page, path)).document, original.document);
+      }
+      await stashAndUndo();
       // A known live control precedes entry into the ordinary Undo receipt.
-      // Exercise both native keyboard dismissal paths across the two sizes.
+      // Exercise Escape and native Enter across the two sizes.
       await notice.hover();
       await view.focus();
       assert.ok(await view.evaluate(el => el === document.activeElement));
@@ -99,6 +102,18 @@ export default {
       await expectViewClosed();
       assert.deepEqual((await fixture(page, path)).document, original.document);
 
+      // A fresh actual receipt exercises native Space activation at each size.
+      await stashAndUndo();
+      await notice.hover();
+      await view.focus();
+      assert.ok(await view.evaluate(el => el === document.activeElement));
+      await close.focus();
+      assert.ok(await close.evaluate(el => el === document.activeElement));
+      await next.keyboard.down("Space");
+      assert.equal(await notice.count(), 1, "Space activates the native button on release");
+      await next.keyboard.up("Space");
+      assert.equal(await notice.count(), 0);
+      await expectViewClosed();
       // Native clicks must not scroll a still-focused offscreen script control
       // back into view, including the later authoritative Undo redraw.
       const stash = async () => {

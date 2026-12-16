@@ -108,7 +108,7 @@ test("descriptor owns only its mounted root; resize follows sidePanel and cleanu
   first.append(sibling);
   let slot = first, viewport = sizes[0], resize, cleanup;
   const savedProject = receipt(rows);
-  const ctx = { document: dom, savedProject, params: new URLSearchParams("z11-state=stash"),
+  const ctx = { document: dom, savedProject, params: new URLSearchParams("panel=stash"),
     viewport: () => viewport, requireSlot(name) { assert.equal(name, "sidePanel"); return slot; },
     onResize(fn) { resize = fn; }, defer(fn) { cleanup = fn; } };
   assert.equal(region.styleOrder, 144);

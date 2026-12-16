@@ -269,6 +269,22 @@ test("mounted dismissal resolves a fresh fallback when prior focus is gone or un
   assert.deepEqual(fresh.focusOptions, { preventScroll: true });
 });
 
+test("mounted keyboard dismissal with no prior control resolves a live fallback", t => {
+  const f = mountedToast(t);
+  f.mount();
+  assert.equal(f.document.activeElement, f.document.body);
+  const root = f.show("ordinary");
+  assert.equal(f.document.activeElement, f.document.body, "receipt does not autofocus");
+  const close = closeButton(root);
+  close.focus();
+  assert.equal(f.document.activeElement, close);
+  const event = f.fire(close, "keydown", { key: "Escape" });
+  assert.ok(event.prevented && event.stopped);
+  assert.equal(f.frame.children.length, 0);
+  assert.equal(f.document.activeElement, f.fallback);
+  assert.deepEqual(f.undone, []);
+});
+
 test("mounted pointer and focus events independently hold the active clock", t => {
   const f = mountedToast(t);
   f.mount();

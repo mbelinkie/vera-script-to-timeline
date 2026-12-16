@@ -118,7 +118,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   now = () => Date.now(), newId = () => crypto.randomUUID(),
   scheduleRetry = fn => setTimeout(fn, saveRetryMs), cancelRetry = id => clearTimeout(id) }) {
   let document = head.document, revision = head.revision, digest = head.digest;
-  let queue = Promise.resolve(), pending, queued = 0, nonTypingGeneration = 0;
+  let queue = Promise.resolve(), pending, queued = 0, restoreLock = null, restoreVerified = false, nonTypingGeneration = 0;
   let sortingOwner = null;
   const queuedEdits = new Map();
   let saving = null, dirty = false, failure = null, refusal = "", trustedPending = false;
@@ -137,8 +137,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const read = () => ({
     document, revision, digest, undoEpoch, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
     save: failure ?? (queued || saving || dirty || pending || trustedPending || placementPending ? "saving" : "saved"),
-    message: failure === "conflict" || failure === "uncertain" ? blockedMessage() : failure === "failed" ? failedSave : refusal,
-    writable: !blocked() && !sortingOwner,
+    message: blocked() ? blockedMessage() : failure === "failed" ? failedSave : refusal,
+    writable: !blocked() && !restoreLock && !sortingOwner,
+    restoreLocked: !!restoreLock, restoreVerified,
   });
   const changed = () => onChange(read());
   const apply = async (current, command, extra = {}) => {
@@ -237,6 +238,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   }
 
   const run = (task, isEdit = false) => {
+    if (restoreLock) return Promise.resolve({ ok: false, message: "History restore is pending." });
     if (sortingOwner) return Promise.resolve({ ok: false, message: "Return to the script before editing." });
     if (!isEdit) nonTypingGeneration++;
     // A command can still be applying after the preceding PUT finishes.
@@ -340,10 +342,34 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
 
   return {
     read,
+    // Synchronous admission closes the gap between checking the saved head and
+    // enqueueing an edit. The opaque token is retained through uncertain delivery.
+    beginRestore(basis, token) {
+      if (!token || basis?.projectId !== projectId || basis.documentId !== document.id ||
+          basis.revision !== revision || basis.digest !== digest ||
+          queued || saving || dirty || pending || failure || sortingOwner || placementPending) return false;
+      if (restoreLock) return restoreLock === token;
+      restoreLock = token;
+      group = null;
+      changed();
+      return true;
+    },
+    releaseRestore(token) {
+      if (!restoreLock || restoreLock !== token) return false;
+      restoreLock = null;
+      restoreVerified = false;
+      changed();
+      return true;
+    },
+    completeRestore(token) {
+      if (!restoreLock || restoreLock !== token) return false;
+      restoreVerified = true;
+      return true;
+    },
     // The trial owns the saved writer for the entire Sorting page, including
     // its read-only acceptance preview. Acquire only an idle, durable basis.
     acquireSorting(basis) {
-      if (sortingOwner || queued || saving || dirty || pending || failure ||
+      if (sortingOwner || restoreLock || queued || saving || dirty || pending || failure ||
           basis.revision !== revision || basis.digest !== digest ||
           basis.document?.id !== document.id || basis.document?.projectId !== projectId) return null;
       const token = {};
@@ -774,7 +800,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     /** A typing boundary (focus left the row, or the caret moved by hand). */
     boundary() { group = null; },
     retry() {
-      if (disposed || sortingOwner || failure !== "failed") return Promise.resolve();
+      if (disposed || restoreLock || sortingOwner || failure !== "failed") return Promise.resolve();
       return save(true);
     },
     dispose() { disposed = true; clearRetry(); },

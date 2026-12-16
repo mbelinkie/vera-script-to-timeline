@@ -22,6 +22,20 @@ test("r36 clamps narrated headlines only, in both lifted role variants", async (
     }
   }
 });
+test("standalone footage row tint follows hover and card focus without changing geometry", async () => {
+  const css = await readFile(new URL("z31-footage.css", directory), "utf8");
+  const owner = '#z20-script [data-rowband]';
+  const card = '> [data-z20-mount="right"] > [data-z31-footage][data-z31-kind="visual_only"]';
+  const expected = [
+    owner + ':hover:has(' + card + ')',
+    owner + ':has(' + card + ':focus)',
+  ];
+  const rule = css.split('}').find(block => block.includes('background-color: #fdfdfc;'));
+  assert.ok(rule);
+  const [selectors, declarations] = rule.replace(/\/\*[\s\S]*?\*\//gu, '').split('{');
+  assert.deepEqual(selectors.trim().split(/,\s*/u), expected);
+  assert.equal(declarations.trim(), 'background-color: #fdfdfc;');
+});
 for (const state of states) {
   test("Z31 whole-card lift " + state, async () => {
     const m = await import(new URL("z31-footage-" + state + ".generated.js", directory));
