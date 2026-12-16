@@ -129,7 +129,7 @@ test("native snap keeps reverse direction and skips decorated cap text", () => {
 function mountedToolbar({ pendingCapture } = {}) {
   const listeners = new Map();
   const dispatch = (name, event) => listeners.get(name)?.(event);
-  let removals = 0, leaves = 0;
+  let removals = 0, leaves = 0, selections = 0;
   const fragment = text => ({ textContent: text, querySelectorAll: () => [] });
   const doc = {
     addEventListener: (name, fn) => listeners.set(name, fn),
@@ -159,7 +159,9 @@ function mountedToolbar({ pendingCapture } = {}) {
     get isConnected() { return doc.body.contains(this); }
     getAttribute(key) { return this.attrs[key] ?? null; }
     closest(selector) {
-      return Object.hasOwn(this.attrs, selector.slice(1, -1)) ? this : this.parentElement?.closest(selector) ?? null;
+      const attributes = [...selector.matchAll(/\[([^=\]]+)(?:="([^"\]]+)")?\]/g)];
+      const matches = attributes.length > 0 && attributes.every(([, key, value]) => Object.hasOwn(this.attrs, key) && (value === undefined || this.attrs[key] === value));
+      return matches ? this : this.parentElement?.closest(selector) ?? null;
     }
     querySelector(selector) {
       for (const child of this.nodes) {
@@ -194,7 +196,11 @@ function mountedToolbar({ pendingCapture } = {}) {
   doc.body = new MountedNode("body");
   const scroller = new MountedNode("div"), root = new MountedNode("main"), prose = new MountedNode("div");
   const outside = new MountedNode("button");
-  doc.body.append(scroller, outside);
+  const menu = new MountedNode("div"), menuItem = new MountedNode("button");
+  menu.setAttribute("data-menu-pop", "1");
+  menu.setAttribute("data-df-lift", "z51-menu");
+  menu.append(menuItem);
+  doc.body.append(scroller, outside, menu);
   scroller.append(root);
   root.append(prose);
   prose.setAttribute("data-prose", row.id);
@@ -214,7 +220,7 @@ function mountedToolbar({ pendingCapture } = {}) {
     writable: true, viewer: false, capture: async target => {
       if (pendingCapture) await pendingCapture;
       return captureSelection(model, target);
-    }, onLeave: () => { leaves++; } });
+    }, onLeave: () => { leaves++; }, onSelection: () => { selections++; } });
   const key = value => {
     const event = { key: value, target: doc.activeElement, preventDefault() { this.prevented = true; },
       stopPropagation() { this.stopped = true; } };
@@ -223,7 +229,7 @@ function mountedToolbar({ pendingCapture } = {}) {
   };
   const bar = () => scroller.querySelector("[data-cmt-selbar]");
   return { doc, owner, prose, outside, selection, scroller, bar, key, dispatch,
-    counts: () => ({ removals, leaves }) };
+    counts: () => ({ removals, leaves }), selectionCount: () => selections, menu, menuItem };
 }
 
 test("mounted Escape returns toolbar focus to the prose without reentrant leave", async () => {
@@ -315,5 +321,22 @@ test("close invalidates pending capture even before a toolbar exists", async () 
     await refreshing;
     assert.equal(f.bar(), null);
     assert.deepEqual(f.counts(), { removals: 0, leaves: 0 });
+  } finally { f.owner.dispose(); }
+});
+
+test("ordinary Z51 menu mouseup does not refresh a surviving prose selection", async () => {
+  const f = mountedToolbar();
+  try {
+    await f.owner.refresh(false);
+    f.owner.close(); // ordinary card menu opening closes the toolbar
+    assert.equal(f.selection.isCollapsed, false);
+    const before = f.selectionCount();
+    f.dispatch("mouseup", { target: f.menuItem });
+    assert.equal(f.selectionCount(), before, "must not call the owner that closes ordinary menus");
+    f.menu.setAttribute("data-df-lift", "unrelated-menu");
+    f.dispatch("mouseup", { target: f.menuItem });
+    assert.equal(f.selectionCount(), before + 1, "unrelated popup is not excluded");
+    f.dispatch("mouseup", { target: f.outside });
+    assert.equal(f.selectionCount(), before + 2, "ordinary outside selection refresh remains enabled");
   } finally { f.owner.dispose(); }
 });

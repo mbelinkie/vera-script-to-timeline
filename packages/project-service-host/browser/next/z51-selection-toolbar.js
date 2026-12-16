@@ -185,7 +185,10 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
   };
   const inside = target => bar?.contains(target) || target?.closest?.("[data-z51-selection-menu]");
   const mouseup = event => {
-    if (!inside(event.target) && !menuOpen()) void refresh();
+    // A card-menu mouseup may retain the native prose range. Let its click
+    // reach the menu owner instead of refreshing and closing the popup.
+    if (!inside(event.target) && !event.target?.closest?.('[data-menu-pop][data-df-lift="z51-menu"]') &&
+        !menuOpen()) void refresh();
   };
   // Keep the moving endpoint native while Shift is held; snap once on release.
   const keyup = event => { if (!inside(event.target) && (event.shiftKey || event.key === "Shift")) void refresh(!event.shiftKey); };
