@@ -346,6 +346,9 @@ export function reconcileNarrationTextCoverageV2(
   // A surviving visual's last word and the start of the next passage both
   // constrain its range; the existing layout supplies the actual boundaries.
   const boundaries = [...source.visuals.map((visual) => visual.start),
+    // A return to a non-camera parent is also a cut boundary, even though
+    // the parent is represented as one continuous range in the layout.
+    ...source.visuals.filter((visual) => visual.parentId !== null).map((visual) => visual.end),
     ...source.passages.map((passage) => passage.start)].sort((a, b) => a - b);
   for (const visual of source.visuals) {
     const start = firstPosition(oldWords[visual.start]!.id);

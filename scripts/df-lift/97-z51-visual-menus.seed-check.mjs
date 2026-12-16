@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { selectText } from "./select-text.mjs";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 import { randomUUID } from "node:crypto";
+import { waitForAsync } from "./wait-async.mjs";
 
 // DF-51 (#1158): the visual menus on the seeded /next/ page, as an enrolled local Producer.
 const frame = "#next-frame";
@@ -47,6 +48,177 @@ const cameraRow = saved => saved.document.activeDraft.blocks.find(block => block
   block.primaryVisualSequence.slots.some(slot => slot.payload?.pictureKind === "clip" && slot.payload.researchClip));
 const stillRow = saved => saved.document.activeDraft.blocks.find(block => block.type === "narration" &&
   block.primaryVisualSequence?.slots[0]?.payload?.pictureKind === "image" && !block.primaryVisualSequence.slots[0].payload.researchClip);
+
+// Native pointer timing: no locator click retry on a detached trigger.
+async function firstClickAfterTyping(next, row, trigger, head, { label, timing, close, action }) {
+  const before = await head();
+  const suffix = " z51probe";
+  const prose = next.locator(`[data-prose="${row.id}"]`);
+  const url = `**/authoring/projects/${before.document.projectId}/document`;
+  let allowSave;
+  const gate = new Promise(resolve => { allowSave = resolve; });
+  const delayed = timing !== "settled";
+  const handler = async route => {
+    if (route.request().method() === "PUT") await gate;
+    await route.continue();
+  };
+  if (delayed) await next.route(url, handler);
+  const saved = () => waitForAsync(next, async ({ id, text, revision }) => {
+    const state = (await import("/next/app.js")).currentEdits();
+    return state.save === "saved" && state.revision > revision &&
+      state.document.activeDraft.blocks.find(b => b.id === id)?.text === text;
+  }, { id: row.id, text: row.text + suffix, revision: before.revision }, { timeout: 15_000 });
+  const bound = async () => {
+    const block = (await head()).document.activeDraft.blocks.find(b => b.id === row.id);
+    assert.equal(block.text, row.text + suffix);
+    const last = block.tokens.at(-1);
+    assert.equal(last.value, suffix.trim());
+    await waitForAsync(next, async ({ id, last }) => {
+      const { locateWord } = await import("/next/narration-region.js");
+      const point = locateWord(document.querySelector(`[data-prose="${id}"]`), last.id);
+      return point?.node.data.slice(point.offset) === last.value;
+    }, { id: row.id, last }, { timeout: 15_000 });
+  };
+  let down = false;
+  try {
+    await trigger.scrollIntoViewIfNeeded();
+    await prose.evaluate(async el => {
+      el.focus({ preventScroll: true });
+      (await import("/next/z50-typing.js")).placeCaret(el, el.textContent.length);
+    });
+    const request = delayed ? next.waitForRequest(req => req.method() === "PUT" &&
+      req.url().endsWith(`/authoring/projects/${before.document.projectId}/document`), { timeout: 15_000 }) : null;
+    await next.keyboard.insertText(suffix);
+    if (request) await request;
+    else await saved(); // save already finished, but prose still owns focus
+    assert.equal(await prose.evaluate(el => document.activeElement === el), true);
+    // Typing may expand the row. Scroll while still editing, before the press.
+    await trigger.scrollIntoViewIfNeeded();
+    const box = await trigger.boundingBox();
+    assert.ok(box, "menu trigger is visible before press");
+    await trigger.evaluate(el => { globalThis.z51OriginalTrigger = el; });
+    await next.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await next.mouse.down();
+    down = true;
+    assert.equal(await prose.evaluate(el => document.activeElement === el), false, "native pointerdown blurs the prose");
+    if (timing === "held") {
+      allowSave();
+      await saved(); // pointerdown -> blur -> save -> pointerup -> click
+      assert.equal(await trigger.evaluate(el => el === globalThis.z51OriginalTrigger), true);
+    }
+    if (close === "cancel") await next.mouse.move(5, 5);
+    await next.mouse.up();
+    down = false;
+    if (close !== "cancel") {
+      await next.locator(menu).waitFor({ state: "visible" });
+      assert.equal((await shown(next)).label, label);
+      assert.equal(await trigger.getAttribute("aria-expanded"), label === "Add a visual" ? null : "true");
+    }
+    allowSave();
+    await saved(); // also covers click opening while PUT is still held
+    assert.equal((await head()).document.activeDraft.blocks.find(b => b.id === row.id).text, row.text + suffix);
+    if (close !== "cancel") {
+      assert.equal((await shown(next)).label, label);
+      assert.equal(await trigger.evaluate(el => el === globalThis.z51OriginalTrigger), true);
+    }
+    if (action) {
+      await act(next, action);
+      await next.locator(menu).waitFor({ state: "detached" });
+      await bound();
+      assert.equal(await next.evaluate(() => globalThis.z51Edits().undo.length), 2);
+      const acted = (await head()).document;
+      if (label === "Still Image actions") {
+        assert.equal(acted.activeDraft.blocks.find(b => b.id === row.id).primaryVisualSequence.slots[0].payload.pictureKind,
+          "unresolved_visual");
+      } else {
+        const addRowId = await trigger.getAttribute("data-addvisual");
+        assert.notDeepEqual(acted.activeDraft.blocks.find(b => b.id === addRowId),
+          before.document.activeDraft.blocks.find(b => b.id === addRowId));
+      }
+      await act(next, () => next.keyboard.press("ControlOrMeta+z"));
+      await bound();
+    } else if (close === "escape") {
+      await next.keyboard.press("Escape");
+      await bound();
+      await next.waitForFunction(() => {
+        const old = globalThis.z51OriginalTrigger;
+        const attr = old.hasAttribute("data-vmore") ? "data-vmore" : "data-addvisual";
+        return document.activeElement !== old && document.activeElement?.getAttribute(attr) === old.getAttribute(attr);
+      });
+      assert.equal(await trigger.evaluate(el => document.activeElement === el), true);
+    } else if (close === "outside") {
+      await next.mouse.click(5, 5);
+      await bound();
+      assert.equal(await trigger.evaluate(el => document.activeElement === el), false);
+    } else {
+      await bound(); // canceled gesture must not strand the dirty snapshot
+    }
+    assert.equal(await next.locator(menu).count(), 0);
+    assert.equal(await next.evaluate(() => globalThis.z51Edits().undo.length), 1);
+    await act(next, () => next.keyboard.press("ControlOrMeta+z"));
+    await waitForAsync(next, async id => {
+      const app = await import("/next/app.js");
+      return app.currentProject().head.document === app.currentEdits().document &&
+        document.querySelector(`[data-prose="${id}"]`)?.textContent === app.currentEdits().document.activeDraft.blocks.find(b => b.id === id).text;
+    }, row.id, { timeout: 15_000 });
+    assert.deepEqual((await head()).document, before.document);
+    assert.equal(await undoTitle(next), "Nothing to undo in this session");
+  } finally {
+    allowSave();
+    if (down) await next.mouse.up();
+    if (delayed) await next.unroute(url, handler);
+  }
+}
+
+function standaloneCards(saved) {
+  const cards = [];
+  for (const row of saved.document.activeDraft.blocks.filter(b => b.type === "visual_only" && b.state !== "excluded")) {
+    [row, ...(row.additionalVisuals ?? [])].forEach((item, index) => {
+      const p = item.payload;
+      const pin = item.researchClip ?? p?.researchClip;
+      const footage = p?.pictureKind === "clip" || p?.pictureKind === "unresolved_visual" && pin?.researchProjectId && pin?.clipId;
+      const graphic = p?.pictureKind === "graphic";
+      const kind = footage ? "Footage" : graphic ? "Graphic" : p?.kind === "undefined" ? "Visual Undefined" :
+        p?.researchQuotePicture ? null : p?.pictureKind === "unresolved_visual" && p.source?.wantedPictureKind !== undefined
+          ? { image: "Still Image", capture: "Web Capture" }[p.source.wantedPictureKind]
+          : { image: "Still Image", capture: "Web Capture", intentional_placeholder: "Onscreen Placeholder",
+            unresolved_visual: "Need to Find" }[p?.pictureKind];
+      if (kind) cards.push({ rowId: row.id, id: footage || graphic ? (index ? p.payloadId : row.id) : p.payloadId, kind });
+    });
+  }
+  return cards;
+}
+
+async function occurrenceMenus(next, saved, rowId, waitingId, head) {
+  const check = async (rowId, id, kind) => {
+    const trigger = next.locator(`#z20-script [data-rowid="${rowId}"] [data-vmore="${id}"]`);
+    assert.deepEqual(await trigger.evaluate(button => [...button.attributes].map(a => a.name).filter(name => /unwired/u.test(name))), []);
+    await trigger.click();
+    assert.equal(await trigger.getAttribute("aria-expanded"), "true");
+    const state = await shown(next);
+    assert.equal(state.label, kind + " actions");
+    assert.equal(state.heading, state.label);
+    assert.ok(!state.items.some(([label]) => label === "Reselect range"));
+    return state;
+  };
+  const waiting = await check(rowId, waitingId, "Onscreen Placeholder");
+  assert.ok(waiting.items.some(([label, action]) => label === "Delete" && action === "delete"));
+  await next.locator(menu + ' [data-z51-action="type"]').click();
+  assert.ok((await shown(next)).items.some(([label, action]) => label === "Visual Undefined" && action === "unwired"));
+  await act(next, () => next.locator(menu + ' [data-z51-action="change:needfind"]').click());
+  const waitingPayload = (await head()).document.activeDraft.blocks.find(b => b.id === rowId).unattachedVisuals.find(v => v.slotId === waitingId).payload;
+  assert.equal(waitingPayload.pictureKind, "unresolved_visual");
+  await act(next, () => next.keyboard.press("ControlOrMeta+z"));
+  assert.deepEqual((await head()).document, saved.document);
+  const standalone = standaloneCards(saved);
+  assert.ok(standalone.length, "seed contains a supported standalone card");
+  for (const { rowId, id, kind } of standalone) {
+    const state = await check(rowId, id, kind);
+    assert.ok(state.items.every(([label, action]) => action === "unwired" ||
+      (kind === "Footage" && label === "Trim" && action === "trim")));
+    await next.keyboard.press("Escape");
+  }
+}
 
 const toolbar = "[data-cmt-selbar]";
 const proseOf = (page, row) => page.locator(`#z20-script [data-prose="${row.id}"]`);
@@ -107,7 +279,7 @@ export default {
 
     // A pinned Research clip can be deleted but not changed in place by a plain save.
     await next.locator(`#z20-script [data-rowid="${row.id}"] [data-vmore]`).nth(1).click();
-    assert.deepEqual((await shown(next)).items, [["Rename…", "unwired"], ["Reselect range", "unwired"], ["Trim", "unwired"],
+    assert.deepEqual((await shown(next)).items, [["Rename…", "unwired"], ["Reselect range", "unwired"], ["Trim", "trim"],
       ["Change type…", "unwired"], ["Stash", "unwired"], ["Comment", "unwired"], ["Delete", "delete"]]);
     await next.keyboard.press("Escape");
 
@@ -179,6 +351,14 @@ export default {
     const copyId = randomUUID();
     const copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
     copy.id = randomUUID();
+    // A valid source-free waiting occurrence, added only to this disposable copy.
+    const waitingRow = stillRow({ document: copy });
+    const waitingId = randomUUID();
+    waitingRow.unattachedVisuals = [...(waitingRow.unattachedVisuals ?? []), {
+      slotId: waitingId, version: 1, payload: { kind: "visual", payloadId: randomUUID(),
+        pictureKind: "intentional_placeholder", source: { kind: "intentional_placeholder", text: "Z51 waiting fixture" },
+        sourceUsage: null, audioPolicy: "mute", framingPolicy: waitingRow.primaryVisualSequence.slots[0].payload.framingPolicy ?? "contain" },
+    }];
     await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
       clientRequestId: randomUUID(), document: copy });
     const original = await fixture(page, `/authoring/projects/${copyId}/document`);
@@ -191,6 +371,28 @@ export default {
     const slotOf = async (rowId, slotId) => (await head()).document.activeDraft.blocks.find(block => block.id === rowId)
       .primaryVisualSequence.slots.find(slot => slot.id === slotId);
     const trigger = next.locator(`#z20-script [data-rowid="${row.id}"] [data-vmore="${still.id}"]`);
+
+    await occurrenceMenus(next, original, row.id, waitingId, head);
+    await next.evaluate(async () => { globalThis.z51Edits = (await import("/next/app.js")).currentEdits; });
+    const wordlessRow = original.document.activeDraft.blocks.find(block => block.type === "visual_only" && block.state !== "excluded");
+    assert.ok(wordlessRow, "seed contains a wordless add zone");
+    const wordlessAdd = next.locator(`#z20-script [data-addvisual="${wordlessRow.id}"]`);
+    for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+      await next.setViewportSize(size);
+      await firstClickAfterTyping(next, row, trigger, head, { label: "Still Image actions", timing: "settled", close: "escape" });
+      await firstClickAfterTyping(next, row, trigger, head, { label: "Still Image actions", timing: "held", action: async () => {
+        await next.locator(menu + ' [data-z51-action="type"]').click();
+        await next.locator(menu + ' [data-z51-action="change:needfind"]').click();
+      } });
+      await firstClickAfterTyping(next, row, wordlessAdd, head, { label: "Add a visual", timing: "slow", close: "outside" });
+      await firstClickAfterTyping(next, row, wordlessAdd, head, { label: "Add a visual", timing: "settled", close: "escape" });
+      await firstClickAfterTyping(next, row, trigger, head, { label: "Still Image actions", timing: "slow", close: "outside" });
+      await firstClickAfterTyping(next, row, wordlessAdd, head, { label: "Add a visual", timing: "held",
+        action: () => next.locator(menu + ' [data-z51-action="add:placeholder"]').click() });
+      await firstClickAfterTyping(next, row, trigger, head, { label: "Still Image actions", timing: "held", close: "cancel" });
+      assert.deepEqual((await head()).document, original.document);
+    }
+    await next.setViewportSize({ width: 1280, height: 800 });
 
     // Still Image ⋯ → Change type… → Need to Find: the model keeps the slot and its words.
     await trigger.click();
@@ -231,12 +433,13 @@ export default {
     const words = spoken(camera);
     const first = 1, last = 2;
     const before = await head();
-    // The saved revision can advance before the asynchronous region redraw and
-    // focus restoration finish. Do not start a native drag on the old prose.
-    await next.waitForFunction(async revision => {
-      const { currentProject } = await import("/next/app.js");
-      return currentProject()?.head.revision === revision;
-    }, before.revision);
+    // The saved revision advances before the asynchronous region redraw and focus
+    // restoration finish. Do not start a native drag on the old prose. Delete and
+    // Undo both return focus to this row's add button, so also require the restored
+    // card. (The page's own head.revision stays at the pre-save value here.)
+    await next.waitForFunction(({ rowId, slotId }) =>
+      !!document.querySelector(`#z20-script [data-vmore="${slotId}"]`) &&
+      document.activeElement?.getAttribute("data-addvisual") === rowId, { rowId: camera.id, slotId: clip.id });
     // Hit the interiors of the target words, not a shared caret boundary where
     // native hit-testing can choose the previous run. The product must snap the
     // partial selection to the exact whole words. afterLoad still tests edges.

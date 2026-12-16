@@ -257,7 +257,7 @@ export function duplicateExtrasRows(
   const entries = document.stashOutline ?? saved.map((row) => ({ rowId: row.id, kind: "row" as const, parentRowId: null, sectionId: null }));
   const selected = new Set<string>();
   const roots = command.rowIds.map((id) => entries.find((entry) => entry.rowId === id));
-  if (roots.some((entry) => !entry)) return refusal(document, "ROW_SELECTION_INVALID", "Select existing saved rows.");
+  if (roots.length === 0 || roots.some((entry) => !entry)) return refusal(document, "ROW_SELECTION_INVALID", "Select existing saved rows.");
   const parent = roots[0]!.parentRowId;
   const section = roots[0]!.sectionId;
   const siblings = entries.filter((entry) => entry.parentRowId === parent && entry.sectionId === section);

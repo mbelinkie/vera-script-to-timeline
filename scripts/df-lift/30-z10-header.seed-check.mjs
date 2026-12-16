@@ -78,7 +78,7 @@ async function assertPresentation(header, viewport, expected) {
   assert.doesNotMatch(await header.textContent(), /Alex Rivera|alex@harborlights|Jonah edited|Timeline project|Script to Timeline|\bMembers\b|\d+ members?\b/);
 }
 
-async function assertInertControls(header, liveGear = false) {
+async function assertInertControls(header, liveGear = false, liveView = false) {
   assert.equal(await header.locator("a").count(), 3);
   assert.equal(await header.locator("button").count(), 4);
   // Only the live Report and project Highlight appearance gear are interactive.
@@ -88,7 +88,13 @@ async function assertInertControls(header, liveGear = false) {
     assert.equal(await gear.getAttribute("aria-expanded"), "false");
     assert.equal(await gear.getAttribute("aria-controls"), "highlight-appearance-dialog");
   }
-  const selector = liveGear ? "a,button:not([data-report]):not([data-gear])" : "a,button:not([data-report])";
+  // The mounted page also has View settings live; synthetic header fixtures re-render it inert.
+  if (liveView) {
+    const view = header.locator("[data-vs-btn]");
+    assert.equal(await view.getAttribute("aria-disabled"), null);
+    assert.equal(await view.getAttribute("aria-controls"), "r33-view");
+  }
+  const selector = "a,button:not([data-report])" + (liveGear ? ":not([data-gear])" : "") + (liveView ? ":not([data-vs-btn])" : "");
   for (const control of await header.locator(selector).all()) {
     assert.equal(await control.getAttribute("aria-disabled"), "true");
     for (const attr of ["href", "aria-controls", "aria-describedby", "onclick"]) {
@@ -126,7 +132,7 @@ export default {
     assert.ok(roster.members.length > 0);
     assert.equal(receipt.headerContext.memberCount, roster.members.length);
     const before = requests.length;
-    await assertInertControls(header, true);
+    await assertInertControls(header, true, true);
     assert.equal(requests.length, before, "inert controls make no requests");
     assert.equal(next.url(), url);
     assert.equal(await header.count(), 1);

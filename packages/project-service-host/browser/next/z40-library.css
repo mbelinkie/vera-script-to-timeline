@@ -7,15 +7,20 @@
 }
 
 /* Usage selection, r30 fpUses: the chosen value is dark, the others white.
-   The lifted tree holds "All" chosen; this follows the real choice. */
+   The lifted tree holds "All" chosen; this follows the real choice. The text
+   span takes the colour only: in the design its background is transparent. */
+#next-side-panel [data-fpanel] [data-fp-use][aria-checked="true"] {
+  background-color: #2b2f36;
+}
+#next-side-panel [data-fpanel] [data-fp-use][aria-checked="false"] {
+  background-color: #ffffff;
+}
 #next-side-panel [data-fpanel] [data-fp-use][aria-checked="true"],
 #next-side-panel [data-fpanel] [data-fp-use][aria-checked="true"] * {
-  background-color: #2b2f36;
   color: #ffffff;
 }
 #next-side-panel [data-fpanel] [data-fp-use][aria-checked="false"],
 #next-side-panel [data-fpanel] [data-fp-use][aria-checked="false"] * {
-  background-color: #ffffff;
   color: #2b2f36;
 }
 
