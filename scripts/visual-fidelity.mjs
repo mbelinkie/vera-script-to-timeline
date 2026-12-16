@@ -587,7 +587,8 @@ export function validateRegionMap(map, references, book = { states: [] }) {
       invariant(state, `${label}: unknown state ${region.state}`);
       invariant(state.design === reference.id && state.entry === region.reference.entry,
         `${label}: its state ${state.id} renders ${state.design}/${state.entry}, not ${reference.id}/${region.reference.entry}`);
-      invariant(!region.design.setup?.length && region.design.window === undefined,
+      // A region below the state's fold may add only a reveal of itself, in a render of its own.
+      invariant((region.design.setup ?? []).every((step) => step.action === "reveal") && region.design.window === undefined,
         `${label}: a region in a state takes its window and setup from the state`);
       for (const viewport of region.viewports) {
         invariant(state.viewports.includes(viewport), `${label}: state ${state.id} is not reached at ${viewport}`);
@@ -880,7 +881,7 @@ export function designSideOf(region, book) {
     query: state.query ?? "",
     window: state.window,
     viewportSetup: state.viewportSetup ?? {},
-    setup: state.setup ?? [],
+    setup: [...(state.setup ?? []), ...(region.design?.setup ?? [])],
   };
 }
 

@@ -52,7 +52,9 @@ function decoration(document, name, box) {
 /** Delegated pointer lifecycle; a gesture owns only transient decorations. */
 export function mountCardDrag(frame, saved, edits) {
   const document = frame.ownerDocument, view = document.defaultView;
-  const doc = saved.head.document;
+  // Typing saved since this mount moves row versions on, so a gesture reads the writer's document.
+  const current = () => edits.state?.()?.document ?? saved.head.document;
+  let doc = current();
   const root = frame.querySelector("#z20-script");
   if (!root) return { dispose() {}, resize() {} };
   let drag = null, attach = null, cancelledPointer = null, suppressClick = false, clickTimer = null;
@@ -71,6 +73,8 @@ export function mountCardDrag(frame, saved, edits) {
     const active = drag;
     clearCue();
     drag = null;
+    // Released in the next task, so the click that follows pointerup still finds its card.
+    if (active.release) view.setTimeout(() => void active.release(), 0);
     active.card.removeAttribute("data-z53-source");
     active.ghost?.remove();
     if (active.card.hasPointerCapture?.(active.pointer)) active.card.releasePointerCapture(active.pointer);
@@ -90,18 +94,23 @@ export function mountCardDrag(frame, saved, edits) {
     const control = event.target.closest?.(interactive);
     if (control && control !== card && !(library && control.matches("[data-ftitle],[data-fthumb]"))) return;
     if (attach) return;
-    const source = library ? captureLibraryCard(doc, saved.libraryFootage, {
+    const capture = () => library ? captureLibraryCard(doc, saved.libraryFootage, {
       projectId: card.getAttribute("data-z41-project"), clipId: card.getAttribute("data-z41-card"),
       clipVersion: Number(card.getAttribute("data-z41-version")),
     }) : root.contains(card) && cardBasis(doc, card);
+    doc = current();
+    const source = capture();
     if (!source) return;
-    drag = { card, source, library, selection: library ? selectedWords(document, root, doc) : null,
+    // Leaving the typed row must not redraw the script under this gesture.
+    drag = { card, source, capture, release: edits.holdBlurRefresh?.(), library, selection: library ? selectedWords(document, root, doc) : null,
       pointer: event.pointerId, x: event.clientX, y: event.clientY, cues: [], ghost: null };
     // Preserve the committed word selection when the Library takes the pointer.
     if (!control || drag.selection) event.preventDefault();
   }
   function targetAt(x, y, paint = false) {
     if (!live()) return null;
+    doc = current();
+    drag.source = drag.capture() || drag.source;
     if (drag.library && drag.selection?.prose.isConnected) {
       const over = drag.selection.boxes.some(box => within(box, x, y, 4)) &&
         root.contains(document.elementFromPoint(x, y));
@@ -214,9 +223,10 @@ export function mountCardDrag(frame, saved, edits) {
   }
   function finishAttach() {
     if (!attach || !edits.writable) return;
+    doc = current();
     const selected = selectedWords(document, root, doc);
     if (selected?.target.row.rowId !== attach.source.rowId) return;
-    const source = attach.source;
+    const source = cardBasis(doc, attach.card) || attach.source;
     clearAttach();
     void edits.drag({ kind: "attach", source, target: selected.target });
   }
@@ -243,7 +253,7 @@ export function mountCardDrag(frame, saved, edits) {
       const was = attach?.button === button;
       clearAttach();
       if (was) return;
-      attach = { source, button };
+      attach = { source, button, card };
       button.setAttribute("aria-pressed", "true");
       button.textContent = "Select words in this row";
       finishAttach();

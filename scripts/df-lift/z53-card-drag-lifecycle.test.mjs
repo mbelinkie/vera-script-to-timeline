@@ -134,3 +134,23 @@ test("nested control, wrong pointer, and same-order release cannot submit", () =
   assert.equal(f.intents.length, 0);
   f.mounted.dispose();
 });
+
+test("a drag straight after typing holds the redraw and drops against the writer's document", () => {
+  const f = fixture();
+  const queued = [];
+  f.view.setTimeout = task => { queued.push(task); return 1; };
+  const saved = { id: "document", projectId: "project", activeDraft: { blocks: [
+    { id: "row", type: "visual_only", version: 2, payload: { kind: "visual", pictureKind: "image", payloadId: "first" },
+      additionalVisuals: [{ payload: { kind: "visual", pictureKind: "image", payloadId: "last" } }] },
+  ] } };
+  let held = 0, released = 0;
+  f.edits.holdBlurRefresh = () => { held++; return () => { released++; }; };
+  f.edits.state = () => ({ document: saved });
+  f.start(); f.move(); f.end();
+  assert.equal(held, 1);
+  assert.equal(f.intents[0].source.rowVersion ?? f.intents[0].target.rowVersion, 2);
+  assert.equal(released, 0);
+  queued.forEach(task => task());
+  assert.equal(released, 1);
+  f.mounted.dispose();
+});

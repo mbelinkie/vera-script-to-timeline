@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s03.dfz-z62-history.history",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {"design": "s03-r36", "entry": "default"},
+      "state": "s03.history",
+      "viewports": ["1280x800", "1024x768"],
+      "design": {"selector": "#r32-history"},
+      "app": {"state": "next-project", "title": "Harbor Lights Explainer", "selector": "[data-z62-history]"},
+      "note": "Whole light History dialog, populated from authorized saved revision and checkpoint lists. Local saved-head checkpoint, exact comparison and guarded restore are wired. Linux evidence and Producer exception review remain pending; no visual lock claimed."
+    }
+  ]
+}

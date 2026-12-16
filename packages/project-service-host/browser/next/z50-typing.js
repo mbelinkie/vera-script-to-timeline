@@ -63,7 +63,7 @@ export function placeCaret(prose, offset) {
  * region from a document; `restore()` then returns focus where it belongs.
  */
 export function createEdits({ document, status, remount }) {
-  let writer = null, typedSinceMount = false, remounting = Promise.resolve();
+  let writer = null, typedSinceMount = false, remounting = Promise.resolve(), composing = false, redraws = 0;
   const listeners = new Set(), receiptListeners = new Set();
   let receiptSequence = 0;
   const publish = receipt => { for (const listener of receiptListeners) listener(receipt); };
@@ -79,7 +79,7 @@ export function createEdits({ document, status, remount }) {
   }
   const notify = () => {
     const state = writer?.read();
-    // The failed-save look belongs to DF-61; until then the page's live status says it.
+    // Preserve the writer's explanation independently of the header status.
     if (state) status.textContent = state.message;
     for (const listener of listeners) listener(state);
   };
@@ -92,13 +92,14 @@ export function createEdits({ document, status, remount }) {
     pendingBlur = null;
     blurHolds.clear();
     restoreTyping = undefined;
+    redraws++;
     remounting = remounting.catch(() => undefined).then(() => remount(writer.read().document, () => {
       if (focus?.rowId !== undefined) {
         const prose = document.querySelector(`[data-prose="${CSS.escape(focus.rowId)}"]`);
         if (prose?.isContentEditable) { prose.focus(); placeCaret(prose, focus.offset); return; }
       }
       if (focus?.selector) document.querySelector(focus.selector)?.focus();
-    }));
+    })).finally(() => { redraws--; });
     typedSinceMount = false;
     return remounting;
   };
@@ -109,7 +110,7 @@ export function createEdits({ document, status, remount }) {
     if (!pending) return;
     await writer.settled();
     if (pending !== pendingBlur || blurHolds.size || footage || editableProse(document.activeElement) ||
-        selectionControl(document.activeElement)) return;
+        selectionControl(document.activeElement) || writer.read().restoreLocked) return;
     pendingBlur = null;
     if (typedSinceMount) {
       const focus = pending.focus;
@@ -121,10 +122,22 @@ export function createEdits({ document, status, remount }) {
     attach(next) { receiptSequence += 1; writer = next; notify(); },
     get writable() { return !!writer && writer.read().writable; },
     state: () => writer?.read(),
+    retrySave() {
+      const owner = writer;
+      const state = owner?.read();
+      if (state?.save !== "failed" || state.writable !== true) return Promise.resolve();
+      return owner.retry();
+    },
     captureSelection: target => writer?.captureSelection(target) ?? Promise.resolve(null),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     subscribeReceipt(listener) { receiptListeners.add(listener); return () => receiptListeners.delete(listener); },
     changed: notify,
+    composition(active) { composing = active; },
+    beginRestore(basis, token) {
+      return !composing && !redraws && !!writer?.beginRestore(basis, token);
+    },
+    releaseRestore(token) { return writer?.releaseRestore(token) ?? false; },
+    completeRestore(token) { return writer?.completeRestore(token) ?? false; },
     get footage() { return footage; },
     closeFootage() { footage = null; },
     async openFootage(card, trim = false) {
@@ -151,6 +164,7 @@ export function createEdits({ document, status, remount }) {
     },
     /** Run one typed change of a row's text through the queue. */
     async type(rowId, before, after) {
+      if (!writer || writer.read().restoreLocked) return { ok: false };
       typedSinceMount = true;
       const result = await writer.edit(rowId, before, after, { typing: true });
       const prose = document.querySelector(`[data-prose="${CSS.escape(rowId)}"]`);
@@ -184,6 +198,7 @@ export function createEdits({ document, status, remount }) {
     },
     /** Tab, Backspace at a row's start, or a paste of several rows: redraw and put the caret where r36 does. */
     async structural(rowId, intent) {
+      if (!writer || writer.read().restoreLocked) return { ok: false };
       typedSinceMount = true;
       const result = await writer.structural(rowId, intent);
       if (result.ok) await redraw(result.focus);
@@ -191,9 +206,9 @@ export function createEdits({ document, status, remount }) {
     },
     /** A whole-row action (DF-57): redraw every region, then focus `after`. */
     async action(command, label, { undoFocus = null, after = null } = {}) {
-      if (!writer) return { ok: false };
+      if (!writer || writer.read().restoreLocked) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
-      const result = await owner.action(command, label, undoFocus);
+      const result = await owner.action(command, label, undoFocus, after);
       if (owner !== writer) return result;
       if (result.ok) await redraw(after);
       const message = command.kind === "stash_rows" && label.startsWith("Stash ")
@@ -203,13 +218,20 @@ export function createEdits({ document, status, remount }) {
       await actionReceipt(owner, sequence, result, message);
       return result;
     },
+    /** DF-57: one verified saved placement, with separate Undo and Redo focus. */
+    async placement(intent, label, { undoFocus = null, after = null } = {}) {
+      if (!edits.writable) return { ok: false };
+      const result = await writer.placement(intent, label, { undoFocus, redoFocus: after });
+      if (result.ok) await redraw(result.focus);
+      return result;
+    },
     /**
      * DF-52: a dropped or arrow-key bracket move, or DF-51: a visual menu pick, one Undo step named `label`.
      * The page redraws from the writer's document either way, so a refused move
      * puts the bracket back where it was saved.
      */
     async visual(rowId, command, label, focus) {
-      if (!writer) return { ok: false };
+      if (!writer || writer.read().restoreLocked) return { ok: false };
       // A menu pick is already queued for its own authoritative redraw.
       pendingBlur = null;
       const owner = writer, sequence = ++receiptSequence;
@@ -335,6 +357,7 @@ export function mountTyping(root, edits, footer) {
   const beforeinput = (event) => {
     const prose = editableProse(event.target);
     if (!prose) return;
+    if (!edits.writable) { event.preventDefault(); return; }
     if (!typed.size && !composing) {
       const walker = document.createTreeWalker(prose, 4 /* SHOW_TEXT */);
       const texts = [];
@@ -365,9 +388,10 @@ export function mountTyping(root, edits, footer) {
     const prose = editableProse(event.target);
     if (prose && !composing) flush(prose);
   };
-  const compositionstart = () => { composing = true; };
+  const compositionstart = () => { composing = true; edits.composition(true); };
   const compositionend = (event) => {
     composing = false;
+    edits.composition(false);
     const prose = editableProse(event.target);
     if (prose) flush(prose);
   };
@@ -375,6 +399,7 @@ export function mountTyping(root, edits, footer) {
     const prose = editableProse(event.target);
     if (event.defaultPrevented || event.isComposing || composing) return;
     if (prose && event.key === "Escape") { event.preventDefault(); prose.blur(); return; }
+    if (prose && !edits.writable && ["Tab", "Backspace", "Delete", "Enter"].includes(event.key)) { event.preventDefault(); return; }
     const plain = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !event.isComposing && !composing;
     const range = prose && plain && (event.key === "Tab" || event.key === "Backspace") ? selectionOffsets(prose, document.getSelection()) : null;
     if (range && event.key === "Tab") {
@@ -414,6 +439,7 @@ export function mountTyping(root, edits, footer) {
   for (const [name, listener] of Object.entries(listeners)) root.addEventListener(name, listener);
   return () => {
     edits.onTypingUndo(undefined);
+    edits.composition(false);
     for (const [name, listener] of Object.entries(listeners)) root.removeEventListener(name, listener);
     note.remove();
   };

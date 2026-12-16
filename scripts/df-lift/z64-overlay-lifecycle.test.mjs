@@ -1,13 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { URLSearchParams } from "node:url";
 import { claimOverlay, releaseOverlay, dismissOverlay } from "../../packages/project-service-host/browser/next/z64-overlays.js";
 import { mountUndoMenu } from "../../packages/project-service-host/browser/next/z50-undo-menu.js";
 import { createViewSettings, viewValues } from "../../packages/project-service-host/browser/next/z64-view-settings.js";
 
 function fixture() {
   const document = { listeners: new Map(), activeElement: null,
-    addEventListener(name, fn) { this.listeners.set(name, fn); },
-    removeEventListener(name, fn) { if (this.listeners.get(name) === fn) this.listeners.delete(name); },
+    addEventListener(name, fn, capture = false) {
+      const key = name + (capture ? ":capture" : "");
+      if (!this.listeners.has(key)) this.listeners.set(key, new Set());
+      this.listeners.get(key).add(fn);
+    },
+    removeEventListener(name, fn, capture = false) {
+      const key = name + (capture ? ":capture" : ""), listeners = this.listeners.get(key);
+      listeners?.delete(fn);
+      if (!listeners?.size) this.listeners.delete(key);
+    },
     createTextNode: text => ({ textContent: text }),
     createElementNS(_, tag) { return this.createElement(tag); },
     createElement(tag) {
@@ -48,10 +57,17 @@ function fixture() {
     wrap.append(button); root.append(wrap, report);
     return { root, wrap, button, report };
   }
-  function fire(node, name, target, props = {}) {
+  function fire(node, name, target, props = {}, capture = false) {
     const event = { target, ...props, prevented: false, stopped: false,
-      preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
-    node.listeners.get(name)?.(event);
+      get defaultPrevented() { return this.prevented; },
+      preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; },
+      stopImmediatePropagation() { this.stopped = this.immediate = true; } };
+    if (node === document) {
+      for (const listener of node.listeners.get(name + (capture ? ":capture" : "")) ?? []) {
+        listener(event);
+        if (event.immediate) break;
+      }
+    } else node.listeners.get(name)?.(event);
     return event;
   }
   return { document, row, fire };
@@ -96,12 +112,12 @@ test("personal view opens from the real header trigger, remains inert, dismisses
     assert.equal(input.value, input.getAttribute("value"));
     assert.ok(input.getAttribute("aria-describedby"));
   }
-  const escape = fire(wrap, "keydown", thumb, { key: "Escape" });
+  const escape = fire(document, "keydown", thumb, { key: "Escape" }, true);
   assert.ok(escape.prevented && escape.stopped);
   assert.equal(document.activeElement, button);
   assert.equal(wrap.querySelector("[data-r33view-pop]"), null);
   fire(wrap, "click", button);
-  fire(document, "pointerdown", report);
+  fire(document, "pointerdown", report, {}, true);
   assert.equal(button.getAttribute("aria-expanded"), "false");
   fire(wrap, "click", button);
   fire(root, "click", report);
@@ -117,6 +133,76 @@ test("personal view opens from the real header trigger, remains inert, dismisses
   assert.equal(wrap.listeners.size, 0);
 });
 
+test("View Escape at document capture closes after focus leaves the wrapper", () => {
+  const { document, row, fire } = fixture();
+  const { wrap, button, report } = row();
+  const body = document.createElement("body");
+  const controller = createViewSettings({ document, params: new URLSearchParams() });
+  controller.attach(wrap, "1280x800");
+  for (const target of [body, report]) {
+    fire(wrap, "click", button);
+    const tab = fire(document, "keydown", document.activeElement, { key: "Tab" }, true);
+    assert.equal(tab.prevented || tab.stopped, false);
+    target.focus(); // Plain text can leave focus on body; Tab can reach another control.
+    assert.equal(wrap.contains(document.activeElement), false);
+    assert.equal(button.getAttribute("aria-expanded"), "true");
+    const escape = fire(document, "keydown", target, { key: "Escape" }, true);
+    assert.equal(wrap.querySelector("[data-r33view-pop]"), null, "document Escape must close View");
+    assert.ok(escape.prevented && escape.stopped);
+    assert.equal(button.getAttribute("aria-expanded"), "false");
+    assert.equal(document.activeElement, button);
+    target.focus();
+    const closed = fire(document, "keydown", target, { key: "Escape" }, true);
+    assert.equal(closed.prevented || closed.stopped, false);
+    assert.equal(document.activeElement, target);
+  }
+  controller.dispose();
+  assert.equal(document.listeners.size, 0);
+});
+
+test("View Escape does not strand a focused independent overlay or double-handle a capture event", () => {
+  const { document, row, fire } = fixture();
+  const { root, wrap, button, report } = row();
+  const controller = createViewSettings({ document, params: new URLSearchParams() });
+  let competing = 0;
+  const later = () => { competing++; report.focus(); };
+  controller.attach(wrap, "1280x800");
+  document.addEventListener("keydown", later, true);
+  fire(wrap, "click", button);
+  report.focus();
+  fire(document, "keydown", report, { key: "Escape" }, true);
+  assert.equal(competing, 0, "later capture cannot undo View focus restoration");
+  assert.equal(document.activeElement, button);
+  document.removeEventListener("keydown", later, true);
+  for (const [kind, attr] of [["settings", "data-gear"], ["acct", "data-acct-btn"], ["toast", "data-cmt-toast"]]) {
+    const owner = document.createElement("div"), target = document.createElement("button");
+    if (kind === "toast") owner.setAttribute(attr, "1");
+    else {
+      owner.setAttribute("data-popwrap", kind);
+      target.setAttribute(attr, "1");
+      target.setAttribute("aria-expanded", "true");
+    }
+    owner.append(target); root.append(owner);
+    fire(wrap, "click", button);
+    target.focus();
+    const escape = fire(document, "keydown", target, { key: "Escape" }, true);
+    assert.equal(button.getAttribute("aria-expanded"), "false");
+    assert.equal(escape.prevented || escape.stopped, false, kind + " retains its own Escape");
+    assert.equal(document.activeElement, target);
+  }
+  controller.detach();
+  const earlier = event => { event.preventDefault(); report.focus(); };
+  document.addEventListener("keydown", earlier, true);
+  controller.attach(wrap, "1280x800");
+  fire(wrap, "click", button);
+  fire(document, "keydown", report, { key: "Escape" }, true);
+  assert.equal(button.getAttribute("aria-expanded"), "false");
+  assert.equal(document.activeElement, report, "respect an earlier capture owner");
+  document.removeEventListener("keydown", earlier, true);
+  controller.dispose();
+  assert.equal(document.listeners.size, 0);
+});
+
 test("view survives replacement with logical focus, no duplicate panel or listener, and yields to Report", () => {
   const { document, row, fire } = fixture();
   let reportOpen = false;
@@ -127,10 +213,20 @@ test("view survives replacement with logical focus, no duplicate panel or listen
   first.wrap.querySelector("[data-topthumb]").focus();
   controller.detach();
   assert.equal(first.wrap.querySelector("[data-r33view-pop]"), null);
+  assert.equal(document.listeners.size, 0);
+  const detached = fire(document, "keydown", second.report, { key: "Escape" }, true);
+  assert.equal(detached.prevented || detached.stopped, false);
   controller.attach(second.wrap, "1024x768");
   assert.equal(second.wrap.querySelectorAll("[data-r33view-pop]").length, 1);
   assert.equal(document.activeElement, second.wrap.querySelector("[data-topthumb]"));
   assert.deepEqual(viewValues(new URLSearchParams("text=small&thumbs=0")), { size: "80", thumbs: "0" });
+  assert.equal(document.listeners.get("keydown:capture").size, 1);
+  second.report.focus();
+  const escape = fire(document, "keydown", second.report, { key: "Escape" }, true);
+  assert.ok(escape.prevented && escape.stopped);
+  assert.equal(second.wrap.querySelector("[data-r33view-pop]"), null);
+  assert.equal(document.activeElement, second.button);
+  fire(second.wrap, "click", second.button);
   controller.detach();
   reportOpen = true;
   const third = row();
@@ -139,6 +235,7 @@ test("view survives replacement with logical focus, no duplicate panel or listen
   fire(third.wrap, "click", third.button);
   assert.equal(third.wrap.querySelector("[data-r33view-pop]"), null);
   controller.dispose();
+  assert.equal(document.listeners.size, 0);
 });
 
 test("the real Undo owner and View owner replace each other without dispatching an action", () => {
@@ -169,7 +266,17 @@ test("the real Undo owner and View owner replace each other without dispatching 
   fire(wrap, "click", button);
   assert.equal(host.querySelector("[data-undolist]"), null);
   assert.equal(wrap.querySelectorAll("[data-r33view-pop]").length, 1);
+  // When Undo takes ownership, the closed View capture must not swallow Escape.
+  fire(host, "click", caret, { detail: 0 });
+  const entry = host.querySelector("[data-z50-steps]");
+  const capture = fire(document, "keydown", entry, { key: "Escape" }, true);
+  assert.equal(capture.prevented || capture.stopped, false);
+  const bubble = fire(document, "keydown", entry, { key: "Escape" });
+  assert.ok(bubble.prevented && bubble.stopped);
+  assert.equal(host.querySelector("[data-undolist]"), null);
+  assert.equal(document.activeElement, caret);
   assert.deepEqual(calls, []);
   undo.stop();
   view.dispose();
+  assert.equal(document.listeners.size, 0);
 });

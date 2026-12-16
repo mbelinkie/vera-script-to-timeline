@@ -29,7 +29,8 @@ export function stashReturnLabel(row) {
 function visualCount(row) {
   const slots = row?.primaryVisualSequence?.slots ?? [];
   const primary = slots.filter(slot => slot?.payload && !["on_camera", "undefined"].includes(slot.payload.kind)).length;
-  return primary + (row?.overlayEvents?.length ?? 0) + (row?.type === "visual_only" ? (row.visuals?.length ?? 0) : 0);
+  return primary + (row?.overlayEvents?.length ?? 0) + (row?.type === "visual_only"
+    ? Number(!!row.payload) + (row.additionalVisuals?.length ?? 0) : 0);
 }
 
 /** r36 cmRMVals for one ordinary row: the menu's actions, in r36's order. */

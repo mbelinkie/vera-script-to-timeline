@@ -1,4 +1,4 @@
-// DF-56 slice 2: read-only presentation, with no trial or saved-state mutation.
+// DF-56: presentation of the verified trial, independent of saved state.
 import { rowCount } from "./z56-sort-model.js";
 
 export function canSort(savedProject) {
@@ -16,6 +16,24 @@ const ids = values => new Set((values ?? []).filter(value => typeof value === "s
 const INITIAL_STATUS = "Sorting. Moves, Stash changes and edits stay pending until you accept them.";
 export const SORTING_HINT = "Space select · Shift+↑↓ extend · Enter expand · M move · S stash · Esc";
 
+export function trialBarDelta(state, selectedIds = []) {
+  const enabled = state?.writable === true && !state.busy;
+  return {
+    live: true, changedIds: state?.movedRowIds ?? [], selectedIds,
+    undoDepth: state?.undoDepth ?? 0, hasOtherChanges: state?.pending === true,
+    canMove: enabled && selectedIds.length > 0,
+    canUndo: enabled && state.undoDepth > 0,
+    canDiscard: enabled && state.pending,
+    statusUndo: enabled && state.undoDepth > 0,
+    status: state?.message || (state?.busy ? "Checking Sorting…" :
+      state?.uncertain ? "Save not confirmed. Back to script to retry acceptance." :
+      state?.stale ? "The saved script changed. Back to script to reload." :
+      !state ? "Sorting is read-only in this session." :
+      state.pending ? "Sorting changes pending. Back to script to review and accept." :
+      "Sorting. Moves stay pending until you accept them."),
+  };
+}
+
 export function sortingBarModel(delta = {}) {
   const changed = ids(delta.changedIds).size;
   const selected = ids(delta.selectedIds).size;
@@ -31,7 +49,7 @@ export function sortingBarModel(delta = {}) {
     status: typeof delta.status === "string" && delta.status.length ? delta.status : INITIAL_STATUS,
     statusUndo: canUndo && delta.statusUndo === true,
     warn: delta.warn === true,
-    hint: SORTING_HINT,
+    hint: delta.live ? "Space select · Shift+↑↓ extend · M move · Esc" : SORTING_HINT,
   };
 }
 
