@@ -5,14 +5,14 @@ import { PageAuthoringService, ProjectDocumentError } from "@vera/project-docume
 import { buildBaseHistory, ids } from "../../contracts/test/page-revision-scenario.js";
 import { applyRowEditV2, findYouTubePresentationOwnerV2 } from "@vera/contracts/authoring-v2";
 import { presentationTimeBase } from "@vera/contracts/research-presentation-timing";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 
 import { CollaborationClient, type RetainedRestoreDraft } from "../src/client.js";
 import { CLOSE_ACCESS_REMOVED } from "../src/hub.js";
 import { decodeMessage, encodeMessage } from "../src/protocol.js";
 import { applyRootChange, findDraftRowText, readRoot, sameJson, type JsonObject } from "../src/tree.js";
-import { editRow, harness, link, narrationRow, rowText, server, settle } from "./helpers.js";
+import { database, editRow, harness, link, narrationRow, rowText, server, settle } from "./helpers.js";
 import { researchId, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 
 const clients: CollaborationClient[] = [];
@@ -38,6 +38,10 @@ function narrationOf(item: CollaborationClient, row: string): NarrationBlockV2 {
 }
 
 describe("live collaboration", () => {
+  // The first harness otherwise pays for cold PGlite startup and six migrations.
+  // Keep that fixture setup outside the lease-recovery test’s five-second budget.
+  beforeAll(async () => { await database(); }, 30_000);
+
   it("#957 tracks an applied handshake per transport, independently of pending edits", () => {
     const item = client();
     const transport = { send: () => undefined, close: () => undefined };
