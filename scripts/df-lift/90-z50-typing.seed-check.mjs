@@ -329,7 +329,8 @@ async function saveIntegrity(next, page, origin, copyId) {
       puts.push(route.request().postDataJSON());
       if (puts.length !== 1) return route.continue();
       // The server really commits the first request; only its reply is lost.
-      const receipt = await route.fetch();
+      // route.fetch() is not a browser fetch, so it lacks the Sec-Fetch-Site the browser adds itself.
+      const receipt = await route.fetch({ headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" } });
       assert.ok(receipt.ok(), "initial real PUT must succeed");
       committed = await receipt.json();
       await route.abort("failed");
