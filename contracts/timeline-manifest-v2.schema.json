@@ -279,6 +279,9 @@
         "mediaReferenceId": {
           "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId"
         },
+        "selectedPage": {
+          "$ref": "compiler-dependencies-v2.schema.json#/$defs/SelectedPageIdentityV2"
+        },
         "originalHash": {
           "$ref": "#/$defs/ContentHash"
         },

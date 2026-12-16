@@ -914,6 +914,9 @@
           "$ref": "#/$defs/CaptureRevisionSource"
         },
         {
+          "$ref": "#/$defs/ResearchPageRevisionSourceV2"
+        },
+        {
           "$ref": "#/$defs/GraphicRevisionSource"
         },
         {
@@ -960,6 +963,349 @@
         },
         "revisionId": {
           "$ref": "#/$defs/EntityId"
+        },
+        "identity": { "$ref": "#/$defs/LocalPageCaptureIdentityV2" }
+      }
+    },
+    "PageRasterRectV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "x",
+        "y",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "x": {
+          "$ref": "#/$defs/NonNegativeSafeInteger"
+        },
+        "y": {
+          "$ref": "#/$defs/NonNegativeSafeInteger"
+        },
+        "width": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "height": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      }
+    },
+    "LocalPageCaptureIdentityV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "projectId",
+        "captureId",
+        "revisionId",
+        "artifactId",
+        "rasterDigest",
+        "byteLength",
+        "provenanceId",
+        "provenanceDigest",
+        "profileId",
+        "profileVersion",
+        "profileDigest",
+        "settingsDigest",
+        "width",
+        "height",
+        "viewportWidth",
+        "viewportHeight",
+        "deviceScaleFactor",
+        "region",
+        "committedAt",
+        "warningCodes",
+        "status"
+      ],
+      "properties": {
+        "schema": {
+          "const": "vera.local-page-capture.v1"
+        },
+        "projectId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "captureId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "revisionId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "artifactId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "rasterDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "byteLength": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "provenanceId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "provenanceDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "profileId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "profileVersion": {
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "profileDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "settingsDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "width": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "height": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "viewportWidth": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "viewportHeight": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "deviceScaleFactor": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "region": {
+          "$ref": "#/$defs/PageRasterRectV2"
+        },
+        "committedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "warningCodes": {
+          "type": "array",
+          "maxItems": 64,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,127}$"
+          }
+        },
+        "status": {
+          "enum": [
+            "ready",
+            "review_required"
+          ]
+        },
+        "useDecisionId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "selectionReferenceDigest": {
+          "description": "Exact previously authorized draft reference version under which the capture selection was protected.",
+          "$ref": "#/$defs/ContentHash"
+        }
+      }
+    },
+    "ResearchPageRevisionSourceV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "researchProjectId",
+        "sourceId",
+        "pageId",
+        "revision",
+        "revisionHash",
+        "captureId",
+        "rasterDigest",
+        "width",
+        "height"
+      ],
+      "properties": {
+        "kind": {
+          "const": "research_page_revision"
+        },
+        "researchProjectId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "sourceId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "pageId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "revision": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "revisionHash": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "captureId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "rasterDigest": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "width": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "height": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      }
+    },
+    "PagePlacementPinV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "placementId",
+        "pageId",
+        "revision",
+        "revisionHash",
+        "captureId",
+        "cuedGroupIds",
+        "placementVersion"
+      ],
+      "properties": {
+        "schema": {
+          "const": "vera.page-placement-pin.v1"
+        },
+        "placementId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "pageId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "revision": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        },
+        "revisionHash": {
+          "$ref": "#/$defs/ContentHash"
+        },
+        "captureId": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "cuedGroupIds": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/EntityId"
+          }
+        },
+        "placementVersion": {
+          "$ref": "#/$defs/PositiveSafeInteger"
+        }
+      }
+    },
+    "PageSpotlightCueV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "anchor",
+        "changes"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/EntityId"
+        },
+        "anchor": {
+          "$ref": "#/$defs/WordInpointAnchor"
+        },
+        "changes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "groupId",
+              "direction"
+            ],
+            "properties": {
+              "groupId": {
+                "$ref": "#/$defs/EntityId"
+              },
+              "direction": {
+                "enum": [
+                  "on",
+                  "off"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "PageFramingV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "startPercent",
+        "endPercent",
+        "target"
+      ],
+      "properties": {
+        "startPercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "endPercent": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "target": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "auto"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "groupId"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "group"
+                },
+                "groupId": {
+                  "$ref": "#/$defs/EntityId"
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "rect"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "box"
+                },
+                "rect": {
+                  "$ref": "#/$defs/PageRasterRectV2"
+                }
+              }
+            }
+          ]
         }
       }
     },
@@ -1408,6 +1754,9 @@
             "quiet"
           ]
         },
+        "pagePin": { "$ref": "#/$defs/PagePlacementPinV2" },
+        "pageCues": { "type": "array", "items": { "$ref": "#/$defs/PageSpotlightCueV2" } },
+        "pageFraming": { "$ref": "#/$defs/PageFramingV2" },
         "framingPolicy": {
           "type": "string",
           "enum": [
@@ -1553,7 +1902,7 @@
                 "type": "object",
                 "properties": {
                   "kind": {
-                    "enum": ["capture_revision", "url"]
+                    "enum": ["capture_revision", "research_page_revision", "url"]
                   }
                 },
                 "required": [
@@ -3131,6 +3480,9 @@
             "full"
           ]
         },
+        "pagePin": { "$ref": "#/$defs/PagePlacementPinV2" },
+        "pageCues": { "type": "array", "items": { "$ref": "#/$defs/PageSpotlightCueV2" } },
+        "pageFraming": { "$ref": "#/$defs/PageFramingV2" },
         "framingPolicy": {
           "type": "string",
           "enum": [
@@ -3255,7 +3607,7 @@
                 "type": "object",
                 "properties": {
                   "kind": {
-                    "enum": ["capture_revision", "url"]
+                    "enum": ["capture_revision", "research_page_revision", "url"]
                   }
                 },
                 "required": [

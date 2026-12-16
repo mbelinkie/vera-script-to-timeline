@@ -932,6 +932,11 @@ def _validate_manifest_semantics(
                 collect_visuals(nested)
 
     collect_visuals(cast(JsonObject, document["activeDraft"])["blocks"])
+    page_descriptors = {
+        item["payloadId"]: item
+        for item in dependencies.get("occurrenceResolutions", [])
+        if item.get("selectedPage") is not None
+    }
     frozen_default = cast(JsonObject, dependencies["authoringDefaults"]).get(
         "imageMotionDefault"
     )
@@ -1292,6 +1297,39 @@ def _validate_manifest_semantics(
         if event_kind in {"primary_visual", "overlay_visual"}:
             provenance = cast(JsonObject, event.get("provenance"))
             payload = authored_visuals.get(cast(str, provenance.get("payloadId")))
+            authored_source = (payload or {}).get("source", {})
+            selected_page = (
+                authored_source
+                if authored_source.get("kind") == "research_page_revision"
+                else authored_source.get("identity")
+                if authored_source.get("kind") == "capture_revision"
+                else None
+            )
+            page_descriptor = page_descriptors.get(
+                cast(str, provenance.get("payloadId"))
+            )
+            manifest_source = sources[source_id]
+            if (
+                selected_page is not None
+                or page_descriptor is not None
+                or manifest_source.get("selectedPage") is not None
+            ) and (
+                selected_page is None
+                or page_descriptor is None
+                or page_descriptor.get("selectedPage") != selected_page
+                or manifest_source.get("selectedPage") != selected_page
+                or manifest_source.get("originalHash") != selected_page["rasterDigest"]
+                or page_descriptor["sourceSnapshot"]["contentHash"]
+                != selected_page["rasterDigest"]
+                or manifest_source.get("mediaReferenceId")
+                != page_descriptor["mediaReferenceId"]
+                or manifest_source.get("preparationRequirementKey")
+                != page_descriptor["preparedMediaRequirementKey"]
+            ):
+                raise _error(
+                    f"visual event {event_id} selected Page identity differs "
+                    "from frozen occurrence"
+                )
             expected_bars_intent: JsonObject | None = None
             if hide_encoded_bars and payload is not None:
                 picture_kind = payload.get("pictureKind")
@@ -2396,6 +2434,16 @@ def _validate_still_preparation(
     ):
         raise _error(f"prep {requirement_key} lacks verified PNG evidence")
 
+    page = binding.get("selectedPage")
+    if page is not None and (
+        inputs.get("selectedPage") != page
+        or page["rasterDigest"] != original["contentHash"]
+        or (page["width"], page["height"]) != (width, height)
+        or source.get("codec") != "png"
+        or identity_hash(inputs) != requirement_key
+    ):
+        raise _error(f"prep {requirement_key} selected Page evidence differs")
+
     solid_version = "one_solid_contain_png_frame_held_at_timeline_rate/v1"
     if version != solid_version and any(
         "stillBackground" in item for item in (inputs, binding, evidence)
@@ -2556,6 +2604,8 @@ def _validate_preparations(
         if any(
             inputs.get("mediaReferenceId") != occurrence.get("mediaReferenceId")
             or inputs.get("sourceSnapshot") != occurrence.get("sourceSnapshot")
+            or inputs.get("selectedPage") != occurrence.get("selectedPage")
+            or binding.get("selectedPage") != occurrence.get("selectedPage")
             or inputs.get("sourceFrameMap") != occurrence.get("sourceFrameMap")
             or original.get("mediaReferenceId") != occurrence.get("mediaReferenceId")
             or original.get("contentHash")

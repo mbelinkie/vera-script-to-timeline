@@ -66,7 +66,12 @@ export interface PagePlacementPin {
 }
 
 export class PageRevisionError extends Error {
-  constructor(readonly code: "invalid" | "unsupported_schema", message: string) { super(message); }
+  readonly code: "invalid" | "unsupported_schema";
+
+  constructor(code: "invalid" | "unsupported_schema", message: string) {
+    super(message);
+    this.code = code;
+  }
 }
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
@@ -859,6 +864,8 @@ export interface ExplicitApply {
    */
   expectedPin: { revision: number; revisionHash: string; placementVersion: number; cuedGroupIds: readonly string[] };
   toRevision: number;
+  /** Exact immutable target reviewed by the author, not just its ordinal. */
+  toRevisionHash: string;
   authorized: boolean;
   /** Required when the target revision belongs to a different capture: the exact pair reviewed. */
   comparison?: { fromCaptureId: string; toCaptureId: string } | undefined;
@@ -872,22 +879,34 @@ export type ApplyResult = { ok: true; pin: PagePlacementPin } | { ok: false; rea
  * new placements never touches existing pins, so untouched placements and old Builds keep theirs.
  */
 export function applyRevisionToPlacement(history: PageHistory, pin: PagePlacementPin, apply: ExplicitApply): ApplyResult {
+  const current = resolvePinnedRevision(history, pin);
+  const target = record(history) && Array.isArray(history.revisions) && record(apply) && posInt(apply.toRevision)
+    ? history.revisions[apply.toRevision - 1] : undefined;
+  return applyExactPageRevision(current, target, pin, apply);
+}
+
+/** Independently authorized exact reads, not a fabricated sparse Page history. */
+export function applyExactPageRevision(current: PageRevision | undefined, target: PageRevision | undefined,
+  pin: PagePlacementPin, apply: ExplicitApply): ApplyResult {
   if (!record(apply) || !record(pin) || !record(apply.expectedPin) || !posInt(apply.toRevision)) {
     return { ok: false, reason: !record(apply) || !record(pin) ? "not_authorized" :
       !record(apply.expectedPin) ? "stale_pin" : "unknown_revision" };
   }
   if (apply.kind !== "explicit_apply" || apply.authorized !== true) return { ok: false, reason: "not_authorized" };
   if (apply.placementId !== pin.placementId) return { ok: false, reason: "placement_mismatch" };
-  const current = resolvePinnedRevision(history, pin);
-  if (!current) return { ok: false, reason: "pinned_revision_missing" };
+  if (!current || current.pageId !== pin.pageId || current.revision !== pin.revision ||
+      current.revisionHash !== pin.revisionHash || current.capture.captureId !== pin.captureId ||
+      !Array.isArray(pin.cuedGroupIds) || !pin.cuedGroupIds.every(id => current.groups.some(g => g.id === id))) return { ok: false, reason: "pinned_revision_missing" };
   if (apply.expectedPin.revision !== pin.revision || apply.expectedPin.revisionHash !== pin.revisionHash ||
       apply.expectedPin.placementVersion !== pin.placementVersion) {
     return { ok: false, reason: "stale_pin" };
   }
   if (!Array.isArray(apply.expectedPin.cuedGroupIds) || apply.expectedPin.cuedGroupIds.length !== pin.cuedGroupIds.length ||
       !pin.cuedGroupIds.every((id, i) => id === apply.expectedPin.cuedGroupIds[i])) return { ok: false, reason: "stale_pin" };
-  const target = history.revisions[apply.toRevision - 1];
-  if (!target) return { ok: false, reason: "unknown_revision" };
+  if (!target || target.revision !== apply.toRevision || target.pageId !== current.pageId ||
+      target.sourceId !== current.sourceId || target.revisionHash !== apply.toRevisionHash) {
+    return { ok: false, reason: "unknown_revision" };
+  }
   if (target.revision === pin.revision) return { ok: false, reason: "already_pinned" };
   if (target.capture.captureId !== current.capture.captureId &&
       (apply.comparison?.fromCaptureId !== current.capture.captureId || apply.comparison.toCaptureId !== target.capture.captureId)) {
