@@ -274,8 +274,13 @@ export default {
           // Research discussion. A Research pin alone is not thread evidence.
           const legacyCount = await page.evaluate(async ({ projectId, rowId, payloadId, clipId }) => {
             const { cardCommentCount } = await import("/comments-panel.js");
-            const response = await globalThis.fetch("/authoring/projects/" + projectId + "/comments");
-            if (!response.ok) throw Error("Missing legacy comment receipt");
+            // Account GETs require the authoring header and the session's CSRF
+            // proof. Reuse the real read transport rather than an unauthenticated
+            // fetch (the account gateway correctly rejects it).
+            const { readProjectSession } = await import("/next/read-project.js");
+            const { get } = await readProjectSession(projectId);
+            const response = await get("/authoring/projects/" + projectId + "/comments");
+            if (!response.ok) throw Error("Missing legacy comment receipt: HTTP " + response.status);
             const view = await response.json();
             const card = [...document.querySelectorAll("[data-z31-footage]")].find(el =>
               el.getAttribute("data-z31-row") === rowId &&
