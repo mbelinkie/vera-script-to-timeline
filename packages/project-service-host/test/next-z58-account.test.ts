@@ -496,8 +496,8 @@ it("creates selected-word discussions as owner and Viewer, reopens the exact act
     // The base account fixture is intentionally a single word. Use a real saved
     // multiword document with repeated words so identity, not substring matching,
     // determines the anchor. Keep the original visual occurrence intact.
-    const document = structuredClone(h.document);
-    const row = document.activeDraft.blocks[0];
+    const fixtureDocument = structuredClone(h.document);
+    const row = fixtureDocument.activeDraft.blocks[0];
     if (row?.type !== "narration") throw new Error("Expected a narration fixture");
     row.text = "hello hello world";
     row.tokens = [
@@ -507,7 +507,7 @@ it("creates selected-word discussions as owner and Viewer, reopens the exact act
     ];
     row.version++;
     await h.documents.putDocument(h.projectId,h.actors.owner!,{
-      expectedRevision:0,clientMutationId:randomUUID(),document,
+      expectedRevision:0,clientMutationId:randomUUID(),document:fixtureDocument,
     });
     const tokens = row.tokens;
     const path = "/authoring/projects/" + h.projectId;
