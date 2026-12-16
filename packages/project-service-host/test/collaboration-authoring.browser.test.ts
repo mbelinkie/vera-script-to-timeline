@@ -643,10 +643,7 @@ it("shows verified Script activity on /next/ and shares selections without editi
   }
 }, 90_000);
 
-// #1697: enable in phase 2 after the fresh-access reconnect is wired.
-// The enabled pre-fix commit is recorded in the ticket folder; its browser
-// run was deferred (shared validation slot busy), not an observed red.
-it.skip("reconnects /next/ presence after a role change that retains Script access", async () => {
+it("reconnects /next/ presence after a role change that retains Script access", async () => {
   const h = await accountFixture();
   const browser = await chromium.launch();
   try {
@@ -689,14 +686,151 @@ it.skip("reconnects /next/ presence after a role change that retains Script acce
     await expect.poll(() => serverSockets.size).toBe(1);
     await expect.poll(label).toBe(name + " is present");
     await editor.page.bringToFront();
-    await editor.page.locator("[data-rowband]").first().click();
+    await editor.page.locator("[data-rowband] [data-leftcell]").first().click();
     await expect.poll(label).toBe(name + " selected row 1");
     expect(navigations).toBe(0);
     expect(editor.opened()).toBe(2);
     expect(editor.sockets.size).toBe(1);
+
+    // Real revocation is terminal, including across a persisted page resume.
+    let refreshes = 0;
+    editor.page.on("request", request => {
+      if (request.url().endsWith("/authoring/account") || request.url().endsWith("/access")) refreshes += 1;
+    });
+    expect((await h.request(`/authoring/projects/${h.projectId}/members/${actorId}`, "owner", {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: null }),
+    })).status).toBe(200);
+    await expect.poll(() => serverSockets.size).toBe(0);
+    await expect.poll(() => editor.sockets.size).toBe(0);
+    await expect.poll(() => chip.count()).toBe(0);
+    await editor.page.evaluate(async () => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    expect(await editor.page.locator("[data-r32pres]").count()).toBe(0);
+    expect(refreshes).toBe(0);
+    expect(ticketBodies).toEqual([{ actorId, membershipVersion: 1 }, { actorId, membershipVersion: 2 }]);
+    expect(editor.opened()).toBe(2);
+    expect(navigations).toBe(0);
     expect(editor.errors).toEqual([]);
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
   } finally {
+    await browser.close();
+    await h.stop();
+  }
+}, 90_000);
+
+it.each(["stale version", "wrong actor", "denied access"] as const)(
+  "does not restart /next/ presence with a %s receipt", async invalid => {
+    const h = await accountFixture();
+    const browser = await chromium.launch();
+    try {
+      const actorId = h.actors.editor!.principalId;
+      const serverSockets = actorSockets(h, "editor");
+      const editor = await trackedPage(await actorContext(browser, h, "editor"));
+      const { page } = editor;
+      await page.goto(`${h.origin}/next/?project=${h.projectId}`);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await expect.poll(() => serverSockets.size).toBe(1);
+      const path = `**/authoring/projects/${h.projectId}/access`;
+      let refreshes = 0;
+      let accountRefreshes = 0;
+      page.on("request", request => {
+        if (request.url().endsWith("/authoring/account")) accountRefreshes += 1;
+      });
+      await page.route(path, async route => {
+        refreshes += 1;
+        const response = await route.fetch();
+        const member = await response.json();
+        if (invalid === "denied access") await route.fulfill({ status: 403, json: {} });
+        else await route.fulfill({ response, json: { ...member,
+          ...(invalid === "stale version" ? { membershipVersion: 1 } : { actorId: h.actors.viewer!.principalId }),
+        } });
+      });
+      const refreshed = page.waitForResponse(path);
+      expect((await h.request(`/authoring/projects/${h.projectId}/members/${actorId}`, "owner", {
+        method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: "viewer" }),
+      })).status).toBe(200);
+      expect(await (await refreshed).finished()).toBeNull();
+      await expect.poll(() => serverSockets.size).toBe(0);
+      await page.evaluate(async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      expect(refreshes).toBe(1);
+      expect(accountRefreshes).toBe(1);
+      expect(editor.tickets()).toBe(1);
+      expect(editor.opened()).toBe(1);
+      expect(editor.sockets.size).toBe(0);
+      expect(await page.locator("[data-r32pres]").count()).toBe(0);
+      expect(editor.errors).toEqual([]);
+    } finally {
+      await browser.close();
+      await h.stop();
+    }
+  }, 90_000);
+
+it("cancels a deferred /next/ presence refresh on pagehide and resumes with only the current epoch", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch();
+  const held = gate();
+  const released = gate();
+  const settled = gate();
+  try {
+    const actorId = h.actors.editor!.principalId;
+    const serverSockets = actorSockets(h, "editor");
+    const editor = await trackedPage(await actorContext(browser, h, "editor"));
+    const { page } = editor;
+    const ticketBodies: unknown[] = [];
+    page.on("request", request => {
+      if (request.url().endsWith("/collaboration-ticket")) ticketBodies.push(request.postDataJSON());
+    });
+    await page.goto(`${h.origin}/next/?project=${h.projectId}`);
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await expect.poll(() => serverSockets.size).toBe(1);
+    const path = `**/authoring/projects/${h.projectId}/access`;
+    let refreshes = 0;
+    await page.route(path, async route => {
+      if (++refreshes !== 1) { await route.continue(); return; }
+      const response = await route.fetch(); // Capture the superseded version 2 receipt.
+      held.release();
+      try {
+        await released.promise;
+        await route.fulfill({ response });
+      } catch { /* The browser has already cancelled this request. */ }
+      finally { settled.release(); }
+    });
+    const firstRefresh = page.waitForRequest(path);
+    const change = (role: "viewer" | "editor") => h.request(`/authoring/projects/${h.projectId}/members/${actorId}`, "owner", {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role }),
+    });
+    expect((await change("viewer")).status).toBe(200);
+    const request = await firstRefresh;
+    await held.promise;
+    const cancelled = page.waitForEvent("requestfailed", candidate => candidate === request);
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+    await cancelled;
+    await expect.poll(() => serverSockets.size).toBe(0);
+    expect(editor.tickets()).toBe(1);
+    expect((await change("editor")).status).toBe(200);
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    await expect.poll(() => ticketBodies).toEqual([{ actorId, membershipVersion: 1 }, { actorId, membershipVersion: 3 }]);
+    await expect.poll(() => serverSockets.size).toBe(1);
+    released.release();
+    await settled.promise;
+    await page.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    expect(refreshes).toBe(2);
+    expect(ticketBodies).toEqual([{ actorId, membershipVersion: 1 }, { actorId, membershipVersion: 3 }]);
+    expect(editor.opened()).toBe(2);
+    expect(editor.sockets.size).toBe(1);
+    expect(editor.errors).toEqual([]);
+  } finally {
+    released.release();
     await browser.close();
     await h.stop();
   }
