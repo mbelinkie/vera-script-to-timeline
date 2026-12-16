@@ -4,7 +4,8 @@ import { validateTimeline, wordAction } from "./youtube-timeline-model.js";
 import { appliedInspectorWidth, preferredInspectorWidth, selectionFromViewport,
   selectionFromTimeline, viewportSelection, reconcileSelection } from "./youtube-presentation-model.js";
 
-import { anchorAt, drawHighlight, highlightGeometry, reviseHighlightBox, removeHighlight } from "./youtube-highlight-editor-model.js";
+import { anchorAt, anchorIndex, drawHighlight, highlightGeometry, reviseHighlightBox, removeHighlight, highlightTiming, reviseHighlightTiming } from "./youtube-highlight-editor-model.js";
+import { fadeSeconds } from "./youtube-highlight-timing.js";
 import { drawBox } from "./youtube-highlight-box.js";
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
 
@@ -17,10 +18,10 @@ const DIVIDER = 8;
 // One session owns the acknowledged projection, transient drafts and both surfaces.
 // The shared writer owns persistence and history; no second document or clock.
 export function createPresentationEditorController({ projection, current, publish, intent, close, preferred, commit, history, historyAvailable = () => false, newId = () => crypto.randomUUID() }) {
-  let saved, timeline, ready;
+  let saved, timeline, ready, edgeTimeline;
   const adopt = value => {
     projection = value; saved = value.saved;
-    timeline = validateTimeline(value.timeline);
+    timeline = validateTimeline(value.timeline); edgeTimeline = undefined;
     ready = value.resolution?.status === "ready" ? value.resolution : null;
   };
   adopt(projection);
@@ -30,6 +31,30 @@ export function createPresentationEditorController({ projection, current, publis
   let width = preferredInspectorWidth(preferred);
   const active = () => !disposed && current();
   const editable = () => !!(saved?.enabled && ready && timeline && imageSrc && !transaction && !locked);
+  // Bind handles to the full saved word witnesses, not support endpoints.
+  const timelineWithEdges = () => {
+    if (!timeline || !base() || !commit || !saved?.enabled) return timeline;
+    if (edgeTimeline) return edgeTimeline;
+    const holds = base().holds;
+    if (holds.length !== timeline.words.length || timeline.words.some((word, i) =>
+      word.id !== holds[i].ref.tokenId || word.text !== holds[i].text)) return timeline;
+    const words = timeline.words.map((word, i) => ({ ...word,
+      onsetSeconds: holds[i].playerOnset.numerator / holds[i].playerOnset.denominator }));
+    const highlights = saved.groups.flatMap(group => {
+      const timing = highlightTiming(base(), group);
+      if (!timing) return [];
+      const edges = { startWordId: words[timing.start].id, endWordId: timing.end === null ? null : words[timing.end].id };
+      const existing = timeline.highlights.find(item => item.id === group.id);
+      if (existing) return [{ ...existing, edges }];
+      // A legal legacy same-word fade has zero support. Give it a selectable
+      // marker across that word's logged span, never change its authored timing.
+      if (timing.start !== timing.end) return [];
+      const word = words[timing.start];
+      return [{ id: group.id, label: (labelFor(ready?.groups, group.id)?.label ?? "Highlight") + " (same-word)",
+        startSeconds: word.startSeconds, endSeconds: word.endSeconds, edges }];
+    });
+    return edgeTimeline = { ...timeline, words, highlights };
+  };
   const snapshot = () => {
     const frames = (imageSrc ? saved?.frames ?? [] : []).map(frame => {
       const label = labelFor(ready?.frames, frame.id);
@@ -49,7 +74,7 @@ export function createPresentationEditorController({ projection, current, publis
         sourceId: imageSrc ? saved.capture.rasterDigest : undefined, frames, highlights, draftRect: draft,
         ...viewportSelection(selection, saved), liveRect: imageSrc && projection.staticPreview ? cropRect(projection.staticPreview.crop) : null,
         editable: editable(), mode: pending?.kind === "highlight" && commit ? "draw" : "select" },
-      timeline: timeline ? { ...timeline, sourceTimeSeconds: null, playing: false, clockAvailable: false,
+      timeline: timeline ? { ...timelineWithEdges(), sourceTimeSeconds: null, playing: false, clockAvailable: false,
         editable: editable(), selected: selection && { kind: selection.kind, id: selection.id } } : null,
     };
   };
@@ -99,8 +124,13 @@ export function createPresentationEditorController({ projection, current, publis
     change();
   }
   const save = (proposal, label) => {
-    if (proposal && commit) void transact(before => commit(before, before.saved.frames, proposal.groups, label),
+    if (proposal && commit && !same(proposal.groups, saved.groups)) void transact(before => commit(before, before.saved.frames, proposal.groups, label),
       proposal.selection, proposal.groups);
+  };
+  const timingEdit = (groupId, action) => {
+    if (!active() || !editable() || !commit || pending || gesture ||
+        selection?.kind !== "highlight" || selection.id !== groupId || !base()) return;
+    save(reviseHighlightTiming(saved, base(), groupId, action, selection.boxId), "Edit highlight timing");
   };
   return {
     snapshot,
@@ -147,6 +177,18 @@ export function createPresentationEditorController({ projection, current, publis
       // Transport requires the later genuine composite clock (#1522).
       onSeek() {}, onPlay() {}, onPause() {},
       onSelect(hit) { select(selectionFromTimeline(hit, selection, saved)); },
+      onHighlightEdge({ id, edge, wordId }) {
+        if (!["start", "end"].includes(edge) || !base()) return;
+        if (wordId === null) {
+          if (edge === "end") timingEdit(id, { kind: "end", target: "beyond" });
+          return;
+        }
+        const ordinal = base().holds.findIndex(hold => hold.ref.tokenId === wordId);
+        const anchor = anchorAt(base(), ordinal);
+        if (!anchor || anchorIndex(base(), anchor) !== ordinal ||
+            timeline?.words[ordinal]?.id !== wordId || timeline.words[ordinal].text !== anchor.text) return;
+        timingEdit(id, { kind: edge, target: ordinal });
+      },
       onAdd({ kind, wordId }) {
         if (!active() || !wordAction(timeline, wordId, kind, editable()) || projection.timing.status !== "word") return;
         const ordinal = base().holds.findIndex(hold => hold.ref.tokenId === wordId);
@@ -158,6 +200,7 @@ export function createPresentationEditorController({ projection, current, publis
         if (kind === "camera" || !commit) emit({ type: "add", ...pending });
       },
     },
+    timingEdit,
     addBox() {
       if (!active() || !editable() || !commit || selection?.kind !== "highlight") return;
       cancel(); pending = { kind: "highlight", draw: { kind: "existing", id: selection.id } }; change();
@@ -254,6 +297,8 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       shot.style.top = -100 * crop.y / crop.height + "%";
       shot.hidden = false; previewStatus.hidden = true;
     }
+    const focusedKey = details.contains(doc.activeElement) ? doc.activeElement.dataset.action : null;
+    const inspectorTop = inspector.scrollTop;
     details.replaceChildren();
     if (state.pending) {
       make("h3", "yt-editor__heading", details, state.pending.kind === "camera" ? "Add camera frame" : "Add highlight");
@@ -275,11 +320,34 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
         const box = item.boxes.find(value => value.id === state.selection.boxId);
         make("p", "", details, item.boxes.length + " boxes" + (box ? " · Selected: " + box.width + " × " + box.height : ""));
         if (commit) {
+          const timingControls = make("div", "yt-editor__timing", details);
+          const actionButton = (parent, key, label, disabled, callback) => {
+            const node = button(parent, label, () => { if (node.isConnected && node.getAttribute("aria-disabled") !== "true") callback(); });
+            node.dataset.action = key;
+            node.setAttribute("aria-disabled", String(disabled));
+            return node;
+          };
+          for (const [field, title] of [["fadeIn", "Fade in"], ["fadeOut", "Fade out"]]) {
+            const value = fadeSeconds({ fadeIn: item.fadeInSeconds, fadeOut: item.fadeOutSeconds }, field);
+            const disabled = !state.viewport.editable || (field === "fadeOut" && !item.off);
+            const row = make("div", "yt-editor__actions", timingControls);
+            make("span", "yt-editor__fade-label", row, title + ": " + value.toFixed(1) + " s");
+            for (const direction of [-1, 1]) {
+              const node = actionButton(row, field + direction, direction < 0 ? "−" : "+",
+                disabled || (direction < 0 ? value <= .1 : value >= 2),
+                () => controller.timingEdit(item.id, { kind: "fade", field, direction }));
+              node.setAttribute("aria-label", (direction < 0 ? "Decrease " : "Increase ") + title.toLowerCase());
+            }
+          }
+          actionButton(timingControls, "through-end", "Through end", !state.viewport.editable || !item.off,
+            () => controller.timingEdit(item.id, { kind: "end", target: "beyond" }));
+          if (item.off?.ordinal === item.on.ordinal) make("p", "yt-editor__hint", timingControls,
+            "Same-word legacy timing. Move the start earlier or end later, or choose Through end.");
           const controls = make("div", "yt-editor__actions", details);
-          button(controls, "Add box", () => controller.addBox()).disabled = !state.viewport.editable;
-          button(controls, item.boxes.length === 1 ? "Remove last box and highlight" : "Remove box",
-            () => controller.remove(true)).disabled = !state.viewport.editable;
-          button(controls, "Delete highlight", () => controller.remove(false)).disabled = !state.viewport.editable;
+          actionButton(controls, "add-box", "Add box", !state.viewport.editable, () => controller.addBox());
+          actionButton(controls, "remove-box", item.boxes.length === 1 ? "Remove last box and highlight" : "Remove box",
+            !state.viewport.editable, () => controller.remove(true));
+          actionButton(controls, "delete-highlight", "Delete highlight", !state.viewport.editable, () => controller.remove(false));
         }
       }
       make("p", "yt-editor__hint", details, state.selection.kind === "camera"
@@ -290,6 +358,8 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
         : "Verified word timing is unavailable. Saved work is kept.");
       if (!state.viewport.imageSrc) make("p", "yt-editor__hint", details, "An authorized page capture is required to edit.");
     }
+    inspector.scrollTop = inspectorTop;
+    if (focusedKey) [...details.querySelectorAll("[data-action]")].find(node => node.dataset.action === focusedKey)?.focus({ preventScroll: true });
   }
   const initial = controller.snapshot();
   viewport = mountYouTubeViewport(sourceMount, initial.viewport, {

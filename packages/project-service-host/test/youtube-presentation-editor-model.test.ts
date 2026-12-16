@@ -432,6 +432,42 @@ describe("mounted presentation parent controller", () => {
       x: 120, y: 230, width: 85, height: 100 });
     expect(controller.snapshot().viewport.selectedHighlightId).toBe(box.id);
   });
+  it("commits exact selected word-edge and independent fade edits once, not no-ops or stale intents", async () => {
+    const { controller, projection, commit, stale } = editableSetup();
+    const group = projection.saved!.groups[0]!;
+    const edge = controller.timelineCallbacks.onHighlightEdge!;
+    controller.timelineCallbacks.onSelect({ kind: "highlight", id: group.id });
+    expect(controller.snapshot().timeline?.highlights?.[0]?.edges).toEqual({
+      startWordId: anchor(1).ref.tokenId, endWordId: anchor(2).ref.tokenId,
+    });
+    expect(controller.snapshot().timeline?.words[3]?.onsetSeconds).toBe(4.5);
+    edge({ id: group.id, edge: "end", wordId: anchor(2).ref.tokenId });
+    edge({ id: group.id, edge: "start", wordId: "repeat" });
+    edge({ id: "wrong", edge: "end", wordId: null });
+    expect(commit).not.toHaveBeenCalled();
+    edge({ id: group.id, edge: "end", wordId: anchor(3).ref.tokenId });
+    edge({ id: group.id, edge: "end", wordId: null }); // busy; not queued
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(controller.snapshot().item).toMatchObject({ off: anchor(3), fadeOutSeconds: .3 });
+    expect(commit.mock.lastCall?.[1]).toEqual(projection.saved!.frames);
+    controller.timingEdit(group.id, { kind: "fade", field: "fadeIn", direction: 1 });
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().item).toMatchObject({ fadeInSeconds: .4, fadeOutSeconds: .3 });
+    controller.timingEdit(group.id, { kind: "fade", field: "fadeOut", direction: -1 });
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().item).toMatchObject({ fadeInSeconds: .4, fadeOutSeconds: .2 });
+    edge({ id: group.id, edge: "end", wordId: null });
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().item).not.toHaveProperty("off");
+    expect(controller.snapshot().timeline?.highlights?.[0]?.edges?.endWordId).toBeNull();
+    controller.timingEdit(group.id, { kind: "fade", field: "fadeOut", direction: 1 });
+    edge({ id: group.id, edge: "end", wordId: null });
+    expect(commit).toHaveBeenCalledTimes(4);
+    stale();
+    edge({ id: group.id, edge: "end", wordId: anchor(2).ref.tokenId });
+    expect(commit).toHaveBeenCalledTimes(4);
+  });
   it("does not adopt a late refresh after session invalidation", async () => {
     const { controller, commit, start, draw, stale } = editableSetup();
     start(); draw(); stale();
@@ -515,6 +551,9 @@ describe("placement-local manual highlight proposals", () => {
     saved.groups.push(sibling);
     const before = structuredClone(saved);
     expect(highlightTiming(base, group)).toEqual({ start: 1, end: 1, fadeIn: 0.3, fadeOut: 0.3 });
+    expect(reviseHighlightTiming(saved, base, group.id, { kind: "start", target: 1 })).toBeNull();
+    expect(reviseHighlightTiming(saved, base, group.id, { kind: "end", target: 1 })).toBeNull();
+    expect(reviseHighlightTiming(saved, base, group.id, { kind: "end", target: 0 })).toBeNull();
     const fade = reviseHighlightTiming(saved, base, group.id, { kind: "fade", field: "fadeOut", direction: 1 })!;
     expect(fade.groups[0]).toEqual({ ...group, fadeOutSeconds: 0.4 });
     expect(fade.groups[1]).toBe(sibling);
@@ -544,6 +583,17 @@ describe("placement-local manual highlight proposals", () => {
     expect(down.groups[0]).toMatchObject({ fadeInSeconds: 1.9, fadeOutSeconds: 0.1 });
     group.on = { ...group.on, ordinal: 2 };
     expect(reviseHighlightTiming(saved, base, group.id, { kind: "end", target: "beyond" })).toBeNull();
+  });
+  it("preserves absent optional fade fields across anchor changes and materializes only the edited duration", () => {
+    const saved = state(), group = saved.groups[0]!;
+    delete group.fadeInSeconds;
+    delete group.fadeOutSeconds;
+    const end = reviseHighlightTiming(saved, base, group.id, { kind: "end", target: 3 })!;
+    expect(end.groups[0]).not.toHaveProperty("fadeInSeconds");
+    expect(end.groups[0]).not.toHaveProperty("fadeOutSeconds");
+    const fade = reviseHighlightTiming(saved, base, group.id, { kind: "fade", field: "fadeIn", direction: 1 })!;
+    expect(fade.groups[0]).toHaveProperty("fadeInSeconds", .4);
+    expect(fade.groups[0]).not.toHaveProperty("fadeOutSeconds");
   });
   it("constructs only a changed authored command on the exact saved projection", () => {
     const { head, row, card } = fixture();

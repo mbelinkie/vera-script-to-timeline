@@ -85,12 +85,17 @@ export function reviseHighlightTiming(saved, base, groupId, action, boxId) {
   // duration steps use the same helper without changing either stored anchor.
   let proposal;
   if (action.kind === "start") {
-    if (tied && timing.start === 0) return null;
-    proposal = proposeStart(tied ? { ...timing, start: timing.start - 1 } : timing, count, action.target);
-    if (tied && !proposal && Number.isSafeInteger(action.target)) proposal = { ...timing, start: timing.start - 1 };
+    if (tied) {
+      if (!Number.isSafeInteger(action.target) || action.target >= timing.start || timing.start === 0) return null;
+      proposal = { ...timing, start: Math.max(0, action.target) };
+    } else proposal = proposeStart(timing, count, action.target);
   } else if (action.kind === "end") {
-    if (tied && action.target === "beyond") proposal = { ...timing, end: null };
-    else proposal = proposeEnd(tied ? { ...timing, end: null } : timing, count, action.target);
+    if (tied) {
+      if (action.target === "beyond") proposal = { ...timing, end: null };
+      else if (Number.isSafeInteger(action.target) && action.target > timing.start && timing.start < count - 1)
+        proposal = { ...timing, end: Math.min(count - 1, action.target) };
+      else return null;
+    } else proposal = proposeEnd(timing, count, action.target);
   } else if (action.kind === "fade") {
     proposal = step(tied ? { ...timing, end: timing.start + 1 } : timing, action.field, action.direction);
     if (proposal && tied) proposal.end = timing.end;
@@ -99,7 +104,13 @@ export function reviseHighlightTiming(saved, base, groupId, action, boxId) {
   const on = anchorAt(base, proposal.start);
   const off = proposal.end === null ? null : anchorAt(base, proposal.end);
   if (!on || (proposal.end !== null && !off)) return null;
-  const next = { ...group, on, fadeInSeconds: proposal.fadeIn, fadeOutSeconds: proposal.fadeOut };
+  const next = { ...group, on };
+  // An edge edit must not manufacture optional duration properties (including
+  // undefined keys that cannot survive the exact JSON receipt round-trip).
+  if (action.kind === "fade") {
+    if (action.field === "fadeIn") next.fadeInSeconds = proposal.fadeIn;
+    else next.fadeOutSeconds = proposal.fadeOut;
+  }
   if (off) next.off = off;
   else delete next.off;
   return result(replace(saved, next), groupId, group.boxes.find(b => b.id === boxId)?.id ?? group.boxes[0].id);

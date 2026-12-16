@@ -4,6 +4,7 @@ import type { PresentationWordRef } from "@vera/contracts/research-presentation-
 import type { YouTubeViewportProps, YouTubeViewportCallbacks, YouTubeViewportEditIntent } from "./youtube-viewport.js";
 import type { YoutubeTimelineCallbacks } from "./youtube-timeline.js";
 import type { TimelineKind, TimelineState } from "./youtube-timeline-model.js";
+import type { HighlightTimingAction } from "./youtube-highlight-editor-model.js";
 import type { EditorSelection } from "./youtube-presentation-model.js";
 
 type Anchor = { ref: PresentationWordRef; text: string; ordinal: number };
@@ -49,6 +50,7 @@ export function createPresentationEditorController(args: {
   capture(src: string | null): void;
   viewportCallbacks: Required<YouTubeViewportCallbacks>;
   timelineCallbacks: YoutubeTimelineCallbacks;
+  timingEdit(groupId: string, action: HighlightTimingAction): void;
   addBox(): void;
   remove(boxOnly: boolean): void;
   history(direction: Direction): void;

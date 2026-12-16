@@ -45,3 +45,7 @@
 
 .yt-editor__actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .yt-editor__button:disabled { opacity: .5; cursor: default; }
+
+.yt-editor__timing { display: grid; gap: 6px; margin-bottom: 10px; }
+.yt-editor__fade-label { flex: 1; align-self: center; font-variant-numeric: tabular-nums; }
+.yt-editor__button[aria-disabled="true"] { opacity: .5; cursor: default; }
