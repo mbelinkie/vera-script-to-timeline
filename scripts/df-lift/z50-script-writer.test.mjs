@@ -1,4 +1,4 @@
-/* global structuredClone */
+/* global structuredClone, AbortController */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate, setTimeout, clearTimeout } from "node:timers";
