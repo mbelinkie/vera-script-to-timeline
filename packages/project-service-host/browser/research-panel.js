@@ -1511,7 +1511,7 @@ const mediaUnavailable = error => {
   }
 };
 
-export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, mediaRequest, bind, excerpt, findCard, onClose }) {
+export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, mediaRequest, bind, excerpt, findCard, onClose, onProposal }) {
   const find = name => root.querySelector(`[data-occurrence-${name}]`);
   const toggle = find("toggle");
   const controls = root.querySelector("#occurrence-trim-controls");
@@ -1688,6 +1688,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     const prior = selected;
     selected = null;
     gesture = null;
+    onProposal?.(null);
     wordDrag = focusWordEdge = null;
     showFullTranscript = false;
     pending = false;
@@ -1896,6 +1897,8 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       occurrence = nextOccurrence;
       interval = boundInterval(occurrence.owner);
       gesture = null;
+      wordDrag = null;
+      onProposal?.(null);
       invalidateMedia();
       basis = nextBasis;
       resetInputs();
@@ -1977,6 +1980,8 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
   toggle.addEventListener("click", () => {
     openTrim = !openTrim;
     gesture = null;
+    wordDrag = null;
+    onProposal?.(null);
     feedback.textContent = "";
     player.clear();
     frameRequest = null;
@@ -2007,11 +2012,22 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
   const begin = () => {
     if (!gesture && ready()) gesture = basis;
   };
+  function announceProposal(command, proof = basis) {
+    if (!command || !selected || !openTrim || !ready() || proof !== basis || getDocument() !== model) {
+      onProposal?.(null); return;
+    }
+    const start = command.edge === "reset" ? interval.min : command.startFrame;
+    const end = command.edge === "reset" ? interval.max : command.endFrame;
+    onProposal?.(start === interval.start && end === interval.end ? null :
+      { basis: proof, interval: { ...interval }, command: { ...command, ...owner() } });
+  }
   async function apply(command, proof) {
     if (!selected || !proof || basis !== proof || !ready() || getDocument() !== model) {
+      onProposal?.(null);
       resetInputs();
       return;
     }
+    announceProposal(command, proof);
     const target = selected;
     const focused = root.contains(root.ownerDocument.activeElement);
     focusWordEdge = root.ownerDocument.activeElement?.dataset?.occurrenceWordEdge ?? null;
@@ -2023,7 +2039,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       const ok = await commit(proof, { kind: "trim_research_clip", ...owner(), ...command });
       if (selected === target) feedback.textContent = ok ? "Trim updated." : "Trim not applied. Reopen or finish saving the script.";
     } finally {
-      if (selected === target) { pending = false; resetInputs(); update(); position(); }
+      if (selected === target) { onProposal?.(null); pending = false; resetInputs(); update(); position(); }
     }
   }
 
@@ -2049,10 +2065,12 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       input.setAttribute("aria-valuetext", `Source frame ${input.value}${input === inputOut ? ", exclusive" : ""}`);
       drawSelection(Number(inputIn.value), Number(inputOut.value));
       feedback.textContent = `Proposed frames ${inputIn.value}–${inputOut.value} (not yet saved)`;
+      announceProposal({ edge: "range", startFrame: Number(inputIn.value), endFrame: Number(inputOut.value) }, gesture);
     });
     const cancel = () => {
       if (gesture) feedback.textContent = "";
       gesture = null;
+      onProposal?.(null);
       resetInputs();
     };
     input.addEventListener("pointercancel", cancel);
@@ -2064,13 +2082,28 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       const startFrame = Number(inputIn.value), endFrame = Number(inputOut.value);
       if (interval && (startFrame !== interval.start || endFrame !== interval.end)) {
         void apply({ edge: "range", startFrame, endFrame }, proof);
-      }
+      } else onProposal?.(null);
     });
   }
   reset.addEventListener("click", () => void apply({ edge: "reset" }, basis));
   clearOut.addEventListener("click", () => void apply({
     edge: "range", startFrame: interval.start, endFrame: interval.max,
   }, basis));
+  if (onProposal) {
+    const immediate = [
+      [setIn, () => playhead == null ? null : wordProposal("in", playhead)],
+      [setOut, () => playhead == null ? null : wordProposal("out", playhead)],
+      [reset, () => ({ edge: "reset" })],
+      [clearOut, () => interval && ({ edge: "range", startFrame: interval.start, endFrame: interval.max })],
+    ];
+    for (const [button, command] of immediate) {
+      const preview = () => { if (!button.disabled) announceProposal(command()); };
+      button.addEventListener("pointerenter", preview);
+      button.addEventListener("focus", preview);
+      button.addEventListener("pointerleave", () => onProposal(null));
+      button.addEventListener("blur", () => onProposal(null));
+    }
+  }
   function wordProposal(edge, frame) {
     if (!interval) return null;
     const startFrame = edge === "in" ? frame : interval.start;
@@ -2132,6 +2165,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     const frame = Number(wordDrag.edge === "in" ? word.dataset.start : word.dataset.end);
     wordDrag.proposal = wordProposal(wordDrag.edge, frame);
     drawWordProposal(wordDrag.edge, wordDrag.proposal, wordDrag.proposal ? word : null);
+    announceProposal(wordDrag.proposal, gesture);
     if (!wordDrag.proposal) { feedback.textContent = ""; return; }
     const { startFrame, endFrame } = wordDrag.proposal;
     feedback.textContent = `Proposed frames ${startFrame}–${endFrame}`;
@@ -2144,10 +2178,12 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     drawWordProposal(null, null, null);
     resetInputs();
     if (proposed && (proposed.startFrame !== interval.start || proposed.endFrame !== interval.end)) void apply(proposed, proof);
+    else onProposal?.(null);
   });
   transcript.addEventListener("pointercancel", () => {
     if (!wordDrag) return;
     gesture = wordDrag = null;
+    onProposal?.(null);
     feedback.textContent = "";
     drawWordProposal(null, null, null);
     resetInputs();
@@ -2159,6 +2195,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       if (gesture) {
         if (wordDrag) drawWordProposal(null, null, null);
         gesture = wordDrag = null;
+        onProposal?.(null);
         feedback.textContent = "";
         resetInputs();
       }

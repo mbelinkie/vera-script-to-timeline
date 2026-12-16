@@ -2,6 +2,7 @@ import { mountYouTubePresentationEditor } from "./youtube-presentation-editor.js
 import { mountOccurrenceFootage } from "../research-panel.js";
 import { cueExcerpt } from "../footage-trim-timing.js";
 import { footageOccurrences } from "./z31-footage-model.js";
+import { compareTrimProjections, previewTrim, proposedInterval } from "./youtube-trim-projection.js";
 import { matchesPresentationProjection, placementSummary } from "./youtube-presentation-model.js";
 
 export function footageCardIndex(doc) {
@@ -23,6 +24,19 @@ export function summaryText(projection) {
       summary.groups.active + "/" + summary.groups.total + " highlights"
     : { empty: "Empty", off: "Off", review: "Needs review" }[summary.state];
   return [label, summary.duration].filter(Boolean).join(" · ");
+}
+
+function impactText(impact) {
+  const { excluded, shortened, restored } = impact.counts;
+  const counts = [excluded && excluded + " inactive", shortened && shortened + " shortened",
+    restored && restored + " restored"].filter(Boolean).join(" · ");
+  return impact.severity === "all" ? "All presentation items excluded · " + counts : counts;
+}
+function changeLabel(projection, change) {
+  const { frames, groups } = projection.resolution;
+  const label = (items, id) => items.find(item => item.id === id)?.label ?? id;
+  if (change.kind === "transition") return "Transition " + change.id.map(id => label(frames, id)).join(" → ");
+  return change.kind === "frame" ? "Camera " + label(frames, change.id) : "Highlight " + label(groups, change.id);
 }
 
 // Same real occurrence trim controls and controller as classic Authoring;
@@ -62,6 +76,7 @@ const markup = `<aside id="occurrence-footage" class="occurrence-footage footage
             <input id="occurrence-out" type="range" data-occurrence-out>
           </div>
           <button type="button" data-occurrence-reset>Reset to logged range</button>
+          <p data-youtube-trim-preview role="status" aria-live="polite" hidden></p>
           <p data-occurrence-anchor-note class="footage-panel__hint" hidden>Narration anchors stay fixed. If the footage is too short, choose other footage or edit the interval in the script.</p>
         </div>
         <p data-occurrence-feedback role="status" class="footage-panel__hint"></p>
@@ -148,11 +163,23 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     if (disposed || basis !== getBasis()) throw new Error("The saved script changed. Reopen this footage.");
     return result;
   };
+  let projection, projectionFinished = false;
+  const preview = panel.querySelector("[data-youtube-trim-preview]");
+  function renderProposal(proposal) {
+    const result = proposal && matchesPresentationProjection(proposal.basis, card, projection) &&
+      proposal.basis === getBasis() &&
+      previewTrim(projection, proposal.interval, proposal.command);
+    const impact = result?.notice;
+    preview.hidden = !impact;
+    preview.textContent = impact ? impactText(impact) : "";
+    preview.title = preview.textContent;
+    preview.toggleAttribute("data-warning", !!result?.preview.warning);
+  }
   const focus = { selector: '[data-z31-footage="' + CSS.escape(card.key) + '"]' };
   const trim = mountOccurrenceFootage({ root: panel, getDocument: () => edits.state().document, getBasis,
-    mediaRequest, excerpt: cueExcerpt, findCard, onClose() {
+    mediaRequest, excerpt: cueExcerpt, findCard, onProposal: renderProposal, onClose() {
       edits.closeFootage(); controller.abort(); node.setAttribute("aria-expanded", "false"); node.focus(); panel.hidden = true;
-    }, commit: (basis, command) => edits.trimFootage(basis, command, focus),
+    }, commit: (basis, command) => edits.trimFootage(basis, command, focus, projection),
     bind: (basis, owner) => edits.bindFootage(basis, owner, focus) });
   if (!selection.editor) trim.show(card.rowId, card.placementId, selection.trim);
   panel.querySelector("[data-occurrence-toggle]").addEventListener("click", event => {
@@ -160,14 +187,81 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
   });
 
   const entry = panel.querySelector("[data-youtube-presentation-entry]");
-  let projection;
   const toggle = document.createElement("input"); toggle.type = "checkbox";
   const label = document.createElement("label"); label.append(toggle, " Present on YouTube page");
   const summary = document.createElement("p"); summary.setAttribute("role", "status");
   const edit = document.createElement("button"); edit.type = "button"; edit.textContent = "Edit presentation";
-  entry.append(label, summary, edit);
+  const notice = document.createElement("section");
+  notice.dataset.youtubeTrimNotice = ""; notice.hidden = true;
+  notice.setAttribute("aria-label", "Trim consequences");
+  const headline = document.createElement("p"); headline.setAttribute("role", "status");
+  const explanation = document.createElement("p");
+  const details = document.createElement("details");
+  const detailSummary = document.createElement("summary"); detailSummary.textContent = "Affected items";
+  const list = document.createElement("ul"); details.append(detailSummary, list);
+  const actions = document.createElement("div"); actions.className = "youtube-trim-actions";
+  const button = text => {
+    const element = document.createElement("button"); element.type = "button"; element.textContent = text;
+    actions.append(element); return element;
+  };
+  const undo = button("Undo trim"), openFromNotice = button("Open editor"), dismiss = button("Dismiss");
+  notice.append(headline, explanation, details, actions);
+  entry.append(label, summary, edit, notice);
+  let renderedReceipt = null, renderedProjection;
+  function renderReceipt(unavailable = projectionFinished) {
+    const receipt = selection.trimReceipt;
+    const state = edits.state();
+    const exact = receipt && edits.footage === selection &&
+      state.undoEpoch === receipt.undoToken && state.document === receipt.head.document &&
+      state.revision === receipt.head.revision && state.digest === receipt.head.digest;
+    const matched = exact && matchesPresentationProjection(state, card, projection);
+    if (!exact || !state.writable || state.save !== "saved" || (!matched && !unavailable)) {
+      notice.hidden = true; return;
+    }
+    if (renderedReceipt === receipt && renderedProjection === projection) {
+      notice.hidden = !!notice.dataset.noChanges; return;
+    }
+    renderedReceipt = receipt; renderedProjection = projection;
+    const expected = proposedInterval(receipt.before.trimRange, receipt.command);
+    const actual = projection?.trimRange;
+    const comparison = matched && expected && actual &&
+      ["min", "max", "start", "end"].every(key => expected[key] === actual[key])
+      ? compareTrimProjections(receipt.before, projection) : null;
+    const impact = comparison?.notice;
+    notice.hidden = !!comparison && !impact;
+    notice.dataset.noChanges = notice.hidden ? "true" : "";
+    notice.toggleAttribute("data-warning", !!comparison?.preview.warning);
+    notice.toggleAttribute("data-all-excluded", impact?.severity === "all");
+    headline.textContent = impact ? impactText(impact) + " · " + projection.durationSeconds.toFixed(1) + " s selected"
+      : "Trim saved · presentation impact unavailable";
+    explanation.textContent = impact
+      ? "Your presentation items are kept. Extend the range to restore them automatically."
+      : "The saved presentation could not be checked against the previous range.";
+    details.hidden = !impact; details.open = false;
+    list.replaceChildren();
+    for (const change of impact?.changes ?? []) {
+      const item = document.createElement("li");
+      item.textContent = changeLabel(projection, change) + " — " +
+        ({ excluded: "outside selected range", restored: "restored", shortened: "shortened" }[change.category]) +
+        (change.after.side ? " (" + change.after.side + " edge)" : "");
+      list.append(item);
+    }
+    openFromNotice.disabled = !matched || !projection.saved?.enabled;
+  }
+  undo.addEventListener("click", async () => {
+    const receipt = renderedReceipt;
+    undo.disabled = true;
+    const result = await edits.undoTrim(receipt);
+    if (!disposed && !result.ok) { edits.dismissTrimReceipt(receipt); }
+    if (!disposed) undo.disabled = false;
+  });
+  dismiss.addEventListener("click", () => edits.dismissTrimReceipt(renderedReceipt));
+  openFromNotice.addEventListener("click", () => openEditor());
+
   const refresh = () => {
-    if (!projection || disposed || controller.signal.aborted) return;
+    if (disposed || controller.signal.aborted) return;
+    renderReceipt();
+    if (!projection) return;
     const matches = matchesPresentationProjection(edits.state(), card, projection) && edits.state().save === "saved";
     toggle.checked = !!projection.saved?.enabled;
     toggle.disabled = !matches || !(toggle.checked ? projection.canDisable : projection.canEnable);
@@ -209,11 +303,18 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
   void edits.presentation(card, controller.signal).then(value => {
     if (disposed || controller.signal.aborted || !value ||
         !matchesPresentationProjection(edits.state(), card, value)) {
-      if (!disposed && selection.editor) closeEditor();
+      if (!disposed && !controller.signal.aborted) {
+        if (selection.trimReceipt) { projectionFinished = true; entry.hidden = false; toggle.disabled = edit.disabled = true; renderReceipt(true); }
+        if (selection.editor) closeEditor();
+      }
       return;
     }
-    projection = value; entry.hidden = false; refresh();
+    projection = value; projectionFinished = true; entry.hidden = false; refresh();
     if (selection.editor) { if (current() && projection.saved?.enabled) openEditor(); else closeEditor(); }
-  }).catch(() => { if (selection.editor && !disposed) closeEditor(); });
+  }).catch(() => {
+    if (disposed || controller.signal.aborted) return;
+    if (selection.trimReceipt) { projectionFinished = true; entry.hidden = false; toggle.disabled = edit.disabled = true; renderReceipt(true); }
+    if (selection.editor) closeEditor();
+  });
   return () => { disposed = true; disposeEditor?.(); controller.abort(); unsubscribe(); trim.dispose(); panel.remove(); disposeListeners(); };
 }
