@@ -14,8 +14,11 @@
   text-align: center;
 }
 /* Only the genuine Viewer prose mount removes the lifted textbox role.
-   Match r36's paragraph cursor without collapsing its saved whitespace. */
-[data-df-family="z21-prose"][data-df-node="0"][data-prose]:not([role]) { cursor: text; }
+   The lifted chunks and word wrappers each set their own cursor. Leave
+   the nested caps and comment highlights on their own default cursor. */
+[data-df-family="z21-prose"][data-prose]:not([role]),
+[data-df-family="z21-prose"][data-prose]:not([role]) > span[data-df-node],
+[data-df-family="z21-prose"][data-prose]:not([role]) > span > span[data-df-node] { cursor: text; }
 [data-z22-cap][data-z22-slot][data-df-family],
 [data-z22-cap][data-z22-slot][data-df-family]::before,
 [data-z22-highlight][data-cmt-hl][data-df-lift] { cursor: default; }

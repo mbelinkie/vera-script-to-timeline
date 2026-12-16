@@ -216,6 +216,10 @@ async function assertViewerClipCaps(page, region, saved) {
   const target = page.locator(region.app.selector);
   assert.equal(await target.count(), 1);
   assert.equal(await target.evaluate(node => getComputedStyle(node).cursor), "text");
+  for (const selector of [":scope > span", ":scope > span > span"]) {
+    const cursors = await target.locator(selector).evaluateAll(nodes => nodes.map(node => getComputedStyle(node).cursor));
+    assert.deepEqual([...new Set(cursors)], ["text"], "Viewer prose cursor on " + selector);
+  }
   const rowId = await target.getAttribute("data-prose");
   const row = saved.document.activeDraft.blocks.find(block => block.id === rowId);
   assert.ok(row, "representative prose belongs to a saved row");
@@ -236,7 +240,7 @@ async function assertViewerClipCaps(page, region, saved) {
       font: glyph.fontFamily, size: glyph.fontSize, weight: glyph.fontWeight,
       color: glyph.color, align: glyph.textAlign, lineHeight: glyph.lineHeight,
       tag: node.tagName, focusable: node.tabIndex >= 0,
-      pointer: getComputedStyle(node).pointerEvents,
+      pointer: getComputedStyle(node).pointerEvents, cursor: getComputedStyle(node).cursor,
     };
   }));
   assert.deepEqual(caps.map(({edge,slot,token,ordinal,glyph}) => ({edge,slot,token,ordinal,glyph})), [
@@ -245,6 +249,7 @@ async function assertViewerClipCaps(page, region, saved) {
   ], "only the closing glyph is visible; both cap identities remain");
   assert.ok(caps.every(cap => cap.tag === "SPAN" && !cap.focusable && cap.pointer === "none"),
     "Viewer caps remain inert");
+  assert.ok(caps.every(cap => cap.cursor === "default"), "Viewer caps have no drag cursor");
   const close = caps[1];
   assert.match(close.font, /monospace|Menlo/iu, "actual closing glyph uses lifted monospace");
   assert.equal(close.size, "13.5px");
