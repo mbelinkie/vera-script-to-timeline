@@ -122,7 +122,7 @@ test("core reader and app expose only core options, not region imports or projec
       assert.match(source, /type ReadOptions = \{ includeHeaderContext\?: boolean; includePictureHeaders\?: boolean \};/);
     }
     // DF-50's page-level write controller and writer are not read projections.
-    // Permit only these two existing static imports in app.js, never in the reader.
+    // Permit only these two exact static imports in app.js, never in the reader.
     // Every other region import (including dynamic imports) remains prohibited.
     const readSource = file === "app.js" ? source
       .replace('import { createScriptWriter } from "./z50-script-writer.js";', "")

@@ -117,6 +117,8 @@ export function createEdits({ document, status, remount }) {
     for (const listener of listeners) listener(state);
   };
   let restoreTyping;
+  let pendingBlur = null;
+  const blurHolds = new Set();
   // One writing handoff belongs to one source row, writer and operation.
   // Acquire before the first await; the old prose can receive input until
   // the authoritative focus is mounted. Region disposal does not own it.
@@ -190,8 +192,6 @@ export function createEdits({ document, status, remount }) {
     }
   };
   const activeRow = () => editableProse(document.activeElement)?.getAttribute("data-prose");
-  let pendingBlur = null;
-  const blurHolds = new Set();
   const redraw = (focus) => {
     pendingBlur = null;
     blurHolds.clear();
@@ -236,7 +236,7 @@ export function createEdits({ document, status, remount }) {
     const pending = pendingBlur;
     if (!pending) return;
     await writer.settled();
-    if (pending !== pendingBlur || blurHolds.size || editableProse(document.activeElement) ||
+    if (pending !== pendingBlur || writing || blurHolds.size || editableProse(document.activeElement) ||
         selectionControl(document.activeElement)) return;
     pendingBlur = null;
     if (typedSinceMount) {

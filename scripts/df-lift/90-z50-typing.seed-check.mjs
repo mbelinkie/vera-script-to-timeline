@@ -39,6 +39,11 @@ const settledAs = async (next, rowId, text) => {
   });
 };
 
+// A keyboard undo is refused while the previous one's writing handoff is still
+// remounting: wait until the row's authoritative prose has focus and the input sink is gone.
+const undoReady = (next, rowId) => next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id &&
+  !document.querySelector('textarea[aria-label="Continue typing while the script updates"]'), rowId);
+
 // Slice 2: Tab, Backspace at a row's start, a pasted blank line, the ▾ menu and Redo.
 const headOf = (page, id) => fixture(page, `/authoring/projects/${id}/document`);
 // One structural action: wait for a new saved revision, failing with the writer's message if refused.
@@ -59,43 +64,58 @@ const caretAt = (next, rowId, offset) => next.evaluate(async ([rowId, offset]) =
 const focusedRow = next => next.evaluate(() => document.activeElement?.getAttribute("data-prose"));
 const rowIds = head => head.document.activeDraft.blocks.map(block => block.id);
 
+export async function typeDuringHeldSplit(next, timeoutMs = 30_000) {
+  let release, observe, timeout;
+  const held = new Promise(resolve => { release = resolve; });
+  const observed = new Promise(resolve => { observe = resolve; });
+  let released = false;
+  const pattern = "**/authoring/command";
+  const handled = new WeakSet();
+  const handlers = [];
+  const delaySplit = route => {
+    if (handled.has(route)) return;
+    handled.add(route);
+    const task = (async () => {
+      if (route.request().method() === "POST" && route.request().postDataJSON().command?.kind === "split_row") {
+        // The route itself is the observation: a separate request event may
+        // not be delivered while the request is intercepted.
+        observe();
+        if (!released) await held;
+      }
+      await route.continue();
+    })();
+    handlers.push(task);
+    return task;
+  };
+  await next.route(pattern, delaySplit);
+  try {
+    await next.keyboard.press("Tab");
+    await Promise.race([observed, new Promise((_, reject) => {
+      timeout = setTimeout(() => reject(new Error("Z50 split_row POST was not intercepted after Tab")), timeoutMs);
+    })]);
+    await next.keyboard.type("q");
+    return true;
+  } finally {
+    clearTimeout(timeout);
+    released = true;
+    release();
+    // Do not let unroute take over a route whose continuation is still pending.
+    // Drain even if a handler fails, and never suppress its error.
+    const results = await Promise.allSettled(handlers);
+    await next.unroute(pattern, delaySplit);
+    const failed = results.find(result => result.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+}
+
 // Hold the actual structural POST until the following native key has arrived.
 // Waiting for a new revision or new focus before typing would hide the race.
 async function rapidWriting(next, page, copyId, row, original) {
   const at = row.tokens[2].startOffset;
   const index = rowIds(original).indexOf(row.id);
   const suffix = row.text.slice(at);
-  let release;
-  const held = new Promise(resolve => { release = resolve; });
-  let intercepted = false;
-  const pattern = "**/authoring/command";
-  const handlers = [];
-  const delaySplit = route => {
-    const handled = (async () => {
-      if (route.request().method() === "POST" && route.request().postDataJSON().command?.kind === "split_row") {
-        intercepted = true;
-        await held;
-      }
-      await route.continue();
-    })();
-    handlers.push(handled);
-    return handled;
-  };
   await caretAt(next, row.id, at);
-  await next.route(pattern, delaySplit);
-  try {
-    const request = next.waitForRequest(request => request.url().endsWith("/authoring/command") &&
-      request.method() === "POST" && request.postDataJSON().command?.kind === "split_row");
-    await next.keyboard.press("Tab");
-    await request;
-    await next.keyboard.type("q");
-  } finally {
-    release();
-    // Unrouting while a held request is still being continued makes Playwright
-    // settle it a second time ("Route is already handled"), so wait for it first.
-    await Promise.all(handlers);
-    await next.unroute(pattern, delaySplit);
-  }
+  const intercepted = await typeDuringHeldSplit(next);
   await next.waitForFunction(({ index, suffix, length }) => {
     const state = globalThis.z50Edits();
     const rows = state.document.activeDraft.blocks;
@@ -121,10 +141,8 @@ async function rapidWriting(next, page, copyId, row, original) {
   assert.deepEqual(head.document.activeDraft.blocks.slice(index + 2), original.document.activeDraft.blocks.slice(index + 1));
   await next.keyboard.press("ControlOrMeta+z");
   await settledAs(next, created.id, suffix);
-  // The undo's redraw hands focus back through a temporary input target; a key
-  // pressed before the row itself holds focus again is not the user's next Undo.
-  await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text &&
-    document.activeElement?.getAttribute("data-prose") === id, [created.id, suffix]);
+  await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [created.id, suffix]);
+  await undoReady(next, created.id);
   await next.keyboard.press("ControlOrMeta+z");
   await settledAs(next, row.id, row.text);
   head = await headOf(page, copyId);
@@ -176,12 +194,12 @@ async function rapidComposition(next, page, copyId, row, original) {
   const pattern = "**/authoring/command";
   const handlers = [];
   const delaySplit = route => {
-    const handled = (async () => {
+    const task = (async () => {
       if (route.request().method() === "POST" && route.request().postDataJSON().command?.kind === "split_row") await held;
       await route.continue();
     })();
-    handlers.push(handled);
-    return handled;
+    handlers.push(task);
+    return task;
   };
   await caretAt(next, row.id, at);
   await next.route(pattern, delaySplit);
@@ -201,10 +219,11 @@ async function rapidComposition(next, page, copyId, row, original) {
     }, row.id);
   } finally {
     release();
-    // Unrouting while a held request is still being continued makes Playwright
-    // settle it a second time ("Route is already handled"), so wait for it first.
-    await Promise.all(handlers);
+    // Let every held continuation finish before the route is removed.
+    const results = await Promise.allSettled(handlers);
     await next.unroute(pattern, delaySplit);
+    const failed = results.find(result => result.status === "rejected");
+    if (failed) throw failed.reason;
   }
   const suffix = row.text.slice(at);
   await next.waitForFunction(({ index, suffix }) => {
@@ -217,10 +236,8 @@ async function rapidComposition(next, page, copyId, row, original) {
   await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, created.id);
   await next.keyboard.press("ControlOrMeta+z");
   await settledAs(next, created.id, suffix);
-  // The undo's redraw hands focus back through a temporary input target; a key
-  // pressed before the row itself holds focus again is not the user's next Undo.
-  await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text &&
-    document.activeElement?.getAttribute("data-prose") === id, [created.id, suffix]);
+  await next.waitForFunction(([id, text]) => document.querySelector(`[data-prose="${id}"]`)?.textContent === text, [created.id, suffix]);
+  await undoReady(next, created.id);
   await next.keyboard.press("ControlOrMeta+z");
   await settledAs(next, row.id, row.text);
   head = await headOf(page, copyId);
@@ -368,6 +385,27 @@ async function saveIntegrity(next, page, origin, copyId) {
   }
 }
 
+// A narration row the model can clear to a visual-only row: several plain still
+// pictures, no notes or footage. Research stills cannot become standalone visual-only
+// pictures (the schema refuses them), so the seeded copy swaps them for plain stills.
+const clearable = block => block.type === "narration" &&
+  block.state === "active" && !block.plainDirection && block.text &&
+  !block.attachedFootage && !block.notes?.length && !block.overlayEvents?.length &&
+  !block.annotations?.length && !block.performanceBeats?.length &&
+  block.primaryVisualSequence?.slots.filter(slot => slot.kind === "content" &&
+    slot.payload.kind === "visual" && slot.payload.pictureKind === "image").length >= 2 &&
+  block.primaryVisualSequence.slots.every(slot => slot.kind !== "content" ||
+    slot.playoutPolicy === "match_structural_interval" &&
+    (slot.payload.kind === "visual" && slot.payload.pictureKind === "image" ||
+     slot.payload.kind === "on_camera" && slot.payload.presenterChoiceId === null));
+const plainStills = block => {
+  for (const slot of block.primaryVisualSequence.slots) {
+    if (slot.kind === "content" && slot.payload.kind === "visual") {
+      delete slot.payload.researchStill;
+      delete slot.payload.showResearchStillCredit;
+    }
+  }
+};
 // D135: only model-cleared narration may be restored by text. While the
 // original editor is focused, the host's actual command retains picture IDs.
 // After a remount this visual-only row has no prose mount; Undo still restores
@@ -376,18 +414,7 @@ async function clearedWriting(next, page, origin, copyId) {
   const probe = await next.context().newPage();
   try {
     const original = await headOf(page, copyId);
-    const row = original.document.activeDraft.blocks.find(block => block.type === "narration" &&
-      block.state === "active" && !block.plainDirection && block.text &&
-      !block.attachedFootage && !block.notes?.length && !block.overlayEvents?.length &&
-      !block.annotations?.length && !block.performanceBeats?.length &&
-      block.primaryVisualSequence?.slots.filter(slot => slot.kind === "content" &&
-        slot.payload.kind === "visual" && slot.payload.pictureKind === "image").length >= 2 &&
-      block.primaryVisualSequence.slots.every(slot => slot.kind !== "content" ||
-        slot.playoutPolicy === "match_structural_interval" &&
-        (slot.payload.kind === "visual" && slot.payload.pictureKind === "image" &&
-         // A Research still or quote picture has no wordless form, so clearing is refused.
-         !slot.payload.researchStill && !slot.payload.researchQuotePicture && !slot.payload.showResearchStillCredit ||
-         slot.payload.kind === "on_camera" && slot.payload.presenterChoiceId === null)));
+    const row = original.document.activeDraft.blocks.find(clearable);
     assert.ok(row, "seed needs a model-eligible multi-picture narration row");
     await probe.goto(origin + "/next/?project=" + copyId);
     await probe.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
@@ -442,16 +469,9 @@ export default {
     const copyId = randomUUID();
     const copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
     copy.id = randomUUID();
-    // The seeded multi-picture rows now hold Research stills, which have no wordless
-    // form (clearing their words is refused). Give the copy's last such row plain
-    // pictures so D135's clear-and-restore step still has a row the model accepts.
-    const stillKeys = ["researchStill", "researchQuotePicture", "showResearchStillCredit"];
-    const plainable = copy.activeDraft.blocks.filter(block => block.type === "narration" && block.primaryVisualSequence &&
-      block.primaryVisualSequence.slots.filter(slot => slot.kind === "content" && slot.payload.kind === "visual" &&
-        slot.payload.pictureKind === "image").length >= 2);
-    for (const slot of plainable.at(-1)?.primaryVisualSequence.slots ?? []) {
-      if (slot.kind === "content") for (const key of stillKeys) delete slot.payload[key];
-    }
+    // Make one multi-picture row clearable (see `clearable`), as the D135 check needs.
+    const eligible = copy.activeDraft.blocks.find(clearable);
+    if (eligible) plainStills(eligible);
     await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
       clientRequestId: randomUUID(), document: copy });
     const original = await fixture(page, `/authoring/projects/${copyId}/document`);
