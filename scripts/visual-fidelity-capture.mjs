@@ -16,6 +16,8 @@ import { pathToFileURL, URL } from "node:url";
 
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
+import { assertReceipt, createFixtureSelector, recordNextRequests } from "./df-lift/measure-seed.mjs";
+import assert from "node:assert/strict";
 import { selectText } from "./df-lift/select-text.mjs";
 import { revealWhole } from "./df-lift/measure-region.mjs";
 
@@ -169,8 +171,9 @@ export async function startSeededApp(seedRun, { viewer: wantViewer = false } = {
   const held = new Promise((resolve) => { release = resolve; });
   let opened;
   const ready = new Promise((resolve, reject) => { opened = { resolve, reject }; });
-  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account, viewer }) => {
-    opened.resolve({ origin, projectId, account, viewer, saved, revision: saved.revision, storageState: await page.context().storageState() });
+  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account, viewer, readSaved }) => {
+    const selectFixture = createFixtureSelector({ page, projectId, saved, readSaved });
+    opened.resolve({ origin, projectId, account, viewer, saved, revision: saved.revision, selectFixture, storageState: await page.context().storageState() });
     await held;
   }, { viewer: wantViewer })).then(() => opened.reject(new Error("the seed finished without opening the project")),
     (error) => opened.reject(error));
@@ -185,6 +188,7 @@ export function appHostsFor(regions) {
 }
 
 export function nextProjectUrl(app, query = {}) {
+  if (Object.hasOwn(query, "project")) throw Error("state query cannot select a project");
   const url = new URL("/next/", app.origin);
   url.searchParams.set("project", app.projectId);
   for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
@@ -526,6 +530,13 @@ export async function captureState(page, screenSelector, regions) {
   return { screen, captures };
 }
 
+export async function selectNextCaptureApp(app, plan) {
+  if (plan?.provisionFixture === undefined) return app;
+  if (plan.signedIn || !app.selectFixture) throw Error("selected fixture needs the enrolled seed");
+  const selected = await app.selectFixture(plan);
+  return { ...app, projectId: selected.projectId, revision: selected.saved.revision, selected };
+}
+
 // Probe the real account before resolving a Viewer state. The actual capture
 // opens a fresh isolated context with that same storage and verifies again.
 export async function viewerCaptureSession(browser, app, region) {
@@ -540,6 +551,7 @@ export async function captureAccount(app, region, plan) {
     if (!app.viewer?.storageState || !app.viewer.actorId || app.viewer.origin === app.origin)
       throw new Error("Viewer capture needs a separate seeded account");
     if (plan?.signedIn) throw new Error("Viewer capture cannot use the Producer account");
+    if (plan?.provisionFixture !== undefined) throw Error("selected fixture needs the enrolled seed");
     return app.viewer;
   }
   if (plan?.signedIn) {
@@ -552,6 +564,7 @@ export async function captureAccount(app, region, plan) {
 async function openApp(browser, appStorage, app, region, viewportName, plan) {
   const viewport = VIEWPORTS[viewportName];
   const account = await captureAccount(app, region, plan);
+  if (region.app.state === "next-project") app = await selectNextCaptureApp(app, plan);
   if (account) {
     appStorage = account.storageState;
     app = { ...app, origin: account.origin };
@@ -560,13 +573,14 @@ async function openApp(browser, appStorage, app, region, viewportName, plan) {
   const page = await context.newPage();
   const log = { errors: [], blocked: new Set(), unmapped: new Set() };
   watchPage(page, log);
+  const selectedTraffic = app.selected ? recordNextRequests(page, app.origin) : null;
   try {
     await openAppState(page, app, region, viewport, viewportName, plan);
   } catch (error) {
     await context.close().catch(() => undefined);
     throw error;
   }
-  return { context, page, log };
+  return { context, page, log, selected: app.selected, selectedTraffic };
 }
 
 // #1384, #1394: /next/ waits for the visible Library's chained Research reads or, on
@@ -588,6 +602,7 @@ async function openAppState(page, app, region, viewport, viewportName, plan) {
     // Card pictures arrive after the frame is ready. Wait until their reads finish; captureSide then
     // waits for identical paints. (Not requestAnimationFrame: under the gate's page clock it can stall.)
     await page.waitForLoadState("networkidle", { timeout: 60_000 });
+    if (app.selected) await assertReceipt(page, app.selected.projectId, app.selected.saved);
     await plan?.setup?.({ page, viewport: viewportName });
     await plan?.verify?.({ page, viewport: viewportName });
   } else if (region.app.state === "home") {
@@ -1143,6 +1158,12 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           const { needsViewer, assertReceipt } = await import("./df-lift/measure-seed.mjs");
           if (needsViewer(region)) await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
           appCapture = await captureSide(opened.page, region, "app", viewportName);
+          if (opened.selected) {
+            await assertReceipt(opened.page, opened.selected.projectId, opened.selected.saved);
+            assert.ok(opened.selectedTraffic.requests.every(req => req.method === "GET" && new URL(req.url).origin === regionApp.origin),
+              "selected capture loads only same-origin GETs");
+            await opened.selected.verifySaved();
+          }
           if (needsViewer(region)) {
             await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
             await plan.verify({ page: opened.page, viewport: viewportName });

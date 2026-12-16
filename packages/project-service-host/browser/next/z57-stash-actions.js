@@ -1,3 +1,4 @@
+import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 // DF-57 (#1164), slice 1: stashing a row from its ⋯, as S03 r29 (carried in r36)
 // does it. Lifted from r36: the row actions menu's own box (a shell) and one menu
 // item, repeated per action. Stash runs the model's own `stash_rows` through the
@@ -90,6 +91,7 @@ export function mountRowMenu({ root, scroller, edits, viewport, onResize = () =>
     button.setAttribute("aria-expanded", "false");
   }
   const close = (focus) => {
+    releaseOverlay(document, close);
     if (!open) return;
     const { menu, button } = open;
     open = null;
@@ -103,6 +105,7 @@ export function mountRowMenu({ root, scroller, edits, viewport, onResize = () =>
     const block = edits.state() && z20Blocks(edits.state().document).find(entry => entry.id === rowId);
     const host = scroller();
     if (!saved || !block || !host?.contains(button)) return;
+    claimOverlay(document, close);
     const menu = renderRowMenu(document, viewport(), quoted(block.name), rowMenuItems(saved));
     const box = host.getBoundingClientRect();
     const { top, left } = menuPlacement({ top: box.top, left: box.left, clientWidth: host.clientWidth,

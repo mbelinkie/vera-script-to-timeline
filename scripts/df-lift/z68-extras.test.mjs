@@ -245,3 +245,69 @@ test("a row stashed from the top of its section goes back before the next row", 
   ]);
   assert.equal(items[0].restoreAria, "Restore: Before “Nobody on board looks up.”");
 });
+
+test("isolated TL1107 few fixture projects real saved rows, group and nested note without changing inputs", async () => {
+  const { z68FixtureDocument } = await import("./z68-extras-fixture.mjs");
+  const document = z68FixtureDocument();
+  const before = structuredClone(document);
+  const separate = z68FixtureDocument();
+  assert.notEqual(document.projectId, separate.projectId);
+  assert.notEqual(document.id, separate.id);
+  const model = projectZ68(document);
+  assert.deepEqual(model.counts, { notes: 2, script: 5, all: 6 });
+  assert.deepEqual(model.blocks.map(block => [block.title, block.items.length]), [
+    ["Why the Signal Changes", 2], ["Following the Evidence", 1], ["Closing the Loop", 1], ["Deleted section", 1],
+  ]);
+  assert.deepEqual(model.extras.map(item => item.badge), ["VISUAL ROW", "ROW", "ROW", "2 ROWS", "ROW"]);
+  assert.match(model.blocks[1].items[0].where, /Under note/);
+  assert.equal(model.blocks[0].items[0].text, "Ferry wake · wide · 0:06");
+  assert.equal(model.blocks[3].items[0].restore, "Restore in Sorting…");
+  const params = new URLSearchParams("z11-state=stash&stash-view=script");
+  for (const role of ["producer", "editor", "viewer", "researcher", undefined]) {
+    const saved = { headerContext: { role }, head: { document } };
+    assert.equal(z68Template(saved, params), ["producer", "editor"].includes(role) ? few : null);
+  }
+  const saved = { headerContext: { role: "producer" }, head: { document } };
+  for (const viewport of sizes) {
+    const root = renderZ68(dom, viewport, saved, { section: "not-a-section" });
+    assert.equal(root.one("[data-xsec]").value, "all");
+    assert.equal(root.querySelectorAll("[data-sitem]").length, 5);
+    for (const item of root.querySelectorAll("[data-xrestore]")) {
+      assert.ok(item.hasAttribute("data-z68-unwired"));
+      assert.ok(item.fire("click").defaultPrevented);
+    }
+    assert.equal(root.querySelectorAll("[data-by]").length, 0);
+  }
+  assert.deepEqual(document, before);
+  const invalid = structuredClone(saved);
+  invalid.head.document.stash[1].rows[0].id = invalid.head.document.stash[0].rows[0].id;
+  assert.equal(z68Template(invalid, params), null);
+});
+
+test("isolated fixture provisioning requires a matching creation and saved head receipt", async () => {
+  const { provisionZ68Fixture } = await import("./z68-extras-fixture.mjs");
+  const baseProjectId = "00000000-0000-4000-8000-000000000001";
+  const digest = `sha256:${"a".repeat(64)}`;
+  const fake = (alter = value => value) => {
+    const calls = [];
+    let document;
+    return { calls, async evaluate(_fn, request) {
+      calls.push(request);
+      if (request.method === "POST") {
+        document = request.body.document;
+        assert.notEqual(document.projectId, baseProjectId);
+        assert.equal(request.body.projectId, document.projectId);
+        return { status: 201, body: { project: { projectId: document.projectId }, documentRevision: 0, documentDigest: digest, duplicateDelivery: false } };
+      }
+      assert.equal(request.pathname, `/authoring/projects/${document.projectId}/document`);
+      return alter({ status: 200, body: { projectId: document.projectId, revision: 0, digest, document: structuredClone(document) } });
+    } };
+  };
+  const page = fake();
+  const result = await provisionZ68Fixture(page, { baseProjectId });
+  assert.equal(result.saved.document.projectId, result.projectId);
+  assert.equal(page.calls.length, 2);
+  await assert.rejects(provisionZ68Fixture(fake(response => ({ ...response, status: 403 })), { baseProjectId }));
+  await assert.rejects(provisionZ68Fixture(fake(response => ({ ...response, body: { ...response.body, digest: "wrong" } })), { baseProjectId }));
+  await assert.rejects(provisionZ68Fixture(fake(response => ({ ...response, body: { ...response.body, document: { ...response.body.document, stash: [] } } })), { baseProjectId }));
+});
