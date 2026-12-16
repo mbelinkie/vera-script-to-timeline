@@ -1,7 +1,8 @@
+/* global setImmediate */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { headerModel, headerLabels } from "../../packages/project-service-host/browser/next/z10-header-model.js";
-import { renderHeader, mountHeader, headerState, headerTemplate, headerStyleStates, headerRowTips } from "../../packages/project-service-host/browser/next/z10-header.js";
+import { renderHeader, mountHeader, headerState, headerTemplate, headerStyleStates, headerRowTips, releaseHeader, headerSaveStatus } from "../../packages/project-service-host/browser/next/z10-header.js";
 
 const title = "Saved title <not markup>";
 const receipt = (headerContext) => ({ project: { title }, headerContext });
@@ -12,7 +13,7 @@ const fakeDocument = {
   createTextNode: (text) => ({ text }),
   createElementNS(namespace, tag) {
     return {
-      namespace, tag, ownerDocument: fakeDocument, attrs: {}, children: [],
+      namespace, tag, ownerDocument: fakeDocument, attrs: {}, children: [], style: {},
       setAttribute(key, value) { this.attrs[key] = value; },
       getAttribute(key) { return this.attrs[key] ?? null; },
       hasAttribute(key) { return Object.hasOwn(this.attrs, key); },
@@ -24,6 +25,14 @@ const fakeDocument = {
           value.parent = this; this.children.push(value);
         }
       },
+      insertBefore(value, before) {
+        if (value.parent) value.remove();
+        value.parent = this;
+        this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, value);
+      },
+      get textContent() { return textOf(this); },
+      set textContent(value) { this.children = []; this.append(fakeDocument.createTextNode(value)); },
+      matches(selector) { return selector.startsWith("[") && this.hasAttribute(selector.slice(1, -1)); },
       contains(node) { return descendants(this).includes(node); },
       focus() { fakeDocument.activeElement = this; },
       remove() {
@@ -192,14 +201,16 @@ test("Z10 measurement maps exact registered r3 states, not legacy or arbitrary v
     "role-viewer": "authoring-viewer", "sync-offline": "signin-unavailable-in-app",
     "sync-hold": "signin-reconnect-checking", "presence-jonah": "authoring-producer",
     "long-title": "authoring-long-name", "made-viewer": "other-demoted",
+    "role-researcher": "authoring-researcher", "long-sync-failed": "authoring-long-name",
+    "researcher-long-sync": "authoring-researcher", "authoring-gated": "authoring-not-available",
   };
   const regions = (await loadFidelityInputs()).regions.regions.filter(r => r.id.startsWith(prefix));
-  assert.equal(regions.length, 8);
+  assert.equal(regions.length, Object.keys(expected).length);
   assert.deepEqual(headerFixtureKeys, Object.keys(expected));
   for (const r of regions) {
     const fixture = r.id.slice(prefix.length), template = expected[fixture];
     assert.ok(template);
-    assert.equal(r.state, "tl1104." + template);
+    assert.equal(r.state, "tl1104." + ({ "long-sync-failed": "authoring-long-sync-failed", "researcher-long-sync": "authoring-researcher-long-sync" }[fixture] ?? template));
     assert.deepEqual(headerFixtureFor(r), { fixture, template, live: fixture === "role-producer" });
     assert.ok(stateHook.matches(r));
     const plan = stateHook.plan(r);
@@ -220,7 +231,7 @@ test("Z10 measurement maps exact registered r3 states, not legacy or arbitrary v
       assert.equal(calls.at(-1), viewport);
     }
     for (const invalid of [{ ...r, id: prefix + "unsupported" }, { ...r, id: "unrelated." + fixture },
-      { ...r, state: "s03." + fixture }, { ...r, state: "tl1104.authoring-researcher" },
+      { ...r, state: "s03." + fixture }, { ...r, state: "tl1104.unsupported" },
       { ...r, state: "tl1104." + (template === "authoring-editor" ? "authoring-viewer" : "authoring-editor") }]) {
       assert.equal(headerFixtureFor(invalid), null);
       assert.equal(stateHook.plan(invalid), null);
@@ -231,7 +242,7 @@ test("Z10 measurement maps exact registered r3 states, not legacy or arbitrary v
   }
 });
 
-test("live Z10 mount enables only the gear and reattaches it without another subscription", () => {
+test("live Z10 mount enables the gear and account and reattaches it without another subscription", () => {
   const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; },
     querySelector(selector) { return this.children[0].querySelector(selector); } };
   let resize;
@@ -247,9 +258,10 @@ test("live Z10 mount enables only the gear and reattaches it without another sub
     assert.equal(gear.attrs["aria-expanded"], "false");
     assert.equal(gear.attrs["aria-controls"], "highlight-appearance-dialog");
     for (const node of host.children[0].querySelectorAll("a,button")) {
-      if (node === gear || node.hasAttribute("data-report")) continue;
+      if (node === gear || node.hasAttribute("data-report") || node.hasAttribute("data-acct-btn")) continue;
       assert.equal(node.attrs["aria-disabled"], "true");
     }
+    assert.equal(find(host.children[0], "data-acct-btn").attrs["aria-disabled"], undefined);
     assert.equal(subscribed, 1);
   };
   check(); media.matches = true; resize(); check();
@@ -306,4 +318,254 @@ test("open Highlight appearance panel and focused control survive resize and scr
   assert.equal(fakeDocument.activeElement, other);
   cleanup();
   fakeDocument.activeElement = null;
+});
+
+test("explicit gated presentation selects neither mode as drawn; live receipts cannot opt in", () => {
+  const gated = { ...producer, authoringUnavailable: true };
+  assert.equal(headerState(gated), "authoring-not-available");
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const row = renderHeader(fakeDocument, viewport, gated);
+    const research = row.querySelector('[data-mode="research"]');
+    const authoring = row.querySelector('[data-mode="authoring"]');
+    assert.notEqual(research.attrs["aria-current"], "page");
+    assert.notEqual(authoring.attrs["aria-current"], "page");
+    assert.equal(authoring.attrs["aria-disabled"], "true");
+    assert.equal(authoring.attrs.href, undefined);
+    assert.equal(authoring.attrs.tabindex, "0");
+    assert.equal(authoring.attrs["data-authoring-unavailable"], "1");
+  }
+  assert.equal(headerState(headerModel({ ...receipt({ role: "producer", authoringUnavailable: true }), authoringUnavailable: true })), "authoring-producer");
+});
+
+test("account and gated tooltip measurement hooks accept only approved tuples", async () => {
+  const { stateHook: account } = await import("./z10-account.measure-state.mjs");
+  const { stateHook: tips } = await import("./z10-row1-tips.measure-state.mjs");
+  const { loadFidelityInputs } = await import("../visual-fidelity.mjs");
+  const regions = (await loadFidelityInputs()).regions.regions;
+  for (const [id, hook] of [["s03.dfz-z10.account-menu.default", account],
+    ["s03.dfz-z10.na-tip.authoring", tips]]) {
+    const region = regions.find(r => r.id === id);
+    assert.equal(region.status, "pending");
+    assert.ok(hook.matches(region));
+    assert.ok(hook.plan(region));
+    assert.equal(hook.plan({ ...region, id: "unrelated" }), null);
+    assert.equal(hook.plan({ ...region, state: "tl1104.unsupported" }), null);
+  }
+});
+
+
+// Direct request-port regression, no browser or real session required.
+test("account sign-out request rejects redirect and duplicate or stale completion", async () => {
+  const { createAccountController } = await import("../../packages/project-service-host/browser/next/z10-account.js");
+  const proof = { "X-VERA-Authoring": "1", "X-VERA-CSRF": "fake-csrf" };
+  let saved = { ...receipt({ mode: "account", role: "viewer" }), requestHeaders: proof };
+  const navigations = [], requests = [];
+  const controller = createAccountController({ document: fakeDocument, receipt: () => saved,
+    request: (path, options) => new Promise(resolve => requests.push({ path, options, resolve })),
+    navigate: path => navigations.push(path) });
+  const row = renderHeader(fakeDocument, "1280x800", headerModel(saved));
+  const wrap = row.querySelector('[data-popwrap="acct"]');
+  controller.attach(wrap, "1280x800");
+  const click = wrap.listeners.get("click");
+  const press = selector => click({ target: { closest: s => s === selector ? {} : null } });
+  const trigger = "[data-acct-btn]", signout = "[data-acct-signout]";
+  const settle = async (request, response) => { request.resolve(response); await new Promise(resolve => setImmediate(resolve)); };
+  try {
+    press(signout); assert.equal(requests.length, 0, "closed menu refuses activation");
+    press(trigger);
+    saved = { ...saved, requestHeaders: {} };
+    press(signout); assert.equal(requests.length, 0, "receipt rechecked on activation");
+    saved = { ...saved, requestHeaders: { ...proof, "X-Untrusted": "not forwarded" } };
+    press(signout); press(signout);
+    assert.equal(requests.length, 1, "single-flight even when events are dispatched");
+    const { path, options } = requests[0];
+    assert.equal(path, "/authoring/account/sign-out");
+    assert.equal(options.method, "POST");
+    assert.deepEqual(options.headers, proof);
+    assert.equal(options.credentials, "same-origin");
+    assert.equal(options.cache, "no-store");
+    assert.equal(options.redirect, "error");
+    await settle(requests[0], { ok: true, redirected: true });
+    assert.deepEqual(navigations, [], "even a successful redirected response must not navigate");
+    assert.ok(wrap.querySelector("[data-acct-error]"));
+    press(signout);
+    await settle(requests[1], { ok: false, redirected: false });
+    assert.deepEqual(navigations, [], "failed response must not navigate");
+    press(signout);
+    await settle(requests[2], { ok: true, redirected: false });
+    assert.deepEqual(navigations, ["/"]);
+    press(trigger); press(signout);
+    assert.equal(requests.length, 3, "successful session cannot sign out twice");
+  } finally { controller.dispose(); }
+  const replacement = createAccountController({ document: fakeDocument, receipt: () => saved,
+    request: (path, options) => new Promise(resolve => requests.push({ path, options, resolve })),
+    navigate: path => navigations.push(path) });
+  replacement.attach(wrap, "1280x800");
+  const activate = wrap.listeners.get("click");
+  activate({ target: { closest: s => s === trigger ? {} : null } });
+  activate({ target: { closest: s => s === signout ? {} : null } });
+  assert.equal(requests.length, 4);
+  replacement.dispose();
+  assert.equal(requests[3].options.signal.aborted, true);
+  await settle(requests[3], { ok: true, redirected: false });
+  assert.deepEqual(navigations, ["/"], "disposed mount ignores late successful response");
+  fakeDocument.activeElement = null;
+});
+
+test("gated Authoring activation prevents only click Enter and Space", async () => {
+  const { wireRowTips } = await import("../../packages/project-service-host/browser/next/z10-row1-tips.js");
+  const row = renderHeader(fakeDocument, "1280x800", { ...producer, authoringUnavailable: true });
+  const cleanup = wireRowTips({ document: fakeDocument, host: row, row, viewport: "1280x800" });
+  try {
+    for (const gated of [true, false]) for (const key of [undefined, "Enter", " ", "Tab"]) {
+      let prevented = 0;
+      const event = { key, target: { closest: selector => gated && selector === "[data-authoring-unavailable]" ? {} : null },
+        preventDefault: () => prevented++ };
+      row.listeners.get(key === undefined ? "click" : "keydown")(event);
+      assert.equal(prevented, gated && key !== "Tab" ? 1 : 0);
+    }
+  } finally { cleanup(); }
+});
+
+test("live Z10 status updates in place, retries only the current writable failure and survives resize", async () => {
+  const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; },
+    querySelector(selector) { return this.children[0].querySelector(selector); } };
+  let resize, subscriptions = 0, subscriber, calls = 0;
+  let state = { save: "saved", writable: true };
+  const media = { matches: false, addEventListener(_name, fn) { resize = fn; },
+    removeEventListener() { resize = undefined; } };
+  const update = (save, writable = true) => { state = { save, writable }; subscriber?.(state); };
+  const edits = {
+    state: () => state,
+    subscribe(fn) { subscriptions++; subscriber = fn; return () => { subscriptions--; subscriber = undefined; }; },
+    retrySave() { calls++; update("saving"); return Promise.resolve(); },
+  };
+  const cleanup = mountHeader(host, receipt({ mode: "local", role: "producer" }), media, undefined, undefined, edits);
+  const row = host.children[0];
+  const status = find(row, "data-sync");
+  const retry = () => find(host.children[0], "data-sync-retry");
+  const report = find(row, "data-report");
+  report.focus();
+  assert.equal(subscriptions, 1);
+  assert.equal(textOf(status), "Saved");
+  update("saving");
+  assert.equal(textOf(status), "Saving…");
+  assert.equal(retry(), undefined);
+  update("failed");
+  assert.equal(textOf(status), "Sync failed");
+  assert.equal(status.attrs["role"], "status");
+  assert.equal(host.children[0], row);
+  assert.equal(fakeDocument.activeElement, report);
+  assert.equal(find(row, "data-pres"), undefined);
+  const failed = retry();
+  assert.equal(failed.tag, "button");
+  assert.equal(failed.attrs.type, "button");
+  assert.equal(failed.attrs["aria-disabled"], undefined);
+  assert.equal(textOf(failed), "Try again");
+  const activate = failed.listeners.get("click");
+  update("failed");
+  assert.equal(retry(), failed, "unchanged notification does not replace the retry");
+  failed.focus();
+  await activate();
+  await activate();
+  assert.equal(calls, 1);
+  assert.equal(retry(), undefined);
+  assert.equal(textOf(status), "Saving…");
+  assert.equal(fakeDocument.activeElement, status, "keyboard focus stays at the status while retrying");
+  assert.equal(status.attrs.tabindex, "-1");
+  update("failed");
+  assert.equal(fakeDocument.activeElement, retry(), "failed retry returns focus to the new retry button");
+  retry().focus();
+  update("saving");
+  report.focus();
+  update("failed");
+  assert.equal(fakeDocument.activeElement, report, "retry notifications do not steal focus elsewhere");
+  media.matches = true; resize();
+  assert.equal(subscriptions, 1);
+  assert.equal(host.children[0].attrs["data-df-variant"], "1024x768");
+  const compact = retry();
+  assert.equal(compact.attrs["data-df-variant"], "1024x768");
+  await activate();
+  assert.equal(calls, 1, "detached button cannot retry");
+  const compactActivate = compact.listeners.get("click");
+  update("conflict");
+  assert.equal(retry(), undefined);
+  await compactActivate();
+  update("uncertain");
+  assert.equal(retry(), undefined);
+  update("failed", false);
+  assert.equal(retry(), undefined);
+  assert.equal(calls, 1);
+  update("failed");
+  const live = headerSaveStatus(host);
+  const beforeFixture = retry().listeners.get("click");
+  live.detach();
+  const synthetic = renderHeader(fakeDocument, "1024x768", { ...producer, saveStatus: "Sync failed" });
+  host.replaceChildren(synthetic);
+  update("saving"); update("failed");
+  assert.equal(retry(), undefined, "fixture never acquires live behavior");
+  await beforeFixture();
+  assert.equal(calls, 1);
+  const restored = renderHeader(fakeDocument, "1024x768", producer);
+  host.replaceChildren(restored);
+  live.attach(restored, "1024x768");
+  assert.equal(subscriptions, 1);
+  await retry().listeners.get("click")();
+  assert.equal(calls, 2);
+  update("saved");
+  assert.equal(textOf(find(host.children[0], "data-sync")), "Saved");
+  assert.equal(retry(), undefined);
+  update("failed");
+  const disposed = retry().listeners.get("click");
+  cleanup(); releaseHeader(host);
+  assert.equal(subscriptions, 0);
+  assert.equal(resize, undefined);
+  await disposed();
+  assert.equal(calls, 2);
+  fakeDocument.activeElement = null;
+});
+
+test("Z10 receipt-only and synthetic rows never expose a live retry", () => {
+  const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; },
+    querySelector(selector) { return this.children[0].querySelector(selector); } };
+  const media = { matches: false, addEventListener() {}, removeEventListener() {} };
+  const edits = { state: () => ({ save: "failed", writable: true }),
+    subscribe: () => assert.fail("read-only/account mounts cannot subscribe"),
+    retrySave: () => assert.fail("read-only/account mounts cannot retry") };
+  for (const context of [{ mode: "account", role: "editor" }, { mode: "local", role: "viewer" }]) {
+    const cleanup = mountHeader(host, receipt(context), media, undefined, undefined, edits);
+    assert.equal(find(host.children[0], "data-sync-retry"), undefined);
+    cleanup(); releaseHeader(host);
+  }
+  const synthetic = renderHeader(fakeDocument, "1280x800", { ...producer, saveStatus: "Sync failed" });
+  assert.equal(find(synthetic, "data-sync-retry"), undefined);
+});
+
+test("Z10 retry rechecks authority at click time and coalesces an unresolved activation", async () => {
+  const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; },
+    querySelector(selector) { return this.children[0].querySelector(selector); } };
+  const media = { matches: false, addEventListener() {}, removeEventListener() {} };
+  let state = { save: "failed", writable: true }, calls = 0;
+  const pending = Promise.withResolvers();
+  const edits = { state: () => state, subscribe: () => () => {},
+    retrySave() { calls++; return pending.promise; } };
+  const cleanup = mountHeader(host, receipt({ mode: "local", role: "producer" }), media, undefined, undefined, edits);
+  try {
+    const activate = find(host.children[0], "data-sync-retry").listeners.get("click");
+    // No notification has arrived: the visible control is stale.
+    state = { save: "failed", writable: false };
+    const stale = activate();
+    assert.equal(calls, 0);
+    await stale;
+    state = { save: "failed", writable: true };
+    const first = activate();
+    const duplicate = activate();
+    assert.equal(calls, 1);
+    pending.resolve();
+    await Promise.all([first, duplicate]);
+  } finally {
+    pending.resolve();
+    cleanup();
+    releaseHeader(host);
+  }
 });

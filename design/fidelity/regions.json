@@ -2689,6 +2689,222 @@
       "note": "DFZ Z10 read-only draft; seeded /next/ independent capture, explicit synthetic state fixtures for non-live variants."
     },
     {
+      "id": "s03.dfz-z10.header-row1.role-researcher",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.authoring-researcher",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topline1]"
+      },
+      "note": "DF-10 synthetic presentation only; no rollout, role, presence or sync capability is granted."
+    },
+    {
+      "id": "s03.dfz-z10.header-row1.long-sync-failed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.authoring-long-sync-failed",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topline1]"
+      },
+      "note": "DF-10 synthetic presentation only; no rollout, role, presence or sync capability is granted."
+    },
+    {
+      "id": "s03.dfz-z10.header-row1.researcher-long-sync",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.authoring-researcher-long-sync",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topline1]"
+      },
+      "note": "DF-10 synthetic presentation only; no rollout, role, presence or sync capability is granted."
+    },
+    {
+      "id": "s03.dfz-z10.header-row1.authoring-gated",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.authoring-not-available",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topline1]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topline1]"
+      },
+      "note": "DF-10 synthetic presentation only; no rollout, role, presence or sync capability is granted."
+    },
+    {
+      "id": "s03.dfz-z10.save-status.saved",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.authoring-producer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topstatus] > :has(> [data-sync])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topstatus] > :has(> [data-sync])"
+      },
+      "note": "DF-61: Acknowledged writer; Saved versus approved Synced wording remains a pending difference."
+    },
+    {
+      "id": "s03.dfz-z10.save-status.held",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.sync-hold",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "span:has(> [data-r32sync])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topstatus] > :has(> [data-sync])"
+      },
+      "note": "DF-61: Cross-reference: r36 held-save status only, not TL1104 account revalidation or the superseded row layout."
+    },
+    {
+      "id": "s03.dfz-z10.save-status.failed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.authoring-sync-failed",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topstatus] > :has(> [data-sync])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topstatus] > :has(> [data-sync])"
+      },
+      "note": "DF-61: Plain failure status; synthetic presentation only in generic GET-only gate."
+    },
+    {
+      "id": "s03.dfz-z10.save-status.retry",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.authoring-sync-failed",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-sync-retry]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-sync-retry]"
+      },
+      "note": "DF-61: Inert lifted retry presentation in generic GET-only gate; real retry exercised by Z50 copy acceptance."
+    },
+    {
+      "id": "s03.dfz-z10.account-menu.default",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.account-menu",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-pop=\"acct\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-pop=\"acct\"]"
+      },
+      "note": "DF-10 synthetic Account popup presentation; no live account or sign-out request."
+    },
+    {
       "id": "s03.dfz-z10.report-tip.default",
       "kind": "region",
       "status": "pending",
@@ -2857,7 +3073,7 @@
       "note": "DF-10 (#1138) the gear's Project settings tooltip on the live seeded header (hover)."
     },
     {
-      "id": "s03.dfz-z10.na-tip.research",
+      "id": "s03.dfz-z10.na-tip.authoring",
       "kind": "region",
       "status": "pending",
       "authority": "tl1104-shell-r3",
@@ -2878,7 +3094,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-z10-header #na-tip"
       },
-      "note": "DF-10 (#1138) r3's Not available yet tooltip, hung from the mode switch; /next/ shows it on hover or focus of Research, which is not wired yet."
+      "note": "DF-10 (#1138) r3's Not available yet tooltip on the explicit synthetic gated Authoring segment."
     },
     {
       "id": "s03.dfz-z20-section.default",
@@ -3094,6 +3310,30 @@
         "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
       "note": "Full representative saved prose, including camera/cutaway/return. Pending on the Producer (#1142): saved spacing is kept (pre-wrap, r36 collapses it), and whether DF-22's accepted visible estimated-start bracket and inert bracket marks also apply here, where the bracket moves every line after it and makes the paragraph 387x209 instead of r36's 387x183 at 1024x768."
+    },
+    {
+      "id": "s03.dfz-z21-prose.role-viewer",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.role-viewer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-occ][data-logical=\"nrq30\"] [data-prose]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
+      },
+      "note": "Full representative saved prose in the real read-only Viewer account, using the default prose template. Pending on the same two Producer decisions (#1142): saved spacing and visible estimated-start bracket/inert marks. Measured on PR #1651 (CI head 0f76541d, Design fidelity job): 1024x768 paragraph box 387x183 vs r36 387x209, 114 structure differences; 1280x800 11186 px changed, 109 structure differences (editor default region: 10794 px, 100). Differences, both sizes: the app draws an opening overlay bracket before the first word where the design Viewer shows only the closing one; line wrapping shifts from that bracket and kept spacing; paragraph cursor is auto (design text) and white-space is pre-wrap (design normal); run and span widths differ by a few px and following boxes move; the first bracket element is a span, not a button, with a different aria-label; the closing bracket number is Inter 14.5px/400, dark grey, left aligned, line-height 26.1px (design: monospace 13.5px/600, blue rgb(36,79,105), centred, line-height 13.5px). These share the editor region causes and go to the polish list, not a block. Do not lock or add exceptions until the two Producer decisions land."
     },
     {
       "id": "s03.dfz-z35-return.default",
@@ -3984,7 +4224,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-block=\"1c101240-9434-5ef3-93ec-34b36bcfc578\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])"
       },
-      "note": "Viewer reference shape; no query may impersonate an authorized viewer. Explicitly unreachable in the enrolled default seed."
+      "note": "Viewer reference shape; requires the separate enrolled account with actual Viewer membership and the same first saved still occurrence. Unreachable in the enrolled default seed; both-size evidence pending."
     },
     {
       "id": "s03.dfz-z32-unpicked.default",

@@ -8,6 +8,7 @@
 // starts a new row (split_row, join_rows, create_row), and Redo and Undo through
 // an older action follow r36's undoThrough and redo.
 
+import { savedPlacementCommand } from "../stash-actions.js";
 import { presentationReadBody, matchesPresentationProjection, toggleBody, authoredBody } from "./youtube-presentation-model.js";
 
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
@@ -53,10 +54,13 @@ function presentationOf(doc, card) {
 import { captureSelection, selectionAction } from "./z51-selection-model.js";
 
 const typingWindowMs = 1000;
+const saveRetryMs = 1000;
 // Tokens must not collide even if a different writer is attached in this page.
 let historyEpoch = 0;
 const failedSave = "Couldn’t save the script. Your unsaved changes are still here.";
 const conflictSave = "A newer script was saved elsewhere. Your unsaved changes are still here. Reload to see it.";
+const uncertainPlacement = "The Stash save outcome is unknown. Reload the saved script before editing again.";
+const savedDigest = /^sha256:[0-9a-f]{64}$/u;
 
 // Diff two texts, widened to whole UTF-16 scalars (classic narration-editor changedRange).
 export function textEdit(before, after) {
@@ -111,27 +115,34 @@ function gapBeside(blocks, rowId, after) {
 }
 
 export function createScriptWriter({ projectId, head, headers, request = fetch, onChange = () => {},
-  now = () => Date.now(), newId = () => crypto.randomUUID() }) {
+  now = () => Date.now(), newId = () => crypto.randomUUID(),
+  scheduleRetry = fn => setTimeout(fn, saveRetryMs), cancelRetry = id => clearTimeout(id) }) {
   let document = head.document, revision = head.revision, digest = head.digest;
-  let queue = Promise.resolve(), pending, nonTypingGeneration = 0;
+  let queue = Promise.resolve(), pending, queued = 0, nonTypingGeneration = 0;
+  let sortingOwner = null;
   const queuedEdits = new Map();
   let saving = null, dirty = false, failure = null, refusal = "", trustedPending = false;
-  let group = null, undoEpoch = ++historyEpoch;
+  let group = null, placementPending = false, undoEpoch = ++historyEpoch;
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
+  let retryTimer = null, retryUsed = false, disposed = false;
   const undo = [], redo = [];
   const send = (path, method, body, signal, timeout = 12_000) => request(path, {
     method, credentials: "same-origin", cache: "no-store", redirect: "error",
     headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body),
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
   });
+  const blocked = () => disposed || failure === "conflict" || failure === "uncertain";
+  const blockedMessage = () => failure === "uncertain" ? uncertainPlacement
+    : failure === "conflict" ? refusal || conflictSave : "The script editor has closed.";
   const read = () => ({
     document, revision, digest, undoEpoch, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
-    save: failure ?? (saving || dirty || pending || trustedPending ? "saving" : "saved"),
-    message: failure === "conflict" ? refusal || conflictSave : failure === "failed" ? failedSave : refusal,
-    writable: failure !== "conflict",
+    save: failure ?? (queued || saving || dirty || pending || trustedPending || placementPending ? "saving" : "saved"),
+    message: failure === "conflict" || failure === "uncertain" ? blockedMessage() : failure === "failed" ? failedSave : refusal,
+    writable: !blocked() && !sortingOwner,
   });
   const changed = () => onChange(read());
   const apply = async (current, command, extra = {}) => {
+    if (disposed) throw new Error("The script editor has closed.");
     const response = await send("/authoring/command", "POST", { document: current, command, ...extra });
     const result = await response.json();
     if (!response.ok || !result?.ok || result.document?.projectId !== projectId) throw new Error(result?.diagnostics?.[0]?.message);
@@ -148,9 +159,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   // Undo and Redo both swap the current document for a saved one and push it the other way.
   const swap = (from, to, index) => {
     const entry = from[index];
+    // A multi-action Undo returns to the picked snapshot; Redo returns to the
+    // most recent snapshot, with its directional focus if one was supplied.
+    const reverseFocus = from.at(-1).reverseFocus ?? entry.focus;
     from.splice(index);
     historyChanged();
-    to.push({ document, label: entry.label, focus: entry.focus });
+    to.push({ document, label: entry.label, focus: reverseFocus, reverseFocus: entry.focus });
     document = preservePresentation(entry.document, document);
     group = null;
     dirty = true;
@@ -159,26 +173,52 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   };
   const blockOf = (id) => document.activeDraft.blocks.find(block => block.id === id);
 
+  function clearRetry() {
+    if (retryTimer !== null) cancelRetry(retryTimer);
+    retryTimer = null;
+  }
+  function retryLater() {
+    if (disposed || retryUsed || !pending || failure !== "failed") return;
+    retryUsed = true;
+    const mutation = pending;
+    retryTimer = scheduleRetry(() => {
+      retryTimer = null;
+      if (!disposed && pending === mutation && failure === "failed") void save();
+    });
+  }
   function save() {
-    if (saving || failure === "conflict" || (!dirty && !pending)) return saving ?? Promise.resolve();
+    if (saving || blocked() || (!dirty && !pending)) return saving ?? Promise.resolve();
+    clearRetry();
     if (!pending) {
       pending = { expectedRevision: revision, clientMutationId: newId(), document };
       dirty = false;
+      retryUsed = false;
     }
+    // Both an explicit retry and a subsequent edit can restart a failed PUT.
+    // Keep its pending mutation intact, but report saving while it is in flight.
+    if (failure === "failed") failure = null;
     saving = (async () => {
+      let retryable = false;
       try {
         const response = await send(`/authoring/projects/${projectId}/document`, "PUT", pending);
         if (response.status === 409) { failure = "conflict"; return; }
         const receipt = response.ok ? await response.json() : null;
-        if (!Number.isSafeInteger(receipt?.revision) || typeof receipt.digest !== "string") { failure = "failed"; return; }
+        if (!Number.isSafeInteger(receipt?.revision) || typeof receipt.digest !== "string") {
+          failure = "failed";
+          // A lost/malformed success receipt or transient server response can be ambiguous.
+          retryable = response.ok || response.status === 408 || response.status === 429 || response.status >= 500;
+          return;
+        }
         revision = receipt.revision;
         digest = receipt.digest;
         pending = undefined;
         failure = null;
       } catch {
         failure = "failed";
+        retryable = true;
       } finally {
         saving = null;
+        if (retryable) retryLater();
         changed();
       }
       if (dirty && !failure) await save();
@@ -188,9 +228,17 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   }
 
   const run = (task, isEdit = false) => {
+    if (sortingOwner) return Promise.resolve({ ok: false, message: "Return to the script before editing." });
     if (!isEdit) nonTypingGeneration++;
-    const result = queue.then(task);
+    // A command can still be applying after the preceding PUT finishes.
+    // Do not announce a saved revision until the entire command queue drains.
+    queued += 1;
+    const result = queue.then(task).finally(() => {
+      queued -= 1;
+      changed();
+    });
     queue = result.catch(() => undefined);
+    changed();
     return result;
   };
 
@@ -310,6 +358,38 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   return {
     read,
     presentationHistoryFor,
+    // The trial owns the saved writer for the entire Sorting page, including
+    // its read-only acceptance preview. Acquire only an idle, durable basis.
+    acquireSorting(basis) {
+      if (sortingOwner || queued || saving || dirty || pending || failure ||
+          basis.revision !== revision || basis.digest !== digest ||
+          basis.document?.id !== document.id || basis.document?.projectId !== projectId) return null;
+      const token = {};
+      sortingOwner = token;
+      group = null;
+      const current = () => sortingOwner === token;
+      changed();
+      return {
+        current,
+        adopt(saved) {
+          if (!current() || revision !== basis.revision || digest !== basis.digest) return false;
+          undo.push({ document, label: "Sort rows", focus: null });
+          historyChanged();
+          redo.length = 0;
+          document = saved.document;
+          revision = saved.revision;
+          digest = saved.digest;
+          refusal = "";
+          changed();
+          return true;
+        },
+        release() {
+          if (!current()) return;
+          sortingOwner = null;
+          changed();
+        },
+      };
+    },
     async presentation(card, signal) {
       // Wait for the queue, then release it during the read. A late read must
       // match the still-acknowledged basis and not outlive its panel.
@@ -402,10 +482,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         refusal = "";
         const block = blockOf(rowId);
         const edit = textEdit(before, after);
-        // edit_narration_text takes only active ordinary narration rows.
+        // The model can also restore a cleared narration identity, but never a
+        // genuine visual-only row. The host still owns timing/audio eligibility.
         const typable = block?.type === "narration" && block.state === "active" && block.plainDirection !== true;
-        if (failure === "conflict" || !typable || block.text !== before || !edit) {
-          return { ok: false, message: failure === "conflict" ? refusal || conflictSave : "This text changed before the edit was saved." };
+        const cleared = block?.type === "visual_only" && !!block.clearedNarration;
+        if (blocked() || !(typable || cleared) || (cleared ? "" : block.text) !== before || !edit) {
+          return { ok: false, message: blocked() ? blockedMessage() : "This text changed before the edit was saved." };
         }
         const command = { kind: "edit_narration_text", rowId, ...edit, editId: newId() };
         let next;
@@ -423,15 +505,15 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           : typing && !edit.insertedText && edit.endOffset - edit.startOffset <= 2 ? "delete" : null;
         const adjacent = kind === "insert" ? group?.end === edit.startOffset
           : group?.start === edit.startOffset || group?.start === edit.endOffset;
-        const merge = !!(kind && group && group.kind === kind && group.rowId === rowId && adjacent && at - group.at <= typingWindowMs);
+        const merge = !!(!cleared && next.activeDraft.blocks.find(item => item.id === rowId)?.type === "narration" && kind && group && group.kind === kind && group.rowId === rowId && adjacent && at - group.at <= typingWindowMs);
         // r36's labels: a paragraph break on its own is named as one.
         const removed = before.slice(edit.startOffset, edit.endOffset);
         const label = edit.insertedText === "\n" && !removed ? "Paragraph break"
           : removed === "\n" && !edit.insertedText ? "Remove paragraph break" : "Edit narration";
         if (merge) { historyChanged(); document = next; dirty = true; void save(); }
         else commit({ document, label, focus: { rowId, offset: edit.startOffset } }, next);
-        group = kind ? { kind, rowId, start: edit.startOffset, end: edit.startOffset + edit.insertedText.length, at } : null;
         const row = blockOf(rowId);
+        group = kind && !cleared && row.type === "narration" ? { kind, rowId, start: edit.startOffset, end: edit.startOffset + edit.insertedText.length, at } : null;
         return { ok: true, row, caret: Math.min(edit.startOffset + edit.insertedText.length, row.text?.length ?? 0) };
       }, true);
       const record = { after, result, generation: nonTypingGeneration };
@@ -446,7 +528,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * changes. Never form an actionable menu from uncommitted token identities.
      */
     captureSelection(target) {
-      if (!target || failure === "conflict") return Promise.resolve(null);
+      if (!target || sortingOwner || blocked()) return Promise.resolve(null);
       const copy = { rowId: target.rowId, text: target.text, selection: { ...target.selection } };
       const edit = queuedEdits.get(copy.rowId);
       if (!edit) return Promise.resolve(captureSelection(document, copy));
@@ -467,8 +549,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         group = null;
         refusal = "";
         const before = document, row = blockOf(rowId), top = undo.at(-1);
-        if (failure === "conflict") return { ok: false, message: conflictSave };
-        if (row?.type !== "narration") return { ok: false, message: "This row changed before the edit was saved." };
+        if (blocked()) return { ok: false, message: blockedMessage() };
+        if (row?.type !== "narration" || row.state !== "active" || row.plainDirection === true) return { ok: false, message: "This row changed before the edit was saved." };
         // r36 decision 124: Backspace straight after a Tab split puts the row back exactly.
         if (intent.kind === "join" && top?.split?.rowId === rowId && top.split.after === document) {
           undo.pop();
@@ -540,11 +622,11 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * One whole-row action from a menu (DF-57's Stash): the model's own command,
      * saved as one Undo step named `label`. Undo returns focus to `focus`.
      */
-    action(command, label, focus) {
+    action(command, label, focus, reverseFocus) {
       return run(async () => {
         group = null;
         refusal = "";
-        if (failure === "conflict") return { ok: false, message: conflictSave };
+        if (blocked()) return { ok: false, message: blockedMessage() };
         let next;
         try {
           next = await apply(document, command);
@@ -553,9 +635,84 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           changed();
           return { ok: false, message: refusal };
         }
-        commit({ document, label, focus }, next);
+        commit({ document, label, focus, reverseFocus }, next);
         changed();
         return { ok: true, undoToken: undoEpoch };
+      });
+    },
+    /**
+     * DF-57: return or copy saved material through the durable Extras endpoint.
+     * Resolve the chooser's intent only inside this same queue; never PUT a
+     * preview or retry an uncertain POST with a different ID.
+     */
+    placement(intent, label, { undoFocus = null, redoFocus = null } = {}) {
+      if (placementPending || blocked()) return Promise.resolve({ ok: false, message: blocked() ?
+        blockedMessage() : "A Stash action is already saving." });
+      placementPending = true;
+      const result = run(async () => {
+        group = null;
+        refusal = "";
+        const refuse = message => {
+          refusal = message;
+          return { ok: false, message };
+        };
+        // Do not await settled(): it waits on this very queued task.
+        while (saving) await saving;
+        if (blocked()) return { ok: false, message: blockedMessage() };
+        if (failure || dirty || pending || !Number.isSafeInteger(revision) || revision < 0 || typeof digest !== "string" || !savedDigest.test(digest)) {
+          return refuse("Finish saving the script before using Stash.");
+        }
+        const prior = document, basisRevision = revision, basisDigest = digest;
+        let operation;
+        try {
+          operation = savedPlacementCommand(prior, intent);
+        } catch (error) {
+          return refuse(error.message || "Choose the Stash material again.");
+        }
+        const body = { expectedRevision: basisRevision, clientMutationId: newId(), operation };
+        const path = `/authoring/projects/${projectId}/document`;
+        const uncertain = () => {
+          failure = "uncertain";
+          return { ok: false, message: uncertainPlacement };
+        };
+        try {
+          const response = await send(path + "/extras-operations", "POST", body);
+          if (response.status === 409) {
+            failure = "conflict";
+            return { ok: false, message: conflictSave };
+          }
+          if ([400, 401, 403, 404, 422].includes(response.status) && !response.ok) {
+            const error = await response.json().catch(() => null);
+            return refuse(error?.diagnostics?.[0]?.message || error?.message || (error?.operationCode ? "The saved Stash action was refused (" + error.operationCode + "). Choose again." : "The saved Stash action was refused. Choose again."));
+          }
+          if (!response.ok) return uncertain();
+          const receipt = await response.json();
+          if (receipt?.projectId !== projectId || receipt.clientMutationId !== body.clientMutationId ||
+              receipt.revision !== basisRevision + 1 || typeof receipt.digest !== "string" || !savedDigest.test(receipt.digest)) return uncertain();
+          const readback = await send(path, "GET");
+          if (!readback.ok) return uncertain();
+          const saved = await readback.json();
+          if (document !== prior || revision !== basisRevision || digest !== basisDigest ||
+              saving || dirty || pending || saved?.projectId !== projectId || saved.document?.projectId !== projectId ||
+              saved.document.id !== prior.id || saved.document.schemaVersion !== "script-document/v2" ||
+              !Array.isArray(saved.document.activeDraft?.blocks) || !Array.isArray(saved.document.activeDraft?.supportingItems) ||
+              saved.revision !== receipt.revision || saved.digest !== receipt.digest) {
+            return uncertain();
+          }
+          undo.push({ document: prior, label, focus: undoFocus, reverseFocus: redoFocus });
+          redo.length = 0;
+          document = saved.document;
+          revision = saved.revision;
+          digest = saved.digest;
+          return { ok: true, document, focus: redoFocus };
+        } catch {
+          return uncertain();
+        }
+      });
+      changed();
+      return result.finally(() => {
+        placementPending = false;
+        changed();
       });
     },
     /**
@@ -573,7 +730,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return run(async () => {
         group = null;
         refusal = "";
-        if (failure === "conflict") return { ok: false, message: conflictSave };
+        if (blocked()) return { ok: false, message: blockedMessage() };
         if (selected || command?.kind === "add_visual_on_selection") {
           const picked = selected && snapshot?.rowId === rowId ? selectionAction(type, document, snapshot, newId) : null;
           if (!picked) {
@@ -608,7 +765,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         if (presentationCard && !presentationHistoryFor(presentationCard, "undo", steps))
           return refuse("Presentation history changed. Try Undo again.");
         const index = undo.length - steps;
-        if (index < 0 || steps < 1 || failure === "conflict") return { ok: false };
+        if (index < 0 || steps < 1 || blocked()) return { ok: false };
         // r36 undoThrough: one Redo step returns to now, named for the action picked.
         if (!undo.slice(index).some(entry => entry.presentation)) return swap(undo, redo, index);
         let result;
@@ -629,7 +786,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     // A receipt targets only the action that was newest when it was issued.
     undoAction(token) {
       return run(async () => {
-        if (!Number.isSafeInteger(token) || token !== undoEpoch || !undo.length || failure === "conflict") return { ok: false };
+        if (!Number.isSafeInteger(token) || token !== undoEpoch || !undo.length || blocked()) return { ok: false };
         return historyStep(undo, redo);
       });
     },
@@ -637,7 +794,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       return run(async () => {
         if (presentationCard && !presentationHistoryFor(presentationCard, "redo"))
           return refuse("Presentation history changed. Try Redo again.");
-        if (!redo.length || failure === "conflict") return { ok: false };
+        if (!redo.length || blocked()) return { ok: false };
         const batch = redo.at(-1).batch;
         if (!batch) return historyStep(redo, undo);
         const label = redo.pop().label;
@@ -658,10 +815,10 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     /** A typing boundary (focus left the row, or the caret moved by hand). */
     boundary() { group = null; },
     retry() {
-      if (failure !== "failed") return Promise.resolve();
-      failure = null;
+      if (disposed || sortingOwner || failure !== "failed") return Promise.resolve();
       return save();
     },
+    dispose() { disposed = true; clearRetry(); },
     /** Resolves once every queued edit has run and no save is in flight. */
     async settled() {
       for (;;) {
