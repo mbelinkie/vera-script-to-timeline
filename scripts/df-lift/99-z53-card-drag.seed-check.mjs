@@ -1,6 +1,7 @@
 /* global document, NodeFilter */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { blankNarrationRow } from "../seed-design-script.mjs";
 import { savedLibraryUses } from "../../packages/project-service-host/browser/next/z41-library-data.js";
 
 const ready = '#next-frame[data-state="ready"]';
@@ -37,7 +38,37 @@ async function originPoint(locator) {
     throw Error("No visible drag origin in real card " + node.outerHTML.slice(0, 150));
   });
 }
+// A scroll event cancels a drag, and the page scroller may scroll smoothly: wait until it stops.
+const settle = next => next.evaluate(() => new Promise(done => {
+  const scroller = document.getElementById("next-page-scroller");
+  let last = scroller?.scrollTop, still = 0;
+  const frame = () => {
+    const now = scroller?.scrollTop;
+    still = now === last ? still + 1 : 0;
+    last = now;
+    if (still >= 12) done(); else globalThis.requestAnimationFrame(frame);
+  };
+  globalThis.requestAnimationFrame(frame);
+}));
 async function drag(next, source, point, { cancel = false, feedback = "[data-z53-line]" } = {}) {
+  // Any scroll cancels a drag, and holding the button near the scroller's top edge makes Chrome autoscroll, so
+  // callers centre the destination. The script ends at the scroller's bottom, so a layout change of a few pixels
+  // (hover controls, the dragged card's outline) can clamp the scroll position; leave room below the script.
+  await next.evaluate(() => {
+    const scroller = document.getElementById("next-page-scroller");
+    if (!scroller.querySelector("[data-z53-check-spacer]")) {
+      const spacer = document.createElement("div");
+      spacer.setAttribute("data-z53-check-spacer", "");
+      spacer.style.cssText = "height:600px;flex:none";
+      scroller.append(spacer);
+    }
+    scroller.style.overflowAnchor = "none";
+  });
+  await settle(next);
+  // Pressing a card focuses it, and focusing a partly clipped card scrolls, which cancels the drag.
+  await source.evaluate(node => node.focus({ preventScroll: true }));
+  // Hover first: the card reveals hover-only controls, so pick the drag origin from the hovered layout.
+  await next.mouse.move(...await originPoint(source));
   const from = await originPoint(source), before = await state(next);
   await next.mouse.move(...from);
   await next.mouse.down();
@@ -61,11 +92,23 @@ async function drag(next, source, point, { cancel = false, feedback = "[data-z53
     assert.equal((await state(next)).undo.length, before.undo.length + 1);
   }
 }
+// Scroll so the span between two elements is centred, keeping both away from the scroller's edges.
+async function centreBetween(next, one, other) {
+  const [a, b] = [await one.elementHandle(), await other.elementHandle()];
+  await next.evaluate(([a, b]) => {
+    const scroller = document.getElementById("next-page-scroller"), box = scroller.getBoundingClientRect();
+    const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+    scroller.scrollTop += (Math.min(ra.top, rb.top) + Math.max(ra.bottom, rb.bottom)) / 2 - (box.top + box.height / 2);
+  }, [a, b]);
+}
 async function rowPoint(next, rowId) {
+  await settle(next);
   return next.locator(`[data-rowid="${rowId}"]`).evaluate(node => {
     const r = node.getBoundingClientRect(), band = node.closest("[data-rowband]").getBoundingClientRect();
-    const x = r.left + r.width / 2, y = Math.max(band.top + 18, r.top + 18);
-    if (!node.contains(document.elementFromPoint(x, y))) throw Error("Destination row not visible");
+    // Inside the row and its band, and well inside the scroller: a button held near its edge autoscrolls.
+    const view = document.getElementById("next-page-scroller").getBoundingClientRect();
+    const x = r.left + r.width / 2, y = Math.max(band.top + 18, r.top + 18, view.top + 80);
+    if (y > Math.min(r.bottom - 18, band.bottom - 18, view.bottom - 80) || !node.contains(document.elementFromPoint(x, y))) throw Error("Destination row not visible");
     return [x, y];
   });
 }
@@ -103,47 +146,70 @@ export default {
     for (const [width, height] of [[1280, 800], [1024, 768]]) {
       const copyId = randomUUID(), copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
       copy.id = randomUUID();
-      await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title, clientRequestId: randomUUID(), document: copy });
+      // The seed's only wordless rows are Research footage (cannot be saved by this host) and blank narration
+      // rows holding one Research Still (cannot become wordless rows with several pictures). So add a blank
+      // row before c3, the way the Add row control and "+ Visual" do, and give it three placeholder pictures.
+      const blank = blankNarrationRow("z53-wordless-row");
+      const command = async (document, body) => {
+        const made = await fixture(page, "/authoring/command", "POST", { document, command: body, ...(body.kind === "create_row" ? {} : { expectedRowEditRevision: document.rowEditRevision ?? 0 }) });
+        assert.equal(made.ok, true, body.kind + ": " + JSON.stringify(made.diagnostics ?? made));
+        return made.document;
+      };
+      const blocks = copy.activeDraft.blocks, at = blocks.findIndex(b => b.id === report.allRows.c2);
+      let prepared = await command(copy, { kind: "create_row", row: blank, destination: {
+        sectionId: blocks.slice(0, at).reverse().find(b => b.type === "section")?.id ?? null,
+        afterRowId: report.allRows.c2, beforeRowId: blocks[at + 1].id } });
+      for (let i = 0; i < 3; i++) {
+        prepared = await command(prepared, { kind: "add_visual_to_wordless_row", rowId: blank.id, payloadId: randomUUID(),
+          slotId: randomUUID(), visualType: "onscreen_placeholder" });
+      }
+      await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: prepared.title, clientRequestId: randomUUID(), document: prepared });
       const path = `/authoring/projects/${copyId}/document`;
       const original = await fixture(page, path);
       await next.setViewportSize({ width, height });
       await next.goto(origin + "/next/?project=" + copyId);
       await next.locator(ready).waitFor({ timeout: 30_000 });
       const row = id => original.document.activeDraft.blocks.find(r => r.id === id);
-      const from = row(report.allRows.c3), to = row(report.allRows.c2), selected = row(report.allRows.c1);
-      assert.equal(from.type, "narration"); assert.equal(to.type, "visual_only"); assert.equal(selected.type, "narration");
-      const slot = from.primaryVisualSequence.slots.find(s => s.kind === "content" && s.payload.kind === "visual");
-      assert.ok(slot);
-      const source = next.locator(card(from.id, slot.payload.payloadId));
-      await source.scrollIntoViewIfNeeded();
-      await next.locator(`[data-rowid="${to.id}"]`).scrollIntoViewIfNeeded();
-      const point = await rowPoint(next, to.id);
-      await drag(next, source, point, { cancel: true });
+      const blockOf = (doc, id) => doc.activeDraft.blocks.find(r => r.id === id);
+      const wordlessPayloads = r => [r.payload, ...(r.additionalVisuals ?? []).map(v => v.payload)];
+      // Real seed rows c1 and c3 are narrated rows; the row prepared above sits just before c3 and is wordless.
+      const wordlessRow = row(blank.id), narrated = row(report.allRows.c3), selected = row(report.allRows.c1);
+      assert.equal(wordlessRow.type, "visual_only"); assert.equal(narrated.type, "narration"); assert.equal(selected.type, "narration");
+      const ids = wordlessPayloads(wordlessRow).map(p => p.payloadId);
+      assert.equal(ids.length, 3);
+      const last = ids[2];
+      const lastCard = next.locator(card(wordlessRow.id, last));
+      await lastCard.scrollIntoViewIfNeeded();
+      await next.locator(`[data-rowid="${narrated.id}"]`).scrollIntoViewIfNeeded();
+      const point = await rowPoint(next, narrated.id);
+      // Cancel leaves the saved document untouched.
+      await drag(next, lastCard, point, { cancel: true });
       assert.deepEqual((await fixture(page, path)).document, original.document);
-      await drag(next, source, point);
-      let head = await fixture(page, path);
-      let target = head.document.activeDraft.blocks.find(r => r.id === to.id);
-      const payloads = [target.payload, ...(target.additionalVisuals ?? []).map(v => v.payload)];
-      assert.equal(payloads.length, 2);
-      assert.deepEqual(payloads.find(p => p.payloadId === slot.payload.payloadId), slot.payload);
-      // Same-row reorder from actual saved identities, not an ordinal or clip ID.
-      const last = next.locator(card(to.id, payloads[1].payloadId));
-      const first = next.locator(card(to.id, payloads[0].payloadId));
-      await last.scrollIntoViewIfNeeded(); await first.scrollIntoViewIfNeeded();
-      const firstBox = await first.boundingBox();
-      await drag(next, last, [firstBox.x + firstBox.width / 2, firstBox.y + Math.min(16, firstBox.height / 4)]);
-      head = await fixture(page, path);
-      target = head.document.activeDraft.blocks.find(r => r.id === to.id);
-      assert.deepEqual([target.payload, ...target.additionalVisuals.map(v => v.payload)], [...payloads].reverse());
       // Move a wordless card to a narrated row, where it is a real waiting occurrence.
-      const wordless = next.locator(card(to.id, slot.payload.payloadId));
-      await wordless.scrollIntoViewIfNeeded();
-      await next.locator(`[data-rowid="${selected.id}"]`).scrollIntoViewIfNeeded();
-      await drag(next, wordless, await rowPoint(next, selected.id));
+      await drag(next, lastCard, point);
+      let head = await fixture(page, path);
+      const waiting = blockOf(head.document, narrated.id).unattachedVisuals.find(v => v.payload.payloadId === last);
+      assert.ok(waiting, "the moved card waits on the narrated row");
+      assert.deepEqual(wordlessPayloads(blockOf(head.document, wordlessRow.id)).map(p => p.payloadId), ids.slice(0, 2));
+      await next.locator(card(narrated.id, last) + " [data-z53-attach]").waitFor();
+      // Same-row reorder from actual saved identities, not an ordinal or clip ID.
+      const second = next.locator(card(wordlessRow.id, ids[1])), first = next.locator(card(wordlessRow.id, ids[0]));
+      await first.evaluate(node => node.scrollIntoView({ block: "center" }));
+      await settle(next);
+      const firstBox = await first.boundingBox();
+      await drag(next, second, [firstBox.x + firstBox.width / 2, firstBox.y + Math.min(16, firstBox.height / 4)]);
       head = await fixture(page, path);
-      const waiting = head.document.activeDraft.blocks.find(r => r.id === selected.id).unattachedVisuals.find(v => v.payload.payloadId === slot.payload.payloadId);
-      assert.deepEqual(waiting.payload, slot.payload);
-      await next.locator(card(selected.id, slot.payload.payloadId) + " [data-z53-attach]").waitFor();
+      assert.deepEqual(wordlessPayloads(blockOf(head.document, wordlessRow.id)).map(p => p.payloadId), [ids[1], ids[0]]);
+      // Move the waiting card from the narrated row back into the wordless row, the other supported direction.
+      // (A saved Research Still cannot go there: wordless rows cannot keep its provenance, so the app refuses.)
+      const waitingCard = next.locator(card(narrated.id, last));
+      await centreBetween(next, waitingCard, next.locator(`[data-rowid="${wordlessRow.id}"]`));
+      await drag(next, waitingCard, await rowPoint(next, wordlessRow.id));
+      head = await fixture(page, path);
+      const joined = wordlessPayloads(blockOf(head.document, wordlessRow.id));
+      assert.equal(joined.length, 3);
+      assert.deepEqual(joined.map(p => p.payloadId).sort(), [...ids].sort());
+      assert.equal(blockOf(head.document, narrated.id).unattachedVisuals?.length ?? 0, 0);
       // Undo all three: exact saved fixture restored, including trims/coverage.
       for (let i = 0; i < 3; i++) {
         const before = await state(next);
