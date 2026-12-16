@@ -38,3 +38,28 @@ test("retry adapter delegates only an explicitly writable failed writer", async 
   await edits.retrySave();
   assert.equal(calls, 1);
 });
+
+test("retry completion is not evidence of persistence; only writer notifications change the projection", async () => {
+  let state = { save: "failed", writable: true }, finish;
+  const edits = createEdits({ document: {}, status: {}, remount: () => assert.fail("Retry must not redraw") });
+  const owner = { read: () => state, retry: () => new Promise(resolve => { finish = resolve; }) };
+  const observed = [];
+  const unsubscribe = edits.subscribe(snapshot => observed.push(savePresentation(snapshot)));
+  edits.attach(owner);
+  const retry = edits.retrySave();
+  assert.equal(observed.at(-1).tone, "failed");
+  state = { save: "saving", writable: true };
+  edits.changed();
+  assert.equal(observed.at(-1).tone, "saving");
+  finish(); await retry;
+  assert.equal(observed.at(-1).tone, "saving");
+  state = { save: "failed", writable: true };
+  edits.changed();
+  assert.equal(observed.at(-1).retry, true);
+  state = { save: "saved", writable: true };
+  edits.changed();
+  assert.equal(observed.at(-1).tone, "saved");
+  unsubscribe();
+  edits.attach(null);
+  assert.equal(observed.at(-1).tone, "saved");
+});

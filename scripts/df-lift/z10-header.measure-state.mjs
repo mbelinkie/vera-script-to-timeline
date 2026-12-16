@@ -35,7 +35,7 @@ export async function setupHeader({ page, viewport, state }) {
   return page.evaluate(async ({ viewport, state, template }) => {
     const { currentProject } = await import("/next/app.js");
     const { headerModel, headerLabels } = await import("/next/z10-header-model.js");
-    const { headerTemplate, renderHeader, headerReport, headerGear, headerRowTips, headerAccount, headerView } = await import("/next/z10-header.js");
+    const { headerTemplate, renderHeader, headerReport, headerGear, headerRowTips, headerAccount, headerView, headerSaveStatus } = await import("/next/z10-header.js");
     const { loadStateStyles } = await import("/next/region-runtime.js");
     const host = document.getElementById("next-z10-header");
     const actual = headerModel(currentProject());
@@ -63,6 +63,7 @@ export async function setupHeader({ page, viewport, state }) {
     } else {
       const lifted = headerTemplate(template);
       if (lifted.styleFiles) await loadStateStyles(document, lifted);
+      headerSaveStatus(host)?.detach();
       headerRowTips(host)?.detach();
       headerGear(host)?.detach();
       headerReport(host)?.detach();
@@ -84,8 +85,9 @@ export async function restoreHeader({ page, viewport }) {
   return page.evaluate(async (viewport) => {
     const { currentProject } = await import("/next/app.js");
     const { headerModel } = await import("/next/z10-header-model.js");
-    const { renderHeader, headerReport, headerGear, headerRowTips, headerAccount, headerView } = await import("/next/z10-header.js");
+    const { renderHeader, headerReport, headerGear, headerRowTips, headerAccount, headerView, headerSaveStatus } = await import("/next/z10-header.js");
     const host = document.getElementById("next-z10-header");
+    headerSaveStatus(host)?.detach();
     headerRowTips(host)?.detach();
     headerGear(host)?.detach();
     headerReport(host)?.detach();
@@ -93,6 +95,7 @@ export async function restoreHeader({ page, viewport }) {
     headerView(host)?.detach();
     const row = renderHeader(document, viewport, headerModel(currentProject()));
     host.replaceChildren(row);
+    headerSaveStatus(host)?.attach(row, viewport);
     headerReport(host)?.attach(host.querySelector('[data-popwrap="report"]'), viewport);
     headerAccount(host)?.attach(host.querySelector('[data-popwrap="acct"]'), viewport);
     headerView(host)?.attach(host.querySelector('[data-popwrap="vs"]'), viewport);

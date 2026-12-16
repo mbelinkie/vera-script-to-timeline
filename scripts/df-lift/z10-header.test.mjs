@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { headerModel, headerLabels } from "../../packages/project-service-host/browser/next/z10-header-model.js";
-import { renderHeader, mountHeader, headerState, headerTemplate, headerStyleStates, headerRowTips } from "../../packages/project-service-host/browser/next/z10-header.js";
+import { renderHeader, mountHeader, headerState, headerTemplate, headerStyleStates, headerRowTips, releaseHeader, headerSaveStatus } from "../../packages/project-service-host/browser/next/z10-header.js";
 
 const title = "Saved title <not markup>";
 const receipt = (headerContext) => ({ project: { title }, headerContext });
@@ -25,6 +25,14 @@ const fakeDocument = {
           value.parent = this; this.children.push(value);
         }
       },
+      insertBefore(value, before) {
+        if (value.parent) value.remove();
+        value.parent = this;
+        this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, value);
+      },
+      get textContent() { return textOf(this); },
+      set textContent(value) { this.children = []; this.append(fakeDocument.createTextNode(value)); },
+      matches(selector) { return selector.startsWith("[") && this.hasAttribute(selector.slice(1, -1)); },
       contains(node) { return descendants(this).includes(node); },
       focus() { fakeDocument.activeElement = this; },
       remove() {
@@ -417,4 +425,109 @@ test("gated Authoring activation prevents only click Enter and Space", async () 
       assert.equal(prevented, gated && key !== "Tab" ? 1 : 0);
     }
   } finally { cleanup(); }
+});
+
+test("live Z10 status updates in place, retries only the current writable failure and survives resize", async () => {
+  const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; },
+    querySelector(selector) { return this.children[0].querySelector(selector); } };
+  let resize, subscriptions = 0, subscriber, calls = 0;
+  let state = { save: "saved", writable: true };
+  const media = { matches: false, addEventListener(_name, fn) { resize = fn; },
+    removeEventListener() { resize = undefined; } };
+  const update = (save, writable = true) => { state = { save, writable }; subscriber?.(state); };
+  const edits = {
+    state: () => state,
+    subscribe(fn) { subscriptions++; subscriber = fn; return () => { subscriptions--; subscriber = undefined; }; },
+    retrySave() { calls++; update("saving"); return Promise.resolve(); },
+  };
+  const cleanup = mountHeader(host, receipt({ mode: "local", role: "producer" }), media, undefined, undefined, edits);
+  const row = host.children[0];
+  const status = find(row, "data-sync");
+  const retry = () => find(host.children[0], "data-sync-retry");
+  const report = find(row, "data-report");
+  report.focus();
+  assert.equal(subscriptions, 1);
+  assert.equal(textOf(status), "Saved");
+  update("saving");
+  assert.equal(textOf(status), "Saving…");
+  assert.equal(retry(), undefined);
+  update("failed");
+  assert.equal(textOf(status), "Sync failed");
+  assert.equal(status.attrs["role"], "status");
+  assert.equal(host.children[0], row);
+  assert.equal(fakeDocument.activeElement, report);
+  assert.equal(find(row, "data-pres"), undefined);
+  const failed = retry();
+  assert.equal(failed.tag, "button");
+  assert.equal(failed.attrs.type, "button");
+  assert.equal(failed.attrs["aria-disabled"], undefined);
+  assert.equal(textOf(failed), "Try again");
+  const activate = failed.listeners.get("click");
+  update("failed");
+  assert.equal(retry(), failed, "unchanged notification does not replace the retry");
+  await activate();
+  await activate();
+  assert.equal(calls, 1);
+  assert.equal(retry(), undefined);
+  assert.equal(textOf(status), "Saving…");
+  update("failed");
+  media.matches = true; resize();
+  assert.equal(subscriptions, 1);
+  assert.equal(host.children[0].attrs["data-df-variant"], "1024x768");
+  const compact = retry();
+  assert.equal(compact.attrs["data-df-variant"], "1024x768");
+  await activate();
+  assert.equal(calls, 1, "detached button cannot retry");
+  const compactActivate = compact.listeners.get("click");
+  update("conflict");
+  assert.equal(retry(), undefined);
+  await compactActivate();
+  update("uncertain");
+  assert.equal(retry(), undefined);
+  update("failed", false);
+  assert.equal(retry(), undefined);
+  assert.equal(calls, 1);
+  update("failed");
+  const live = headerSaveStatus(host);
+  const beforeFixture = retry().listeners.get("click");
+  live.detach();
+  const synthetic = renderHeader(fakeDocument, "1024x768", { ...producer, saveStatus: "Sync failed" });
+  host.replaceChildren(synthetic);
+  update("saving"); update("failed");
+  assert.equal(retry(), undefined, "fixture never acquires live behavior");
+  await beforeFixture();
+  assert.equal(calls, 1);
+  const restored = renderHeader(fakeDocument, "1024x768", producer);
+  host.replaceChildren(restored);
+  live.attach(restored, "1024x768");
+  assert.equal(subscriptions, 1);
+  await retry().listeners.get("click")();
+  assert.equal(calls, 2);
+  update("saved");
+  assert.equal(textOf(find(host.children[0], "data-sync")), "Saved");
+  assert.equal(retry(), undefined);
+  update("failed");
+  const disposed = retry().listeners.get("click");
+  cleanup(); releaseHeader(host);
+  assert.equal(subscriptions, 0);
+  assert.equal(resize, undefined);
+  await disposed();
+  assert.equal(calls, 2);
+  fakeDocument.activeElement = null;
+});
+
+test("Z10 receipt-only and synthetic rows never expose a live retry", () => {
+  const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; },
+    querySelector(selector) { return this.children[0].querySelector(selector); } };
+  const media = { matches: false, addEventListener() {}, removeEventListener() {} };
+  const edits = { state: () => ({ save: "failed", writable: true }),
+    subscribe: () => assert.fail("read-only/account mounts cannot subscribe"),
+    retrySave: () => assert.fail("read-only/account mounts cannot retry") };
+  for (const context of [{ mode: "account", role: "editor" }, { mode: "local", role: "viewer" }]) {
+    const cleanup = mountHeader(host, receipt(context), media, undefined, undefined, edits);
+    assert.equal(find(host.children[0], "data-sync-retry"), undefined);
+    cleanup(); releaseHeader(host);
+  }
+  const synthetic = renderHeader(fakeDocument, "1280x800", { ...producer, saveStatus: "Sync failed" });
+  assert.equal(find(synthetic, "data-sync-retry"), undefined);
 });
