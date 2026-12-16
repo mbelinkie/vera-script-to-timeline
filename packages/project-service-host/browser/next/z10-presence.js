@@ -41,7 +41,9 @@ export function createPresenceStatus(host) {
     tip.dataset.r36tip = "pres";
     tip.setAttribute("role", "tooltip");
     tip.setAttribute("aria-hidden", "true");
-    tip.textContent = label.textContent;
+    const text = doc.createElement("span");
+    text.textContent = label.textContent;
+    tip.append(text);
     status.append(tip);
   }
   function leave() {
@@ -86,7 +88,7 @@ export function createPresenceStatus(host) {
       status.setAttribute("aria-label", model.label);
       label.previousElementSibling.textContent = model.initials;
       label.firstElementChild.textContent = model.label;
-      if (tip) tip.textContent = model.label;
+      if (tip) tip.firstElementChild.textContent = model.label;
     }
     measure();
   }
