@@ -152,14 +152,21 @@ export default {
       const endpoint = origin + "/authoring/research-library-media";
       const describe = request => isNextLibraryRead(request, origin) &&
         request.postDataJSON().action === "describe" && request.postDataJSON().clipId === clip.id;
-      let release, heldRequest;
+      let release, intercepted, heldRequest;
       const barrier = new Promise(resolve => { release = resolve; });
-      const hold = async route => {
-        if (!heldRequest && describe(route.request())) {
-          heldRequest = route.request();
-          await barrier;
-        }
-        await route.continue();
+      const held = new Promise(resolve => { intercepted = resolve; });
+      const forwarding = new Set();
+      const hold = route => {
+        const task = (async () => {
+          if (!heldRequest && describe(route.request())) {
+            heldRequest = route.request();
+            intercepted(heldRequest);
+            await barrier;
+          }
+          await route.continue();
+        })();
+        forwarding.add(task);
+        return task.finally(() => forwarding.delete(task));
       };
       const completed = { start: retained.start, end: retained.end - 1 };
       await page.route(endpoint, hold);
@@ -169,6 +176,7 @@ export default {
         const [pending] = await Promise.all([
           page.waitForRequest(describe, wait), page.keyboard.press("ArrowLeft"),
         ]);
+        assert.equal(await held, pending, "verification request reached the route barrier");
         assert.deepEqual(await range(dialog), completed, "completed edit is visible during verification");
         assert.equal(await dialog.locator("[data-player-trimbtn]").isDisabled(), true);
         assert.equal(await focused(out), true, "pending verification preserves handle focus");
@@ -202,7 +210,12 @@ export default {
         assert.deepEqual(await range(dialog), completed, "reopen reads the just-verified trim, not stale storage");
       } finally {
         release();
-        await page.unroute(endpoint, hold);
+        // A failing assertion (including a guard mutation) can reach cleanup
+        // before the released route resumes. Drain handlers before closing the
+        // context so Playwright cannot mask that assertion with a route error.
+        try { await Promise.all(forwarding); }
+        finally { await page.unroute(endpoint, hold); }
+        await Promise.all(forwarding);
       }
       await close(dialog);
       await page.reload();
