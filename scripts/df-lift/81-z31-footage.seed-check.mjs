@@ -93,9 +93,12 @@ async function assertCards(next, saved, viewport, expected) {
     remote: !!el.querySelector("img[src], video, audio, a[href], iframe"),
     strip: el.parentElement.querySelector(":scope > [data-rowstrip]")?.getAttribute("data-rowstrip"),
   })));
-  assert.deepEqual(actual.map(({ slot, right, mount, variant, media, inert, chromeIntact, remote, strip, more,
-    body, rangeLabel, sound, thumbnail, template, label, buttons, box, paint, ...fields }) => fields),
-  expected.map(({ title, transcript, duration, audio, ...fields }) => fields));
+  const without = (record, fields) => Object.fromEntries(
+    Object.entries(record).filter(([key]) => !fields.includes(key)));
+  assert.deepEqual(actual.map(card => without(card, ["slot", "right", "mount", "variant", "media", "inert",
+    "chromeIntact", "remote", "strip", "more", "body", "rangeLabel", "sound", "thumbnail", "template", "label",
+    "buttons", "box", "paint"])),
+  expected.map(card => without(card, ["title", "transcript", "duration", "audio"])));
   for (const [index, card] of actual.entries()) {
     const oracle = expected[index];
     const standalone = oracle.kind === "visual_only";
@@ -138,7 +141,7 @@ export default {
     console.log("Z31 canonical live seed oracle:", JSON.stringify(expected));
     return { expected, regions, allRows: report.allRows };
   },
-  async afterLoad({ next, saved, viewport, requests, frames }, { expected }) {
+  async afterLoad({ next, saved, viewport, requests }, { expected }) {
     await assertCards(next, saved, viewport, expected);
     const cards = next.locator("[data-z31-footage]");
     const before = requests.length;
@@ -189,7 +192,7 @@ export default {
     await scroller.evaluate((el, top) => { el.scrollTop = top; }, originalScroll);
     await next.evaluate(() => new Promise(resolve => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))));
     assert.equal(next.url(), url);
-    assert.ok(requests.slice(before).every(r => r.method === "GET" || (r.method === "POST" && new URL(r.url).pathname === "/authoring/research-media")), "opening and closing Footage only reads");
+    assert.ok(requests.slice(before).every(r => r.method === "GET" || (r.method === "POST" && new globalThis.URL(r.url).pathname === "/authoring/research-media")), "opening and closing Footage only reads");
     // Those reads are this check's own; the page-load GET-only assertion runs after it.
     requests.splice(before);
     await assertCards(next, saved, viewport, expected);
@@ -271,7 +274,7 @@ export default {
           // Research discussion. A Research pin alone is not thread evidence.
           const legacyCount = await page.evaluate(async ({ projectId, rowId, payloadId, clipId }) => {
             const { cardCommentCount } = await import("/comments-panel.js");
-            const response = await fetch("/authoring/projects/" + projectId + "/comments");
+            const response = await globalThis.fetch("/authoring/projects/" + projectId + "/comments");
             if (!response.ok) throw Error("Missing legacy comment receipt");
             const view = await response.json();
             const card = [...document.querySelectorAll("[data-z31-footage]")].find(el =>

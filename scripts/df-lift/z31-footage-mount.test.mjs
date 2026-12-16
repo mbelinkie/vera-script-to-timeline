@@ -32,7 +32,7 @@ const rows = [
   { id: "b", type: "visual_only", payload: p("p-b"), visualOnlyTiming: { selectedSourceRange: { startFrame: 0, durationFrames: 5 } } },
 ];
 function fixture() {
-  const saved = { activeDraft: { blocks: structuredClone(rows) } };
+  const saved = { activeDraft: { blocks: globalThis.structuredClone(rows) } };
   const root = Object.assign(new Node("div"), { id: "z20-script" });
   const mounts = rows.map(row => {
     const block = new Node("div", { "data-z20-block": row.id, "data-z20-kind": "row",

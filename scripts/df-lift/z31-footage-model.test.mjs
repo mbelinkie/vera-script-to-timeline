@@ -48,7 +48,7 @@ function fixture() {
 
 test("saved card identities, cue ordering, ordinal, trim and repeat grouping are occurrence-local", () => {
   const document = fixture();
-  const snapshot = structuredClone(document);
+  const snapshot = globalThis.structuredClone(document);
   const cards = footageOccurrences(document);
   assert.deepEqual(cards.map(c => [c.rowId, c.placementId, c.payloadId, c.kind, c.ordinal, c.selected?.startFrame, c.selected?.endFrame]), [
     ["n", "overlay", "p-overlay", "overlay", 1, 8, 20],
