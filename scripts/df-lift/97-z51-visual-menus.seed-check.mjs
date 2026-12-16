@@ -560,10 +560,20 @@ export default {
       await pickDuringSave(next, row, trigger, head, { dismiss: "outside", fail: true });
       // A failed PUT stays unsaved, by design. Reload only this disposable copy
       // after verifying no mutation reached the host.
+      // Leaving the page blurs the prose, and blur flushes the unsaved edit
+      // (edits.leave). Drop that flush so the disposable copy stays pristine.
       const discard = dialog => dialog.accept();
+      const documentUrl = `**/authoring/projects/${copyId}/document`;
+      const dropPut = route => route.request().method() === "PUT" ? route.abort() : route.continue();
+      await next.route(documentUrl, dropPut);
       next.on("dialog", discard);
-      try { await next.reload(); } finally { next.off("dialog", discard); }
-      await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+      try {
+        await next.reload();
+        await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+      } finally {
+        next.off("dialog", discard);
+        await next.unroute(documentUrl, dropPut);
+      }
       assert.deepEqual((await head()).document, original.document);
       await next.evaluate(async () => { globalThis.z51Edits = (await import("/next/app.js")).currentEdits; });
     }
