@@ -107,7 +107,7 @@ test("current model includes excluded rows, empty headings and unsectioned ident
   const row = (id, state = "active") => ({ id, type: "narration", text: id, state, tokens: [], primaryVisualSequence: { slots: [] } });
   const heading = id => ({ id, type: "section", title: id });
   const document = { activeDraft: { blocks: [row("a"), row("b", "excluded"), row("c"), heading("S"), row("d"), row("e"), heading("empty")] }, stash: [] };
-  const original = structuredClone(document);
+  const original = globalThis.structuredClone(document);
   const view = sortingView(document).sections;
   assert.deepEqual(view.map(s => [s.id, s.rows.map(r => r.id)]), [[null, ["a", "b", "c"]], ["S", ["d", "e"]], ["empty", []]]);
   assert.equal(selectionRun(view, ["a", "c"]), null);

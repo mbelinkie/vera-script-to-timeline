@@ -11,7 +11,7 @@ const baseline = { id: "doc", projectId, schemaVersion: "script-document/v2", ro
 const moved = { ...baseline, rowEditRevision: 5, activeDraft: { ...baseline.activeDraft, blocks: [...baseline.activeDraft.blocks].reverse() } };
 const head = { projectId, revision: 7, digest, document: baseline };
 const command = { kind: "move_rows", rowIds: ["a"], destination: { sectionId: null, afterRowId: "b", beforeRowId: null } };
-const response = (data, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => structuredClone(data) });
+const response = (data, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => globalThis.structuredClone(data) });
 
 function setup({ context = { role: "producer", mode: "local" }, intercept, requestHeaders = headers } = {}) {
   const calls = [];
@@ -36,7 +36,7 @@ function setup({ context = { role: "producer", mode: "local" }, intercept, reque
     };
     return intercept ? intercept(call, fallback) : fallback();
   };
-  const writer = createScriptWriter({ projectId, head: structuredClone(head), headers, request });
+  const writer = createScriptWriter({ projectId, head: globalThis.structuredClone(head), headers, request });
   let ids = 0;
   const trial = createSortingTrial({ projectId, head, context, headers: requestHeaders, writer, request, newId: () => "mutation-" + ++ids });
   return { trial, writer, calls };
@@ -325,7 +325,7 @@ test("a writer on a different content basis cannot be leased even with identical
 
 test("the caller cannot mutate pinned operations or the returned provisional snapshot", async () => {
   const { trial, calls } = setup();
-  const input = structuredClone(command);
+  const input = globalThis.structuredClone(command);
   await trial.move(input);
   input.rowIds.push("b");
   const state = trial.read();

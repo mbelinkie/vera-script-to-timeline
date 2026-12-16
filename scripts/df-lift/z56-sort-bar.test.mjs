@@ -38,9 +38,9 @@ test("only a changed saved note counts, never an already checked note", () => {
   const before = { stash: [{ rows: [{ id: "a", stashChecklist: { completed: true } },
     { id: "b", stashChecklist: { completed: false } }] }],
     stashOutline: [{ rowId: "a", kind: "note" }, { rowId: "b", kind: "note" }] };
-  const original = structuredClone(before);
+  const original = globalThis.structuredClone(before);
   assert.deepEqual(noteCompletionDelta(before, before, ""), {});
-  const proposed = structuredClone(before);
+  const proposed = globalThis.structuredClone(before);
   proposed.stash[0].rows[1].stashChecklist.completed = true;
   const delta = noteCompletionDelta(before, proposed, "Checked test note");
   assert.deepEqual(delta.changedIds, ["b"]);
@@ -236,7 +236,7 @@ test("Sorting chrome replaces the script and footer while fonts are still pendin
   document.fonts = { load: () => fonts };
   let resize, viewport = "1280x800";
   const dispose = [];
-  const ready = region.mount({ document, savedProject: savedAs("editor"), params: new URLSearchParams("z56-state=sorting"),
+  const ready = region.mount({ document, savedProject: savedAs("editor"), params: new globalThis.URLSearchParams("z56-state=sorting"),
     viewport: () => viewport, onResize: fn => { resize = fn; }, defer: fn => dispose.push(fn) });
   assert.equal(script.style.getPropertyValue("display"), "none");
   assert.equal(footer.style.getPropertyValue("display"), "none");
@@ -330,7 +330,7 @@ test("row2 region carries exact Back focus across resize without stealing other 
     matches: false, addEventListener: (_name, fn) => callbacks.add(fn),
     removeEventListener: (_name, fn) => callbacks.delete(fn),
   };
-  row2Region.mount({ savedProject, document, compact, params: new URL(href).searchParams,
+  row2Region.mount({ savedProject, document, compact, params: new globalThis.URL(href).searchParams,
     requireSlot: () => host, defer: fn => dispose.push(fn) });
   const sort = () => host.querySelectorAll("[data-otosort]")[0];
   assert.equal(document.activeElement, sort());
@@ -357,7 +357,7 @@ test("pending fixture uses authorized note delta, restores the same mounted chro
     ] }],
     stashOutline: [{ rowId: "already", kind: "note" }, { rowId: "clip", kind: "clip" }, { rowId: "actual", kind: "note" }],
   } } };
-  const baseline = structuredClone(saved);
+  const baseline = globalThis.structuredClone(saved);
   for (const viewport of ["1280x800", "1024x768"]) {
     const { document: doc, make } = fakeDom();
     const row = make("next-body-row");
@@ -421,7 +421,7 @@ test("four pending fidelity regions use the live address and only pending varian
   const { readFile } = await import("node:fs/promises");
   const { stateHook } = await import("./z56-sorting.measure-state.mjs");
   const { withMeasurementState } = await import("./measure-region.mjs");
-  const { regions } = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z56.json", import.meta.url)));
+  const { regions } = JSON.parse(await readFile(new globalThis.URL("../../design/fidelity/regions/z56.json", import.meta.url)));
   const chrome = regions.filter(r => /-z56-(toolbar|status)\./u.test(r.id));
   assert.equal(chrome.length, 4);
   for (const region of chrome) {
@@ -497,7 +497,7 @@ test("interaction dispatches exact current gaps through the controller and never
   const row = id => ({ id, type: "narration", text: id, tokens: [], primaryVisualSequence: { slots: [] } });
   const heading = id => ({ id, type: "section", title: id });
   const document = { activeDraft: { blocks: [heading("S"), row("a"), row("b"), heading("T"), row("c"), row("d")] }, stash: [] };
-  const original = structuredClone(document);
+  const original = globalThis.structuredClone(document);
   let state = { document, writable: true, busy: false };
   const moves = [];
   const saved = { head: { document }, sortTrial: { read: () => state, move: command => moves.push(command) } };
@@ -547,7 +547,7 @@ test("pending exit offers explicit accept/discard, never discards uncertain writ
   const go = () => calls.push("go");
   const open = () => requestSortExit(view, saved, go);
   const click = marker => document.querySelector("[" + marker + "]").listeners.get("click")();
-  const settled = () => new Promise(resolve => setImmediate(resolve));
+  const settled = () => new Promise(resolve => globalThis.setImmediate(resolve));
   state.busy = true; open();
   assert.equal(document.querySelector("[data-z56-dialog]"), null);
   state.busy = false; open();
