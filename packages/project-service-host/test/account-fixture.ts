@@ -134,3 +134,14 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     throw error;
   }
 }
+
+// A presence handshake issues an ephemeral ticket without changing the saved script.
+export function isPresenceTicket(request: import("playwright").Request,
+  h: Awaited<ReturnType<typeof accountFixture>>, actor: "owner" | "viewer") {
+  if (request.method() !== "POST" ||
+      request.url() !== h.origin + "/authoring/projects/" + h.projectId + "/collaboration-ticket") return false;
+  const body: unknown = request.postDataJSON();
+  return !!body && typeof body === "object" && "actorId" in body && "membershipVersion" in body &&
+    body.actorId === h.actors[actor]!.principalId && body.membershipVersion === 1 &&
+    Object.keys(body).length === 2;
+}

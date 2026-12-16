@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chromium } from "playwright";
 import { expect, it } from "vitest";
 import { ProjectCommentService } from "@vera/project-documents";
-import { accountFixture } from "./account-fixture.js";
+import { accountFixture, isPresenceTicket } from "./account-fixture.js";
 
 it("renders persisted authorized Viewer text highlights at both sizes without writes", async () => {
   const h = await accountFixture();
@@ -31,7 +31,7 @@ it("renders persisted authorized Viewer text highlights at both sizes without wr
       const requests: { method: string; url: string }[] = [];
       const errors: string[] = [];
       const comments: number[] = [];
-      page.on("request", request => requests.push({ method: request.method(), url: request.url() }));
+      page.on("request", request => { if (!isPresenceTicket(request, h, "viewer")) requests.push({ method: request.method(), url: request.url() }); });
       page.on("pageerror", error => errors.push(error.message));
       page.on("response", response => {
         if (response.url() === h.origin + commentPath) comments.push(response.status());

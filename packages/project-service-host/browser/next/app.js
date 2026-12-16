@@ -69,13 +69,13 @@ async function start() {
     const sessionRead = readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
     sessionRead.catch(() => {});
     await styles;
-    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor } = await sessionRead;
+    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion } = await sessionRead;
     await runtime.readRegions(project, get);
     pictures = createCardPictures({ headers: pictureHeaders });
     requestHeaders = { ...pictureHeaders };
     actorId = verifiedActor;
     // Only an enrolled local Editor or Producer writes here; account sessions
-    // write through live collaboration, which /next/ does not join yet.
+    // use live collaboration for presence only on this saved snapshot.
     const context = project.headerContext;
     if (context?.role) {
       const options = { projectId, headers: requestHeaders, role: context.role };
@@ -106,13 +106,18 @@ async function start() {
       }
     });
     await runtime.loadStateStyles(project);
-    const settled = runtime.mount({ ...project, pictures, requestHeaders, actorId, appearanceSettings, countdownSettings, sortTrial });
+    const settled = runtime.mount({ ...project, pictures, requestHeaders, actorId, membershipVersion, appearanceSettings, countdownSettings, sortTrial });
     savedProject = project;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
     await settled;
     status.textContent = "";
     frame.dataset.state = "ready";
+    // Keep unsaved typing from being lost to a reload or a closed tab.
+    addEventListener("beforeunload", event => {
+      const state = edits.state();
+      if (state && (state.save !== "saved" || (state.restoreLocked && !state.restoreVerified))) event.preventDefault();
+    });
   } catch {
     failProject();
   }
