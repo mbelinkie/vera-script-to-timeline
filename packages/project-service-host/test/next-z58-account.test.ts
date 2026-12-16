@@ -96,7 +96,7 @@ async function replyLoop(fault?: "failed" | "rejected") {
         const event = trace.get(request);
         if (event) event.failure = request.failure()?.errorText ?? "request failed";
       });
-      await page.goto(h.origin + "/next/?project=" + h.projectId + "&z11-state=comments");
+      await page.goto(h.origin + "/next/?project=" + h.projectId + "&panel=comments");
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       const panel = page.locator("[data-z45-comments-panel]");
       const item = panel.locator(`[data-cmt-item="${text}"]`);
@@ -297,7 +297,7 @@ async function withDiscussion(run: (page: Page,
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
       await page.context().addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
         url: h.origin, httpOnly: true, sameSite: "Strict" }]);
-      await page.goto(h.origin + "/next/?project=" + h.projectId + "&z11-state=comments");
+      await page.goto(h.origin + "/next/?project=" + h.projectId + "&panel=comments");
       await page.locator(`[data-cmt-item="${threadId}"]`).click();
       await run(page, async (expectedCommentRevision, body) => {
         await service.applyOperation(h.projectId, h.actors.owner!, {

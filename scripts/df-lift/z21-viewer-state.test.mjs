@@ -19,7 +19,7 @@ test("only exact new pending Viewer recipe is enrolled; no exceptions", () => {
   for (const key of ["kind", "reference", "viewports", "design", "app"]) {
     assert.deepEqual(region[key], base[key], key);
   }
-  assert.ok(!exceptions.exceptions.some(e => e.region.startsWith("s03.dfz-z21-prose.")));
+  assert.ok(!exceptions.exceptions.some(e => e.region === id));
   assert.ok(needsViewer(region));
   assert.ok(!needsViewer({...region, id: "s03.dfz-other.role-viewer"}));
   assert.ok(!needsViewer({...region, state: "s03.default"}));

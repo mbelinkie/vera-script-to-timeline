@@ -17,7 +17,7 @@ export async function prepareSavedRow({ page, context, origin, saved, viewport }
   const next = await context.newPage();
   try {
     await next.setViewportSize(viewport);
-    await next.goto(origin + "/next/?project=" + copyId + "&z11-state=stash");
+    await next.goto(origin + "/next/?project=" + copyId + "&panel=stash");
     await next.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
     await next.evaluate(async () => { globalThis.z57Edits = (await import("/next/app.js")).currentEdits; });
     await next.locator('#z20-script [data-rowmenu="' + rowId + '"]').click();
@@ -51,7 +51,7 @@ export const stateHook = {
     assert.ok(trigger, "missing real Stash trigger: " + name);
     return {
       ...(savedRow ? { prepare: prepareSavedRow } : {}),
-      query: { "z11-state": "stash" },
+      query: { panel: "stash" },
       label: (savedRow ? "isolated saved-row fixture, " : "seeded Stash, ") + name,
       async setup({ page }) {
         if (provenance) return;
