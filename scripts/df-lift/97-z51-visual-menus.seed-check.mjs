@@ -230,6 +230,72 @@ async function selectWords(next, row, first, last) {
   await selectText(next, proseOf(next, row), words[first].startOffset, words[last].endOffset);
   await next.locator(toolbar).waitFor();
 }
+// Native focus dismissal and the toolbar parent's hover/focus-only pseudo-note.
+async function toolbarFocusAndNote(next, row) {
+  const bar = next.locator(toolbar);
+  const visual = bar.locator('[data-cmt-selbtn="visual"]');
+  const comment = bar.locator('[data-cmt-selbtn="comment"]');
+  const prose = proseOf(next, row);
+  const note = () => bar.evaluate(el => {
+    const style = getComputedStyle(el, "::after");
+    return { content: style.content, display: style.display, visibility: style.visibility };
+  });
+  const hiddenNote = async () => {
+    const state = await note();
+    assert.ok(state.content === "none" || state.content === "normal" ||
+      state.display === "none" || state.visibility === "hidden", JSON.stringify(state));
+  };
+  const shownNote = async () => {
+    const state = await note();
+    assert.equal(state.content, '"Not available yet"');
+    assert.notEqual(state.display, "none");
+    assert.equal(state.visibility, "visible");
+  };
+  const errors = [];
+  const pageError = error => errors.push(error.message);
+  next.on("pageerror", pageError);
+  try {
+    await selectWords(next, row, 1, 2);
+    await next.mouse.move(0, 0);
+    await hiddenNote();
+    await comment.hover();
+    await shownNote();
+    await next.mouse.move(0, 0);
+    await hiddenNote();
+    await next.keyboard.press("Tab");
+    assert.equal(await visual.evaluate(el => document.activeElement === el), true);
+    await hiddenNote();
+    await next.keyboard.press("Tab");
+    assert.equal(await comment.evaluate(el => document.activeElement === el && el.matches(":focus-visible")), true);
+    await shownNote();
+    await next.keyboard.press("Escape");
+    await bar.waitFor({ state: "detached" });
+    assert.equal(await prose.evaluate(el => document.activeElement === el), true);
+    assert.equal(await next.evaluate(() => document.getSelection().isCollapsed), true);
+
+    await selectWords(next, row, 1, 2);
+    await next.keyboard.press("Tab");
+    assert.equal(await visual.evaluate(el => document.activeElement === el), true);
+    const scroll = await next.evaluate(() => {
+      const scroller = document.getElementById("next-page-scroller");
+      const before = scroller.scrollTop;
+      const max = scroller.scrollHeight - scroller.clientHeight;
+      scroller.scrollTop = before + 40 <= max ? before + 40 : Math.max(0, before - 40);
+      return { before, after: scroller.scrollTop };
+    });
+    assert.notEqual(scroll.after, scroll.before, "actual script scroll must occur");
+    await bar.waitFor({ state: "detached" });
+    assert.equal(await prose.evaluate(el => document.activeElement === el), true);
+    assert.equal(await next.evaluate(() => document.getElementById("next-page-scroller").scrollTop), scroll.after,
+      "restoring prose focus must not jump back");
+    assert.deepEqual(errors, [], "no uncaught page errors during toolbar dismissal");
+    await next.mouse.click(5, 5);
+    await next.evaluate(() => document.getElementById("next-page-scroller").scrollTo(0, 0));
+  } finally {
+    next.off("pageerror", pageError);
+  }
+}
+
 async function openSelectionMenu(next) {
   await next.locator(toolbar + ' [data-cmt-selbtn="visual"]').click();
   await next.locator(menu).waitFor();
@@ -313,6 +379,7 @@ export default {
     await next.evaluate(() => { const scroller = document.getElementById("next-page-scroller"); scroller.scrollTop += 40; });
     await next.waitForFunction(selector => !document.querySelector(selector), menu);
     await next.evaluate(() => document.getElementById("next-page-scroller").scrollTo(0, 0));
+    await toolbarFocusAndNote(next, row);
     // The native gesture selects actual model words, not fabricated UI state.
     await selectWords(next, row, 1, 2);
     assert.deepEqual(await toolbarKeys(next), ["visual", "comment", "stash"]);
@@ -393,6 +460,54 @@ export default {
       assert.deepEqual((await head()).document, original.document);
     }
     await next.setViewportSize({ width: 1280, height: 800 });
+
+    // A real selected range must not swallow a subsequent ordinary card Delete.
+    // Keep this native sequence on the disposable copy and prove the exact Undo.
+    const beforeSelectedDelete = await head();
+    const selectedWords = spoken(row);
+    assert.ok(selectedWords.length >= 3, "Still Image row has a middle word range");
+    await trigger.scrollIntoViewIfNeeded();
+    await selectWords(next, row, 1, 2);
+    const selectedForDelete = await next.evaluate(async () => {
+      const { readSelection } = await import("/next/z51-selection-toolbar.js");
+      return readSelection(document.getElementById("z20-script"), document.getSelection())?.target;
+    });
+    assert.deepEqual(selectedForDelete, { rowId: row.id, text: row.text,
+      selection: { start: selectedWords[1].startOffset, end: selectedWords[2].endOffset } });
+    await trigger.click();
+    assert.equal(await trigger.getAttribute("aria-expanded"), "true");
+    assert.equal((await shown(next)).label, "Still Image actions");
+    assert.equal(await next.locator(toolbar).count(), 0);
+    const rangeSurvives = await next.evaluate(() => !document.getSelection().isCollapsed);
+    const deleteItem = next.locator(menu + ' [data-z51-action="delete"]');
+    const deleteBox = await deleteItem.boundingBox();
+    assert.ok(deleteBox, "wired Delete has native pointer geometry");
+    const deleteCommands = [];
+    const trackDelete = request => {
+      if (request.method() === "POST" && request.url() === origin + "/authoring/command") {
+        deleteCommands.push(request.postDataJSON()?.command);
+      }
+    };
+    next.on("request", trackDelete);
+    try {
+      await act(next, () => next.mouse.click(deleteBox.x + deleteBox.width / 2, deleteBox.y + deleteBox.height / 2));
+    } catch (error) {
+      throw Error("Native card Delete failed; selected range survived menu opening: " + rangeSurvives, { cause: error });
+    } finally { next.off("request", trackDelete); }
+    assert.deepEqual(deleteCommands.map(command => [command?.kind, command?.blockId, command?.slotId]),
+      [["delete_visual", row.id, still.id]]);
+    assert.equal(await slotOf(row.id, still.id), undefined);
+    assert.equal(await undoTitle(next), "Undo Delete Still Image (Cmd/Ctrl+Z)");
+    assert.equal(await next.evaluate(() => globalThis.z51Edits().undo.length), 1);
+    await next.waitForFunction(id => document.activeElement?.getAttribute("data-addvisual") === id, row.id);
+    await act(next, () => next.keyboard.press("ControlOrMeta+z"));
+    assert.deepEqual((await head()).document, beforeSelectedDelete.document);
+    assert.equal(await undoTitle(next), "Nothing to undo in this session");
+    await waitForAsync(next, async id => {
+      const app = await import("/next/app.js");
+      return app.currentProject().head.document === app.currentEdits().document &&
+        !!document.querySelector(`#z20-script [data-vmore="${id}"]`);
+    }, still.id, { timeout: 15_000 });
 
     // Still Image ⋯ → Change type… → Need to Find: the model keeps the slot and its words.
     await trigger.click();

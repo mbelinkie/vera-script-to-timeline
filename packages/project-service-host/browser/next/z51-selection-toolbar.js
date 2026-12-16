@@ -129,7 +129,19 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
   capture, onAdd, onSelection, onLeave, menuOpen = () => false }) {
   const document = root.ownerDocument;
   let bar, current, generation = 0, composing = false, disposed = false;
-  const close = () => { generation++; bar?.remove(); bar = undefined; current = undefined; };
+  const close = () => {
+    generation++;
+    const previous = bar;
+    // Relinquish ownership before removal can synchronously dispatch focusout.
+    bar = undefined;
+    current = undefined;
+    previous?.remove();
+  };
+  const focusProse = prose => {
+    if (!prose?.isContentEditable || !prose.isConnected || !root.contains(prose)) return false;
+    prose.focus({ preventScroll: true });
+    return document.activeElement === prose;
+  };
   const refresh = async (snap = true) => {
     if (disposed || composing || menuOpen()) return;
     const selected = readSelection(root, document.getSelection());
@@ -193,7 +205,7 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
       const prose = current?.prose;
       close();
       document.getSelection()?.removeAllRanges();
-      if (prose?.isContentEditable) prose.focus();
+      focusProse(prose);
       event.preventDefault();
       event.stopPropagation();
     } else if (event.key === "Tab" && !event.shiftKey && root.contains(event.target) &&
@@ -217,8 +229,9 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
   const input = () => close();
   const scroll = () => {
     const owned = bar?.contains(document.activeElement);
+    const prose = owned ? current?.prose : undefined;
     close();
-    if (owned) onLeave?.();
+    if (owned && !focusProse(prose)) onLeave?.();
   };
   const listeners = { mouseup, keyup, selectionchange, focusout, compositionstart, compositionend, input };
   for (const [name, fn] of Object.entries(listeners)) document.addEventListener(name, fn);
