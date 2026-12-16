@@ -80,7 +80,19 @@ export default {
     }
     // Hidden Stash/Comments already awaited the count-only pre-read above.
     // Keep the existing full quote catalog path only while Library is visible.
-    if (!libraryVisible) return;
+    if (!libraryVisible) {
+      let active = row2Counts(saved, null, saved.libraryBadgeCounts).comments;
+      const changed = () => {
+        const counts = row2Counts(saved, null, saved.libraryBadgeCounts);
+        if (counts.comments === active) return;
+        active = counts.comments;
+        rememberFocus();
+        row.update(counts);
+      };
+      ctx.frame.addEventListener("vera-comments-changed", changed);
+      ctx.defer(() => ctx.frame.removeEventListener("vera-comments-changed", changed));
+      return;
+    }
     // The Library count needs the quote catalog too: the same authorized read
     // Z42 makes. Until it settles (or if it fails) the visible-path count is left out.
     let proof = "";

@@ -113,3 +113,13 @@ export function replyRequest(view, threadId, draft, makeId = () => crypto.random
   return {expectedCommentRevision: view.commentRevision, clientMutationId: makeId(),
     operation: {kind: "reply", threadId, messageId: makeId(), body, mentionActorIds: []}};
 }
+
+/** An explicit action on the observed thread, never an implicit toggle. */
+export function statusRequest(view, threadId, kind, makeId = () => crypto.randomUUID()) {
+  if (!Number.isSafeInteger(view?.commentRevision) || view.commentRevision < 0 ||
+      view.commentRevision >= Number.MAX_SAFE_INTEGER || !Array.isArray(view.threads) || !["resolve", "reopen"].includes(kind)) return null;
+  const thread = view.threads.find(t => t?.id === threadId);
+  if (!thread || thread.resolved !== (kind === "reopen")) return null;
+  return Object.freeze({expectedCommentRevision: view.commentRevision, clientMutationId: makeId(),
+    operation: Object.freeze({kind, threadId})});
+}

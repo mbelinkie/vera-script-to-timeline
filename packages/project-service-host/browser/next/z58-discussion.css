@@ -36,8 +36,7 @@
   outline-offset: 1px;
 }
 
-/* Resolve and Reopen look exactly as designed; only on hover or keyboard focus
-   do they say they are not available yet (as Z45 does). */
+/* Unavailable actions keep the design affordance and explain on hover/focus. */
 #next-side-panel [data-z58-unwired]:hover,
 #next-side-panel [data-z58-unwired]:focus-visible {
   position: relative;
@@ -167,3 +166,5 @@
   text-underline-offset: 3px;
   text-align: left;
 }
+
+#next-side-panel [data-z58-discussion] [data-cmt-resolve][aria-disabled="true"] { cursor: default; }

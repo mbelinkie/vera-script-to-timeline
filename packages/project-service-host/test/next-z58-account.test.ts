@@ -127,10 +127,10 @@ async function replyLoop(fault?: "failed" | "rejected") {
       await expect.poll(() => discussion.locator("[data-cmt-post]").getAttribute("aria-disabled")).toBe("false");
       expect(await discussion.locator("[data-cmt-discard]").innerText()).toBe("Discard draft");
       expect(await composer.inputValue()).toBe("Agreed.");
-      // Resolve is not wired yet: as designed, with the note on hover only.
+      // Status is available to the verified owner without acquiring a lease on load.
       const resolve = discussion.locator("[data-cmt-resolve]");
-      const note = () => resolve.evaluate(node => getComputedStyle(node, "::after").display);
-      expect(await note()).toBe("none");
+      expect(await resolve.getAttribute("data-z58-unwired")).toBeNull();
+      expect(await resolve.getAttribute("aria-disabled")).toBe("false");
       for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
         await page.setViewportSize(size);
         const variant = size.width + "x" + size.height;
@@ -145,7 +145,7 @@ async function replyLoop(fault?: "failed" | "rejected") {
       }
       await page.setViewportSize({ width: 1280, height: 800 });
       await panel.locator("[data-cmt-resolve]").hover();
-      expect(await panel.locator("[data-cmt-resolve]").evaluate(node => getComputedStyle(node, "::after").content)).toBe('"Not available yet"');
+      expect(await panel.locator("[data-cmt-resolve]").getAttribute("data-z58-unwired")).toBeNull();
       // Esc goes back to the list and keeps the draft (r36's hint line).
       await panel.locator("[data-cmt-composer]").focus();
       await page.keyboard.press("Escape");
@@ -393,3 +393,93 @@ it("replays the exact request when Post is pressed again after losing the receip
     expect(await alert.count()).toBe(0);
   });
 }, 90_000);
+
+it("resolves and reopens through a lazy owner lease, preserves a draft, and reloads the saved status; Viewer cannot lease", async () => {
+  const h = await accountFixture();
+  try {
+    const row = h.document.activeDraft.blocks[0]!;
+    const threadId = randomUUID();
+    const service = new ProjectCommentService(h.pool, h.auth);
+    await service.applyOperation(h.projectId, h.actors.owner!, {
+      expectedCommentRevision: 0, clientMutationId: randomUUID(),
+      operation: {kind: "create", threadId, messageId: randomUUID(), body: "Status thread",
+        mentionActorIds: [], anchor: {kind: "block", blockId: row.id}},
+    });
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const path = "/authoring/projects/" + h.projectId;
+    const address = h.origin + "/next/?project=" + h.projectId + "&z11-state=comments";
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({viewport: {width: 1280, height: 800}});
+      await page.context().addCookies([{name:"qa_account", value:h.cookies.owner!.slice(11),
+        url:h.origin, httpOnly:true, sameSite:"Strict"}]);
+      const writes: {path:string; payload:unknown; leased:boolean}[] = [];
+      page.on("request", request => {
+        if (request.method() === "POST") writes.push({path:new URL(request.url()).pathname,
+          payload:request.postDataJSON(), leased:!!request.headers()["x-vera-write-session"]});
+      });
+      await page.goto(address);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      const item = page.locator(`[data-cmt-item="${threadId}"]`);
+      await item.click();
+      const status = page.locator("[data-cmt-resolve]");
+      const composer = page.locator("[data-cmt-composer]");
+      const badge = page.locator("[data-cmt-view-btn]");
+      expect(writes).toEqual([]);
+      expect(await badge.getAttribute("aria-label")).toContain("1 active");
+      await composer.fill("Keep this unsent draft");
+      await status.click();
+      await expect.poll(() => status.innerText()).toBe("Reopen");
+      expect(await composer.inputValue()).toBe("Keep this unsent draft");
+      expect(await lines(page.locator("[data-cmt-msgs]"))).toEqual(["Status thread", "Resolved."]);
+      expect(await badge.getAttribute("aria-label")).toContain("0 active");
+      expect(writes).toHaveLength(2);
+      expect(writes[0]).toEqual({path:path+"/write-session",payload:{},leased:false});
+      expect(writes[1]).toMatchObject({path:path+"/comments/operations", leased:true,
+        payload:{expectedCommentRevision:1,operation:{kind:"resolve",threadId}}});
+      await page.setViewportSize({width:1024,height:768});
+      await expect.poll(() => page.locator("[data-z58-discussion]").getAttribute("data-df-variant")).toBe("1024x768");
+      expect(await composer.inputValue()).toBe("Keep this unsent draft");
+      await page.reload();
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      expect(await badge.getAttribute("aria-label")).toContain("0 active");
+      await page.locator('[data-cmt-grp="res"]').click();
+      await item.click();
+      expect(await status.innerText()).toBe("Reopen");
+      expect(writes).toHaveLength(2);
+      await status.click();
+      await expect.poll(() => status.innerText()).toBe("Resolve");
+      expect(await lines(page.locator("[data-cmt-msgs]"))).toEqual(["Status thread","Resolved.","Reopened."]);
+      expect(await badge.getAttribute("aria-label")).toContain("1 active");
+      expect(writes).toHaveLength(4);
+      expect(writes[3]).toMatchObject({path:path+"/comments/operations", leased:true,
+        payload:{expectedCommentRevision:2,operation:{kind:"reopen",threadId}}});
+      await page.reload();
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await item.click();
+      expect(await status.innerText()).toBe("Resolve");
+      expect(await lines(page.locator("[data-cmt-msgs]"))).toEqual(["Status thread","Resolved.","Reopened."]);
+      const persisted = await (await h.request(path+"/comments")).json();
+      expect(persisted).toMatchObject({commentRevision:3,threads:[{id:threadId,resolved:false,
+        history:[{kind:"create"},{kind:"resolve"},{kind:"reopen"}]}]});
+      await page.context().close();
+      const viewer = await browser.newPage();
+      await viewer.context().addCookies([{name:"qa_account",value:h.cookies.viewer!.slice(11),
+        url:h.origin,httpOnly:true,sameSite:"Strict"}]);
+      const viewerWrites: string[] = [];
+      viewer.on("request", request => { if(request.method() !== "GET") viewerWrites.push(new URL(request.url()).pathname); });
+      await viewer.goto(address);
+      await viewer.locator('#next-frame[data-state="ready"]').waitFor();
+      expect(viewerWrites).toEqual([]);
+      const denied = await h.request(path+"/comments/operations","viewer",{method:"POST",
+        headers:{"content-type":"application/json"},body:JSON.stringify({expectedCommentRevision:3,
+          clientMutationId:randomUUID(),operation:{kind:"resolve",threadId}})});
+      expect(denied.status).toBe(403);
+      const leaseDenied = await h.request(path+"/write-session","viewer",{method:"POST",
+        headers:{"content-type":"application/json"},body:"{}"});
+      expect(leaseDenied.status).toBe(403);
+      expect(await (await h.request(path+"/comments")).json()).toEqual(persisted);
+      expect(await h.documents.getDocument(h.projectId,h.actors.owner!)).toEqual(before);
+    } finally { await browser.close(); }
+  } finally { await h.stop(); }
+}, 180_000);

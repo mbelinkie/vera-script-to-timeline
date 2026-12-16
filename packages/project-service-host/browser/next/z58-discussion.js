@@ -31,7 +31,7 @@ function message(document, viewport, entry) {
 }
 
 // r36's composer: Post is gold once there is a draft, which also shows Discard draft.
-function composer(document, viewport, view, draft) {
+function composer(document, viewport, view, draft, actions) {
   const values = {"0.0:data-cmt-composer": view.id, "0.0:placeholder": view.placeholder, "0.0:aria-label": view.placeholder,
     "0.1.0:data-cmt-post": "1", "0.1.0.0:text": "Post", "0.2.0:text": HINT};
   let root;
@@ -47,8 +47,15 @@ function composer(document, viewport, view, draft) {
   const textarea = byAttribute(root, "data-cmt-composer");
   textarea.removeAttribute("disabled");
   textarea.value = draft;
-  // Resolving and reopening need a write session, which /next/ does not hold yet.
-  byAttribute(root, "data-cmt-resolve")?.setAttribute("data-z58-unwired", "");
+  const status = byAttribute(root, "data-cmt-resolve");
+  if (actions.status) {
+    status.removeAttribute("disabled");
+    status.setAttribute("aria-disabled", String(!!actions.statusBlocked));
+  } else {
+    status.setAttribute("data-z58-unwired", "");
+    status.setAttribute("aria-disabled", "true");
+  }
+  if (actions.postBlocked) byAttribute(root, "data-cmt-post").setAttribute("aria-disabled", "true");
   return root;
 }
 
@@ -96,7 +103,7 @@ function locationPart(document, view) {
 }
 
 /** One discussion, as r36 draws it after "‹ All comments". */
-export function renderDiscussion(document, viewport, view, draft = "") {
+export function renderDiscussion(document, viewport, view, draft = "", actions = {}) {
   const template = view.resolved ? panelResolved : panelOpen;
   const values = {"0:data-cmt-panel": view.id, "0:aria-label": view.aria,
     "0.0.0:data-cmt-close": "1", "0.0.0:aria-label": "Back to all comments. Your draft is kept.", "0.0.0.0:text": "‹ All comments",
@@ -115,7 +122,7 @@ export function renderDiscussion(document, viewport, view, draft = "") {
   if (view.location) root.append(locationPart(document, view));
   const messages = template.instantiate(document, viewport, values, {path: "0.3", shallow: true});
   for (const entry of view.entries) messages.append(message(document, viewport, entry));
-  root.append(messages, composer(document, viewport, view, draft));
+  root.append(messages, composer(document, viewport, view, draft, actions));
   return root;
 }
 

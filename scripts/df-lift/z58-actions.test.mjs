@@ -1,0 +1,155 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { statusRequest } from "../../packages/project-service-host/browser/next/z58-discussion-model.js";
+import { createCommentAccountCapability } from "../../packages/project-service-host/browser/next/z58-account-capability.js";
+import { postStatus } from "../../packages/project-service-host/browser/next/z58-discussion-state.js";
+
+const projectId = "11111111-1111-4111-8111-111111111111";
+const actorId = "22222222-2222-4222-8222-222222222222";
+const lease = "33333333-3333-4333-8333-333333333333";
+const mutation = "44444444-4444-4444-8444-444444444444";
+const makeId = () => mutation;
+const access = {actorId, role: "producer", membershipVersion: 2};
+const head = {projectId, revision: 4, document: {projectId, schemaVersion: "script-document/v2",
+  activeDraft: {blocks: [{id: "row", type: "narration", text: "hello", tokens: []}], supportingItems: []}}};
+const view = (commentRevision = 9, resolved = false) => ({projectId, documentRevision: 4, commentRevision,
+  threads: [{id: "thread", resolved, attachment: {anchor: {kind: "block", blockId: "row"}, status: "attached", tokens: [], quotedText: null},
+    messages: [{id: "message", actorId, body: "hello", mentionActorIds: []}], history: [{kind: "create", actorId},
+      ...(resolved ? [{kind: "resolve", actorId}] : [])]}]});
+const response = (body, status = 200) => Response.json(body, {status});
+function fixture({mode = "account", initialAccess = access, fresh = access, leaseId = lease,
+  submit, read = () => response(view(10, true))} = {}) {
+  const calls = [];
+  const request = async (path, options) => {
+    calls.push({path, options});
+    if (path.endsWith("/access")) return response(fresh);
+    if (path.endsWith("/write-session")) return response({writeSessionId: leaseId});
+    if (path.endsWith("/operations")) {
+      const input = JSON.parse(options.body);
+      return submit ? submit(input) : response({projectId, clientMutationId: input.clientMutationId,
+        commentRevision: input.expectedCommentRevision + 1, digest: "sha256:" + "a".repeat(64), duplicateDelivery: false});
+    }
+    if (path.endsWith("/comments")) return read();
+    throw Error(path);
+  };
+  const capability = createCommentAccountCapability({mode, projectId, access: initialAccess,
+    headers: {"X-VERA-CSRF": "synthetic", "X-VERA-Authoring": "1"}, request});
+  return {calls, capability, saved: {head, commentAccount: capability, commentDiscussions: {view: view(), openable: new Set(["thread"])}}};
+}
+test("status request uses the observed state, explicit action and exact revision", () => {
+  assert.deepEqual(statusRequest(view(), "thread", "resolve", makeId), {expectedCommentRevision: 9,
+    clientMutationId: mutation, operation: {kind: "resolve", threadId: "thread"}});
+  assert.equal(statusRequest(view(), "thread", "reopen", makeId), null);
+  assert.equal(statusRequest(view(9,true), "thread", "reopen", makeId).operation.kind, "reopen");
+  assert.equal(statusRequest(view(-1), "thread", "resolve", makeId), null);
+  assert.equal(statusRequest(view(), "missing", "resolve", makeId), null);
+});
+test("lease is lazy and only exact verified account authority can submit", async () => {
+  const f = fixture();
+  assert.equal(f.calls.length, 0);
+  const result = await postStatus(f.saved, "thread", "resolve", {makeId});
+  assert.equal(result.changed, true);
+  assert.equal(result.view.threads[0].resolved, true);
+  const writes = f.calls.filter(c => c.options.method === "POST");
+  assert.equal(writes.length, 2);
+  assert.ok(writes[0].path.endsWith("/write-session"));
+  assert.equal(writes[1].options.headers["X-VERA-Write-Session"], lease);
+  assert.deepEqual(JSON.parse(writes[1].options.body), statusRequest(view(), "thread", "resolve", makeId));
+  for (const options of [{mode:"local"}, {initialAccess:{...access,role:"viewer"}},
+    {fresh:{...access,actorId:lease}}, {fresh:{...access,membershipVersion:3}}, {fresh:{...access,role:"viewer"}}, {leaseId:"bad"}]) {
+    const f = fixture(options);
+    assert.equal((await postStatus(f.saved,"thread","resolve",{makeId})).changed,false);
+    assert.ok(!f.calls.some(c=>c.path.endsWith("/operations")));
+    if (!options.leaseId) assert.ok(!f.calls.some(c=>c.path.endsWith("/write-session")));
+  }
+});
+test("unknown or mismatched delivery preserves exact retry; receipt with stale readback requires reload", async () => {
+  for (const submit of [()=>{throw Error("lost")}, ()=>response({projectId,clientMutationId:mutation,commentRevision:11})]) {
+    const f = fixture({submit});
+    const result = await postStatus(f.saved,"thread","resolve",{makeId});
+    assert.equal(result.changed,false);
+    assert.deepEqual(result.retry,statusRequest(view(),"thread","resolve",makeId));
+    assert.equal(result.view,undefined);
+  }
+  const f = fixture({read:()=>response(view(9,false))});
+  const result = await postStatus(f.saved,"thread","resolve",{makeId});
+  assert.equal(result.changed,true);
+  assert.equal(result.refreshRequired,true);
+  assert.equal(result.view,undefined);
+});
+test("version conflict refreshes without claiming another actor's action as ours", async () => {
+  const f = fixture({submit:()=>response({error:"version_conflict",currentCommentRevision:10},409)});
+  const result = await postStatus(f.saved,"thread","resolve",{makeId});
+  assert.equal(result.changed,false);
+  assert.equal(result.view.threads[0].resolved,true);
+  assert.equal(result.retry,undefined);
+});
+test("disposed authority cannot acquire or use a lease", async () => {
+  const f = fixture();
+  f.capability.dispose();
+  assert.equal((await postStatus(f.saved,"thread","resolve",{makeId})).changed,false);
+  assert.equal(f.calls.length,0);
+});
+
+test("exact replay can confirm a lost status receipt, without modifying its CAS basis", async () => {
+  let attempts = 0;
+  const f = fixture({submit: input => {
+    if (++attempts === 1) throw Error("lost");
+    return response({projectId, clientMutationId: input.clientMutationId, commentRevision: 10,
+      digest: "sha256:" + "b".repeat(64), duplicateDelivery: true});
+  }});
+  const first = await postStatus(f.saved,"thread","resolve",{makeId});
+  const second = await postStatus(f.saved,"thread","resolve",{retry:first.retry});
+  assert.equal(second.changed,true);
+  assert.deepEqual(f.calls.filter(c=>c.path.endsWith("/operations")).map(c=>JSON.parse(c.options.body)),
+    [first.retry,first.retry]);
+});
+
+test("lease refusal and stale access invalidate authority; no later writes", async () => {
+  const f = fixture({submit:()=>response({error:"action_not_allowed"},403)});
+  const first = await postStatus(f.saved,"thread","resolve",{makeId});
+  assert.equal(first.denied,true);
+  assert.equal(f.capability.active,false);
+  const count = f.calls.length;
+  await postStatus(f.saved,"thread","resolve",{makeId});
+  assert.equal(f.calls.length,count);
+});
+test("receipt proves the mutation even if a subsequent actor reopened it", async () => {
+  const f = fixture({read:()=>response(view(11,false))});
+  const result = await postStatus(f.saved,"thread","resolve",{makeId});
+  assert.equal(result.changed,true);
+  assert.equal(result.view.threads[0].resolved,false);
+  const inconsistent = fixture({read:()=>response(view(10,false))});
+  assert.equal((await postStatus(inconsistent.saved,"thread","resolve",{makeId})).refreshRequired,true);
+});
+test("a mismatched mutation, project, revision or digest cannot confirm status", async () => {
+  const good = {projectId,clientMutationId:mutation,commentRevision:10,
+    digest:"sha256:"+"a".repeat(64),duplicateDelivery:false};
+  for (const wrong of [{projectId:actorId},{clientMutationId:lease},{commentRevision:9},
+    {commentRevision:11},{digest:"bad"},{duplicateDelivery:undefined}]) {
+    const f = fixture({submit:()=>response({...good,...wrong})});
+    const result = await postStatus(f.saved,"thread","resolve",{makeId});
+    assert.equal(result.changed,false);
+    assert.deepEqual(result.retry,statusRequest(view(),"thread","resolve",makeId));
+    assert.ok(!f.calls.some(c=>c.path.endsWith("/comments")));
+  }
+});
+test("an authority disposed during a lease request cannot submit", async () => {
+  let release;
+  const pending = new Promise(resolve=>{release=resolve;});
+  const calls = [];
+  const cap = createCommentAccountCapability({mode:"account",projectId,access,
+    headers:{"X-VERA-CSRF":"synthetic"},request:async path=>{
+      calls.push(path);
+      if(path.endsWith("/access")) return response(access);
+      if(path.endsWith("/write-session")) {await pending;return response({writeSessionId:lease});}
+      throw Error("unexpected");
+    }});
+  const saved={...fixture().saved,commentAccount:cap};
+  const posting=postStatus(saved,"thread","resolve",{makeId});
+  while (!calls.some(path=>path.endsWith("/write-session"))) await new Promise(resolve=>setImmediate(resolve));
+  cap.dispose();
+  release();
+  assert.equal((await posting).denied,true);
+  assert.ok(!calls.some(path=>path.endsWith("/operations")));
+});

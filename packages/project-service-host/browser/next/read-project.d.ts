@@ -11,7 +11,7 @@ type Receipt = SavedProject & { headerContext?: HeaderContext; pictureHeaders?: 
 export type SessionGet = (path: string, options?: { timeoutMs?: number }) => Promise<Response>;
 export function readProjectSession(projectId: string | null, sessionProof: string,
   request: typeof fetch | undefined, options: ReadOptions & { includeHeaderContext: true }):
-  Promise<{ savedProject: Receipt & { headerContext: HeaderContext }; get: SessionGet; actorId: string | null }>;
+  Promise<{ savedProject: Receipt & { headerContext: HeaderContext }; get: SessionGet; actorId: string | null; accountAccess: { actorId: string; role: HeaderContext["role"]; membershipVersion: number } | null }>;
 export function readProjectSession(projectId: string | null, sessionProof: string,
   request?: typeof fetch, options?: ReadOptions): Promise<{ savedProject: Receipt; get: SessionGet }>;
 export function readProject(projectId: string | null, sessionProof: string,

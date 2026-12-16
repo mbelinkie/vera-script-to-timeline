@@ -56,6 +56,7 @@ it("loads only authorized saved metadata and narration through the real project 
     const verified = await readProjectSession(projectId, sessionProof, request, { includeHeaderContext: true });
     expect(verified.actorId).toBe(h.owner.principalId);
     expect(verified.savedProject).not.toHaveProperty("actorId");
+    expect(verified.accountAccess).toBeNull();
     expect(request.mock.calls.slice(-2).map(([path]) => path)).toEqual([
       "/authoring/projects/" + projectId + "/access", "/authoring/projects/" + projectId + "/members",
     ]);
@@ -126,8 +127,11 @@ it("uses the real account gateway with CSRF and viewer membership, not a local p
       "/authoring/projects/" + h.projectId + "/access",
     ]);
     const owner = accountRequest("owner");
-    expect((await readProject(h.projectId, "", owner, { includeHeaderContext: true })).headerContext)
-      .toEqual({ mode: "account", role: "producer", memberCount: 3 });
+    const verified = await readProjectSession(h.projectId, "", owner, { includeHeaderContext: true });
+    expect(verified.savedProject.headerContext).toEqual({ mode: "account", role: "producer", memberCount: 3 });
+    expect(verified.accountAccess).toMatchObject({ actorId: h.actors.owner!.principalId, role: "producer",
+      membershipVersion: expect.any(Number) });
+    expect(verified.savedProject).not.toHaveProperty("accountAccess");
     await expect(readProject(h.projectId, "0".repeat(64), accountRequest("outsider"))).rejects.toThrow();
     await expect(readProject(h.projectId, "0".repeat(64), accountRequest("missing"))).rejects.toThrow();
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);

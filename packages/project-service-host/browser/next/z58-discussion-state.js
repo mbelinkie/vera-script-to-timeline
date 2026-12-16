@@ -3,7 +3,7 @@
 import { createCommentsClient } from "../comments-client.js";
 import { readCommentReply } from "./z22-data.js";
 import { commentPanelView, commentTargets } from "./z45-comments-model.js";
-import { replyRequest } from "./z58-discussion-model.js";
+import { replyRequest, statusRequest } from "./z58-discussion-model.js";
 
 function discussions(view, head) {
   const targets = commentTargets(view, head);
@@ -76,4 +76,50 @@ export async function postReply(saved, threadId, draft, { request = fetch, makeI
     return { posted: false, retry: input, ...refreshed };
   }
   return submit(body, true);
+}
+
+export function acceptsMutationReceipt(receipt, projectId, input) {
+  return Number.isSafeInteger(input?.expectedCommentRevision) && input.expectedCommentRevision >= 0 &&
+    input.expectedCommentRevision < Number.MAX_SAFE_INTEGER && receipt?.projectId === projectId &&
+    receipt.clientMutationId === input.clientMutationId && receipt.commentRevision === input.expectedCommentRevision + 1 &&
+    typeof receipt.duplicateDelivery === "boolean" && typeof receipt.digest === "string" && /^sha256:[0-9a-f]{64}$/u.test(receipt.digest);
+}
+
+/** Status receipts prove the action, not the current status. Never synthesize
+ * history or infer a successful mutation from another actor's matching state. */
+export async function postStatus(saved, threadId, kind, {makeId, retry} = {}) {
+  const current = saved.commentDiscussions;
+  const cap = saved.commentAccount;
+  const projectId = saved.head.projectId;
+  if (!cap?.active || cap.projectId !== projectId || !current?.openable.has(threadId) ||
+      current.confirmed?.length) return {changed: false};
+  const body = retry ?? statusRequest(current.view, threadId, kind, makeId);
+  if (!body || body.operation.threadId !== threadId || body.operation.kind !== kind) return {changed: false};
+  let receipt, conflict;
+  try { receipt = await cap.status(body); }
+  catch (error) {
+    if (!cap.active || error?.status === 401 || error?.status === 403) return {changed: false, denied: true};
+    if (error?.status !== 409 || error.body?.error !== "version_conflict" ||
+        !Number.isSafeInteger(error.body.currentCommentRevision) ||
+        error.body.currentCommentRevision <= body.expectedCommentRevision) return {changed: false, retry: body};
+    conflict = error.body.currentCommentRevision;
+  }
+  const committed = acceptsMutationReceipt(receipt, projectId, body);
+  if (!committed && conflict === undefined) return {changed: false, retry: body};
+  const view = await cap.read().catch(() => null);
+  if (!cap.active) return {changed: false, denied: true};
+  const next = discussions(view, saved.head);
+  if (!next?.openable.has(threadId) || view.commentRevision < Math.max(
+    current.view.commentRevision, current.confirmedRevision ?? 0, conflict ?? receipt.commentRevision)) {
+    return committed ? {changed: true, refreshRequired: true} : {changed: false, refreshRequired: true};
+  }
+  // At the exact committed revision, an opposite status means an inconsistent
+  // read. At a later revision another actor may legitimately have toggled it.
+  if (committed && view.commentRevision === receipt.commentRevision &&
+      view.threads.find(t => t.id === threadId).resolved !== (kind === "resolve")) {
+    return {changed: true, refreshRequired: true};
+  }
+  // An explicit CAS rejection is known not to have committed. Refresh and let
+  // the user choose again rather than automatically changing a newer thread.
+  return {changed: committed, view, discussions: next, panelView: commentPanelView(view, saved.head)};
 }
