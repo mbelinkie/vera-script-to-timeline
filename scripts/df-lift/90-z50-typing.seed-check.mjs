@@ -473,7 +473,7 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
   const target = origin + "/authoring/projects/" + copyId + "/document";
   const attempts = [];
   const first = Promise.withResolvers(), second = Promise.withResolvers();
-  const entered = [Promise.withResolvers(), Promise.withResolvers()];
+  const entered = [Promise.withResolvers(), Promise.withResolvers(), Promise.withResolvers()];
   const handler = async route => {
     if (route.request().method() !== "PUT") return route.continue();
     const index = attempts.push(route.request().postDataJSON()) - 1;
@@ -483,10 +483,15 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
       return route.fulfill({ status: 503, contentType: "application/json", body: "{}" });
     }
     if (index === 1) {
+      // DF-50 retries once on its own; fail that too so the failure stays on screen.
       entered[1].resolve();
+      return route.fulfill({ status: 503, contentType: "application/json", body: "{}" });
+    }
+    if (index === 2) {
+      entered[2].resolve();
       await second.promise;
     }
-    if (index > 1) return route.abort();
+    if (index > 2) return route.abort();
     return route.continue();
   };
   const snapshot = async (save, label, retryCount) => {
@@ -533,6 +538,7 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
     // A screenshot alone cannot prove the request was still held.
     await snapshot("saving", "Saving…", 0);
     first.resolve();
+    await enteredPut(1);
     records.failed = await snapshot("failed", "Sync failed", 1);
     assert.match(records.failed.message, /unsaved changes are still here/i);
     assert.equal(records.failed.revision, original.revision);
@@ -542,18 +548,19 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
     await capture("failed");
     await retry.focus();
     await retry.press("Enter");
-    await enteredPut(1);
+    await enteredPut(2);
     records.retrying = await snapshot("saving", "Saving…", 0);
     assert.equal(await header.locator("[data-sync]").evaluate(status => document.activeElement === status), true,
       "keyboard focus remains at the status during retry");
-    assert.deepEqual(attempts[1], attempts[0], "retry reuses exact mutation ID, expected revision and body");
+    assert.deepEqual(attempts[1], attempts[0], "automatic retry reuses exact mutation ID, expected revision and body");
+    assert.deepEqual(attempts[2], attempts[0], "retry reuses exact mutation ID, expected revision and body");
     assert.deepEqual(await headOf(page, copyId), original, "retry still held");
     second.resolve();
     await settledAs(next, row.id, text);
     records.recovered = await snapshot("saved", "Saved", 0);
     assert.equal(records.recovered.message, "");
     assert.equal(await next.locator("#next-status").innerText(), "");
-    assert.equal(attempts.length, 2);
+    assert.equal(attempts.length, 3);
     const head = await headOf(page, copyId);
     assert.equal(head.revision, original.revision + 1);
     assert.equal(head.revision, records.recovered.revision);
