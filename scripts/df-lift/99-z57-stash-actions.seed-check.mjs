@@ -50,7 +50,7 @@ export default {
   async empty({ next, origin, emptyId, emptySaved }) {
     const originalUrl = next.url();
     try {
-      await next.goto(origin + "/next/?project=" + emptyId + "&z11-state=stash");
+      await next.goto(origin + "/next/?project=" + emptyId + "&panel=stash");
       await next.locator(frame + '[data-state="ready"]').waitFor();
       await next.locator("[data-cmt-stash] [data-empty]").waitFor();
       assert.equal(await next.locator("[data-cmt-stash] [data-more], [data-smenu], [data-place]").count(), 0);
@@ -81,7 +81,7 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     const { copyId, original } = await createSavedCopy(page, seed);
     const row = original.document.activeDraft.blocks.find(block => block.type === "narration" && !block.plainDirection && block.text.length > 20);
     await next.setViewportSize(size);
-    await next.goto(origin + "/next/?project=" + copyId + "&z11-state=stash");
+    await next.goto(origin + "/next/?project=" + copyId + "&panel=stash");
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
     await next.evaluate(async () => { globalThis.z57Edits = (await import("/next/app.js")).currentEdits; });
     const button = next.locator(`#z20-script [data-rowmenu="${row.id}"]`);
@@ -313,7 +313,7 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
   assert.notEqual(sourceRows.get(clip.rowId).stashChecklist?.completed, true);
   const existing = new Set(original.document.activeDraft.blocks.map(row => row.id));
   await next.setViewportSize(size);
-  await next.goto(origin + "/next/?project=" + copyId + "&z11-state=stash");
+  await next.goto(origin + "/next/?project=" + copyId + "&panel=stash");
   await next.locator(frame + '[data-state="ready"]').waitFor();
   await next.evaluate(async () => { globalThis.z57Edits = (await import("/next/app.js")).currentEdits; });
   const dialog = next.locator("[data-place]");
@@ -397,7 +397,7 @@ async function assertAccountReadOnly({ browser, account, projectId, saved, page 
           JSON.parse(req.postData() ?? "{}").action === "frame") return;
       writes.push(req.method());
     });
-    await next.goto(account.origin + "/next/?project=" + projectId + "&z11-state=stash");
+    await next.goto(account.origin + "/next/?project=" + projectId + "&panel=stash");
     await next.locator(frame + '[data-state="ready"]').waitFor();
     const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
     assert.equal(receipt.headerContext.mode, "account");

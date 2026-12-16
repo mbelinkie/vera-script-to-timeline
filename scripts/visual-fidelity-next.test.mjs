@@ -62,11 +62,11 @@ test("the next-project state opens /next/ on the seeded project", () => {
 test("a /next/ state comes from the df-lift state hooks, and an unreachable one says why", async () => {
   const base = { id: "s03.dfz-frame.default", state: "s03.default", app: { state: "next-project" } };
   assert.deepEqual((await nextStatePlan(base, [])).plan.query, {});
-  const hook = { matches: (region) => region.id === "s03.dfz-z45.comments", plan: () => ({ query: { "z11-state": "comments" } }) };
+  const hook = { matches: (region) => region.id === "s03.dfz-z45.comments", plan: () => ({ query: { "panel": "comments" } }) };
   const comments = { ...base, id: "s03.dfz-z45.comments", state: "s03.comments" };
-  assert.deepEqual((await nextStatePlan(comments, [hook])).plan.query, { "z11-state": "comments" });
-  assert.equal(nextProjectUrl(seeded, { "z11-state": "comments" }),
-    "http://127.0.0.1:41234/next/?project=c7120289-0914-5a17-a07c-00c5e7ce3dff&z11-state=comments");
+  assert.deepEqual((await nextStatePlan(comments, [hook])).plan.query, { "panel": "comments" });
+  assert.equal(nextProjectUrl(seeded, { "panel": "comments" }),
+    "http://127.0.0.1:41234/next/?project=c7120289-0914-5a17-a07c-00c5e7ce3dff&panel=comments");
   const stash = await nextStatePlan({ ...base, id: "s03.dfz-z44.stash", state: "s03.stash" }, [hook]);
   assert.equal(stash.plan, null);
   assert.match(stash.reason, /cannot reach state s03.stash/u);

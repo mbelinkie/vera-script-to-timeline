@@ -134,6 +134,8 @@ export interface ProjectApiDependencies {
   /** Source-pinned, occurrence-owned copy service; absent hosts cannot derive. */
   subtitleCopies?: SubtitleCopyService;
   savedHeadGuard?: SavedHeadGuard;
+  /** Hosts with collaboration must protect unscoped restores in the same transaction. */
+  noLiveRestoreGuard?: (db: Parameters<SavedHeadGuard>[0], projectId: string) => Promise<void>;
 }
 
 function savedHeadCheck(
@@ -396,7 +398,12 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
               expectedRevision: data.expectedRevision as number,
               clientMutationId: data.clientMutationId as string,
               ...(Object.hasOwn(data, "writeSessionId") ? { writeSessionId: data.writeSessionId as string } : {}),
-            }, savedHeadCheck(deps.savedHeadGuard, id, data.expectedRevision as number, data.liveHead)));
+            }, data.liveHead === undefined && (deps.noLiveRestoreGuard || deps.savedHeadGuard)
+              ? async (db) => {
+                if (!deps.noLiveRestoreGuard) throw new ProjectDocumentError("service_unavailable", 503, { liveHead: "unavailable" });
+                await deps.noLiveRestoreGuard(db, id);
+              }
+              : savedHeadCheck(deps.savedHeadGuard, id, data.expectedRevision as number, data.liveHead)));
           }
         }
         return response(404, { error: "not_found" });

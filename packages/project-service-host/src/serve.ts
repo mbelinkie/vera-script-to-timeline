@@ -1,6 +1,8 @@
+import { CountdownStore } from "./countdown-store.js";
+import { createCountdownAuthoringHandler } from "./countdown-authoring.js";
 import { createPageAuthoringPort, type PageAuthoringInfrastructure } from "./page-authoring.js";
 import { execFile, execFileSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
 import type { Server } from "node:http";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -80,6 +82,8 @@ export interface QaHostInfrastructure {
   problemReports?: ProblemReportConfig;
   /** Trusted, already-validated quote registry; absent means legacy EV24 only. */
   quoteTemplates?: ProjectQuoteTemplates;
+  /** Explicit private project asset root, outside both checkout trees. */
+  countdownRoot?: string;
 }
 
 /**
@@ -104,15 +108,18 @@ export function createProjectApiWiring(
     // document dependency and must not force a revision on every keystroke.
     const accessProbe = request.method === "GET" &&
       /^\/v1\/projects\/[^/]+\/access$/u.test(new URL(request.url).pathname);
-    if (!accessProbe && collaboration.hasPending(projectId)) {
+    // Restore must never materialize pending edits before its guard can refuse.
+    const restore = request.method === "POST" && /\/checkpoints\/[^/]+\/restore$/u.test(pathname);
+    if (!accessProbe && !restore && collaboration.hasPending(projectId)) {
       const scoped = request.method !== "GET" &&
-        /\/(?:document(?:\/extras-operations)?|checkpoints\/[^/]+\/restore)$/u.test(new URL(request.url).pathname);
+        /\/document(?:\/extras-operations)?$/u.test(pathname);
       const body = scoped ? await request.clone().json().catch(() => null) as { liveHead?: unknown } | null : null;
       if (!body?.liveHead) await collaboration.flush(projectId).catch(() => undefined);
     }
+    const localRestore = restore && !(await request.clone().json().catch(() => null) as { liveHead?: unknown } | null)?.liveHead;
     const response = await route(request);
     // A save or membership change made here reaches the people editing live.
-    if (request.method !== "GET" && response.ok && collaboration.isActive(projectId)) {
+    if (request.method !== "GET" && !localRestore && response.ok && collaboration.isActive(projectId)) {
       await live.revalidate(projectId).catch(() => undefined);
       await collaboration.flush(projectId).catch(() => undefined);
     }
@@ -157,7 +164,8 @@ export async function startQaServer(
     return closing;
   };
   try {
-    const qaIdentity = await loadQaIdentity(config.identityFile, protectedCheckoutRoots());
+    const checkoutRoots = protectedCheckoutRoots();
+    const qaIdentity = await loadQaIdentity(config.identityFile, checkoutRoots);
     const accountIdentity = infrastructure.accountMode?.identity;
     // Account cookies are consumed only by the browser gateway and its ticketed upgrade.
     // Raw API and WebSocket identity adapters receive bearer credentials only.
@@ -179,7 +187,20 @@ export async function startQaServer(
     await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
     if (idleFailed) throw new QaStartupRefusal();
     const auth = new ProjectAuthorizationService(pool);
-    const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates);
+    // Keep the default beside the verified private identity, not in the
+    // checkout or a temporary directory. Distinct databases use distinct roots.
+    let countdownRoot = infrastructure.countdownRoot;
+    if (countdownRoot === undefined) {
+      if (!/^vera_stt_qa_[a-z0-9_]+$/u.test(config.databaseName)) throw new QaStartupRefusal();
+      countdownRoot = resolve(dirname(realpathSync(config.identityFile)), "countdowns-" + config.databaseName);
+      try { mkdirSync(countdownRoot, { mode: 0o700 }); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
+    const countdownStore = new CountdownStore(countdownRoot, checkoutRoots);
+    const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates, countdownStore);
+    const countdown = createCountdownAuthoringHandler(auth, identity, documents, countdownStore);
     const agents = new ProjectAgentAuthenticationService(pool, auth);
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,
       pairing: new ProjectAgentPairingService(pool, auth), agents });
@@ -203,10 +224,13 @@ export async function startQaServer(
       ...(pagePort && { pageAuthoring: new PageAuthoringService(documents, pagePort, (db, projectId) => collaboration.assertNoPendingPageWrite(db, projectId)) }),
       comments: new ProjectCommentService(pool, auth, liveCommentAnchorResolver),
       subtitleCopies: new SubtitleCopyService(pool, auth, documents),
-      savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis) });
+      savedHeadGuard: (db, basis) => collaboration.assertSavedHead(db, basis),
+      noLiveRestoreGuard: (db, projectId) => collaboration.assertNoLiveRoom(db, projectId) });
     const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);
-    const route = (request: Request): Promise<Response> => {
+    const route = async (request: Request): Promise<Response> => {
       const path = new URL(request.url).pathname;
+      const countdownResponse = await countdown(request);
+      if (countdownResponse) return countdownResponse;
       if (path === PROBLEM_REPORT_API_PATH) return problemReports(request);
       if (path === "/v1/agent-pairing/consume" ||
           /^\/v1\/agent\/projects\/[^/]+\/(jobs|heartbeat)$/u.test(path) ||
@@ -288,6 +312,7 @@ export async function serveQaFromEnvironment(
   authoring = false,
 ): Promise<QaRunningServer> {
   const problemReports = problemReportsFromEnvironment(env);
+  const countdownRoot = env.VERA_STT_COUNTDOWN_ROOT;
   try {
     const sha = execFileSync("git", ["rev-parse", "HEAD"], {
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
@@ -296,7 +321,7 @@ export async function serveQaFromEnvironment(
       cwd: REPOSITORY_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
     });
     if (dirty.trim() !== "") throw new QaStartupRefusal();
-    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports });
+    if (!authoring) return await startQaServer(parseQaConfig(env, sha, REPOSITORY_ROOT), { problemReports, ...(countdownRoot !== undefined ? { countdownRoot } : {}) });
     const authoringToken = env.VERA_STT_QA_AUTHORING_TOKEN;
     if (!authoringToken) throw new QaStartupRefusal();
     const config = parseQaConfig({
@@ -347,6 +372,7 @@ export async function serveQaFromEnvironment(
     }
     return await startQaServer({ ...config, authoringToken }, {
       problemReports,
+      ...(countdownRoot !== undefined ? { countdownRoot } : {}),
       quoteTemplates: localQuoteTemplates(env),
       ...(researchCatalog ? { researchCatalog } : {}),
       ...(researchMedia ? { researchMedia } : {}),
