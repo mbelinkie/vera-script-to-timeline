@@ -70,6 +70,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   now = () => Date.now(), newId = () => crypto.randomUUID() }) {
   let document = head.document, revision = head.revision, digest = head.digest;
   let queue = Promise.resolve(), pending, nonTypingGeneration = 0;
+  let sortingOwner = null, queued = 0;
   const queuedEdits = new Map();
   let saving = null, dirty = false, failure = null, refusal = "";
   let group = null;
@@ -83,7 +84,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     document, revision, digest, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
     save: failure ?? (saving || dirty || pending ? "saving" : "saved"),
     message: failure === "conflict" ? conflictSave : failure === "failed" ? failedSave : refusal,
-    writable: failure !== "conflict",
+    writable: failure !== "conflict" && !sortingOwner,
   });
   const changed = () => onChange(read());
   const apply = async (current, command, extra = {}) => {
@@ -141,14 +142,47 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   }
 
   const run = (task, isEdit = false) => {
+    if (sortingOwner) return Promise.resolve({ ok: false, message: "Return to the script before editing." });
+    queued++;
     if (!isEdit) nonTypingGeneration++;
-    const result = queue.then(task);
+    const result = queue.then(task).finally(() => { queued--; });
     queue = result.catch(() => undefined);
     return result;
   };
 
   return {
     read,
+    // The trial owns the saved writer for the entire Sorting page, including
+    // its read-only acceptance preview. Acquire only an idle, durable basis.
+    acquireSorting(basis) {
+      if (sortingOwner || queued || saving || dirty || pending || failure ||
+          basis.revision !== revision || basis.digest !== digest ||
+          basis.document?.id !== document.id || basis.document?.projectId !== projectId) return null;
+      const token = {};
+      sortingOwner = token;
+      group = null;
+      const current = () => sortingOwner === token;
+      changed();
+      return {
+        current,
+        adopt(saved) {
+          if (!current() || revision !== basis.revision || digest !== basis.digest) return false;
+          undo.push({ document, label: "Sort rows", focus: null });
+          redo.length = 0;
+          document = saved.document;
+          revision = saved.revision;
+          digest = saved.digest;
+          refusal = "";
+          changed();
+          return true;
+        },
+        release() {
+          if (!current()) return;
+          sortingOwner = null;
+          changed();
+        },
+      };
+    },
     /** Typed text replaces `before` with `after` in one narration row. */
     edit(rowId, before, after, { typing = false } = {}) {
       const at = now();
@@ -200,7 +234,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * changes. Never form an actionable menu from uncommitted token identities.
      */
     captureSelection(target) {
-      if (!target || failure === "conflict") return Promise.resolve(null);
+      if (!target || sortingOwner || failure === "conflict") return Promise.resolve(null);
       const copy = { rowId: target.rowId, text: target.text, selection: { ...target.selection } };
       const edit = queuedEdits.get(copy.rowId);
       if (!edit) return Promise.resolve(captureSelection(document, copy));
@@ -373,7 +407,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     /** A typing boundary (focus left the row, or the caret moved by hand). */
     boundary() { group = null; },
     retry() {
-      if (failure !== "failed") return Promise.resolve();
+      if (sortingOwner || failure !== "failed") return Promise.resolve();
       failure = null;
       return save();
     },
