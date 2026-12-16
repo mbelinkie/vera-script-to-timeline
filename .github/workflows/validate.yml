@@ -135,6 +135,22 @@ jobs:
       - name: Lockfiles unchanged
         run: git diff --exit-code -- package-lock.json uv.lock
 
+  timezones:
+    # Advisory PR check; independent of the required TypeScript and Python result.
+    name: Browser-free TypeScript tests (three time zones)
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Run browser-free suites in three time zones
+        env:
+          VITEST_MAX_WORKERS: 1
+        run: npm run test:timezones
+
   service-host:
     name: Service host tests (${{ matrix.shard }}/2)
     needs: classify
@@ -282,8 +298,8 @@ jobs:
         if: ${{ matrix.part == 'app' }}
         env:
           DF_LOAD_DIAGNOSTIC: "1"
-          # Runner speed varies ~1.5x, so PRs report timing budgets; main and manual runs enforce them.
-          DF80_TIMINGS: ${{ github.event_name == 'pull_request' && 'report' || 'enforce' }}
+          # Runner speed varies ~1.5x, so PRs and main report timing budgets; manual runs enforce them.
+          DF80_TIMINGS: ${{ github.event_name == 'workflow_dispatch' && 'enforce' || 'report' }}
         run: |
           node --test scripts/long-script.test.mjs
           node scripts/long-script.mjs

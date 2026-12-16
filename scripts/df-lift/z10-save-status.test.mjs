@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { savePresentation } from "../../packages/project-service-host/browser/next/z10-save-status.js";
+import { createSaveStatus, savePresentation } from "../../packages/project-service-host/browser/next/z10-save-status.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
 
 test("save projection separates persisted, pending, retriable and blocked", () => {
@@ -62,4 +62,24 @@ test("retry completion is not evidence of persistence; only writer notifications
   unsubscribe();
   edits.attach(null);
   assert.equal(observed.at(-1).tone, "saved");
+});
+
+test("a changed save label edits its text node instead of replacing it", () => {
+  // Replacing the node is a tree change: the frame's :has() rules then restyle every script row
+  // while the next key is handled (DF-80 typing budget).
+  const text = { nodeValue: "Saved" };
+  const label = {
+    firstChild: text,
+    get textContent() { return this.firstChild?.nodeValue ?? ""; },
+    set textContent(value) { this.firstChild = { nodeValue: value }; },
+  };
+  const wrap = { getAttribute: () => null, setAttribute() {} };
+  const status = { parentNode: wrap, querySelector: () => label };
+  let state = { save: "saved", writable: true }, notify;
+  const view = createSaveStatus({ state: () => state, subscribe: listener => { notify = listener; return () => {}; } });
+  view.attach({ querySelector: selector => selector === "[data-sync]" ? status : null }, "1280x800");
+  state = { save: "saving", writable: true };
+  notify();
+  assert.equal(label.firstChild, text);
+  assert.equal(text.nodeValue, "Saving…");
 });
