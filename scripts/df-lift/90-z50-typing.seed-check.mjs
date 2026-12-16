@@ -1,6 +1,9 @@
 /* global document, getComputedStyle, DataTransfer, InputEvent */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { writeFile } from "node:fs/promises";
+import { setTimeout, clearTimeout } from "node:timers";
+import path from "node:path";
 import { waitForAsync } from "./wait-async.mjs";
 
 const frame = "#next-frame";
@@ -132,6 +135,135 @@ async function structural(next, page, copyId, row, original) {
   await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, pasted[first + 1].id);
 }
 
+// DF-61: a real accepted command followed by a held PUT, injected ordinary
+// failure, and the same PUT retried against the actual isolated host.
+async function verifySaveRecovery({ next, page, origin, saved: seed, evidence }, viewport, size) {
+  const copyId = randomUUID();
+  const copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
+  copy.id = randomUUID();
+  await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
+    clientRequestId: randomUUID(), document: copy });
+  const original = await headOf(page, copyId);
+  const row = original.document.activeDraft.blocks.find(block => block.type === "narration" &&
+    !block.plainDirection && block.text.length > 20);
+  assert.ok(row);
+  const text = row.text + " syncprobe";
+  await next.setViewportSize(size);
+  await next.goto(origin + "/next/?project=" + copyId);
+  await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+  const header = next.locator("#next-z10-header [data-topline1]");
+  const retry = header.locator("[data-sync-retry]");
+  const prose = next.locator(`[data-prose="${row.id}"]`);
+  const target = origin + "/authoring/projects/" + copyId + "/document";
+  const attempts = [];
+  const first = Promise.withResolvers(), second = Promise.withResolvers();
+  const entered = [Promise.withResolvers(), Promise.withResolvers()];
+  const handler = async route => {
+    if (route.request().method() !== "PUT") return route.continue();
+    const index = attempts.push(route.request().postDataJSON()) - 1;
+    if (index === 0) {
+      entered[0].resolve();
+      await first.promise;
+      return route.fulfill({ status: 503, contentType: "application/json", body: "{}" });
+    }
+    if (index === 1) {
+      entered[1].resolve();
+      await second.promise;
+    }
+    if (index > 1) return route.abort();
+    return route.continue();
+  };
+  const snapshot = async (save, label, retryCount) => {
+    await waitForAsync(next, async ({ save, label }) => {
+      const state = (await import("/next/app.js")).currentEdits();
+      return state?.save === save &&
+        document.querySelector("#next-z10-header [data-sync]")?.textContent === label;
+    }, { save, label }, { timeout: 10_000 });
+    assert.equal(await header.getAttribute("data-df-variant"), viewport);
+    assert.equal(await retry.count(), retryCount);
+    assert.equal(await header.locator("[data-sync]").getAttribute("role"), "status");
+    assert.equal(await prose.textContent(), save === "saved" && attempts.length === 0 ? row.text : text);
+    return next.evaluate(async () => {
+      const state = (await import("/next/app.js")).currentEdits();
+      return { save: state.save, revision: state.revision, digest: state.digest, message: state.message };
+    });
+  };
+  const capture = name => header.screenshot({ path: path.join(evidence, "df61-" + viewport + "-" + name + ".png"), timeout: 3000 });
+  // Bound a route-entry wait independently of the writer's timeout.
+  const enteredPut = async index => {
+    let timer;
+    try {
+      await Promise.race([entered[index].promise, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(Error("DF-61 PUT did not enter: " + index)), 8000);
+      })]);
+    } finally { clearTimeout(timer); }
+  };
+  const records = {};
+  await next.route(target, handler);
+  try {
+    records.initial = await snapshot("saved", "Saved", 0);
+    assert.equal(records.initial.revision, original.revision);
+    assert.equal(records.initial.digest, original.digest);
+    await caretAt(next, row.id, row.text.length);
+    await next.keyboard.insertText(" syncprobe");
+    await enteredPut(0);
+    records.held = await snapshot("saving", "Saving…", 0);
+    assert.equal(records.held.revision, original.revision);
+    assert.equal(attempts[0].expectedRevision, original.revision);
+    assert.ok(attempts[0].clientMutationId);
+    assert.equal(attempts[0].document.activeDraft.blocks.find(b => b.id === row.id).text, text);
+    assert.deepEqual(await headOf(page, copyId), original, "held PUT has not committed");
+    await capture("held");
+    // A screenshot alone cannot prove the request was still held.
+    await snapshot("saving", "Saving…", 0);
+    first.resolve();
+    records.failed = await snapshot("failed", "Sync failed", 1);
+    assert.match(records.failed.message, /unsaved changes are still here/i);
+    assert.equal(records.failed.revision, original.revision);
+    assert.deepEqual(await headOf(page, copyId), original, "failed PUT has not committed");
+    assert.equal(await retry.textContent(), "Try again");
+    assert.equal(await retry.getAttribute("aria-disabled"), null);
+    await capture("failed");
+    await retry.focus();
+    await retry.press("Enter");
+    await enteredPut(1);
+    records.retrying = await snapshot("saving", "Saving…", 0);
+    assert.equal(await header.locator("[data-sync]").evaluate(status => document.activeElement === status), true,
+      "keyboard focus remains at the status during retry");
+    assert.deepEqual(attempts[1], attempts[0], "retry reuses exact mutation ID, expected revision and body");
+    assert.deepEqual(await headOf(page, copyId), original, "retry still held");
+    second.resolve();
+    await settledAs(next, row.id, text);
+    records.recovered = await snapshot("saved", "Saved", 0);
+    assert.equal(records.recovered.message, "");
+    assert.equal(await next.locator("#next-status").innerText(), "");
+    assert.equal(attempts.length, 2);
+    const head = await headOf(page, copyId);
+    assert.equal(head.revision, original.revision + 1);
+    assert.equal(head.revision, records.recovered.revision);
+    assert.equal(head.digest, records.recovered.digest);
+    assert.deepEqual(head.document, attempts[0].document);
+    await capture("recovered");
+    await next.reload();
+    await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+    records.reloaded = await snapshot("saved", "Saved", 0);
+    assert.equal(records.reloaded.revision, head.revision);
+    assert.equal(records.reloaded.digest, head.digest);
+    assert.deepEqual(await headOf(page, copyId), head);
+    const receipt = { viewport, copyId, records, attempts: attempts.length,
+      mutationId: attempts[0].clientMutationId, text };
+    await writeFile(path.join(evidence, "df61-" + viewport + ".json"),
+      JSON.stringify(receipt, null, 2) + "\n");
+    console.log("DF-61 verified live recovery:", JSON.stringify(receipt));
+  } finally {
+    first.resolve();
+    second.resolve();
+    await next.unroute(target, handler);
+    await next.goto(origin + "/next/?project=" + seed.document.projectId);
+    await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+  }
+}
+
 export default {
   id: "z50-typing",
   async afterLoad({ next }) {
@@ -142,7 +274,15 @@ export default {
     assert.equal(await footNote(next), 0);
   },
   // Typing writes, so it runs on a copy of the seeded script; the seed itself stays unchanged.
-  async afterStates({ next, page, origin, saved: seed }) {
+  async afterStates(context) {
+    const { next, page, origin, saved: seed } = context;
+    for (const [viewport, size] of Object.entries({
+      "1280x800": { width: 1280, height: 800 }, "1024x768": { width: 1024, height: 768 },
+    })) await verifySaveRecovery(context, viewport, size);
+    const unchanged = await headOf(page, seed.document.projectId);
+    assert.equal(unchanged.revision, seed.revision, "DF-61 copies leave the enrolled seed revision unchanged");
+    assert.equal(unchanged.digest, seed.digest);
+    assert.deepEqual(unchanged.document, seed.document);
     const copyId = randomUUID();
     const copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
     copy.id = randomUUID();

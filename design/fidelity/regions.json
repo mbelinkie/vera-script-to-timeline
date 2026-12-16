@@ -2785,6 +2785,102 @@
       "note": "DF-10 synthetic presentation only; no rollout, role, presence or sync capability is granted."
     },
     {
+      "id": "s03.dfz-z10.save-status.saved",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.authoring-producer",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topstatus] > :has(> [data-sync])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topstatus] > :has(> [data-sync])"
+      },
+      "note": "DF-61: Acknowledged writer; Saved versus approved Synced wording remains a pending difference."
+    },
+    {
+      "id": "s03.dfz-z10.save-status.held",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.sync-hold",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "span:has(> [data-r32sync])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topstatus] > :has(> [data-sync])"
+      },
+      "note": "DF-61: Cross-reference: r36 held-save status only, not TL1104 account revalidation or the superseded row layout."
+    },
+    {
+      "id": "s03.dfz-z10.save-status.failed",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.authoring-sync-failed",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-topstatus] > :has(> [data-sync])"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-topstatus] > :has(> [data-sync])"
+      },
+      "note": "DF-61: Plain failure status; synthetic presentation only in generic GET-only gate."
+    },
+    {
+      "id": "s03.dfz-z10.save-status.retry",
+      "kind": "region",
+      "status": "pending",
+      "authority": "tl1104-shell-r3",
+      "reference": {
+        "design": "tl1104-shell-r3",
+        "entry": "default"
+      },
+      "state": "tl1104.authoring-sync-failed",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-sync-retry]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-z10-header [data-sync-retry]"
+      },
+      "note": "DF-61: Inert lifted retry presentation in generic GET-only gate; real retry exercised by Z50 copy acceptance."
+    },
+    {
       "id": "s03.dfz-z10.account-menu.default",
       "kind": "region",
       "status": "pending",
