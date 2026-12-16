@@ -117,6 +117,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   now = () => Date.now(), newId = () => crypto.randomUUID() }) {
   let document = head.document, revision = head.revision, digest = head.digest;
   let queue = Promise.resolve(), pending, queued = 0, nonTypingGeneration = 0;
+  let sortingOwner = null;
   const queuedEdits = new Map();
   let saving = null, dirty = false, failure = null, refusal = "", trustedPending = false;
   let group = null, placementPending = false, undoEpoch = ++historyEpoch;
@@ -133,7 +134,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     document, revision, digest, undoEpoch, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
     save: failure ?? (queued || saving || dirty || pending || trustedPending || placementPending ? "saving" : "saved"),
     message: blocked() ? blockedMessage() : failure === "failed" ? failedSave : refusal,
-    writable: !blocked(),
+    writable: !blocked() && !sortingOwner,
   });
   const changed = () => onChange(read());
   const apply = async (current, command, extra = {}) => {
@@ -173,6 +174,9 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       pending = { expectedRevision: revision, clientMutationId: newId(), document };
       dirty = false;
     }
+    // Both an explicit retry and a subsequent edit can restart a failed PUT.
+    // Keep its pending mutation intact, but report saving while it is in flight.
+    if (failure === "failed") failure = null;
     saving = (async () => {
       try {
         const response = await send(`/authoring/projects/${projectId}/document`, "PUT", pending);
@@ -196,6 +200,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   }
 
   const run = (task, isEdit = false) => {
+    if (sortingOwner) return Promise.resolve({ ok: false, message: "Return to the script before editing." });
     if (!isEdit) nonTypingGeneration++;
     // A command can still be applying after the preceding PUT finishes.
     // Do not announce a saved revision until the entire command queue drains.
@@ -298,6 +303,38 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
 
   return {
     read,
+    // The trial owns the saved writer for the entire Sorting page, including
+    // its read-only acceptance preview. Acquire only an idle, durable basis.
+    acquireSorting(basis) {
+      if (sortingOwner || queued || saving || dirty || pending || failure ||
+          basis.revision !== revision || basis.digest !== digest ||
+          basis.document?.id !== document.id || basis.document?.projectId !== projectId) return null;
+      const token = {};
+      sortingOwner = token;
+      group = null;
+      const current = () => sortingOwner === token;
+      changed();
+      return {
+        current,
+        adopt(saved) {
+          if (!current() || revision !== basis.revision || digest !== basis.digest) return false;
+          undo.push({ document, label: "Sort rows", focus: null });
+          historyChanged();
+          redo.length = 0;
+          document = saved.document;
+          revision = saved.revision;
+          digest = saved.digest;
+          refusal = "";
+          changed();
+          return true;
+        },
+        release() {
+          if (!current()) return;
+          sortingOwner = null;
+          changed();
+        },
+      };
+    },
     async presentation(card, signal) {
       // Wait for the queue, then release it during the read. A late read must
       // match the still-acknowledged basis and not outlive its panel.
@@ -415,7 +452,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * changes. Never form an actionable menu from uncommitted token identities.
      */
     captureSelection(target) {
-      if (!target || blocked()) return Promise.resolve(null);
+      if (!target || sortingOwner || blocked()) return Promise.resolve(null);
       const copy = { rowId: target.rowId, text: target.text, selection: { ...target.selection } };
       const edit = queuedEdits.get(copy.rowId);
       if (!edit) return Promise.resolve(captureSelection(document, copy));
@@ -698,8 +735,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     /** A typing boundary (focus left the row, or the caret moved by hand). */
     boundary() { group = null; },
     retry() {
-      if (failure !== "failed") return Promise.resolve();
-      failure = null;
+      if (sortingOwner || failure !== "failed") return Promise.resolve();
       return save();
     },
     /** Resolves once every queued edit has run and no save is in flight. */
