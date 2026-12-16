@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { statusRequest } from "../../packages/project-service-host/browser/next/z58-discussion-model.js";
-import { createCommentAccountCapability } from "../../packages/project-service-host/browser/next/z58-account-capability.js";
+import { createCommentAccountCapability } from "../../packages/project-service-host/browser/next/comment-account-capability.js";
 import { postStatus } from "../../packages/project-service-host/browser/next/z58-discussion-state.js";
 
 const projectId = "11111111-1111-4111-8111-111111111111";

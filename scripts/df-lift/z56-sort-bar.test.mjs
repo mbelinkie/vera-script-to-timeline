@@ -329,7 +329,7 @@ test("row2 region carries exact Back focus across resize without stealing other 
     matches: false, addEventListener: (_name, fn) => callbacks.add(fn),
     removeEventListener: (_name, fn) => callbacks.delete(fn),
   };
-  row2Region.mount({ savedProject, document, compact, params: new URL(href).searchParams,
+  row2Region.mount({ savedProject, document, compact, frame: new EventTarget(), params: new URL(href).searchParams,
     requireSlot: () => host, defer: fn => dispose.push(fn) });
   const sort = () => host.querySelectorAll("[data-otosort]")[0];
   assert.equal(document.activeElement, sort());

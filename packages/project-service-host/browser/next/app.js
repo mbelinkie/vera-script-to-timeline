@@ -1,5 +1,5 @@
-import { row2Selected, row2Tab, tabAddress } from "./z11-row2-data.js";
-import { createCommentAccountCapability } from "./z58-account-capability.js";
+import { row2Selected, row2Tab, tabAddress } from "./sidebar-navigation.js";
+import { createCommentAccountCapability } from "./comment-account-capability.js";
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCardPictures } from "./card-pictures.js";
 import { readProjectSession } from "./read-project.js";
