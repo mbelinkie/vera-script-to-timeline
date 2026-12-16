@@ -178,10 +178,13 @@ test("the gate measures the bed over the visuals-only row at both sizes, reveale
   const state = states.states.find(item => item.id === "s03.audio-visual-only");
   for (const { groups, viewportName } of planRenderWork([state], wanted, states)) {
     const routed = groups.filter(group => group.routed);
-    assert.equal(routed.length, 6, viewportName);
+    // The spine is 1280 only: at 1024 it is not whole inside the design's scroller.
+    assert.equal(routed.length, viewportName === "1024x768" ? 5 : 6, viewportName);
     for (const group of routed) {
       const [region] = group.regions;
       assert.equal(region.status, "pending");
+      // The state's click draws the second bed, so the region cannot be the screen waited for.
+      assert.equal(group.screen, state.frame);
       assert.deepEqual(designSideOf(region, states).setup, [...state.setup, ...region.design.setup]);
       assert.deepEqual(group.side.setup, designSideOf(region, states).setup);
     }

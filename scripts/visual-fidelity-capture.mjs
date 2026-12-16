@@ -912,7 +912,9 @@ function renderGroups(viewportName, selectedStates, selectedRegions, book) {
   for (const region of selectedRegions.filter((candidate) => candidate.viewports.includes(viewportName) &&
     (!candidate.state || candidate.routes?.length || candidate.design?.setup?.length))) {
     const state = region.state ? book.states.find((candidate) => candidate.id === region.state) : null;
-    groups.push({ key: region.id, state, side: designSideOf(region, book), screen: region.design.selector ?? null, regions: [region], routed: true });
+    // With its own reveal the state's steps may be what draws the region, so wait for the state's screen.
+    const screen = (region.design.setup?.length ? state?.frame : region.design.selector) ?? null;
+    groups.push({ key: region.id, state, side: designSideOf(region, book), screen, regions: [region], routed: true });
   }
   return groups;
 }

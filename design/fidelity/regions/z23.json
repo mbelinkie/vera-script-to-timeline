@@ -494,8 +494,7 @@
       },
       "state": "s03.audio-visual-only",
       "viewports": [
-        "1280x800",
-        "1024x768"
+        "1280x800"
       ],
       "design": {
         "selector": "[data-scroller] [data-occ][data-logical=\"s02\"] [data-leftcell] > [data-bed-spine]",
@@ -523,7 +522,7 @@
           }
         ]
       },
-      "note": "The second bed's spine in its first row, over the visuals-only row (s02 to s03), on the separate two-bed seed."
+      "note": "The second bed's spine in its first row, over the visuals-only row (s02 to s03), on the separate two-bed seed. 1280 only: at 1024 the design's spine is not whole inside its scroller, so a reveal cannot show it."
     },
     {
       "id": "s03.dfz-z23-music-tick-start.audio-visual-only",
