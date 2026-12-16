@@ -212,6 +212,10 @@ describe("exact timed placement", () => {
     expect(resolve({ kind: "timed", start, end }, ctx))
       .toEqual(resolved(rat(1, max), rat(2, max), rat(1, max)));
     refusal({ kind: "timed", start, durationMs: 1 }, ctx, "PLACEMENT_TIME_OVERFLOW");
+    // Both endpoints and the duration numerator are safe. Only the exact
+    // duration denominator (max * (max - 1)) exceeds the wire range.
+    const denominatorOnly = context(row, bindings([start, rat(1, max)], [end, rat(1, max - 1)]));
+    refusal({ kind: "timed", start, end }, denominatorOnly, "PLACEMENT_TIME_OVERFLOW");
     const nearMax = { ...context(row, bindings([start, rat(max - 1)], [end, rat(max)])),
       rowBounds: { start: rat(max - 2), end: rat(max) } };
     refusal({ kind: "timed", start, durationMs: 500 }, nearMax, "PLACEMENT_TIME_OVERFLOW");
