@@ -179,6 +179,17 @@ test("trim receipt survives redraw only for exact acknowledged occurrence and hi
   assert.equal(edits.footage.trimReceipt, null);
   await edits.trimFootage(state, command, null, before());
   assert.ok(edits.footage.trimReceipt);
+  // The head can stay identical while history is invalidated (e.g. conflict
+  // recovery). Matching the saved document alone must not revive the receipt.
+  const sameHeadReceipt = edits.footage.trimReceipt;
+  state = { ...state, undoEpoch: state.undoEpoch + 1 };
+  edits.changed();
+  assert.equal(edits.footage.trimReceipt, null);
+  assert.equal((await edits.undoTrim(sameHeadReceipt)).ok, false);
+  await edits.trimFootage(state, { ...command, clipRowId: "sibling" }, null, before());
+  assert.equal(edits.footage.trimReceipt, null);
+  await edits.trimFootage(state, command, null, before());
+  assert.ok(edits.footage.trimReceipt);
   edits.attach(writer);
   assert.equal(edits.footage.trimReceipt, null);
 });
