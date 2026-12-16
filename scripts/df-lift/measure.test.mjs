@@ -151,6 +151,11 @@ test("all current manifest states resolve through discovered region owners", asy
       // DF-55: the player is opened by activating the real Library clip title (detail in z55-library-trim.test.mjs).
       assert.equal(typeof plan.setup, "function", r.id);
       assert.equal(typeof plan.restore, "function", r.id);
+    } else if (r.id.startsWith("s03.dfz-z10.presence.")) {
+      assert.equal(typeof plan.setup, "function");
+      assert.equal(typeof plan.restore, "function");
+      assert.equal(typeof plan.verify, "function");
+      assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
     } else if (r.id.startsWith("s03.dfz-z10.save-status.")) {
       assert.equal(typeof plan.setup, "function");
       assert.equal(typeof plan.restore, "function");

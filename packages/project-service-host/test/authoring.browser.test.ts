@@ -2676,7 +2676,16 @@ describe("browser authoring over the local project service", () => {
         await page.goto(`${origin}/next/?project=${projectId}`);
         await page.locator(`[data-z31-row="${rowId}"]`).click();
         const toggle = page.getByLabel("Present on YouTube page");
-        if (!await toggle.isChecked()) await toggle.check();
+        await toggle.waitFor({ state: "visible" });
+        if (!(await projection()).saved?.enabled) {
+          const revision = (await read()).revision;
+          // The trusted write resets the control to the acknowledged state
+          // while pending, then remounts it on the saved projection.
+          await toggle.click();
+          await expect.poll(async () => (await read()).revision).toBe(revision + 1);
+          expect((await projection()).saved?.enabled).toBe(true);
+        }
+        await expect.poll(() => toggle.isChecked()).toBe(true);
         await page.getByRole("button", { name: "Edit presentation" }).click();
         const editor = page.getByRole("dialog", { name: "YouTube presentation editor" });
         const lane = editor.getByLabel("Camera lane", { exact: true });

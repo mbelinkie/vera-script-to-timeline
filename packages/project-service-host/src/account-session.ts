@@ -24,6 +24,8 @@ export interface BrowserAccountPort {
 export interface AccountMode {
   identity: SuiteIdentityPort;
   sessions?: BrowserAccountPort;
+  /** Isolated snapshot gateways have no shared Script room. */
+  scriptPresence?: boolean;
 }
 function reply(status: number, body: unknown): Response {
   return Response.json(body, { status, headers: {
@@ -222,7 +224,8 @@ export function createAccountAuthoringHandler(
       // Sign-in is unauthenticated but still requires exact origin and a custom header.
       if (signIn) return await mode.sessions.signIn(request);
       const { session, principal } = await verifiedSession(request, origin, mode, auth);
-      if (account) return reply(200, { mode: "account", actorId: principal.principalId, csrfToken: session.csrfToken });
+      if (account) return reply(200, { mode: "account", actorId: principal.principalId, csrfToken: session.csrfToken,
+        ...(mode.scriptPresence === false && { scriptPresence: false }) });
       if (!matches(request.headers.get("x-vera-csrf"), session.csrfToken)) {
         return reply(403, { error: "csrf_required" });
       }
