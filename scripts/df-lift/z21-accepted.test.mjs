@@ -1,6 +1,6 @@
 // #1657: Producer approved only saved whitespace and estimated-start/inert
 // brackets (#1591; proposal #1142). Latest successful main CI confirms
-// the exact compact size for all three states; nothing else is waived.
+// the exact compact size for default and thumbs-off; text-small now differs.
 // Final phase must independently prove every lock on the candidate.
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -8,6 +8,7 @@ import { compareRgba, exceptionsFor, loadFidelityInputs } from "../visual-fideli
 
 const prefix = "s03.dfz-z21-prose.";
 const states = ["default", "text-small", "thumbs-off"];
+const compactAllowed = ["default", "thumbs-off"];
 const inputs = await loadFidelityInputs();
 
 test("Z21 prose remains pending until exact evidence supports each lock", () => {
@@ -24,12 +25,12 @@ test("Z21 prose remains pending until exact evidence supports each lock", () => 
 
 const APPROVAL = "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879";
 const SIZE = { design: [387, 183], app: [387, 209] };
-test("Z21 permits only the three measured exact compact geometry pairs, with no mask or structure ignore", () => {
+test("Z21 permits only the two measured exact compact geometry pairs, with no mask or structure ignore", () => {
   const entries = inputs.exceptions.exceptions.filter(exception =>
     exception.region.startsWith(prefix) || exception.id.startsWith("z21-"));
   assert.deepEqual(entries.map(entry => entry.id).sort(),
-    states.map(state => "z21-prose-bracket-wrap-size-" + state + "-1024").sort());
-  for (const state of states) {
+    compactAllowed.map(state => "z21-prose-bracket-wrap-size-" + state + "-1024").sort());
+  for (const state of compactAllowed) {
     const region = prefix + state;
     const id = "z21-prose-bracket-wrap-size-" + state + "-1024";
     const entry = entries.find(item => item.id === id);
@@ -43,6 +44,10 @@ test("Z21 permits only the three measured exact compact geometry pairs, with no 
     assert.deepEqual(exceptionsFor(inputs.exceptions, region, "1024x768"),
       { rectangles: [], ignoreProperties: [], sizes: [SIZE], ids: [id], limits: [] });
     assert.deepEqual(exceptionsFor(inputs.exceptions, region, "1280x800"),
+      { rectangles: [], ignoreProperties: [], sizes: [], ids: [], limits: [] });
+  }
+  for (const viewport of ["1280x800", "1024x768"]) {
+    assert.deepEqual(exceptionsFor(inputs.exceptions, prefix + "text-small", viewport),
       { rectangles: [], ignoreProperties: [], sizes: [], ids: [], limits: [] });
   }
 });
