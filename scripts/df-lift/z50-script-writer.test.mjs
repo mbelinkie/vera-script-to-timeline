@@ -416,3 +416,235 @@ test("unattached controller refuses placement; attached controller redraws only 
   assert.deepEqual(mounts, [after, before, after]);
   assert.deepEqual(focus, ["#undo", "#saved-more", "#undo"]);
 });
+
+// The dedicated save has already advanced the host head. The fake enforces
+// the same immutable presentation guard as ordinary document ingress.
+function presentationFixture({ refusedStatus, corruptReceipt, initialState } = {}) {
+  const digestAt = rev => "sha256:" + rev.toString(16).padStart(64, "0");
+  const pin = { researchProjectId: "research", clipId: "clip", clipVersion: 2 };
+  const occurrence = id => ({ type: "visual_only", id, version: 1, state: "active", researchClip: pin,
+    payload: { kind: "visual", pictureKind: "clip", payloadId: id + "-payload",
+      ...(initialState && id === "v1" ? { youtubePresentation: structuredClone(initialState) } : {}) } });
+  let saved = { ...doc(row("r1", "before"), occurrence("v1"), occurrence("v2")), id: "document", rowEditRevision: 0 };
+  let revision = 4, deny = refusedStatus, bad = corruptReceipt;
+  const card = id => ({ kind: "visual_only", rowId: id, placementId: id, payloadId: id + "-payload" });
+  const calls = [];
+  const owner = (document, id) => document.activeDraft.blocks.find(b => b.id === id);
+  const state = (document, id = "v1") => owner(document, id)?.payload.youtubePresentation;
+  const request = async (path, init) => {
+    const body = JSON.parse(init.body);
+    calls.push({ path, method: init.method, body });
+    const response = (value, status = 200) => ({ ok: status === 200, status, json: async () => structuredClone(value) });
+    if (path === "/authoring/command") {
+      const next = structuredClone(body.document);
+      const command = body.command;
+      if (command.kind === "delete_test") next.activeDraft.blocks = next.activeDraft.blocks.filter(b => b.id !== command.rowId);
+      else {
+        const r = owner(next, command.rowId);
+        r.text = r.text.slice(0, command.startOffset) + command.insertedText + r.text.slice(command.endOffset);
+      }
+      return response({ ok: true, document: next });
+    }
+    if (init.method === "PUT") {
+      assert.equal(body.expectedRevision, revision);
+      for (const id of ["v1", "v2"]) {
+        if (owner(saved, id) && owner(body.document, id)) assert.deepEqual(state(body.document, id), state(saved, id));
+      }
+      saved = structuredClone(body.document);
+      revision++;
+      return response({ revision, digest: digestAt(revision) });
+    }
+    assert.equal(body.expectedRevision, revision);
+    assert.equal(body.expectedDigest, digestAt(revision));
+    assert.equal(body.expectedRowEditRevision, saved.rowEditRevision);
+    if (path === "/authoring/research-media") {
+      const r = owner(saved, body.rowId);
+      if (!r || r.payload.payloadId !== body.payloadId) return response({}, 404);
+      const current = state(saved, r.id);
+      return response({ identity: { projectId, documentId: saved.id, revision, digest: digestAt(revision),
+        rowEditRevision: saved.rowEditRevision, rowId: r.id, placementId: r.id, payloadId: r.payload.payloadId,
+        rowVersion: r.version, slotVersion: null, sequenceVersion: null, ...pin },
+        saved: current ?? null, canEnable: !current?.enabled, canDisable: !!current?.enabled });
+    }
+    if (path === "/authoring/research-trim") {
+      const next = structuredClone(saved);
+      owner(next, body.command.clipRowId).trim = body.command.startFrame;
+      next.rowEditRevision++;
+      return response({ ok: true, document: next });
+    }
+    assert.equal(path, "/authoring/youtube-presentation");
+    if (deny) return response({}, deny);
+    const { command } = body;
+    const r = owner(saved, command.rowId);
+    assert.equal(command.expectedRowVersion, r.version);
+    assert.equal(command.payloadId, r.payload.payloadId);
+    assert.equal(command.expectedSlotVersion, null);
+    assert.equal(command.expectedSequenceVersion, null);
+    const previous = state(saved, r.id) ?? { capture: { id: "pin" }, template: { id: "template" }, frames: [], groups: [] };
+    r.payload.youtubePresentation = { ...previous, enabled: command.edit.enabled };
+    r.version++; saved.rowEditRevision++; revision++;
+    return response({ projectId, clientMutationId: bad ? "wrong" : body.clientMutationId, revision,
+      digest: digestAt(revision), document: saved });
+  };
+  let serial = 0;
+  const w = createScriptWriter({ projectId, head: { document: structuredClone(saved), revision, digest: digestAt(revision) },
+    headers: { "X-VERA-Session": "verified" }, request, newId: () => "id-" + ++serial });
+  return { w, calls, card, state: id => state(w.read().document, id),
+    hostState: id => state(saved, id), setDeny: status => { deny = status; }, setBad: value => { bad = value; } };
+}
+
+test("trusted toggle is one dedicated save and mixed typing Undo/Redo retains initialized pins", async () => {
+  const { w, calls, card, state } = presentationFixture();
+  await w.edit("r1", "before", "before!");
+  const projection = await w.presentation(card("v1"));
+  assert.equal((await w.togglePresentation(card("v1"), projection, true)).ok, true);
+  assert.equal(state("v1").enabled, true);
+  assert.equal(state("v2"), undefined);
+  assert.equal(calls.filter(c => c.method === "PUT").length, 1);
+  assert.equal(calls.filter(c => c.path === "/authoring/youtube-presentation").length, 1);
+  await w.edit("r1", "before!", "before!!");
+  assert.equal((await w.undo()).ok, true);
+  assert.equal((await w.undo()).ok, true);
+  assert.equal(state("v1").enabled, false);
+  assert.equal((await w.undo()).ok, true);
+  await w.settled();
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "before");
+  assert.equal(state("v1").enabled, false);
+  assert.deepEqual(state("v1").capture, { id: "pin" });
+  assert.equal((await w.redo()).ok, true);
+  assert.equal((await w.redo()).ok, true);
+  assert.equal((await w.redo()).ok, true);
+  await w.settled();
+  assert.equal(state("v1").enabled, true);
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "before!!");
+  assert.equal(state("v2"), undefined);
+  assert.equal(calls.filter(c => c.path === "/authoring/youtube-presentation").length, 3);
+});
+
+test("toggle rejects stale projection and sibling owner; denied or ambiguous saves do not move history", async () => {
+  const { w, calls, card, state, setDeny, setBad } = presentationFixture();
+  const projection = await w.presentation(card("v1"));
+  assert.equal((await w.togglePresentation(card("v2"), projection, true)).ok, false);
+  assert.equal(calls.length, 1);
+  await w.edit("r1", "before", "after");
+  await w.settled();
+  assert.equal((await w.togglePresentation(card("v1"), projection, true)).ok, false);
+  assert.equal(calls.filter(c => c.path === "/authoring/youtube-presentation").length, 0);
+  const current = await w.presentation(card("v1"));
+  setDeny(403);
+  assert.equal((await w.togglePresentation(card("v1"), current, true)).ok, false);
+  assert.equal(w.read().undo.length, 1);
+  assert.equal(w.read().writable, true);
+  assert.equal(state("v1"), undefined);
+  setDeny(undefined); setBad(true);
+  assert.equal((await w.togglePresentation(card("v1"), current, true)).ok, false);
+  assert.equal(w.read().writable, false);
+  assert.equal(w.read().undo.length, 1);
+  assert.equal(state("v1"), undefined);
+  assert.equal(calls.filter(c => c.method === "PUT").length, 1);
+});
+
+test("failed inverse preserves history and a repeated use is independent", async () => {
+  const { w, card, state, setDeny } = presentationFixture();
+  assert.equal((await w.togglePresentation(card("v1"), await w.presentation(card("v1")), true)).ok, true);
+  assert.equal((await w.togglePresentation(card("v2"), await w.presentation(card("v2")), true)).ok, true);
+  setDeny(403);
+  assert.equal((await w.undo()).ok, false);
+  assert.equal(w.read().undo.length, 2);
+  assert.equal(w.read().redo.length, 0);
+  assert.equal(state("v2").enabled, true);
+  setDeny(undefined);
+  assert.equal((await w.undo()).ok, true);
+  assert.equal(state("v1").enabled, true);
+  assert.equal(state("v2").enabled, false);
+});
+
+test("mixed Undo-through replays trusted operations; one Redo returns to now", async () => {
+  const { w, card, state } = presentationFixture();
+  await w.edit("r1", "before", "after");
+  await w.togglePresentation(card("v1"), await w.presentation(card("v1")), true);
+  await w.edit("r1", "after", "final");
+  assert.equal((await w.undo(3)).ok, true);
+  await w.settled();
+  assert.equal(w.read().redo.length, 1);
+  assert.equal(state("v1").enabled, false);
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "before");
+  assert.equal((await w.redo()).ok, true);
+  await w.settled();
+  assert.equal(w.read().document.activeDraft.blocks[0].text, "final");
+  assert.equal(state("v1").enabled, true);
+});
+
+test("saved authored data survives disable, deletion Undo and re-enable", async () => {
+  const initialState = { enabled: true, capture: { id: "pin" }, template: { id: "template" },
+    frames: [{ id: "camera" }], groups: [{ id: "highlight" }] };
+  const { w, card, state } = presentationFixture({ initialState });
+  await w.togglePresentation(card("v1"), await w.presentation(card("v1")), false);
+  assert.deepEqual(state("v1"), { ...initialState, enabled: false });
+  await w.action({ kind: "delete_test", rowId: "v1" }, "Delete footage");
+  await w.settled();
+  assert.equal(state("v1"), undefined);
+  assert.equal((await w.undo()).ok, true);
+  await w.settled();
+  assert.deepEqual(state("v1"), { ...initialState, enabled: false });
+  assert.equal((await w.undo()).ok, true);
+  assert.deepEqual(state("v1"), initialState);
+});
+
+test("real occurrence trim route uses exact basis and ordinary one-save history", async () => {
+  const { w, calls } = presentationFixture();
+  const basis = w.read();
+  const command = { kind: "trim_research_clip", clipRowId: "v1", edge: "range", startFrame: 5, endFrame: 10 };
+  assert.equal((await w.trim(basis, command)).ok, true);
+  assert.deepEqual(calls[0].body.command, command);
+  assert.equal(calls[0].path, "/authoring/research-trim");
+  assert.equal(calls.filter(c => c.method === "PUT").length, 1);
+  assert.equal((await w.trim(basis, command)).ok, false);
+  assert.equal(calls.length, 2);
+});
+
+const replaceLast = (rowId, text) => ({ kind: "edit_narration_text", rowId, startOffset: 0, endOffset: 100, insertedText: text });
+
+test("queued Undo receipt never undoes a newer same-label action", async () => {
+  const { w, fake } = writer();
+  const a = await w.action(replaceLast("r1", "A"), "Same action", null);
+  await w.settled();
+  const bPending = w.action(replaceLast("r2", "B"), "Same action", null);
+  const stalePending = w.undoAction(a.undoToken);
+  const b = await bPending;
+  assert.notEqual(a.undoToken, b.undoToken);
+  assert.deepEqual(await stalePending, { ok: false });
+  await w.settled();
+  assert.deepEqual(w.read().document.activeDraft.blocks.map(x => x.text), ["A", "B"]);
+  assert.equal(fake.calls.filter(x => x.method === "PUT").length, 2);
+  assert.equal((await w.undoAction(b.undoToken)).ok, true);
+  assert.deepEqual(await w.undoAction(b.undoToken), { ok: false });
+  await w.settled();
+  assert.deepEqual(w.read().document.activeDraft.blocks.map(x => x.text), ["A", "is green."]);
+  assert.equal(fake.calls.filter(x => x.method === "PUT").length, 3);
+  assert.equal(fake.calls.at(-1).body.document.activeDraft.blocks[1].text, "is green.");
+});
+
+test("history changes, conflict and writer replacement invalidate action receipts", async () => {
+  const { w } = writer();
+  const a = await w.action(replaceLast("r1", "A"), "Action", null);
+  await w.edit("r1", "A", "Ax", { typing: true });
+  const epoch = w.read().undoEpoch;
+  await w.edit("r1", "Ax", "Axy", { typing: true });
+  assert.notEqual(w.read().undoEpoch, epoch);
+  assert.equal((await w.undoAction(a.undoToken)).ok, false);
+  await w.undo();
+  await w.redo();
+  assert.equal((await w.undoAction(a.undoToken)).ok, false);
+  const other = writer().w;
+  await other.action(replaceLast("r1", "Other"), "Action", null);
+  assert.equal((await other.undoAction(a.undoToken)).ok, false);
+  const conflict = writer({ conflict: true });
+  const c = await conflict.w.action(replaceLast("r1", "Conflict"), "Action", null);
+  await conflict.w.settled();
+  const calls = conflict.fake.calls.length;
+  assert.equal(conflict.w.read().save, "conflict");
+  assert.equal((await conflict.w.undoAction(c.undoToken)).ok, false);
+  assert.equal(conflict.fake.calls.length, calls);
+  assert.equal(conflict.w.read().document.activeDraft.blocks[0].text, "Conflict");
+});

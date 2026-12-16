@@ -6668,6 +6668,53 @@
       ]
     },
     {
+      "id": "s03.z64-toast-undo",
+      "design": "s03-r36",
+      "entry": "default",
+      "window": {
+        "width": 1600,
+        "height": 1000
+      },
+      "frame": "[data-frame]",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "viewportSetup": {
+        "1024x768": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 × 768",
+              "nth": 0
+            }
+          }
+        ]
+      },
+      "screen": "S03 authoring",
+      "name": "Row stashed, with Undo",
+      "governing": "s03-r36",
+      "setup": [
+        {
+          "action": "focus",
+          "target": {
+            "selector": "[data-rowmenu=\"nrq30\"]"
+          }
+        },
+        {
+          "action": "press",
+          "key": "Enter"
+        },
+        {
+          "action": "click",
+          "target": {
+            "selector": "[data-cmt-rm-item=\"stash\"]"
+          }
+        }
+      ]
+    },
+    {
       "id": "s03.z57-stash-saved-row-menu",
       "design": "s03-r36",
       "entry": "default",

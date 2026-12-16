@@ -1,9 +1,11 @@
+import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 // DF-51 (#1158): add, change type and delete a visual from S03 r29's menus, as r36
 // carries them. Every menu is r36's one popover ([data-menu-pop], lifted: its box,
 // heading and two item shapes); only its heading and items change (r36 baseVals).
 // Picks go through the page's one writer as the model's own commands, the same the
 // classic editor sends (view.js mountVisualCardMenus). Items the app cannot do yet
 // look as designed and say "Not available yet" on hover or focus (z51-visual-menus.css).
+import { footageCardForNode, footageSelector, footageCardIndex } from "./youtube-footage-entry.js";
 import { cardOwner, z32Kind } from "./z20-card-order.js";
 import { resolveSelection, selectionHeading, selectionTypeAvailable } from "./z51-selection-model.js";
 import * as shell from "./z51-menu.generated.js";
@@ -87,16 +89,16 @@ const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { met
  * not change a pinned Research clip in place (research-choices.ts
  * assertFrozenResearchPinsOnPut). Those items wait, unwired.
  */
-export function cardMenu({ kind, words, pinned, placement }) {
+export function cardMenu({ kind, words, pinned, placement, trim = false, standalone = false }) {
   const visual = canDelete({ kind, placement });
   const items = [];
   const named = kind === "clip" || kind === "still";
   if (named) items.push(entry("Rename…", null, "this placement only; the source file keeps its name"));
   if (named && words) items.push(entry("Reselect range", null, "select new words; the current range stays until you confirm"));
-  if (kind === "clip") items.push(entry("Trim"));
+  if (kind === "clip") items.push(entry("Trim", trim ? "trim" : null));
   items.push(entry("Change type…", visual && !pinned ? "type" : null));
   if (STASHABLE.includes(kind)) items.push(entry("Stash"));
-  items.push(entry("Comment"), entry("Delete", visual ? "delete" : null));
+  items.push(entry("Comment"), entry("Delete", visual && !standalone ? "delete" : null));
   return { label: (KIND_NAME[kind] || "Visual") + " actions", items };
 }
 
@@ -172,19 +174,25 @@ const unwiredMark = /^data-z\d+-unwired$/u;
  * regions draw them inert; this region takes them over without redrawing them.
  */
 export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen }) {
+  let footageIndex;
   const document = root.ownerDocument;
   const window = document.defaultView;
   const triggers = [];
   for (const button of root.querySelectorAll("[data-vmore], [data-addvisual]")) {
     const rowId = button.closest("[data-rowid]")?.getAttribute("data-rowid");
     const row = savedDocument.activeDraft.blocks.find(block => block.id === rowId);
-    const visual = button.hasAttribute("data-vmore") ? visualOf(savedDocument, rowId, button.getAttribute("data-vmore")) : null;
+    const footage = edits.openFootage && footageCardForNode(savedDocument, button.closest("[data-z31-footage]"), footageIndex ??= footageCardIndex(savedDocument));
+    const trim = !!footageSelector(footage);
+    let visual = button.hasAttribute("data-vmore") ? visualOf(savedDocument, rowId, button.getAttribute("data-vmore")) : null;
+    if (visual && trim) visual = { ...visual, trim: true };
+    if (!visual && trim && footage.kind === "visual_only" && footage.placementId === footage.rowId)
+      visual = { rowId: footage.rowId, slotId: footage.placementId, kind: "clip", trim: true, standalone: true, pinned: true, placement: "standalone" };
     if (!row || (button.hasAttribute("data-vmore") && !visual)) continue;
     for (const { name } of [...button.attributes]) if (unwiredMark.test(name)) button.removeAttribute(name);
     // r36 gives a card's ⋯ aria-expanded, but not + Visual (open or closed); keep its markup.
     const expands = button.hasAttribute("data-vmore");
     if (expands) button.setAttribute("aria-expanded", "false");
-    triggers.push({ button, rowId, visual, expands,
+    triggers.push({ button, rowId, visual, footage, expands,
       wordless: !row.tokens?.some(token => token.spoken !== false) });
   }
   let open = null, release = null, pointer = null, cancelTimer = null;
@@ -215,9 +223,11 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (!row || row.state === "excluded") return null;
     const visual = trigger.visual && visualOf(state.document, trigger.rowId, trigger.visual.slotId);
     if (trigger.visual && (!visual || ["kind", "placement", "pinned", "cutaway"].some(key => visual[key] !== trigger.visual[key]))) return null;
-    return { ...trigger, visual, wordless: !row.tokens?.some(token => token.spoken !== false) };
+    // Trim support belongs to the mounted occurrence, not the saved visual.
+    return { ...trigger, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false) };
   };
   const close = (restore, keepHold = false, leave = true) => {
+    releaseOverlay(document, close);
     if (!open) return;
     const { node, trigger } = open;
     open = null;
@@ -229,6 +239,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   };
   const show = (trigger, menu, keyboard) => {
     close(false, true, false);
+    claimOverlay(document, close);
     if (!trigger.snapshot) onOpen?.();
     const node = renderMenu(document, viewport(), menu);
     node.style.visibility = "hidden";
@@ -245,7 +256,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     const at = trigger.rect ?? trigger.button.getBoundingClientRect();
     open = { trigger, node, at: { left: at.left, top: at.top } };
     if (keyboard) node.querySelector("[role=menuitem]")?.focus({ preventScroll: true });
-    else if (trigger.snapshot) { node.tabIndex = -1; node.focus({ preventScroll: true }); }
+    // A mouse-picked "Change type…" removed the focused item; keep focus inside so arrows still work.
+    else if (trigger.snapshot || !trigger.button?.contains(document.activeElement)) { node.tabIndex = -1; node.focus({ preventScroll: true }); }
   };
   const pick = async (choice, keyboard) => {
     const selected = open;
@@ -273,6 +285,12 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
       ? (action.startsWith("change:") ? typeMenu(live.visual) : cardMenu(live.visual)) : addMenu(live);
     if (!choices.items.some(item => item.action === action)) { close(false); return; }
     if (action === "type") { show(trigger, typeMenu(live.visual), keyboard); return; }
+    if (action === "trim" && trigger.footage) {
+      // Open before releasing the hold, so a pending blur cannot redraw over it.
+      void edits.openFootage(trigger.footage, true);
+      close(false);
+      return;
+    }
     const picked = menuAction(action, live, () => window.crypto.randomUUID());
     if (!picked) return;
     // Queue the action before releasing the hold: its explicit redraw owns
@@ -300,6 +318,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     endPointer();
   };
   const pointerdown = (event) => {
+    if (triggers.some(t => t.footage && t.button?.contains(event.target)) ||
+        (open?.trigger.footage && open.node.contains(event.target))) event.preventDefault();
     if (event.isPrimary && event.button === 0 && (open || (edits.writable && triggerOf(event.target)))) {
       window.clearTimeout(cancelTimer);
       hold();
@@ -318,8 +338,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   // r36 menuKey: arrows, Home and End move between items; Escape closes back to the
   // trigger. Tab leaves the menu and closes it, as a menu does (WAI-ARIA menu button).
   const keydown = (event) => {
-    if (!open || event.isComposing) return;
-    if (event.key === "Escape") { event.preventDefault(); close(true); return; }
+    if (!open || event.isComposing || !(open.node.contains(event.target) || open.trigger.button?.contains(event.target) || open.trigger.snapshot)) return;
+    if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); return; }
     if (event.key === "Tab") { close(false); return; }
     if (!/^(ArrowDown|ArrowUp|Home|End)$/u.test(event.key)) return;
     const items = [...open.node.querySelectorAll("[role=menuitem]")];

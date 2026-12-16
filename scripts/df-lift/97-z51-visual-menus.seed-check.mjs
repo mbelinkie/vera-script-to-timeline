@@ -213,7 +213,8 @@ async function occurrenceMenus(next, saved, rowId, waitingId, head) {
   assert.ok(standalone.length, "seed contains a supported standalone card");
   for (const { rowId, id, kind } of standalone) {
     const state = await check(rowId, id, kind);
-    assert.ok(state.items.every(([, action]) => action === "unwired"));
+    assert.ok(state.items.every(([label, action]) => action === "unwired" ||
+      (kind === "Footage" && label === "Trim" && action === "trim")));
     await next.keyboard.press("Escape");
   }
 }
@@ -277,7 +278,7 @@ export default {
 
     // A pinned Research clip can be deleted but not changed in place by a plain save.
     await next.locator(`#z20-script [data-rowid="${row.id}"] [data-vmore]`).nth(1).click();
-    assert.deepEqual((await shown(next)).items, [["Rename…", "unwired"], ["Reselect range", "unwired"], ["Trim", "unwired"],
+    assert.deepEqual((await shown(next)).items, [["Rename…", "unwired"], ["Reselect range", "unwired"], ["Trim", "trim"],
       ["Change type…", "unwired"], ["Stash", "unwired"], ["Comment", "unwired"], ["Delete", "delete"]]);
     await next.keyboard.press("Escape");
 
