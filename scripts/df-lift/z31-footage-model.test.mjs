@@ -83,6 +83,14 @@ test("invalid range and binding evidence never presents a selected trim or remot
   }
 });
 
+test("only standalone footage can carry a comment thread count", () => {
+  const document = fixture();
+  const cards = footageOccurrences(document);
+  const counts = new Map(cards.map(card => [card.key, 2]));
+  const counted = footageOccurrences(document, counts);
+  assert.deepEqual(counted.map(card => card.commentCount), [0, 0, 0, 0, 2, 2, 2]);
+});
+
 test("pinned unresolved footage, missing pin and unselected visual types have distinct ownership", () => {
   const unresolved = payload("p");
   unresolved.pictureKind = "unresolved_visual";

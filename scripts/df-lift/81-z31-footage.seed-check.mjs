@@ -266,6 +266,25 @@ export default {
           const receipt = await page.evaluate(async () => (await import("/next/app.js")).currentProject());
           assert.deepEqual(receipt.head, saved);
           assert.equal(receipt.headerContext.mode, "account");
+          // Compare the actual saved clip's marker to the legacy authoring
+          // paint path, which calls cardCommentCount without an assumed
+          // Research discussion. A Research pin alone is not thread evidence.
+          const legacyCount = await page.evaluate(async ({ projectId, rowId, payloadId, clipId }) => {
+            const { cardCommentCount } = await import("/comments-panel.js");
+            const response = await fetch("/authoring/projects/" + projectId + "/comments");
+            if (!response.ok) throw Error("Missing legacy comment receipt");
+            const view = await response.json();
+            const card = [...document.querySelectorAll("[data-z31-footage]")].find(el =>
+              el.getAttribute("data-z31-row") === rowId &&
+              el.getAttribute("data-z31-payload") === payloadId &&
+              el.getAttribute("data-z31-clip") === clipId);
+            if (!card) throw Error("Missing exact seeded clip");
+            return { count: cardCommentCount(view, rowId, payloadId), revision: view.documentRevision,
+              marker: card.querySelector("[data-cmt-marker]")?.textContent };
+          }, { projectId: saved.projectId, rowId: oracle.rowId, payloadId: oracle.payloadId, clipId: oracle.clipId });
+          assert.equal(legacyCount.revision, saved.revision);
+          assert.equal(legacyCount.count, 1, "one real script thread for this seeded Research clip");
+          assert.equal(legacyCount.marker, "❝ " + legacyCount.count);
           const result = await compare(page);
           assert.ok(recorded.requests.every(req => req.method === "GET" && req.url.startsWith(account.origin + "/")));
           return result;
