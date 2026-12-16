@@ -183,7 +183,9 @@ function standaloneCards(saved) {
           ? { image: "Still Image", capture: "Web Capture" }[p.source.wantedPictureKind]
           : { image: "Still Image", capture: "Web Capture", intentional_placeholder: "Onscreen Placeholder",
             unresolved_visual: "Need to Find" }[p?.pictureKind];
-      if (kind) cards.push({ rowId: row.id, id: footage || graphic ? (index ? p.payloadId : row.id) : p.payloadId, kind });
+      if (kind) cards.push({ rowId: row.id, id: footage || graphic ? (index ? p.payloadId : row.id) : p.payloadId, kind,
+        // The existing Trim controller addresses only the primary standalone Research clip.
+        trim: !!(footage && index === 0 && item.researchClip?.researchProjectId && item.researchClip?.clipId) });
     });
   }
   return cards;
@@ -212,12 +214,37 @@ async function occurrenceMenus(next, saved, rowId, waitingId, head) {
   assert.deepEqual((await head()).document, saved.document);
   const standalone = standaloneCards(saved);
   assert.ok(standalone.length, "seed contains a supported standalone card");
-  for (const { rowId, id, kind } of standalone) {
+  assert.ok(standalone.some(card => !card.trim), "seed contains an all-inert standalone card");
+  assert.ok(standalone.some(card => card.trim), "seed contains a Trim-eligible standalone clip");
+  for (const { rowId, id, kind, trim } of standalone) {
+    if (!trim) {
+      const trigger = next.locator(`#z20-script [data-rowid="${rowId}"] [data-vmore="${id}"]`);
+      await unavailableTrigger(next, trigger);
+      continue;
+    }
     const state = await check(rowId, id, kind);
-    assert.ok(state.items.every(([label, action]) => action === "unwired" ||
-      (kind === "Footage" && label === "Trim" && action === "trim")));
+    assert.deepEqual(state.items.filter(([, action]) => action !== "unwired"), [["Trim", "trim"]]);
     await next.keyboard.press("Escape");
   }
+}
+
+async function unavailableTrigger(next, trigger) {
+  assert.equal(await trigger.getAttribute("aria-disabled"), "true");
+  assert.equal(await trigger.getAttribute("aria-haspopup"), null);
+  assert.equal(await trigger.getAttribute("aria-expanded"), null);
+  assert.ok(await trigger.evaluate(button => [...button.attributes].some(a => /^data-z\d+-unwired$/u.test(a.name))));
+  // A forced native click bypasses Playwright's aria-disabled wait so we also
+  // exercise the actual click handler, not just the unavailable markup.
+  await trigger.click({ force: true });
+  assert.equal(await next.locator(menu).count(), 0);
+}
+
+async function excludedMenus(next, saved, excludedId, head) {
+  assert.equal(saved.document.activeDraft.blocks.find(row => row.id === excludedId)?.state, "excluded");
+  const controls = next.locator(`#z20-script [data-rowid="${excludedId}"] :is([data-vmore],[data-addvisual])`);
+  // The renderer may omit excluded controls; every one it does render must be inert.
+  for (const trigger of await controls.all()) await unavailableTrigger(next, trigger);
+  assert.deepEqual(await head(), saved, "excluded controls do not change the saved head");
 }
 
 const toolbar = "[data-cmt-selbar]";
@@ -359,6 +386,25 @@ export default {
         pictureKind: "intentional_placeholder", source: { kind: "intentional_placeholder", text: "Z51 waiting fixture" },
         sourceUsage: null, audioPolicy: "mute", framingPolicy: waitingRow.primaryVisualSequence.slots[0].payload.framingPolicy ?? "contain" },
     }];
+    // An independent excluded narration row exercises actual card rendering
+    // without excluding a row with existing cues, pinned media or annotations.
+    const excludedId = randomUUID();
+    const text = "Z51 excluded fixture";
+    const placeholder = () => ({ kind: "visual", payloadId: randomUUID(),
+      pictureKind: "intentional_placeholder", source: { kind: "intentional_placeholder", text: "Z51 unavailable fixture" },
+      sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain" });
+    copy.activeDraft.blocks.push({ id: excludedId, type: "narration", orderKey: "row-" + excludedId, version: 1,
+      text, tokens: [...text.matchAll(/\S+/gu)].map(match => ({ id: randomUUID(), value: match[0],
+        startOffset: match.index, endOffset: match.index + match[0].length })),
+      primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{
+        id: randomUUID(), version: 1, kind: "content", relation: { kind: "base" },
+        boundaryBefore: { kind: "row_start" }, payload: placeholder(), playoutPolicy: "match_structural_interval",
+      }] }, overlayEvents: [], timingPolicy: "narration_spine", state: "excluded", notes: [] });
+    if (!standaloneCards({ document: copy }).some(card => card.kind !== "Footage")) {
+      const id = randomUUID();
+      copy.activeDraft.blocks.push({ id, type: "visual_only", orderKey: "row-" + id, version: 1,
+        payload: placeholder(), visualOnlyTiming: { kind: "visual_only" } });
+    }
     await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
       clientRequestId: randomUUID(), document: copy });
     const original = await fixture(page, `/authoring/projects/${copyId}/document`);
@@ -372,6 +418,7 @@ export default {
       .primaryVisualSequence.slots.find(slot => slot.id === slotId);
     const trigger = next.locator(`#z20-script [data-rowid="${row.id}"] [data-vmore="${still.id}"]`);
 
+    await excludedMenus(next, original, excludedId, head);
     await occurrenceMenus(next, original, row.id, waitingId, head);
     await next.evaluate(async () => { globalThis.z51Edits = (await import("/next/app.js")).currentEdits; });
     const wordlessRow = original.document.activeDraft.blocks.find(block => block.type === "visual_only" && block.state !== "excluded");

@@ -486,23 +486,38 @@ test("optimistic capture refuses an intervening queued non-typing action", async
 });
 
 // Minimal DOM contract: exercise the actual menu owner without launching a browser.
-test("one menu owner keeps the detached selection rect and dispatches only guarded picks", () => {
-  const listeners = new Map(), calls = [];
+function mountMenuFixture(savedDocument, controls = [], { withFootage = false } = {}) {
+  const listeners = new Map(), calls = [], footageCalls = [];
   let active;
   class Element {
     constructor(tag, text) { this.tag = tag; this.text = text; this.attrs = {}; this.children = []; this.style = {}; this.scrollHeight = 200; }
     setAttribute(k, v) { this.attrs[k] = v; }
     getAttribute(k) { return this.attrs[k] ?? null; }
+    hasAttribute(k) { return Object.hasOwn(this.attrs, k); }
+    removeAttribute(k) { delete this.attrs[k]; }
+    get attributes() { return Object.keys(this.attrs).map(name => ({ name })); }
     append(...nodes) { for (const n of nodes) { n.parent = this; this.children.push(n); } }
     remove() { if (this.parent) this.parent.children = this.parent.children.filter(n => n !== this); }
     contains(node) { return this === node || this.children.some(n => n.contains(node)); }
     focus() { active = this; }
+    matches(selector) {
+      return selector.split(",").some(part => {
+        const match = part.trim().match(/^\[([^=\]]+)(?:=([^\]]+))?\]$/u);
+        return match && this.hasAttribute(match[1]) && (match[2] === undefined || this.attrs[match[1]] === match[2]);
+      });
+    }
     querySelectorAll(selector) {
-      return this.children.flatMap(node => [...(selector === "[role=menuitem]" && node.attrs.role === "menuitem" ? [node] : []),
-        ...node.querySelectorAll(selector)]);
+      return this.children.flatMap(node => [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)]);
     }
     querySelector(selector) { return this.querySelectorAll(selector)[0]; }
-    closest(selector) { return selector.includes("[role=menuitem]") && this.attrs.role === "menuitem" ? this : null; }
+    closest(selector) {
+      if (selector === "[data-menu-pop] [role=menuitem]") {
+        const item = this.closest("[role=menuitem]");
+        return item?.parent?.closest("[data-menu-pop]") ? item : null;
+      }
+      return this.matches(selector) ? this : this.parent?.closest(selector) ?? null;
+    }
+    getBoundingClientRect() { return { left: 700, right: 730, top: 200, bottom: 224 }; }
   }
   const frame = new Element("frame");
   const scroller = new Element("scroller");
@@ -512,11 +527,119 @@ test("one menu owner keeps the detached selection rect and dispatches only guard
       addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout },
     getElementById: id => id === "next-page-scroller" ? scroller : null, addEventListener: (name, fn) => listeners.set(name, fn),
     removeEventListener: name => listeners.delete(name) };
-  const root = { ownerDocument: doc, querySelectorAll: () => [] };
-  const edits = { writable: true, state: () => ({ document: selectionDoc }), leave() {}, settled: async () => {},
-    holdBlurRefresh: () => () => {},
-    visual: (...args) => calls.push(args) };
-  const owner = mountVisualMenus({ root, frame, edits, savedDocument: selectionDoc, viewport: () => "1280x800" });
+  const root = new Element("root");
+  root.ownerDocument = doc;
+  const buttons = controls.map(({ rowId, id, marker = "data-z32-unwired", add = false, footage }) => {
+    const rowNode = new Element("row");
+    rowNode.setAttribute("data-rowid", rowId);
+    root.append(rowNode);
+    const button = new Element("button");
+    button.setAttribute(add ? "data-addvisual" : "data-vmore", id);
+    button.setAttribute(marker, "");
+    button.setAttribute("aria-haspopup", "menu");
+    if (footage) {
+      const card = new Element("card");
+      for (const [key, value] of Object.entries(footage)) card.setAttribute(key, value);
+      rowNode.append(card);
+      card.append(button);
+    } else rowNode.append(button);
+    return button;
+  });
+  const edits = { writable: true, state: () => ({ document: savedDocument, writable: edits.writable, save: "saved" }),
+    leave() {}, settled: async () => {}, holdBlurRefresh: () => () => {}, visual: (...args) => calls.push(args) };
+  if (withFootage) edits.openFootage = (...args) => footageCalls.push(args);
+  const owner = mountVisualMenus({ root, frame, edits, savedDocument, viewport: () => "1280x800" });
+  return { owner, frame, scroller, edits, buttons, listeners, calls, footageCalls,
+    get active() { return active; }, Element };
+}
+
+test("excluded row card and add triggers remain unwired while active cards open", () => {
+  const saved = { activeDraft: { blocks: [row, { ...row, id: "excluded", state: "excluded" }] } };
+  const { owner, frame, buttons: [excluded, add, active], listeners, calls } = mountMenuFixture(saved, [
+    { rowId: "excluded", id: "s1" },
+    { rowId: "excluded", id: "excluded", add: true, marker: "data-z35-unwired" },
+    { rowId: "r1", id: "s1" },
+  ]);
+  try {
+    assert.ok(excluded.hasAttribute("data-z32-unwired"), "excluded row must retain its unavailable marker");
+    assert.equal(excluded.getAttribute("aria-disabled"), "true");
+    assert.equal(excluded.getAttribute("aria-haspopup"), null);
+    assert.equal(excluded.getAttribute("aria-expanded"), null);
+    assert.ok(add.hasAttribute("data-z35-unwired"));
+    assert.equal(add.getAttribute("aria-disabled"), "true");
+    assert.equal(add.getAttribute("aria-haspopup"), null);
+    assert.equal(add.getAttribute("aria-expanded"), null);
+    for (const button of [excluded, add]) {
+      listeners.get("click")({ target: button, detail: 1 });
+      assert.equal(frame.children.length, 0);
+    }
+    assert.deepEqual(calls, []);
+    assert.equal(active.hasAttribute("data-z32-unwired"), false);
+    listeners.get("click")({ target: active, detail: 1 });
+    assert.equal(active.getAttribute("aria-expanded"), "true");
+    assert.equal(frame.children[0].attrs["aria-label"], "Onscreen Placeholder actions");
+  } finally { owner(); }
+});
+
+test("standalone menus require an actual action; eligible Trim and narrated menus stay wired", async () => {
+  const pin = { researchProjectId: "rp", clipId: "c" };
+  const clip = { kind: "visual", pictureKind: "clip", payloadId: "clip-payload" };
+  const saved = { activeDraft: { blocks: [
+    { id: "still", type: "visual_only", state: "active",
+      payload: { kind: "visual", pictureKind: "image", payloadId: "still-payload" },
+      additionalVisuals: [{ payload: { kind: "visual", pictureKind: "graphic", payloadId: "graphic-payload" } },
+        { payload: { ...clip, payloadId: "extra-clip" }, researchClip: pin }] },
+    { id: "clip", type: "visual_only", state: "active", payload: clip, researchClip: pin },
+    { id: "unbound", type: "visual_only", state: "active", payload: { ...clip, payloadId: "unbound-payload" } },
+    { ...row, unattachedVisuals: [{ slotId: "waiting", payload: { kind: "visual", pictureKind: "intentional_placeholder" } }] },
+  ] } };
+  const footage = (rowId, id, payloadId) => ({ "data-z31-footage": "card", "data-z31-row": rowId,
+    "data-z31-placement": id, "data-z31-payload": payloadId });
+  const { owner, frame, buttons, listeners, calls, footageCalls } = mountMenuFixture(saved, [
+    { rowId: "still", id: "still-payload" },
+    { rowId: "still", id: "graphic-payload", marker: "data-z33-unwired" },
+    { rowId: "still", id: "extra-clip", marker: "data-z31-unwired", footage: footage("still", "extra-clip", "extra-clip") },
+    { rowId: "unbound", id: "unbound", marker: "data-z31-unwired", footage: footage("unbound", "unbound", "unbound-payload") },
+    { rowId: "clip", id: "clip", marker: "data-z31-unwired", footage: footage("clip", "clip", "clip-payload") },
+    { rowId: "r1", id: "waiting" },
+    { rowId: "r1", id: "s2", marker: "data-z30-unwired" },
+  ], { withFootage: true });
+  const click = target => listeners.get("click")({ target, detail: 1 });
+  try {
+    for (const button of buttons.slice(0, 4)) {
+      assert.ok(button.attributes.some(({ name }) => /unwired/u.test(name)));
+      assert.equal(button.getAttribute("aria-disabled"), "true");
+      assert.equal(button.getAttribute("aria-haspopup"), null);
+      assert.equal(button.getAttribute("aria-expanded"), null);
+      click(button);
+      assert.equal(frame.children.length, 0);
+    }
+    const [trim, waiting, oc] = buttons.slice(4);
+    for (const button of [trim, waiting, oc]) {
+      assert.ok(!button.attributes.some(({ name }) => /unwired/u.test(name)));
+      assert.equal(button.getAttribute("aria-expanded"), "false");
+    }
+    click(trim);
+    const trimItems = frame.children[0].querySelectorAll("[role=menuitem]");
+    assert.deepEqual(trimItems.map(n => n.getAttribute("data-z51-action")).filter(Boolean), ["trim"]);
+    click(trimItems.find(n => n.getAttribute("data-z51-action") === "trim"));
+    await Promise.resolve();
+    assert.equal(footageCalls.length, 1);
+    assert.equal(footageCalls[0][0].rowId, "clip");
+    assert.equal(footageCalls[0][1], true);
+    assert.equal(frame.children.length, 0);
+    click(waiting);
+    assert.ok(frame.children[0].querySelectorAll("[role=menuitem]").some(n => n.getAttribute("data-z51-action") === "delete"));
+    owner.close();
+    click(oc);
+    assert.ok(frame.children[0].querySelectorAll("[role=menuitem]").every(n => !n.hasAttribute("data-z51-action")));
+    assert.deepEqual(calls, []);
+  } finally { owner(); }
+});
+
+test("one menu owner keeps the detached selection rect and dispatches only guarded picks", () => {
+  const fixture = mountMenuFixture(selectionDoc);
+  const { listeners, calls, frame, scroller, edits, owner, Element } = fixture;
   const snapshot = captureSelection(selectionDoc, selected);
   const prose = new Element("prose");
   const trigger = { snapshot, rect: { left: 150, right: 220, top: 100, bottom: 130 }, prose, keyboard: true };
@@ -542,7 +665,7 @@ test("one menu owner keeps the detached selection rect and dispatches only guard
   assert.equal(frame.children.length, 0);
   owner.openSelection(trigger);
   listeners.get("keydown")({ key: "Escape", preventDefault() {}, stopPropagation() {} });
-  assert.equal(active, prose);
+  assert.equal(fixture.active, prose);
   assert.equal(frame.children.length, 0);
   owner.openSelection(trigger);
   listeners.get("scroll")({ target: frame.children[0] });

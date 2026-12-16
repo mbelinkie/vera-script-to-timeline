@@ -170,7 +170,7 @@ export function renderMenu(document, viewport, menu) {
 const unwiredMark = /^data-z\d+-unwired$/u;
 
 /**
- * Wire every card ⋯ and + Visual in a writable session. The card and add-zone
+ * Wire eligible card ⋯ and + Visual controls in a writable session. The card and add-zone
  * regions draw them inert; this region takes them over without redrawing them.
  */
 export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen }) {
@@ -188,6 +188,15 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     if (!visual && trim && footage.kind === "visual_only" && footage.placementId === footage.rowId)
       visual = { rowId: footage.rowId, slotId: footage.placementId, kind: "clip", trim: true, standalone: true, pinned: true, placement: "standalone" };
     if (!row || (button.hasAttribute("data-vmore") && !visual)) continue;
+    // Excluded rows cannot pass liveTrigger; standalone cards only offer a
+    // menu when their actual occurrence supports at least one action.
+    if (row.state === "excluded" ||
+        (visual?.placement === "standalone" && !cardMenu(visual).items.some(item => item.action))) {
+      button.setAttribute("aria-disabled", "true");
+      button.removeAttribute("aria-haspopup");
+      button.removeAttribute("aria-expanded");
+      continue;
+    }
     for (const { name } of [...button.attributes]) if (unwiredMark.test(name)) button.removeAttribute(name);
     // r36 gives a card's ⋯ aria-expanded, but not + Visual (open or closed); keep its markup.
     const expands = button.hasAttribute("data-vmore");
