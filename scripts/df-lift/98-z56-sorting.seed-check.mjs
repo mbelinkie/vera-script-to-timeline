@@ -386,6 +386,19 @@ async function assertRealActions({ next, page, origin, saved, frame }) {
       assert.deepEqual(await selectedIds(), [anchorRows[4]]);
       await trialPage.keyboard.press("Escape");
       assert.deepEqual(await selectedIds(), []);
+      // Plain arrows followed by a real text click must not leave an old
+      // range origin behind, even when there was no selected run.
+      await list.locator(rowSelector(anchorRows[1])).focus();
+      await trialPage.keyboard.press("ArrowDown");
+      assert.equal(await focusedId(), anchorRows[2]);
+      await list.locator(rowSelector(anchorRows[4])).locator("[data-otext]").click();
+      assert.equal(await focusedId(), anchorRows[4]);
+      await trialPage.keyboard.press("Shift+ArrowDown");
+      assert.deepEqual(await selectedIds(), anchorRows.slice(4));
+      await trialPage.keyboard.press("Shift+ArrowUp");
+      assert.deepEqual(await selectedIds(), [anchorRows[4]]);
+      await trialPage.keyboard.press("Escape");
+      assert.deepEqual(await selectedIds(), []);
       assert.deepEqual(actions, [], "keyboard selection never previews or saves");
       await unchanged();
 

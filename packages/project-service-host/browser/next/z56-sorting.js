@@ -589,7 +589,10 @@ export function createSortInteraction(saved, document, changed) {
     },
     extend(from, to) {
       if (!enabled()) return null;
-      const next = extendSelection(sections(), navigationAnchor ?? selection.anchorId ?? from, to);
+      // Plain navigation starts a fresh range at the actual focused row.
+      // Focus may have moved again by click or tab since the last arrow.
+      const anchor = navigationAnchor === null ? selection.anchorId ?? from : from;
+      const next = extendSelection(sections(), anchor, to);
       if (next) { navigationAnchor = null; set(next); }
       return next;
     },

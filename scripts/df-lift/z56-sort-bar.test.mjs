@@ -575,9 +575,44 @@ test("plain arrows reset the range anchor without changing the selected run or w
   interaction.navigate("r4");
   assert.equal(interaction.extend("r4", "r6"), null);
   state.writable = true;
+  // Disabled navigation never moves DOM focus away from r2.
+  interaction.extend("r2", "r6");
+  assert.deepEqual(interaction.selected(), ["r2", "r3", "r4", "r6"]);
+  // With no pending plain navigation, disabled navigation cannot replace
+  // the selected range's stable anchor even if focus changes independently.
+  interaction.clear();
+  interaction.toggle("r2");
+  state.busy = true;
+  interaction.navigate("r4");
+  state.busy = false;
+  state.writable = false;
+  interaction.navigate("r4");
+  state.writable = true;
   interaction.extend("r4", "r6");
   assert.deepEqual(interaction.selected(), ["r2", "r3", "r4", "r6"]);
   assert.deepEqual(moves, []);
+});
+
+test("a focus jump after plain arrows starts Shift selection at the newly focused row", async () => {
+  const { createSortInteraction } = await import("../../packages/project-service-host/browser/next/z56-sorting.js");
+  const ids = Array.from({ length: 8 }, (_, i) => "r" + (i + 1));
+  const blocks = [{ id: "S", type: "section", title: "S" }, ...ids.map(id => ({
+    id, type: "narration", text: id, tokens: [], primaryVisualSequence: { slots: [] },
+  }))];
+  const document = { activeDraft: { blocks }, stash: [] };
+  const interaction = createSortInteraction({ head: { document }, sortTrial: {
+    read: () => ({ document, writable: true, busy: false }),
+  } }, {}, () => {});
+  for (const selected of [false, true]) {
+    interaction.clear();
+    if (selected) interaction.toggle("r2");
+    interaction.navigate("r3");
+    // A mouse click focuses r7 without using the plain-arrow handler.
+    interaction.extend("r7", "r8");
+    assert.deepEqual(interaction.selected(), ["r7", "r8"], "do not select intervening rows");
+    interaction.extend("r8", "r7");
+    assert.deepEqual(interaction.selected(), ["r7"], "subsequent Shift reverses the new range");
+  }
 });
 
 async function exitDialogFixture() {
