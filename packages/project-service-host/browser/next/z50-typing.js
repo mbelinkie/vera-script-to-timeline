@@ -64,7 +64,19 @@ export function placeCaret(prose, offset) {
  */
 export function createEdits({ document, status, remount }) {
   let writer = null, typedSinceMount = false, remounting = Promise.resolve();
-  const listeners = new Set();
+  const listeners = new Set(), receiptListeners = new Set();
+  let receiptSequence = 0;
+  const publish = receipt => { for (const listener of receiptListeners) listener(receipt); };
+  async function actionReceipt(owner, sequence, result, message) {
+    await owner.settled();
+    if (owner !== writer || sequence !== receiptSequence) return;
+    const state = owner.read();
+    if (!result.ok || state.save !== "saved") {
+      publish({ kind: "refusal", message: state.message || result.message || "The action could not be completed." });
+    } else {
+      publish({ kind: "action", message, undoToken: result.undoToken });
+    }
+  }
   const notify = () => {
     const state = writer?.read();
     // The failed-save look belongs to DF-61; until then the page's live status says it.
@@ -72,6 +84,8 @@ export function createEdits({ document, status, remount }) {
     for (const listener of listeners) listener(state);
   };
   let restoreTyping;
+  // Session-only selection survives the writer’s region remount.
+  let footage = null;
   let pendingBlur = null;
   const blurHolds = new Set();
   const redraw = (focus) => {
@@ -94,7 +108,7 @@ export function createEdits({ document, status, remount }) {
     const pending = pendingBlur;
     if (!pending) return;
     await writer.settled();
-    if (pending !== pendingBlur || blurHolds.size || editableProse(document.activeElement) ||
+    if (pending !== pendingBlur || blurHolds.size || footage || editableProse(document.activeElement) ||
         selectionControl(document.activeElement)) return;
     pendingBlur = null;
     if (typedSinceMount) {
@@ -104,12 +118,37 @@ export function createEdits({ document, status, remount }) {
   };
   const edits = {
     onTypingUndo(restore) { restoreTyping = restore; },
-    attach(next) { writer = next; notify(); },
+    attach(next) { receiptSequence += 1; writer = next; notify(); },
     get writable() { return !!writer && writer.read().writable; },
     state: () => writer?.read(),
     captureSelection: target => writer?.captureSelection(target) ?? Promise.resolve(null),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    subscribeReceipt(listener) { receiptListeners.add(listener); return () => receiptListeners.delete(listener); },
     changed: notify,
+    get footage() { return footage; },
+    closeFootage() { footage = null; },
+    async openFootage(card, trim = false) {
+      if (!writer || !edits.writable) return;
+      footage = { card, trim, editor: false };
+      await writer.settled();
+      if (footage?.card === card) await redraw();
+    },
+    presentation: (card, signal) => writer?.presentation(card, signal),
+    async togglePresentation(card, projection, enabled, focus) {
+      const result = await writer.togglePresentation(card, projection, enabled, focus);
+      if (result.ok) await redraw();
+      return result;
+    },
+    async bindFootage(basis, owner, focus) {
+      const result = await writer.bindFootage(basis, owner, focus);
+      if (result.ok) await redraw();
+      return result.ok;
+    },
+    async trimFootage(basis, command, focus) {
+      const result = await writer.trim(basis, command, focus);
+      if (result.ok) await redraw();
+      return result.ok;
+    },
     /** Run one typed change of a row's text through the queue. */
     async type(rowId, before, after) {
       typedSinceMount = true;
@@ -153,8 +192,15 @@ export function createEdits({ document, status, remount }) {
     /** A whole-row action (DF-57): redraw every region, then focus `after`. */
     async action(command, label, { undoFocus = null, after = null } = {}) {
       if (!writer) return { ok: false };
-      const result = await writer.action(command, label, undoFocus);
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.action(command, label, undoFocus);
+      if (owner !== writer) return result;
       if (result.ok) await redraw(after);
+      const message = command.kind === "stash_rows" && label.startsWith("Stash ")
+        ? "Stashed " + label.slice(6) + (owner.read().document.stash?.some(bundle =>
+          bundle.id === command.bundleId && bundle.rows?.some(row => command.rowIds.includes(row.id))) ? " as a row." : ".")
+        : label + " completed.";
+      await actionReceipt(owner, sequence, result, message);
       return result;
     },
     /**
@@ -163,18 +209,23 @@ export function createEdits({ document, status, remount }) {
      * puts the bracket back where it was saved.
      */
     async visual(rowId, command, label, focus) {
+      if (!writer) return { ok: false };
       // A menu pick is already queued for its own authoritative redraw.
       pendingBlur = null;
-      const result = await writer.visual(rowId, command, label, focus);
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.visual(rowId, command, label, focus);
+      if (owner !== writer) return result;
       await redraw(focus);
+      await actionReceipt(owner, sequence, result, label + " completed.");
       return result;
     },
     /** `steps` from the recent-actions menu undoes every action through that one. */
     async undo(from, steps = 1) {
       if (!writer || writer.read().undo.length < steps) return;
+      receiptSequence += 1;
       const result = await writer.undo(steps);
-      if (result.ok) {
-        if (from === "keyboard" && typedSinceMount && restoreTyping?.(result)) {
+      if (result.ok || result.partial) {
+        if (result.ok && from === "keyboard" && typedSinceMount && restoreTyping?.(result)) {
           typedSinceMount = false;
           pendingBlur = null;
           return;
@@ -183,10 +234,26 @@ export function createEdits({ document, status, remount }) {
           : { selector: "#next-z11-row2 " + (from === "menu" ? "[data-undomenu]" : "[data-undo]") });
       }
     },
+    async undoAction(token) {
+      if (!writer) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.undoAction(token);
+      if (owner !== writer) return result;
+      if (result.ok) await redraw(result.focus);
+      await owner.settled();
+      if (owner === writer && sequence === receiptSequence) {
+        const state = owner.read();
+        publish(result.ok && state.save === "saved"
+          ? { kind: "ordinary", message: "Action undone." }
+          : { kind: "refusal", message: state.message || "This action is no longer the latest action." });
+      }
+      return result;
+    },
     async redo() {
       if (!writer || !writer.read().redo.length) return;
+      receiptSequence += 1;
       const result = await writer.redo();
-      if (result.ok) await redraw(result.focus);
+      if (result.ok || result.partial) await redraw(result.focus);
     },
   };
   return edits;

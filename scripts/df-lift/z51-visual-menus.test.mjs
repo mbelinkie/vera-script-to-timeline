@@ -139,7 +139,7 @@ test("the writer saves a visual command as one Undo step with its expected versi
     headers: {}, request, newId: () => "x" });
   const focus = { selector: "#z20-script [data-addvisual=\"r1\"]" };
   const result = await w.visual("r1", { kind: "delete_visual", blockId: "r1", slotId: "s1" }, "Delete Placeholder", focus);
-  assert.deepEqual(result, { ok: true, focus });
+  assert.deepEqual(result, { ok: true, focus, undoToken: w.read().undoEpoch });
   assert.deepEqual(calls[0], { path: "/authoring/command", body: { document,
     command: { kind: "delete_visual", blockId: "r1", slotId: "s1" }, expectedSequenceVersion: 7 } });
   assert.equal(undoTitle(w.read()), "Undo Delete Placeholder (Cmd/Ctrl+Z)");
@@ -157,6 +157,13 @@ test("the writer saves a visual command as one Undo step with its expected versi
   const refused = await w.visual("r1", { kind: "delete_visual", blockId: "r1", slotId: "refused" }, "Delete Placeholder");
   assert.deepEqual(refused, { ok: false, message: "Keep one visual." });
   assert.equal(w.read().message, "Keep one visual.");
+});
+
+test("Trim is wired only when the actual occurrence controller is supported", () => {
+  assert.equal(cardMenu({ kind: "clip", pinned: true, trim: true }).items.find(i => i.label === "Trim").action, "trim");
+  assert.equal(cardMenu({ kind: "clip", pinned: true }).items.find(i => i.label === "Trim").action, null);
+  assert.deepEqual(cardMenu({ kind: "clip", pinned: true, trim: true, standalone: true }).items.filter(i => i.action).map(i => i.action), ["trim"]);
+  assert.equal(menuAction("trim", {}, () => "unused"), null);
 });
 
 test("waiting cards use the waiting slot ID, never payload ID or narrated words", () => {
@@ -534,7 +541,7 @@ test("one menu owner keeps the detached selection rect and dispatches only guard
   assert.deepEqual(calls, [["r1", selectionIntent(snapshot), undefined, { rowId: "r1", offset: 24 }]]);
   assert.equal(frame.children.length, 0);
   owner.openSelection(trigger);
-  listeners.get("keydown")({ key: "Escape", preventDefault() {} });
+  listeners.get("keydown")({ key: "Escape", preventDefault() {}, stopPropagation() {} });
   assert.equal(active, prose);
   assert.equal(frame.children.length, 0);
   owner.openSelection(trigger);

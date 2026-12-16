@@ -8,6 +8,7 @@ import { URL } from "node:url";
 import { REPOSITORY_ROOT, VIEWPORTS, designSideOf, stageDesign } from "../visual-fidelity.mjs";
 import { isViewerState, measureCapturedRegion, measurePairs, revealWhole, withMeasurementState } from "./measure-region.mjs";
 import { isZ23AudioVisualOnly } from "./z23-music-brackets.measure-state.mjs";
+import { viewerFraming } from "./z30-on-camera.measure-state.mjs";
 
 // /next/ sends only same-origin GETs, with one named exception (Producer, 2026-12-08,
 // TL#1289): the read-only first-frame POST behind footage card pictures.
@@ -147,6 +148,36 @@ export async function assertReceipt(page, projectId, saved) {
   return receipt;
 }
 
+// A region may opt into a separately saved fixture on the existing enrolled seed
+// page. Cache the promise (including refusal) per host, never a mutable active ID.
+export function createFixtureSelector({ page, projectId, saved, readSaved }) {
+  const base = { projectId, saved, readSaved };
+  const fixtures = new Map();
+  return async (plan, { viewer = false } = {}) => {
+    if (Object.hasOwn(plan?.query ?? {}, "project")) throw Error("state query cannot select a project");
+    if (plan?.provisionFixture === undefined) return base;
+    if (viewer || plan.signedIn || typeof plan.provisionFixture !== "function") throw Error("invalid enrolled fixture plan");
+    if (!fixtures.has(plan.provisionFixture)) {
+      fixtures.set(plan.provisionFixture, Promise.resolve().then(async () => {
+        const selected = await plan.provisionFixture(page, { baseProjectId: projectId });
+        assert.ok(selected?.projectId && selected.projectId !== projectId, "fixture must be a separate saved project");
+        assert.equal(selected.saved?.projectId, selected.projectId);
+        assert.equal(selected.saved.document?.projectId, selected.projectId);
+        assert.ok(Number.isSafeInteger(selected.saved.revision) && selected.saved.revision >= 0);
+        assert.match(selected.saved.digest, /^sha256:[a-f0-9]{64}$/u);
+        assert.equal(typeof selected.readSaved, "function");
+        const verifySaved = async () => {
+          assert.deepEqual(await selected.readSaved(), selected.saved, "fixture head is unchanged");
+          assert.deepEqual(await readSaved(), saved, "fixture must not change the base seed");
+        };
+        await verifySaved();
+        return { ...selected, verifySaved };
+      }));
+    }
+    return fixtures.get(plan.provisionFixture);
+  };
+}
+
 // The enrolled session's real project role, read the way the page reads it.
 async function sessionRole(context, origin, projectId, saved) {
   const page = await context.newPage();
@@ -161,6 +192,7 @@ async function sessionRole(context, origin, projectId, saved) {
 // Only explicitly enrolled region/state pairs use the separate Viewer session.
 export function needsViewer(region) {
   return isViewerState(region) && (
+    viewerFraming(region) !== null ||
     (region.state === "s03.role-viewer" &&
       ["s03.dfz-z35-return.role-viewer", "s03.dfz-z35-addzone.role-viewer"].includes(region.id)) ||
     (region.id === "s03.dfz-z51-selection.role-viewer" && region.state === "s03.selected-words-role-viewer") ||
@@ -199,6 +231,7 @@ async function measureSeededFixture(inputs, pairs, hooks, audioVisualOnly) {
   let run;
   await withSeed(async ({ page, origin, projectId, saved, readSaved, account, viewer }) => {
     assert.equal(saved.document.title, "Harbor Lights Explainer");
+    const selectFixture = createFixtureSelector({ page, projectId, saved, readSaved });
     const staged = new Map();
     for (const { region } of pairs) {
       const side = designSideOf(region, inputs.states);
@@ -216,6 +249,7 @@ async function measureSeededFixture(inputs, pairs, hooks, audioVisualOnly) {
           const { role } = await sessionRole(context, origin, projectId, saved);
           const capture = async ({ region, viewport }, plan, viewerSession) => {
             assert.ok(!viewerSession || !plan.signedIn, "Viewer cannot use the Producer account");
+            const selected = await selectFixture(plan, { viewer: Boolean(viewerSession) });
             const captureOrigin = viewerSession?.origin ?? (plan.signedIn ? account.origin : origin);
             const next = plan.signedIn
               ? await browser.newPage({ storageState: account.storageState, deviceScaleFactor: 1,
@@ -227,16 +261,17 @@ async function measureSeededFixture(inputs, pairs, hooks, audioVisualOnly) {
             try {
               await next.setViewportSize(VIEWPORTS[viewport]);
               const url = new URL("/next/", captureOrigin);
-              url.searchParams.set("project", projectId);
+              url.searchParams.set("project", selected.projectId);
               for (const [key, value] of Object.entries(plan.query ?? {})) url.searchParams.set(key, value);
               await next.goto(url.href);
-              await assertReceipt(next, projectId, saved);
+              await assertReceipt(next, selected.projectId, selected.saved);
               const result = await withMeasurementState(plan, { page: next, viewport }, () =>
                 measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
-              await assertReceipt(next, projectId, saved);
+              await assertReceipt(next, selected.projectId, selected.saved);
               assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === captureOrigin),
                 "next loads only same-origin GETs");
               assert.deepEqual(errors, []);
+              if (plan.provisionFixture) await selected.verifySaved();
               return result;
             } finally { await next.close(); }
           };
