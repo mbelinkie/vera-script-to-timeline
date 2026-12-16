@@ -7,6 +7,16 @@ const roles = {
   viewer: ["Viewer · read only", "Your role: Viewer, read only"],
 };
 
+// Only the account reader's verified custom header pair can authorize sign-out.
+// Never forward a local enrollment proof or infer permission from project role.
+export function accountSignOutHeaders(receipt) {
+  const headers = receipt.requestHeaders;
+  if (receipt.headerContext?.mode !== "account" || headers?.["X-VERA-Authoring"] !== "1" ||
+      typeof headers["X-VERA-CSRF"] !== "string" || !headers["X-VERA-CSRF"].trim() ||
+      Object.hasOwn(headers, "X-VERA-Session")) return null;
+  return { "X-VERA-Authoring": "1", "X-VERA-CSRF": headers["X-VERA-CSRF"] };
+}
+
 export function headerModel(receipt) {
   const context = receipt.headerContext;
   // Researcher is a presentation role only; the current authorized receipt
@@ -17,8 +27,9 @@ export function headerModel(receipt) {
     role,
     memberCount: role === "producer" && Number.isSafeInteger(context?.memberCount) &&
       context.memberCount > 0 ? context.memberCount : null,
-    account: context?.mode === "local" ? "Local browser" : "Account",
-    accountInitials: context?.mode === "local" ? "LB" : "A",
+    account: context?.mode === "local" ? "Local browser" : context?.mode === "account" ? "Account" : "Account unavailable",
+    accountInitials: context?.mode === "local" ? "LB" : context?.mode === "account" ? "A" : "?",
+    canSignOut: accountSignOutHeaders(receipt) !== null,
     saveStatus: role === "viewer" || role === null ? "" : "Saved",
     presence: null,
   };

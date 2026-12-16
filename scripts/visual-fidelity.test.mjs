@@ -24,6 +24,7 @@ import {
   validateStateBook,
   verifyReferences,
 } from "./visual-fidelity.mjs";
+import { compareCaptures } from "./visual-fidelity-capture.mjs";
 import { collectStates, driftText, writeC0Sheet } from "./visual-fidelity-c0.mjs";
 import { onlyOnOneSide, verdict } from "./visual-fidelity-revisions.mjs";
 
@@ -107,6 +108,115 @@ test("structure comparison names the element and property that differ", () => {
   // the elements both sides have are still compared one by one.
   assert.equal(compareStructure([element("a"), element("a")], [element("a")], { ignoreProperties: ["element count"] }).match, true);
   assert.equal(compareStructure([element("a"), element("a")], [element("b")], { ignoreProperties: ["element count"] }).differences[0].property, "style.color");
+});
+
+// Synthetic fixtures: actual Z40 paths and masks require measured captures.
+const optionRow = (path, tag, text = "", aria = {}) => ({ path, tag, text, aria, role: "", box: {}, style: {} });
+const sampleOptions = () => {
+  const root = optionRow("div", "div");
+  const logger = optionRow("div>select:0", "select", "", { "aria-label": "Logged by" });
+  const label = optionRow("div>select:1", "select", "", { "aria-label": "Label" });
+  const sort = optionRow("div>select:2", "select", "", { "aria-label": "Sort" });
+  const any = optionRow(logger.path + ">option:0", "option", "Any logger");
+  const anyLabel = optionRow(label.path + ">option:0", "option", "Any label");
+  const missing = [optionRow(logger.path + ">option:1", "option", "Sample logger"),
+    optionRow(logger.path + ">option:2", "option", "Another logger"),
+    optionRow(label.path + ">option:1", "option", "Sample label")];
+  const following = optionRow(sort.path + ">option:0", "option", "Newest");
+  const app = [root, logger, any, label, anyLabel, sort, following];
+  const design = [root, logger, any, missing[0], missing[1], label, anyLabel, missing[2], sort, following];
+  return { design, app, paths: missing.map(row => row.path), missing, logger, label, any, anyLabel, sort, following };
+};
+
+test("approved missing sample options preserve all later controls and original counts", () => {
+  const { design, app, paths, missing, logger, label, any, anyLabel, sort, following } = sampleOptions();
+  const allowed = { omitDesignOptions: paths };
+  assert.equal(compareStructure(design, app).match, false);
+  const result = compareStructure(design, app, allowed);
+  assert.equal(result.match, true);
+  assert.deepEqual(result.elements, { design: design.length, app: app.length });
+  assert.equal(compareStructure(design, design).match, true);
+  const changed = (row, patch) => app.map(item => item === row ? { ...row, ...patch } : item);
+  for (const candidate of [
+    changed(following, { text: "Wrong" }),
+    changed(following, { path: "div>select:2>option:1" }),
+    changed(following, { style: { color: "red" } }),
+    changed(logger, { aria: { "aria-label": "Sort" } }),
+    changed(label, { tag: "div" }),
+    changed(any, { text: "Wrong" }),
+    changed(anyLabel, { text: "Wrong" }),
+    app.filter(row => row !== any),
+    [...app.slice(0, 3), missing[0], ...app.slice(3)],
+    [...app, optionRow("div>span:3", "span")],
+    [...app, app[0]], design,
+    [...app.slice(0, 5), following, sort],
+  ]) assert.equal(compareStructure(design, candidate, allowed).match, false);
+  for (const omitDesignOptions of [
+    paths.slice(1), [...paths, paths[0]], [...paths, any.path],
+    [...paths, following.path], [...paths, "div>select:0>option:9"], "not an array",
+  ]) assert.equal(compareStructure(design, app, { omitDesignOptions }).match, false);
+  const sortExtra = optionRow(sort.path + ">option:1", "option", "Oldest");
+  assert.equal(compareStructure([...design, sortExtra], app, { omitDesignOptions: [...paths, sortExtra.path] }).match, false);
+  const descendant = optionRow(missing[0].path + ">span:0", "span");
+  assert.equal(compareStructure([...design, descendant], app, allowed).match, false);
+  assert.equal(compareStructure(design.map(row => row === missing[0] ? { ...row, tag: "span" } : row), app, allowed).match, false);
+  assert.equal(compareStructure(app, design, allowed).match, false);
+  assert.equal(compareStructure(design, design.filter(row => !missing.slice(1).includes(row)),
+    { omitDesignOptions: paths.slice(1) }).match, false, "a populated select is not Any-only even when all retained paths agree");
+  assert.equal(compareStructure([...design, design[0]], app, allowed).match, false);
+  assert.equal(compareStructure(design, app, { ...allowed, ignoreProperties: ["text"] }).match, false);
+});
+
+test("a sample option's text span is omitted only when listed with its option", () => {
+  const { design, app, paths, missing } = sampleOptions();
+  // As collected: the option has no own text; its span holds it.
+  const spanned = rows => rows.flatMap(row => row.tag === "option" && row.path.endsWith(">option:0") || missing.includes(row) ?
+    [{ ...row, text: "" }, optionRow(row.path + ">span:0", "span", row.text)] : [row]);
+  const all = [...paths, ...paths.map(path => path + ">span:0")];
+  assert.equal(compareStructure(spanned(design), spanned(app), { omitDesignOptions: all }).match, true);
+  assert.equal(compareStructure(spanned(design), spanned(app), { omitDesignOptions: paths }).match, false);
+  assert.equal(compareStructure(spanned(design), spanned(app), { omitDesignOptions: all.slice(1) }).match, false);
+  assert.equal(compareStructure(spanned(design), app, { omitDesignOptions: all }).match, false);
+});
+
+test("approved missing sample options require exact filter region and viewport, unique concrete paths and no broad ignores", () => {
+  const { paths } = sampleOptions();
+  const region = "s03.dfz-z40-filters.default";
+  const other = "s03.dfz-z40-header.default";
+  const map = { regions: [{ id: region }, { id: other }] };
+  const entry = { id: "sample", region, viewport: "1280x800", difference: "fixture", reason: "fixture",
+    approval: { by: "Producer", link: "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959" },
+    structure: { omitDesignOptions: paths } };
+  const list = (...exceptions) => validateExceptions({ schemaVersion: 1, exceptions }, map);
+  assert.deepEqual(exceptionsFor(list(entry), region, "1280x800").omitDesignOptions, paths);
+  assert.equal(exceptionsFor(list(entry), region, "1024x768").omitDesignOptions, undefined);
+  assert.equal(exceptionsFor(list(entry), other, "1280x800").omitDesignOptions, undefined);
+  assert.throws(() => list({ ...entry, viewport: "999x999" }), /viewport/);
+  for (const patch of [
+    { viewport: undefined }, { region: other },
+    ...[null, [], "x", [paths[0], paths[0]], ["div>select:0>option:0"], ["div>select:0>option:*"], [42]]
+      .map(omitDesignOptions => ({ structure: { omitDesignOptions } })),
+    { structure: { omitDesignOptions: paths, ignoreProperties: ["text"] } },
+  ]) assert.throws(() => list({ ...entry, ...patch }), /omitDesignOptions/);
+  assert.throws(() => list(entry, { ...entry, id: "duplicate" }), /omitDesignOptions/);
+  assert.throws(() => list(entry, { ...entry, id: "ignore", viewport: undefined, structure: { ignoreProperties: ["text"] } }), /omitDesignOptions/);
+});
+
+test("approved missing sample options do not relax masked-pixel counts, channel bounds or outside pixels", () => {
+  const { design, app, paths } = sampleOptions();
+  const capture = (structure, values) => ({ base: { stable: true, structure,
+    png: { width: 3, height: 1, data: Uint8Array.from(values.flatMap(value => [value, 0, 0, 255])) } } });
+  const reference = capture(design, [0, 0, 0]);
+  const rectangles = [{ x: 0, y: 0, width: 2, height: 1 }];
+  const allowed = { omitDesignOptions: paths, rectangles,
+    limits: [{ id: "synthetic", rectangles, changedPixels: 1, maxChannelDelta: 2 }] };
+  assert.equal(compareCaptures(reference, capture(app, [2, 0, 0]), allowed).pass, true);
+  for (const values of [[2, 1, 0], [3, 0, 0], [2, 0, 1]]) {
+    assert.equal(compareCaptures(reference, capture(app, values), allowed).pass, false);
+  }
+  assert.equal(compareCaptures(reference, capture(app, [0, 0, 0])).pass, false);
+  assert.equal(compareCaptures(reference, reference).pass, true);
+  assert.equal(compareCaptures(reference, reference, allowed).pass, false);
 });
 
 test("an ignored property can be scoped to one element by its design path", () => {
@@ -407,8 +517,35 @@ test("state book: every state names an accepted design, an entry, the design tha
   assert.throws(() => validateStateBook(book([bookState({ name: "" })]), references), /plain name/);
   assert.doesNotThrow(() => validateStateBook(book([bookState({ setup: [{ action: "select", value: "a", target: { selector: "select" } }] })]), references));
   assert.throws(() => validateStateBook(book([bookState({ setup: [{ action: "select", target: { selector: "select" } }] })]), references), /select needs the option value/);
+  const text = { action: "select-text", target: { selector: "[data-prose]" }, start: 7, end: 18 };
+  for (const setup of [text, { ...text, end: "end" }, { ...text, end: 2, endTarget: { selector: "[data-prose]", nth: 1 } }]) {
+    assert.doesNotThrow(() => validateStateBook(book([bookState({ setup: [setup] })]), references));
+  }
+  for (const setup of [{ ...text, start: -1 }, { ...text, end: 1.5 }, { ...text, end: 7 }, { ...text, target: undefined },
+    { ...text, endTarget: {} }]) {
+    assert.throws(() => validateStateBook(book([bookState({ setup: [setup] })]), references));
+  }
   assert.throws(() => validateStateBook(book([bookState({ window: { width: 1.5, height: 2 } })]), references), /whole width/);
   assert.throws(() => validateStateBook(book([bookState({ setup: [{ action: "drag" }] })]), references));
+});
+
+test("native reveal is opt-in region setup for the exact whole crop, not a state or route action", () => {
+  const references = fixtureReferences();
+  const reveal = selector => ({ action: "reveal", target: { selector } });
+  const design = { selector: "[data-row]", setup: [reveal("[data-row]")] };
+  const app = { state: "next-project", selector: "#row", setup: [reveal("#row")] };
+  const validate = overrides => validateRegionMap({ schemaVersion: 1, regions: [region({ design, app, ...overrides })] }, references);
+  assert.doesNotThrow(() => validate({}));
+  assert.doesNotThrow(() => validate({ app: { ...app, setup: [{ ...reveal("#row"), center: true }] } }));
+  assert.throws(() => validate({ app: { ...app, setup: [{ ...reveal("#row"), center: "yes" }] } }), /reveal center/);
+  assert.throws(() => validate({ design: { ...design, setup: [reveal("[data-row] button")] } }), /reveal needs the exact region selector/);
+  assert.throws(() => validate({ app: { ...app, setup: [reveal("#other")] } }), /reveal needs the exact region selector/);
+  assert.throws(() => validate({ design: { ...design, setup: [{ action: "reveal" }] } }), /reveal needs the exact region selector/);
+  assert.throws(() => validate({ app: { ...app, setup: [{ action: "reveal", target: { selector: "#row", nth: 1 } }] } }), /reveal needs the exact region selector/);
+  assert.throws(() => validate({ design: { ...design, setup: [{ ...reveal("[data-row]"), app: { selector: "#other" } }] } }), /reveal needs the exact region selector/);
+  assert.throws(() => validate({ app: { ...app, setup: [{ ...reveal("#row"), viewport: "other" }] } }), /unknown viewport/);
+  assert.throws(() => validate({ routes: [{ name: "reveal", steps: [reveal("#row")] }] }), /unknown action reveal/);
+  assert.throws(() => validateStateBook({ schemaVersion: 1, states: [bookState({ setup: [reveal("[data-row]")] })] }, references), /unknown action reveal/);
 });
 
 test("a region in a state takes its design, window and setup from that state", () => {

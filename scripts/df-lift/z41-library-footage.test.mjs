@@ -1,9 +1,13 @@
+/* global Response */
+import { URL, URLSearchParams } from "node:url";
+import { setImmediate } from "node:timers";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { selectLibraryProject, savedLibraryUses, footageCatalogCards, readFootageCatalog, labelColors, loggedDate } from "../../packages/project-service-host/browser/next/z41-library-data.js";
-import { renderFootageCard, mountLibraryFootage } from "../../packages/project-service-host/browser/next/z41-library-footage.js";
+import { renderFootageCard, mountLibraryFootage, ownedLibraryCard } from "../../packages/project-service-host/browser/next/z41-library-footage.js";
 import { readProject, readProjectSession } from "../../packages/project-service-host/browser/next/read-project.js";
+import seedCheck from "./97-z41-library-footage.seed-check.mjs";
 import descriptor from "../../packages/project-service-host/browser/next/97-z41-library-footage.region.js";
 import { createRegionRuntime } from "../../packages/project-service-host/browser/next/region-runtime.js";
 
@@ -118,11 +122,11 @@ test("core reader and app expose only core options, not region imports or projec
       assert.match(source, /type ReadOptions = \{ includeHeaderContext\?: boolean; includePictureHeaders\?: boolean \};/);
     }
     // DF-50's page-level write controller and writer are not read projections.
-    // Permit only these two existing static imports in app.js, never in the reader.
+    // Permit only these two exact static imports in app.js, never in the reader.
     // Every other region import (including dynamic imports) remains prohibited.
     const readSource = file === "app.js" ? source
       .replace('import { createScriptWriter } from "./z50-script-writer.js";', "")
-      .replace('import { createEdits } from "./z50-typing.js";', "") : source;
+      .replace('import { createEdits, mountUndoKeys, mountWritingInput } from "./z50-typing.js";', "") : source;
     assert.doesNotMatch(source, /include(?!HeaderContext\b|PictureHeaders\b)[A-Z]\w*|libraryFootage|libraryStatus|commentView|commentPanelView/);
     assert.doesNotMatch(readSource, /(?:import|from)\s*\(?\s*["']\.\/z\d/);
   }
@@ -234,6 +238,10 @@ test("r36 card text, labels, usage and no-picture thumbnail from the catalog; no
     if(count) assert.equal(content(root.querySelector("[data-fpill]")),count===1?"Used once":"Used 3 times");
     assert.equal(content(root.querySelector("[data-fplace]")),"Place in script…");
     assert.equal(root.querySelector("[data-fthumb]").attrs["data-z41-unwired"],"");
+    assert.equal(root.querySelector("[data-fthumb]").attrs.tabindex,"-1");
+    for (const n of walk(root).filter(n => n.tag === "button" && n !== root.querySelector("[data-fthumb]"))) {
+      assert.equal(n.attrs.tabindex, undefined, "native tab order for card controls");
+    }
     for(const n of walk(root)){
       if(n.tag==="button"){
         assert.equal(n.attrs.disabled,undefined);
@@ -260,6 +268,9 @@ test("only Z40 slot, no duplicate owner, resize replaces owned cards and cleanup
   viewport="1024x768";resizes[0]();
   assert.equal(list.children.length,2);
   assert.equal(list.children[1].attrs["data-df-variant"],viewport);
+  viewport="1280x800";resizes[0]();
+  assert.equal(list.children.length,2);
+  assert.equal(list.children[1].attrs["data-df-variant"],viewport);
   cleanup[0]();
   assert.deepEqual(list.children,[sentinel]);
 });
@@ -268,4 +279,58 @@ test("the thumbnail's focus ring shows only on :focus-visible, not baked into th
   const css = await readFile(new URL("../../packages/project-service-host/browser/next/z41-library.css", import.meta.url), "utf8");
   assert.match(css, /\[data-z41-card\] \[data-fthumb\] \{\s*outline: 3px none rgb\(231, 228, 221\);\s*outline-offset: 0;\s*\}/);
   assert.match(css, /\[data-z41-card\] \[data-fthumb\]:focus-visible \{\s*outline: 2px solid #c49b50;\s*outline-offset: 2px;\s*\}/);
+});
+
+test("Z41 scoped keyboard ring, Place reveal and unavailable note stay modality-specific", async () => {
+  const css = await readFile(new URL("../../packages/project-service-host/browser/next/z41-library.css", import.meta.url), "utf8");
+  const rules = [...css.replace(/\/\*[\s\S]*?\*\//gu, "").matchAll(/([^{}]+)\{([^{}]+)\}/gu)]
+    .map(([, selector, declarations]) => [selector.trim(), declarations.trim()]);
+  const prefix = "#next-side-panel [data-z41-card] ";
+  const keyboard = prefix + ":is([data-ftitle], [data-flabfilter], [data-flabrm], [data-flabadd], [data-fpill]):focus-visible";
+  const place = prefix + "[data-fplace]:focus-visible";
+  const note = prefix + "[data-z41-unwired]:is(:hover, :not([data-fthumb]):focus-visible)";
+  const bySelector = new Map(rules);
+  for (const selector of [keyboard, place, prefix + "[data-fthumb]:focus-visible"]) {
+    assert.match(bySelector.get(selector) ?? "", /outline: 2px solid #c49b50;/u);
+    assert.match(bySelector.get(selector) ?? "", /outline-offset: [12]px;/u);
+  }
+  assert.match(bySelector.get(place) ?? "", /position: static;[\s\S]*height: 24px;[\s\S]*clip: auto;[\s\S]*overflow: visible;/u);
+  assert.match(bySelector.get(note + "::after") ?? "", /content: "Not available yet";/u);
+  assert.match(bySelector.get(note + "::after") ?? "", /pointer-events: none;/u);
+  assert.deepEqual(rules.filter(([, body]) => /outline: 2px solid|content: "Not available yet"/u.test(body))
+    .map(([selector]) => selector).sort(), [keyboard, place, prefix + "[data-fthumb]:focus-visible", note + "::after"].sort(),
+  "no unconditional keyboard ring or unavailable tooltip");
+});
+
+test("Z41 resize assertion waits for the real asynchronous viewport transition, then checks every card", async () => {
+  let settled = false;
+  const expected = [{ id: c, title: "Harbor" }];
+  let actualVariant = "1280x800";
+  const next = { locator(selector) {
+    if (selector === '[data-z41-card][data-df-variant="1280x800"]') return {
+      first: () => ({ waitFor: async options => { assert.deepEqual(options, { state: "attached" }); settled = true; } }),
+    };
+    assert.equal(selector, "[data-z41-card]");
+    return { evaluateAll: async () => {
+      assert.ok(settled, "media-query change has not settled yet");
+      return expected.map(card => ({ ...card, variant: actualVariant, media: "unavailable", owner: "Project footage", inert: true, unsafe: false }));
+    } };
+  } };
+  await seedCheck.resized({ next, viewport: "1280x800" }, { expected });
+  actualVariant = "1024x768";
+  await assert.rejects(seedCheck.resized({ next, viewport: "1280x800" }, { expected }), /deep-equal/);
+});
+
+test("preview wiring binds only actual card and leaves nested actions unwired", () => {
+  const card = footageCatalogCards(a, [clip])[0];
+  const root = renderFootageCard(document, "1280x800", card, labelColors([card]), true);
+  assert.equal(ownedLibraryCard(root), card);
+  root.setAttribute("data-z41-card", "tampered");
+  assert.equal(ownedLibraryCard(root), card);
+  assert.equal(ownedLibraryCard(new Node("div")), undefined);
+  assert.equal(root.attrs.tabindex, "0");
+  for (const node of walk(root).filter(n => n.tag === "button")) {
+    const enabled = Object.hasOwn(node.attrs, "data-fthumb") || Object.hasOwn(node.attrs, "data-ftitle");
+    assert.equal(Object.hasOwn(node.attrs, "data-z41-unwired"), !enabled);
+  }
 });

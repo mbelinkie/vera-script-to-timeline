@@ -6,6 +6,7 @@ import { seedId } from "../seed-design-script.mjs";
 import { projectReturnCards } from "../../packages/project-service-host/browser/next/z35-data.js";
 import { measureReference } from "./measure-seed.mjs";
 import { measureRegions } from "./seed-measure.mjs";
+import { withMeasurementState } from "./measure-region.mjs";
 import { stateHook, z35RegionPrefix } from "./z35-visual-chrome.measure-state.mjs";
 
 const owned = "[data-z35-return], [data-z35-addzone]";
@@ -121,13 +122,30 @@ async function assertRightOrder(next, expected, viewport) {
 }
 
 // r36's chip label (buildItem): SHORT_NAME of the resumed visual and its ordinal.
-const labelFor = (block, card) => {
+export const labelFor = (block, card) => {
   if (card.kind === "on_camera") return "↩ OC resumes";
   const payload = block.primaryVisualSequence.slots.find(slot => slot.id === card.slot).payload;
-  const name = card.kind === "undefined" ? "Undefined" : payload.pictureKind === "clip" ? "Footage" : ({
-    image: "Still Image", capture: "Web Capture", graphic: "Graphic",
-    intentional_placeholder: "Placeholder", unresolved_visual: "Need to Find",
-  })[payload.pictureKind] ?? "Visual";
+  const pin = payload.researchClip;
+  const validId = id => typeof id === "string" && id.length > 0;
+  let name = "Visual";
+  if (card.kind === "undefined") name = "Undefined";
+  else if (payload.kind === "visual") {
+    const picture = payload.pictureKind;
+    if (picture === "clip" || (picture === "unresolved_visual" &&
+        validId(pin?.researchProjectId) && validId(pin?.clipId))) name = "Footage";
+    else if (picture === "graphic") name = "Graphic";
+    else if (!payload.researchQuotePicture) {
+      if (picture === "unresolved_visual" && payload.source?.kind === "unresolved_visual" &&
+          payload.source.wantedPictureKind !== undefined) {
+        name = new Map([["image", "Still Image"], ["capture", "Web Capture"]])
+          .get(payload.source.wantedPictureKind) ?? "Visual";
+      } else {
+        name = new Map([["image", "Still Image"], ["capture", "Web Capture"],
+          ["intentional_placeholder", "Placeholder"], ["unresolved_visual", "Need to Find"]])
+          .get(picture) ?? "Visual";
+      }
+    }
+  }
   return "↩ " + name + " " + (card.ordinal || "") + " resumes";
 };
 
@@ -181,7 +199,10 @@ async function assertChrome(next, saved, expected, viewport) {
           node.getAttribute("data-next-card-owner") !== "z35" ? [{
             slot: node.getAttribute("data-next-card-slot"),
             gap: direct[index - 1]?.getAttribute("data-z35-card-gap") ?? null,
-            height: direct[index - 1]?.getBoundingClientRect().height ?? null,
+            // The gap is 10 CSS px; r36's document-body zoom (&text=small, DF-34)
+            // scales its rendered box, so divide that scale back out.
+            height: direct[index - 1] ? Math.round(direct[index - 1].getBoundingClientRect().height /
+              (direct[index - 1].currentCSSZoom || 1) * 1000) / 1000 : null,
           }] : []),
         name: cell.parentElement.querySelector("[data-rowmenu]")?.getAttribute("aria-label")
           ?.match(/^Row actions for (“.*”): /)?.[1] ?? null,
@@ -233,7 +254,8 @@ async function assertChrome(next, saved, expected, viewport) {
       assert.equal(zone.controls[0].tab, null);
       assert.equal(zone.controls[0].label, "Add a visual to " + row.name + ". Opens the visual types, Footage first");
     }
-    assertUnwired(zone.controls);
+    // DF-51 wires + Visual in a writable session (z51-visual-menus.js): no note, opens its menu.
+    for (const control of zone.controls) assert.equal(control.unwired, null);
     // r36 opens each card's slot with a 10 px insertion gap.
     for (const gap of row.gaps) {
       assert.equal(gap.gap, gap.slot, "insertion gap before card " + gap.slot);
@@ -281,7 +303,15 @@ async function assertChrome(next, saved, expected, viewport) {
 async function assertNotes(next) {
   const note = locator => locator.evaluate(node => [getComputedStyle(node, "::after").display,
     getComputedStyle(node, "::after").content, getComputedStyle(node).opacity]);
-  for (const selector of ["[data-z35-return] [data-frame]", "[data-z35-addzone] [data-addvisual]"]) {
+  // + Visual is wired by DF-51 in a writable session: full strength on hover, and no note.
+  const add = next.locator("[data-z35-addzone] [data-addvisual]").first();
+  await add.scrollIntoViewIfNeeded();
+  await add.hover();
+  const [, content, opacity] = await note(add);
+  assert.notEqual(content, '"Not available yet"');
+  assert.equal(opacity, "1");
+  await next.mouse.move(0, 0);
+  for (const selector of ["[data-z35-return] [data-frame]"]) {
     const button = next.locator(selector).first();
     await button.scrollIntoViewIfNeeded();
     await button.hover();
@@ -301,10 +331,11 @@ async function assertNotes(next) {
 async function assertInertClicks(next, requests) {
   const before = requests.length;
   const url = next.url();
-  const controls = next.locator("[data-z35-return] button, [data-z35-addzone] button");
+  // + Visual opens DF-51's menu in a writable session; only the return chip stays inert.
+  const controls = next.locator("[data-z35-return] button");
   await controls.evaluateAll(nodes => nodes.forEach(node => node.click()));
   // Exercise actual keyboard events on one of each rendered control type.
-  for (const selector of ["[data-z35-return] button", "[data-z35-addzone] button"]) {
+  for (const selector of ["[data-z35-return] button"]) {
     const button = next.locator(selector).first();
     if (await button.count()) await button.press("Enter");
   }
@@ -336,9 +367,9 @@ export default {
     assert.deepEqual(regions.map(region => region.id), [
       "return.default", "addzone.default", "return.role-viewer", "addzone.role-viewer", "addzone.add-visual",
     ].map(id => z35RegionPrefix + id));
-    // The chip and + Visual at rest are locked (the chip with #1150's accepted differences); the others stay pending.
+    // Default chip and add zone, plus the measured Viewer spacer, are locked; Viewer chip (#1559) and menu stay pending.
     assert.deepEqual(regions.map(region => region.status),
-      ["locked", "locked", "pending", "pending", "pending"]);
+      ["locked", "locked", "pending", "locked", "pending"]);
     console.log("Z35 canonical saved all-row compact appearances:", JSON.stringify(expected));
     return { expected, cardOrder, regions, first: first.id };
   },
@@ -365,8 +396,11 @@ export default {
   },
   async perViewportStates({ next, saved, viewport, url, frame, requests, origin,
     browser, server, inputs, staged, evidence }, { expected, regions }) {
-    const capture = region => measureReference({ browser, server, inputs, staged,
-      page: next, region, viewport, fixture: stateHook.plan(region).label });
+    const capture = region => {
+      const plan = stateHook.plan(region);
+      return withMeasurementState(plan, { page: next, viewport }, () =>
+        measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
+    };
     try {
       // Locally equivalent states still exercise real saved rows, rather than
       // inventing separate templates or treating missing action menus as pixels.
@@ -375,9 +409,9 @@ export default {
         await ready(next, frame);
         await assertChrome(next, saved, expected, viewport);
       }
-      // Viewer chrome follows only the real role (the seed is a producer), and
-      // add-visual has no seeded way to reach it, so only the default is live.
-      for (const state of ["default"]) {
+      // Viewer chrome follows only the real role (the seed is a producer).
+      // The open zone is exercised via the same hook as standalone measurement.
+      for (const state of ["default", "add-visual"]) {
         const selected = regions.filter(region => region.state === "s03." + state);
         const plan = stateHook.plan(selected[0]);
         const target = new URL(url);
@@ -393,10 +427,16 @@ export default {
           assert.deepEqual(receipt.head, saved);
         }
         for (const region of selected) {
-          await stateHook.plan(region).verify({ page: next, viewport });
           assert.ok(await next.locator(region.app.selector).isVisible());
         }
         await measureRegions(capture, selected, viewport, evidence, "Z35 seeded regional measurement:");
+        const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
+        assert.deepEqual(receipt.head, saved, "capture and restore leave the saved revision unchanged");
+        assert.equal(await next.locator("[data-menu-pop]").count(), 0, "capture restores the closed menu");
+        if (state === "add-visual") {
+          assert.equal(await next.locator(selected[0].app.selector + " [data-addvisual]").evaluate(node =>
+            getComputedStyle(node).opacity), "0.24", "+ Visual returns to rest");
+        }
         assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
       }
     } finally {

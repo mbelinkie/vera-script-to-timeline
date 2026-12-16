@@ -7,15 +7,20 @@
 }
 
 /* Usage selection, r30 fpUses: the chosen value is dark, the others white.
-   The lifted tree holds "All" chosen; this follows the real choice. */
+   The lifted tree holds "All" chosen; this follows the real choice. The text
+   span takes the colour only: in the design its background is transparent. */
+#next-side-panel [data-fpanel] [data-fp-use][aria-checked="true"] {
+  background-color: #2b2f36;
+}
+#next-side-panel [data-fpanel] [data-fp-use][aria-checked="false"] {
+  background-color: #ffffff;
+}
 #next-side-panel [data-fpanel] [data-fp-use][aria-checked="true"],
 #next-side-panel [data-fpanel] [data-fp-use][aria-checked="true"] * {
-  background-color: #2b2f36;
   color: #ffffff;
 }
 #next-side-panel [data-fpanel] [data-fp-use][aria-checked="false"],
 #next-side-panel [data-fpanel] [data-fp-use][aria-checked="false"] * {
-  background-color: #ffffff;
   color: #2b2f36;
 }
 
@@ -26,6 +31,17 @@
 }
 #next-side-panel [data-fpanel] [data-fp-thumb] {
   accent-color: #c49b50;
+}
+
+/* r30 sizes Logged by and Label to their longest sample option (105 and 144px
+   at both sizes). The real catalog has no loggers or labels yet, so they hold
+   only "Any ..." and would shrink. Keep the designed widths as a floor; real
+   names longer than that still widen the select as r30 does. */
+#next-side-panel [data-fpanel] [data-fp-logger] {
+  min-width: 105px;
+}
+#next-side-panel [data-fpanel] [data-fp-label] {
+  min-width: 144px;
 }
 
 /* A control that is not wired yet looks exactly as designed. Only on hover or

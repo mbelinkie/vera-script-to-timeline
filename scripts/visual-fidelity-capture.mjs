@@ -16,6 +16,10 @@ import { pathToFileURL, URL } from "node:url";
 
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
+import { assertReceipt, createFixtureSelector, recordNextRequests } from "./df-lift/measure-seed.mjs";
+import assert from "node:assert/strict";
+import { selectText } from "./df-lift/select-text.mjs";
+import { revealWhole } from "./df-lift/measure-region.mjs";
 
 import {
   REPOSITORY_ROOT,
@@ -161,16 +165,17 @@ async function startAppHost() {
  * callback hands the gate the origin, the project and the enrolled browser storage, then holds the
  * host open until stop().
  */
-export async function startSeededApp(seedRun) {
+export async function startSeededApp(seedRun, { viewer: wantViewer = false } = {}) {
   const run = seedRun ?? (await import("./df-lift/measure-seed.mjs")).withSeed;
   let release;
   const held = new Promise((resolve) => { release = resolve; });
   let opened;
   const ready = new Promise((resolve, reject) => { opened = { resolve, reject }; });
-  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account }) => {
-    opened.resolve({ origin, projectId, account, revision: saved.revision, storageState: await page.context().storageState() });
+  const finished = Promise.resolve().then(() => run(async ({ page, origin, projectId, saved, account, viewer, readSaved }) => {
+    const selectFixture = createFixtureSelector({ page, projectId, saved, readSaved });
+    opened.resolve({ origin, projectId, account, viewer, saved, revision: saved.revision, selectFixture, storageState: await page.context().storageState() });
     await held;
-  })).then(() => opened.reject(new Error("the seed finished without opening the project")),
+  }, { viewer: wantViewer })).then(() => opened.reject(new Error("the seed finished without opening the project")),
     (error) => opened.reject(error));
   const app = await ready;
   return { ...app, stop: async () => { release(); await finished; } };
@@ -183,6 +188,7 @@ export function appHostsFor(regions) {
 }
 
 export function nextProjectUrl(app, query = {}) {
+  if (Object.hasOwn(query, "project")) throw Error("state query cannot select a project");
   const url = new URL("/next/", app.origin);
   url.searchParams.set("project", app.projectId);
   for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
@@ -193,17 +199,17 @@ export function nextProjectUrl(app, query = {}) {
  * How /next/ reaches a region's state: the same df-lift state hooks `node scripts/df-lift/measure.mjs`
  * uses (scripts/df-lift/*.measure-state.mjs). Null when the seeded project cannot reach it, with the reason.
  */
-export async function nextStatePlan(region, hooks) {
+export async function nextStatePlan(region, hooks, session) {
   const { discoverStateHooks, resolveState, unreachableReason } = await import("./df-lift/measure-region.mjs");
-  const plan = resolveState(region, hooks ?? await discoverStateHooks());
+  const plan = resolveState(region, hooks ?? await discoverStateHooks(), session);
   return plan ? { plan } : { plan: null, reason: unreachableReason(region) ??
     `the seeded /next/ cannot reach state ${region.state ?? "(none)"} yet (no df-lift state hook)` };
 }
 
 // State resolution is part of the app capture, not a group-level prerequisite.
-export async function captureRegionApp(region, measure, hooks, finalize) {
+export async function captureRegionApp(region, measure, hooks, finalize, sessionForRegion) {
   const result = await captureAppSide(async () => {
-    const nextState = region.app?.state === "next-project" ? await nextStatePlan(region, hooks) : null;
+    const nextState = region.app?.state === "next-project" ? await nextStatePlan(region, hooks, await sessionForRegion?.(region)) : null;
     if (nextState && !nextState.plan) return { measured: false, reason: nextState.reason };
     return measure(nextState?.plan);
   });
@@ -243,7 +249,7 @@ function targetLocator(page, target) {
   return locator.nth(target.nth ?? 0);
 }
 
-async function runStep(page, step, side, viewport) {
+export async function runStep(page, step, side, viewport) {
   if (step.viewport && step.viewport !== viewport) return "skipped";
   const target = side === "design" ? step.design ?? step.target : step.app === undefined ? step.target : step.app;
   if (step.action === "press") {
@@ -251,9 +257,17 @@ async function runStep(page, step, side, viewport) {
     else await page.keyboard.press(step.key);
     return "done";
   }
+  if (step.action === "reveal") {
+    // Native whole-element scroll; do not synthesize keyboard or pointer input.
+    await revealWhole(page, target?.selector, side, { center: step.center === true });
+    return "done";
+  }
   if (!target) return "unmapped";
   const locator = targetLocator(page, target);
-  if (step.action === "click") await locator.click();
+  if (step.action === "select-text") {
+    await selectText(page, locator, step.start, step.end, step.endTarget ? targetLocator(page, step.endTarget) : undefined);
+  }
+  else if (step.action === "click") await locator.click();
   else if (step.action === "hover") await locator.hover();
   else if (step.action === "focus") await locator.focus();
   // A design whose harness picks states from a <select> (TL1104 r2): keys on a
@@ -335,13 +349,19 @@ export async function collectStructure(page, selector) {
         .join("")
         .replace(/\s+/g, " ")
         .trim();
+      // A closed select's options have no layout box, so their rectangle is all
+      // zeros and "relative to the region" would only record where the region
+      // sits on its page, which differs between the design and the app.
+      const select = element.closest("select");
+      const boxless = select !== null && select !== element && element.getClientRects().length === 0;
       elements.push({
         path: trail,
         tag: element.tagName.toLowerCase(),
         role: element.getAttribute("role") ?? "",
         text,
         aria,
-        box: { x: round(rect.x - origin.x), y: round(rect.y - origin.y), width: round(rect.width), height: round(rect.height) },
+        box: boxless ? { x: 0, y: 0, width: 0, height: 0 } :
+          { x: round(rect.x - origin.x), y: round(rect.y - origin.y), width: round(rect.width), height: round(rect.height) },
         // Embedded pictures become fresh blob: URLs on every load; their pixels are compared at level 2.
         style: Object.fromEntries(properties.map((property) => [property,
           style.getPropertyValue(property).replace(/blob:[^")]+/g, "blob:")])),
@@ -516,24 +536,57 @@ export async function captureState(page, screenSelector, regions) {
   return { screen, captures };
 }
 
-async function openApp(browser, appStorage, app, region, viewportName, plan) {
-  const viewport = VIEWPORTS[viewportName];
+export async function selectNextCaptureApp(app, plan) {
+  if (plan?.provisionFixture === undefined) return app;
+  if (plan.signedIn || !app.selectFixture) throw Error("selected fixture needs the enrolled seed");
+  const selected = await app.selectFixture(plan);
+  return { ...app, projectId: selected.projectId, revision: selected.saved.revision, selected };
+}
+
+// Probe the real account before resolving a Viewer state. The actual capture
+// opens a fresh isolated context with that same storage and verifies again.
+export async function viewerCaptureSession(browser, app, region) {
+  const { needsViewer, withViewerSession } = await import("./df-lift/measure-seed.mjs");
+  if (!needsViewer(region) || !app.viewer) return undefined;
+  return withViewerSession(browser, app, ({ role }) => ({ role }));
+}
+
+export async function captureAccount(app, region, plan) {
+  const { needsViewer } = await import("./df-lift/measure-seed.mjs");
+  if (needsViewer(region)) {
+    if (!app.viewer?.storageState || !app.viewer.actorId || app.viewer.origin === app.origin)
+      throw new Error("Viewer capture needs a separate seeded account");
+    if (plan?.signedIn) throw new Error("Viewer capture cannot use the Producer account");
+    if (plan?.provisionFixture !== undefined) throw Error("selected fixture needs the enrolled seed");
+    return app.viewer;
+  }
   if (plan?.signedIn) {
     if (!app.account) throw new Error("signed-in capture needs the seeded account");
-    appStorage = app.account.storageState;
-    app = { ...app, origin: app.account.origin };
+    return app.account;
+  }
+  return null;
+}
+
+async function openApp(browser, appStorage, app, region, viewportName, plan) {
+  const viewport = VIEWPORTS[viewportName];
+  const account = await captureAccount(app, region, plan);
+  if (region.app.state === "next-project") app = await selectNextCaptureApp(app, plan);
+  if (account) {
+    appStorage = account.storageState;
+    app = { ...app, origin: account.origin };
   }
   const context = await newAppPageContext(browser, appStorage);
   const page = await context.newPage();
   const log = { errors: [], blocked: new Set(), unmapped: new Set() };
   watchPage(page, log);
+  const selectedTraffic = app.selected ? recordNextRequests(page, app.origin) : null;
   try {
     await openAppState(page, app, region, viewport, viewportName, plan);
   } catch (error) {
     await context.close().catch(() => undefined);
     throw error;
   }
-  return { context, page, log };
+  return { context, page, log, selected: app.selected, selectedTraffic };
 }
 
 // #1384, #1394: /next/ waits for the visible Library's chained Research reads or, on
@@ -555,6 +608,7 @@ async function openAppState(page, app, region, viewport, viewportName, plan) {
     // Card pictures arrive after the frame is ready. Wait until their reads finish; captureSide then
     // waits for identical paints. (Not requestAnimationFrame: under the gate's page clock it can stall.)
     await page.waitForLoadState("networkidle", { timeout: 60_000 });
+    if (app.selected) await assertReceipt(page, app.selected.projectId, app.selected.saved);
     await plan?.setup?.({ page, viewport: viewportName });
     await plan?.verify?.({ page, viewport: viewportName });
   } else if (region.app.state === "home") {
@@ -662,13 +716,13 @@ export function evidenceImages(source, candidate) {
 }
 
 /** Compare two captures of the same region at all three levels. */
-export function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], sizes = [], exactWidths = [], limits = [] } = {}) {
+export function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], sizes = [], exactWidths = [], limits = [], omitDesignOptions = [] } = {}) {
   const leftPng = rectangles.length ? maskRectangles(left.base.png, rectangles) : left.base.png;
   const rightPng = rectangles.length ? maskRectangles(right.base.png, rectangles) : right.base.png;
   const pixels = compareRgba(leftPng, rightPng, { sizes, rectangles });
   const maskLimits = checkMaskLimits(left.base.png, right.base.png, limits, { acceptedSize: pixels.acceptedSize });
   const structure = left.base.structure && right.base.structure ?
-    compareStructure(left.base.structure, right.base.structure, { ignoreProperties, exactWidths }) :
+    compareStructure(left.base.structure, right.base.structure, { ignoreProperties, exactWidths, omitDesignOptions }) :
     { match: false, differenceCount: 1, differences: [{ property: "region root", design: Boolean(left.base.structure), app: Boolean(right.base.structure) }] };
   const routes = (left.routes ?? []).map((route, index) => {
     const other = right.routes?.[index];
@@ -862,7 +916,7 @@ function errorLine(error) {
 /**
  * The render groups for one viewport. A state is rendered once per pass and
  * every region in it is cropped from that render. A region with interaction
- * routes, or one without a state (the DF-01 form), gets a render of its own.
+ * routes or its own reveal step, or one without a state (the DF-01 form), gets a render of its own.
  */
 function renderGroups(viewportName, selectedStates, selectedRegions, book) {
   const groups = [];
@@ -873,13 +927,15 @@ function renderGroups(viewportName, selectedStates, selectedRegions, book) {
       side: designSideOf({ state: state.id }, book),
       screen: state.frame ?? null,
       regions: selectedRegions.filter((region) => region.state === state.id && !region.routes?.length &&
-        region.viewports.includes(viewportName)),
+        !region.design?.setup?.length && region.viewports.includes(viewportName)),
     });
   }
   for (const region of selectedRegions.filter((candidate) => candidate.viewports.includes(viewportName) &&
-    (!candidate.state || candidate.routes?.length))) {
+    (!candidate.state || candidate.routes?.length || candidate.design?.setup?.length))) {
     const state = region.state ? book.states.find((candidate) => candidate.id === region.state) : null;
-    groups.push({ key: region.id, state, side: designSideOf(region, book), screen: region.design.selector ?? null, regions: [region], routed: true });
+    // With its own reveal the state's steps may be what draws the region, so wait for the state's screen.
+    const screen = (region.design.setup?.length ? state?.frame : region.design.selector) ?? null;
+    groups.push({ key: region.id, state, side: designSideOf(region, book), screen, regions: [region], routed: true });
   }
   return groups;
 }
@@ -929,6 +985,8 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
   let appStorage;
   let nextApp;
   let nextStorage;
+  let twoBedApp;
+  let twoBedStorage;
   const results = [];
   const stateResults = [];
   try {
@@ -940,8 +998,16 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       appStorage = await enrollAppStorage(browser, app);
     }
     if (verification.pass && hosts.next) {
-      nextApp = await startSeededApp();
+      const { needsViewer } = await import("./df-lift/measure-seed.mjs");
+      nextApp = await startSeededApp(undefined, { viewer: work.some(({ groups }) => groups.some(group => group.regions.some(needsViewer))) });
       nextStorage = await enrollAppStorage(browser, nextApp);
+      // Z23's audio over a visuals-only row needs the separate two-bed project.
+      const { isZ23AudioVisualOnly } = await import("./df-lift/z23-music-brackets.measure-state.mjs");
+      if (work.some(({ groups }) => groups.some(group => group.regions.some(isZ23AudioVisualOnly)))) {
+        const { withSeed } = await import("./df-lift/measure-seed.mjs");
+        twoBedApp = await startSeededApp((use, options) => withSeed(use, { ...options, audioVisualOnly: true }));
+        twoBedStorage = await enrollAppStorage(browser, twoBedApp);
+      }
     }
     for (const { viewportName, groups } of work) {
       if (!verification.pass) break;
@@ -980,6 +1046,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     await browser.close();
     await app?.stop();
     await nextApp?.stop();
+    await twoBedApp?.stop();
     await server.close();
   }
 
@@ -1096,7 +1163,9 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       }
 
       const onNext = region.app?.state === "next-project";
-      const [regionApp, regionStorage] = onNext ? [nextApp, nextStorage] : [app, appStorage];
+      const { isZ23AudioVisualOnly } = await import("./df-lift/z23-music-brackets.measure-state.mjs");
+      const [regionApp, regionStorage] = !onNext ? [app, appStorage]
+        : isZ23AudioVisualOnly(region) ? [twoBedApp, twoBedStorage] : [nextApp, nextStorage];
       let appResult;
       if (region.app === null) appResult = { measured: false, reason: "not reachable in the app yet" };
       else if (!regionStorage) appResult = { measured: false, reason: skipApp ? "app skipped (--no-app)" : "app not started" };
@@ -1106,7 +1175,19 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
         let appCapture;
         try {
           opened = await openApp(browser, regionStorage, regionApp, region, viewportName, plan);
+          const { needsViewer, assertReceipt } = await import("./df-lift/measure-seed.mjs");
+          if (needsViewer(region)) await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
           appCapture = await captureSide(opened.page, region, "app", viewportName);
+          if (opened.selected) {
+            await assertReceipt(opened.page, opened.selected.projectId, opened.selected.saved);
+            assert.ok(opened.selectedTraffic.requests.every(req => req.method === "GET" && new URL(req.url).origin === regionApp.origin),
+              "selected capture loads only same-origin GETs");
+            await opened.selected.verifySaved();
+          }
+          if (needsViewer(region)) {
+            await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
+            await plan.verify({ page: opened.page, viewport: viewportName });
+          }
         } finally {
           await opened?.context.close().catch(() => undefined);
         }
@@ -1125,7 +1206,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           log: { errors: opened.log.errors },
           evidence: { bytes: appCapture.base.bytes, ...comparison.images },
         };
-      }, undefined, result => writeAppEvidence(regionPath, result));
+      }, undefined, result => writeAppEvidence(regionPath, result), region => viewerCaptureSession(browser, regionApp, region));
       const result = {
         region: region.id,
         kind: region.kind,

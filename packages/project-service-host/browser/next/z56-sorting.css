@@ -1,3 +1,19 @@
+/* In both r36 Sorting layouts the gallery places the window 1/16 CSS px
+   above a whole pixel. Preserve that origin for text and rounded borders
+   across the toolbar, list and status without moving individual controls. */
+#next-frame:has(> #next-sort-toolbar) {
+  margin-top: -0.0625px;
+}
+
+/* The empty startup message follows the nav in the shell. In Sorting
+   reserve r36's title bar above the nav instead of two paragraph margins
+   between Back and the toolbar. */
+#next-frame:has(> #next-sort-toolbar) > #next-status:empty {
+  order: -1;
+  margin-block: 0;
+  flex: 0 0 var(--titlebar-h);
+}
+
 /* r36's style-hover and style-focus for the Sorting list (S03 Integrated Authoring r36.dc.html, lines 524-560). */
 #next-sort-body [data-osechandle]:hover,
 #next-sort-body [data-ocollapse]:hover {
@@ -30,7 +46,7 @@
 /* Not wired yet: the control looks exactly as designed and says so only on
    hover or keyboard focus. The note is a pseudo-element at the control's own
    place (no offsets), nudged just below it, so nothing in the row moves. */
-#next-sort-body [data-z56-unwired]::after {
+:is(#next-sort-body, #next-sort-toolbar, #next-sort-status) [data-z56-unwired]::after {
   content: "Not available yet";
   display: none;
   position: absolute;
@@ -45,7 +61,62 @@
   white-space: nowrap;
   pointer-events: none;
 }
-#next-sort-body [data-z56-unwired]:hover::after,
-#next-sort-body [data-z56-unwired]:focus-visible::after {
+:is(#next-sort-body, #next-sort-toolbar, #next-sort-status) [data-z56-unwired]:hover::after,
+:is(#next-sort-body, #next-sort-toolbar, #next-sort-status) [data-z56-unwired]:focus-visible::after {
   display: block;
 }
+
+/* Keep the bottom status line's note inside the frame. */
+#next-sort-status [data-z56-unwired]::after { transform: translateY(-28px); }
+#next-z11-row2 [data-oback]:focus-visible {
+  outline: 2px solid #f4e1b9;
+  outline-offset: 2px;
+}
+:is(#next-sort-toolbar, #next-sort-status) [data-z56-unwired]:focus-visible {
+  outline: 2px solid var(--gold, #c49b50);
+  outline-offset: 2px;
+}
+
+/* Interactive states are layered over the unchanged lifted rest geometry. */
+#next-sort-body [data-z56-selected] {
+  background: #302b23;
+  box-shadow: inset 2px 0 #c49b50;
+}
+#next-sort-body [data-oselmark="true"] {
+  background: #c49b50;
+  border-color: #c49b50;
+}
+#next-sort-body [data-ohandle][draggable="true"],
+#next-sort-body [data-osechandle][draggable="true"] { cursor: grab; }
+#next-sort-body [data-z56-drop="before"] { box-shadow: inset 0 3px #c49b50; }
+#next-sort-body [data-z56-drop="after"] { box-shadow: inset 0 -3px #c49b50; }
+#next-sort-toolbar[data-z56-live] button[aria-disabled="true"] { opacity: .45; cursor: default; }
+#next-sort-toolbar[data-z56-live] button[aria-disabled="false"] { cursor: pointer; opacity: 1; }
+[data-z56-dialog] {
+  background: #191c22;
+  color: #e7e4dd;
+  border: 1px solid #3a4048;
+  border-radius: 8px;
+  padding: 16px;
+  max-width: min(580px, 85vw);
+  max-height: 70vh;
+  overflow: auto;
+  font: 500 13px/1.4 Inter, sans-serif;
+}
+[data-z56-dialog]::backdrop { background: #0008; }
+[data-z56-dialog] h2 { font-size: 16px; margin: 0 0 12px; }
+[data-z56-dialog] button {
+  display: block;
+  width: 100%;
+  text-align: left;
+  margin: 4px 0;
+  border: 1px solid #3a4048;
+  border-radius: 5px;
+  background: #262b33;
+  color: inherit;
+  font: inherit;
+  padding: 7px 10px;
+  cursor: pointer;
+}
+[data-z56-dialog] button:focus-visible { outline: 2px solid #c49b50; }
+[data-z56-dialog] button[data-oaccept] { color: #f4e1b9; border-color: #c49b50; }

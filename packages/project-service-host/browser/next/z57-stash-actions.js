@@ -1,3 +1,4 @@
+import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 // DF-57 (#1164), slice 1: stashing a row from its ⋯, as S03 r29 (carried in r36)
 // does it. Lifted from r36: the row actions menu's own box (a shell) and one menu
 // item, repeated per action. Stash runs the model's own `stash_rows` through the
@@ -28,7 +29,8 @@ export function stashReturnLabel(row) {
 function visualCount(row) {
   const slots = row?.primaryVisualSequence?.slots ?? [];
   const primary = slots.filter(slot => slot?.payload && !["on_camera", "undefined"].includes(slot.payload.kind)).length;
-  return primary + (row?.overlayEvents?.length ?? 0) + (row?.type === "visual_only" ? (row.visuals?.length ?? 0) : 0);
+  return primary + (row?.overlayEvents?.length ?? 0) + (row?.type === "visual_only"
+    ? Number(!!row.payload) + (row.additionalVisuals?.length ?? 0) : 0);
 }
 
 /** r36 cmRMVals for one ordinary row: the menu's actions, in r36's order. */
@@ -90,6 +92,7 @@ export function mountRowMenu({ root, scroller, edits, viewport, onResize = () =>
     button.setAttribute("aria-expanded", "false");
   }
   const close = (focus) => {
+    releaseOverlay(document, close);
     if (!open) return;
     const { menu, button } = open;
     open = null;
@@ -103,6 +106,7 @@ export function mountRowMenu({ root, scroller, edits, viewport, onResize = () =>
     const block = edits.state() && z20Blocks(edits.state().document).find(entry => entry.id === rowId);
     const host = scroller();
     if (!saved || !block || !host?.contains(button)) return;
+    claimOverlay(document, close);
     const menu = renderRowMenu(document, viewport(), quoted(block.name), rowMenuItems(saved));
     const box = host.getBoundingClientRect();
     const { top, left } = menuPlacement({ top: box.top, left: box.left, clientWidth: host.clientWidth,

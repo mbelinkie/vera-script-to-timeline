@@ -478,29 +478,37 @@ async function bindFootage(writer, library, standinDirectory, exportRoot) {
 
 /** Music: the design's tracks enter Research's Library; the one bed (plan 8.1: across s16-s18)
  * is an ordinary music cue: Music menu choice on the first row, then its end bracket. */
-async function writeMusicLayer(writer, seed, api, researchProjectId, rowsByKey) {
+export function musicBedSpecs(seed, { audioVisualOnly = false } = {}) {
+  const [first, , last] = seed.script.music.bedRows;
+  const beds = [{ key: "M1", title: seed.script.music.cues.M1.title, first, last }];
+  if (audioVisualOnly) beds.push({ key: "Z23-visual-only", title: "Pier Morning Strings", first: "s02", last: "s03" });
+  return beds;
+}
+
+export async function writeMusicLayer(writer, seed, api, researchProjectId, rowsByKey, options) {
   const base = `/api/projects/${researchProjectId}`;
   const items = {};
-  for (const track of musicStandins(seed)) {
+  for (const track of musicStandins(seed, options)) {
     const source = await api.call("alex", `${base}/audio/from-url`, { body: { title: track.title, role: "music",
       idempotencyKey: `df03:music:${track.title}`, url: `https://standin.invalid/music/${encodeURIComponent(track.file)}` } });
     items[track.title] = await api.call("alex", `${base}/items`, { body: { kind: "audio", sourceId: source.id,
       idempotencyKey: `df03:music-item:${track.title}`, content: { title: track.title, role: "music", startMs: 0, endMs: track.seconds * 1000 } } });
   }
-  const [first, , last] = seed.script.music.bedRows;
-  const title = seed.script.music.cues.M1.title;
-  const menu = await writer.session.request(`/authoring/research/${writer.projectId}/projects/${researchProjectId}/music?offset=0`);
-  const choice = menu.music.find((entry) => entry.selection.itemId === items[title].id);
-  invariant(choice?.status === "candidate", `the Music menu does not offer ${title} (${choice?.status ?? "absent"})`);
-  const cueId = seedId("music-cue", "M1");
-  const startRow = writer.row(rowsByKey[first]);
-  await writer.rowEdit({ kind: "create_row_audio_span", cueId, rowId: startRow.id, expectedRowVersion: startRow.version,
-    selection: choice.selection });
-  await writer.rowEdit({ kind: "move_music_cue_endpoint", cueId, endpoint: "timelineOut",
-    point: { kind: "row_edge", blockId: rowsByKey[last], edge: "end" }, expectedRevision: writer.document.rowEditRevision ?? 0 });
+  const beds = musicBedSpecs(seed, options);
+  for (const { key, title, first, last } of beds) {
+    const menu = await writer.session.request(`/authoring/research/${writer.projectId}/projects/${researchProjectId}/music?offset=0`);
+    const choice = menu.music.find((entry) => entry.selection.itemId === items[title].id);
+    invariant(choice?.status === "candidate", `the Music menu does not offer ${title} (${choice?.status ?? "absent"})`);
+    const cueId = seedId("music-cue", key);
+    const startRow = writer.row(rowsByKey[first]);
+    await writer.rowEdit({ kind: "create_row_audio_span", cueId, rowId: startRow.id, expectedRowVersion: startRow.version,
+      selection: choice.selection });
+    await writer.rowEdit({ kind: "move_music_cue_endpoint", cueId, endpoint: "timelineOut",
+      point: { kind: "row_edge", blockId: rowsByKey[last], edge: "end" }, expectedRevision: writer.document.rowEditRevision ?? 0 });
+  }
   // The design's 2.5 s trim and 2 s fade use the cue settings commands, which need prepared
   // timeline inputs (a build) that the test host does not have: not entered.
-  return { tracks: Object.keys(items).length, beds: 1 };
+  return { tracks: Object.keys(items).length, beds: beds.length };
 }
 
 async function writeStashLayer(writer, seed, research, held = new Set()) {
@@ -750,21 +758,37 @@ export async function startHost(env = {}) {
   const secrets = env.VERA_FIDELITY_PEOPLE ? await mkdtemp(path.join(os.tmpdir(), "vera-df03-people-")) : null;
   if (secrets) env = { ...env, VERA_FIDELITY_PEOPLE_FILE: path.join(secrets, "people.json") };
   if (secrets) env.VERA_FIDELITY_ACCOUNT_FILE = path.join(secrets, "account.json");
+  if (secrets && env.VERA_FIDELITY_VIEWER === "1") env.VERA_FIDELITY_VIEWER_FILE = path.join(secrets, "viewer.json");
   const child = spawn(process.execPath, ["--import", "tsx", "packages/project-service-host/test/fidelity-app-host.ts"], {
     cwd: ROOT, stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, ...env },
   });
   const lines = readline.createInterface({ input: child.stdout });
-  const ready = await new Promise((resolve, reject) => {
-    child.once("exit", (code) => reject(new Error(`the fidelity host exited (${code})`)));
-    lines.on("line", (line) => {
-      if (line.startsWith("FIDELITY_APP_READY ")) resolve(JSON.parse(line.slice("FIDELITY_APP_READY ".length)));
-    });
+  const exited = new Promise(resolve => {
+    child.once("close", resolve);
   });
-  let people;
-  if (secrets) {
-    ready.account = JSON.parse(await readFile(env.VERA_FIDELITY_ACCOUNT_FILE, "utf8"));
-    people = JSON.parse(await readFile(env.VERA_FIDELITY_PEOPLE_FILE, "utf8"));
-    await rm(secrets, { recursive: true, force: true });
+  const stop = async () => { child.stdin.end(); await exited; };
+  let ready, people;
+  try {
+    ready = await new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", (code) => reject(new Error(`the fidelity host exited (${code})`)));
+      lines.on("line", (line) => {
+        if (line.startsWith("FIDELITY_APP_READY ")) {
+          try { resolve(JSON.parse(line.slice("FIDELITY_APP_READY ".length))); }
+          catch { reject(new Error("invalid fidelity host readiness receipt")); }
+        }
+      });
+    });
+    if (secrets) {
+      ready.account = JSON.parse(await readFile(env.VERA_FIDELITY_ACCOUNT_FILE, "utf8"));
+      people = JSON.parse(await readFile(env.VERA_FIDELITY_PEOPLE_FILE, "utf8"));
+      if (env.VERA_FIDELITY_VIEWER_FILE) ready.viewer = JSON.parse(await readFile(env.VERA_FIDELITY_VIEWER_FILE, "utf8"));
+    }
+  } catch (error) {
+    await stop();
+    throw error;
+  } finally {
+    if (secrets) await rm(secrets, { recursive: true, force: true });
   }
   // F11: set the host's fixture clock and wait until it answers.
   const clock = (at) => new Promise((resolve, reject) => {
@@ -780,7 +804,7 @@ export async function startHost(env = {}) {
     lines.on("line", listen);
     child.stdin.write(`CLOCK ${at}\n`);
   });
-  return { ...ready, ...(people ? { people } : {}), clock, stop: () => child.stdin.end() };
+  return { ...ready, ...(people ? { people } : {}), clock, stop };
 }
 
 function option(argv, name) {
@@ -788,7 +812,18 @@ function option(argv, name) {
   return index >= 0 ? argv[index + 1] : undefined;
 }
 
-export async function main(argv, { afterSeed } = {}) {
+// Never reuse the producer context or export the raw fixture cookie.
+export async function accountStorage(browser, account) {
+  const context = await browser.newContext();
+  try {
+    await context.addCookies([{ name: "qa_account", value: account.cookie,
+      url: account.origin, httpOnly: true, sameSite: "Strict" }]);
+    return { origin: account.origin, storageState: await context.storageState(),
+      ...(account.actorId ? { actorId: account.actorId } : {}) };
+  } finally { await context.close(); }
+}
+
+export async function main(argv, { afterSeed, viewer: wantViewer = false } = {}) {
   const seed = JSON.parse(await readFile(SEED_FILE, "utf8"));
   const useStandin = argv.includes("--research-standin");
   let researchUrl = option(argv, "--research-url");
@@ -799,6 +834,11 @@ export async function main(argv, { afterSeed } = {}) {
   invariant(argv.includes("--start-host") || !(researchUrl || useStandin),
     "--origin cannot seed the comments and people layers: they need the test host's people accounts. " +
     "Use --start-host, or leave out Research to seed the script layer only.");
+  const audioVisualOnly = argv.includes("--z23-audio-visual-only");
+  invariant(!audioVisualOnly || (argv.includes("--start-host") && useStandin && option(argv, "--standins")
+    && option(argv, "--run") && option(argv, "--run") !== "default"),
+    "--z23-audio-visual-only requires an isolated named --start-host --research-standin --standins run.");
+  const musicOptions = { audioVisualOnly };
   const timedRun = argv.includes("--timed");
   invariant(!timedRun || (argv.includes("--start-host") && (researchUrl || useStandin)),
     "--timed needs --start-host and Research (the test host's fixture clock).");
@@ -810,9 +850,9 @@ export async function main(argv, { afterSeed } = {}) {
     invariant(mediaDirectory, "--standins needs --media <dir> (the design thumbnails)");
     // Generate them unless every one is already there (a stopped run can leave some out).
     const expected = [...footageStandins(seed).map((item) => path.join("footage", item.file)),
-      ...musicStandins(seed).map((item) => path.join("music", item.file))];
+      ...musicStandins(seed, musicOptions).map((item) => path.join("music", item.file))];
     const present = await Promise.all(expected.map((file) => access(path.join(standinDirectory, file)).then(() => true, () => false)));
-    if (!present.every(Boolean)) await makeStandins(seed, mediaDirectory, standinDirectory);
+    if (!present.every(Boolean)) await makeStandins(seed, mediaDirectory, standinDirectory, musicOptions);
   }
   // Everything started from here on is stopped and removed in the finally, even when setup fails.
   let research = null;
@@ -836,7 +876,7 @@ export async function main(argv, { afterSeed } = {}) {
     }
     host = argv.includes("--start-host")
       ? await startHost({ VERA_FIDELITY_PEOPLE: Object.keys(seed.people.members).join(","),
-        ...(timedRun ? { VERA_FIDELITY_CLOCK: "1" } : {}), ...mediaEnv,
+        ...(timedRun ? { VERA_FIDELITY_CLOCK: "1" } : {}), ...(wantViewer ? { VERA_FIDELITY_VIEWER: "1" } : {}), ...mediaEnv,
         ...(researchUrl ? { VERA_RESEARCH_URL: researchUrl, VERA_RESEARCH_BEARER: researchBearer("alex") } : {}) })
       : null;
     const origin = host?.origin ?? option(argv, "--origin");
@@ -893,7 +933,7 @@ export async function main(argv, { afterSeed } = {}) {
           }
         }
         // Real Research imports music only from a public URL; the stand-in serves its own files.
-        if (research) placements.music = await writeMusicLayer(writer, seed, new ResearchApi(researchUrl), library.projectId, placements.rows);
+        if (research) placements.music = await writeMusicLayer(writer, seed, new ResearchApi(researchUrl), library.projectId, placements.rows, musicOptions);
       }
       if (host?.people) placements.comments = await writePeopleAndComments(writer, seed, host.people, placements.rows, clock);
       if (clock) await clock("now");
@@ -946,22 +986,21 @@ export async function main(argv, { afterSeed } = {}) {
         actors: Object.fromEntries(Object.entries(host.people).map(([key, person]) => [key, person.actorId])) };
     }
     const lines = await inventory({ seed, document: savedBack.document, research: researchCounts, page, comments, members,
-      timed: timedEvidence, rowKeys: placements ? Object.entries(placements.rows) : null });
+      timed: timedEvidence, audioVisualOnly, rowKeys: placements ? Object.entries(placements.rows) : null });
     const shot = option(argv, "--screenshot");
     if (shot) await page.screenshot({ path: shot, fullPage: false });
     const inventoryOut = option(argv, "--inventory");
     if (inventoryOut) await writeFile(inventoryOut, `${inventoryMarkdown(lines)}\n`);
     report.inventory = lines;
-    let account;
-    if (afterSeed && host?.account) {
-      const context = await browser.newContext();
-      try {
-        await context.addCookies([{ name: "qa_account", value: host.account.cookie,
-          url: host.account.origin, httpOnly: true, sameSite: "Strict" }]);
-        account = { origin: host.account.origin, storageState: await context.storageState() };
-      } finally { await context.close(); }
+    // Grant the opt-in Viewer through the enrolled producer, after the unchanged seed inventory.
+    let account, viewer;
+    if (afterSeed && host?.account) account = await accountStorage(browser, host.account);
+    if (afterSeed && wantViewer) {
+      invariant(host?.viewer, "the seed needs a separate Viewer account");
+      await session.request(`/authoring/projects/${projectId}/members/${host.viewer.actorId}`, "PATCH", { role: "viewer" });
+      viewer = await accountStorage(browser, host.viewer);
     }
-    if (afterSeed) await afterSeed({ page, origin, projectId, saved: savedBack, report, account,
+    if (afterSeed) await afterSeed({ page, origin, projectId, saved: savedBack, report, account, viewer,
       readSaved: () => session.request(`/authoring/projects/${projectId}/document`) });
     const documentOut = option(argv, "--document");
     if (documentOut) await writeFile(documentOut, `${JSON.stringify(savedBack.document, null, 2)}\n`);
@@ -975,7 +1014,7 @@ export async function main(argv, { afterSeed } = {}) {
     return report;
   } finally {
     await browser?.close();
-    host?.stop();
+    await host?.stop();
     await research?.close();
     if (work && !process.env.VERA_DF03_KEEP_WORK) await rm(work, { recursive: true, force: true });
   }

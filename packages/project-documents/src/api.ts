@@ -1,3 +1,4 @@
+import { parsePageCompare, parsePageOperation, parsePageCapture, type PageAuthoringService } from "./page-authoring.js";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
   ProjectAuthError,
@@ -22,8 +23,10 @@ import { parseSecondaryTimingOperation, parseSecondaryTimingPreview,
   type SecondaryTimingReadService } from "./secondary-timing.js";
 import type { SubtitleCopyService } from "./subtitle-copy.js";
 
-/** Max request bytes, including a full typed ScriptDocumentV2. */
+/** Default bound for non-script-save requests. */
 export const MAX_PROJECT_API_BODY_BYTES = 512 * 1024;
+/** Full 8 MiB stored document, room for a document-sized edit, and envelope. */
+export const MAX_SCRIPT_SAVE_BODY_BYTES = 16 * 1024 * 1024 + 64 * 1024;
 export const PROJECT_COMMENTS_PATH = /^\/v1\/projects\/([^/]+)\/comments(?:\/(operations|mention-targets))?$/u;
 const headers = {
   "Cache-Control": "no-store",
@@ -74,12 +77,12 @@ function numericParam(value: string): number {
   return requireRevision(Number(value));
 }
 
-async function jsonBody(request: Request): Promise<Record<string, unknown>> {
+async function jsonBody(request: Request, maxBytes = MAX_PROJECT_API_BODY_BYTES): Promise<Record<string, unknown>> {
   if (!/^application\/json(?:\s*;|\s*$)/iu.test(request.headers.get("content-type") ?? "")) {
     throw new ProjectDocumentInputError("Content-Type must be application/json.");
   }
   const length = request.headers.get("content-length");
-  if (length !== null && Number(length) > MAX_PROJECT_API_BODY_BYTES) {
+  if (length !== null && Number(length) > maxBytes) {
     throw new ProjectDocumentInputError("Request body is too large.");
   }
   const reader = request.body?.getReader();
@@ -91,7 +94,7 @@ async function jsonBody(request: Request): Promise<Record<string, unknown>> {
       const next = await reader.read();
       if (next.done) break;
       count += next.value.byteLength;
-      if (count > MAX_PROJECT_API_BODY_BYTES) {
+      if (count > maxBytes) {
         await reader.cancel().catch(() => undefined);
         throw new ProjectDocumentInputError("Request body is too large.");
       }
@@ -125,6 +128,7 @@ export interface ProjectApiDependencies {
   comments?: ProjectCommentService;
   /** Independent, per-principal Research authorization; absent on unmounted hosts. */
   researchChoices?: ResearchChoiceReadService;
+  pageAuthoring?: PageAuthoringService;
   /** Unmounted unless host injects a verified artifact/time-evidence reader. */
   secondaryTiming?: SecondaryTimingReadService;
   /** Source-pinned, occurrence-owned copy service; absent hosts cannot derive. */
@@ -190,6 +194,19 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           return response(200, { actorId, role, membershipVersion });
         }
         return response(404, { error: "not_found" });
+      }
+      const page = /^\/v1\/projects\/([^/]+)\/document\/page-authoring\/(compare|operations|acquire|job|preview)$/u.exec(path);
+      if (page) {
+        if (request.method !== "POST") return response(404, { error: "not_found" });
+        queryFields(url, []);
+        if (!deps.pageAuthoring) throw new ProjectDocumentError("service_unavailable", 503);
+        const projectId = requireUuid(page[1]);
+        const body = await jsonBody(request);
+        const lease = request.headers.get("x-vera-write-session");
+        if (lease) body.writeSessionId = requireUuid(lease);
+        if (page[2] === "compare") return response(200, await deps.pageAuthoring.compare(projectId, principal, parsePageCompare(body)));
+        if (page[2] === "operations") return response(200, await deps.pageAuthoring.apply(projectId, principal, parsePageOperation(body)));
+        return response(200, await deps.pageAuthoring.capture(projectId, principal, parsePageCapture(body, page[2]!)));
       }
       const secondaryTiming = /^\/v1\/projects\/([^/]+)\/document\/secondary-timing(?:\/(preview|operations))?$/u.exec(path);
       if (secondaryTiming) {
@@ -507,7 +524,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }));
       }
       if (request.method === "PUT" && resource === "document") {
-        const body = fields(await jsonBody(request),
+        const body = fields(await jsonBody(request, MAX_SCRIPT_SAVE_BODY_BYTES),
           ["expectedRevision", "clientMutationId", "document", "writeSessionId", "liveHead"],
           ["expectedRevision", "clientMutationId", "document"]);
         return response(200, await deps.documents.putDocument(id, principal, {

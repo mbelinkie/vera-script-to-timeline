@@ -1,11 +1,12 @@
 import { footageFrameRequest, footageOccurrences } from "./z31-footage-model.js";
-import { mountSorting, sortingRequested, z56Templates } from "./z56-sorting.js";
+import { mountSortChrome, mountSorting, sortingRequested, z56Templates, createSortInteraction } from "./z56-sorting.js";
+import { canSort, trialBarDelta } from "./z56-sort-bar-model.js";
+import { sortBarStyles } from "./z56-sort-bar.js";
 import { measuredFonts } from "./z56-sort-model.js";
 
 // DF-56 (#1163): Sort rows opens the Sorting list in place of the script page.
 // Only an Editor or Producer sorts; a Viewer keeps the script page.
-const active = ctx => sortingRequested(ctx.params) && ctx.savedProject?.head?.document &&
-  ["producer", "editor"].includes(ctx.savedProject.headerContext?.role);
+const active = ctx => sortingRequested(ctx.params) && canSort(ctx.savedProject);
 
 // Footage frames come through the same research-media route as the footage
 // cards (DF-31). Stills have no verified resolver on /next/ yet (DF-32).
@@ -16,7 +17,9 @@ async function loadPictures(savedProject) {
   const cards = footageOccurrences(head.document);
   await Promise.all(cards.map(async card => {
     const body = footageFrameRequest(card, project?.projectId, head);
-    const url = body ? await pictures.load("/authoring/research-media", body) : null;
+    // A failed optional picture read leaves the saved tile's empty look.
+    let url;
+    try { url = body ? await pictures.load("/authoring/research-media", body) : null; } catch { return; }
     if (url) found.set(card.rowId + "\n" + card.payloadId, url);
   }));
   return found;
@@ -27,7 +30,7 @@ export default {
   styleOrder: 156,
   styles: ["z56-sort-head-base.generated.css", "z56-sort-row-base.generated.css", "z56-sort-word-base.generated.css",
     "z56-sort-tile-base.generated.css", "z56-sort-tabpanel.generated.css", "z56-sort-page.generated.css",
-    "z56-sort-body.generated.css", "z56-sorting.css"],
+    "z56-sort-body.generated.css", ...sortBarStyles, "z56-sorting.css"],
   styleStates: ctx => active(ctx) ? z56Templates : [],
   mount(ctx) {
     if (!active(ctx)) return undefined;
@@ -35,21 +38,82 @@ export default {
     // The shell rebuilds the page on resize, so the script page is found afresh.
     const script = () => ctx.document.getElementById("next-script-panel");
     if (!ctx.document.getElementById("next-script-change") || !script()) throw Error("Missing the script page for Sorting");
-    let mounted, cancelled = false;
-    ctx.defer(() => { cancelled = true; mounted?.dispose(); script()?.style.removeProperty("display"); });
+    let mounted, chrome, found, cancelled = false;
+    const trial = saved.sortTrial;
+    const document = ctx.document;
+    const interaction = createSortInteraction(saved, document, () => render());
+    const actions = trial ? {
+      "data-omoveto": () => interaction.openRows(),
+      "data-oundo": interaction.undo,
+      "data-ostatusundo": interaction.undo,
+      "data-odiscard": interaction.discard,
+    } : undefined;
+    const focusMarkers = ["data-orow", "data-ogutter", "data-ohandle", "data-osechandle",
+      "data-ocollapse", "data-omoveto", "data-oundo", "data-ostatusundo", "data-odiscard", "data-ostashsel"];
+    const roots = () => [mounted?.panel, chrome?.toolbar, chrome?.status].filter(Boolean);
+    let remembered;
+    const remember = node => {
+      if (!roots().some(root => root.contains?.(node))) return undefined;
+      const marker = focusMarkers.find(key => node.hasAttribute?.(key));
+      return marker ? [marker, node.getAttribute(marker)] : undefined;
+    };
+    const focusin = event => { remembered = remember(event.target); };
+    document.addEventListener?.("focusin", focusin);
+    ctx.defer(() => {
+      cancelled = true;
+      document.removeEventListener?.("focusin", focusin);
+      document.querySelector?.("[data-z56-dialog]")?.remove();
+      mounted?.dispose(); chrome?.dispose();
+    });
+    const pictures = beat => found?.get(beat.rowId + "\n" + beat.payloadId) ?? null;
+    const render = () => {
+      if (cancelled) return;
+      const active = document.activeElement;
+      const focus = remember(active) ?? (active === document.body ? remembered : undefined);
+      const scroller = document.getElementById("next-page-scroller");
+      const scroll = scroller?.scrollTop;
+      const collapsed = mounted?.collapsed;
+      mounted?.dispose();
+      mounted = undefined;
+      chrome?.dispose();
+      interaction.reconcile();
+      chrome = mountSortChrome(document, ctx.viewport(), trialBarDelta(trial?.read(), interaction.selected()), actions);
+      if (found) mounted = mountSorting(document.getElementById("next-script-change"), saved, ctx.viewport(), pictures, collapsed, interaction);
+      if (scroller && scroll !== undefined) scroller.scrollTop = scroll;
+      if (focus) {
+        const [marker, value] = focus;
+        const target = roots().flatMap(root => [...root.querySelectorAll("[" + marker + "]")])
+          .find(node => node.getAttribute(marker) === value);
+        target?.focus({ preventScroll: true });
+      }
+    };
+    const keys = event => {
+      if (!interaction.enabled() || document.querySelector("[data-z56-dialog]")) return;
+      if (!roots().some(root => root.contains(event.target))) return;
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        interaction.undo();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        interaction.clear();
+      }
+    };
+    if (trial) {
+      document.addEventListener("keydown", keys, true);
+      ctx.defer(() => document.removeEventListener("keydown", keys, true));
+      ctx.defer(trial.subscribe(render));
+    }
+    // Replace chrome immediately; the controller survives every redraw.
+    render();
+    ctx.onResize(render);
     // Text is measured in Inter; wait for every face it uses (r36 srtMeasure does the same).
     const fonts = Promise.all(measuredFonts.map(font => ctx.document.fonts.load(font + " Inter").catch(() => [])));
-    return Promise.all([loadPictures(saved), fonts]).then(([found]) => {
+    return Promise.all([loadPictures(saved), fonts]).then(([loaded]) => {
       if (cancelled) return;
-      const pictures = beat => found.get(beat.rowId + "\n" + beat.payloadId) ?? null;
-      const render = () => {
-        const collapsed = mounted?.collapsed;
-        mounted?.dispose();
-        script().style.display = "none";
-        mounted = mountSorting(ctx.document.getElementById("next-script-change"), saved, ctx.viewport(), pictures, collapsed);
-      };
+      found = loaded;
       render();
-      ctx.onResize(render);
     });
   },
 };

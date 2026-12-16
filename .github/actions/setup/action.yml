@@ -17,6 +17,12 @@ runs:
     - name: Install TypeScript dependencies
       shell: bash
       run: npm ci
+    # The runner image's packages.microsoft.com source can fail apt-get update outright
+    # (403, "no longer signed"). Drop it before anything runs apt, including Playwright's
+    # --with-deps. FFmpeg comes from Ubuntu. find exits 0 when nothing matches.
+    - name: Drop the Microsoft apt source
+      shell: bash
+      run: sudo find /etc/apt/sources.list.d -type f -exec grep -lq packages.microsoft.com {} \; -delete
     - name: Install Chromium for capture tests
       if: ${{ inputs.chromium == 'true' }}
       shell: bash

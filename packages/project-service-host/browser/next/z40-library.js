@@ -5,6 +5,7 @@ import * as controlsFootage from "./z40-library-controls-footage.generated.js";
 import * as controlsQuotes from "./z40-library-controls-quotes.generated.js";
 import * as quotes from "./z40-library-quotes-list.generated.js";
 import * as footage from "./z40-library-footage-list.generated.js";
+import { confirmedEmptyLibrary } from "./z43-library-state-data.js";
 import { row2Selected } from "./z11-row2-data.js";
 import { COUNT_UNAVAILABLE, renderLibraryControls, renderLibraryHeader, renderLibraryList } from "./z40-library-controls.js";
 import { initialFilters, KINDS, planLibrary, radioKey, SORT_KEY, SORTS, USES } from "./z40-library-filter.js";
@@ -74,14 +75,22 @@ export function mountLibrary(ctx) {
     const plan = planLibrary(filters, clips, quoteCards);
     for (const card of clips) toggle(card.node, !plan.footageShown.has(card.id));
     for (const card of quoteCards ?? []) toggle(card.node, !plan.quotesShown.has(card.id));
-    toggle(quoteList, !plan.quotesListOn);
+    // Z43 supplies positive evidence of a wholly empty authorized catalog.
+    // Retain the real list slots and hide only their chrome; a search with
+    // zero matches or an unread catalog is not a Library-wide empty state.
+    const empty = confirmedEmptyLibrary(ctx.savedProject?.libraryStatus, quoteList, footageList);
+    toggle(filterBlock, empty);
+    toggle(footageList, empty);
+    toggle(quoteList, empty || !plan.quotesListOn);
     const nodes = new Map(clips.map(card => [card.id, card.node]));
     const order = plan.footageOrder.map(id => nodes.get(id));
     const present = [...footageList.children].filter(node => node.hasAttribute("data-z41-card"));
     if (order.some((node, index) => present[index] !== node)) footageList.append(...order);
     const count = filterBlock.querySelector("[data-fp-count]");
     const line = catalog?.status === "available" ? plan.count : COUNT_UNAVAILABLE;
-    if (count.textContent !== line) count.textContent = line;
+    // The line goes in the lifted text span, which the design's structure has.
+    const target = count.firstElementChild ?? count;
+    if (target.textContent !== line) target.textContent = line;
   }
 
   function focusIn(selector) {

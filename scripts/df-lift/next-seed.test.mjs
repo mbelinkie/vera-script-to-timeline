@@ -14,6 +14,7 @@ import { LAUNCH_ARGS,
 
 import { enrolledContext, measureReference, recordNextRequests, withSeed } from "./measure-seed.mjs";
 import { loadSeedChecks, createSeedDispatcher, parseSeedSelection } from "./seed-dispatch.mjs";
+import { parseShard } from "./shard.mjs";
 
 const frame = "#next-frame";
 
@@ -103,7 +104,10 @@ async function actualFonts(page) {
 test("real seeded Harbor Lights loads read-only in next at both locked sizes", { timeout: 3_600_000 }, async () => {
   const evidence = path.join(REPOSITORY_ROOT, "out", "df-lift", "next-seeded");
   await mkdir(evidence, { recursive: true });
-  const report = await withSeed(async ({ page, origin, projectId, saved, report, readSaved, account }) => {
+  const loadedChecks = await loadSeedChecks(new URL(".", import.meta.url),
+    new URL("../../packages/project-service-host/browser/next/", import.meta.url),
+    { only: parseSeedSelection(process.env.DF_NEXT_ACCEPTANCE_ONLY), shard: parseShard(process.env.DF_NEXT_SEED_SHARD) });
+  const report = await withSeed(async ({ page, origin, projectId, saved, report, readSaved, account, viewer }) => {
     assert.equal(saved.document.title, "Harbor Lights Explainer");
     assertCutaway(saved, report);
     assert.equal(report.allRows.nrq30, seedId("row", "nrq30"));
@@ -113,9 +117,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
     const region = inputs.regions.regions.find((item) => item.id === "s03.dfz-next-frame.default");
     assert.ok(region);
 
-    const checks = createSeedDispatcher(await loadSeedChecks(new URL(".", import.meta.url),
-      new URL("../../packages/project-service-host/browser/next/", import.meta.url),
-      { only: parseSeedSelection(process.env.DF_NEXT_ACCEPTANCE_ONLY) }));
+    const checks = createSeedDispatcher(loadedChecks);
     await checks.setup({ saved, report, inputs, region });
     const design = inputs.references.designs.find((item) => item.id === region.reference.design);
     const staged = new Map([[design.id, await stageDesign(design, { stagingRoot: STAGING_ROOT })]]);
@@ -183,7 +185,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         const url = origin + "/next/?project=" + projectId;
 
         const ctx = { next, page, origin, url, projectId, saved, report, inputs,
-          browser, server, staged, evidence, requests, frames, responses, frame };
+          browser, server, staged, evidence, requests, frames, responses, frame, account, viewer, readSaved };
         for (const [viewport, { width, height }] of Object.entries(VIEWPORTS)) {
           const size = { width, height };
           await next.setViewportSize({ width, height });
@@ -204,6 +206,14 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
 
             await checks.run("afterLoad", { ...ctx, viewport, receipt, reload, size });
             assert.deepEqual(await next.locator(frame).boundingBox().then(({ width, height }) => ({ width, height })), size);
+            if (!reload) {
+              // DF-13 (#1137): the empty status line holds exactly r36's 30 px window strip, not
+              // its 32 px of paragraph margins, so the page scroller is r36's height.
+              assert.equal(await next.locator("#next-status").innerText(), "");
+              assert.equal((await next.locator("#next-status").boundingBox()).height, 30, "empty status is r36's strip");
+              const scrollerHeight = (await next.locator("#next-page-scroller").boundingBox()).height;
+              assert.equal(Math.round(scrollerHeight), viewport === "1280x800" ? 610 : 580, "page scroller is r36's height");
+            }
             for (const suffix of ["", "/document"]) {
               assert.ok(responses.some((res) => res.url === origin + "/authoring/projects/" + projectId + suffix && res.status === 200),
                 "real project read response " + suffix);
@@ -249,6 +259,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
           }
           // Every state owner must return the browser to the default saved page.
           assert.equal(next.url(), url);
+          console.log("Seeded viewport verified:", viewport);
         }
 
         await checks.run("afterAllViewports", ctx);
@@ -308,6 +319,6 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         assert.deepEqual(await readSaved(), saved, "next never changes the saved document");
       } finally { await context.close(); }
     } finally { await browser.close(); await server.close(); }
-  });
+  }, { viewer: loadedChecks.some(check => ["z35-viewer", "z30-on-camera", "z21-narration", "z32-cards", "z56-sorting"].includes(check.id)) });
   console.log("Seeded next inventory:", JSON.stringify(report.inventory));
 });

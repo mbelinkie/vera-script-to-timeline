@@ -348,6 +348,12 @@ class SourceFrameMapV1(TypedDict):
     probeHash: ContentHash
 
 
+type SelectedPageIdentityV2 = (
+    script_document_v2_schema.LocalPageCaptureIdentityV2
+    | script_document_v2_schema.ResearchPageRevisionSourceV2
+)
+
+
 class SourceSnapshot(TypedDict):
     system: Literal["research", "local_import", "captured_frame", "graphic_asset"]
     snapshotId: EntityId
@@ -424,6 +430,7 @@ class OriginalSource(TypedDict):
 class PreparedMediaBindingV1(TypedDict):
     requirementKey: NonEmptyString
     mode: Literal["verified_reuse", "derived_cfr"]
+    selectedPage: NotRequired[SelectedPageIdentityV2]
     originalSource: OriginalSource
     targetRate: RationalRate
     requestedRange: RequestedPreparationRangeV1
@@ -675,6 +682,7 @@ class OccurrenceMediaResolutionV2(TypedDict):
     payloadId: EntityId
     owner: OccurrenceOwnerV2
     mediaReferenceId: EntityId
+    selectedPage: NotRequired[SelectedPageIdentityV2]
     sourceSnapshot: SourceSnapshot
     logicalSourceBounds: LogicalSourceBoundsV2
     sourceFrameMap: SourceFrameMapV1

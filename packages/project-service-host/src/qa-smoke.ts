@@ -326,6 +326,7 @@ async function readback(config: QaConfig, tokens: Tokens, projectId: string,
     narratorVoice: { profileId: "inworld-arthur-tts-2-en-us-v1" },
     videoFormat: { frameRate: "23.976", resolution: "1920x1080", audioSampleRateHz: 48000 },
     imageBackground: { mode: "black" },
+    highlightAppearance: { dimPercent: 55, featherPageUnits: 5 },
     framingProfile: {
       wide: { zoomPercent: 100, centerX: 0.5, centerY: 0.5 },
       tight: { zoomPercent: 240, centerX: 0.48, centerY: 0.27 },

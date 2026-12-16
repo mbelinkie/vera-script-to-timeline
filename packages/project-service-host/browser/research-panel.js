@@ -265,6 +265,16 @@ export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quo
   const player = mountFootagePlayer(root.querySelector("[data-footage-preview]"));
   let visible = false;
   let generation = 0;
+  // Replacing the cards mid-drag detaches the drag source, and the browser then cancels
+  // the drop (#686). A save or usage refresh that lands during a drag waits for its end.
+  let dragging = false;
+  let renderAfterDrag = false;
+  root.addEventListener("dragstart", () => { dragging = true; }, true);
+  doc.addEventListener("dragend", () => {
+    if (!dragging) return;
+    dragging = false;
+    if (renderAfterDrag) { renderAfterDrag = false; render(); }
+  }, true);
   let audio = [];
   let audioNextOffset = null;
   let audioLoading = false;
@@ -992,6 +1002,7 @@ export function mountResearchPanel({ root, catalog, usageBasis, readOverlap, quo
   };
   const render = () => {
     if (!visible) return;
+    if (dragging) { renderAfterDrag = true; return; }
     ensureOverlap();
     releaseQuotePreview();
     results.replaceChildren();
@@ -1500,7 +1511,7 @@ const mediaUnavailable = error => {
   }
 };
 
-export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, mediaRequest, bind, excerpt }) {
+export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, mediaRequest, bind, excerpt, findCard, onClose }) {
   const find = name => root.querySelector(`[data-occurrence-${name}]`);
   const toggle = find("toggle");
   const controls = root.querySelector("#occurrence-trim-controls");
@@ -1547,6 +1558,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
 
   const win = root.ownerDocument.defaultView;
   function cardFor(entry) {
+    if (findCard) return findCard(entry);
     return [...root.ownerDocument.querySelectorAll("[data-footage-placement]")].find(node =>
       node.dataset.footagePlacement === entry.placementId &&
       node.closest("[data-row-id]")?.dataset.rowId === entry.rowId);
@@ -1686,7 +1698,8 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     root.style.removeProperty("max-width");
     root.hidden = true;
     if (!restoreFocus || !prior) return;
-    cardFor(prior)?.querySelector("[data-inspect-footage]")?.focus();
+    if (onClose) onClose(prior);
+    else cardFor(prior)?.querySelector("[data-inspect-footage]")?.focus();
   }
 
   const whole = () => interval?.start === interval?.min && interval?.end === interval?.max;
@@ -1894,15 +1907,15 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     render();
   }
 
-  function show(rowId, placementId) {
+  function show(rowId, placementId, trim = false) {
     close(false);
     const current = getDocument();
     occurrence = occurrenceFor(current, rowId, placementId);
     if (!occurrence?.snapshot) return;
-    openTrim = false;
+    openTrim = trim;
     selected = { rowId, placementId };
     root.hidden = false;
-    toggle.setAttribute("aria-expanded", "false");
+    toggle.setAttribute("aria-expanded", String(openTrim));
     feedback.textContent = "";
     find("preview-title").textContent = occurrence.snapshot.video.title;
     model = current;
@@ -2156,5 +2169,8 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       setAtPlayhead(event.key.toLowerCase() === "i" ? "in" : "out");
     }
   });
-  return { show, close, update, observeCards(editor) { observeCards(editor, true); } };
+  return { show, close, update, observeCards(editor) { observeCards(editor, true); }, dispose() {
+    close(false); cardScope?.controller.abort(); cardObserver.disconnect();
+    win.removeEventListener("resize", position);
+  } };
 }
