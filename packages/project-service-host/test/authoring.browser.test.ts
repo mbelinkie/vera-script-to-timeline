@@ -2627,12 +2627,17 @@ describe("browser authoring over the local project service", () => {
         alignmentAudioSha256: `sha256:${"c".repeat(64)}`,
         firstFrame: { numerator: 12004, denominator: 24000 },
         frameDuration: { numerator: 1001, denominator: 24000 }, frameCount: 8 };
-      const media = await makeResearchBindingProofMedia(directory, row.researchClip!, rowId, payloadId,
+      const mediaRoot = await realpath(await mkdtemp(join(directory, "camera-seed-")));
+      const media = await makeResearchBindingProofMedia(mediaRoot, row.researchClip!, rowId, payloadId,
         clock, { numerator: 0, denominator: 1 });
-      const mediaRoot = await realpath(directory);
       const exportRoot = join(mediaRoot, "exports");
       await mkdir(exportRoot, { recursive: true });
       await cp(dirname(media.path), join(exportRoot, candidate.id), { recursive: true });
+      // Seed the verified, content-addressed project cut. Presentation reads
+      // are deliberately non-materializing and cannot acquire an export.
+      const cutParent = join(mediaRoot, "Research Clips", candidate.id, String(candidate.version));
+      await mkdir(cutParent, { recursive: true });
+      await cp(media.folder, join(cutParent, media.digest.slice("sha256:".length)), { recursive: true });
       researchMedia = { projectId, mediaRoot, exportRoot, python: media.python, cwd: REPOSITORY_ROOT };
       const tokens = [["Alpha", 550, 566], ["brief", 566, 581], ["beta", 587, 619],
         ["gamma", 630, 661], ["delta", 667, 698], ["final", 714, 740]].map(([text, startMs, endMs], index) => ({
@@ -2695,7 +2700,27 @@ describe("browser authoring over the local project service", () => {
           expect(added.crop).toEqual(basis.cameraSamples[wordId]);
           return added;
         };
-        const a = await add(0), b = await add(2);
+        const a = await add(0);
+        await editor.getByRole("button", { name: "Fit all frames" }).click();
+        const corner = editor.locator(`[data-overlay-id="${a.id}"][data-hit-role="se"]`);
+        const outline = editor.locator(`[data-overlay-id="${a.id}"][data-hit-role="body"]`);
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        const box = await corner.boundingBox(), frameBox = await outline.boundingBox();
+        if (!box || !frameBox) throw new Error("Missing selected camera corner");
+        const x = box.x + box.width / 2, y = box.y + box.height / 2;
+        await change(async () => {
+          await page.mouse.move(x, y);
+          await page.mouse.down();
+          await page.mouse.move(x - frameBox.width / 3, y - frameBox.height / 3);
+          await page.mouse.up();
+        });
+        const cropped = (await saved()).frames[0]!;
+        expect(cropped.crop.width).toBeLessThan(a.crop.width);
+        await change(() => page.keyboard.press("Control+z"));
+        expect((await saved()).frames[0]!.crop).toEqual(a.crop);
+        await change(() => page.keyboard.press("Control+Shift+z"));
+        expect((await saved()).frames[0]!.crop).toEqual(cropped.crop);
+        const b = await add(2);
         const pair = lane.locator(`[data-from="${a.id}"][data-to="${b.id}"]`);
         await pair.click();
         await change(() => details.getByRole("button", { name: "Linear", exact: true }).click());
