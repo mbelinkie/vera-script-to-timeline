@@ -628,6 +628,12 @@ test("Z33 capture rejects wrong receipt and saved occurrence before and after ca
       const check = async (before = {}, after = {}) => {
         let result = { ...good, ...before }, captured = false;
         const page = { locator(selector) {
+          if (!viewer && selector === region.app.setup[0].target.selector) {
+            return { nth: index => {
+              assert.equal(index, 0);
+              return { focus: async () => {} };
+            } };
+          }
           assert.equal(selector, region.app.selector);
           return { count: async () => result.count ?? 1,
             getAttribute: async key => key === "data-df-lift" ? result.template ?? template : result.viewport ?? viewport,
