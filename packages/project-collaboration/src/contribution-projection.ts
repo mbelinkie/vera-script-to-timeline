@@ -345,9 +345,20 @@ function traceOccurrences(lineages: Map<string, Lineage>, key: string, record: C
   }
   // Only a word whose characters survived inside another word (a merge) can come
   // back under its ID. A deleted word that is retyped gets new IDs live.
-  for (const token of diff.removed) {
-    const value = tokenValue(before!, token);
-    if (diff.added.some(next => tokenValue(after!, next).includes(value))) ended.set(token.id, { occ: beforeOccurrence.get(token)!, by: id });
+  // A merge is a keystroke-sized edit: the word ends up inside a word with
+  // another ID ("now" -> "xnow") or joined with another removed word
+  // ("go now" -> "gonow"). Extending a word under its own ID ("cat" ->
+  // "cats") is ordinary typing, not a merge, so the old text cannot return.
+  if (diff.added.length <= 4 && diff.removed.length <= 8) {
+    const removedValues = diff.removed.map(token => ({ token, value: tokenValue(before!, token) }));
+    for (const { token, value } of removedValues) {
+      const merged = diff.added.some(next => {
+        const text = tokenValue(after!, next);
+        if (!text.includes(value)) return false;
+        return next.id !== token.id || removedValues.some(other => other.token !== token && text.includes(other.value));
+      });
+      if (merged) ended.set(token.id, { occ: beforeOccurrence.get(token)!, by: id });
+    }
   }
   if (after) {
     lineages.set(key, { value: after.value, ended, byToken: new Map([...afterOccurrence].map(([token, occ]) => [token.id, occ])) });

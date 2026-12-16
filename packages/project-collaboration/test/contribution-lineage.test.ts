@@ -161,4 +161,14 @@ it("keeps a word with its writer when a live keystroke next to it merges and the
   const changed = snapshot([word("n", "new")]);
   expect(credited([edit(1, "Edgar", snapshot([]), now, "live"), edit(2, "Alex", now, merged, "live"),
     edit(3, "Alex", merged, changed, "live")], changed).current).toEqual([["Alex", "word:n"]]);
+  // Edgar types "cats" one keystroke at a time; Alex's Backspace makes "cat" his own edit.
+  const keys = ["c", "ca", "cat", "cats"].map(value => snapshot([word("c", value)]));
+  const typing = keys.map((text, i) => edit(i + 1, "Edgar", i ? keys[i - 1]! : snapshot([]), text, "live"));
+  const fixed = snapshot([word("c", "cat")]);
+  expect(credited([...typing, edit(5, "Alex", keys[3]!, fixed, "live")], fixed).current).toEqual([["Alex", "word:c"]]);
+  // A typo fix: Edgar types "thee", Alex deletes the extra "e".
+  const thee = ["t", "th", "the", "thee"].map(value => snapshot([word("t", value)]));
+  const the = snapshot([word("t", "the")]);
+  expect(credited([...thee.map((text, i) => edit(i + 1, "Edgar", i ? thee[i - 1]! : snapshot([]), text, "live")),
+    edit(5, "Alex", thee[3]!, the, "live")], the).current).toEqual([["Alex", "word:t"]]);
 });
