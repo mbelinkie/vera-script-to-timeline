@@ -128,22 +128,6 @@ design against itself. Step actions are `click`, `hover`, `press` (with `key`),
 `focus` and `select` (with `value`: picks a `<select>` option by value, for
 harnesses that choose states from a list). Targets are `{ "selector" }` or `{ "role", "name", "nth" }`.
 
-### Pending and locked (Producer, 2026-12-15)
-
-The Producer's ship-fast rule (item 3, December 15, 2026) decides a region's
-status. Its words: "**Pending visual differences don't block.** If CI is green
-and the screens are recognisably the design, merge and file the differences as
-a polish ticket for Zodex. Lock a region only when it really matches." The
-December 16 finish-lane addition: "Look at design screenshots after merging;
-file differences as polish."
-
-So a region is `locked` only while the app matches it. When a change makes a
-locked region stop matching, the PR may move it back to `pending` with a note
-naming the difference and the polish issue that will relock it. That overrides
-any older ticket wording to "preserve existing locks". Example: DF-42 (#1153)
-moved `s03.dfz-z41-footer-used-single.default` to pending for a 1px shift at
-1280×800; #1592 relocks it.
-
 An exception (`exceptions.json`):
 
 ```json

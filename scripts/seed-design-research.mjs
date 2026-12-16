@@ -152,9 +152,9 @@ export async function seedResearch(api, seed, mediaDirectory, { standin, variant
     }
     const content = { text: quote.text, ...(quote.who ? { speaker: quote.who } : {}),
       ...(quote.role ? { speakerTitle: quote.role } : {}), ...(quote.loc ? { location: quote.loc } : {}),
-      // The approved interview card uses the author-only citation. Keep the
-      // source bibliography intact; persist the fixture's explicit override.
-      ...(quote.cite === "interview" && quote.author ? { citationOverride: quote.author + "." } : {}) };
+      // r36 q30CiteParts puts the interview type and date after the empty italic span.
+      ...(quote.cite === "interview" && quote.author && quote.date
+        ? { citationOverride: quote.author + ". Personal interview. " + quote.date + "." } : {}) };
     const item = await api.call(person, `${base}/items`, { body: {
       kind: "quote", sourceId: sources[quote.art].id, idempotencyKey: `df03:${quote.id}`, content } });
     quotes[quote.id] = { id: item.id, version: item.version, sourceId: sources[quote.art].id };

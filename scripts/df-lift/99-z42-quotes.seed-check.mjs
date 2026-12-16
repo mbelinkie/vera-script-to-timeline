@@ -1,5 +1,5 @@
-/* global document */
 import assert from "node:assert/strict";
+import { URL } from "node:url";
 
 const selector = "[data-z42-card]";
 const list = '[role="list"][aria-label="Quotes"]';
@@ -124,7 +124,8 @@ export default {
       assert.equal(q.itemVersion, identity.version);
       assert.equal(savedUses(saved, q), identity.uses, "saved quote use, not inferred from the card");
       if (q.sourceKind === "offline" && q.sourceSubtype === "interview") {
-        assert.equal(q.citationText, "Reyes, Tom.", "the seeded interview carries the approved author-only override");
+        assert.equal(q.citationText, "Reyes, Tom. Personal interview. 12 Oct. 2026.",
+          "the seeded interview includes both parts of the r36 citation");
       }
       return { id: q.itemId, project: q.researchProjectId, source: q.sourceId, version: q.itemVersion,
         text: q.displayText || q.text, speaker: [q.speakerName, q.speakerTitle].filter(Boolean).join(q.sourceKind === "offline" && q.sourceSubtype === "interview" ? ", " : " · "),

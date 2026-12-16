@@ -1,3 +1,10 @@
+/* When Place wraps below the logging details, round the extra line up to
+   whole pixels so its fractional height doesn't accumulate above the footage
+   list. A minimum keeps longer names free to wrap. */
+#next-side-panel [data-z42-card] [data-df-node="0.2.0"] {
+  min-block-size: round(up, 1lh, 1px);
+}
+
 /* Used cards share the pictured footer lift, including when a picture fails. */
 [data-z42-card][data-df-family="z42-quote"]:is([data-z42-picture="unavailable"], [data-z42-picture="missing"]) [data-q30cardpic] {
   background-image: repeating-linear-gradient(135deg, #f3f4f6 0px, #f3f4f6 6px, #e4e6e9 6px, #e4e6e9 12px);
