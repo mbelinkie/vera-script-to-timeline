@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
-import type { LocalPageCaptureIdentityV2, StandaloneVisualPayloadV2, VisualOnlyBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import { applyRowEditV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+import type { LocalPageCaptureIdentityV2, StandaloneVisualPayloadV2, VisualOnlyBlockV2, ScriptDocumentV2, NarrationBlockV2, ContentSlot, NarratedVisualPayloadV2 } from "@vera/contracts/v2";
 import { pinNewPlacement, applyPageEdit, pageHead } from "@vera/contracts/page-revision";
 import { PageAuthoringService, type PageOperation, type PageAuthoringPort } from "../src/page-authoring.js";
 import { createProjectApiHandler } from "../src/api.js";
@@ -377,7 +377,51 @@ it("checks saved cue words, group existence and cue-version CAS", async () => {
     await expect(execute({ kind: "apply", expectedPin: cued, target: key(second) })).rejects.toMatchObject({ status: 409 });
     await expect(execute({ kind: "cues", expectedPin: pin, cues: [] })).rejects.toMatchObject({ status: 409 });
     await expect(execute({ kind: "cues", expectedPin: cued, cues: [{ ...cue, anchor: { ...cue.anchor, quotedWord: "wrong" } }] })).rejects.toMatchObject({ status: 400 });
-    await execute({ kind: "cues", expectedPin: cued, cues: [] });
+    const saved = await head();
+    const rowEdit = applyRowEditV2(saved.document, saved.document.rowEditRevision ?? 0, {
+      kind: "edit_narration_text", rowId, startOffset: 0, endOffset: 3, insertedText: "new", editId: randomUUID(),
+    });
+    expect(rowEdit.ok, JSON.stringify(rowEdit.diagnostics)).toBe(true);
+    const payloadOf = (doc: ScriptDocumentV2) => ((doc.activeDraft.blocks[0] as NarrationBlockV2)
+      .primaryVisualSequence!.slots[0] as ContentSlot).payload as NarratedVisualPayloadV2;
+    const save = (doc: ScriptDocumentV2, revision: number) => h.service.putDocument(projectId, h.owner,
+      { expectedRevision: revision, clientMutationId: randomUUID(), document: doc });
+    const stale = structuredClone(rowEdit.document);
+    Object.assign(payloadOf(stale), payloadOf(saved.document));
+    await expect(save(stale, saved.revision)).rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+    const forged = structuredClone(rowEdit.document);
+    payloadOf(forged).pagePin!.placementVersion++;
+    await expect(save(forged, saved.revision)).rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+    const noText = structuredClone(saved.document);
+    Object.assign(payloadOf(noText), payloadOf(rowEdit.document));
+    await expect(save(noText, saved.revision)).rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+    expect(await head()).toEqual(saved);
+    await save(rowEdit.document, saved.revision);
+    const pruned = await head();
+    expect(await expectation()).toMatchObject({ placementVersion: 3, cuedGroupIds: [] });
+    expect(payloadOf(pruned.document).pageCues).toEqual([]);
+    const forgedUndo = structuredClone(saved.document);
+    payloadOf(forgedUndo).pageCues![0]!.id = randomUUID();
+    await expect(save(forgedUndo, pruned.revision)).rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+    expect(await head()).toEqual(pruned);
+    await save(saved.document, pruned.revision);
+    expect(payloadOf((await head()).document)).toEqual(payloadOf(saved.document));
+    await save(rowEdit.document, (await head()).revision);
+    expect(await expectation()).toMatchObject({ placementVersion: 3, cuedGroupIds: [] });
+    await expect(execute({ kind: "cues", expectedPin: cued, cues: [] })).rejects.toMatchObject({ status: 409 });
+    // An explicit Page command breaks the cue-prune history chain. A client
+    // cannot make that unrelated command appear to have been a text edit.
+    await save(saved.document, (await head()).revision);
+    await execute({ kind: "cues", expectedPin: await expectation(), cues: [] });
+    const cleared = await head();
+    const afterClear = applyRowEditV2(cleared.document, cleared.document.rowEditRevision ?? 0, {
+      kind: "edit_narration_text", rowId, startOffset: 0, endOffset: 3, insertedText: "new", editId: randomUUID(),
+    });
+    expect(afterClear.ok).toBe(true);
+    await save(afterClear.document, cleared.revision);
+    const explicitClear = await head();
+    await expect(save(saved.document, explicitClear.revision)).rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
+    expect(await head()).toEqual(explicitClear);
     await execute({ kind: "apply", expectedPin: await expectation(), target: key(second) });
     expect(await expectation()).toMatchObject({ revision: second.revision, placementVersion: 4, cuedGroupIds: [] });
   } finally { await h.db.close(); }

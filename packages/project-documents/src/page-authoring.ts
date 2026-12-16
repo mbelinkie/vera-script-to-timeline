@@ -1,11 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import type { PrincipalRef, DraftOccurrenceReference, CreateCaptureRequest } from "@vera/contracts";
 import type { LocalPageCaptureIdentityV2, NarratedVisualPayloadV2, StandaloneVisualPayloadV2,
-  PageFramingV2, PageSpotlightCueV2, ScriptDocumentV2, NarrationBlockV2 } from "@vera/contracts/v2";
+  PageFramingV2, PageSpotlightCueV2, ScriptDocumentV2, NarrationBlockV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { applyExactPageRevision, readPageRevision, type PageRevision, type ExplicitApply } from "@vera/contracts/page-revision";
 import { pageSource, type ResearchPageKey } from "@vera/contracts/research-clip-client";
-import { advancePageCuePin } from "@vera/contracts/authoring-v2-page";
-import { planSpotlightCues, spokenTokensV2 } from "@vera/contracts/authoring-v2";
+import { advancePageCuePin, pageCueRowPayloads, prunePageCues } from "@vera/contracts/authoring-v2-page";
+import { isWordAnchorCurrentV2, planSpotlightCues, spokenTokensV2 } from "@vera/contracts/authoring-v2";
 import { ProjectDocumentError, ProjectDocumentInputError, requireObject, requireRevision, requireUuid } from "./model.js";
 import type { DocumentView, ProjectDocumentService, PageWriteGuard } from "./service.js";
 
@@ -218,35 +218,141 @@ export function pageRestorationState(document: unknown, id: string): unknown {
   } catch { return null; }
 }
 
-/** Validate ordinary writes and identify only genuinely absent exact owners
- * that require server-owned history proof. Existing Pages may still move. */
-export function pageWriteRestorations(previous: unknown, next: unknown): Map<string, unknown> {
+type CueOwner = { row: NarrationBlockV2 | VisualOnlyBlockV2; ownerId: string; payload: Visual };
+
+/** Do not infer ownership from a recursively found or parked copy. The shared
+ * row owner IDs survive the normal coverage/waiting/clear transformation. */
+function cueOwner(document: unknown, id: string): CueOwner | undefined {
+  try {
+    const matches = (document as ScriptDocumentV2).activeDraft.blocks.flatMap(row =>
+      row.type === "narration" && row.state === "active" && !row.plainDirection || row.type === "visual_only"
+        ? pageCueRowPayloads(row).filter(item => item.payload.payloadId === id).map(item => ({ row, ...item })) : []);
+    return matches.length === 1 ? matches[0] : undefined;
+  } catch { return undefined; }
+}
+
+function cueText(owner: CueOwner): string {
+  return owner.row.type === "narration" ? owner.row.text : "";
+}
+
+function sameCueOwner(a: CueOwner, b: CueOwner): boolean {
+  return a.row.id === b.row.id && a.ownerId === b.ownerId;
+}
+
+function prunedIntent(from: CueOwner, to: CueOwner): unknown {
+  const row = to.row;
+  try {
+    return protectedIntent(prunePageCues(from.payload, anchor =>
+      row.type === "narration" && isWordAnchorCurrentV2(anchor, row)));
+  } catch { throw pageCommandRequired(); }
+}
+
+/** History proof for cue Undo is deliberately separate from deletion Undo.
+ * It uses stable row/sequence/slot or event identity, including waiting pictures. */
+export function pageCueRestorationState(document: unknown, id: string): unknown {
+  const copies = visualsById(document).get(id.toLowerCase());
+  if (copies?.length !== 1 || !selected(copies[0]!)) return undefined;
+  const owner = cueOwner(document, copies[0]!.payloadId);
+  return owner && { rowId: owner.row.id, ownerId: owner.ownerId, intent: protectedIntent(owner.payload) };
+}
+
+/** A compatible historic step is either unchanged protected intent or an
+ * exact text-driven prune (or its previously verified inverse). For grouped
+ * history, more than one version advance is possible, but every removed cue
+ * must have lost its exact anchor and the version distance is bounded by the
+ * number of removed cues. Such jumps always require actual saved evidence. */
+function cuePruneDistance(from: CueOwner, to: CueOwner): number {
+  if (!sameCueOwner(from, to) || cueText(from) === cueText(to)) return 0;
+  const oldPin = from.payload.pagePin, newPin = to.payload.pagePin;
+  if (!oldPin || !newPin) return 0;
+  const delta = newPin.placementVersion - oldPin.placementVersion;
+  if (!Number.isSafeInteger(delta) || delta <= 0 ||
+      delta > (from.payload.pageCues?.length ?? 0) - (to.payload.pageCues?.length ?? 0)) return 0;
+  const pruned = prunePageCues(from.payload, anchor => to.row.type === "narration" &&
+    isWordAnchorCurrentV2(anchor, to.row));
+  if (pruned === from.payload || !pruned.pagePin) return 0;
+  const expected = protectedIntent({ ...pruned, pagePin: { ...pruned.pagePin, placementVersion: newPin.placementVersion } });
+  return isDeepStrictEqual(expected, protectedIntent(to.payload)) ? delta : 0;
+}
+
+export function pageCueHistoryStep(previous: unknown, next: unknown, id: string): boolean {
+  const before = pageCueRestorationState(previous, id), after = pageCueRestorationState(next, id);
+  if (!before || !after) return false;
+  if (isDeepStrictEqual(before, after)) return true;
+  const from = cueOwner(previous, visualsById(previous).get(id.toLowerCase())![0]!.payloadId);
+  const to = cueOwner(next, visualsById(next).get(id.toLowerCase())![0]!.payloadId);
+  if (!from || !to) return false;
+  try { return cuePruneDistance(from, to) > 0 || cuePruneDistance(to, from) > 0; }
+  catch { return false; }
+}
+
+type PageRestoration = { state: unknown; kind: "deleted" | "cue_history" };
+export type PageWriteCheck = { restorations: Map<string, PageRestoration>; cueChange: boolean };
+
+/** Validate ordinary writes. The only new protected edit is the exact
+ * deterministic subset of old cues after a text edit of the same owned row.
+ * Its inverse requires verified saved history, not a client-provided Undo flag. */
+export function pageWriteRestorations(previous: unknown, next: unknown): PageWriteCheck {
   const oldVisuals = visualsById(previous);
   const old = protectedPages(oldVisuals);
   const nextVisuals = visualsById(next);
-  const restorations = new Map<string, unknown>();
+  const restorations = new Map<string, PageRestoration>();
+  let cueChange = false;
   for (const [id, visuals] of nextVisuals) {
     if (old.has(id) && visuals.some(p => p.source?.kind === "capture_revision" && !p.source.identity))
       throw pageCommandRequired();
   }
   for (const [id, values] of protectedPages(nextVisuals)) {
     const candidates = [...old.get(id) ?? []];
+    // Only a unique same-owner actual text edit is eligible, even if the
+    // incoming protected intent is unchanged (which would leave stale cues).
+    if (oldVisuals.get(id)?.length === 1 && nextVisuals.get(id)?.length === 1 && candidates.length === 1 && values.length === 1) {
+      const from = cueOwner(previous, oldVisuals.get(id)![0]!.payloadId);
+      const to = cueOwner(next, nextVisuals.get(id)![0]!.payloadId);
+      if (from && to && sameCueOwner(from, to)) {
+        if (cueText(from) !== cueText(to)) {
+          const derived = prunedIntent(from, to);
+          if (isDeepStrictEqual(derived, values[0])) {
+            cueChange ||= !isDeepStrictEqual(candidates[0], derived);
+            continue;
+          }
+          // A grouped Redo or inverse must match exact server-owned saved
+          // history; no arbitrary added cue or caller-selected version.
+          if (cuePruneDistance(from, to) > 1 ||
+              cuePruneDistance(to, from) > 0 && isDeepStrictEqual(prunedIntent(to, to), values[0])) {
+            const state = pageCueRestorationState(next, id);
+            if (state == null) throw pageCommandRequired();
+            restorations.set(id, { state, kind: "cue_history" });
+            cueChange = true;
+            continue;
+          }
+          throw pageCommandRequired();
+        }
+        // Same-text changes must not invalidate an otherwise exact word
+        // identity. Previously stale legacy cues are left for an actual edit.
+        if (from.row.type === "narration" && to.row.type === "narration") {
+          const oldRow = from.row, newRow = to.row;
+          if (from.payload.pageCues?.some(cue => isWordAnchorCurrentV2(cue.anchor, oldRow) &&
+              !isWordAnchorCurrentV2(cue.anchor, newRow))) throw pageCommandRequired();
+        }
+      }
+    }
     for (const value of values) {
       const index = candidates.findIndex(candidate => isDeepStrictEqual(candidate, value));
       if (index === -1) {
         if (oldVisuals.has(id) || values.length !== 1) throw pageCommandRequired();
         const state = pageRestorationState(next, id);
         if (state == null) throw pageCommandRequired();
-        restorations.set(id, state);
+        restorations.set(id, { state, kind: "deleted" });
       } else candidates.splice(index, 1);
     }
   }
-  return restorations;
+  return { restorations, cueChange };
 }
 
 /** No trusted history is available at this boundary (including creation). */
 export function assertPageWrites(previous: unknown, next: unknown) {
-  if (pageWriteRestorations(previous, next).size) throw pageCommandRequired();
+  if (pageWriteRestorations(previous, next).restorations.size) throw pageCommandRequired();
 }
 
 /** Commands only address actual active visual owners, not projected or parked duplicates. */

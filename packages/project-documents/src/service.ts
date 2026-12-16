@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
-import { assertPageWrites, editPage, pageOccurrence, pageRestorationState, pageWriteRestorations, type PageOperation, type VerifiedPageEvidence } from "./page-authoring.js";
+import { assertPageWrites, editPage, pageOccurrence, pageRestorationState, pageCueRestorationState, pageCueHistoryStep, pageWriteRestorations, type PageOperation, type PageWriteCheck, type VerifiedPageEvidence } from "./page-authoring.js";
 import { randomUUID } from "node:crypto";
 
 import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
@@ -936,9 +936,40 @@ export class ProjectDocumentService {
     }
   }
 
+  /** Walk only contiguous, verified same-owner cue history. Stop at the
+   * first explicit Page change, deletion, moved owner, or missing revision.
+   * Repeated saves/Undo/Redo of the same cue state may intervene. */
+  private async hasSavedCueHistory(db: SqlClient, projectId: string, saved: ScriptDocumentV2,
+    revision: number, payloadId: string, proposed: unknown): Promise<boolean> {
+    if (isDeepStrictEqual(pageCueRestorationState(saved, payloadId), proposed)) return true;
+    let cursor = saved, before = revision;
+    for (let page = 0; page < 16; page++) {
+      const result = await db.query<RevisionRow>(
+        "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+          " WHERE r.project_id=$1 AND r.document_id=$2 AND r.revision < $3" +
+          " AND strpos(lower(r.document_json), $4) > 0 ORDER BY r.revision DESC LIMIT 16",
+        [projectId, saved.id, before, payloadId.toLowerCase()],
+      );
+      for (const row of result.rows) {
+        const prior = verifiedRevision(projectId, row);
+        if (prior.revision !== before - 1 || !pageCueHistoryStep(prior.document, cursor, payloadId)) return false;
+        if (isDeepStrictEqual(pageCueRestorationState(prior.document, payloadId), proposed)) return true;
+        cursor = prior.document;
+        before = prior.revision;
+      }
+      if (result.rows.length < 16) return false;
+    }
+    return false;
+  }
+
   private async verifyPageRestorations(db: SqlClient, projectId: string, saved: ScriptDocumentV2,
-    revision: number, restorations: Map<string, unknown>): Promise<void> {
-    for (const [id, proposed] of restorations) {
+    revision: number, check: PageWriteCheck): Promise<void> {
+    for (const [id, { state: proposed, kind }] of check.restorations) {
+      if (kind === "cue_history") {
+        if (!await this.hasSavedCueHistory(db, projectId, saved, revision, id, proposed))
+          throw new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
+        continue;
+      }
       const current = pageRestorationState(saved, id);
       const authoritative = current === undefined
         ? await this.lastSavedPageState(db, projectId, saved.id, revision, id) : current;
@@ -949,14 +980,15 @@ export class ProjectDocumentService {
 
   /** Live ingress is already authorized and serialized by collaboration.
    * For a pending deletion the locked saved head itself is the proof. */
-  async assertLivePageWrites(db: SqlClient, projectId: string, previous: unknown, next: unknown): Promise<void> {
-    const restorations = pageWriteRestorations(previous, next);
-    if (!restorations.size) return;
+  async assertLivePageWrites(db: SqlClient, projectId: string, previous: unknown, next: unknown): Promise<boolean> {
+    const check = pageWriteRestorations(previous, next);
+    if (!check.restorations.size) return check.cueChange;
     const basis = await this.readLiveBasis(db, projectId);
     const proposed = requireObject(next);
     if (proposed.id !== basis.documentId || proposed.projectId !== projectId)
       throw new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
-    await this.verifyPageRestorations(db, projectId, basis.document, basis.documentRevision, restorations);
+    await this.verifyPageRestorations(db, projectId, basis.document, basis.documentRevision, check);
+    return check.cueChange;
   }
 
   /** Append a new immutable revision before CAS, all in the caller's authorized transaction. */
