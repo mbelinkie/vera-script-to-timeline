@@ -63,6 +63,13 @@ const caretAt = (next, rowId, offset) => next.evaluate(async ([rowId, offset]) =
 const focusedRow = next => next.evaluate(() => document.activeElement?.getAttribute("data-prose"));
 const rowIds = head => head.document.activeDraft.blocks.map(block => block.id);
 
+async function drainHeldRoutes(next, pattern, handler, handlers) {
+  const results = await Promise.allSettled(handlers);
+  await next.unroute(pattern, handler);
+  const failed = results.find(result => result.status === "rejected");
+  if (failed) throw failed.reason;
+}
+
 export async function typeDuringHeldSplit(next, timeoutMs = 30_000) {
   let release, observe, timeout;
   const held = new Promise(resolve => { release = resolve; });
@@ -100,10 +107,7 @@ export async function typeDuringHeldSplit(next, timeoutMs = 30_000) {
     release();
     // Do not let unroute take over a route whose continuation is still pending.
     // Drain even if a handler fails, and never suppress its error.
-    const results = await Promise.allSettled(handlers);
-    await next.unroute(pattern, delaySplit);
-    const failed = results.find(result => result.status === "rejected");
-    if (failed) throw failed.reason;
+    await drainHeldRoutes(next, pattern, delaySplit, handlers);
   }
 }
 
@@ -217,10 +221,7 @@ async function rapidComposition(next, page, copyId, row, original) {
   } finally {
     release();
     // Let every held continuation finish before the route is removed.
-    const results = await Promise.allSettled(handlers);
-    await next.unroute(pattern, delaySplit);
-    const failed = results.find(result => result.status === "rejected");
-    if (failed) throw failed.reason;
+    await drainHeldRoutes(next, pattern, delaySplit, handlers);
   }
   const suffix = row.text.slice(at);
   await next.waitForFunction(({ index, suffix }) => {
@@ -368,7 +369,7 @@ async function saveIntegrity(next, page, origin, copyId) {
     await probe.keyboard.insertText(" stale");
     await probe.waitForFunction(() => globalThis.z50Edits()?.save === "conflict");
     assert.equal(await probe.evaluate(() => globalThis.z50Edits().writable), false);
-    assert.equal(await probe.evaluate(() => !globalThis.dispatchEvent(new Event("beforeunload", { cancelable: true }))), true);
+    assert.equal(await probe.evaluate(() => !globalThis.dispatchEvent(new globalThis.Event("beforeunload", { cancelable: true }))), true);
     await probe.keyboard.insertText(" refused");
     await probe.keyboard.press("ControlOrMeta+z");
     await probe.keyboard.press("ControlOrMeta+Shift+z");
