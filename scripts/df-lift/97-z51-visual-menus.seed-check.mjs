@@ -464,10 +464,33 @@ export default {
     // A real selected range must not swallow a subsequent ordinary card Delete.
     // Keep this native sequence on the disposable copy and prove the exact Undo.
     const beforeSelectedDelete = await head();
+    assert.deepEqual(beforeSelectedDelete.document, original.document);
+    // The preceding slow-save probes leave the page scrolled to a different row
+    // and resize it. Start this independent pointer scenario on a fresh, saved
+    // page so no resize/redraw from those probes can cancel the selection.
+    await next.goto(origin + "/next/?project=" + copyId);
+    await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+    await next.evaluate(async () => { globalThis.z51Edits = (await import("/next/app.js")).currentEdits; });
     const selectedWords = spoken(row);
     assert.ok(selectedWords.length >= 3, "Still Image row has a middle word range");
     await trigger.scrollIntoViewIfNeeded();
-    await selectWords(next, row, 1, 2);
+    // As in the pinned-clip selection below, hit the interior carets rather
+    // than the ambiguous shared boundary between adjacent rendered word runs.
+    await selectText(next, proseOf(next, row), selectedWords[1].startOffset + 1, selectedWords[2].endOffset - 1);
+    try {
+      await next.locator(toolbar).waitFor();
+    } catch (error) {
+      const state = await next.evaluate(async () => {
+        const { readSelection } = await import("/next/z51-selection-toolbar.js");
+        const selection = document.getSelection();
+        const live = readSelection(document.getElementById("z20-script"), selection);
+        return { collapsed: selection.isCollapsed, target: live?.target, bad: live?.bad,
+          activeProse: document.activeElement?.getAttribute("data-prose"),
+          scrollTop: document.getElementById("next-page-scroller").scrollTop,
+          save: globalThis.z51Edits().save };
+      });
+      throw Error("Selected-word card Delete setup did not show toolbar: " + JSON.stringify(state), { cause: error });
+    }
     const selectedForDelete = await next.evaluate(async () => {
       const { readSelection } = await import("/next/z51-selection-toolbar.js");
       return readSelection(document.getElementById("z20-script"), document.getSelection())?.target;
