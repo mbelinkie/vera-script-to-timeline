@@ -11,6 +11,9 @@ const range = async dialog => ({
 });
 async function open(page, clipId) {
   await page.locator('[data-z41-card="' + clipId + '"] [data-ftitle]').click(wait);
+  return ready(page);
+}
+async function ready(page) {
   const dialog = page.locator(player);
   await dialog.locator("img").waitFor(wait);
   await page.waitForFunction(selector => {
@@ -20,6 +23,15 @@ async function open(page, clipId) {
   }, player, wait);
   return dialog;
 }
+async function verifiedRange(page, expected) {
+  await page.waitForFunction(({ selector, expected }) => {
+    const panel = globalThis.document.querySelector(selector);
+    return panel?.getAttribute("data-z55-start-frame") === String(expected.start) &&
+      panel.getAttribute("data-z55-end-frame") === String(expected.end) &&
+      !panel.querySelector("[data-player-trimbtn]").disabled;
+  }, { selector: player, expected }, wait);
+}
+const focused = locator => locator.evaluate(el => el === el.ownerDocument.activeElement);
 async function close(dialog) {
   await dialog.getByRole("button", { name: "Close the clip player" }).click();
   await dialog.waitFor({ state: "detached" });
@@ -107,6 +119,87 @@ export default {
       await page.locator('#next-frame[data-state="ready"]').waitFor(wait);
       dialog = await open(page, clip.id);
       assert.deepEqual(await range(dialog), retained, "reload retains personal trim");
+
+      // Focus once: locator.press would refocus the handle and hide a native
+      // disabled-button blur between verification rounds.
+      const keyboardHandle = dialog.getByRole("slider", { name: "Trim in" });
+      const opener = page.locator('[data-z41-card="' + clip.id + '"] [data-ftitle]');
+      await keyboardHandle.focus();
+      assert.equal(await focused(keyboardHandle), true);
+      await page.keyboard.press("ArrowRight");
+      await verifiedRange(page, { start: retained.start + 1, end: retained.end });
+      assert.equal(await focused(keyboardHandle), true, "trim handle keeps native focus after verification");
+      await page.keyboard.press("ArrowLeft");
+      await verifiedRange(page, retained);
+      assert.equal(await focused(keyboardHandle), true, "second native nudge keeps focus");
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached", ...wait });
+      assert.equal(await focused(opener), true, "Escape restores the Library title focus");
+      dialog = await open(page, clip.id);
+      assert.deepEqual(await range(dialog), retained, "native keyboard edits survive Escape and reopen");
+
+      // Hold exactly the next real describe POST, not its response or the
+      // fresh dialog's read. No mocked authorization, media or timing.
+      const endpoint = origin + "/authoring/research-library-media";
+      const describe = request => isNextLibraryRead(request, origin) &&
+        request.postDataJSON().action === "describe" && request.postDataJSON().clipId === clip.id;
+      let release, heldRequest;
+      const barrier = new Promise(resolve => { release = resolve; });
+      const hold = async route => {
+        if (!heldRequest && describe(route.request())) {
+          heldRequest = route.request();
+          await barrier;
+        }
+        await route.continue();
+      };
+      const completed = { start: retained.start, end: retained.end - 1 };
+      await page.route(endpoint, hold);
+      try {
+        const out = dialog.getByRole("slider", { name: "Trim out" });
+        await out.focus();
+        const [pending] = await Promise.all([
+          page.waitForRequest(describe, wait), page.keyboard.press("ArrowLeft"),
+        ]);
+        assert.deepEqual(await range(dialog), completed, "completed edit is visible during verification");
+        assert.equal(await dialog.locator("[data-player-trimbtn]").isDisabled(), true);
+        assert.equal(await focused(out), true, "pending verification preserves handle focus");
+        assert.equal(await out.getAttribute("aria-disabled"), "true");
+        const describeCount = media.filter(body => body.action === "describe").length;
+        await page.keyboard.press("ArrowLeft");
+        assert.deepEqual(await range(dialog), completed, "pending arrow does not edit or queue another trim");
+        assert.equal(media.filter(body => body.action === "describe").length, describeCount);
+        await close(dialog);
+
+        // The new dialog must perform its own describe and access recheck
+        // before we release the older edit; otherwise this is just a normal reopen.
+        let reopenedDescribe = false;
+        const accessURL = origin + "/authoring/projects/" + saved.document.projectId + "/access";
+        const reopenedAccess = page.waitForResponse(response => {
+          if (describe(response.request()) && response.request() !== pending) {
+            reopenedDescribe = true;
+          }
+          return reopenedDescribe && response.url() === accessURL && response.request().method() === "GET";
+        }, wait);
+        const [accessResponse] = await Promise.all([reopenedAccess, opener.click(wait)]);
+        await dialog.waitFor(wait);
+        assert.equal(accessResponse.ok(), true);
+        assert.equal(heldRequest, pending, "old verification is still held while reopen reads");
+        // Give the browser a rendering turn after the actual access response;
+        // the new dialog must not expose a stale initialized range.
+        await page.evaluate(() => new Promise(resolve => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))));
+        assert.equal(await dialog.getAttribute("data-z55-start-frame"), null, "reopen waits for pending save before reading the range");
+        release();
+        dialog = await ready(page);
+        assert.deepEqual(await range(dialog), completed, "reopen reads the just-verified trim, not stale storage");
+      } finally {
+        release();
+        await page.unroute(endpoint, hold);
+      }
+      await close(dialog);
+      await page.reload();
+      await page.locator('#next-frame[data-state="ready"]').waitFor(wait);
+      dialog = await open(page, clip.id);
+      assert.deepEqual(await range(dialog), completed, "delayed verified trim survives reload");
       await close(dialog);
       assert.deepEqual(await readSaved(), saved, "no saved document mutation");
       for (const body of media) {
@@ -117,7 +210,7 @@ export default {
       }
       assert.deepEqual(unexpected, []);
       assert.deepEqual(errors, []);
-      await writeFile(path.join(evidence, "z55-" + viewport + ".json"), JSON.stringify({ initial, retained, media }, null, 2) + "\n");
+      await writeFile(path.join(evidence, "z55-" + viewport + ".json"), JSON.stringify({ initial, retained, completed, media }, null, 2) + "\n");
     } finally { await context.close(); }
   },
 };
