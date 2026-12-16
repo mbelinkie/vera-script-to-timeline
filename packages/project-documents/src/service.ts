@@ -698,7 +698,6 @@ export interface ProjectQuoteTemplates {
     ReturnType<ListQuoteTemplates> | Promise<ReturnType<ListQuoteTemplates>>;
 }
 
-<<<<<<< HEAD
 /** Host-owned, project-scoped lookup of verified Timeline actor IDs. No identity inference. */
 export type HistoryAuthorNames = (projectId: string, actorIds: readonly string[]) => ReadonlyMap<string, string>;
 
@@ -708,11 +707,11 @@ function verifiedDisplayName(value: unknown): string | undefined {
   if (!name || name.length > 100 || /[\p{Cc}\p{Cf}]/u.test(name) ||
       /@|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/iu.test(name)) return undefined;
   return name;
-=======
+}
+
 export interface ProjectCountdownVerifier {
   verify(projectId: string, actorId: string | undefined,
     reference: NonNullable<AuthoringProjectSettingsV2["wallOfTextCountdown"]>): boolean | Promise<boolean>;
->>>>>>> origin/main
 }
 
 export class ProjectDocumentService {
@@ -720,7 +719,7 @@ export class ProjectDocumentService {
     private readonly pool: SqlPool,
     private readonly auth: ProjectAuthorizationService,
     private readonly quoteTemplates?: ProjectQuoteTemplates,
-<<<<<<< HEAD
+    private readonly countdownVerifier?: ProjectCountdownVerifier,
     private readonly historyAuthorNames?: HistoryAuthorNames,
   ) {}
 
@@ -737,9 +736,8 @@ export class ProjectDocumentService {
     } catch {
       // Presentation metadata is optional and must not prevent authorized history reads.
       return new Map();
-=======
-    private readonly countdownVerifier?: ProjectCountdownVerifier,
-  ) {}
+    }
+  }
 
   private async assertCountdown(projectId: string, actor: string, next: ProjectSettings | undefined,
     previous?: ProjectSettings | null): Promise<void> {
@@ -756,7 +754,6 @@ export class ProjectDocumentService {
     const sameAsset = oldAsset && fingerprint(asset) === fingerprint(oldAsset);
     if (!await this.countdownVerifier?.verify(projectId, sameAsset ? undefined : actor, reference)) {
       throw new ProjectDocumentInputError("Countdown asset is unavailable for this project.");
->>>>>>> origin/main
     }
   }
 

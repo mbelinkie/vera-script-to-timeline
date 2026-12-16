@@ -162,7 +162,7 @@ describe("project-scoped attributed revision history", () => {
       return new Map([[editor.principalId, "Mira"], [owner.principalId, owner.principalId],
         [viewer.principalId, "Not a writer"]]);
     });
-    const enriched = new ProjectDocumentService(pool, auth, undefined, lookup);
+    const enriched = new ProjectDocumentService(pool, auth, undefined, undefined, lookup);
     const page = await enriched.listDocumentRevisions(initial.projectId, viewer);
     expect(lookup).toHaveBeenCalledTimes(1);
     expect(page.revisions.map(row => row.actorDisplayName)).toEqual(["Mira", undefined]);
@@ -172,7 +172,7 @@ describe("project-scoped attributed revision history", () => {
     await service.createProject(owner, foreign);
     await expect(enriched.listDocumentRevisions(foreign.projectId, viewer)).rejects.toMatchObject({ status: 403 });
     expect(lookup).toHaveBeenCalledTimes(1);
-    const failing = new ProjectDocumentService(pool, auth, undefined, () => { throw new Error("Unavailable"); });
+    const failing = new ProjectDocumentService(pool, auth, undefined, undefined, () => { throw new Error("Unavailable"); });
     expect(await failing.listDocumentRevisions(initial.projectId, viewer))
       .toEqual(await service.listDocumentRevisions(initial.projectId, viewer));
   });

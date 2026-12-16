@@ -82,13 +82,10 @@ export interface QaHostInfrastructure {
   problemReports?: ProblemReportConfig;
   /** Trusted, already-validated quote registry; absent means legacy EV24 only. */
   quoteTemplates?: ProjectQuoteTemplates;
-<<<<<<< HEAD
   /** Optional verified, project-scoped Timeline author names; absent uses neutral history labels. */
   historyAuthorNames?: HistoryAuthorNames;
-=======
   /** Explicit private project asset root, outside both checkout trees. */
   countdownRoot?: string;
->>>>>>> origin/main
 }
 
 /**
@@ -192,9 +189,6 @@ export async function startQaServer(
     await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
     if (idleFailed) throw new QaStartupRefusal();
     const auth = new ProjectAuthorizationService(pool);
-<<<<<<< HEAD
-    const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates, infrastructure.historyAuthorNames);
-=======
     // Keep the default beside the verified private identity, not in the
     // checkout or a temporary directory. Distinct databases use distinct roots.
     let countdownRoot = infrastructure.countdownRoot;
@@ -207,9 +201,8 @@ export async function startQaServer(
       }
     }
     const countdownStore = new CountdownStore(countdownRoot, checkoutRoots);
-    const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates, countdownStore);
+    const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates, countdownStore, infrastructure.historyAuthorNames);
     const countdown = createCountdownAuthoringHandler(auth, identity, documents, countdownStore);
->>>>>>> origin/main
     const agents = new ProjectAgentAuthenticationService(pool, auth);
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,
       pairing: new ProjectAgentPairingService(pool, auth), agents });
