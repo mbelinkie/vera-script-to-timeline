@@ -384,7 +384,12 @@ export function mountSorting(change, savedProject, viewport, pictures, collapsed
       if (!interaction?.supported || control.hasAttribute("data-obody")) {
         control.setAttribute("data-z56-unwired", "");
       }
-      if (control.tagName === "BUTTON") control.setAttribute("aria-disabled", String(!canAct));
+      // Enabled native buttons already expose their enabled state. Keep the
+      // lifted rest markup, and explicitly mark unavailable controls only.
+      if (control.tagName === "BUTTON") {
+        if (canAct) control.removeAttribute("aria-disabled");
+        else control.setAttribute("aria-disabled", "true");
+      }
       if (canAct && !control.hasAttribute("data-ogutter") && !control.hasAttribute("data-obody")) control.draggable = true;
     }
   };

@@ -442,6 +442,7 @@ test("seven Sorting polish targets retain their exact crops and authorized rest-
   for (const [part, [designSelector, appSelector]] of Object.entries(targets)) {
     const id = "s03.dfz-z56-" + part + ".sorting";
     const region = regions.find(r => r.id === id);
+    assert.equal(region.status, part === "head" ? "locked" : "pending", id);
     assert.equal(region.kind, "region", id);
     assert.equal(region.authority, "s03-r29", id);
     assert.deepEqual(region.reference, { design: "s03-r36", entry: "default" }, id);

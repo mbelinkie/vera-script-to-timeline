@@ -45,6 +45,11 @@ async function assertSorting(page, viewport) {
   assert.equal((await page.locator("#next-z11-row2 [data-oback]").boundingBox()).y - top,
     viewport === "1280x800" ? 94.5 : 95.5);
   assert.match(await page.locator("#next-sort-toolbar").innerText(), /No changes yet/u);
+  const listButtons = list.locator("button[data-ogutter], button[data-ohandle], button[data-osechandle]");
+  assert.ok(await listButtons.count() > 0);
+  assert.equal(await listButtons.evaluateAll(nodes => nodes.every(node =>
+    !node.disabled && !node.hasAttribute("aria-disabled"))), true,
+    "enabled native list buttons keep lifted rest markup");
   const sections = await savedSections(page);
   const heads = list.locator("[data-ohead]");
   assert.equal(await heads.count(), sections.length);
