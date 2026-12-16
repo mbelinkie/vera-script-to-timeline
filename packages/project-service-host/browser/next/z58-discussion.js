@@ -52,6 +52,49 @@ function composer(document, viewport, view, draft) {
   return root;
 }
 
+// r36's supplementary discussion has conditional context and location parts
+// that the original three lifted states never show. Keep the lifted shell and
+// messages; compose those missing parts from the supplement's structure.
+function element(document, tag, attrs, text) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+  if (text !== undefined) node.append(document.createTextNode(text));
+  return node;
+}
+
+function contextPart(document, template, viewport, values, view) {
+  if (!view.context) return null;
+  if (!view.contextLines && !view.location) return template.instantiate(document, viewport, values, {path: "0.2"});
+  const root = element(document, "div", {"data-cmt-echo": "1", "data-z58-context": view.cardAnchor ? "card" : ""});
+  const lines = element(document, "div", {"data-z58-context-lines": ""});
+  if (view.location) lines.append(element(document, "span", {"data-z58-context-line": "cap"}, "Saved context"));
+  for (const line of view.contextLines ?? [{text: view.context, kind: "quote"}]) {
+    lines.append(element(document, "span", {"data-z58-context-line": line.kind}, line.text));
+  }
+  root.append(lines);
+  return root;
+}
+
+// These controls keep the design's affordances, but reattachment and jumping
+// to an original row/Stash are not part of the current slice.
+function locationPart(document, view) {
+  const {location} = view;
+  const root = element(document, "div", {"data-cmt-loc": location.key});
+  root.append(element(document, "span", {"data-z58-location-title": ""}, location.title),
+    element(document, "span", {}, location.explanation),
+    element(document, "span", {"data-cmt-locrow": "1"}, location.row));
+  const action = (key, label, extra = {}) => element(document, "button", {
+    type: "button", "data-cmt-act": key, "data-z58-unwired": "", ...extra,
+  }, label);
+  if (location.rowState !== "deleted") {
+    const actions = element(document, "div", {"data-z58-location-actions": ""});
+    actions.append(location.rowState === "stash" ? action("show-stash", "Show in Stash") : action("show-row", "Show original row"));
+    root.append(actions);
+  }
+  if (!view.resolved) root.append(action("reattach", "Reattach…", {"aria-expanded": "false"}));
+  return root;
+}
+
 /** One discussion, as r36 draws it after "‹ All comments". */
 export function renderDiscussion(document, viewport, view, draft = "") {
   const template = view.resolved ? panelResolved : panelOpen;
@@ -61,9 +104,28 @@ export function renderDiscussion(document, viewport, view, draft = "") {
     "0.3:data-cmt-msgs": "1"};
   if (view.resolved) Object.assign(values, {"0.1.1:data-cmt-status": "res", "0.1.1.0.0:text": view.statusLabel});
   const root = template.instantiate(document, viewport, values, {shallow: true});
-  for (const path of ["0.0", "0.1", "0.2"]) root.append(template.instantiate(document, viewport, values, {path}));
+  root.append(template.instantiate(document, viewport, values, {path: "0.0"}));
+  const header = template.instantiate(document, viewport, values, {path: "0.1"});
+  if (!view.resolved && view.statusLabel) {
+    header.append(element(document, "span", {"data-cmt-status": "orph", "data-z58-status": ""}, view.statusLabel));
+  }
+  root.append(header);
+  const context = contextPart(document, template, viewport, values, view);
+  if (context) root.append(context);
+  if (view.location) root.append(locationPart(document, view));
   const messages = template.instantiate(document, viewport, values, {path: "0.3", shallow: true});
   for (const entry of view.entries) messages.append(message(document, viewport, entry));
   root.append(messages, composer(document, viewport, view, draft));
   return root;
+}
+
+/** Only the authorized cardPictures resolver supplies a thumbnail. */
+export function paintDiscussionPicture(document, root, url) {
+  const context = byAttribute(root, "data-z58-context");
+  if (context?.getAttribute("data-z58-context") !== "card" || typeof url !== "string" || !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/u.test(url)) return false;
+  if (byAttribute(context, "data-z58-thumb")) return false;
+  const thumb = element(document, "span", {"data-z58-thumb": "", "aria-hidden": "true"});
+  thumb.style.backgroundImage = "url(\"" + url + "\")";
+  context.prepend(thumb);
+  return true;
 }

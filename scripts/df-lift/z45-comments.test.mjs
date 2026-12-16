@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { commentPanelView, firstLast } from "../../packages/project-service-host/browser/next/z45-comments-model.js";
+import { openableThreads } from "../../packages/project-service-host/browser/next/z58-discussion-model.js";
 import { renderComments } from "../../packages/project-service-host/browser/next/z45-comments.js";
 import { readProjectSession } from "../../packages/project-service-host/browser/next/read-project.js";
 
@@ -115,6 +116,9 @@ test("Z45 renders r36's groups from real data; only Active is open until a group
       assert.equal("data-z45-unwired" in button.attrs, !button.attrs["data-cmt-grp"]);
       assert.ok(Object.keys(button.attrs).every(k=>!/^on|^href$|^formaction$/u.test(k)));
     }
+    const discussions = renderComments(doc,viewport,view,new Set(["orph","res"]),openableThreads(raw,head));
+    assert.equal(items(discussions).length, threads.length);
+    assert.ok(all(discussions).filter(n=>n.attrs?.["data-cmt-item"]).every(n=>!("data-z45-unwired" in n.attrs)));
     assert.match(text(renderComments(doc,viewport,null)), /Comments unavailable/);
     assert.doesNotMatch(text(renderComments(doc,viewport,null)), /No active discussions/);
     const empty = renderComments(doc,viewport,commentPanelView({...raw,threads:[]},head));

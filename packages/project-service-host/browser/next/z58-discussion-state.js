@@ -1,12 +1,13 @@
 // DF-58 (#1165): the saved comments behind Z58, and a reply through the
 // existing comment operations (comments-client.js, authoring-v2-comments).
 import { createCommentsClient } from "../comments-client.js";
-import { matchingCommentView, readCommentReply } from "./z22-data.js";
-import { commentPanelView } from "./z45-comments-model.js";
-import { openableThreads, replyRequest } from "./z58-discussion-model.js";
+import { readCommentReply } from "./z22-data.js";
+import { commentPanelView, commentTargets } from "./z45-comments-model.js";
+import { replyRequest } from "./z58-discussion-model.js";
 
 function discussions(view, head) {
-  return matchingCommentView(view, head) ? { view, openable: openableThreads(view, head) } : null;
+  const targets = commentTargets(view, head);
+  return targets ? { view, openable: new Set(targets.map(({thread}) => thread.id)) } : null;
 }
 
 /** The same single comments read Z22 and Z45 use; only an account session reads comments. */

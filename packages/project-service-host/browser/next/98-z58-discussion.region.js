@@ -1,6 +1,6 @@
 import { row2Selected } from "./z11-row2-data.js";
-import { discussionTemplates, renderDiscussion } from "./z58-discussion.js";
-import { discussionView } from "./z58-discussion-model.js";
+import { discussionTemplates, renderDiscussion, paintDiscussionPicture } from "./z58-discussion.js";
+import { discussionView, discussionPictureRequest } from "./z58-discussion-model.js";
 import { postReply, readDiscussions } from "./z58-discussion-state.js";
 
 // DF-58 (#1165): a saved discussion opened from the Comments list (Z45), in
@@ -67,6 +67,12 @@ function mountDiscussion(ctx) {
     // The discussion takes the list's place under the title row (r36 `cmVDisc`).
     list()?.setAttribute("data-z58-hidden", "");
     panel().querySelector(':scope > [data-df-lift="z45-comments-header"]').after(node);
+    // Never paint an asynchronously loaded frame into a different discussion.
+    const drawn = node;
+    const body = saved.pictures && discussionPictureRequest(view, saved.head);
+    if (body) void saved.pictures.load("/authoring/research-media", body).then(url => {
+      if (node === drawn && drawn.isConnected) paintDiscussionPicture(document, drawn, url);
+    });
   };
   // r36 cmOpenD: the composer takes focus. cmClose: back on the thread's row in the list.
   const open = id => { openId = id; render(); focus("data-cmt-composer"); place = "data-cmt-composer"; };
@@ -140,7 +146,12 @@ function mountDiscussion(ctx) {
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); back(); }
     else if ((event.metaKey || event.ctrlKey) && event.key === "Enter") { event.preventDefault(); void post(); }
   };
-  const focusin = event => { place = control(event.target) ?? place; };
+  const focusin = event => {
+    const action = event.target.closest?.("[data-cmt-act]");
+    place = action && action.closest("[data-z58-discussion]") === node
+      ? 'data-cmt-act="' + CSS.escape(action.getAttribute("data-cmt-act")) + '"'
+      : control(event.target) ?? place;
+  };
   const focusout = event => { if (event.relatedTarget && !node?.contains(event.relatedTarget)) place = null; };
   for (const [type, handler] of [["click", click], ["input", input], ["keydown", keydown], ["focusin", focusin], ["focusout", focusout]]) {
     ctx.frame.addEventListener(type, handler);
@@ -150,9 +161,9 @@ function mountDiscussion(ctx) {
   const again = () => {
     if (!openId) return;
     const active = document.activeElement;
-    const lost = !active || active === document.body || !active.isConnected;
-    render();
-    if (lost && place) focus(place);
+    const lost = !active || active === document.body || !active.isConnected || node?.contains(active);
+    if (lost && place) redraw(place);
+    else render();
   };
   ctx.onResize(again);
   ctx.frame.addEventListener("vera-comments-changed", again);
