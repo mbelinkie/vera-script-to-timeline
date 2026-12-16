@@ -22,6 +22,7 @@
     "@vera/project-builds": "0.0.0",
     "@vera/project-collaboration": "0.0.0",
     "@vera/project-documents": "0.0.0",
+    "@vera/public-page-capture": "0.0.0",
     "esbuild": "0.25.12",
     "lib0": "0.2.120",
     "pg": "8.23.0",

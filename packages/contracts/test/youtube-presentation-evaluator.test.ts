@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  DIM_OPACITY, FEATHER_PAGE_UNITS,
   evaluateYouTubeCamera as sample,
   evaluateYouTubePresentation as shot,
   type CameraEvaluationInput,
@@ -174,6 +175,34 @@ function presentation(): EvaluationInput {
 }
 
 describe("YouTube independent source-clock highlights", () => {
+  it("keeps legacy samples identical and changes only the single dim layer for explicit appearance", () => {
+    const input = presentation();
+    const appearance = Object.freeze({ dimPercent: 70, featherPageUnits: 12 });
+    const snapshot = structuredClone(input);
+    expect([DIM_OPACITY, FEATHER_PAGE_UNITS]).toEqual([.55, 5]);
+    for (const use of [input.use, range(4.25, 6.5), range(6.5, 7)]) {
+      for (const t of [use.startSeconds, (use.startSeconds + use.endSeconds) / 2, use.endSeconds]) {
+        const trimmed = { ...input, use };
+        const legacy = shot(trimmed, t);
+        const strongest = Math.max(0, ...legacy.groups.map(g => g.opacity));
+        expect(JSON.stringify(shot({ ...trimmed, appearance: { dimPercent: 55, featherPageUnits: 5 } }, t)))
+          .toBe(JSON.stringify(legacy));
+        expect(shot({ ...trimmed, appearance }, t)).toEqual({ ...legacy, dimOpacity: .7 * strongest });
+        expect(shot({ ...trimmed, appearance: { dimPercent: 0, featherPageUnits: 0 } }, t))
+          .toEqual({ ...legacy, dimOpacity: 0 });
+      }
+    }
+    const overlap = { use: range(0, 5), frames: [], groups: [group("a", 1), group("b", 1.25)], appearance };
+    expect(shot(overlap, 1.5)).toMatchObject({ dimOpacity: .35,
+      groups: [{ opacity: .5, boxes: [{ strength: 1 }] }, { opacity: .25, boxes: [{ strength: .5 }] }] });
+    expect(shot(overlap, 0)).toMatchObject({ dimOpacity: 0,
+      groups: [{ boxes: [{ strength: 0 }] }, { boxes: [{ strength: 0 }] }] });
+    expect(input).toEqual(snapshot);
+    expect(appearance).toEqual({ dimPercent: 70, featherPageUnits: 12 });
+    expect(() => shot({ ...input, appearance: { dimPercent: 101, featherPageUnits: 5 } }, 0)).toThrow(RangeError);
+    expect(() => shot({ ...input, appearance: { dimPercent: 70, featherPageUnits: -1 } }, 0)).toThrow(RangeError);
+  });
+
   it("uses exact named onsets, reached opacity, and one maximum dim with independent boxes", () => {
     const input = presentation();
     const opacities = (t: number) => shot(input, t).groups.map((g) => g.opacity);

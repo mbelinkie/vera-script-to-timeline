@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
 import { serializeAuthoringDocumentV2, validateScriptDocumentV2, type RowEditResultV2 } from "@vera/contracts/authoring-v2";
-import type { RowGapV2, ScriptDocumentV2, SupportingItemV2 } from "@vera/contracts/v2";
+import type { RowGapV2, ScriptDocumentV2, SupportingItemV2, YouTubePresentationV2 } from "@vera/contracts/v2";
 
 type DraftBlock = ScriptDocumentV2["activeDraft"]["blocks"][number];
 type SavedRow = Exclude<DraftBlock, { type: "section" }>;
@@ -18,7 +18,7 @@ export type ExtrasDuplicateCommand = {
 const UUID = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu;
 const fatal = new Set([
   "SCHEMA_INVALID", "ENTITY_ID_DUPLICATE", "BLOCK_ID_DUPLICATE", "ROW_REFERENCE_INVALID",
-  "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE",
+  "PLAIN_DIRECTION_INTENT_INVALID", "FOOTAGE_OWNER_DUPLICATE", "RESEARCH_CLIP_INVALID", "YOUTUBE_PRESENTATION_INVALID", "STASH_GROUP_INVALID", "RESEARCH_STASH_INVALID", "WALL_OF_TEXT_NOT_EXCLUSIVE",
 ]);
 
 function refusal(document: ScriptDocumentV2, code: string, message: string): RowEditResultV2 {
@@ -54,8 +54,11 @@ function inventory(rows: SavedRow[], items: SupportingItemV2[]): Ref[] {
   const own = (obj: { id: string }, key: "id" = "id") => {
     refs.push({ id: obj[key], assign: (value) => { obj[key] = value; } });
   };
-  const payload = (obj: { payloadId: string }) => {
+  const payload = (obj: { payloadId: string; youtubePresentation?: YouTubePresentationV2 }, projected = false) => {
     refs.push({ id: obj.payloadId, assign: (value) => { obj.payloadId = value; } });
+    if (projected) return;
+    obj.youtubePresentation?.frames.forEach(frame => own(frame));
+    obj.youtubePresentation?.groups.forEach(group => { own(group); group.boxes.forEach(box => own(box)); });
   };
   const visit = (row: SavedRow): void => {
     own(row);
@@ -74,7 +77,9 @@ function inventory(rows: SavedRow[], items: SupportingItemV2[]): Ref[] {
         own(row.primaryVisualSequence);
         row.primaryVisualSequence.slots.forEach((slot) => {
           own(slot);
-          if (slot.kind === "content" && slot.payload.kind !== "on_camera") payload(slot.payload);
+          if (slot.kind === "content" && slot.payload.kind !== "on_camera") {
+            payload(slot.payload, !!row.attachedFootage && safeAttachedMirror(row));
+          }
         });
       }
       row.unattachedVisuals?.forEach((slot) => {
@@ -225,6 +230,7 @@ function safeAttachedMirror(row: SavedRow): boolean {
     isDeepStrictEqual(payload.source, clip.payload.source) &&
     isDeepStrictEqual(payload.researchClip, clip.researchClip) &&
     isDeepStrictEqual(payload.frameBinding, clip.frameBinding) &&
+    isDeepStrictEqual(payload.youtubePresentation, clip.payload.youtubePresentation) &&
     isDeepStrictEqual(payload.selectedSourceRange, selected) &&
     isDeepStrictEqual(payload.sourceUsage, selected ? { sourceInFrame: selected.startFrame } : null);
 }
@@ -251,7 +257,7 @@ export function duplicateExtrasRows(
   const entries = document.stashOutline ?? saved.map((row) => ({ rowId: row.id, kind: "row" as const, parentRowId: null, sectionId: null }));
   const selected = new Set<string>();
   const roots = command.rowIds.map((id) => entries.find((entry) => entry.rowId === id));
-  if (roots.some((entry) => !entry)) return refusal(document, "ROW_SELECTION_INVALID", "Select existing saved rows.");
+  if (roots.length === 0 || roots.some((entry) => !entry)) return refusal(document, "ROW_SELECTION_INVALID", "Select existing saved rows.");
   const parent = roots[0]!.parentRowId;
   const section = roots[0]!.sectionId;
   const siblings = entries.filter((entry) => entry.parentRowId === parent && entry.sectionId === section);
@@ -336,6 +342,14 @@ export function duplicateExtrasRows(
       return refusal(document, "EXTRAS_DUPLICATE_REVIEW_REQUIRED", "An internal anchor or slot edge cannot be resolved inside the selected branch.");
     }
     owned.forEach((ref) => ref.assign(mapping.get(ref.id)!));
+    for (const row of rows) {
+      if (row.type !== "narration" || !row.attachedFootage?.clip.payload.youtubePresentation) continue;
+      const slot = row.primaryVisualSequence?.slots[0];
+      if (slot?.kind !== "content" || slot.payload.kind !== "visual") {
+        return refusal(document, "EXTRAS_DUPLICATE_REVIEW_REQUIRED", "The presentation mirror cannot be rekeyed.");
+      }
+      slot.payload.youtubePresentation = structuredClone(row.attachedFootage.clip.payload.youtubePresentation);
+    }
     const working = structuredClone(document);
     working.activeDraft.blocks.splice(index, 0, ...rows);
     working.activeDraft.supportingItems.push(...items);

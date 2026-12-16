@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import {
-  findPrimaryResearchOwnerV2, parkAttachedFootageForSortingV2, presentAttachedFootageForSortingV2,
+  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, parkAttachedFootageForSortingV2, presentAttachedFootageForSortingV2,
   snapshotResearchCandidateV2, validateScriptDocumentV2,
 } from "@vera/contracts/authoring-v2";
 import { ResearchReadError, type ResearchCutTranscript, type ResearchCutTranscriptClock } from "@vera/contracts/research-clip-client";
@@ -117,6 +117,32 @@ export async function resolveResearchMedia(
   };
 }
 
+async function readCurrentLibraryPin(
+  research: AuthoringResearchAccess, config: ResearchMediaConfig | undefined,
+  timelineProjectId: string, researchProjectId: string, clipId: string, version: number, signal: AbortSignal,
+  unavailable: () => ResearchReadError,
+): Promise<ResearchClipSnapshotV2> {
+  signal.throwIfAborted();
+  await research.authorizeTimelineProject(timelineProjectId, "view_document");
+  if (!(await research.catalog.projects()).some(({ id }) => id.toLowerCase() === researchProjectId)) {
+    throw new ResearchReadError(403, "Research project access was refused.");
+  }
+  if (!config || config.projectId !== timelineProjectId) throw unavailable();
+  const candidate = await research.catalog.clip(researchProjectId, clipId);
+  let pin: ResearchClipSnapshotV2;
+  try {
+    pin = snapshotResearchCandidateV2(candidate);
+  } catch {
+    throw unavailable();
+  }
+  if (pin.researchProjectId.toLowerCase() !== researchProjectId || pin.clipId.toLowerCase() !== clipId) {
+    throw unavailable();
+  }
+  if (pin.clipVersion !== version) throw new ResearchReadError(409, "The logged clip changed.");
+  signal.throwIfAborted();
+  return pin;
+}
+
 /** Read the first frame of a current logged cut without a saved script occurrence. */
 export async function readResearchClipPicture(
   research: AuthoringResearchAccess, config: ResearchMediaConfig | undefined,
@@ -124,27 +150,8 @@ export async function readResearchClipPicture(
 ): Promise<Buffer> {
   const unavailable = () => new ResearchReadError(404, "Research clip picture unavailable.");
   const changed = () => new ResearchReadError(409, "The logged clip changed.");
-  const readCurrent = async () => {
-    signal.throwIfAborted();
-    await research.authorizeTimelineProject(timelineProjectId, "view_document");
-    if (!(await research.catalog.projects()).some(({ id }) => id.toLowerCase() === researchProjectId)) {
-      throw new ResearchReadError(403, "Research project access was refused.");
-    }
-    if (!config || config.projectId !== timelineProjectId) throw unavailable();
-    const candidate = await research.catalog.clip(researchProjectId, clipId);
-    let pin: ResearchClipSnapshotV2;
-    try {
-      pin = snapshotResearchCandidateV2(candidate);
-    } catch {
-      throw unavailable();
-    }
-    if (pin.researchProjectId.toLowerCase() !== researchProjectId || pin.clipId.toLowerCase() !== clipId) {
-      throw unavailable();
-    }
-    if (pin.clipVersion !== version) throw changed();
-    signal.throwIfAborted();
-    return pin;
-  };
+  const readCurrent = () => readCurrentLibraryPin(research, config, timelineProjectId,
+    researchProjectId, clipId, version, signal, unavailable);
   const pin = await readCurrent();
   if (!config) throw unavailable();
   // The worker builds an ephemeral binding; neither identifier belongs to a saved row.
@@ -171,6 +178,92 @@ export async function readResearchClipPicture(
   if (!isDeepStrictEqual(pin, await readCurrent())) throw changed();
   signal.throwIfAborted();
   return png;
+}
+
+/** Unplaced Library playback: media identity and bounds come from the current catalog and verified cut. */
+export async function handleResearchLibraryMedia(
+  request: Request, research: AuthoringResearchAccess, config: ResearchMediaConfig | undefined,
+): Promise<Response> {
+  const input: unknown = await request.json().catch(() => null);
+  const headers = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+    "Cross-Origin-Resource-Policy": "same-origin" };
+  const reply = (status: number, body: unknown) => Response.json(body, { status, headers });
+  if (!input || typeof input !== "object" || Array.isArray(input)) return reply(400, { error: "invalid_request" });
+  const value = input as Record<string, unknown>;
+  const { timelineProjectId, researchProjectId, clipId, clipVersion, action } = value;
+  const keys = ["timelineProjectId", "researchProjectId", "clipId", "clipVersion", "action",
+    ...(action === "frame" ? ["frame"] : action === "preview" ? ["startFrame", "endFrame"] : [])];
+  if (Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key)) ||
+      typeof timelineProjectId !== "string" || !uuid.test(timelineProjectId) ||
+      typeof researchProjectId !== "string" || !uuid.test(researchProjectId) ||
+      typeof clipId !== "string" || !uuid.test(clipId) ||
+      typeof clipVersion !== "number" || !Number.isSafeInteger(clipVersion) || clipVersion < 1 ||
+      (action !== "describe" && action !== "frame" && action !== "preview") ||
+      (action === "frame" && !Number.isSafeInteger(value.frame)) ||
+      (action === "preview" && (!Number.isSafeInteger(value.startFrame) || !Number.isSafeInteger(value.endFrame)))) {
+    return reply(400, { error: "invalid_request" });
+  }
+  const signal = request.signal;
+  const unavailable = () => new ResearchReadError(404, "Research Library media unavailable.");
+  const readCurrent = () => readCurrentLibraryPin(research, config, timelineProjectId,
+    researchProjectId, clipId, clipVersion, signal, unavailable);
+  try {
+    const pin = await readCurrent();
+    if (!config) throw unavailable();
+    const rowId = randomUUID();
+    const payloadId = randomUUID();
+    const verified = await resolveResearchMedia(config, pin, rowId, payloadId, false, action === "describe", signal);
+    const { binding, sourceFrameMap } = verified;
+    const rate = sourceFrameMap?.decodedPackageFrameRate;
+    if (!binding || binding.clipId !== pin.clipId || binding.clipVersion !== pin.clipVersion ||
+        typeof binding.mediaReferenceId !== "string" || !uuid.test(binding.mediaReferenceId) ||
+        binding.loggedStartFrame !== 0 || !Number.isSafeInteger(binding.loggedEndFrame) ||
+        binding.loggedEndFrame < 1 || sourceFrameMap?.decodedPackageFrameCount !== binding.loggedEndFrame ||
+        !rate || !Number.isSafeInteger(rate.numerator) || rate.numerator <= 0 ||
+        !Number.isSafeInteger(rate.denominator) || rate.denominator <= 0) {
+      return reply(422, { error: "research_library_media_unavailable" });
+    }
+    signal.throwIfAborted();
+    let bytes: Buffer | undefined;
+    let transcriptTiming: ResearchCutTranscript | null | undefined = null;
+    if (action === "describe") {
+      if (verified.transcriptClock) {
+        transcriptTiming = await research.catalog.matchedCutTranscript?.(pin, verified.transcriptClock, signal).catch(() => null);
+      }
+    } else {
+      const startFrame = Number(action === "frame" ? value.frame : value.startFrame);
+      const endFrame = action === "frame" ? startFrame + 1 : Number(value.endFrame);
+      if (startFrame < 0 || endFrame <= startFrame || endFrame > binding.loggedEndFrame) {
+        return reply(422, { error: "research_library_media_range_invalid" });
+      }
+      bytes = await runResearchMediaWorker(config, {
+        action: action === "frame" ? "library_frame" : "library_preview", pin, rowId, payloadId, binding, startFrame, endFrame,
+      }, undefined, signal);
+      const valid = action === "frame"
+        ? bytes.length > 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+        : bytes.length > 12 && bytes.toString("ascii", 4, 8) === "ftyp";
+      if (!valid) return reply(422, { error: "research_library_media_unavailable" });
+    }
+    if (!isDeepStrictEqual(pin, await readCurrent())) throw new ResearchReadError(409, "The logged clip changed.");
+    signal.throwIfAborted();
+    if (bytes) return new Response(new Uint8Array(bytes), { headers: { ...headers,
+      "X-VERA-Library-Cut": binding.mediaReferenceId,
+      "Content-Type": action === "frame" ? "image/png" : "video/mp4" } });
+    return reply(200, {
+      clipId, clipVersion, mediaReferenceId: binding.mediaReferenceId, totalFrames: binding.loggedEndFrame,
+      frameRate: { numerator: rate.numerator, denominator: rate.denominator },
+      transcriptTiming: transcriptTiming ? { precision: transcriptTiming.precision, entries: transcriptTiming.entries } : null,
+    });
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof ProjectAuthError || error instanceof ResearchReadError) {
+      const status = [401, 403].includes(error.status) ? 403 : [404, 409].includes(error.status) ? error.status : 503;
+      return reply(status, { error: status === 403 ? "research_project_forbidden" :
+        status === 409 ? "research_clip_changed" : "research_library_media_unavailable" });
+    }
+    const code = typeof error === "object" && error && "code" in error ? error.code : undefined;
+    return reply(code === 3 ? 404 : code === 5 ? 403 : 422, { error: "research_library_media_unavailable" });
+  }
 }
 
 function target(document: ScriptDocumentV2, selector: string, id: string) {
@@ -244,7 +337,7 @@ function target(document: ScriptDocumentV2, selector: string, id: string) {
 }
 
 function describePresentationTiming(
-  owner: NonNullable<ReturnType<typeof target>>,
+  owner: Pick<NonNullable<ReturnType<typeof target>>, "binding" | "range" | "narrated" | "audioPolicy" | "independentDuration">,
   verified: Awaited<ReturnType<typeof resolveResearchMedia>>,
   transcript: ResearchCutTranscript | null | undefined,
 ): ResearchPresentationTiming {
@@ -269,6 +362,41 @@ function describePresentationTiming(
   } catch {
     return { status: "unavailable", reason: "invalid_range" };
   }
+}
+
+/** Resolve source-clock evidence from the exact saved owner; never accept
+ * browser-supplied timing, materialize media, or select another spoken track. */
+export async function readYouTubePresentationTiming(
+  research: AuthoringResearchAccess, config: ResearchMediaConfig,
+  document: ScriptDocumentV2, rowId: string, payloadId: string, signal: AbortSignal,
+): Promise<ResearchPresentationTiming> {
+  const owner = findYouTubePresentationOwnerV2(document, rowId, payloadId);
+  if (!owner?.frameBinding || !owner.selectedSourceRange || config.projectId !== document.projectId) {
+    return { status: "unavailable", reason: "unbound_range" };
+  }
+  const { researchClip: pin, frameBinding: binding, selectedSourceRange: range } = owner;
+  const authorize = async () => {
+    await research.authorizeTimelineProject(document.projectId, "edit_document");
+    if (!(await research.catalog.projects()).some(project => project.id.toLowerCase() === pin.researchProjectId.toLowerCase())) {
+      throw new ResearchReadError(403, "Research project access was refused.");
+    }
+    if (!isDeepStrictEqual(snapshotResearchCandidateV2(await research.catalog.clip(pin.researchProjectId, pin.clipId)), pin)) {
+      throw new ResearchReadError(409, "The logged clip changed.");
+    }
+  };
+  await authorize();
+  const verified = await resolveResearchMedia(config, pin, rowId, payloadId, false, true, signal);
+  if (!isDeepStrictEqual(binding, verified.binding)) throw new ResearchReadError(409, "The verified binding changed.");
+  const transcript = verified.transcriptClock ?
+    await research.catalog.matchedCutTranscript?.(pin, verified.transcriptClock, signal) : null;
+  await authorize();
+  signal.throwIfAborted();
+  const wordless = owner.row.type === "visual_only" ?
+    [owner.row, ...(owner.row.additionalVisuals ?? [])].find(visual => visual.payload.payloadId === payloadId) : undefined;
+  return describePresentationTiming({
+    binding, range, narrated: owner.row.type === "narration", audioPolicy: owner.payload.audioPolicy,
+    independentDuration: !!(wordless?.visualOnlyTiming.placementDuration || wordless?.visualOnlyTiming.matchAudioDuration),
+  }, verified, transcript);
 }
 
 type SavedHead = { revision: number; digest: string; document: ScriptDocumentV2 };

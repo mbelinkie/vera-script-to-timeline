@@ -78,11 +78,18 @@ async function assertPresentation(header, viewport, expected) {
   assert.doesNotMatch(await header.textContent(), /Alex Rivera|alex@harborlights|Jonah edited|Timeline project|Script to Timeline|\bMembers\b|\d+ members?\b/);
 }
 
-async function assertInertControls(header) {
+async function assertInertControls(header, liveGear = false) {
   assert.equal(await header.locator("a").count(), 3);
   assert.equal(await header.locator("button").count(), 4);
-  // Report a problem is live (#1138); every other control stays inert.
-  for (const control of await header.locator("a,button:not([data-report])").all()) {
+  // Only the live Report and project Highlight appearance gear are interactive.
+  if (liveGear) {
+    const gear = header.locator("[data-gear]");
+    assert.equal(await gear.getAttribute("aria-disabled"), null);
+    assert.equal(await gear.getAttribute("aria-expanded"), "false");
+    assert.equal(await gear.getAttribute("aria-controls"), "highlight-appearance-dialog");
+  }
+  const selector = liveGear ? "a,button:not([data-report]):not([data-gear])" : "a,button:not([data-report])";
+  for (const control of await header.locator(selector).all()) {
     assert.equal(await control.getAttribute("aria-disabled"), "true");
     for (const attr of ["href", "aria-controls", "aria-describedby", "onclick"]) {
       assert.equal(await control.getAttribute(attr), null);
@@ -119,8 +126,8 @@ export default {
     assert.ok(roster.members.length > 0);
     assert.equal(receipt.headerContext.memberCount, roster.members.length);
     const before = requests.length;
-    await assertInertControls(header);
-    assert.equal(requests.length, before, "live controls make no requests");
+    await assertInertControls(header, true);
+    assert.equal(requests.length, before, "inert controls make no requests");
     assert.equal(next.url(), url);
     assert.equal(await header.count(), 1);
   },
@@ -167,7 +174,7 @@ export default {
         const box = await header.boundingBox();
         assert.ok(box && box.width > 0 && box.height > 0);
         const before = requests.length;
-        await assertInertControls(header);
+        await assertInertControls(header, state === "role-producer");
         assert.equal(next.url(), url);
         assert.equal(requests.length, before, "synthetic state controls make no requests");
         // Remove the test-induced focus from the inert button. The
