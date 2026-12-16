@@ -3,7 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { chromium, type Page, type Request } from "playwright";
 import { expect, it } from "vitest";
 import { ProjectCommentService } from "@vera/project-documents";
-import { accountFixture } from "./account-fixture.js";
+import { accountFixture, isPresenceTicket } from "./account-fixture.js";
 
 const lines = async (locator: { innerText(): Promise<string> }) => (await locator.innerText()).split("\n").filter(Boolean);
 
@@ -76,7 +76,7 @@ async function replyLoop(fault?: "failed" | "rejected") {
       }>();
       page.on("pageerror", error => errors.push(error.message));
       page.on("request", request => {
-        if (request.method() !== "GET") writes.push({ method: request.method(), url: request.url(), body: request.postDataJSON() });
+        if (request.method() !== "GET" && !isPresenceTicket(request, h, "owner")) writes.push({ method: request.method(), url: request.url(), body: request.postDataJSON() });
         const path = new URL(request.url()).pathname;
         if (path !== commentPath && path !== commentPath + "/operations") return;
         trace.set(request, { sequence: trace.size + 1, method: request.method(),
@@ -96,7 +96,7 @@ async function replyLoop(fault?: "failed" | "rejected") {
         const event = trace.get(request);
         if (event) event.failure = request.failure()?.errorText ?? "request failed";
       });
-      await page.goto(h.origin + "/next/?project=" + h.projectId + "&z11-state=comments");
+      await page.goto(h.origin + "/next/?project=" + h.projectId + "&panel=comments");
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       const panel = page.locator("[data-z45-comments-panel]");
       const item = panel.locator(`[data-cmt-item="${text}"]`);
@@ -297,7 +297,7 @@ async function withDiscussion(run: (page: Page,
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
       await page.context().addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
         url: h.origin, httpOnly: true, sameSite: "Strict" }]);
-      await page.goto(h.origin + "/next/?project=" + h.projectId + "&z11-state=comments");
+      await page.goto(h.origin + "/next/?project=" + h.projectId + "&panel=comments");
       await page.locator(`[data-cmt-item="${threadId}"]`).click();
       await run(page, async (expectedCommentRevision, body) => {
         await service.applyOperation(h.projectId, h.actors.owner!, {

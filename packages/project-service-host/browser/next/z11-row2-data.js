@@ -1,13 +1,23 @@
-// Row-two design preview only. Never use this state as an authorization role.
+// Captured row-two templates. The live selection below follows the saved role and sidebar.
 export const row2States = Object.freeze(["default", "role-producer", "role-viewer", "stash", "comments"]);
 export function row2State(value) {
   return row2States.includes(value) ? value : "default";
 }
 
-// Viewer chrome follows only the real role; the preview switch can't select it.
+// Only the real sidebar panels can be selected by address. Role templates are
+// never URL-selectable, and the Viewer keeps the existing Library-only surface.
+export function sidebarPanel(params) {
+  const requested = params?.get("panel");
+  return requested === "stash" || requested === "comments" ? requested : "library";
+}
+
 export function row2Selected(role, requested) {
   if (role === "viewer") return "role-viewer";
-  return requested === "role-viewer" ? "default" : row2State(requested);
+  if (role === "producer" || role === "editor") {
+    if (requested === "stash" || requested === "comments") return requested;
+    if (role === "producer") return "role-producer";
+  }
+  return "default";
 }
 
 // The locked stCount counts saved rows individually (including group members),
@@ -70,8 +80,9 @@ export function row2Counts(savedProject, quotes = null, hiddenLibraryCounts = un
 // The address that opens a sidebar tab: the same project, that tab's state.
 export function tabAddress(href, tab) {
   const url = new URL(href);
-  if (tab === "library") url.searchParams.delete("z11-state");
-  else url.searchParams.set("z11-state", tab);
+  if (tab === "library") url.searchParams.delete("panel");
+  else if (tab === "stash" || tab === "comments") url.searchParams.set("panel", tab);
+  else throw new RangeError("Unknown sidebar tab: " + tab);
   return url.href;
 }
 

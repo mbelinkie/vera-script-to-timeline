@@ -2396,9 +2396,9 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "[data-df-lift=\"z11-row2-default\"]"
+        "selector": "#next-z11-row2 > [data-topline2]"
       },
-      "note": "Full locked second header row including panel tabs; read-only draft. Seeded /next/ launcher not yet supported by unchanged gate."
+      "note": "Normal Library landing of the real enrolled Producer (or Editor if enrolled); role-derived template verified. Producer and Editor generated templates are equivalent; not a synthetic Editor session. Pending exact current comparisons at both sizes (#1657)."
     },
     {
       "id": "s03.dfz-z11-header-row2.role-producer",
@@ -2422,7 +2422,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "[data-df-lift=\"z11-row2-role-producer\"]"
       },
-      "note": "Full locked second header row including panel tabs; read-only draft. Seeded /next/ launcher not yet supported by unchanged gate."
+      "note": "Real Producer receipt and Library landing; no role query override. Pending exact current comparisons at both sizes (#1657)."
     },
     {
       "id": "s03.dfz-z11-header-row2.role-viewer",
@@ -2470,7 +2470,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "[data-df-lift=\"z11-row2-stash\"]"
       },
-      "note": "Full locked second header row including panel tabs; read-only draft. Seeded /next/ launcher not yet supported by unchanged gate."
+      "note": "Real Stash sidebar via panel=stash and an authorized editing receipt. Pending exact current comparisons at both sizes (#1657)."
     },
     {
       "id": "s03.dfz-z11-header-row2.comments",
@@ -2494,7 +2494,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "[data-df-lift=\"z11-row2-comments\"]"
       },
-      "note": "Full locked second header row including panel tabs; read-only draft. Seeded /next/ launcher not yet supported by unchanged gate."
+      "note": "Real Comments sidebar via panel=comments and an authorized editing receipt. Pending exact current comparisons at both sizes (#1657)."
     },
     {
       "id": "s03.dfz-z10.header-row1.default",
@@ -3261,7 +3261,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
-      "note": "Full representative saved prose, including camera/cutaway/return. Pending on the Producer (#1142): saved spacing is kept (pre-wrap, r36 collapses it), and whether DF-22's accepted visible estimated-start bracket and inert bracket marks also apply here, where the bracket moves every line after it and makes the paragraph 387x209 instead of r36's 387x183 at 1024x768."
+      "note": "Full representative saved prose, including camera/cutaway/return. Producer approved saved spacing (pre-wrap rather than collapsed whitespace) and visible estimated-start/inert bracket marks (#1591, #1657; proposal #1142). Exact compact size pair recorded from main CI 49737914501; no pixel or structure waiver. Pending exact candidate evidence at both sizes before locking."
     },
     {
       "id": "s03.dfz-z21-prose.text-small",
@@ -3285,7 +3285,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
-      "note": "Full representative saved prose, including camera/cutaway/return. Pending on the Producer (#1142): saved spacing is kept (pre-wrap, r36 collapses it), and whether DF-22's accepted visible estimated-start bracket and inert bracket marks also apply here, where the bracket moves every line after it and makes the paragraph 387x209 instead of r36's 387x183 at 1024x768."
+      "note": "Full representative saved prose, including camera/cutaway/return. Producer approved saved spacing (pre-wrap rather than collapsed whitespace) and visible estimated-start/inert bracket marks (#1591, #1657; proposal #1142). Main CI 49737914501 measures different small-text geometry at both sizes (502×157 vs 511×104; 387×183 vs 394×125); no size, pixel or structure waiver. Pending exact candidate evidence at both sizes before locking."
     },
     {
       "id": "s03.dfz-z21-prose.thumbs-off",
@@ -3309,7 +3309,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#next-narration [data-prose=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
-      "note": "Full representative saved prose, including camera/cutaway/return. Pending on the Producer (#1142): saved spacing is kept (pre-wrap, r36 collapses it), and whether DF-22's accepted visible estimated-start bracket and inert bracket marks also apply here, where the bracket moves every line after it and makes the paragraph 387x209 instead of r36's 387x183 at 1024x768."
+      "note": "Full representative saved prose, including camera/cutaway/return. Producer approved saved spacing (pre-wrap rather than collapsed whitespace) and visible estimated-start/inert bracket marks (#1591, #1657; proposal #1142). Exact compact size pair recorded from main CI 49737914501; no pixel or structure waiver. Pending exact candidate evidence at both sizes before locking."
     },
     {
       "id": "s03.dfz-z21-prose.role-viewer",
@@ -4393,7 +4393,7 @@
         "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"575\"][data-z31-repeat-count=\"1\"]",
         "setup": [{"action": "click", "viewport": "1024x768", "target": {"selector": "#z20-script > [data-z20-kind=\"heading\"]:first-of-type [data-secmore]"}}, {"action": "focus", "target": {"selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"575\"][data-z31-repeat-count=\"1\"]"}}]
       },
-      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence. Design comment chrome has no authorized count in the current next receipt; compare the actual unmodified saved card."
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence. Measure the signed-in saved card thread count. Pending: Linux CI 49732931329 shows residual duration-label structure differences; #1662 records only the measured authorized marker, thumbnail, saved excerpt and page-phase text exceptions."
     },
     {
       "id": "s03.dfz-z31-k2.default",
@@ -4438,7 +4438,7 @@
         "selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"527\"][data-z31-repeat-count=\"1\"]",
         "setup": [{"action": "click", "viewport": "1024x768", "target": {"selector": "#z20-script > [data-z20-kind=\"heading\"]:first-of-type [data-secmore]"}}, {"action": "focus", "target": {"selector": "#z20-script > [data-z20-kind=\"row\"] > [data-z20-mount=\"right\"] > [data-z31-footage][data-z31-kind=\"visual_only\"][data-z31-start-frame=\"0\"][data-z31-end-frame=\"527\"][data-z31-repeat-count=\"1\"]"}}]
       },
-      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence. Design comment chrome has no authorized count in the current next receipt; compare the actual unmodified saved card."
+      "note": "Whole saved footage card; selector uses reproducible saved row or selected range and repeat ordinal because inserted UUIDs change on each seed. Seed acceptance checks the match against the live canonical occurrence. Measure the signed-in saved card thread count. Pending: Linux CI 49732931329 shows residual duration-label structure differences; #1662 records only the measured authorized marker, thumbnail, saved excerpt and page-phase text exceptions."
     },
     {
       "id": "s03.dfz-z31-fpr1.default",

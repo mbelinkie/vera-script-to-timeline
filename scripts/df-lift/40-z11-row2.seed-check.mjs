@@ -5,8 +5,9 @@ import path from "node:path";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 import { screenshotRegion } from "../visual-fidelity-capture.mjs";
 import { assertReceipt, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
+import { withMeasurementState } from "./measure-region.mjs";
 import { savedStashCount } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
-import { isZ11Viewer } from "./z11-row2.measure-state.mjs";
+import { isZ11Viewer, stateHook } from "./z11-row2.measure-state.mjs";
 
 const row2States = ["default", "role-producer", "role-viewer", "stash", "comments"];
 const row2Selector = "#next-z11-row2 > [data-topline2]";
@@ -23,7 +24,9 @@ async function assertRow2(page, state, viewport) {
   await row.waitFor();
   assert.equal(await row.count(), 1);
   assert.equal(await row.getAttribute("data-df-variant"), viewport);
-  assert.equal(await row.getAttribute("data-df-lift"), "z11-row2-" + state);
+  const role = await page.evaluate(async () => (await import("/next/app.js")).currentProject()?.headerContext?.role);
+  assert.equal(role, "producer", "real enrolled Producer");
+  assert.equal(await row.getAttribute("data-df-lift"), "z11-row2-" + (state === "default" ? "role-producer" : state));
   // Real counts: the saved Stash outline and the Library's quote and footage catalogs.
   assert.equal(await row.locator("[data-stash-btn] span").last().innerText(), "8");
   assert.match(await row.locator("[data-stash-btn]").getAttribute("aria-label"), /^Stash, 8 items\. /);
@@ -98,8 +101,8 @@ async function assertTabs(page, url, frame) {
   await page.goto(url);
   await page.locator(frame + '[data-state="ready"]').waitFor();
   for (const [marker, tab] of [["data-stash-btn", "stash"], ["data-cmt-view-btn", "comments"], ["data-foot-btn", "library"]]) {
-    await Promise.all([page.waitForURL((next) => tab === "library" ? !next.searchParams.has("z11-state") :
-      next.searchParams.get("z11-state") === tab), page.locator(row2Selector + " [" + marker + "]").click()]);
+    await Promise.all([page.waitForURL((next) => tab === "library" ? !next.searchParams.has("panel") :
+      next.searchParams.get("panel") === tab), page.locator(row2Selector + " [" + marker + "]").click()]);
     await page.locator(frame + '[data-state="ready"]').waitFor();
     assert.equal(new URL(page.url()).searchParams.get("project"), new URL(url).searchParams.get("project"));
     assert.equal(await page.locator(row2Selector + " [" + marker + "]").getAttribute("aria-pressed"), "true");
@@ -114,15 +117,19 @@ export default {
     assert.equal(next.url(), url);
   },
   async afterAllViewports({ next, inputs, url, requests, saved, origin, browser, server, staged, evidence, frame, viewer, projectId, readSaved }) {
-    // Every lifted state is an explicitly selected presentation, never
-    // a permission. Use the same real enrolled browser and saved receipt.
+    // Use the same real enrolled Producer and saved receipt. Default and
+    // role-producer are both the normal Library landing; no role override.
     // Viewer chrome needs a real viewer session; the seeded one is a producer.
     for (const state of row2States.filter((name) => name !== "role-viewer")) {
       const rowRegion = inputs.regions.regions.find((item) =>
         item.id === "s03.dfz-z11-header-row2." + state);
       assert.ok(rowRegion);
-      assert.equal(rowRegion.status, "pending");
-      const stateUrl = url + "&z11-state=" + state;
+      assert.ok(["pending", "locked"].includes(rowRegion.status));
+      const plan = stateHook.plan(rowRegion, { role: "producer" });
+      assert.ok(plan, state);
+      const address = new URL(url);
+      for (const [key, value] of Object.entries(plan.query)) address.searchParams.set(key, value);
+      const stateUrl = address.href;
       for (const [viewport, { width, height }] of Object.entries(VIEWPORTS)) {
         await next.setViewportSize({ width, height });
         requests.length = 0;
@@ -146,8 +153,8 @@ export default {
         assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
         assert.equal(await next.locator(rowRegion.app.selector).count(), 1);
         // Use the exact manifest crop, state setup, and existing unmasked comparators.
-        const result = await measureReference({ browser, server, inputs, staged,
-          page: next, region: rowRegion, viewport });
+        const result = await withMeasurementState(plan, { page: next, viewport }, () => measureReference({ browser, server, inputs, staged,
+          page: next, region: rowRegion, viewport, fixture: plan.label }));
         // Retain the strict consecutive-paint assertion in addition to shared settling.
         await next.evaluate(() => document.fonts.ready);
         const appFirst = await screenshotRegion(next, rowRegion.app.selector);
@@ -157,8 +164,8 @@ export default {
         console.log("Seeded Z11 regional measurement:", JSON.stringify(result));
       }
     }
-    for (const state of ["administrator", "role-viewer"]) {
-      await next.goto(url + "&z11-state=" + state);
+    for (const query of ["panel=administrator", "panel=role-viewer", "z11-state=stash", "z11-state=role-viewer", "z11-state=role-producer", "role=viewer"]) {
+      await next.goto(url + "&" + query);
       await next.locator(frame + '[data-state="ready"]').waitFor();
       await assertRow2(next, "default", Object.keys(VIEWPORTS).at(-1));
     }
@@ -264,7 +271,10 @@ export default {
           await page.mouse.move(0, 0);
           await verify();
           assert.deepEqual(await snapshot(), before);
-          const result = await measureReference({ browser, server, inputs, staged, page, region, viewport });
+          const plan = stateHook.plan(region, { role: "viewer" });
+          assert.ok(plan);
+          const result = await withMeasurementState(plan, { page, viewport }, () =>
+            measureReference({ browser, server, inputs, staged, page, region, viewport, fixture: plan.label }));
           await verify();
           assert.deepEqual(await snapshot(), before, "Viewer capture leaves the session unchanged");
           assert.deepEqual(await readSaved(), saved, "Viewer leaves the producer's saved receipt unchanged");
@@ -282,8 +292,8 @@ export default {
     assert.equal(await denied.locator("[data-topline2]").count(), 0);
   },
   async deniedVariants({ denied, url, frame, assertDenied }) {
-    for (const state of row2States) {
-      await denied.goto(url + "&z11-state=" + state);
+    for (const query of ["panel=stash", "panel=comments", "panel=role-producer", "panel=role-viewer", "z11-state=role-producer"]) {
+      await denied.goto(url + "&" + query);
       await denied.locator(frame + '[data-state="error"]').waitFor();
       await assertDenied(denied);
     }
