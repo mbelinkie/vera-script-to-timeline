@@ -170,3 +170,52 @@ test("region reads only authorized exact-head card thread counts and loads the m
   assert.equal(reads, 1);
   assert.equal(region.styleStates(context)[1].name, "z31-footage-wordless");
 });
+
+test("authorized receipt marker matrix excludes narrated threads at every count", async () => {
+  Object.assign(dom, { addEventListener() {}, removeEventListener() {} });
+  for (const count of [0, 1, 2, 3]) {
+    for (const role of ["producer", "viewer"]) {
+      const { root, saved, mounts } = fixture();
+      const head = { projectId: "project", revision: 4, document: saved };
+      const thread = (id, blockId, cardId) => ({
+        id, resolved: false,
+        attachment: { status: "attached", anchor: { kind: "card", blockId, cardId }, tokens: [] },
+      });
+      const raw = {
+        projectId: head.projectId, documentRevision: head.revision, commentRevision: 7,
+        threads: [
+          thread("narrated", "a", "slot"),
+          ...Array.from({ length: count }, (_, i) => thread("standalone-" + i, "b", "p-b")),
+        ],
+      };
+      const ctx = { savedProject: { head, headerContext: { role, mode: "account" } } };
+      await region.read(ctx, async path => {
+        assert.equal(path, "/authoring/projects/project/comments");
+        return { ok: true, json: async () => raw };
+      }, new Map());
+
+      const prefix = role === "viewer" ? "z31-footage-viewer-" : "z31-footage-";
+      assert.deepEqual(region.styleStates(ctx).map(t => t.name), [
+        prefix + "narrated", prefix + (count ? "wordless-comment" : "wordless"),
+      ]);
+
+      const disposals = [];
+      try {
+        region.mount({ ...ctx, requireSlot: () => root, viewport: () => "1280x800",
+          defer: f => disposals.push(f), onResize() {} });
+        assert.equal(mounts[0].right.querySelector("[data-cmt-marker]"), null);
+        const marker = mounts[1].right.querySelector("[data-cmt-marker]");
+        if (!count) {
+          assert.equal(marker, null);
+        } else {
+          assert.equal(marker.textContent, "❝ " + count);
+          assert.equal(marker.getAttribute("aria-label"),
+            "Visual · <saved> & literal. " + count +
+            (count === 1 ? " comment." : " comments.") + " Opens in the Comments sidebar.");
+        }
+      } finally {
+        disposals.reverse().forEach(f => f());
+      }
+    }
+  }
+});

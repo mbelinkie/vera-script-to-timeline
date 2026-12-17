@@ -288,9 +288,9 @@ test("Z40 only mounts within an authorized saved project and respects the real s
     assert.equal(shouldMountLibrary(ctx(role, "z11-state=stash")), true, "obsolete preview is ignored");
     assert.equal(shouldMountLibrary(ctx(role, "panel=role-viewer")), true);
   }
-  for (const panel of ["stash", "comments"]) {
-    assert.equal(shouldMountLibrary(ctx("viewer", "panel=" + panel)), true);
-  }
+  // A Viewer keeps the Library for the Stash but may open Comments (DF-58).
+  assert.equal(shouldMountLibrary(ctx("viewer", "panel=stash")), true);
+  assert.equal(shouldMountLibrary(ctx("viewer", "panel=comments")), false);
 });
 
 test("only proven Library-wide empty hides filter chrome and both retained slots, including after resize", () => {
