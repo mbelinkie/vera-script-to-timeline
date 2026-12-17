@@ -187,7 +187,8 @@ async function pickDuringSave(next, row, trigger, head, { dismiss, fail = false 
     puts.push(route.request().postDataJSON());
     if (puts.length === 1) {
       await gate;
-      if (fail) return route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+      // A 5xx schedules an automatic retry that can race the blur remount assertions.
+      if (fail) return route.fulfill({ status: 400, contentType: "application/json", body: "{}" });
     }
     return route.continue();
   };
