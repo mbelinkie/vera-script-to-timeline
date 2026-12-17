@@ -55,6 +55,15 @@ it.each([false, true])("names real host history authors without an override (loc
     for (const who of ["editor", "viewer", "outsider"]) expect((await get("/members", who)).status).toBe(403);
     expect((await get("/history", "outsider")).status).toBe(403);
     expect((await get("/history", "owner", randomUUID())).status).toBe(403);
+    // A named former editor retains their own attribution when demoted to Viewer,
+    // but the confidential roster remains forbidden.
+    await h.auth.changeMembership(h.projectId, owner, editor.principalId, "viewer");
+    const demoted = await get("/history", "editor");
+    expect(demoted.status).toBe(200);
+    expect((await demoted.json() as DocumentHistoryPage).revisions[0]).toMatchObject({
+      actorId: editor.principalId, actorDisplayName: "Editor Example", digest: saved.digest,
+    });
+    expect((await get("/members", "editor")).status).toBe(403);
     await h.auth.changeMembership(h.projectId, owner, editor.principalId, null);
     expect((await get("/history", "editor")).status).toBe(403);
     const after = await get("/history", "viewer");
