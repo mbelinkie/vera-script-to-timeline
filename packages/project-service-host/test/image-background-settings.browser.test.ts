@@ -52,17 +52,41 @@ it("real project gear saves and reads back only the background key, recovers con
         const capture = async (name: string, target = card) => {
           await target.scrollIntoViewIfNeeded();
           expect(await target.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+          const bounds = await target.boundingBox();
+          expect(bounds).not.toBeNull();
+          expect(bounds!.x).toBeGreaterThanOrEqual(0);
+          expect(bounds!.y).toBeGreaterThanOrEqual(0);
+          expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(size.width);
+          expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(size.height);
+          console.log("background card", size.width, size.height, name, JSON.stringify(bounds));
           if (evidence) await target.screenshot({ path: join(evidence, `background-${size.width}x${size.height}-${name}.png`) });
         };
         expect(await black.isChecked()).toBe(true);
         expect(await swatch.isDisabled()).toBe(true);
         expect(await page.locator('[data-sub="wot"]').count()).toBe(1);
         await capture("default");
-        await blur.check(); await saved();
+        // Hold the actual write request to demonstrate that the pending state cannot say Saved.
+        let releaseWrite!: () => void;
+        const heldWrite = new Promise<void>(resolve => { releaseWrite = resolve; });
+        await page.route(h.origin + path, async route => {
+          if (route.request().method() === "PATCH") await heldWrite;
+          await route.continue();
+        });
+        try {
+          await blur.check();
+          await expect.poll(() => card.getAttribute("data-phase")).toBe("saving");
+          expect(await card.locator('[data-ps-saved="bg"]').count()).toBe(0);
+          expect(await black.isDisabled()).toBe(true);
+          expect((await read()).effective.imageBackground).toEqual({ mode: "black" });
+          await capture("saving");
+        } finally { releaseWrite(); }
+        await saved();
+        await page.unroute(h.origin + path);
         expect((await read()).effective.imageBackground).toEqual({ mode: "blurred_copy" });
         await capture("blurred");
         await solid.check(); await saved();
         expect(await swatch.inputValue()).toBe("#2f353e");
+        await capture("saved");
         await swatch.fill("#123abc"); await saved();
         expect((await read()).settings?.imageBackground).toEqual({ mode: "solid", color: "#123abc" });
         await capture("solid");
@@ -88,6 +112,14 @@ it("real project gear saves and reads back only the background key, recovers con
         expect(await card.locator('[data-ps-conflict="bg"]').innerText()).toContain("Current: Black (default)");
         expect((await read()).effective.imageBackground).toEqual({ mode: "black" });
         await capture("conflict");
+        const conflictRevision = (await read()).settingsRevision;
+        await card.locator('[data-ps-keep="bg"]').click();
+        await expect.poll(() => card.getAttribute("data-phase")).toBe("ready");
+        expect(await black.isChecked()).toBe(true);
+        expect((await read()).settingsRevision).toBe(conflictRevision);
+        expect((await patch({ mode: "solid", color: "#123abc" })).ok).toBe(true);
+        await blur.click();
+        await card.locator('[data-ps-conflict="bg"]').waitFor({ state: "visible" });
         await card.locator('[data-ps-reapply="bg"]').click(); await saved();
         expect((await read()).effective.imageBackground).toEqual({ mode: "blurred_copy" });
 

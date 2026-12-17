@@ -31,12 +31,6 @@
         "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]",
         "setup": [
           {
-            "action": "click",
-            "target": {
-              "selector": "[data-gear]"
-            }
-          },
-          {
             "action": "reveal",
             "target": {
               "selector": "#highlight-appearance-dialog [data-sub=\"bg\"]"
