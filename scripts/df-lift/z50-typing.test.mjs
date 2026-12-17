@@ -2,6 +2,43 @@ import { setImmediate } from "node:timers";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createEdits, mountUndoKeys, mountWritingInput, writingIntent, replayText, inputRange } from "../../packages/project-service-host/browser/next/z50-typing.js";
+import { renderUndoMenu } from "../../packages/project-service-host/browser/next/z50-undo-menu.js";
+
+const menuDom = {
+  createTextNode: text => ({ text }),
+  createElementNS: (_namespace, tag) => ({
+    tag, attrs: {}, children: [],
+    setAttribute(key, value) { this.attrs[key] = value; },
+    append(...nodes) { this.children.push(...nodes); },
+  }),
+};
+const menuText = node => node.text ?? node.children.map(menuText).join("");
+
+for (const viewport of ["1280x800", "1024x768"]) {
+  test(`Undo menu shows only this session's six steps, newest first (${viewport})`, () => {
+    const labels = Object.freeze(["Select Footage", "Convert cutaway to sequential", "Add visual",
+      "Reorder visuals", "Trim Ferry wake", "Set clip sound"]);
+    const menu = renderUndoMenu(menuDom, viewport, labels);
+    assert.equal(menu.attrs.role, "menu");
+    assert.equal(menu.attrs["aria-label"], "Recent actions, newest first");
+    assert.deepEqual(menu.children.map(menuText), ["Undo through — newest first", "1Set clip sound",
+      "2Trim Ferry wake", "3Reorder visuals", "4Add visual", "5Convert cutaway to sequential", "6Select Footage"]);
+    assert.deepEqual(menu.children.slice(1).map(node => [node.attrs.role, node.attrs["data-z50-steps"]]),
+      Array.from({ length: 6 }, (_, i) => ["menuitem", String(i + 1)]));
+  });
+
+  test(`Undo menu is empty on a fresh session and caps history at twenty (${viewport})`, () => {
+    const empty = renderUndoMenu(menuDom, viewport, []);
+    assert.deepEqual(empty.children.map(menuText), ["Undo through — newest first"]);
+    assert.equal(empty.children[0].attrs["data-z50-steps"], undefined);
+    const labels = Object.freeze(Array.from({ length: 23 }, (_, i) => `Action ${i + 1}`));
+    const menu = renderUndoMenu(menuDom, viewport, labels);
+    assert.equal(menu.children.length, 21);
+    assert.deepEqual(menu.children.slice(1).map(menuText), Array.from({ length: 20 }, (_, i) => `${i + 1}Action ${23 - i}`));
+    assert.deepEqual(menu.children.slice(1).map(node => node.attrs["data-z50-steps"]),
+      Array.from({ length: 20 }, (_, i) => String(i + 1)));
+  });
+}
 
 function writingGate() {
   let resolve, reject;
