@@ -1,4 +1,4 @@
-/* global structuredClone */
+/* global structuredClone, AbortController */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate, setTimeout, clearTimeout } from "node:timers";
@@ -6,6 +6,7 @@ import { createScriptWriter, textEdit, undoTitle } from "../../packages/project-
 import { captureNarratedCard, captureWordlessCard, captureMoveRow, captureLibraryCard, captureWordDrop } from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
 import { captureSavedPlacement } from "../../packages/project-service-host/browser/stash-actions.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
+import { subscribePresentation, paintPresentationControls } from "../../packages/project-service-host/browser/next/youtube-footage-entry.js";
 
 const projectId = "11111111-2222-4333-8444-555555555555";
 const row = (id, text) => ({ id, type: "narration", state: "active", text });
@@ -821,7 +822,7 @@ test("unattached controller refuses placement; attached controller redraws only 
 
 // The dedicated save has already advanced the host head. The fake enforces
 // the same immutable presentation guard as ordinary document ingress.
-function presentationFixture({ refusedStatus, corruptReceipt, initialState, primary = false } = {}) {
+function presentationFixture({ refusedStatus, corruptReceipt, initialState, primary = false, onChange, onPresentation } = {}) {
   const digestAt = rev => "sha256:" + rev.toString(16).padStart(64, "0");
   const pin = { researchProjectId: "research", clipId: "clip", clipVersion: 2 };
   const occurrence = id => ({ type: "visual_only", id, version: 1, state: "active", researchClip: pin,
@@ -868,11 +869,12 @@ function presentationFixture({ refusedStatus, corruptReceipt, initialState, prim
       const r = owner(saved, body.rowId);
       if (!r || payload(r).payloadId !== body.payloadId) return response({}, 404);
       const current = state(saved, r.id);
-      return response({ identity: { projectId, documentId: saved.id, revision, digest: digestAt(revision),
+      const value = { identity: { projectId, documentId: saved.id, revision, digest: digestAt(revision),
         rowEditRevision: saved.rowEditRevision, rowId: r.id, placementId: card(r.id).placementId, payloadId: payload(r).payloadId,
         rowVersion: r.version, slotVersion: r.primaryVisualSequence?.slots[0].version ?? null,
         sequenceVersion: r.primaryVisualSequence?.version ?? null, ...pin },
-        saved: current ?? null, resolution: { status: "ready" }, canEnable: !current?.enabled, canDisable: !!current?.enabled });
+        saved: current ?? null, resolution: { status: "ready", frames: [], groups: [] }, canEnable: !current?.enabled, canDisable: !!current?.enabled };
+      return response(onPresentation ? await onPresentation(value, init.signal, saved) : value);
     }
     if (path === "/authoring/research-trim") {
       const next = structuredClone(saved);
@@ -905,10 +907,130 @@ function presentationFixture({ refusedStatus, corruptReceipt, initialState, prim
   };
   let serial = 0;
   const w = createScriptWriter({ projectId, head: { document: structuredClone(saved), revision, digest: digestAt(revision) },
-    headers: { "X-VERA-Session": "verified" }, request, newId: () => "id-" + ++serial });
+    headers: { "X-VERA-Session": "verified" }, request, onChange, now: () => 1000, newId: () => "id-" + ++serial });
   return { w, calls, card, state: id => state(w.read().document, id),
     hostState: id => state(saved, id), setDeny: status => { deny = status; }, setBad: value => { bad = value; } };
 }
+
+const flushPresentation = () => new Promise(resolve => setImmediate(resolve));
+
+async function livePresentation({ simulateReadNotifications = false, ...options } = {}) {
+  const mounts = [], paints = [], notifications = [];
+  const edits = createEdits({ document: {}, status: {}, remount: model => { mounts.push(model); } });
+  const fixture = presentationFixture({ ...options, onChange: state => {
+    notifications.push(state.save);
+    edits.changed();
+  } });
+  edits.attach(fixture.w);
+  await edits.openFootage(fixture.card("v1"));
+  if (simulateReadNotifications) {
+    // Exercise the subscriber even if a read synchronously announces its
+    // own transient saving/saved state, without changing the real writer.
+    const read = edits.presentation;
+    edits.presentation = (...args) => {
+      const result = read(...args);
+      const state = edits.state;
+      edits.state = () => ({ ...state(), save: "saving" });
+      edits.changed();
+      edits.state = state;
+      edits.changed();
+      return result;
+    };
+  }
+  const controller = new AbortController();
+  const controls = { entry: { hidden: true }, toggle: {}, edit: {}, summary: {} };
+  const dispose = subscribePresentation({ edits, selection: edits.footage, signal: controller.signal,
+    paint(view) {
+      paints.push(view);
+      paintPresentationControls(controls, view.projection, view.settled);
+    } });
+  return { ...fixture, edits, controller, controls, mounts, paints, notifications, dispose };
+}
+
+test("open panel refreshes the actual controls at each saved head without remount or read-induced saves", async () => {
+  const s = await livePresentation({ onPresentation(value, _signal, doc) {
+    return { ...value, canEnable: doc.activeDraft.blocks[0].text !== "before" };
+  } });
+  const { w, edits, controls, mounts, calls, notifications } = s;
+  try {
+    await flushPresentation();
+    assert.equal(controls.entry.hidden, false);
+    assert.equal(controls.toggle.disabled, true);
+    assert.equal(controls.edit.disabled, true);
+    assert.deepEqual(notifications, []);
+    const first = w.edit("r1", "before", "before!", { typing: true });
+    assert.equal(controls.toggle.disabled, true);
+    await first; await w.settled(); await flushPresentation();
+    assert.equal(controls.toggle.disabled, false);
+    assert.equal(controls.edit.disabled, true);
+    edits.changed(); edits.changed();
+    await flushPresentation();
+    assert.equal(calls.filter(c => c.body.action === "presentation").length, 2);
+    await w.edit("r1", "before!", "before!!", { typing: true });
+    await w.settled(); await flushPresentation();
+    assert.equal(w.read().undo.length, 1);
+    assert.equal(mounts.length, 1);
+    assert.deepEqual(calls.filter(c => c.body.action === "presentation").map(c => c.body.expectedRevision), [4, 5, 6]);
+    assert.equal(calls.filter(c => c.method === "PUT").length, 2);
+    assert.equal(calls.filter(c => c.path === "/authoring/youtube-presentation").length, 0);
+  } finally { s.dispose(); }
+});
+
+test("open enabled panel rejects deferred stale responses, deduplicates own notifications and aborts on close", async () => {
+  const reads = [];
+  const s = await livePresentation({ simulateReadNotifications: true,
+    initialState: { enabled: true, frames: [], groups: [] },
+    onPresentation(value, signal) { return new Promise(resolve => reads.push({ value, signal, resolve })); } });
+  const { w, edits, controls, controller, paints } = s;
+  try {
+    await flushPresentation();
+    assert.equal(reads.length, 1);
+    assert.equal(controls.edit.disabled, true);
+    edits.changed(); edits.changed();
+    await flushPresentation();
+    assert.equal(reads.length, 1);
+    await w.edit("r1", "before", "before!", { typing: true });
+    await w.settled(); await flushPresentation();
+    assert.equal(reads.length, 2);
+    assert.equal(reads[0].signal.aborted, true);
+    reads[1].resolve(reads[1].value);
+    await flushPresentation();
+    assert.equal(controls.toggle.checked, true);
+    assert.equal(controls.toggle.disabled, false);
+    assert.equal(controls.edit.disabled, false);
+    const painted = paints.length;
+    reads[0].resolve({ ...reads[0].value, saved: null });
+    await flushPresentation();
+    assert.equal(paints.length, painted);
+    assert.equal(controls.edit.disabled, false);
+    await w.edit("r1", "before!", "before!!", { typing: true });
+    assert.equal(controls.edit.disabled, true);
+    await w.settled(); await flushPresentation();
+    assert.equal(reads.length, 3);
+    edits.closeFootage(); controller.abort();
+    assert.equal(reads[2].signal.aborted, true);
+    const closed = paints.length;
+    reads[2].resolve(reads[2].value);
+    edits.changed(); await flushPresentation();
+    assert.equal(paints.length, closed);
+  } finally { s.dispose(); }
+});
+
+test("unavailable projection is not retried on the same head and a removed owner does not select its sibling", async () => {
+  const s = await livePresentation({ onPresentation() { return null; } });
+  try {
+    await flushPresentation();
+    assert.equal(s.controls.toggle.disabled, true);
+    assert.equal(s.controls.edit.disabled, true);
+    s.edits.changed(); s.edits.changed(); await flushPresentation();
+    assert.equal(s.calls.filter(c => c.body.action === "presentation").length, 1);
+    await s.w.action({ kind: "delete_test", rowId: "v1" }, "Remove");
+    await s.w.settled(); await flushPresentation();
+    assert.equal(s.paints.at(-1).card, undefined);
+    assert.equal(s.paints.at(-1).settled, true);
+    assert.equal(s.calls.filter(c => c.body.action === "presentation").length, 1);
+  } finally { s.dispose(); }
+});
 
 test("trusted toggle is one dedicated save and mixed typing Undo/Redo retains initialized pins", async () => {
   const { w, calls, card, state } = presentationFixture();
