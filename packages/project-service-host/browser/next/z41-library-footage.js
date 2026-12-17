@@ -148,6 +148,10 @@ export function mountLibraryFootage(ctx) {
     if (!target) { dispose(); return; }
     const next = catalog.cards.map(card => renderFootageCard(ctx.document, ctx.viewport(), card, colors, Boolean(ctx.savedProject?.actorId && ctx.savedProject?.requestHeaders && card.startMs !== null)));
     dispose();
+    if (ctx.edits?.writable) for (const node of next) {
+      node.setAttribute("data-z53-library", "");
+      node.title = "Preview is not available yet.";
+    }
     target.append(...next);
     nodes = next;
   }
