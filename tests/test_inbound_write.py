@@ -412,3 +412,129 @@ for(const {document,dependencies} of JSON.parse(readFileSync(0,'utf8'))){
             )
             assert audio["provenance"]["sourceId"] == uid("r15" + text)
         compare(case, history, manifest, document)
+
+
+def _raw(name: str) -> tuple[Json, Json, bytes]:
+    case, history = example(name)
+    return case, history, json.dumps(case["currentDocument"]).encode()
+
+
+def _row(case: Json, row: str | None) -> Json:
+    return next(r for r in case["observation"]["rows"] if r["rowId"] == row)
+
+
+def _block(script: bytes, key: str) -> Json:
+    return next(
+        b for b in json.loads(script)["activeDraft"]["blocks"] if b["id"] == key
+    )
+
+
+def test_blocked_only_review_reconciles_unchanged() -> None:
+    case, history, original = _raw("I01")
+    assert inbound_review(case, history)["canReconcile"]
+    assert reconcile_script(original, case, {}, history) == original
+
+
+def test_narration_head_trim_keeps_source_in_point() -> None:
+    case, history, original = _raw("C02")
+    item = next(i for i in _row(case, "r8")["items"] if i["eventId"] == "r8-a1-vo-r8")
+    item["changes"] = {
+        "sourceStartFrame": {"before": 0, "after": 12},
+        "durationFrames": {"before": 300, "after": 288},
+    }
+    cut = _block(
+        reconcile_script(original, case, {"r8": "Accept Resolve"}, history), "r8"
+    )["resolveCut"]
+    assert cut["narrationSourceStartFrame"] == 12
+    assert cut["narrationFrames"] == 288
+
+
+def test_new_row_keeps_linked_audio() -> None:
+    case, history, original = _raw("C04")
+    gap = next(
+        r
+        for r in case["observation"]["rows"]
+        if any("added" in i["status"] for i in r["items"])
+    )
+    picture = next(i for i in gap["items"] if "added" in i["status"])
+    sound = dict(
+        picture,
+        resolveItemId=picture["resolveItemId"] + "-audio",
+        trackKind="audio",
+        trackIndex=2,
+    )
+    gap["items"].append(sound)
+    cards = inbound_review(case, history)["cards"]
+    assert len(cards) == 1
+    script = reconcile_script(
+        original, case, {cards[0]["rows"][0]: "Accept Resolve"}, history
+    )
+    added = [
+        b
+        for b in json.loads(script)["activeDraft"]["blocks"]
+        if b["id"]
+        not in {x["id"] for x in case["currentDocument"]["activeDraft"]["blocks"]}
+    ]
+    assert len(added) == 1
+    clips = added[0]["resolveCut"]["clips"]
+    assert sorted(c["trackKind"] for c in clips) == ["audio", "video"]
+
+
+def test_move_with_new_picture() -> None:
+    case, history, original = _raw("C07")
+    extra = next(
+        i
+        for r in example("C04")[0]["observation"]["rows"]
+        for i in r["items"]
+        if "added" in i["status"]
+    )
+    # Put a new picture above r5 at its new place (r5 moved to frame 1800).
+    _row(case, "r5")["items"].append(
+        dict(extra, startFrame=1810, durationFrames=60, trackIndex=2)
+    )
+    cards = inbound_review(case, history)["cards"]
+    card = next(c for c in cards if "r5" in c["rows"])
+    assert "rows-moved" in card["kinds"] and len(card["kinds"]) > 1
+    script = reconcile_script(
+        original, case, {c["rows"][0]: "Accept Resolve" for c in cards}, history
+    )
+    ids = [b["id"] for b in json.loads(script)["activeDraft"]["blocks"]]
+    assert ids.index("r5") == ids.index("r7") + 1
+    clips = _block(script, "r5")["resolveCut"]["clips"]
+    assert any(c["mediaId"] == extra["mediaId"] for c in clips)
+
+
+def test_remove_row_with_its_music_bed() -> None:
+    case, history, original = _raw("C01")
+    case = deepcopy(case)
+    saved = next(r for r in case["baselineMap"]["rows"] if r["rowId"] == "r19")
+    _row(case, "r19")["items"] = [
+        {
+            "before": item,
+            "eventId": item["eventId"],
+            "resolveItemId": item["resolveItemId"],
+            "status": ["removed"],
+        }
+        for item in saved["items"]
+    ]
+    cards = inbound_review(case, history)["cards"]
+    card = next(c for c in cards if "r19" in c["rows"])
+    assert "rows-removed" in card["kinds"]
+    answers = {c["rows"][0]: "Accept Resolve" for c in cards}
+    script = reconcile_script(original, case, answers, history)
+    ids = [b["id"] for b in json.loads(script)["activeDraft"]["blocks"]]
+    assert "r19" not in ids
+
+
+def test_accept_resolve_restores_row_the_script_deleted() -> None:
+    case, history, _ = _raw("C02")
+    case = deepcopy(case)
+    blocks = case["currentDocument"]["activeDraft"]["blocks"]
+    blocks[:] = [b for b in blocks if b["id"] != "r8"]
+    original = json.dumps(case["currentDocument"]).encode()
+    card = inbound_review(case, history)["cards"][0]
+    assert card["state"] == "both_conflict"
+    script = reconcile_script(original, case, {"r8": "Accept Resolve"}, history)
+    ids = [b["id"] for b in json.loads(script)["activeDraft"]["blocks"]]
+    assert ids.index("r8") == ids.index("r7") + 1
+    assert "resolveCut" in _block(script, "r8")

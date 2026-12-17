@@ -936,6 +936,7 @@ export interface SectionBlock {
 }
 export interface ResolveCutV2 {
   narrationFrames?: number;
+  narrationSourceStartFrame?: number;
   clips: ResolveClipV2[];
   fulfilsRequest?: boolean;
 }
@@ -3049,6 +3050,7 @@ export interface AuthoringProjectSettingsV2 {
     dimPercent: number;
     featherPageUnits: number;
   };
+  wallOfTextCountdown?: WallOfTextCountdownV2;
 }
 export interface PresenterStillReference2 {
   mediaReferenceId: string;
@@ -3108,4 +3110,23 @@ export interface SettingsStillCropV2 {
   zoomPercent: number;
   centerX: number;
   centerY: number;
+}
+/**
+ * Immutable project-owned PNG sequence; absent means no countdown.
+ */
+export interface WallOfTextCountdownV2 {
+  assetId: string;
+  contentHash: string;
+  folderName: string;
+  /**
+   * Canonical project-relative immutable sequence directory.
+   */
+  projectRelativeLocator: string;
+  frameCount: number;
+  width: number;
+  height: number;
+  /**
+   * One-based ordinal, absent means automatic frame 1.
+   */
+  thumbnailFrame?: number;
 }

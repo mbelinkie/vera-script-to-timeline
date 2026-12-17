@@ -1,0 +1,182 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  captureMoveRow, resolveMoveRow, captureNarratedCard, captureWordlessCard, resolveMoveCard,
+  planCardMove, captureWordDrop, resolveWordDrop, resolveUnattachedDrop, captureLibraryCard, resolveLibraryCard,
+} from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
+import { planVisualOnlyReorder } from "../../packages/project-service-host/browser/visual-only-actions.js";
+
+const picture = payloadId => ({ kind: "visual", payloadId, pictureKind: "image", source: { kind: "test" } });
+const slot = (id, payloadId) => ({ id, kind: "content", version: 2, payload: picture(payloadId) });
+const tokens = [
+  { id: "first", startOffset: 0, endOffset: 5 },
+  { id: "direction", startOffset: 7, endOffset: 12, spoken: false },
+  { id: "second", startOffset: 14, endOffset: 19 },
+];
+const narration = (id, slots = []) => ({
+  id, type: "narration", state: "active", version: 4, text: "alpha [quiet] alpha", tokens,
+  primaryVisualSequence: { id: "sequence-" + id, version: 7, slots },
+});
+const wordless = (id, ids) => ({
+  id, type: "visual_only", version: 8, payload: picture(ids[0]),
+  additionalVisuals: ids.slice(1).map(payloadId => ({ payload: picture(payloadId) })),
+});
+const doc = () => ({
+  id: "document", projectId: "project", activeDraft: { blocks: [
+    { ...narration("a", [slot("slot-1", "p1"), slot("slot-2", "p1")]),
+      unattachedVisuals: [{ slotId: "waiting", version: 3, payload: picture("waiting-picture") }] },
+    narration("b"), wordless("w", ["first-picture", "last-picture"]), wordless("single", ["sole-picture"]),
+  ] },
+});
+const row = (model, id) => model.activeDraft.blocks.find(item => item.id === id);
+const fresh = i => "aaaaaaaa-bbbb-cccc-dddd-" + String(i).padStart(12, "0");
+
+test("narrated moves retain exact slot identity, including repeated payload and waiting occurrence", () => {
+  const model = doc(), before = structuredClone(model);
+  const from = captureNarratedCard(model, "a", "slot-2", "p1");
+  const to = captureMoveRow(model, "b");
+  assert.ok(Object.isFrozen(from) && Object.isFrozen(to));
+  assert.deepEqual(planCardMove(model, from, to), {
+    kind: "move_visual_to_row", blockId: "a", slotId: "slot-2", destinationBlockId: "b",
+  });
+  assert.deepEqual(planCardMove(model, captureNarratedCard(model, "a", "waiting", "waiting-picture"), captureMoveRow(model, "w")), {
+    kind: "move_visual_to_row", blockId: "a", slotId: "waiting", destinationBlockId: "w",
+    expectedDestinationRowVersion: 8,
+  });
+  assert.equal(planCardMove(model, from, captureMoveRow(model, "a")), null);
+  assert.equal(planCardMove(model, from, null), null);
+  assert.equal(captureNarratedCard(model, "a", "slot-2", "wrong"), null);
+  assert.deepEqual(model, before);
+});
+
+test("both captured bases and the specific occurrence are revalidated before planning", () => {
+  const model = doc(), from = captureNarratedCard(model, "a", "slot-2", "p1"), to = captureMoveRow(model, "b");
+  for (const edit of [
+    m => { m.projectId = "another"; }, m => { m.id = "another"; },
+    m => { row(m, "a").version++; }, m => { row(m, "b").version++; },
+    m => { row(m, "a").primaryVisualSequence.version++; }, m => { row(m, "b").primaryVisualSequence.version++; },
+    m => { row(m, "b").primaryVisualSequence.id = "other-sequence"; },
+    m => { row(m, "a").primaryVisualSequence.slots[1].version++; },
+    m => { row(m, "a").primaryVisualSequence.slots[1].payload = picture("other"); },
+    m => { row(m, "a").primaryVisualSequence.slots.pop(); },
+    m => { row(m, "a").unattachedVisuals.push({ slotId: "slot-2", payload: picture("p1"), version: 2 }); },
+    m => { row(m, "b").state = "excluded"; }, m => { row(m, "b").plainDirection = true; },
+    m => { m.activeDraft.blocks.splice(1, 1); }, m => { m.activeDraft.blocks.push(structuredClone(row(m, "b"))); },
+  ]) {
+    const changed = structuredClone(model); edit(changed);
+    assert.equal(planCardMove(changed, from, to), null, edit.toString());
+  }
+  assert.ok(resolveMoveCard(structuredClone(model), from));
+  assert.ok(resolveMoveRow(structuredClone(model), to));
+});
+
+test("non-movable cards, rows and ambiguous source identities refuse", () => {
+  const model = doc(), a = row(model, "a");
+  a.primaryVisualSequence.slots.push({ ...slot("camera", "camera"), payload: { kind: "on_camera", payloadId: "camera" } },
+    { ...slot("undefined", "undefined"), payload: { kind: "undefined", payloadId: "undefined" } },
+    { ...slot("return", "return"), kind: "return" });
+  a.overlayEvents = [{ id: "overlay", payload: picture("overlay") }];
+  for (const key of ["camera", "undefined", "return", "overlay"]) assert.equal(captureNarratedCard(model, "a", key, key), null);
+  row(model, "w").additionalVisuals[0].payload.pictureKind = "wall_of_text";
+  assert.equal(captureMoveRow(model, "w"), null);
+  row(model, "single").payload.source.kind = "wall_of_text";
+  assert.equal(captureWordlessCard(model, "single", "sole-picture"), null);
+  for (const kind of ["section", "direction"]) {
+    row(model, "b").type = kind;
+    assert.equal(captureMoveRow(model, "b"), null);
+  }
+  row(model, "a").version = Number.MAX_SAFE_INTEGER;
+  assert.equal(captureMoveRow(model, "a"), null);
+});
+
+test("wordless reorder uses canonical permutation, rejects no-op and stale order", () => {
+  const model = doc(), from = captureWordlessCard(model, "w", "last-picture"), to = captureMoveRow(model, "w");
+  assert.deepEqual(planCardMove(model, from, to, { beforePayloadId: "first-picture" }),
+    planVisualOnlyReorder(row(model, "w"), "last-picture", "first-picture"));
+  assert.equal(planCardMove(model, from, to), null);
+  assert.equal(planCardMove(model, from, to, { beforePayloadId: "last-picture" }), null);
+  assert.equal(planCardMove(model, from, to, { beforePayloadId: "other" }), null);
+  const w = row(model, "w");
+  [w.payload, w.additionalVisuals[0].payload] = [w.additionalVisuals[0].payload, w.payload];
+  assert.equal(planCardMove(model, from, to, { beforePayloadId: "first-picture" }), null);
+  w.additionalVisuals[0].payload = w.payload;
+  assert.equal(captureMoveRow(model, "w"), null);
+});
+
+test("wordless cross-row commands mint only model-required IDs and preserve cleared narration slot mapping", () => {
+  const model = doc(), to = captureMoveRow(model, "b"), from = captureWordlessCard(model, "single", "sole-picture");
+  let calls = 0;
+  assert.deepEqual(planCardMove(model, from, to, { newId: () => fresh(++calls) }), {
+    kind: "move_wordless_visual", sourceRowId: "single", payloadId: "sole-picture", destinationRowId: "b",
+    replacementPayloadId: fresh(1), destinationSlotId: fresh(2), expectedDestinationSequenceVersion: 7,
+  });
+  assert.equal(calls, 2);
+  assert.equal(planCardMove(model, from, to, { newId: () => fresh(1) }), null);
+  assert.equal(planCardMove(model, from, to), null);
+  assert.deepEqual(planCardMove(model, captureWordlessCard(model, "w", "last-picture"), captureMoveRow(model, "single")), {
+    kind: "move_wordless_visual", sourceRowId: "w", payloadId: "last-picture", destinationRowId: "single",
+  });
+  const w = row(model, "w");
+  w.clearedNarration = { id: "cleared", version: 3, slots: [
+    { id: "original-first", visualId: "first-picture", version: 2 },
+    { id: "original-last", visualId: "last-picture", version: 2 },
+  ] };
+  assert.equal(planCardMove(model, captureWordlessCard(model, "w", "last-picture"), to), null);
+  w.additionalVisuals.push({ payload: picture("third-picture") });
+  w.clearedNarration.slots.push({ id: "original-third", visualId: "third-picture", version: 1 });
+  const mapped = captureWordlessCard(model, "w", "last-picture");
+  assert.deepEqual(planCardMove(model, mapped, to, { newId: () => assert.fail("must keep original slot") }), {
+    kind: "move_wordless_visual", sourceRowId: "w", payloadId: "last-picture", destinationRowId: "b",
+    expectedDestinationSequenceVersion: 7,
+  });
+  w.clearedNarration.slots[1].id = "other";
+  assert.equal(planCardMove(model, mapped, to), null);
+  assert.deepEqual(planCardMove(model, from, captureMoveRow(model, "w"), { newId: () => fresh(++calls) }), {
+    kind: "move_wordless_visual", sourceRowId: "single", payloadId: "sole-picture", destinationRowId: "w",
+    replacementPayloadId: fresh(3), destinationSlotId: fresh(4),
+  });
+});
+
+test("Library selection freezes exact committed words and never retargets repeated or direction words", () => {
+  const model = doc(), b = row(model, "b");
+  const target = { rowId: "b", selected: true, text: b.text, rowVersion: 4, sequenceVersion: 7,
+    selection: { start: 15, end: 18 } };
+  const snapshot = captureWordDrop(model, target);
+  assert.ok(Object.isFrozen(snapshot) && Object.isFrozen(snapshot.range.selection));
+  target.selection.start = 0;
+  const expected = { kind: "selected_words", rowId: "b", expectedRowVersion: 4,
+    expectedSequenceVersion: 7, startTokenId: "second", endTokenId: "second" };
+  assert.deepEqual(resolveWordDrop(model, snapshot), expected);
+  assert.deepEqual(resolveWordDrop(model, captureWordDrop(model, expected)), expected);
+  assert.equal(captureWordDrop(model, { ...target, selection: { start: 7, end: 12 } }), null);
+  assert.equal(captureWordDrop(model, { ...target, selection: { start: 15, end: 15 } }), null);
+  const changed = structuredClone(model);
+  row(changed, "b").tokens[2].id = "different";
+  assert.equal(resolveWordDrop(changed, snapshot), null);
+  b.primaryVisualSequence.version++;
+  assert.equal(resolveWordDrop(model, snapshot), null);
+  assert.deepEqual(resolveUnattachedDrop(model, captureMoveRow(model, "b")), {
+    kind: "unattached", rowId: "b", expectedRowVersion: 4, expectedSequenceVersion: 8,
+  });
+  assert.equal(resolveUnattachedDrop(model, captureMoveRow(model, "w")), null);
+  b.tokens = [];
+  assert.equal(resolveUnattachedDrop(model, captureMoveRow(model, "b")), null);
+});
+
+test("Library copy is exact authorized catalog identity, not DOM or previous project/version", () => {
+  const model = doc();
+  const item = { projectId: fresh(1), clipId: fresh(2), clipVersion: 3, mediaUnavailable: true };
+  const catalog = { status: "available", projectId: item.projectId, cards: [item] };
+  const snapshot = captureLibraryCard(model, catalog, item);
+  assert.ok(Object.isFrozen(snapshot));
+  assert.deepEqual(resolveLibraryCard(model, catalog, snapshot), {
+    researchProjectId: item.projectId, clipId: item.clipId, clipVersion: 3,
+  });
+  assert.equal(resolveLibraryCard({ ...model, id: "other" }, catalog, snapshot), null);
+  assert.equal(resolveLibraryCard({ ...model, projectId: "other" }, catalog, snapshot), null);
+  assert.equal(resolveLibraryCard(model, { ...catalog, status: "unavailable" }, snapshot), null);
+  assert.equal(resolveLibraryCard(model, { ...catalog, cards: [item, item] }, snapshot), null);
+  assert.equal(captureLibraryCard(model, catalog, { ...item, projectId: fresh(5) }), null);
+  item.clipVersion++;
+  assert.equal(resolveLibraryCard(model, catalog, snapshot), null);
+});

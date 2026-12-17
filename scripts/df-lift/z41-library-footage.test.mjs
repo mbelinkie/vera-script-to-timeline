@@ -127,7 +127,11 @@ test("core reader and app expose only core options, not region imports or projec
     const readSource = file === "app.js" ? source
       .replace('import { createScriptWriter } from "./z50-script-writer.js";', "")
       .replace('import { createEdits, mountUndoKeys, mountWritingInput } from "./z50-typing.js";', "") : source;
-    assert.doesNotMatch(source, /include(?!HeaderContext\b|PictureHeaders\b)[A-Z]\w*|libraryFootage|libraryStatus|commentView|commentPanelView/);
+    // The DF-53 writer receives a read-only catalog callback; it neither owns
+    // the region nor performs any catalog read or projection in app.js.
+    const projectionSource = file === "app.js" ? source.replace(
+      'libraryCatalog: () => (savedProject ?? project).libraryFootage,', "") : source;
+    assert.doesNotMatch(projectionSource, /include(?!HeaderContext\b|PictureHeaders\b)[A-Z]\w*|libraryFootage|libraryStatus|commentView|commentPanelView/);
     assert.doesNotMatch(readSource, /(?:import|from)\s*\(?\s*["']\.\/z\d/);
   }
 });
@@ -172,7 +176,7 @@ test("Z41 skips full catalogs for hidden Stash and Comments but a real Viewer ke
   for (const state of ["stash", "comments"]) {
     const savedProject = { project: { projectId: t }, head: { document: doc }, headerContext: { role: "producer" } };
     const paths = [];
-    await descriptor.read({ savedProject, params: new URLSearchParams(`z11-state=${state}`) }, async path => {
+    await descriptor.read({ savedProject, params: new URLSearchParams(`panel=${state}`) }, async path => {
       paths.push(path);
       throw new Error("hidden Library must not request the clip catalog");
     });
@@ -184,7 +188,7 @@ test("Z41 skips full catalogs for hidden Stash and Comments but a real Viewer ke
   const paths = [];
   let release;
   const held = new Promise(resolve => { release = resolve; });
-  const reading = descriptor.read({ savedProject, params: new URLSearchParams("z11-state=stash") }, async path => {
+  const reading = descriptor.read({ savedProject, params: new URLSearchParams("panel=stash") }, async path => {
     paths.push(path);
     if (path.endsWith("/projects")) return response({ projects: [{ id: a }] });
     return await held;
@@ -319,6 +323,18 @@ test("Z41 resize assertion waits for the real asynchronous viewport transition, 
   await seedCheck.resized({ next, viewport: "1280x800" }, { expected });
   actualVariant = "1024x768";
   await assert.rejects(seedCheck.resized({ next, viewport: "1280x800" }, { expected }), /deep-equal/);
+});
+
+test("refresh only usage counts from saved document, never expand authorized catalog", async () => {
+  const { refreshLibraryUses } = await import("../../packages/project-service-host/browser/next/z41-library-data.js");
+  const catalog = { status: "available", projectId: a, cards: footageCatalogCards(a, [clip], savedLibraryUses(doc)) };
+  const next = structuredClone(doc);
+  next.activeDraft.blocks.push(row(pin(a), "new"), row(pin(b, d), "other"));
+  const refreshed = refreshLibraryUses(catalog, next);
+  assert.deepEqual(refreshed.cards, [{ ...catalog.cards[0], scriptCount: 3 }]);
+  assert.equal(catalog.cards[0].scriptCount, 2);
+  assert.deepEqual(refreshLibraryUses(refreshed, doc), catalog);
+  assert.equal(refreshLibraryUses(undefined, next), undefined);
 });
 
 test("preview wiring binds only actual card and leaves nested actions unwired", () => {

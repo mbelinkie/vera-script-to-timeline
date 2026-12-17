@@ -550,7 +550,8 @@ def inbound_review(
     return {
         "cards": cards,
         "offline": offline,
-        "canReconcile": bool(decisions) and "Undecided" not in decisions,
+        # Blocked cards never hold Reconcile back (I01 has only those).
+        "canReconcile": bool(cards) and "Undecided" not in decisions,
     }
 
 
@@ -659,6 +660,19 @@ def _newer_rows(opened: Mapping[str, Any], latest: Mapping[str, Any]) -> set[str
     return changed | _stable_order(list(before), list(after))
 
 
+def outbound_resolve_rows(fixture: Mapping[str, Any]) -> set[str]:
+    # Framing read back from Resolve belongs to the inbound review only.
+    resolve = resolve_changes(fixture, {})
+    resolve_rows = (
+        set(resolve["edited"]) | set(resolve["removed"]) | set(resolve["moved"])
+    )
+    resolve_rows |= set(resolve["music"].values())
+    resolve_rows |= {
+        r for e in resolve["added"] for r in [e.get("owner"), *e["covers"]] if r
+    }
+    return resolve_rows
+
+
 def outbound_cards(
     fixture: Mapping[str, Any],
     future: Mapping[str, Any],
@@ -667,8 +681,6 @@ def outbound_cards(
 ) -> tuple[list[Json], Json]:
     """The S05 review: one card per script change (T1-T8, T13, T18-T22)."""
     changes = script_changes(fixture)
-    # Framing read back from Resolve belongs to the inbound review only.
-    resolve = resolve_changes(fixture, {})
     order = changes["currentRows"]
     b_order = changes["baselineRows"]
     raw: list[Json] = []
@@ -682,8 +694,17 @@ def outbound_cards(
     for row in b_order:
         if row in changes["changed"] and row not in changes["moved"]:
             raw.append(_card("outbound", [row], kinds=["row-edited"]))
-    for owner in sorted(set(changes["music"].values()), key=b_order.index):
-        raw.append(_card("outbound", [owner], kinds=["music"]))
+    owners = set(changes["music"].values())
+    baseline_rows = set(b_order)
+    owner_order = [*b_order, *(row for row in order if row not in baseline_rows)]
+    unknown = owners.difference(owner_order)
+    if unknown:
+        raise ValueError(
+            "Music review owner is absent from both snapshots: " + sorted(unknown)[0]
+        )
+    for owner in owner_order:
+        if owner in owners:
+            raw.append(_card("outbound", [owner], kinds=["music"]))
     cards = _merge_cards(raw)
     for marker in changes["markers"]:
         cards.append(_card("outbound", [marker], kinds=["marker"], marker=True))
@@ -694,13 +715,7 @@ def outbound_cards(
         for e in fixture["currentManifest"]["events"]
         if e["provenance"].get("sourceId") in offline
     }
-    resolve_rows = (
-        set(resolve["edited"]) | set(resolve["removed"]) | set(resolve["moved"])
-    )
-    resolve_rows |= set(resolve["music"].values())
-    resolve_rows |= {
-        r for e in resolve["added"] for r in [e.get("owner"), *e["covers"]] if r
-    }
+    resolve_rows = outbound_resolve_rows(fixture)
     for card in cards:
         rows = set(card["rows"])
         if rows & resolve_rows:

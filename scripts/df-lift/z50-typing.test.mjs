@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createEdits, mountUndoKeys, mountWritingInput, writingIntent, replayText, inputRange } from "../../packages/project-service-host/browser/next/z50-typing.js";
@@ -350,9 +351,16 @@ function splitRoutePage({ publishRequest = false, typeError = null, sendSplit = 
 test("rapid-writing seed observes the actual held route and drains it before removal", async () => {
   const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
   const s = splitRoutePage();
-  assert.equal(await typeDuringHeldSplit(s.page), true);
+  const caret = { rowId: "row", offset: 4 };
+  const install = s.page.route;
+  s.page.route = async (...args) => { await install(...args); s.calls.push("route"); };
+  s.page.waitForFunction = async (_check, target) => {
+    assert.deepEqual(target, caret);
+    s.calls.push("caret");
+  };
+  assert.equal(await typeDuringHeldSplit(s.page, { caret }), true);
   await s.finished();
-  assert.deepEqual(s.calls, ["Tab", "q", "continue", "unroute"]);
+  assert.deepEqual(s.calls, ["route", "caret", "Tab", "q", "continue", "unroute"]);
 });
 
 test("rapid-writing seed releases and drains the held route even when typing fails", async () => {
@@ -368,7 +376,7 @@ test("rapid-writing seed releases and drains the held route even when typing fai
 test("rapid-writing seed times out without typing when no structural POST arrives", async () => {
   const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
   const s = splitRoutePage({ sendSplit: false });
-  await assert.rejects(typeDuringHeldSplit(s.page, 5), /split_row POST was not intercepted/);
+  await assert.rejects(typeDuringHeldSplit(s.page, { timeoutMs: 5 }), /split_row POST was not intercepted/);
   await s.finished();
   assert.deepEqual(s.calls, ["Tab", "unroute"]);
 });

@@ -8,6 +8,7 @@
 // starts a new row (split_row, join_rows, create_row), and Redo and Undo through
 // an older action follow r36's undoThrough and redo.
 
+import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
 import { savedPlacementCommand } from "../stash-actions.js";
 import { presentationReadBody, matchesPresentationProjection, toggleBody } from "./youtube-presentation-model.js";
 
@@ -115,10 +116,10 @@ function gapBeside(blocks, rowId, after) {
 }
 
 export function createScriptWriter({ projectId, head, headers, request = fetch, onChange = () => {},
-  now = () => Date.now(), newId = () => crypto.randomUUID(),
+  now = () => Date.now(), newId = () => crypto.randomUUID(), libraryCatalog = () => null,
   scheduleRetry = fn => setTimeout(fn, saveRetryMs), cancelRetry = id => clearTimeout(id) }) {
   let document = head.document, revision = head.revision, digest = head.digest;
-  let queue = Promise.resolve(), pending, queued = 0, nonTypingGeneration = 0;
+  let queue = Promise.resolve(), pending, queued = 0, restoreLock = null, restoreVerified = false, nonTypingGeneration = 0;
   let sortingOwner = null;
   const queuedEdits = new Map();
   let saving = null, dirty = false, failure = null, refusal = "", trustedPending = false;
@@ -137,17 +138,19 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   const read = () => ({
     document, revision, digest, undoEpoch, undo: undo.map(({ label }) => ({ label })), redo: redo.map(({ label }) => ({ label })),
     save: failure ?? (queued || saving || dirty || pending || trustedPending || placementPending ? "saving" : "saved"),
-    message: failure === "conflict" || failure === "uncertain" ? blockedMessage() : failure === "failed" ? failedSave : refusal,
-    writable: !blocked() && !sortingOwner,
+    message: blocked() ? blockedMessage() : failure === "failed" ? failedSave : refusal,
+    writable: !blocked() && !restoreLock && !sortingOwner,
+    restoreLocked: !!restoreLock, restoreVerified,
   });
   const changed = () => onChange(read());
-  const apply = async (current, command, extra = {}) => {
+  const applyDocument = async (path, body) => {
     if (disposed) throw new Error("The script editor has closed.");
-    const response = await send("/authoring/command", "POST", { document: current, command, ...extra });
+    const response = await send(path, "POST", body);
     const result = await response.json();
-    if (!response.ok || !result?.ok || result.document?.projectId !== projectId) throw new Error(result?.diagnostics?.[0]?.message);
+    if (!response.ok || !result?.ok || result.document?.projectId !== projectId) throw new Error(result?.diagnostics?.[0]?.message || result?.error);
     return result.document;
   };
+  const apply = (current, command, extra = {}) => applyDocument("/authoring/command", { document: current, command, ...extra });
   const commit = (entry, next) => {
     undo.push(entry);
     historyChanged();
@@ -228,6 +231,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   }
 
   const run = (task, isEdit = false) => {
+    if (restoreLock) return Promise.resolve({ ok: false, message: "History restore is pending." });
     if (sortingOwner) return Promise.resolve({ ok: false, message: "Return to the script before editing." });
     if (!isEdit) nonTypingGeneration++;
     // A command can still be applying after the preceding PUT finishes.
@@ -331,10 +335,34 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
 
   return {
     read,
+    // Synchronous admission closes the gap between checking the saved head and
+    // enqueueing an edit. The opaque token is retained through uncertain delivery.
+    beginRestore(basis, token) {
+      if (!token || basis?.projectId !== projectId || basis.documentId !== document.id ||
+          basis.revision !== revision || basis.digest !== digest ||
+          queued || saving || dirty || pending || failure || sortingOwner || placementPending) return false;
+      if (restoreLock) return restoreLock === token;
+      restoreLock = token;
+      group = null;
+      changed();
+      return true;
+    },
+    releaseRestore(token) {
+      if (!restoreLock || restoreLock !== token) return false;
+      restoreLock = null;
+      restoreVerified = false;
+      changed();
+      return true;
+    },
+    completeRestore(token) {
+      if (!restoreLock || restoreLock !== token) return false;
+      restoreVerified = true;
+      return true;
+    },
     // The trial owns the saved writer for the entire Sorting page, including
     // its read-only acceptance preview. Acquire only an idle, durable basis.
     acquireSorting(basis) {
-      if (sortingOwner || queued || saving || dirty || pending || failure ||
+      if (sortingOwner || restoreLock || queued || saving || dirty || pending || failure ||
           basis.revision !== revision || basis.digest !== digest ||
           basis.document?.id !== document.id || basis.document?.projectId !== projectId) return null;
       const token = {};
@@ -713,6 +741,73 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         return { ok: true, focus, undoToken: undoEpoch };
       });
     },
+    /**
+     * DF-53: a released card gesture, not a renderer command. Resolve the frozen
+     * source and destination against the latest queued model. Library sources
+     * are copies; the host independently authorizes and pins the exact clip.
+     */
+    drag(intent, focus = null) {
+      return run(async () => {
+        group = null;
+        refusal = "";
+        // A previous PUT can discover a storage conflict while this drop waits.
+        // Do not send another command until that outcome is known.
+        while (saving) await saving;
+        const refuse = (message) => {
+          refusal = message;
+          changed();
+          return { ok: false, message };
+        };
+        if (failure === "conflict") return refuse(conflictSave);
+        const before = document;
+        let next, label;
+        try {
+          if (intent?.kind === "move") {
+            const command = planCardMove(before, intent.source, intent.target,
+              { beforePayloadId: intent.beforePayloadId ?? null, newId });
+            if (!command) return refuse("The card drop is no longer valid or would not change the script.");
+            const extra = command.blockId === undefined
+              ? { expectedRowEditRevision: before.rowEditRevision ?? 0 }
+              : { expectedSequenceVersion: intent.source.sequenceVersion };
+            next = await apply(before, command, extra);
+            label = command.kind === "reorder_visual_only" ? "Reorder cards" : "Move card";
+          } else if (intent?.kind === "attach") {
+            const row = resolveMoveCard(before, intent.source);
+            const placement = resolveWordDrop(before, intent.target);
+            if (!row || intent.source.occurrence !== "waiting" || placement?.rowId !== row.id) {
+              return refuse("The visual or selected words changed. Choose them again.");
+            }
+            next = await apply(before, { kind: "attach_visual_to_words", blockId: row.id,
+              slotId: intent.source.slotId, startTokenId: placement.startTokenId, endTokenId: placement.endTokenId },
+              { expectedSequenceVersion: intent.source.sequenceVersion });
+            label = "Attach visual to words";
+          } else if (intent?.kind === "library-selected" || intent?.kind === "library-unattached") {
+            const identity = resolveLibraryCard(before, libraryCatalog(), intent.source);
+            const placement = intent.kind === "library-selected"
+              ? resolveWordDrop(before, intent.target) : resolveUnattachedDrop(before, intent.target);
+            if (!identity || !placement) return refuse("The footage or drop target changed. Choose it again.");
+            next = await applyDocument("/authoring/research-insert", {
+              timelineProjectId: projectId, document: before, expectedDocumentRevision: before.rowEditRevision ?? 0,
+              ...identity, placement,
+            });
+            if (!resolveLibraryCard(before, libraryCatalog(), intent.source)) {
+              return refuse("The footage changed before it was inserted. Choose it again.");
+            }
+            label = "Add footage";
+          } else {
+            return refuse("Card drop cancelled.");
+          }
+          if (next.id !== before.id || JSON.stringify(next) === JSON.stringify(before)) {
+            return refuse("The drop did not change the open script.");
+          }
+        } catch (error) {
+          return refuse(error.message || "Card drop could not be applied.");
+        }
+        commit({ document: before, label, focus }, next);
+        changed();
+        return { ok: true, focus };
+      });
+    },
     /** Undo the newest action, or (from the recent-actions menu) every action through the `steps`-th newest. */
     undo(steps = 1) {
       return run(async () => {
@@ -765,7 +860,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     /** A typing boundary (focus left the row, or the caret moved by hand). */
     boundary() { group = null; },
     retry() {
-      if (disposed || sortingOwner || failure !== "failed") return Promise.resolve();
+      if (disposed || restoreLock || sortingOwner || failure !== "failed") return Promise.resolve();
       return save();
     },
     dispose() { disposed = true; clearRetry(); },

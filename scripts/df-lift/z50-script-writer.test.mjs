@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate, setTimeout, clearTimeout } from "node:timers";
 import { createScriptWriter, textEdit, undoTitle } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
+import { captureNarratedCard, captureWordlessCard, captureMoveRow, captureLibraryCard, captureWordDrop } from "../../packages/project-service-host/browser/next/z53-card-drag-model.js";
 import { captureSavedPlacement } from "../../packages/project-service-host/browser/stash-actions.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
 
@@ -224,6 +225,301 @@ test("plain-direction and inactive rows are refused before any request", async (
   assert.equal((await w.edit("r1", "[beat]", "[beats]")).ok, false);
   assert.equal((await w.edit("r2", "is green.", "is green!")).ok, false);
   assert.equal(fake.calls.length, 0);
+});
+
+// DF-53: fake only transport/model response; real snapshots, queue, revisions,
+// history and save machinery run exactly as on /next/.
+const dragId = n => "aaaaaaaa-bbbb-4ccc-8ddd-" + String(n).padStart(12, "0");
+const dragPicture = n => ({ kind: "visual", payloadId: dragId(n), pictureKind: "footage",
+  source: { kind: "test", name: "real picture" }, selectedSourceRange: { startFrame: 12, endFrame: 45 } });
+const dragRow = n => ({ id: dragId(n), type: "narration", state: "active", version: 4, text: "alpha alpha",
+  tokens: [{ id: dragId(n + 10), startOffset: 0, endOffset: 5 }, { id: dragId(n + 20), startOffset: 6, endOffset: 11 }],
+  primaryVisualSequence: { id: dragId(n + 30), version: 7, slots: [] } });
+function dragFixture() {
+  const a = dragRow(1), b = dragRow(2);
+  a.primaryVisualSequence.slots.push({ id: dragId(40), kind: "content", version: 3, payload: dragPicture(41) });
+  const wordless = { id: dragId(3), type: "visual_only", version: 8, payload: dragPicture(42),
+    additionalVisuals: [{ payload: dragPicture(43) }] };
+  const document = { ...doc(a, b, wordless), id: dragId(90), rowEditRevision: 13 };
+  const item = { projectId: dragId(80), clipId: dragId(81), clipVersion: 6 };
+  let catalog = { status: "available", projectId: item.projectId, cards: [item] };
+  const move = { kind: "move", source: captureNarratedCard(document, a.id, dragId(40), dragId(41)), target: captureMoveRow(document, b.id) };
+  const reorder = { kind: "move", source: captureWordlessCard(document, wordless.id, dragId(43)),
+    target: captureMoveRow(document, wordless.id), beforePayloadId: dragId(42) };
+  const copy = { kind: "library-selected", source: captureLibraryCard(document, catalog, item),
+    target: captureWordDrop(document, { kind: "selected_words", rowId: b.id, expectedRowVersion: 4,
+      expectedSequenceVersion: 7, startTokenId: dragId(22), endTokenId: dragId(22) }) };
+  const unattached = { ...copy, kind: "library-unattached", target: captureMoveRow(document, b.id) };
+  return { document, a, b, wordless, item, move, reorder, copy, unattached, catalog: () => catalog, setCatalog: next => { catalog = next; } };
+}
+function dragWriter(f, transform, { saveResponse, onChange } = {}) {
+  const calls = [];
+  let revision = 4, n = 100;
+  const w = createScriptWriter({ projectId, head: { document: f.document, revision, digest: "initial" },
+    headers: { "X-VERA-Session": "a".repeat(64), "X-VERA-Authoring": "1" }, libraryCatalog: f.catalog,
+    newId: () => dragId(++n), onChange,
+    request: async (path, init) => {
+      const body = JSON.parse(init.body);
+      calls.push({ path, body, method: init.method, headers: init.headers });
+      if (init.method === "PUT") return saveResponse ? saveResponse(body) : {
+        ok: true, json: async () => ({ revision: ++revision, digest: "saved-" + revision }) };
+      const result = await transform(body, path);
+      return { ok: result.ok, status: result.status ?? 200, json: async () => result };
+    },
+  });
+  return { w, calls };
+}
+const success = document => ({ ok: true, document });
+function movedDocument(body) {
+  const next = structuredClone(body.document);
+  const [a, b] = next.activeDraft.blocks;
+  const slot = a.primaryVisualSequence.slots.pop();
+  b.unattachedVisuals = [{ slotId: slot.id, version: 1, payload: slot.payload }];
+  a.version++; b.version++; a.primaryVisualSequence.version++; b.primaryVisualSequence.version++;
+  return next;
+}
+test("DF-53 queued narrated move uses the captured sequence, saves once, and exact Undo/Redo", async () => {
+  const f = dragFixture();
+  const { w, calls } = dragWriter(f, body => success(movedDocument(body)));
+  assert.equal((await w.drag(f.move)).ok, true);
+  await w.settled();
+  assert.deepEqual(calls[0].body, { document: f.document, expectedSequenceVersion: 7,
+    command: { kind: "move_visual_to_row", blockId: f.a.id, slotId: dragId(40), destinationBlockId: f.b.id } });
+  const moved = w.read().document;
+  assert.deepEqual(moved.activeDraft.blocks[1].unattachedVisuals[0].payload, f.a.primaryVisualSequence.slots[0].payload);
+  assert.deepEqual(w.read().undo, [{ label: "Move card" }]);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].body.expectedRevision, 4);
+  await w.undo(); await w.settled();
+  assert.deepEqual(w.read().document, f.document);
+  await w.redo(); await w.settled();
+  assert.deepEqual(w.read().document, moved);
+  assert.deepEqual(calls.filter(c => c.method === "PUT").map(c => c.body.expectedRevision), [4, 5, 6]);
+  assert.deepEqual(calls.filter(c => c.method === "PUT").map(c => c.body.document), [moved, f.document, moved]);
+});
+test("DF-53 wordless reorder sends row-edit revision, never storage revision", async () => {
+  const f = dragFixture();
+  const { w, calls } = dragWriter(f, body => {
+    const next = structuredClone(body.document), row = next.activeDraft.blocks[2];
+    [row.payload, row.additionalVisuals[0].payload] = [row.additionalVisuals[0].payload, row.payload];
+    row.version++; next.rowEditRevision++;
+    return success(next);
+  });
+  assert.equal((await w.drag(f.reorder)).ok, true);
+  await w.settled();
+  assert.deepEqual(calls[0].body, { document: f.document, expectedRowEditRevision: 13,
+    command: { kind: "reorder_visual_only", rowId: f.wordless.id, payloadIds: [dragId(43), dragId(42)] } });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(w.read().undo, [{ label: "Reorder cards" }]);
+  assert.equal((await w.drag(f.reorder)).ok, false);
+  assert.equal(calls.length, 2);
+});
+test("DF-53 cancellation, no-op, stale source/destination and unavailable catalog make no request", async () => {
+  const f = dragFixture();
+  const { w, calls } = dragWriter(f, () => assert.fail("unexpected host call"));
+  for (const intent of [null, { ...f.reorder, beforePayloadId: null }, { ...f.move, source: { ...f.move.source, slotVersion: 2 } },
+    { ...f.move, target: { ...f.move.target, rowVersion: 3 } },
+    { ...f.copy, target: { ...f.copy.target, range: { ...f.copy.target.range, endTokenId: dragId(12) } } }]) {
+    assert.equal((await w.drag(intent)).ok, false);
+  }
+  f.setCatalog({ ...f.catalog(), status: "unavailable" });
+  assert.equal((await w.drag(f.copy)).ok, false);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(w.read().document, f.document);
+  assert.deepEqual(w.read().undo, []);
+  assert.equal(w.read().revision, 4);
+});
+test("DF-53 revalidates a drop after a queued edit advances its destination", async () => {
+  const f = dragFixture();
+  const { w, calls } = dragWriter(f, body => {
+    const next = structuredClone(body.document), b = next.activeDraft.blocks[1];
+    b.version++; b.text += "!";
+    return success(next);
+  });
+  const edit = w.edit(f.b.id, f.b.text, f.b.text + "!");
+  const drop = w.drag(f.move);
+  assert.equal((await edit).ok, true);
+  assert.equal((await drop).ok, false);
+  await w.settled();
+  assert.equal(calls.length, 2); // typing only
+  assert.equal(w.read().undo.length, 1);
+});
+test("DF-53 selected and waiting Library copies send only exact authorized identity, one save and independent history", async () => {
+  for (const kind of ["copy", "unattached"]) {
+    const f = dragFixture();
+    const { w, calls } = dragWriter(f, (body, path) => {
+      assert.equal(path, "/authoring/research-insert");
+      const next = structuredClone(body.document), b = next.activeDraft.blocks[1];
+      b.unattachedVisuals = [{ slotId: dragId(120), payload: { ...dragPicture(121),
+        researchClip: { researchProjectId: body.researchProjectId, clipId: body.clipId, clipVersion: body.clipVersion } } }];
+      b.version++; next.rowEditRevision++;
+      return success(next);
+    });
+    assert.equal((await w.drag(f[kind])).ok, true);
+    await w.settled();
+    const placement = { kind: kind === "copy" ? "selected_words" : "unattached", rowId: f.b.id,
+      expectedRowVersion: 4, expectedSequenceVersion: 7,
+      ...(kind === "copy" ? { startTokenId: dragId(22), endTokenId: dragId(22) } : {}) };
+    assert.deepEqual(calls[0].body, { timelineProjectId: projectId, document: f.document, expectedDocumentRevision: 13,
+      researchProjectId: f.item.projectId, clipId: f.item.clipId, clipVersion: 6, placement });
+    assert.equal(calls[0].headers["X-VERA-Session"], "a".repeat(64));
+    assert.equal(calls.length, 2);
+    const inserted = w.read().document;
+    assert.deepEqual(w.read().undo, [{ label: "Add footage" }]);
+    assert.deepEqual(f.catalog().cards, [f.item]);
+    await w.undo(); await w.settled();
+    assert.deepEqual(w.read().document, f.document);
+    await w.redo(); await w.settled();
+    assert.deepEqual(w.read().document, inserted);
+    assert.equal(calls.filter(c => c.method === "POST").length, 1);
+  }
+});
+test("DF-53 denied, stale, unchanged and wrong-document host responses cannot save or add Undo", async () => {
+  const f = dragFixture();
+  for (const result of [{ ok: false, status: 403, error: "research_project_forbidden" },
+    { ok: false, diagnostics: [{ message: "Stale clip" }] }, success(f.document),
+    success({ ...f.document, id: dragId(999) }), success({ ...f.document, projectId: dragId(999) })]) {
+    const { w, calls } = dragWriter(f, () => result);
+    assert.equal((await w.drag(f.copy)).ok, false);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(w.read().document, f.document);
+    assert.equal(w.read().undo.length, 0);
+    assert.ok(w.read().message);
+  }
+});
+test("DF-53 previous pending PUT conflict stops the queued drop before POST", async () => {
+  const f = dragFixture();
+  let finishSave;
+  const pending = new Promise(resolve => { finishSave = resolve; });
+  const { w, calls } = dragWriter(f, body => success(movedDocument(body)), { saveResponse: () => pending });
+  assert.equal((await w.drag(f.move)).ok, true);
+  const drop = w.drag(f.reorder);
+  finishSave({ ok: false, status: 409 });
+  assert.equal((await drop).ok, false);
+  assert.equal(w.read().save, "conflict");
+  assert.equal(w.read().undo.length, 1);
+  assert.equal((await w.undo()).ok, false);
+  assert.equal((await w.drag(f.copy)).ok, false);
+  assert.equal(calls.length, 2);
+});
+test("DF-53 wordless cross-row move uses fresh destination slot and exact target sequence", async () => {
+  const f = dragFixture();
+  const { w, calls } = dragWriter(f, body => {
+    const next = structuredClone(body.document), [, target, source] = next.activeDraft.blocks;
+    const moved = source.additionalVisuals.pop().payload;
+    target.unattachedVisuals = [{ slotId: body.command.destinationSlotId, version: 1, payload: moved }];
+    source.version++; target.version++; target.primaryVisualSequence.version++; next.rowEditRevision++;
+    return success(next);
+  });
+  assert.equal((await w.drag({ ...f.reorder, target: captureMoveRow(f.document, f.b.id) })).ok, true);
+  await w.settled();
+  assert.deepEqual(calls[0].body, { document: f.document, expectedRowEditRevision: 13,
+    command: { kind: "move_wordless_visual", sourceRowId: f.wordless.id, payloadId: dragId(43),
+      destinationRowId: f.b.id, destinationSlotId: dragId(101), expectedDestinationSequenceVersion: 7 } });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(w.read().document.activeDraft.blocks[1].unattachedVisuals[0].payload, dragPicture(43));
+});
+test("DF-53 catalog replaced while Research response is in flight refuses the result", async () => {
+  const f = dragFixture();
+  const { w, calls } = dragWriter(f, body => {
+    f.setCatalog({ ...f.catalog(), cards: [{ ...f.item, clipVersion: 7 }] });
+    return success({ ...body.document, rowEditRevision: 14 });
+  });
+  assert.equal((await w.drag(f.copy)).ok, false);
+  assert.equal(calls.length, 1);
+  assert.deepEqual(w.read().document, f.document);
+  assert.deepEqual(w.read().undo, []);
+});
+
+test("DF-53 Attach revalidates the waiting occurrence and exact word selection in the queue", async () => {
+  const f = dragFixture();
+  f.b.unattachedVisuals = [{ slotId: dragId(60), version: 1, payload: dragPicture(61) }];
+  const intent = { kind: "attach", source: captureNarratedCard(f.document, f.b.id, dragId(60), dragId(61)), target: f.copy.target };
+  const { w, calls } = dragWriter(f, body => {
+    const next = structuredClone(body.document);
+    const b = next.activeDraft.blocks[1];
+    const item = b.unattachedVisuals.pop();
+    b.primaryVisualSequence.slots.push({ id: item.slotId, kind: "content", version: 2, payload: item.payload });
+    b.version++; b.primaryVisualSequence.version++;
+    return success(next);
+  });
+  assert.equal((await w.drag({ ...intent, source: f.move.source })).ok, false);
+  assert.equal(calls.length, 0);
+  assert.equal((await w.drag(intent)).ok, true);
+  await w.settled();
+  assert.deepEqual(calls[0].body.command, { kind: "attach_visual_to_words", blockId: f.b.id,
+    slotId: dragId(60), startTokenId: dragId(22), endTokenId: dragId(22) });
+  assert.equal(calls[0].body.expectedSequenceVersion, 7);
+  assert.equal(calls.length, 2);
+  assert.equal((await w.drag(intent)).ok, false);
+  assert.equal(calls.length, 2);
+  await w.undo(); await w.settled();
+  assert.deepEqual(w.read().document, f.document);
+});
+
+test("restore barrier refuses queued and dirty writers, freezes every mutation until verified reload", async () => {
+  const document = { ...doc(row("r1", "The harbor light")), id: "doc" };
+  const { w, fake } = writer({}, document);
+  const basis = () => ({ projectId, documentId: document.id, revision: w.read().revision, digest: w.read().digest });
+  const token = {};
+  const queued = w.edit("r1", "The harbor light", "The harbor lights");
+  assert.equal(w.beginRestore(basis(), token), false);
+  await queued;
+  await w.settled();
+  assert.equal(w.beginRestore({ ...basis(), digest: "wrong" }, token), false);
+  assert.equal(w.beginRestore(basis(), token), true);
+  assert.equal(w.read().writable, false);
+  assert.equal(w.read().restoreLocked, true);
+  assert.equal(w.beginRestore(basis(), {}), false);
+  const calls = fake.calls.length;
+  for (const result of await Promise.all([
+    w.edit("r1", "The harbor lights", "different"),
+    w.structural("r1", {kind:"split",offset:2}),
+    w.action({kind:"anything"}, "Action"), w.visual("r1", {}, "Visual"), w.undo(), w.redo(),
+  ])) assert.equal(result.ok, false);
+  await w.retry();
+  assert.equal(fake.calls.length, calls);
+  assert.equal(w.releaseRestore({}), false);
+  assert.equal(w.beginRestore(basis(), token), true);
+  assert.equal(w.completeRestore(token), true);
+  assert.equal(w.read().restoreVerified, true);
+  assert.equal(w.read().writable, false);
+  assert.equal((await w.undo()).ok, false);
+  assert.equal(fake.calls.length, calls);
+});
+
+test("restore refuses an unacknowledged failed save", async () => {
+  const document = { ...doc(row("r1", "The harbor light")), id: "doc" };
+  const { w } = writer({ failSave: 1 }, document);
+  await w.edit("r1", "The harbor light", "The harbor lights");
+  await w.settled();
+  const state = w.read();
+  assert.equal(state.save, "failed");
+  assert.equal(w.beginRestore({ projectId, documentId: document.id, revision: state.revision, digest: state.digest }, {}), false);
+});
+
+test("restore admission refuses IME composition and unfinished redraw", async () => {
+  const state = { document: {}, writable: true, undo: [], redo: [] };
+  let admitted = 0, finishRedraw, startRedraw;
+  const entered = new Promise(resolve => { startRedraw = resolve; });
+  const edits = createEdits({ document: {}, status: {}, remount: () => {
+    startRedraw();
+    return new Promise(resolve => { finishRedraw = resolve; });
+  } });
+  edits.attach({ read: () => state, beginRestore: () => { admitted++; return true; },
+    action: async () => ({ ok: true }), settled: async () => {} });
+  edits.composition(true);
+  assert.equal(edits.beginRestore({}, {}), false);
+  assert.equal(admitted, 0);
+  edits.composition(false);
+  const action = edits.action({}, "redraw");
+  await entered;
+  assert.equal(edits.beginRestore({}, {}), false);
+  assert.equal(admitted, 0);
+  finishRedraw();
+  await action;
+  assert.equal(edits.beginRestore({}, {}), true);
+  assert.equal(admitted, 1);
 });
 
 test("one scheduled retry retains the exact pending mutation and drains a newer edit in order", async () => {
