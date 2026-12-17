@@ -252,9 +252,11 @@ export function buildOutboundReviewCards(input: OutboundReviewInput): OutboundRe
     const next = newMusic.get(id);
     if (previous?.shape === next?.shape) continue;
     const owner = (previous ?? next)!.owner;
-    // The approved prototype sorts owners by baseline index and rejects
-    // newly-added owners. Extending that policy is outside this port.
-    if (!beforeSet.has(owner)) throw new Error("Music review owner is absent from baseline: " + owner);
+    // Existing beds belong to their baseline owner; newly added beds may
+    // start on a newly added row. Reject owners absent from both documents.
+    if (!beforeSet.has(owner) && !afterSet.has(owner)) {
+      throw new Error("Music review owner is absent from both snapshots: " + owner);
+    }
     owners.add(owner);
   }
 
@@ -264,7 +266,8 @@ export function buildOutboundReviewCards(input: OutboundReviewInput): OutboundRe
     ...runs(moved, after).map((rows) => card(rows, "rows-moved")),
     // Moved rows already have their structural card, even if also edited.
     ...changed.filter((row) => !moved.has(row)).map((row) => card([row], "row-edited")),
-    ...before.filter((row) => owners.has(row)).map((row) => card([row], "music")),
+    ...[...before, ...after.filter((row) => !beforeSet.has(row))]
+      .filter((row) => owners.has(row)).map((row) => card([row], "music")),
   ]);
   const oldHeadings = headingShapes(baselineDocument);
   const newHeadings = headingShapes(currentDocument);
