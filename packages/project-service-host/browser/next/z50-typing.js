@@ -314,6 +314,7 @@ export function createEdits({ document, status, remount }) {
       return owner.retry();
     },
     captureSelection: target => writer?.captureSelection(target) ?? Promise.resolve(null),
+    captureQuoteTarget: target => writer?.captureQuoteTarget(target) ?? Promise.resolve(null),
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     subscribeReceipt(listener) { receiptListeners.add(listener); return () => receiptListeners.delete(listener); },
     changed: notify,
@@ -414,6 +415,17 @@ export function createEdits({ document, status, remount }) {
           bundle.id === command.bundleId && bundle.rows?.some(row => command.rowIds.includes(row.id))) ? " as a row." : ".")
         : label + " completed.";
       await actionReceipt(owner, sequence, result, message);
+      return result;
+    },
+    /** The quote controller supplies a mount-owned authorization/lifetime guard. */
+    async placeQuote(card, target, options = {}) {
+      if (!edits.writable) return { ok: false };
+      const owner = writer, sequence = ++receiptSequence;
+      const result = await owner.placeQuote(card, target, { ...options,
+        current: () => writer === owner && (options.current?.() ?? true) });
+      if (writer !== owner) return result;
+      if (result.ok || result.committed) await redraw(result.focus);
+      await actionReceipt(owner, sequence, result, target?.kind === "selected_words" ? "Quote attached." : "Quote inserted.");
       return result;
     },
     /** DF-57: one verified saved placement, with separate Undo and Redo focus. */
