@@ -18,6 +18,7 @@ export interface YouTubeViewportProps {
   readonly selectedFrameId?: string | null;
   readonly selectedHighlightId?: string | null;
   readonly liveRect?: Rect | null;
+  readonly draftRect?: Rect | null;
   readonly editable?: boolean;
   /** Draw uses page interiors; explicit badge and corner hits still work. */
   readonly mode?: "select" | "draw";

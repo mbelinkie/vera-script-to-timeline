@@ -17,6 +17,11 @@ export const stateHook = {
             !await root.locator("[data-z62-revision]").count()) {
           throw Error("wrong seeded state: populated History unavailable or empty; inspect real seed response");
         }
+        if (await root.locator("[data-r32cp]").count() !== 2 ||
+            await root.locator('[data-z62-approved="true"]').count() !== 1 ||
+            await root.locator('[data-z62-approved="false"]').count() !== 1) {
+          throw Error("wrong seeded state: expected two real checkpoint cards with one approval");
+        }
         if (await page.locator(darkSelectors).count()) throw Error("History must be the only floating dialog");
         if (await root.locator("[data-r32cp-form]").count() !== 1 ||
             await root.locator("[data-z62-comparison], [data-z62-restore-confirmation]").count()) {

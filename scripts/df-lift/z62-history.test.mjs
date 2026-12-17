@@ -74,6 +74,24 @@ test("projects actual revision DTO including restored attribution, without inven
   assert.equal(projectHistoryPage(full, saved("local", 25)).nextBeforeRevision, 6);
 });
 
+test("optional presentation fields preserve verified attribution without exposing invalid names", () => {
+  const body = page();
+  Object.assign(body.revisions[0], { actorDisplayName: "Mira", changeSummary: "Restored from revision 0" });
+  Object.assign(body.revisions[1], { actorDisplayName: actorId, changeSummary: "x".repeat(161) });
+  Object.assign(body.revisions[2], { actorDisplayName: "fake@example.test", changeSummary: "Created script" });
+  const projected = projectHistoryPage(body, saved());
+  assert.equal(projected.status, "available");
+  assert.equal(projected.revisions[0].actorDisplayName, "Mira");
+  assert.equal(projected.revisions[0].changeSummary, "Restored from revision 0");
+  assert.equal(projected.revisions[0].actorId, actorId);
+  assert.equal(projected.revisions[1].actorDisplayName, undefined);
+  assert.equal(projected.revisions[1].changeSummary, undefined);
+  assert.equal(projected.revisions[2].actorDisplayName, undefined);
+  assert.equal(projected.revisions[2].changeSummary, "Created script");
+  body.revisions[0].digest = hash("d");
+  assertUnavailable(projectHistoryPage(body, saved()));
+});
+
 test("invalid or inconsistent receipt, attribution or cursor never publishes partial rows", () => {
   for (const change of [
     b => { b.projectId = checkpointId; },
@@ -137,6 +155,18 @@ test("checkpoint projection retains exact saved identity, attribution and approv
     const body = checkpointPage(); change(body);
     assertUnavailable(projectCheckpointPage(body, saved(), history.revisions));
   }
+});
+
+test("checkpoint presentation is optional and separate from approval identity", () => {
+  const body = checkpointPage();
+  Object.assign(body.checkpoints[0], { createdByDisplayName: "Mira", approvedByDisplayName: "Dana" });
+  const projected = projectCheckpointPage(body, saved(), projectHistoryPage(page(), saved()).revisions);
+  assert.equal(projected.status, "available");
+  assert.equal(projected.checkpoints[0].createdByDisplayName, "Mira");
+  assert.equal(projected.checkpoints[0].approvedByDisplayName, "Dana");
+  assert.deepEqual(projected.checkpoints[0].approval, body.checkpoints[0].approval);
+  body.checkpoints[0].approval = null;
+  assert.equal(projectCheckpointPage(body, saved()).checkpoints[0].approvedByDisplayName, undefined);
 });
 
 test("local and account reuse verified headers for exactly the two saved lists", async () => {
