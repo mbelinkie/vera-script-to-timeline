@@ -1,10 +1,9 @@
-/* global URL */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, URL } from "node:url";
 import { assertSeedOwners, createSeedDispatcher, loadSeedChecks, parseSeedSelection, resolveSeedSelection, seedCheckIds, seedCheckNames } from "./seed-dispatch.mjs";
 
 test("seed discovery finds flat owners in deterministic order and rejects malformed or missing entries", async (t) => {

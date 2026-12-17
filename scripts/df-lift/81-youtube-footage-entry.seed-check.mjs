@@ -66,6 +66,7 @@ async function exerciseEditor(browser, size) {
     const card = page.locator('[data-z31-row="' + row.id + '"][data-z31-placement="' + row.id + '"][data-z31-payload="' + owner.payloadId + '"]');
     assert.equal(await card.count(), 1);
     const panel = page.locator(panelSelector);
+    assert.equal(await panel.count(), 0, "fresh isolated project has no Footage panel");
     const toggle = panel.getByRole("checkbox", { name: "Present on YouTube page" });
     const edit = panel.getByRole("button", { name: "Edit presentation" });
     const [first] = await Promise.all([
@@ -169,7 +170,8 @@ export default {
   id: "youtube-footage-entry",
   async afterLoad({ next }) {
     assert.ok(await next.locator("[data-z31-footage]:not([data-z31-unwired])").count() > 0, "clip-backed cards are wired");
-    assert.equal(await next.locator(panelSelector).count(), 0);
+    // Visible only: an earlier check on this page can leave a closed panel in the DOM.
+    assert.equal(await next.locator("[data-next-occurrence-footage]:visible").count(), 0);
     assert.equal(await next.locator('[data-z31-footage][aria-expanded="true"]').count(), 0);
   },
   async perViewportStates({ browser, size }) {
