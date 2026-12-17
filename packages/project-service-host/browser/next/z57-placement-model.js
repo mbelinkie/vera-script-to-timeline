@@ -26,12 +26,12 @@ export function sourceSection(model, rowId) {
   return "From " + location.label;
 }
 
-// A read-only preview of the existing place_stash_rows eligibility and counts.
+// A read-only preview of the existing place/duplicate eligibility and counts.
 // Explicitly selected completed notes can still be copied (S03-STASH-020).
 // No source rows are edited here, and the service may still refuse the command.
-function preview(entries, entry, kind, include) {
+export function preview(entries, entry, kind, include) {
   const branch = new Set([entry.rowId]);
-  if (include && kind === "place_stash_rows") {
+  if (kind === "duplicate_stash_rows" || (include && kind === "place_stash_rows")) {
     for (const item of entries) if (branch.has(item.parentRowId)) branch.add(item.rowId);
   }
   const requested = entries.filter(item => branch.has(item.rowId));
@@ -47,7 +47,8 @@ function preview(entries, entry, kind, include) {
   let label;
   if (partialGroup) label = "Place all rows of a Stash group together.";
   else if (!count) label = "There is no unfinished material to place.";
-  else if (kind === "duplicate_stash_rows") label = "Places 1 new row. The original stays in Stash.";
+  else if (kind === "duplicate_stash_rows") label = "Places " + count +
+    (count === 1 ? " new row. The original stays in Stash." : " new rows. The originals stay in Stash.");
   else {
     label = "Places " + count + (count === 1 ? " row" : " rows");
     if (entry.kind === "note") label += " (spoken text" + (entry.attachment ? " + footage" : "") +
