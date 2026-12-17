@@ -1,4 +1,4 @@
-import { catalogResponse, retryLibraryRead } from "./library-read-retry.js";
+import { catalogJson, catalogResponse, retryLibraryRead } from "./library-read-retry.js";
 
 // The catalog, not a saved placement or design fixture, authorizes each card.
 const validId = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);
@@ -139,13 +139,13 @@ export async function readFootageCatalog(get, timelineId, document, current = ()
     const uses = savedLibraryUses(document);
     const response = await catalogResponse(get, base, current);
     if (!response.ok) return unavailable();
-    const { projects } = await response.json();
+    const { projects } = await catalogJson(response, current);
     if (!current()) return unavailable();
     const projectId = selectLibraryProject(projects, uses.filter(u => u.surface === "script").map(u => u.projectId));
     if (!projectId) return unavailable();
     const clipsResponse = await catalogResponse(get, base + "/" + projectId + "/clips", current);
     if (!clipsResponse.ok) return unavailable();
-    const { clips } = await clipsResponse.json();
+    const { clips } = await catalogJson(clipsResponse, current);
     const cards = footageCatalogCards(projectId, clips, uses);
     return cards === null || !current() ? unavailable() : { status: "available", projectId, cards };
   }, unavailable, current);

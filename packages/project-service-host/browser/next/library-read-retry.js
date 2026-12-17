@@ -1,7 +1,14 @@
 // Catalog reads get one fresh attempt, not a retry of an individual page.
-// Only transport failures at the GET boundary may request a retry.
+// Only classified GET and response-body transport failures may request a retry.
 const transient = Symbol("transient Library read");
 const retryableStatus = new Set([408, 429, 500, 502, 503, 504]);
+
+function rethrowTransport(error, current) {
+  // Fetch's redirect:error rejection is indistinguishable from a network
+  // TypeError. Retrying never follows a redirect or reuses old authorization.
+  if (current() && (error instanceof TypeError || error?.name === "TimeoutError")) throw transient;
+  throw error;
+}
 
 export async function catalogResponse(get, path, current) {
   if (!current()) throw new Error("Stale Library read");
@@ -9,12 +16,22 @@ export async function catalogResponse(get, path, current) {
   try {
     response = await get(path);
   } catch (error) {
-    if (current() && (error instanceof TypeError || error?.name === "TimeoutError")) throw transient;
-    throw error;
+    rethrowTransport(error, current);
   }
   if (!current() || response.redirected) throw new Error("Stale or redirected Library read");
   if (!response.ok && retryableStatus.has(response.status)) throw transient;
   return response;
+}
+
+// Call only for accepted status responses. SyntaxError (invalid JSON),
+// caller aborts and stale ownership are terminal, not transport recovery.
+export async function catalogJson(response, current) {
+  if (!current()) throw new Error("Stale Library read");
+  try {
+    return await response.json();
+  } catch (error) {
+    rethrowTransport(error, current);
+  }
 }
 
 function backoff(signal) {

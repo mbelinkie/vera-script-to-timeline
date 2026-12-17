@@ -1,5 +1,5 @@
 import { validId, selectQuoteProject, projectQuoteCards, validQuotePage } from "./z42-quote-model.js";
-import { catalogResponse, retryLibraryRead } from "./library-read-retry.js";
+import { catalogJson, catalogResponse, retryLibraryRead } from "./library-read-retry.js";
 
 const unavailable = () => ({ status: "unavailable", cards: [] });
 
@@ -14,7 +14,7 @@ async function quoteCatalogAttempt(get, timelineId, document, current) {
   const base = "/authoring/research/" + timelineId + "/projects";
   const response = await catalogResponse(get, base, current);
   if (!response.ok) return unavailable();
-  const { projects } = await response.json();
+  const { projects } = await catalogJson(response, current);
   if (!current()) return unavailable();
   const projectId = selectQuoteProject(projects, document);
   if (!projectId) return unavailable();
@@ -24,7 +24,7 @@ async function quoteCatalogAttempt(get, timelineId, document, current) {
   for (let page = 0; page < 100; page++) {
     const result = await catalogResponse(get, base + "/" + projectId + "/quotes?offset=" + offset, current);
     if (!result.ok) return unavailable();
-    const body = await result.json();
+    const body = await catalogJson(result, current);
     if (!current() || !validQuotePage(body?.quotes, projectId, seen)) return unavailable();
     quotes.push(...body.quotes);
     if (body.nextOffset === null) {
@@ -96,7 +96,7 @@ export async function authorizedQuoteCatalog(saved, request, proof, signal, curr
     });
     const account = await catalogResponse(get, "/authoring/account", live);
     if (!account.ok && account.status !== 404) return unavailable();
-    const identity = await account.json();
+    const identity = await catalogJson(account, live);
     if (!live() || identity?.mode !== saved.headerContext?.mode) return unavailable();
     if (account.status === 404 && identity.mode === "local") {
       if (typeof proof !== "string" || !/^[0-9a-f]{64}$/u.test(proof)) return unavailable();

@@ -201,6 +201,38 @@ test("quote catalog retries only transient GET failures, caps attempts and never
   assert.equal(reads, 0);
 });
 
+test("authorized quote catalog retries interrupted bodies with fresh auth, not invalid JSON", async () => {
+  for (const [pathWithFault, error] of [
+    [accountPath, new TypeError("body interrupted")],
+    [catalogBase, new DOMException("body timed out", "TimeoutError")],
+    [pageOne, new TypeError("body interrupted")],
+    [pageOne, new SyntaxError("malformed JSON")],
+  ]) {
+    const calls = [];
+    let attempt = 0;
+    const result = await authorizedQuoteCatalog(saved, async path => {
+      calls.push(path);
+      if (path === accountPath) attempt++;
+      if (path === pathWithFault && attempt === 1) {
+        return { ok: path !== accountPath, status: path === accountPath ? 404 : 200, json: async () => { throw error; } };
+      }
+      if (path === accountPath) return localAccount();
+      if (path === catalogBase) return response({ projects });
+      if (path === pageZero) return response({ quotes: [attempt === 1 ? quote : { ...quote, itemVersion: 2 }], nextOffset: 1 });
+      return response({ quotes: [{ ...quote, itemId: second }], nextOffset: null });
+    }, "a".repeat(64), new AbortController().signal, () => true);
+    const sequence = [accountPath, catalogBase, pageZero, pageOne];
+    if (error instanceof SyntaxError) {
+      assert.deepEqual(result, { status: "unavailable", cards: [] });
+      assert.deepEqual(calls, sequence);
+    } else {
+      assert.equal(result.status, "available");
+      assert.deepEqual(result.cards.map(card => [card.itemId, card.itemVersion]), [[item, 2], [second, 1]]);
+      assert.deepEqual(calls, [...sequence.slice(0, sequence.indexOf(pathWithFault) + 1), ...sequence]);
+    }
+  }
+});
+
 test("quote account retry is bounded; explicit refusal, malformed and foreign responses are terminal", async () => {
   for (const [fault, expected] of [
     [failed(401), [accountPath]], [failed(403), [accountPath]],

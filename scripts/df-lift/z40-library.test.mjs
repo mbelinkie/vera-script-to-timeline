@@ -250,7 +250,8 @@ test("Z40 filter and header regions: every state the design shows them in, reach
     assert.deepEqual(plan.query, {});
     const clicks = [], steps = [], routes = new Map();
     const page = {
-      locator: selector => ({ click: async () => clicks.push(selector), waitFor: async () => steps.push("wait " + selector) }),
+      locator: selector => ({ click: async () => clicks.push(selector), waitFor: async () => steps.push("wait " + selector),
+        getAttribute: async () => "available" }),
       route: async (match, handler) => { routes.set(match, handler); steps.push("route"); },
       unroute: async match => { assert.ok(routes.delete(match)); steps.push("unroute"); },
       reload: async () => steps.push("reload"),
@@ -363,6 +364,13 @@ test("Z40 filter capture waits for product settlement without reloading or reset
       }),
       async reload() { assert.fail("capture must not reload after product settlement"); },
     };
+    if (state === "unavailable") {
+      await assert.rejects(plan.setup({ page }), /quote catalog unavailable/iu);
+      await assert.rejects(plan.verify({ page, viewport: "1280x800" }), /quote catalog unavailable/iu);
+      assert.equal(kind, "all");
+      assert.deepEqual(steps, ["settled unavailable", "settled unavailable"]);
+      continue;
+    }
     await plan.setup({ page });
     await plan.verify({ page, viewport: "1280x800" });
     assert.equal(kind, "quotes");

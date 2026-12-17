@@ -133,6 +133,25 @@ test("footage transient projects or clips failure restarts complete authorized r
   }
 });
 
+test("footage body interruption restarts the catalog, invalid JSON remains terminal", async () => {
+  for (const error of [new TypeError("body interrupted"), new DOMException("body timed out", "TimeoutError"), new SyntaxError("bad JSON")]) {
+    const paths = [];
+    const result = await readFootageCatalog(async path => {
+      paths.push(path);
+      if (path === catalogBase) return response({ projects: [{ id: a }] });
+      if (paths.length === 2) return { ok: true, json: async () => { throw error; } };
+      return response({ clips: [clip] });
+    }, t, doc);
+    if (error instanceof SyntaxError) {
+      assert.deepEqual(paths, [catalogBase, clipsPath]);
+      assert.deepEqual(result, { status: "unavailable", projectId: null, cards: null });
+    } else {
+      assert.deepEqual(paths, [catalogBase, clipsPath, catalogBase, clipsPath]);
+      assert.equal(result.status, "available");
+    }
+  }
+});
+
 test("footage retries cap and refusal/malformed/foreign data never produce a partial catalog", async () => {
   for (const [fault, expected] of [
     [() => Response.json({}, { status: 503 }), [catalogBase, clipsPath, catalogBase, clipsPath]],

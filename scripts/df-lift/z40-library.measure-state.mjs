@@ -69,8 +69,11 @@ export const stateHook = {
     const loaded = async page => {
       // The product now retries transient catalog failures before settling.
       // Never reload here: verify runs after the Show kind has been selected.
-      await page.locator('#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])')
-        .waitFor({ state: "attached", timeout: 30_000 });
+      const list = page.locator('#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])');
+      await list.waitFor({ state: "attached", timeout: 30_000 });
+      if (await list.getAttribute("data-z42-state") !== "available") {
+        throw new Error("Z40 capture: quote catalog unavailable after product retry");
+      }
     };
     const verify = async args => {
       await loaded(args.page);
