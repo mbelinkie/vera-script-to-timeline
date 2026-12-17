@@ -257,6 +257,49 @@ test("r36 card text, labels, usage and no-picture thumbnail from the catalog; no
     }
   }
 });
+test("full authorized summary, date and labels survive every usage template and viewport", async () => {
+  // The Sensor card's source contains all three sentences, not just the
+  // shorter Library excerpt. A different selection must not replace English.
+  const full = "The housing is fouled to about here, that is the waterline. " +
+    "Salt and weed on the rope as well. When the tide drops you can see the opening is half blocked.";
+  const labels = ["Tide change", "A long descriptive label with several words", "LongUnbrokenLabel".repeat(4)];
+  const cases = [
+    { englishText: " " + full + " ", selectionText: "Short fallback", expected: full, tags: labels },
+    { englishText: "  ", selectionText: " " + full + " ", expected: full, tags: labels },
+    { englishText: undefined, selectionText: "<literal fallback>", expected: "<literal fallback>", tags: ["Tide change"] },
+    { englishText: "", selectionText: " ", expected: "No saved transcript", tags: [] },
+  ];
+  for (const { englishText, selectionText, expected, tags } of cases) {
+    for (const count of [0, 1, 3]) {
+      const saved = { ...doc, activeDraft: { ...doc.activeDraft,
+        blocks: Array.from({ length: count }, (_, i) => row(pin(a), "r" + i)) } };
+      const candidate = { ...clip, englishText, selection: { ...clip.selection, text: selectionText },
+        tags, createdAt: "2026-08-13T01:59:00+02:00" };
+      const catalog = await readFootageCatalog(async path => path.endsWith("/projects") ?
+        response({ projects: [{ id: a }] }) : response({ clips: [candidate] }), t, saved);
+      assert.equal(catalog.status, "available");
+      const [card] = catalog.cards;
+      assert.equal(card.transcript, expected);
+      assert.equal(card.scriptCount, count);
+      assert.deepEqual(card.labels, tags);
+      for (const viewport of ["1280x800", "1024x768"]) {
+        const root = renderFootageCard(document, viewport, card);
+        assert.equal(root.attrs["data-z41-card"], c);
+        assert.equal(root.attrs["data-df-variant"], viewport);
+        assert.equal(root.attrs["data-df-lift"], "z41-footage-" +
+          (count === 0 ? "unused" : count === 1 ? "used-single" : "used-multiple") + "-default");
+        assert.equal(content(root.querySelector("[data-ftr]")), expected);
+        assert.equal(content(root.querySelector("[data-ftrmark]")), "");
+        assert.deepEqual(byAttr(root, "data-flabfilter").map(content), tags);
+        assert.deepEqual(byAttr(root, "data-flabrm").map(content), tags.map(() => "×"));
+        assert.equal(content(root.querySelector("[data-flabadd]")), "+ Label");
+        assert.equal(content(walk(root).find(n => n.attrs?.["data-df-node"] === "0.0.1.1")),
+          "2.2s · logged 12 Aug 2026");
+      }
+    }
+  }
+});
+
 test("only Z40 slot, no duplicate owner, resize replaces owned cards and cleanup preserves siblings",()=>{
   const list=new Node("div"), sentinel=new Node("span");list.append(sentinel);
   const cleanup=[],resizes=[];let viewport="1280x800";
