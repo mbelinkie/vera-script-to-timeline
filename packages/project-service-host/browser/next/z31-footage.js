@@ -1,5 +1,5 @@
 import { insertCard } from "./z20-card-order.js";
-import { footageOccurrences } from "./z31-footage-model.js";
+import { footageCommentAnchorId, footageOccurrences } from "./z31-footage-model.js";
 import * as narrated from "./z31-footage-narrated.generated.js";
 import * as viewerNarrated from "./z31-footage-viewer-narrated.generated.js";
 import * as wordless from "./z31-footage-wordless.generated.js";
@@ -39,6 +39,26 @@ function footageText(card) {
   };
 }
 
+function commentMarkerLabel(card) {
+  return "Visual · " + card.title + ". " + card.commentCount +
+    (card.commentCount === 1 ? " comment." : " comments.") + " Opens in the Comments sidebar.";
+}
+
+// Narrated lifts have a number and type badge followed by a flexible spacer.
+// Add the runtime chip before that spacer without changing captured paths.
+function insertNarratedCommentMarker(document, element, card) {
+  const header = [...element.children].find(node => node.getAttribute("data-df-node") === "0.0");
+  const spacer = [...(header?.children ?? [])].find(node => node.getAttribute("data-df-node") === "0.0.2");
+  if (!spacer) throw new Error("Missing narrated footage header spacer");
+  const marker = document.createElementNS("http://www.w3.org/1999/xhtml", "button");
+  marker.setAttribute("type", "button");
+  marker.setAttribute("data-cmt-marker", card.placementId);
+  marker.setAttribute("data-z31-narrated-comment", "");
+  marker.setAttribute("aria-label", commentMarkerLabel(card));
+  marker.append(document.createTextNode("❝ " + card.commentCount));
+  header.insertBefore(marker, spacer);
+}
+
 export function createFootageCard(document, card, viewport, role) {
   const template = footageTemplate(card, role);
   const standalone = card.kind === "visual_only";
@@ -58,8 +78,7 @@ export function createFootageCard(document, card, viewport, role) {
   }
   if (comments) Object.assign(values, {
     "0.0.1:data-cmt-marker": card.placementId,
-    "0.0.1:aria-label": "Visual · " + card.title + ". " + card.commentCount +
-      (card.commentCount === 1 ? " comment." : " comments.") + " Opens in the Comments sidebar.",
+    "0.0.1:aria-label": commentMarkerLabel(card),
     "0.0.1.0.0:text": "❝ " + card.commentCount,
   });
   if (role !== "viewer") {
@@ -74,6 +93,9 @@ export function createFootageCard(document, card, viewport, role) {
   // The media slot starts empty; paintFootageFrame may later fill it with a
   // verified frame. No src or player.
   const element = template.instantiate(document, viewport, values);
+  if (!standalone && footageCommentAnchorId(card) && card.commentCount > 0) {
+    insertNarratedCommentMarker(document, element, card);
+  }
   const attributes = {
     "data-z31-footage": card.key, "data-z31-row": card.rowId,
     "data-z31-placement": card.placementId, "data-z31-payload": card.payloadId,
