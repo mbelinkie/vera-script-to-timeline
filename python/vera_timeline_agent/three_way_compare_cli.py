@@ -224,15 +224,15 @@ def compare_offline(
     if inbound:
         memory = memory_path(current, saved)
         history = last_review(memory)
-        result = inbound_review(review, history, answers)
-        comparison["inboundReview"] = result
+        inbound_result = inbound_review(review, history, answers)
+        comparison["inboundReview"] = inbound_result
         if reconciled_script is not None:
             replacement = reconcile_script(
                 current_bytes, review, answers or {}, history
             )
             with reconciled_script.open("xb") as target:
                 target.write(replacement)
-            remember_review(memory, result)
+            remember_review(memory, inbound_result)
     if outbound:
         comparison["outboundReviewInput"] = outbound_review_input(
             review, offline_sources
