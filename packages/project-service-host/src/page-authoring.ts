@@ -1,10 +1,10 @@
 import type { PrincipalRef, CaptureJobView } from "@vera/contracts";
 import { pageSource, ResearchReadError, type createResearchClient } from "@vera/contracts/research-clip-client";
-import { ProjectDocumentError, type PageAuthoringPort } from "@vera/project-documents";
+import { ProjectDocumentError, type PageAuthoringPort, type ProjectDocumentService } from "@vera/project-documents";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { readPinnedResearchPage, readPinnedLocalCapture, stageAuthoringCapture, CaptureServiceError,
   acquireAuthoringCapture, previewAuthoringCapture, retryPublicPagePicture,
-  type CaptureService } from "@vera/public-page-capture";
+  type AuthoringReferencePort, type CaptureService } from "@vera/public-page-capture";
 
 type ResearchClient = Pick<ReturnType<typeof createResearchClient>, "latestPage" | "exactPageRaster">;
 export interface PageAuthoringInfrastructure {
@@ -12,6 +12,26 @@ export interface PageAuthoringInfrastructure {
   researchFor?: (principal: PrincipalRef) => Promise<ResearchClient>;
   capture?: CaptureService;
 }
+/** Compose the capture service with the saved document authority. Other reference
+ * kinds belong to their own trusted authority, never to draft lookup. */
+export function createPageAuthoringReferencePort(
+  documents: Pick<ProjectDocumentService, "hasSavedDraftOccurrence">,
+  otherReferences?: AuthoringReferencePort,
+): AuthoringReferencePort {
+  return {
+    async validate(projectId, reference, action) {
+      if (reference.projectId === projectId) {
+        if (reference.kind === "draft_occurrence") {
+          if (await documents.hasSavedDraftOccurrence(projectId, reference)) return;
+        } else if (otherReferences) {
+          return await otherReferences.validate(projectId, reference, action);
+        }
+      }
+      throw new CaptureServiceError("resource_not_found", "Unknown saved authoring reference.");
+    },
+  };
+}
+
 async function checked<T>(work: () => Promise<T>): Promise<T> {
   try { return await work(); }
   catch (error) {

@@ -1,11 +1,11 @@
-import { row2Selected } from "./z11-row2-data.js";
+import { row2Selected, sidebarPanel } from "./z11-row2-data.js";
 import { discussionTemplates, renderDiscussion } from "./z58-discussion.js";
 import { discussionView } from "./z58-discussion-model.js";
 import { postReply, readDiscussions } from "./z58-discussion-state.js";
 
 // DF-58 (#1165): a saved discussion opened from the Comments list (Z45), in
 // r36's discussion view, with a real reply. It shares Z45's side panel.
-const showing = ctx => row2Selected(ctx.savedProject.headerContext?.role, ctx.params.get("z11-state")) === "comments";
+const showing = ctx => row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params)) === "comments";
 const CONTROLS = ["data-cmt-composer", "data-cmt-close", "data-cmt-post", "data-cmt-discard", "data-cmt-resolve"];
 
 export default {

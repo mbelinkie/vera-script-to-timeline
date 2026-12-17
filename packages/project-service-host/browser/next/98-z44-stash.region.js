@@ -1,8 +1,9 @@
+import { sidebarPanel } from "./z11-row2-data.js";
 import { renderZ44Shell, z44Template } from "./z44-stash.js";
 
 // Stash's From the script view is DF-68's region (98-z68-extras.region.js).
 const selected = ctx => ctx.params.get("stash-view") === "script" ? null :
-  z44Template(ctx.savedProject, ctx.params.get("z11-state"));
+  z44Template(ctx.savedProject, sidebarPanel(ctx.params));
 
 export default {
   id: "z44-stash",

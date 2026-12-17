@@ -92,7 +92,7 @@ export function footageOccurrences(document, commentCounts = new Map()) {
     const title = text(payload.displayName) || text(pin?.video?.title) ||
       text(payload.source?.description) || "Footage";
     const transcript = text(pin?.englishText) || text(pin?.loggedSelection?.text) || title;
-    const comments = commentCounts.get(key);
+    const comments = kind === "visual_only" ? commentCounts.get(key) : 0;
     cards.push({
       key, rowId: row.id, rowType: row.type, rowName: names.get(row.id) ?? null, placementId: id, payloadId: payload.payloadId,
       kind, cue, ordinal, cutaway, title, transcript, selected, clipKey: clipKey(pin),

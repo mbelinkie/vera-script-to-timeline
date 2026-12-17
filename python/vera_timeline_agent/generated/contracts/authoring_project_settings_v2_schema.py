@@ -110,6 +110,17 @@ class SettingsStillFramingProfileV2(TypedDict):
     tight: SettingsStillCropV2
 
 
+class WallOfTextCountdownV2(TypedDict):
+    assetId: EntityId
+    contentHash: ContentHash
+    folderName: str
+    projectRelativeLocator: str
+    frameCount: PositiveSafeInteger
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+    thumbnailFrame: NotRequired[PositiveSafeInteger]
+
+
 class PresenterStillReference(TypedDict):
     mediaReferenceId: EntityId
     artifactId: EntityId
@@ -138,3 +149,4 @@ class AuthoringProjectSettingsV2(TypedDict):
     quoteTemplateProjectRevisionId: NotRequired[str]
     framingProfile: NotRequired[SettingsStillFramingProfileV2]
     highlightAppearance: NotRequired[HighlightAppearance]
+    wallOfTextCountdown: NotRequired[WallOfTextCountdownV2]

@@ -148,6 +148,7 @@
       "test/comment-anchors.test.ts",
       "test/contribution-evidence-normalize.test.ts",
       "test/contribution-evidence.test.ts",
+      "test/contribution-lineage.test.ts",
       "test/contribution-projection.test.ts",
       "test/contribution-review.test.ts",
       "test/tree.test.ts",
@@ -270,7 +271,12 @@
       "test/youtube-timeline.browser.test.ts",
       "test/youtube-trim-impact.test.ts",
       "test/youtube-viewport-model.test.ts",
-      "test/youtube-viewport.browser.test.ts"
+      "test/youtube-viewport.browser.test.ts",
+      "test/countdown-authoring.test.ts",
+      "test/countdown-sequence.test.ts",
+      "test/countdown-settings.browser.test.ts",
+      "test/countdown-settings.test.ts",
+      "test/countdown-store.test.ts"
     ],
     "public-page-capture": [
       "test/acceptance.test.ts",
@@ -348,6 +354,7 @@
     "scripts/df-lift/z20-card-order.test.mjs",
     "scripts/df-lift/z20-gate.test.mjs",
     "scripts/df-lift/z20-row-frame.test.mjs",
+    "scripts/df-lift/z21-accepted.test.mjs",
     "scripts/df-lift/z21-gate.test.mjs",
     "scripts/df-lift/z21-prose.test.mjs",
     "scripts/df-lift/z21-viewer-state.test.mjs",
@@ -393,6 +400,7 @@
     "scripts/df-lift/z41-library-footage.test.mjs",
     "scripts/df-lift/z42-quote-lift.test.mjs",
     "scripts/df-lift/z42-quotes.test.mjs",
+    "scripts/df-lift/z42-variant.test.mjs",
     "scripts/df-lift/z43-library-states.test.mjs",
     "scripts/df-lift/z44-accepted.test.mjs",
     "scripts/df-lift/z44-stash-r36.test.mjs",

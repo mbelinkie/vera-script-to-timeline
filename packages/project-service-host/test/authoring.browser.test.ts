@@ -890,7 +890,7 @@ describe("browser authoring over the local project service", () => {
       await page.route(countPattern, async (route) => { await countGate; await route.continue(); });
       const countRequest = page.waitForRequest((request) => new URL(request.url()).pathname === countPath);
       const countResponse = page.waitForResponse((response) => new URL(response.url()).pathname === countPath);
-      await page.goto(`${origin}/next/?project=${projectId}&z11-state=stash`);
+      await page.goto(`${origin}/next/?project=${projectId}&panel=stash`);
       await countRequest;
       await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("loading");
       releaseCount();
@@ -916,7 +916,7 @@ describe("browser authoring over the local project service", () => {
       // Comments is also hidden and uses the same count-only route, not either catalog.
       observed.length = 0;
       const commentsResponsePromise = page.waitForResponse((response) => new URL(response.url()).pathname === countPath);
-      await page.goto(`${origin}/next/?project=${projectId}&z11-state=comments`);
+      await page.goto(`${origin}/next/?project=${projectId}&panel=comments`);
       await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
       const commentsResponse = await commentsResponsePromise;
       const commentsBody: unknown = await commentsResponse.json();
@@ -932,7 +932,7 @@ describe("browser authoring over the local project service", () => {
       await page.route(countPattern, (route) => route.fulfill({ status: 403, contentType: "application/json",
         body: JSON.stringify({ error: "research_project_forbidden" }) }));
       const deniedResponsePromise = page.waitForResponse((response) => new URL(response.url()).pathname === countPath);
-      await page.goto(`${origin}/next/?project=${projectId}&z11-state=stash`);
+      await page.goto(`${origin}/next/?project=${projectId}&panel=stash`);
       await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
       const deniedResponse = await deniedResponsePromise;
       const deniedBody: unknown = await deniedResponse.json();
@@ -950,7 +950,7 @@ describe("browser authoring over the local project service", () => {
       const accessPattern = `**/authoring/projects/${projectId}/access`;
       await page.route(accessPattern, (route) => route.fulfill({ status: 200, contentType: "application/json",
         body: JSON.stringify({ actorId: randomUUID(), role: "viewer", membershipVersion: 1 }) }));
-      await page.goto(`${origin}/next/?project=${projectId}&z11-state=stash`);
+      await page.goto(`${origin}/next/?project=${projectId}&panel=stash`);
       await expect.poll(() => page.locator("#next-frame").getAttribute("data-state")).toBe("ready");
       await page.unroute(accessPattern);
       expect(researchPaths()).toContain(`/authoring/research/${projectId}/projects/${loggedClip.projectId}/clips`);
