@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { applyRowEditV2, type RowEditCommandV2 } from "@vera/contracts/authoring-v2-rows";
 import type { ContentSlot, NarrationBlockV2, RowAudioSourceV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 
-import { compareDocumentsStructured, type StructuredChange } from "../src/semantic-diff.js";
+import { compareDocumentsStructured, summarizeRevisionChange, type StructuredChange } from "../src/semantic-diff.js";
 import { documentFor } from "./helpers.js";
 
 const id = (n: number): `${string}-${string}-${string}-${string}-${string}` =>
@@ -241,6 +241,20 @@ describe("structured History comparison", () => {
     expectMirror(before, swapped);
     expectMirror(before, moved);
     expectMirror(before, movedSection);
+  });
+
+  it("summarizes a same-section sort by heading, but root and cross-section moves neutrally", () => {
+    const [a, b, c, d] = [row(1), row(2), row(3), row(4)] as const;
+    const s1 = { ...section(10), title: "  Opening   Scene  " };
+    const s2 = section(11);
+    const before = doc(s1, a, b, c, s2, d);
+    const sorted = apply(before, { kind: "move_rows", rowIds: [a.id], destination: gap(s1.id, c.id, null) });
+    expect(summarizeRevisionChange(before, sorted)).toBe("Sorted rows in Opening Scene");
+    const across = apply(before, { kind: "move_rows", rowIds: [a.id], destination: gap(s2.id, d.id, null) });
+    expect(summarizeRevisionChange(before, across)).toBe("Reordered rows");
+    const root = doc(a, b, c);
+    const rootSorted = apply(root, { kind: "move_rows", rowIds: [a.id], destination: gap(null, c.id, null) });
+    expect(summarizeRevisionChange(root, rootSorted)).toBe("Reordered rows");
   });
 
   it("does not misclassify a stash move as removal/addition, and distinguishes deletion", () => {

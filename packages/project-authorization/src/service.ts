@@ -21,7 +21,32 @@ export interface SuiteIdentityPort {
     readonly issuer: string;
     readonly subject: string;
   }>;
+  /** Optional trusted directory; call only for identities from verified actor records.
+   * Names are presentation metadata, never an authentication or authorization input. */
+  displayNameFor?(issuer: string, subject: string): string | undefined | Promise<string | undefined>;
 }
+
+/** Shared presentation boundary for trusted identity directory values. */
+export function normalizeTrustedDisplayName(value: unknown): string | undefined {
+  if (typeof value !== "string" || /[\p{Cc}\p{Cf}]/u.test(value)) return undefined;
+  const name = value.trim();
+  if (!name || name.length > 100 ||
+      /@|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/iu.test(name)) return undefined;
+  return name;
+}
+
+/** Optional lookup only; callers must first authorize and select the exact actor records. */
+export async function resolveTrustedDisplayName(
+  identity: SuiteIdentityPort | undefined, issuer: string, subject: string,
+): Promise<string | undefined> {
+  try {
+    return normalizeTrustedDisplayName(await identity?.displayNameFor?.(issuer, subject));
+  } catch {
+    // A directory failure must not disclose private identity details or prevent reads.
+    return undefined;
+  }
+}
+
 export class ProjectAuthError extends Error {
   override readonly name = "ProjectAuthError";
   constructor(

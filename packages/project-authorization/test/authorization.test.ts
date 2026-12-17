@@ -11,10 +11,13 @@ import {
 } from "../src/migration.js";
 import { canPerformProjectAction } from "../src/policy.js";
 import {
+  normalizeTrustedDisplayName,
+  resolveTrustedDisplayName,
   ProjectAuthorizationService,
   ProjectSerializationConflictError,
   type SqlClient,
   type SqlPool,
+  type SuiteIdentityPort,
 } from "../src/service.js";
 
 /* eslint-disable @typescript-eslint/require-await -- Test doubles implement async ports. */
@@ -56,6 +59,34 @@ async function harness() {
 }
 afterEach(async () => {
   for (const db of clients.splice(0)) await db.close();
+});
+
+describe("trusted identity display names", () => {
+  it("normalizes explicit human names and rejects unsafe presentation values", () => {
+    expect(normalizeTrustedDisplayName("  María O’Neill  ")).toBe("María O’Neill");
+    expect(normalizeTrustedDisplayName("a".repeat(100))).toBe("a".repeat(100));
+    for (const value of [undefined, null, 12, "", "   ", "a".repeat(101),
+      "a@example.test", "Name\u0000", "Name\u202e", "\nName",
+      "00000000-0000-4000-8000-000000000001", "Name 00000000-0000-4000-8000-000000000001"]) {
+      expect(normalizeTrustedDisplayName(value)).toBeUndefined();
+    }
+  });
+
+  it("uses only the exact verified issuer and subject, with no inferred name or failure leak", async () => {
+    const authenticate: SuiteIdentityPort["authenticate"] = async () => ({ issuer: "issuer-a", subject: "same" });
+    const lookup = vi.fn((issuer: string, subject: string) =>
+      issuer === "issuer-a" && subject === "same" ? "  Alex Example " : undefined);
+    const identity: SuiteIdentityPort = { authenticate, displayNameFor: lookup };
+    await expect(resolveTrustedDisplayName(identity, "issuer-a", "same")).resolves.toBe("Alex Example");
+    expect(lookup).toHaveBeenCalledWith("issuer-a", "same");
+    await expect(resolveTrustedDisplayName(identity, "issuer-b", "same")).resolves.toBeUndefined();
+    await expect(resolveTrustedDisplayName(identity, "issuer-a", "other")).resolves.toBeUndefined();
+    await expect(resolveTrustedDisplayName({ authenticate }, "issuer-a", "same")).resolves.toBeUndefined();
+    await expect(resolveTrustedDisplayName({ authenticate, displayNameFor: () => "a@example.test" },
+      "issuer-a", "same")).resolves.toBeUndefined();
+    await expect(resolveTrustedDisplayName({ authenticate, displayNameFor: async () => { throw new Error("private"); } },
+      "issuer-a", "same")).resolves.toBeUndefined();
+  });
 });
 
 describe("closed project permissions", () => {
