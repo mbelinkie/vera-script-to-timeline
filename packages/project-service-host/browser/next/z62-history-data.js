@@ -79,7 +79,7 @@ export function projectHistoryPage(body, saved, beforeRevision = null) {
 }
 
 // Checkpoint summaries omit projectId on each row; the page owns that identity.
-export function projectCheckpointPage(body, saved, revisions = [], beforeCheckpointId = null) {
+export function projectCheckpointPage(body, saved, revisions = [], beforeCheckpointId = null, priorCheckpoints = []) {
   const projectId = currentProjectId(saved);
   if (!projectId || body?.projectId !== projectId || !Array.isArray(body.checkpoints) ||
       body.checkpoints.length > pageSize ||
@@ -87,11 +87,17 @@ export function projectCheckpointPage(body, saved, revisions = [], beforeCheckpo
     return unavailable("Invalid checkpoint receipt");
   }
   const checkpoints = [];
-  if (beforeCheckpointId !== null && !matches(id, beforeCheckpointId)) return unavailable("Invalid checkpoint cursor");
-  let previous = beforeCheckpointId;
+  // The exclusive UUID cursor alone cannot express the chronological boundary.
+  // Continuations must carry the previously validated last row and seen IDs.
+  let previous = priorCheckpoints.at(-1) ?? null;
+  if (beforeCheckpointId !== null ? (!matches(id, beforeCheckpointId) ||
+      previous?.checkpointId !== beforeCheckpointId || previous.projectId !== projectId ||
+      previous.documentId !== saved.head.document.id || !Number.isFinite(Date.parse(previous.createdAt))) :
+      priorCheckpoints.length !== 0) return unavailable("Invalid checkpoint cursor");
+  const seen = new Set(priorCheckpoints.map(row => row.checkpointId));
   for (const item of body.checkpoints) {
     const known = revisions.find(row => row.revision === item?.sourceRevision);
-    if (!matches(id, item?.checkpointId) || (previous && item.checkpointId >= previous) ||
+    if (!matches(id, item?.checkpointId) || seen.has(item.checkpointId) ||
         item.documentId !== saved.head.document.id || !nonempty(item.name) ||
         !revisionNumber(item.sourceRevision) || item.sourceRevision > saved.head.revision ||
         !matches(digest, item.sourceDigest) || (known && known.digest !== item.sourceDigest) ||
@@ -102,6 +108,14 @@ export function projectCheckpointPage(body, saved, revisions = [], beforeCheckpo
           !nonempty(item.approval?.approvedAt) || !Number.isFinite(Date.parse(item.approval.approvedAt))))) {
       return unavailable("Invalid or inconsistent checkpoint");
     }
+    const time = Date.parse(item.createdAt);
+    if (previous) {
+      const boundary = Date.parse(previous.createdAt);
+      if (time > boundary || (time === boundary && item.checkpointId >= previous.checkpointId)) {
+        return unavailable("Invalid checkpoint order");
+      }
+    }
+    seen.add(item.checkpointId);
     checkpoints.push({
       projectId, checkpointId: item.checkpointId, documentId: item.documentId,
       name: item.name, sourceRevision: item.sourceRevision, sourceDigest: item.sourceDigest,
@@ -110,11 +124,11 @@ export function projectCheckpointPage(body, saved, revisions = [], beforeCheckpo
         approvedBy: item.approval.approvedBy, approvedAt: item.approval.approvedAt,
       },
     });
-    previous = item.checkpointId;
+    previous = item;
   }
   if (beforeCheckpointId !== null && !checkpoints.length) return unavailable("Invalid empty continuation");
   if (body.nextBeforeCheckpointId !== null &&
-      (checkpoints.length !== pageSize || body.nextBeforeCheckpointId !== previous)) {
+      (checkpoints.length !== pageSize || body.nextBeforeCheckpointId !== previous?.checkpointId)) {
     return unavailable("Invalid checkpoint cursor");
   }
   return { status: "available", checkpoints, nextBeforeCheckpointId: body.nextBeforeCheckpointId };
@@ -166,7 +180,7 @@ export async function readHistory(saved, request, headers, signal, current = () 
     for (let i = 0; i < maxPages; i++) {
       const suffix = "/checkpoints?limit=" + pageSize +
         (nextBeforeCheckpointId === null ? "" : "&beforeCheckpointId=" + nextBeforeCheckpointId);
-      const page = projectCheckpointPage(await get(suffix), saved, revisions, nextBeforeCheckpointId);
+      const page = projectCheckpointPage(await get(suffix), saved, revisions, nextBeforeCheckpointId, checkpoints);
       if (page.status !== "available") return page;
       checkpoints.push(...page.checkpoints);
       nextBeforeCheckpointId = page.nextBeforeCheckpointId;

@@ -60,6 +60,7 @@ const signal = () => new AbortController().signal;
 const assertUnavailable = result => {
   assert.equal(result.status, "unavailable");
   assert.deepEqual(result.revisions, []);
+  assert.deepEqual(result.checkpoints, []);
   assert.ok(result.reason);
 };
 
@@ -259,4 +260,37 @@ test("bounds the initial listing and keeps the exact continuation cursor", async
   assert.equal(actual.revisions.length, 100);
   assert.equal(actual.nextBeforeRevision, 21);
   assert.equal(f.calls.length, 6);
+});
+
+test("checkpoint order follows time before UUID, including a tie across a page boundary", async () => {
+  const cp = (n, createdAt) => ({ ...checkpoint(), checkpointId: "12345678-1234-4234-8234-" +
+    n.toString(16).padStart(12, "0"), createdAt });
+  const newest = "2026-12-03T00:00:00.000Z", tied = "2026-12-02T00:00:00.000Z", older = "2026-12-01T00:00:00.000Z";
+  const ordered = [cp(1, newest), ...Array.from({ length: 20 }, (_, i) => cp(30 - i, tied)), cp(99, older)];
+  const cursor = ordered[19].checkpointId;
+  const first = { projectId, checkpoints: ordered.slice(0, 20), nextBeforeCheckpointId: cursor };
+  const second = { projectId, checkpoints: ordered.slice(20), nextBeforeCheckpointId: null };
+  const read = async (a, b) => {
+    const f = fake(...[page(), a, b].map(body => response(200, body)));
+    const actual = await readHistory(saved(), f.request, headers("local"), signal());
+    return { actual, calls: f.calls };
+  };
+  const { actual, calls } = await read(first, second);
+  assert.equal(actual.status, "available");
+  assert.deepEqual(actual.checkpoints, ordered.map(row => ({ ...row, projectId })));
+  assert.equal(actual.nextBeforeCheckpointId, null);
+  assert.ok(calls[2].path.endsWith("beforeCheckpointId=" + cursor));
+  assertUnavailable(projectCheckpointPage(second, saved(), [], cursor));
+  const projected = projectCheckpointPage(first, saved(), page().revisions);
+  assertUnavailable(projectCheckpointPage(second, saved(), [], ordered[18].checkpointId, projected.checkpoints));
+  for (const checkpoints of [
+    [cp(100, newest)], [cp(100, tied)], [{ ...ordered[0], createdAt: older }],
+    [{ ...ordered[20], createdAt: "bad date" }], [], [...second.checkpoints].reverse(),
+  ]) {
+    assertUnavailable((await read(first, { ...second, checkpoints })).actual);
+  }
+  assertUnavailable((await read({ ...first, checkpoints: [...first.checkpoints].reverse() }, second)).actual);
+  assertUnavailable((await read({ ...first, nextBeforeCheckpointId: ordered[0].checkpointId }, second)).actual);
+  assertUnavailable((await read(first, { ...second, projectId: checkpointId })).actual);
+  assertUnavailable(projectCheckpointPage({ ...second, checkpoints: [cp(1, newest), cp(1, older)] }, saved()));
 });

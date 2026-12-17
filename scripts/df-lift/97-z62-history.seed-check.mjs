@@ -73,6 +73,8 @@ export async function checkpointOracle(responses, url, saved) {
   assert.ok(matches.length >= 1 && matches.length <= 5, "one actual checkpoint response per bounded page");
   const rows = [];
   let cursor = null;
+  let previous = null;
+  const seen = new Set();
   for (const [index, response] of matches.entries()) {
     assert.equal(response.url, url + (cursor === null ? "" : "&beforeCheckpointId=" + cursor));
     assert.equal(response.status, 200);
@@ -80,11 +82,19 @@ export async function checkpointOracle(responses, url, saved) {
     assert.equal(body.projectId, saved.projectId);
     assert.ok(Array.isArray(body.checkpoints));
     assert.ok(body.checkpoints.length <= 20);
-    let previous = cursor;
+    assert.ok(index === 0 || body.checkpoints.length > 0, "nonempty checkpoint continuation");
     for (const row of body.checkpoints) {
       assert.match(row.checkpointId, uuid);
-      if (previous !== null) assert.ok(row.checkpointId < previous);
-      previous = row.checkpointId;
+      assert.ok(!seen.has(row.checkpointId), "unique checkpoint ID");
+      seen.add(row.checkpointId);
+      assert.equal(typeof row.createdAt, "string");
+      const milliseconds = Date.parse(row.createdAt);
+      assert.ok(Number.isFinite(milliseconds), "valid checkpoint timestamp");
+      if (previous !== null) {
+        assert.ok(milliseconds < previous.milliseconds ||
+          (milliseconds === previous.milliseconds && row.checkpointId < previous.id), "descending checkpoint order");
+      }
+      previous = { milliseconds, id: row.checkpointId };
       assert.equal(row.documentId, saved.document.id);
       assert.ok(isRevision(row.sourceRevision) && row.sourceRevision <= saved.revision);
       assert.match(row.sourceDigest, hash);
@@ -94,7 +104,7 @@ export async function checkpointOracle(responses, url, saved) {
     }
     if (body.nextBeforeCheckpointId !== null) {
       assert.equal(body.checkpoints.length, 20);
-      assert.equal(body.nextBeforeCheckpointId, previous);
+      assert.equal(body.nextBeforeCheckpointId, previous?.id);
     }
     cursor = body.nextBeforeCheckpointId;
     if (cursor === null) assert.equal(index, matches.length - 1);

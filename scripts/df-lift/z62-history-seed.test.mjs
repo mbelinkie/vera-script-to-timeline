@@ -169,3 +169,28 @@ test("lost-response setup forwards original enrolled browser headers and returns
   await assert.rejects(fetchRestoreForLostResponse(route, origin));
   assert.equal(calls.length, 1, "cross-site requests are not rewritten and sent");
 });
+
+test("independent checkpoint oracle validates time then UUID across exclusive pages", async () => {
+  const cpURL = url.replace("history", "checkpoints");
+  const head = { ...saved, document: { id: projectId } };
+  const cp = (n, createdAt) => ({ checkpointId: "12345678-1234-4234-8234-" +
+    n.toString(16).padStart(12, "0"), documentId: projectId, name: "Cut " + n,
+    sourceRevision: 0, sourceDigest: digest, createdBy: projectId, createdAt, approval: null });
+  const newest = "2026-12-03T00:00:00.000Z", tie = "2026-12-02T00:00:00.000Z", old = "2026-12-01T00:00:00.000Z";
+  const ordered = [cp(1, newest), ...Array.from({ length: 20 }, (_, i) => cp(30 - i, tie)), cp(99, old)];
+  const cursor = ordered[19].checkpointId;
+  const first = { projectId, checkpoints: ordered.slice(0, 20), nextBeforeCheckpointId: cursor };
+  const last = { projectId, checkpoints: ordered.slice(20), nextBeforeCheckpointId: null };
+  const oracle = (a, b) => checkpointOracle([response(a, 200, cpURL),
+    response(b, 200, cpURL + "&beforeCheckpointId=" + cursor)], cpURL, head);
+  const actual = await oracle(first, last);
+  assert.deepEqual(actual.rows.map(r => r.id), ordered.map(r => r.checkpointId));
+  assert.equal(actual.nextBeforeCheckpointId, null);
+  for (const checkpoints of [
+    [cp(100, newest)], [cp(100, tie)], [{ ...ordered[0], createdAt: old }],
+    [{ ...ordered[20], createdAt: "bad date" }], [], [...last.checkpoints].reverse(),
+  ]) await assert.rejects(oracle(first, { ...last, checkpoints }));
+  await assert.rejects(oracle({ ...first, checkpoints: [...first.checkpoints].reverse() }, last));
+  await assert.rejects(oracle({ ...first, nextBeforeCheckpointId: ordered[0].checkpointId }, last));
+  await assert.rejects(oracle(first, { ...last, projectId: "foreign" }));
+});

@@ -253,31 +253,53 @@ describe("immutable, authorized project checkpoints", () => {
       .getCheckpoint(project.projectId, owner, input.checkpointId)).document).toEqual(project.document);
   });
 
-  it("paginates by stable checkpoint IDs without exposing records outside the project", async () => {
-    const { service, owner, viewer, auth } = await setup();
+  it("paginates by newest visible timestamp then UUID, with a project-scoped cursor", async () => {
+    const { db, service, owner, viewer, auth } = await setup();
     const project = initialProject();
+    const other = initialProject();
     await service.createProject(owner, project);
+    await service.createProject(owner, other);
     await auth.changeMembership(project.projectId, owner, viewer.principalId, "viewer");
-    const ids = [];
-    for (let i = 0; i < 3; i++) {
-      const input = { ...checkpointInput(), name: `Version ${i}` };
-      await service.createCheckpoint(project.projectId, owner, input);
-      ids.push(input.checkpointId);
+    const checkpointId = (n: number) => "12345678-1234-4234-8234-" + n.toString(16).padStart(12, "0");
+    // Set the insert default only in this disposable database; never modify
+    // immutable checkpoint rows. Two different microseconds share a DTO millisecond.
+    for (const [n, timestamp] of [
+      [90, "2026-01-01T00:00:00.000Z"],
+      [10, "2026-01-03T00:00:00.000Z"],
+      [30, "2026-01-02T00:00:00.000100Z"],
+      [20, "2026-01-02T00:00:00.000900Z"],
+      [40, "2026-01-02T00:00:00.000100Z"],
+    ] as const) {
+      await db.query("ALTER TABLE stt_document_checkpoints ALTER COLUMN created_at SET DEFAULT '" + timestamp + "'::timestamptz");
+      await service.createCheckpoint(project.projectId, owner,
+        { ...checkpointInput(), checkpointId: checkpointId(n), name: "Version " + n });
     }
-    const pages = [];
-    let beforeCheckpointId: string | undefined;
-    for (let i = 0; i < 3; i++) {
-      const page = await service.listCheckpoints(project.projectId, viewer, {
-        limit: 1, ...(beforeCheckpointId === undefined ? {} : { beforeCheckpointId }),
-      });
-      pages.push(page);
-      beforeCheckpointId = page.nextBeforeCheckpointId ?? undefined;
+    await db.query("ALTER TABLE stt_document_checkpoints ALTER COLUMN created_at SET DEFAULT '2026-01-04T00:00:00Z'::timestamptz");
+    const foreign = checkpointId(100);
+    await service.createCheckpoint(other.projectId, owner, { ...checkpointInput(), checkpointId: foreign });
+    const expected = [10, 40, 30, 20, 90].map(checkpointId);
+    const whole = await service.listCheckpoints(project.projectId, viewer);
+    expect(whole.checkpoints.map(row => row.checkpointId)).toEqual(expected);
+    expect(whole.checkpoints.slice(1, 4).map(row => row.createdAt))
+      .toEqual(Array(3).fill("2026-01-02T00:00:00.000Z"));
+    for (const limit of [1, 2, 3]) {
+      const pages = [];
+      let beforeCheckpointId: string | undefined;
+      for (let i = 0; i < Math.ceil(expected.length / limit); i++) {
+        const page = await service.listCheckpoints(project.projectId, viewer, { limit, ...(beforeCheckpointId === undefined ? {} : { beforeCheckpointId }) });
+        pages.push(...page.checkpoints);
+        expect(page.nextBeforeCheckpointId).toBe(i < Math.ceil(expected.length / limit) - 1
+          ? page.checkpoints.at(-1)?.checkpointId : null);
+        beforeCheckpointId = page.nextBeforeCheckpointId ?? undefined;
+      }
+      expect(pages).toEqual(whole.checkpoints);
     }
-    expect(pages.flatMap((page) => page.checkpoints.map((row) => row.checkpointId)))
-      .toEqual(ids.sort().reverse());
-    expect(pages[2]?.nextBeforeCheckpointId).toBeNull();
-    expect((await service.listCheckpoints(project.projectId, viewer,
-      { beforeCheckpointId: ids.sort()[0]! })).checkpoints).toEqual([]);
+    for (const cursor of [expected.at(-1)!, foreign, checkpointId(101)]) {
+      expect(await service.listCheckpoints(project.projectId, owner, { beforeCheckpointId: cursor }))
+        .toEqual({ projectId: project.projectId, checkpoints: [], nextBeforeCheckpointId: null });
+    }
+    await expect(service.listCheckpoints(other.projectId, viewer, { beforeCheckpointId: expected[0]! }))
+      .rejects.toMatchObject({ status: 403 });
   });
 
   it("fails closed on a partially installed history schema without appending a document revision", async () => {
