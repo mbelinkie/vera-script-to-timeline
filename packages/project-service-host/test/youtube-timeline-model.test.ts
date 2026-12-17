@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildGeometry, clampSource, overlaps, layoutLane, endStopTransition, playbackRange, stepWord, timeDisplay, timeToX,
+  buildGeometry, clampSource, edgePosition, edgeTarget, overlaps, layoutLane, endStopTransition, playbackRange, stepWord, timeDisplay, timeToX,
   validateTimeline, validateTimelineState, wordAction, wordAt, wordSeek, xToTime,
 } from "../browser/next/youtube-timeline-model.js";
 
@@ -175,6 +175,46 @@ describe("YouTube word timeline", () => {
     expect(packed[0]?.item).toBe(items[1]);
     expect(items[0]?.endSeconds).toBe(15);
     expect(layoutLane([], m.use)).toEqual([]);
+  });
+
+  it("packs six simultaneous highlights into distinct reachable rows without changing their anchors", () => {
+    const items = Array.from({ length: 6 }, (_, i) => ({
+      id: "overlap-" + i, startSeconds: 11.4, endSeconds: 15,
+      edges: { startWordId: "b", endWordId: "d" },
+    }));
+    const m = validateTimeline({ ...input, words: input.words.map(w => ({ ...w, onsetSeconds: w.startSeconds })),
+      highlights: items })!;
+    const rows = layoutLane(m.highlights, m.use);
+    expect(rows.map(r => r.row)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(rows.map(r => r.item)).toEqual(items);
+    expect(rows.every(r => r.endSeconds === m.use.endSeconds)).toBe(true);
+    const retained = { id: "retained", startSeconds: 10.5, endSeconds: 11,
+      edges: { startWordId: "a", endWordId: null } };
+    expect(layoutLane([retained], m.use)).toEqual([]);
+    expect(layoutLane([retained], m.use, true)).toEqual([{ item: retained, startSeconds: 10.5,
+      endSeconds: 11, row: 0, retained: true }]);
+  });
+
+  it("snaps to exact full-source onsets, distinguishes repeated words and last vs beyond", () => {
+    const m = validateTimeline({ ...input, words: input.words.map(w => ({ ...w, onsetSeconds: w.startSeconds })),
+      highlights: [{ ...input.highlights[0]!, edges: { startWordId: "a", endWordId: "d" } }] })!;
+    const g = buildGeometry(m, () => 40)!;
+    expect(edgeTarget(m, g, "start", edgePosition(m, g, "a")!)).toEqual({ wordId: "a" });
+    expect(edgeTarget(m, g, "start", edgePosition(m, g, "b")!)).toEqual({ wordId: "b" });
+    expect(edgeTarget(m, g, "end", g.width)).toEqual({ wordId: "d" });
+    expect(edgeTarget(m, g, "end", g.width + .1)).toEqual({ wordId: null });
+    expect(edgePosition(m, g, null)).toBeGreaterThan(g.width);
+    expect(edgeTarget(m, g, "start", g.width + 100)).toEqual({ wordId: "d" });
+    expect(edgeTarget(m, g, "end", NaN)).toBeNull();
+    expect(edgeTarget(validateTimeline(input), g, "end", 20)).toBeNull();
+    expect(validateTimeline({ ...m, highlights: [{ ...m.highlights[0], edges: { startWordId: "d", endWordId: "a" } }] })).toBeNull();
+    expect(validateTimeline({ ...m, highlights: [{ ...m.highlights[0], edges: { startWordId: "missing", endWordId: null } }] })).toBeNull();
+    const single = validateTimeline({ ...input, words: [{ id: "only", text: "word",
+      startSeconds: 10, endSeconds: 15, onsetSeconds: 9.8 }], holds: [], highlights: [] })!;
+    const one = buildGeometry(single, () => 40)!;
+    expect(edgePosition(single, one, "only")).toBe(0);
+    expect(edgeTarget(single, one, "end", one.width)).toEqual({ wordId: "only" });
+    expect(edgeTarget(single, one, "end", one.width + 1)).toEqual({ wordId: null });
   });
 
   it("requests a stop once per observed playing session, including overshoot", () => {

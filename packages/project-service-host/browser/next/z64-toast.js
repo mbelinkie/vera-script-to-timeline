@@ -23,11 +23,11 @@ export function mountToast({ document, frame, edits, viewport, onResize }, clock
     node !== document.documentElement && !node.disabled && typeof node.focus === "function";
   function restoreFocus(prior) {
     if (usable(prior)) {
-      prior.focus();
+      prior.focus({ preventScroll: true });
       if (document.activeElement === prior) return;
     }
     const fallback = document.querySelector("[data-vs-btn]");
-    if (usable(fallback)) fallback.focus();
+    if (usable(fallback)) fallback.focus({ preventScroll: true });
   }
   function dismiss(restore = false) {
     const node = root, prior = priorFocus;
@@ -76,7 +76,7 @@ export function mountToast({ document, frame, edits, viewport, onResize }, clock
       const button = root?.querySelector("[data-cmt-undo]");
       if (button?.contains(document.activeElement)) {
         const close = root.querySelector("[data-cmt-toast-x]");
-        close?.focus();
+        close?.focus({ preventScroll: true });
         if (document.activeElement !== close) restoreFocus(priorFocus);
       }
       button?.remove();

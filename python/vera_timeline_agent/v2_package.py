@@ -1455,9 +1455,16 @@ def _validate_manifest_semantics(
                 f"narration {source_id} durationSamples",
                 positive=True,
             )
-            if record_end - record_start > narration_ceiling_frames(
-                samples, sample_rate, rate
-            ):
+            source_end = record_end - record_start
+            if event.get("sourceRange") is not None:
+                source_start, source_end = _range(
+                    event["sourceRange"], f"narration {event_id} sourceRange"
+                )
+                if source_end - source_start != record_end - record_start:
+                    raise _error(
+                        f"narration event {event_id} duration differs from record"
+                    )
+            if source_end > narration_ceiling_frames(samples, sample_rate, rate):
                 raise _error(
                     f"narration event {event_id} exceeds its verified audio asset"
                 )
@@ -3595,7 +3602,9 @@ def _delivery_view(
             )
             continue
         source_range: JsonObject | None
-        if kind in {"primary_visual", "overlay_visual"}:
+        if kind in {"primary_visual", "overlay_visual"} or (
+            kind == "narration" and event.get("sourceRange") is not None
+        ):
             selected_start, selected_end = _range(
                 event.get("sourceRange"), f"event {event_id} sourceRange"
             )

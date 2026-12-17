@@ -1,3 +1,5 @@
+import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
+
 // UI-only state. The host owns eligibility, timing and capture evidence.
 export const DEFAULT_INSPECTOR_WIDTH = 360;
 export function preferredInspectorWidth(value) {
@@ -96,4 +98,18 @@ export function toggleBody(projectId, head, card, projection, enabled, clientMut
     command: { kind: "edit_youtube_presentation", rowId: i.rowId, payloadId: i.payloadId,
       expectedRowVersion: i.rowVersion, expectedSequenceVersion: i.sequenceVersion,
       expectedSlotVersion: i.slotVersion, edit: { kind: "set_enabled", enabled } } };
+}
+
+// Exact acknowledged basis; do not submit pins, timing or other client evidence.
+export function setAuthoredBody(projectId, head, card, projection, frames, groups, clientMutationId) {
+  if (!matchesPresentationProjection(head, card, projection) || head.document.projectId !== projectId ||
+      !projection.saved?.enabled || projection.resolution?.status !== "ready" ||
+      typeof clientMutationId !== "string" || !Array.isArray(frames) || !Array.isArray(groups) ||
+      (same(frames, projection.saved.frames) && same(groups, projection.saved.groups))) return null;
+  const i = projection.identity;
+  return { timelineProjectId: projectId, expectedRevision: i.revision, expectedDigest: i.digest,
+    expectedRowEditRevision: i.rowEditRevision, clientMutationId,
+    command: { kind: "edit_youtube_presentation", rowId: i.rowId, payloadId: i.payloadId,
+      expectedRowVersion: i.rowVersion, expectedSequenceVersion: i.sequenceVersion,
+      expectedSlotVersion: i.slotVersion, edit: { kind: "set_authored", frames, groups } } };
 }

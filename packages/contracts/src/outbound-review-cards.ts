@@ -23,6 +23,8 @@ interface ReviewEvent {
   readonly sourceRange: FrameRange | null;
   readonly provenance: { readonly blockId: string; readonly sourceId?: string | null; readonly deliveredSourceHash?: string | null };
   readonly pictureTreatment?: unknown;
+  readonly trackRole?: string;
+  readonly resolveClip?: unknown;
   readonly music?: {
     readonly startRowId: string;
     readonly endRowId: string;
@@ -106,10 +108,14 @@ function runs(wanted: ReadonlySet<string>, order: readonly string[]): string[][]
   return result;
 }
 
+function isBed(event: ReviewEvent): boolean {
+  return event.kind === "music" || (event.kind === "resolve_clip" && event.trackRole === "music");
+}
+
 function eventsByRow(manifest: ManifestSnapshot): Map<string, ReviewEvent[]> {
   const result = new Map<string, ReviewEvent[]>();
   for (const event of manifest.events) {
-    if (event.kind === "music") continue;
+    if (isBed(event) || event.kind === "script_marker") continue;
     const row = event.provenance.blockId;
     const bucket = result.get(row);
     if (bucket) bucket.push(event);
@@ -120,17 +126,16 @@ function eventsByRow(manifest: ManifestSnapshot): Map<string, ReviewEvent[]> {
 
 // T1/T7: compare events by identity and by shape relative to the earliest
 // event of their own row, not by absolute record position or manifest order.
-// Section markers have null source ranges and are not passed to this helper.
+// Narration, placeholders and native cuts can have no source range.
 function rowShape(events: readonly ReviewEvent[]): Map<string, string> {
   if (events.length === 0) return new Map();
   const start = Math.min(...events.map((event) => event.recordRange.startFrame));
   return new Map(events.map((event) => {
     const source = event.sourceRange;
-    if (source === null) throw new Error("Row clip has no source range");
     return [event.eventId, JSON.stringify([
       event.kind, event.trackId, event.recordRange.startFrame - start,
       event.recordRange.endFrame - event.recordRange.startFrame,
-      source.startFrame, source.endFrame, event.provenance.deliveredSourceHash,
+      source?.startFrame, source?.endFrame, event.provenance.deliveredSourceHash, event.resolveClip,
       event.pictureTreatment ?? null,
     ])];
   }));
@@ -154,7 +159,13 @@ function musicShapes(manifest: ManifestSnapshot, rows: Map<string, ReviewEvent[]
     [row, Math.min(...events.map((event) => event.recordRange.startFrame))]));
   const result = new Map<string, { owner: string; shape: string }>();
   for (const event of manifest.events) {
-    if (event.kind !== "music") continue;
+    if (!isBed(event)) continue;
+    if (event.kind === "resolve_clip") {
+      // Native beds already store their offset relative to the owning row.
+      const owner = event.provenance.blockId;
+      result.set(event.eventId, { owner, shape: JSON.stringify([owner, event.resolveClip]) });
+      continue;
+    }
     const music = event.music;
     if (!music) throw new Error("Music event has no bed metadata");
     const { startFrame, endFrame } = event.recordRange;
@@ -252,9 +263,11 @@ export function buildOutboundReviewCards(input: OutboundReviewInput): OutboundRe
     const next = newMusic.get(id);
     if (previous?.shape === next?.shape) continue;
     const owner = (previous ?? next)!.owner;
-    // The approved prototype sorts owners by baseline index and rejects
-    // newly-added owners. Extending that policy is outside this port.
-    if (!beforeSet.has(owner)) throw new Error("Music review owner is absent from baseline: " + owner);
+    // Existing beds belong to their baseline owner; newly added beds may
+    // start on a newly added row. Reject owners absent from both documents.
+    if (!beforeSet.has(owner) && !afterSet.has(owner)) {
+      throw new Error("Music review owner is absent from both snapshots: " + owner);
+    }
     owners.add(owner);
   }
 
@@ -264,7 +277,8 @@ export function buildOutboundReviewCards(input: OutboundReviewInput): OutboundRe
     ...runs(moved, after).map((rows) => card(rows, "rows-moved")),
     // Moved rows already have their structural card, even if also edited.
     ...changed.filter((row) => !moved.has(row)).map((row) => card([row], "row-edited")),
-    ...before.filter((row) => owners.has(row)).map((row) => card([row], "music")),
+    ...[...before, ...after.filter((row) => !beforeSet.has(row))]
+      .filter((row) => owners.has(row)).map((row) => card([row], "music")),
   ]);
   const oldHeadings = headingShapes(baselineDocument);
   const newHeadings = headingShapes(currentDocument);

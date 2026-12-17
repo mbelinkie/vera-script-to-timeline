@@ -116,6 +116,23 @@ describe("outbound review structural and row-local cards", () => {
     });
   });
 
+  it("reads reconciled clips without source ranges and keeps music separate", () => {
+    const voice = { ...event("voice", "r1", 0), kind: "narration", sourceRange: null };
+    const clip = {
+      ...event("cut", "r1", 0), kind: "resolve_clip", sourceRange: null,
+      resolveClip: { mediaId: "still", offset: 0, framing: { ZoomX: 1 } },
+    };
+    const bed = { ...clip, eventId: "bed", trackRole: "music", resolveClip: { mediaId: "song", offset: 1 } };
+    const compare = (picture = clip, music = bed) => buildOutboundReviewCards(
+      synthetic(["r1"], ["r1"], [voice, clip, bed], [voice, picture, music]),
+    ).cards;
+    expect(compare()).toEqual([]);
+    expect(compare({ ...clip, resolveClip: { ...clip.resolveClip, framing: { ZoomX: 2 } } }))
+      .toEqual([card(["r1"], "row-edited")]);
+    expect(compare(clip, { ...bed, resolveClip: { ...bed.resolveClip, offset: 3 } }))
+      .toEqual([card(["r1"], "music")]);
+  });
+
   it("ignores absolute ripple and event ordering but detects a relative clip move", () => {
     const baseline = [event("a", "r1", 10), event("b", "r1", 15), event("c", "r2", 30)];
     const rippled = [event("c", "r2", 80), event("b", "r1", 45), event("a", "r1", 40)];
@@ -158,7 +175,83 @@ function bed(startFrame: number, endFrame: number, requestedEndFrame = endFrame)
   };
 }
 
+function newBed(id: string, owner: string, endRowId: string, start: number, end: number) {
+  const original = bed(start, end);
+  return {
+    ...original,
+    eventId: id,
+    provenance: { ...original.provenance, blockId: owner, sourceId: "music-source" },
+    music: { ...original.music, startRowId: owner, endRowId },
+  };
+}
+
 describe("outbound music, markers and presentation", () => {
+  it("groups a new row and its newly added music bed into one selected card", () => {
+    const baseline = [event("a", "r1", 0), event("b", "r2", 10)];
+    const current = [
+      baseline[0]!, event("n", "rNew", 10), event("b", "r2", 20),
+      newBed("new-bed", "rNew", "r2", 10, 30),
+    ];
+    const input = synthetic(["r1", "r2"], ["r1", "rNew", "r2"], baseline, current);
+    const original = structuredClone(input);
+    const expected = {
+      cards: [card(["rNew"], "music", "rows-added")],
+      counts: { selected: 1, skipped: 0, blocked: 0 },
+    };
+    expect(buildOutboundReviewCards(input)).toEqual(expected);
+    expect(input).toEqual(original);
+    expect(buildOutboundReviewCards(input)).toEqual(expected);
+  });
+
+  it("keeps adjacent new rows and multiple beds in one card", () => {
+    const baseline = [event("a", "r1", 0)];
+    const current = [
+      ...baseline, event("b", "new1", 10), event("c", "new2", 20),
+      newBed("bed-a", "new1", "new2", 10, 30),
+      newBed("bed-b", "new2", "new2", 20, 30),
+      newBed("bed-c", "new1", "new1", 10, 20),
+    ];
+    expect(buildOutboundReviewCards(synthetic(["r1"], ["r1", "new1", "new2"], baseline, current)))
+      .toEqual({
+        cards: [card(["new1", "new2"], "music", "rows-added")],
+        counts: { selected: 1, skipped: 0, blocked: 0 },
+      });
+  });
+
+  it("keeps an existing bed moved to a new row on its baseline owner", () => {
+    const baseline = [event("a", "r1", 0), event("b", "r2", 10), bed(0, 20)];
+    const current = [
+      baseline[0]!, event("n", "rNew", 10), event("b", "r2", 20),
+      newBed("bed", "rNew", "r2", 10, 30),
+    ];
+    expect(buildOutboundReviewCards(synthetic(["r1", "r2"], ["r1", "rNew", "r2"], baseline, current)))
+      .toEqual({
+        cards: [card(["r1"], "music"), card(["rNew"], "rows-added")],
+        counts: { selected: 2, skipped: 0, blocked: 0 },
+      });
+  });
+
+  it("rejects a music owner absent from both snapshots", () => {
+    const baseline = [event("a", "r1", 0)];
+    expect(() => buildOutboundReviewCards(synthetic(["r1"], ["r1"], baseline, [
+      ...baseline, newBed("orphan-bed", "missing", "r1", 0, 10),
+    ]))).toThrow("Music review owner is absent from both snapshots: missing");
+  });
+
+  it("keeps separated additions separate and does not require a nonmusic event on the owner", () => {
+    const baseline = [event("a", "r1", 0)];
+    const current = [
+      event("a", "r1", 10),
+      newBed("bed-a", "new1", "new2", 0, 30),
+      newBed("bed-b", "new2", "new2", 20, 30),
+    ];
+    expect(buildOutboundReviewCards(synthetic(["r1"], ["new1", "r1", "new2"], baseline, current)))
+      .toEqual({
+        cards: [card(["new1"], "music", "rows-added"), card(["new2"], "music", "rows-added")],
+        counts: { selected: 2, skipped: 0, blocked: 0 },
+      });
+  });
+
   it("ignores a filled bed's ripple but detects explicit duration and local offset changes", () => {
     const rows = ["r1", "r2"];
     const baseline = [event("a", "r1", 10), event("b", "r2", 30), bed(12, 40)];
