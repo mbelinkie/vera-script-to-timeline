@@ -189,17 +189,26 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       if (!disposed && pending === mutation && failure === "failed") void save();
     });
   }
-  function save() {
-    if (saving || blocked() || (!dirty && !pending)) return saving ?? Promise.resolve();
+  function save(explicitRetry = false) {
+    if (blocked()) return saving ?? Promise.resolve();
+    if (saving) {
+      // Try again can join an already-running background replay.
+      if (explicitRetry && failure === "failed") {
+        failure = null;
+        changed();
+      }
+      return saving;
+    }
+    if (!dirty && !pending) return Promise.resolve();
     clearRetry();
     if (!pending) {
       pending = { expectedRevision: revision, clientMutationId: newId(), document };
       dirty = false;
       retryUsed = false;
     }
-    // Both an explicit retry and a subsequent edit can restart a failed PUT.
-    // Keep its pending mutation intact, but report saving while it is in flight.
-    if (failure === "failed") failure = null;
+    // Automatic replays keep the failure visible until acknowledged. Only an
+    // explicit retry clears it before the original pending PUT completes.
+    if (explicitRetry && failure === "failed") failure = null;
     saving = (async () => {
       let retryable = false;
       try {
@@ -926,7 +935,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     boundary() { group = null; },
     retry() {
       if (disposed || restoreLock || sortingOwner || failure !== "failed") return Promise.resolve();
-      return save();
+      return save(true);
     },
     dispose() { disposed = true; clearRetry(); },
     /** Resolves once every queued edit has run and no save is in flight. */
