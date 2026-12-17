@@ -86,10 +86,13 @@ test("all current manifest states resolve through discovered region owners", asy
     // card threads, #1146) opt into the synthetic account.
     const signedIn = r.id === "s03.dfz-z45-comments.comments" || /^s03\.dfz-z31-k[12]\.default$/u.test(r.id);
     assert.equal(plan.signedIn, signedIn ? true : undefined, r.id);
-    assert.deepEqual(Object.keys(plan).filter(key => !["query", "label", "verify", "setup", "restore", "signedIn"].includes(key)), [], r.id);
+    assert.deepEqual(Object.keys(plan).filter(key => !["query", "label", "verify", "setup", "restore", "signedIn", "seedVariant", "prepare"].includes(key)), [], r.id);
+    assert.equal(plan.seedVariant, r.id.startsWith("s03.dfz-z42-") &&
+      /\.(quote-gazette|library-unavailable)$/u.test(r.id) ? r.id.split(".").at(-1) : undefined, r.id);
+    assert.equal(typeof plan.prepare === "function", /^s03\.dfz-z57-stash\.(saved-row-(menu|chooser|provenance)|copy-chooser)$/.test(r.id), r.id);
     // Z11 Stash and Comments are reached by clicking their tab, so the pointer rests on it.
     const z11Hover = { "s03.stash": "[data-stash-btn]", "s03.comments": "[data-cmt-view-btn]" }[r.state];
-    if (r.app.selector.includes("z11-row2-") && z11Hover) {
+    if (r.id.startsWith("s03.dfz-z11-header-row2.") && z11Hover) {
       const hovered = [];
       await plan.setup({ page: { locator: selector => ({ hover: async () => { hovered.push(selector); } }) } });
       assert.deepEqual(hovered, [r.app.selector + " " + z11Hover], r.id);
@@ -101,6 +104,12 @@ test("all current manifest states resolve through discovered region owners", asy
       await plan.restore({ page });
       const kind = r.state.slice("s03.library-".length);
       assert.deepEqual(clicked, ['#next-side-panel [data-q30kind="' + kind + '"]', '#next-side-panel [data-q30kind="all"]'], r.id);
+    } else if (r.id.startsWith("s03.dfz-z42-") && r.id.endsWith(".library-quotes")) {
+      const clicked = [];
+      const page = { locator: selector => ({ waitFor: async () => {}, click: async () => clicked.push(selector) }) };
+      await plan.setup({ page });
+      await plan.restore({ page });
+      assert.deepEqual(clicked, ['#next-side-panel [data-q30kind="quotes"]', '#next-side-panel [data-q30kind="all"]']);
     } else if (r.id === "s03.dfz-z35-addzone.add-visual") {
       // DF-35: the real + Visual click and restoration are tested in z35-measure-state.test.mjs.
       assert.equal(typeof plan.setup, "function", r.id);
@@ -118,19 +127,26 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(shown.length, 1, r.id);
       assert.equal(shown[0].open, !r.id.endsWith(".report-tip.default"), r.id);
       assert.equal(typeof plan.restore, "function");
+    } else if (r.id.startsWith("s03.dfz-z57-stash.")) {
+      assert.equal(typeof plan.setup, "function");
+      assert.deepEqual(plan.query, { panel: "stash" });
     } else if (r.id.startsWith("s03.dfz-z43-library.")) {
       assert.equal(typeof plan.setup, "function");
       assert.equal(typeof plan.restore, "function");
       assert.match(plan.label, /authorized seed read variant/);
-    } else if (["s03.dfz-z10.gear-tip.default", "s03.dfz-z10.na-tip.research"].includes(r.id)) {
+    } else if (["s03.dfz-z10.gear-tip.default", "s03.dfz-z10.na-tip.authoring"].includes(r.id)) {
       // DF-10: row 1's own tooltips are reached by hovering the control, as the state book does.
       const hovered = [], moved = [];
       const page = { locator: selector => ({ hover: async () => { hovered.push(selector); } }),
         evaluate: async () => null, mouse: { move: async (...at) => moved.push(at) } };
       await plan.setup({ page });
       await plan.restore({ page });
-      assert.deepEqual(hovered, ["#next-z10-header " + (r.id.endsWith(".research") ? '[data-mode="research"]' : "[data-gear]")], r.id);
+      assert.deepEqual(hovered, ["#next-z10-header " + (r.id.endsWith(".authoring") ? '[data-mode="authoring"]' : "[data-gear]")], r.id);
       assert.equal(moved.length, 1, r.id);
+    } else if (r.id === "s03.dfz-z10.account-menu.default") {
+      assert.equal(typeof plan.setup, "function");
+      assert.equal(typeof plan.restore, "function");
+      assert.match(plan.label, /synthetic Account/);
     } else if (r.id.startsWith("s03.dfz-z51-selection.")) {
       assert.equal(typeof plan.setup, "function", r.id);
       assert.deepEqual(plan.query, {}, r.id);
@@ -143,14 +159,24 @@ test("all current manifest states resolve through discovered region owners", asy
       // DF-55: the player is opened by activating the real Library clip title (detail in z55-library-trim.test.mjs).
       assert.equal(typeof plan.setup, "function", r.id);
       assert.equal(typeof plan.restore, "function", r.id);
+    } else if (r.id.startsWith("s03.dfz-z10.presence.")) {
+      assert.equal(typeof plan.setup, "function");
+      assert.equal(typeof plan.restore, "function");
+      assert.equal(typeof plan.verify, "function");
+      assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
+    } else if (r.id.startsWith("s03.dfz-z10.save-status.")) {
+      assert.equal(typeof plan.setup, "function");
+      assert.equal(typeof plan.restore, "function");
+      assert.equal(plan.label, r.id.endsWith(".saved") ? "live acknowledged writer" : "synthetic scoped save presentation");
+      assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
     } else if (r.app.selector !== "#next-z10-header [data-topline1]") assert.equal(plan.setup, undefined, r.id);
     if (r.app.selector === "#next-z10-header [data-topline1]") {
       assert.equal(typeof plan.setup, "function");
       assert.equal(typeof plan.restore, "function");
       assert.equal(plan.label, r.id.endsWith(".role-producer") ? "live seeded producer" : "synthetic state on saved seed");
       assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
-    } else if (r.app.selector.includes("z11-row2-")) {
-      assert.deepEqual(plan.query, { "z11-state": r.state.slice(4) });
+    } else if (r.id.startsWith("s03.dfz-z11-header-row2.")) {
+      assert.deepEqual(plan.query, z11Hover ? { panel: r.state.slice(4) } : {});
       assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
     } else if (r.app.selector.startsWith("#next-narration ")) {
       assert.deepEqual(plan.query, r.state === "s03.text-small" ? { text: "small" }
@@ -158,8 +184,9 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
     }
     if (plan.verify) {
-      const page = { locator: () => ({ count: async () => 1, getAttribute: async () => "wrong", allTextContents: async () => ["wrong"],
-        evaluate: async () => ({ card: null }) }) };
+      const page = { evaluate: async () => r.id.startsWith("s03.dfz-z11-header-row2.") ? "producer" : { head: { document: { rowAudioSpans: [] } } },
+        locator: () => ({ count: async () => 1, getAttribute: async () => "wrong", allTextContents: async () => ["wrong"],
+          evaluate: async () => ({ card: null }), waitFor: async () => {} }) };
       await assert.rejects(plan.verify({ page, viewport: sizes[0] }), r.id.startsWith("s03.dfz-z32-")
         ? /expected saved occurrence/ : /wrong seeded state/);
     }
@@ -562,14 +589,36 @@ test("Viewer fixture routes only opted-in exact states and authenticates the sav
   const region = { id: "s03.dfz-z35-return.role-viewer", state: "s03.role-viewer" };
   assert.equal(needsViewer(region), true);
   assert.equal(needsViewer({ ...region, id: "s03.dfz-z35-addzone.role-viewer" }), true);
+  assert.equal(needsViewer({ ...region, id: "s03.dfz-z21-prose.role-viewer" }), true);
   assert.equal(needsViewer({ ...region, id: "s03.dfz-z20-row-frame.role-viewer" }), false);
   assert.equal(needsViewer({ ...region, state: "s03.default" }), false);
+  const still = { id: "s03.dfz-z32-still.role-viewer", state: "s03.role-viewer" };
+  assert.equal(needsViewer(still), true);
+  for (const state of [undefined, null, "s03.default", "s03.selected-words-role-viewer"]) {
+    assert.equal(needsViewer({ ...still, state }), false);
+  }
+  for (const id of ["s03.dfz-z32-still.default", "s03.dfz-z32-still.extra.role-viewer",
+    "s03.dfz-z32-unpicked.role-viewer", "s03.dfz-z32-hold.role-viewer"]) {
+    assert.equal(needsViewer({ ...still, id }), false);
+  }
   const selectionViewer = { id: "s03.dfz-z51-selection.role-viewer", state: "s03.selected-words-role-viewer" };
   const selectionInvalid = { id: "s03.dfz-z51-selection.invalid.role-viewer", state: "s03.selected-words-invalid" };
   assert.equal(needsViewer(selectionViewer), true);
   assert.equal(needsViewer(selectionInvalid), true);
   assert.equal(needsViewer({ ...selectionViewer, state: "s03.default" }), false);
   assert.equal(needsViewer({ ...selectionInvalid, id: selectionViewer.id }), false);
+  const cameras = [
+    { id: "s03.dfz-z30-oc-wide.role-viewer" },
+    { id: "s03.dfz-z30-oc-tight.role-viewer", state: "s03.role-viewer" },
+  ];
+  for (const camera of cameras) {
+    assert.equal(needsViewer(camera), true);
+    for (const state of [undefined, null, "s03.default", "s03.role-viewer", "s03.selected-words-role-viewer"]) {
+      if (state !== camera.state) assert.equal(needsViewer({ ...camera, state }), false);
+    }
+    assert.equal(needsViewer({ ...camera, id: camera.id.replace(".role-viewer", ".default") }), false);
+    assert.equal(needsViewer({ ...camera, id: camera.id.replace(".role-viewer", ".extra.role-viewer") }), false);
+  }
   const events = [];
   let role = "viewer", mode = "account", head = saved;
   const probe = {
@@ -611,4 +660,49 @@ test("Viewer fixture routes only opted-in exact states and authenticates the sav
   assert.deepEqual(cookieEvents, [[{ name: "qa_account", value: "synthetic", url: viewer.origin,
     httpOnly: true, sameSite: "Strict" }], "closed"]);
 
+});
+
+test("Z11 plans prove exact tuple, actual receipt role, selected panel and both viewport dimensions", async () => {
+  const { stateHook } = await import("./z11-row2.measure-state.mjs");
+  const { regions } = await loadFidelityInputs();
+  const prefix = "s03.dfz-z11-header-row2.";
+  const regionFor = state => regions.regions.find(r => r.id === prefix + state);
+  const fakePage = ({ role = "producer", state = "role-producer", viewport = sizes[0],
+    query = "", selected = "library", width = VIEWPORTS[viewport].width, count = 1, mounted = selected } = {}) => ({
+    evaluate: async () => role,
+    viewportSize: () => ({ width, height: VIEWPORTS[viewport].height }),
+    url: () => "http://localhost/next/?project=seed" + query,
+    locator: selector => ({
+      count: async () => selector.startsWith("#next-side-panel") ? Number(selector === ({ library: "#next-side-panel > [data-fpanel]", stash: "#next-side-panel > [data-cmt-stash]", comments: "#next-side-panel[data-z45-comments-panel]" })[mounted]) : count,
+      getAttribute: async name => name === "data-df-lift" ? "z11-row2-" + state : viewport,
+      locator: marker => ({
+        count: async () => 1,
+        getAttribute: async () => String(marker === ({ library: "[data-foot-btn]", stash: "[data-stash-btn]", comments: "[data-cmt-view-btn]" })[selected]),
+      }),
+    }),
+  });
+  for (const viewport of sizes) {
+    for (const state of ["default", "role-producer", "stash", "comments", "role-viewer"]) {
+      const r = regionFor(state);
+      const role = state === "role-viewer" ? "viewer" : "producer";
+      const panel = ["stash", "comments"].includes(state) ? state : "library";
+      const plan = resolveState(r, [stateHook], { role });
+      assert.ok(plan, r.id);
+      const params = { role, state: state === "default" ? "role-producer" : state, viewport,
+        selected: panel, query: panel === "library" ? "" : "&panel=" + panel };
+      await plan.verify({ page: fakePage(params), viewport });
+      for (const wrong of [{ role: "researcher" }, { state: "wrong" }, { width: 1 },
+        { selected: panel === "library" ? "stash" : "library" }, { mounted: panel === "library" ? "comments" : "library" }, { query: "&panel=invalid" }, { count: 2 }]) {
+        await assert.rejects(plan.verify({ page: fakePage({ ...params, ...wrong }), viewport }), /wrong seeded state|matched 2 elements/);
+      }
+      assert.equal(resolveState({ ...r, state: "s03.invalid" }, [stateHook], { role }), null);
+      assert.equal(resolveState({ ...r, app: { ...r.app, selector: "#wrong" } }, [stateHook], { role }), null);
+      assert.equal(resolveState({ ...r, design: { selector: "#wrong" } }, [stateHook], { role }), null);
+    }
+    const editor = resolveState(regionFor("default"), [stateHook], { role: "editor" });
+    await editor.verify({ page: fakePage({ role: "editor", state: "default", viewport }), viewport });
+    assert.equal(resolveState(regionFor("role-producer"), [stateHook], { role: "editor" }), null);
+    assert.equal(resolveState(regionFor("stash"), [stateHook], { role: "viewer" }), null);
+    assert.equal(resolveState(regionFor("role-viewer"), [stateHook], { role: "producer" }), null);
+  }
 });

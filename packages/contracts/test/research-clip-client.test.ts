@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { createHash } from "node:crypto";
 import {
-  createResearchClient, researchOrigin, resolveProjectName, matchingResearchClipCues, matchingResearchCutTranscript,
+  createResearchClient, researchOrigin, resolveProjectName, matchingResearchClipCues, matchingResearchCutTranscript, publicResearchQuote,
   type ResearchProject,
 } from "../src/research-clip-client.js";
+import { MAX_RESEARCH_AUDIO_BYTES } from "../src/research-music-records.js";
 import { snapshotResearchCandidateV2 } from "../src/authoring-v2-research-snapshot.js";
 import { researchCandidate, researchId } from "./issue-367-fixture.js";
 
@@ -140,6 +141,22 @@ describe("authorized Research quote records", () => {
     expect(page.quotes[0]!.citationText).toContain("Author");
     expect(JSON.stringify(page)).not.toContain("upstream-only");
     expect(fake.calls).toHaveLength(2);
+  });
+
+  it("projects only the safe citation styling and actual source subtype", async () => {
+    for (const [kind, subtype, expected] of [["offline", "book", "book"], ["offline", "interview", "interview"],
+      ["web_page", "book", undefined], ["offline", "unrecognized", undefined]] as const) {
+      const fake = fakeService(url => Response.json(url.pathname.includes("/items/") ? quote :
+        { ...source, kind, details: { subtype, hidden: SECRET } }));
+      const record = await client(fake.request).quote(PROJECT, quoteId);
+      const dto = publicResearchQuote(record);
+      expect(dto.sourceKind).toBe(kind);
+      expect(dto.sourceSubtype).toBe(expected);
+      expect(dto.italicSpan).toEqual(record.italicSpan);
+      if (expected === "book") expect(dto.italicSpan).not.toBeNull();
+      expect(JSON.stringify(dto)).not.toContain(SECRET);
+      expect(dto).not.toHaveProperty("details");
+    }
   });
 
   it("refuses a wrong item or source before using it to build a quotation", async () => {
@@ -857,6 +874,27 @@ describe("verified Research #83 Audio selections", () => {
       return Response.json(options.asset ?? manifest);
     });
   }
+
+  it("refuses audio playback above the byte limit in headers or in a streamed body", async () => {
+    const entry = { ...item, content: { ...content, role: "music" } };
+    expect(MAX_RESEARCH_AUDIO_BYTES).toBe(50 * 1024 * 1024);
+    const advertised = fixture({ entry, playback: () => new Response(bytes, {
+      headers: { "Content-Type": manifest.mimeType, "Content-Length": String(MAX_RESEARCH_AUDIO_BYTES + 1) },
+    }) });
+    await expect(client(advertised.request).audioSelection(PROJECT, itemId)).rejects.toMatchObject({ status: 422,
+      message: "Invalid kept Research audio headers." });
+    // Reuse one chunk so the test does not allocate an oversized media fixture.
+    const chunk = new Uint8Array(1024 * 1024);
+    let remaining = MAX_RESEARCH_AUDIO_BYTES / chunk.length + 1;
+    const streamed = fixture({ entry, playback: () => new Response(new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (remaining-- > 0) controller.enqueue(chunk);
+        else controller.close();
+      },
+    }), { headers: { "Content-Type": manifest.mimeType } }) });
+    await expect(client(streamed.request).audioSelection(PROJECT, itemId)).rejects.toMatchObject({ status: 422,
+      message: "Kept Research audio exceeds its size limit." });
+  });
 
   it.each(["sound_effect", "ambience", "music", "speech"] as const)("verifies a saved %s range and original", async (role) => {
     const fake = fixture({ entry: { ...item, content: { ...content, role } } });

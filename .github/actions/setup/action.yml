@@ -13,10 +13,16 @@ runs:
         cache: npm
     - name: Pin npm
       shell: bash
-      run: npm install --global npm@11.17.0
+      run: npm install --prefer-offline --global npm@11.17.0
     - name: Install TypeScript dependencies
       shell: bash
-      run: npm ci
+      run: npm ci --prefer-offline
+    # The runner image's packages.microsoft.com source can fail apt-get update outright
+    # (403, "no longer signed"). Drop it before anything runs apt, including Playwright's
+    # --with-deps. FFmpeg comes from Ubuntu. find exits 0 when nothing matches.
+    - name: Drop the Microsoft apt source
+      shell: bash
+      run: sudo find /etc/apt/sources.list.d -type f -exec grep -lq packages.microsoft.com {} \; -delete
     - name: Install Chromium for capture tests
       if: ${{ inputs.chromium == 'true' }}
       shell: bash
@@ -46,11 +52,10 @@ runs:
       shell: bash
       run: |
         mkdir -p ~/apt-cache/partial
-        # FFmpeg comes from Ubuntu. The runner image's packages.microsoft.com source can
-        # fail apt-get update outright (403, "no longer signed"), so drop it first.
-        # find exits 0 when nothing matches, so this stays safe once the image drops that source.
-        sudo find /etc/apt/sources.list.d -type f -exec grep -lq packages.microsoft.com {} \; -delete
-        sudo apt-get update -q -o Acquire::Retries=3
+        # Playwright --with-deps already ran apt-get update on Chromium jobs.
+        if [ "${{ inputs.chromium == 'true' }}" != "true" ]; then
+          sudo apt-get update -q -o Acquire::Retries=3
+        fi
         sudo apt-get install --yes -q --no-install-recommends -o Acquire::Retries=3 \
           -o Dir::Cache::archives="$HOME/apt-cache" ffmpeg
         sudo chown -R "$USER" ~/apt-cache

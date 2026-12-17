@@ -1271,6 +1271,7 @@ function fakeResearchCatalog() {
   const state = { visible: true, failStatus: 0, offline: false, stillVersion: 3, quoteVersion: 7,
     extraVisibleProjects: [] as Array<{ id: string; name: string }>,
     quoteDisplayText: "This is the spoken quotation.", quoteImage: "none",
+    quoteLogger: undefined as string | undefined, quoteSourceSubtype: undefined as string | undefined,
     quoteAttachmentStatus: 0, quoteThumbnailStatus: 0, quoteThumbnailStalled: false, quoteProject: RESEARCH_PROJECT,
     stillProject: RESEARCH_PROJECT, missingStill: false, corruptThumbnail: false, oversizedStill: false,
     transcriptVersion: 4, transcriptProject: RESEARCH_PROJECT, audioVersion: 3, audioRelink: false,
@@ -1303,7 +1304,7 @@ function fakeResearchCatalog() {
       return Promise.resolve(new Response(null, { status: state.clipStatus }));
     }
     const quote = { kind: "quote", id: RESEARCH_QUOTE, projectId: state.quoteProject,
-      sourceId: RESEARCH_QUOTE_SOURCE, version: state.quoteVersion, content: {
+      sourceId: RESEARCH_QUOTE_SOURCE, version: state.quoteVersion, createdBy: state.quoteLogger, content: {
         text: "This is the longer original quotation.", latestDisplayText: state.quoteDisplayText,
         speaker: "Sam Producer", hidden: RESEARCH_SECRET,
       } };
@@ -1348,7 +1349,7 @@ function fakeResearchCatalog() {
       return Promise.resolve(Response.json(quote));
     }
     if (pathname === `${project}/sources/${RESEARCH_QUOTE_SOURCE}`) return Promise.resolve(Response.json({
-      id: RESEARCH_QUOTE_SOURCE, projectId: RESEARCH_PROJECT, kind: "offline", details: {},
+      id: RESEARCH_QUOTE_SOURCE, projectId: RESEARCH_PROJECT, kind: "offline", details: { subtype: state.quoteSourceSubtype },
       bibliography: { title: { value: "A synthetic source" } }, hidden: RESEARCH_SECRET,
     }));
     if (pathname.includes("/library-reference-pictures/")) {
@@ -1727,6 +1728,29 @@ describe("same-origin, independently authorized Research catalog", () => {
     expect(removed.status).toBe(200);
     expect(await removed.json()).toEqual({ clip: candidate });
     expect(h.fake.calls.filter(call => call.pathname === memberPath)).toHaveLength(3);
+  });
+
+  it("enriches authorized quote presentation using the current project roster only", async () => {
+    const h = await researchBrowserRequests();
+    const logger = researchId(710081);
+    h.fake.state.quoteLogger = logger;
+    h.fake.state.quoteSourceSubtype = "book";
+    h.fake.state.members = [member(logger, " Dana Pell "), member(researchId(710082), RESEARCH_SECRET)];
+    const path = `${base}/${RESEARCH_PROJECT}/quotes?offset=0`;
+    const first = await h.read(path);
+    expect(first.status).toBe(200);
+    const body = await first.json() as { quotes: unknown[] };
+    expect(body).toMatchObject({ quotes: [{ loggerName: "Dana Pell", logger, sourceKind: "offline", sourceSubtype: "book", italicSpan: { start: 0, end: "A synthetic source".length } }] });
+    expect(JSON.stringify(body)).not.toContain(RESEARCH_SECRET);
+    expect(h.fake.calls.filter(call => call.pathname === memberPath)).toHaveLength(1);
+    h.fake.state.membersStatus = 403;
+    const second = await h.read(path);
+    expect(second.status).toBe(200);
+    expect((await second.json() as { quotes: unknown[] }).quotes[0]).not.toHaveProperty("loggerName");
+    h.fake.state.visible = false;
+    const denied = await h.read(path);
+    expect(denied.status).toBe(403);
+    expect(h.fake.calls.filter(call => call.pathname === memberPath)).toHaveLength(2);
   });
 
   it("keeps every authorized clip unchanged when optional roster reads fail or are malformed", async () => {
@@ -2509,7 +2533,9 @@ describe("protected Research quote placement", () => {
       speakerName: "Sam Producer", sourceTitle: "A synthetic source",
     }] });
     expect(JSON.stringify(page)).not.toContain(RESEARCH_SECRET);
-    expect(JSON.stringify(page)).not.toContain("sourceKind");
+    // DF-42 explicitly exposes just the safe presentation metadata.
+    expect(page).toMatchObject({ quotes: [{ sourceKind: "offline", italicSpan: null }] });
+    expect(JSON.stringify(page)).not.toContain("citationOverridden");
     const body = quoteRequest();
     const placed = await h.read("research-quote-insert", { method: "POST", body });
     expect(placed.status).toBe(200);
@@ -3974,8 +4000,27 @@ describe("range-aware Library footage counts (#919, #997)", () => {
           expectedSlotVersion: null, edit },
       } });
     };
+    const readPresentation = () => h.read("research-media", { method: "POST", body: {
+      timelineProjectId: TIMELINE_PROJECT, expectedRevision: f.head.revision,
+      expectedDigest: f.head.digest, expectedRowEditRevision: f.head.document.rowEditRevision ?? 0,
+      rowId: row.id, payloadId: row.payload.payloadId, action: "presentation",
+    } });
     const bytes = await cut.snapshot();
+    const before = await readPresentation();
+    expect(before.status).toBe(200);
+    expect(await before.json()).toMatchObject({
+      identity: { rowId: row.id, payloadId: row.payload.payloadId, revision: f.head.revision, digest: f.head.digest },
+      saved: null, canEnable: true, captureStatus: "unavailable", capture: null,
+      timeline: { footage: { startSeconds: 1.5 }, words: [{ id: tokenId, text: "Again" }] },
+      staticPreview: { crop: { x: 0, y: 0, width: 1280 } },
+    });
     expect((await post({ kind: "set_enabled", enabled: true })).status).toBe(200);
+    const enabled = await readPresentation();
+    expect(enabled.status).toBe(200);
+    expect(await enabled.json()).toMatchObject({
+      saved: { enabled: true, ...pins, frames: [], groups: [] }, canDisable: true, canEnable: false,
+      captureStatus: "unavailable", resolution: { status: "ready" },
+    });
     const word = { ref: { transcriptVersionId: clock.transcriptVersionId, trackId: clock.trackId,
       trackVersion: clock.trackVersion, tokenId }, text: "Again", ordinal: 0 };
     const frame = { id: researchId(990003), first: word, last: word, crop: { x: 0, y: 0, width: 640 }, outgoing: "ease" };

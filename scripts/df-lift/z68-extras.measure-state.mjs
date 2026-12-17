@@ -8,7 +8,7 @@ export const stateHook = {
     const few = region.id.endsWith(".few");
     const template = few ? "z68-extras-few" : "z68-extras-empty";
     return {
-      query: { "z11-state": "stash", "stash-view": "script" },
+      query: { "panel": "stash", "stash-view": "script" },
       label: few ? "isolated saved Extras fixture" : "seeded Stash, From the script view",
       ...(few ? { provisionFixture: provisionZ68Fixture } : {}),
       async verify(args) {

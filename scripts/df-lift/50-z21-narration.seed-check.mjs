@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
-import { measureReference } from "./measure-seed.mjs";
+import { assertReceipt, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
 import { execFileSync } from "node:child_process";
+import { bracketEndpoints } from "../../packages/project-service-host/browser/next/z22-data.js";
+import { primaryOrdinals } from "../../packages/project-service-host/browser/next/z22-annotations.js";
 
 const z21States = [["default", ""], ["text-small", "&text=small"], ["thumbs-off", "&thumbs=0"]];
 
@@ -22,7 +24,7 @@ function canonicalCamera(saved) {
   return JSON.parse(output);
 }
 
-async function assertSavedProse(next, saved, camera, state, viewport) {
+async function assertSavedProse(next, saved, camera, state, viewport, { viewer = false } = {}) {
   const rows = saved.document.activeDraft.blocks.filter(block =>
     block.type === "narration" || block.type === "direction");
   const actual = await next.locator("#next-narration [data-prose]").evaluateAll(async (elements,rows) => {
@@ -56,6 +58,15 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
         strip: el.parentElement.parentElement.querySelector(':scope > [data-z20-mount="right"] > [data-rowstrip]')?.getAttribute("data-rowstrip"),
         rightProse: el.parentElement.parentElement.querySelector(':scope > [data-z20-mount="right"] [data-prose]') !== null,
         readOnly: el.getAttribute("aria-readonly"), label: el.getAttribute("aria-label"),
+        role: el.getAttribute("role"), multiline: el.getAttribute("aria-multiline"),
+        contenteditable: el.getAttribute("contenteditable"), tabIndex: el.tabIndex,
+        focused: el.contains(document.activeElement),
+        anchored: [...el.querySelectorAll("span[data-w]")].map(leaf => ({
+          id: leaf.dataset.w,
+          nested: leaf.childNodes.length === 1 && leaf.firstChild?.nodeName === "SPAN" &&
+            leaf.firstChild.childNodes.length === 1 && leaf.firstChild.firstChild?.nodeType === 3,
+          text: leaf.textContent,
+        })),
         variant: el.getAttribute("data-df-variant"), template: el.getAttribute("data-df-lift"),
         editable: el.isContentEditable || !!el.querySelector("[contenteditable], button, input"),
         contrast: contrast(el),
@@ -77,6 +88,9 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
             gap && /^ +$/u.test(gap.textContent) ? getComputedStyle(gap) : null;
           return {
             id, text: node.data.slice(offset,end),
+            nested: word.nodeName === "SPAN" && word.parentElement.nodeName === "SPAN" &&
+              word.parentElement.firstChild === word && word.firstChild === node &&
+              word.childNodes.length === 1 && word.parentElement.childNodes.length === 1,
             weight: getComputedStyle(word).fontWeight, style: getComputedStyle(word).fontStyle,
             space: space && [space.fontWeight, space.fontStyle],
           };
@@ -87,6 +101,7 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
   assert.deepEqual(actual.map(row => [row.id, row.text]), rows.map(row => [row.id, row.text]));
   // DF-50: a writable session's narration rows are r36's editable textboxes.
   const writable = await next.evaluate(async () => !!(await import("/next/app.js")).currentEdits());
+  if (viewer) assert.equal(writable, false, "Viewer has no edit controller");
   for (const [index, row] of rows.entries()) {
     const observed = actual[index];
     assert.equal(observed.left, row.id);
@@ -95,9 +110,21 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
     assert.equal(observed.block, row.id);
     assert.equal(observed.strip, row.id);
     const editable = writable && row.type === "narration" && row.state === "active" && row.plainDirection !== true;
-    assert.equal(observed.readOnly, editable ? null : "true");
-    const kind = row.type === "direction" || row.plainDirection ? "Stage direction" : "Narration";
-    assert.match(observed.label, new RegExp("^" + kind + (editable ? ", editable" : "") + ": .", "u"));
+    if (viewer) {
+      for (const attr of ["readOnly", "label", "role", "multiline", "contenteditable"]) {
+        assert.equal(observed[attr], null, "Viewer " + row.id + ": " + attr);
+      }
+      assert.equal(observed.tabIndex, -1, "Viewer paragraph is not focusable");
+      assert.equal(observed.focused, false, "Viewer paragraph cannot receive editing focus");
+      for (const anchor of observed.anchored) {
+        assert.ok(anchor.nested, "Viewer anchored word retains span[data-w] > span > text: " + anchor.id);
+        assert.equal(anchor.text, row.tokens?.find(token => token.id === anchor.id)?.value, anchor.id);
+      }
+    } else {
+      assert.equal(observed.readOnly, editable ? null : "true");
+      const kind = row.type === "direction" || row.plainDirection ? "Stage direction" : "Narration";
+      assert.match(observed.label, new RegExp("^" + kind + (editable ? ", editable" : "") + ": .", "u"));
+    }
     assert.equal(observed.editable, editable);
     assert.ok(["preserve", "break-spaces"].includes(observed.whitespace), "saved paragraph whitespace " + row.id);
     for (const run of observed.whitespaceRuns) {
@@ -114,6 +141,7 @@ async function assertSavedProse(next, saved, camera, state, viewport) {
     assert.deepEqual(observed.words.map(word => [word.id, word.text]), tokens.map(token => [token.id, token.value]));
     const expectedCamera = new Set(camera[row.id] ?? []);
     for (const [i, token] of tokens.entries()) {
+      if (viewer) assert.ok(observed.words[i].nested, "Viewer saved run nesting " + token.id);
       assert.equal(observed.words[i].style, token.spoken === false ? "italic" : "normal", token.id);
       assert.equal(observed.words[i].weight, token.spoken !== false && expectedCamera.has(token.id) ? "700" : "400", token.id);
       if (observed.words[i].space) assert.deepEqual(observed.words[i].space, [observed.words[i].weight, observed.words[i].style], token.id);
@@ -182,6 +210,122 @@ async function assertWhitespaceLayout(next, viewport) {
   }
 }
 
+// Real Viewer capture: identify the representative clip from the saved primary
+// sequence, not a hardcoded slot UUID, text match, or overlay cap.
+async function assertViewerClipCaps(page, region, saved) {
+  const target = page.locator(region.app.selector);
+  assert.equal(await target.count(), 1);
+  assert.equal(await target.evaluate(node => getComputedStyle(node).cursor), "text");
+  for (const selector of [":scope > span", ":scope > span > span"]) {
+    const cursors = await target.locator(selector).evaluateAll(nodes => nodes.map(node => getComputedStyle(node).cursor));
+    assert.deepEqual([...new Set(cursors)], ["text"], "Viewer prose cursor on " + selector);
+  }
+  const rowId = await target.getAttribute("data-prose");
+  const row = saved.document.activeDraft.blocks.find(block => block.id === rowId);
+  assert.ok(row, "representative prose belongs to a saved row");
+  const clips = row.primaryVisualSequence.slots.filter(slot =>
+    slot.kind === "content" && slot.relation.kind === "cutaway" &&
+    slot.payload.kind === "visual" && slot.payload.pictureKind === "clip");
+  assert.equal(clips.length, 1, "representative row contains one primary clip cutaway");
+  const slot = clips[0];
+  const bracket = bracketEndpoints(row).find(item => item.slotId === slot.id);
+  assert.ok(bracket, "saved clip has both structural endpoints");
+  const ordinal = primaryOrdinals(row, saved.document).get(slot.id);
+  assert.ok(Number.isInteger(ordinal) && ordinal > 0);
+  const caps = await target.locator("[data-z22-cap]").evaluateAll(nodes => nodes.map(node => {
+    const glyph = getComputedStyle(node, "::after");
+    return {
+      edge: node.dataset.z22Cap, slot: node.dataset.z22Slot, token: node.dataset.z22Token,
+      ordinal: Number(node.dataset.z22Ordinal), glyph: glyph.content,
+      font: glyph.fontFamily, size: glyph.fontSize, weight: glyph.fontWeight,
+      color: glyph.color, align: glyph.textAlign, lineHeight: glyph.lineHeight,
+      tag: node.tagName, focusable: node.tabIndex >= 0,
+      pointer: getComputedStyle(node).pointerEvents, cursor: getComputedStyle(node).cursor,
+    };
+  }));
+  assert.deepEqual(caps.map(({edge,slot,token,ordinal,glyph}) => ({edge,slot,token,ordinal,glyph})), [
+    {edge:"start",slot:slot.id,token:bracket.startTokenId,ordinal,glyph:'""'},
+    {edge:"end",slot:slot.id,token:bracket.lastTokenId,ordinal,glyph:JSON.stringify(ordinal+"⟧")},
+  ], "only the closing glyph is visible; both cap identities remain");
+  assert.ok(caps.every(cap => cap.tag === "SPAN" && !cap.focusable && cap.pointer === "none"),
+    "Viewer caps remain inert");
+  assert.ok(caps.every(cap => cap.cursor === "default"), "Viewer caps have no drag cursor");
+  const close = caps[1];
+  assert.match(close.font, /monospace|Menlo/iu, "actual closing glyph uses lifted monospace");
+  assert.equal(close.size, "13.5px");
+  assert.equal(close.weight, "600");
+  assert.equal(close.lineHeight, "13.5px");
+  assert.equal(close.color, "rgb(36, 79, 105)");
+  assert.equal(close.align, "center");
+}
+
+// Exercise the actual account rather than simulating role in the producer page.
+async function assertViewerProse({ browser, viewer, origin, projectId, saved, readSaved, viewport, size, reload, inputs }, camera) {
+  const region = inputs.regions.regions.find(item => item.id === "s03.dfz-z21-prose.role-viewer");
+  assert.equal(region?.status, "pending");
+  await withViewerSession(browser, { viewer, origin, projectId, saved }, async session => {
+    const page = await session.context.newPage();
+    const traffic = recordNextRequests(page, session.origin);
+    const errors = [];
+    let navigations = 0;
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("framenavigated", frame => { if (frame === page.mainFrame()) navigations++; });
+    try {
+      await page.setViewportSize(size);
+      await page.goto(session.origin + "/next/?project=" + projectId);
+      const verify = async () => {
+        const receipt = await assertReceipt(page, projectId, saved);
+        assert.equal(receipt.headerContext.mode, "account");
+        assert.equal(receipt.headerContext.role, "viewer");
+        await page.evaluate(() => document.fonts.ready);
+        await traffic.settled();
+        await assertSavedProse(page, saved, camera, "default", viewport, { viewer: true });
+        await assertTopology(page);
+        await assertViewerClipCaps(page, region, saved);
+      };
+      await verify();
+      if (reload) { await page.reload(); await verify(); }
+      const target = page.locator(region.app.selector);
+      assert.equal(await target.count(), 1);
+      // The representative saved row has genuine anchor splits. Click the text
+      // span of one such word, not a cap, annotation control or insertion gap.
+      const text = target.locator("span[data-w] > span").first();
+      assert.ok(await text.count(), "representative prose contains a materialized saved word");
+      await text.scrollIntoViewIfNeeded();
+      await traffic.settled();
+      assert.ok(traffic.requests.every(req => req.method === "GET" && new URL(req.url).origin === session.origin));
+      const snapshot = () => ({ url: page.url(), requests: traffic.requests.length,
+        frames: traffic.frames.length, navigations });
+      const before = snapshot();
+      const assertNoEditingFocus = async () => {
+        assert.equal(await target.evaluate(el => {
+          const active = document.activeElement;
+          const selection = document.getSelection();
+          const anchor = selection?.anchorNode;
+          const selected = anchor?.nodeType === 1 ? anchor : anchor?.parentElement;
+          return el.contains(active) || !!active?.isContentEditable ||
+            !!selected?.isContentEditable;
+        }), false, "Viewer cannot focus an editable prose target");
+      };
+      await text.click();
+      await assertNoEditingFocus();
+      await page.keyboard.type("VERA_VIEWER_PROSE_SENTINEL_1561");
+      await page.keyboard.press("Backspace");
+      await assertNoEditingFocus();
+      await verify();
+      await traffic.settled();
+      assert.deepEqual(snapshot(), before, "Viewer typing causes no requests or navigation");
+      assert.deepEqual(errors, []);
+    } catch (error) {
+      console.error("Z21 Viewer interaction traffic:", JSON.stringify([...traffic.requests, ...traffic.frames]
+        .map(({ method, url }) => ({ method, path: new URL(url).pathname }))));
+      throw error;
+    } finally { await page.close(); }
+  });
+  assert.deepEqual(await readSaved(), saved, "Viewer typing leaves the producer's saved receipt unchanged");
+  console.log("Z21 real Viewer prose read-only verified:", viewport, reload ? "reload" : "fresh");
+}
+
 export default {
   id: "z21-narration",
   async setup({ saved, report }) {
@@ -189,13 +333,15 @@ export default {
     assert.ok(camera[report.allRows.nrq30]?.length > 0, "seed has camera words");
     return { camera };
   },
-  async afterLoad({ next, saved, viewport }, { camera }) {
+  async afterLoad(context, { camera }) {
+    const { next, saved, viewport } = context;
     await assertSavedProse(next, saved, camera, "default", viewport);
     await assertTopology(next);
     const savedText = saved.document.activeDraft.blocks
       .filter((block) => block.type === "narration" || block.type === "direction")
       .map((block) => block.text);
     assert.deepEqual(await next.locator("#next-narration [data-prose]").allTextContents(), savedText);
+    await assertViewerProse(context, camera);
   },
   async beforeResize({ next }) {
     return next.locator("#next-narration [data-prose]").first().elementHandle();
@@ -219,7 +365,7 @@ export default {
     for (const [state, query] of z21States) {
       const prose = inputs.regions.regions.find(item => item.id === "s03.dfz-z21-prose." + state);
       assert.ok(prose);
-      assert.equal(prose.status, "pending");
+      assert.ok(["pending", "locked"].includes(prose.status)); // Exact lock/exception status is pinned in z21-accepted.test.mjs.
       requests.length = 0;
       for (const reload of [false, true]) {
         if (reload) await next.reload();

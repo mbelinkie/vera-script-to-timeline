@@ -5,6 +5,7 @@ import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 // Picks go through the page's one writer as the model's own commands, the same the
 // classic editor sends (view.js mountVisualCardMenus). Items the app cannot do yet
 // look as designed and say "Not available yet" on hover or focus (z51-visual-menus.css).
+import { footageCardForNode, footageSelector, footageCardIndex } from "./youtube-footage-entry.js";
 import { cardOwner, z32Kind } from "./z20-card-order.js";
 import { resolveSelection, selectionHeading, selectionTypeAvailable } from "./z51-selection-model.js";
 import * as shell from "./z51-menu.generated.js";
@@ -88,16 +89,16 @@ const entry = (label, action = null, meta) => ({ label, action, ...(meta ? { met
  * not change a pinned Research clip in place (research-choices.ts
  * assertFrozenResearchPinsOnPut). Those items wait, unwired.
  */
-export function cardMenu({ kind, words, pinned, placement }) {
+export function cardMenu({ kind, words, pinned, placement, trim = false, standalone = false }) {
   const visual = canDelete({ kind, placement });
   const items = [];
   const named = kind === "clip" || kind === "still";
   if (named) items.push(entry("Rename…", null, "this placement only; the source file keeps its name"));
   if (named && words) items.push(entry("Reselect range", null, "select new words; the current range stays until you confirm"));
-  if (kind === "clip") items.push(entry("Trim"));
+  if (kind === "clip") items.push(entry("Trim", trim ? "trim" : null));
   items.push(entry("Change type…", visual && !pinned ? "type" : null));
   if (STASHABLE.includes(kind)) items.push(entry("Stash"));
-  items.push(entry("Comment"), entry("Delete", visual ? "delete" : null));
+  items.push(entry("Comment"), entry("Delete", visual && !standalone ? "delete" : null));
   return { label: (KIND_NAME[kind] || "Visual") + " actions", items };
 }
 
@@ -169,26 +170,47 @@ export function renderMenu(document, viewport, menu) {
 const unwiredMark = /^data-z\d+-unwired$/u;
 
 /**
- * Wire every card ⋯ and + Visual in a writable session. The card and add-zone
+ * Wire eligible card ⋯ and + Visual controls in a writable session. The card and add-zone
  * regions draw them inert; this region takes them over without redrawing them.
  */
 export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, onOpen }) {
+  let footageIndex;
   const document = root.ownerDocument;
   const window = document.defaultView;
   const triggers = [];
   for (const button of root.querySelectorAll("[data-vmore], [data-addvisual]")) {
     const rowId = button.closest("[data-rowid]")?.getAttribute("data-rowid");
     const row = savedDocument.activeDraft.blocks.find(block => block.id === rowId);
-    const visual = button.hasAttribute("data-vmore") ? visualOf(savedDocument, rowId, button.getAttribute("data-vmore")) : null;
+    const footage = edits.openFootage && footageCardForNode(savedDocument, button.closest("[data-z31-footage]"), footageIndex ??= footageCardIndex(savedDocument));
+    const trim = !!footageSelector(footage);
+    let visual = button.hasAttribute("data-vmore") ? visualOf(savedDocument, rowId, button.getAttribute("data-vmore")) : null;
+    if (visual && trim) visual = { ...visual, trim: true };
+    if (!visual && trim && footage.kind === "visual_only" && footage.placementId === footage.rowId)
+      visual = { rowId: footage.rowId, slotId: footage.placementId, kind: "clip", trim: true, standalone: true, pinned: true, placement: "standalone" };
     if (!row || (button.hasAttribute("data-vmore") && !visual)) continue;
+    // Excluded rows cannot pass liveTrigger; standalone cards only offer a
+    // menu when their actual occurrence supports at least one action.
+    if (row.state === "excluded" ||
+        (visual?.placement === "standalone" && !cardMenu(visual).items.some(item => item.action))) {
+      button.setAttribute("aria-disabled", "true");
+      button.removeAttribute("aria-haspopup");
+      button.removeAttribute("aria-expanded");
+      continue;
+    }
     for (const { name } of [...button.attributes]) if (unwiredMark.test(name)) button.removeAttribute(name);
     // r36 gives a card's ⋯ aria-expanded, but not + Visual (open or closed); keep its markup.
     const expands = button.hasAttribute("data-vmore");
     if (expands) button.setAttribute("aria-expanded", "false");
-    triggers.push({ button, rowId, visual, expands,
+    triggers.push({ button, rowId, visual, footage, expands,
       wordless: !row.tokens?.some(token => token.spoken !== false) });
   }
   let open = null, release = null, pointer = null, cancelTimer = null;
+  let pendingPick = null, disposed = false;
+  const releasePick = intent => {
+    if (pendingPick !== intent) return;
+    pendingPick = null;
+    void intent.release();
+  };
   const triggerOf = target => {
     const button = target.closest?.("[data-vmore], [data-addvisual]");
     return triggers.find(candidate => candidate.button === button && root.contains(button));
@@ -211,17 +233,22 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   };
   const liveTrigger = trigger => {
     const state = edits.state();
-    if (!state?.writable || !root.contains(trigger.button)) return null;
+    if (disposed || !state?.writable || !root.contains(trigger.button)) return null;
+    if (state.document.projectId !== savedDocument.projectId || state.document.id !== savedDocument.id ||
+        state.document.activeDraft.id !== savedDocument.activeDraft.id) return null;
     const row = state.document.activeDraft.blocks.find(block => block.id === trigger.rowId);
     if (!row || row.state === "excluded") return null;
     const visual = trigger.visual && visualOf(state.document, trigger.rowId, trigger.visual.slotId);
     if (trigger.visual && (!visual || ["kind", "placement", "pinned", "cutaway"].some(key => visual[key] !== trigger.visual[key]))) return null;
-    return { ...trigger, visual, wordless: !row.tokens?.some(token => token.spoken !== false) };
+    // Trim support belongs to the mounted occurrence, not the saved visual.
+    return { ...trigger, visual: trigger.visual?.trim ? { ...visual, trim: true } : visual, wordless: !row.tokens?.some(token => token.spoken !== false) };
   };
   const close = (restore, keepHold = false, leave = true) => {
     releaseOverlay(document, close);
     if (!open) return;
     const { node, trigger } = open;
+    // Navigation is not a committed action; dismissal cancels it immediately.
+    if (pendingPick?.navigation && pendingPick.selected === open) releasePick(pendingPick);
     open = null;
     node.remove();
     if (trigger.expands) trigger.button.setAttribute("aria-expanded", "false");
@@ -253,7 +280,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   };
   const pick = async (choice, keyboard) => {
     const selected = open;
-    if (selected.picking) return;
+    if (disposed || pendingPick) return;
     const { trigger } = selected;
     const action = choice.getAttribute("data-z51-action");
     if (!action) return;
@@ -265,30 +292,51 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
         undefined, { rowId: trigger.rowId, offset: trigger.words.endOffset });
       return;
     }
-    selected.picking = true;
-    // Typing may still be saving. Re-resolve against the authoritative document
-    // once it settles, rather than send an action for a vanished or changed card.
-    await edits.settled();
-    if (open !== selected) return;
-    selected.picking = false;
-    const live = liveTrigger(trigger);
-    if (!live) { close(false); return; }
-    const choices = action === "type" ? cardMenu(live.visual) : live.visual
-      ? (action.startsWith("change:") ? typeMenu(live.visual) : cardMenu(live.visual)) : addMenu(live);
-    if (!choices.items.some(item => item.action === action)) { close(false); return; }
-    if (action === "type") { show(trigger, typeMenu(live.visual), keyboard); return; }
-    const picked = menuAction(action, live, () => window.crypto.randomUUID());
-    if (!picked) return;
-    // Queue the action before releasing the hold: its explicit redraw owns
-    // reconciliation and focus, even on refusal.
-    void edits.visual(trigger.rowId, picked.command, picked.label, focusFor(trigger, action === "delete"));
-    close(false);
+    // A committed action owns a separate blur hold, even after its popover
+    // closes. Navigation alone remains tied to the open menu.
+    const intent = { selected, navigation: action === "type", release: edits.holdBlurRefresh() };
+    pendingPick = intent;
+    try {
+      await edits.settled();
+      if (disposed || pendingPick !== intent) return;
+      const stillOpen = open === selected;
+      if (intent.navigation && !stillOpen) return;
+      // Settlement is not acknowledgment: a failed PUT remains writable but
+      // must not be followed by another command or an implicit save retry.
+      if (edits.state()?.save !== "saved") { if (stillOpen) close(false); return; }
+      const live = liveTrigger(trigger);
+      if (!live) { if (stillOpen) close(false); return; }
+      const choices = action === "type" ? cardMenu(live.visual) : live.visual
+        ? (action.startsWith("change:") ? typeMenu(live.visual) : cardMenu(live.visual)) : addMenu(live);
+      if (!choices.items.some(item => item.action === action)) { if (stillOpen) close(false); return; }
+      if (intent.navigation) { show(trigger, typeMenu(live.visual), keyboard); return; }
+      if (action === "trim" && trigger.footage) {
+        // Open before releasing the hold, so a pending blur cannot redraw over it.
+        void edits.openFootage(trigger.footage, true);
+        if (stillOpen) close(false);
+        return;
+      }
+      const picked = menuAction(action, live, () => window.crypto.randomUUID());
+      if (!picked) return;
+      // Queue before releasing the hold. Do not steal focus after dismissal.
+      void edits.visual(trigger.rowId, picked.command, picked.label,
+        stillOpen ? focusFor(trigger, action === "delete") : undefined);
+      if (stillOpen) close(false);
+    } finally {
+      releasePick(intent);
+    }
   };
   const click = (event) => {
     const trigger = triggerOf(event.target);
     const keyboard = event.detail === 0;
     const live = trigger && liveTrigger(trigger);
     if (live) {
+      // Do not admit another card pick while a committed one is settling.
+      // The current trigger may still dismiss its own popover.
+      if (pendingPick && !pendingPick.navigation && open?.trigger !== trigger) {
+        endPointer();
+        return;
+      }
       hold();
       if (open?.trigger === trigger) close(false);
       else {
@@ -304,6 +352,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
     endPointer();
   };
   const pointerdown = (event) => {
+    if (triggers.some(t => t.footage && t.button?.contains(event.target)) ||
+        (open?.trigger.footage && open.node.contains(event.target))) event.preventDefault();
     if (event.isPrimary && event.button === 0 && (open || (edits.writable && triggerOf(event.target)))) {
       window.clearTimeout(cancelTimer);
       hold();
@@ -358,6 +408,8 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   document.addEventListener("scroll", scroll, true);
   document.addEventListener("focusout", focusout);
   const dispose = () => {
+    disposed = true;
+    if (pendingPick) releasePick(pendingPick);
     endPointer();
     close(false, false, false);
     endHold();
@@ -372,7 +424,7 @@ export function mountVisualMenus({ root, frame, edits, savedDocument, viewport, 
   };
   // Keep the existing callable disposer API; expose the same single owner.
   dispose.openSelection = ({ snapshot, rect, prose, keyboard }) => {
-    if (!edits.writable) return false;
+    if (disposed || !edits.writable) return false;
     const words = resolveSelection(edits.state().document, snapshot);
     if (!words) return false;
     const shortcut = /Mac/u.test(window.navigator.platform) ? "⌘⇧F" : "Ctrl+Shift+F";

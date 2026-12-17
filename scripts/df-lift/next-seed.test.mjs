@@ -128,7 +128,7 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
       const signedIn = await browser.newContext({ storageState: account.storageState });
       try {
         const comments = await signedIn.newPage();
-        await comments.goto(account.origin + "/next/?project=" + projectId + "&z11-state=comments");
+        await comments.goto(account.origin + "/next/?project=" + projectId + "&panel=comments");
         await comments.locator('#next-frame[data-state="ready"]').waitFor();
         assert.ok(await comments.locator("[data-z45-comments-panel] [data-cmt-item]").count() > 0);
         const items = comments.locator("[data-z45-comments-panel] [data-cmt-item]");
@@ -319,6 +319,6 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         assert.deepEqual(await readSaved(), saved, "next never changes the saved document");
       } finally { await context.close(); }
     } finally { await browser.close(); await server.close(); }
-  }, { viewer: loadedChecks.some(check => check.id === "z35-viewer") });
+  }, { viewer: loadedChecks.some(check => ["z35-viewer", "z30-on-camera", "z21-narration", "z32-cards", "z56-sorting"].includes(check.id)) });
   console.log("Seeded next inventory:", JSON.stringify(report.inventory));
 });

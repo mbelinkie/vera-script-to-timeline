@@ -122,11 +122,11 @@ test("core reader and app expose only core options, not region imports or projec
       assert.match(source, /type ReadOptions = \{ includeHeaderContext\?: boolean; includePictureHeaders\?: boolean \};/);
     }
     // DF-50's page-level write controller and writer are not read projections.
-    // Permit only these two existing static imports in app.js, never in the reader.
+    // Permit only these two exact static imports in app.js, never in the reader.
     // Every other region import (including dynamic imports) remains prohibited.
     const readSource = file === "app.js" ? source
       .replace('import { createScriptWriter } from "./z50-script-writer.js";', "")
-      .replace('import { createEdits } from "./z50-typing.js";', "") : source;
+      .replace('import { createEdits, mountUndoKeys, mountWritingInput } from "./z50-typing.js";', "") : source;
     assert.doesNotMatch(source, /include(?!HeaderContext\b|PictureHeaders\b)[A-Z]\w*|libraryFootage|libraryStatus|commentView|commentPanelView/);
     assert.doesNotMatch(readSource, /(?:import|from)\s*\(?\s*["']\.\/z\d/);
   }
@@ -172,7 +172,7 @@ test("Z41 skips full catalogs for hidden Stash and Comments but a real Viewer ke
   for (const state of ["stash", "comments"]) {
     const savedProject = { project: { projectId: t }, head: { document: doc }, headerContext: { role: "producer" } };
     const paths = [];
-    await descriptor.read({ savedProject, params: new URLSearchParams(`z11-state=${state}`) }, async path => {
+    await descriptor.read({ savedProject, params: new URLSearchParams(`panel=${state}`) }, async path => {
       paths.push(path);
       throw new Error("hidden Library must not request the clip catalog");
     });
@@ -184,7 +184,7 @@ test("Z41 skips full catalogs for hidden Stash and Comments but a real Viewer ke
   const paths = [];
   let release;
   const held = new Promise(resolve => { release = resolve; });
-  const reading = descriptor.read({ savedProject, params: new URLSearchParams("z11-state=stash") }, async path => {
+  const reading = descriptor.read({ savedProject, params: new URLSearchParams("panel=stash") }, async path => {
     paths.push(path);
     if (path.endsWith("/projects")) return response({ projects: [{ id: a }] });
     return await held;

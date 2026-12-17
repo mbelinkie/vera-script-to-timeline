@@ -84,7 +84,8 @@ async function assertCards(next, saved, viewport, expected) {
     media: el.getAttribute("data-z31-media"),
     paint: (style => [style.backgroundColor, style.backgroundImage.startsWith('url("data:image/'),
       style.backgroundSize, style.backgroundPosition])(globalThis.getComputedStyle(el.querySelector('[role="img"]'))),
-    inert: el.hasAttribute("data-z31-unwired") && !el.hasAttribute("aria-disabled") &&
+    inert: el.hasAttribute("data-z31-unwired"),
+    chromeIntact: !el.hasAttribute("aria-disabled") &&
       // DF-51 wires the card's ⋯ in a writable session (z51-visual-menus.js).
       [...el.querySelectorAll("button")].every(b => b.type === "button" && (b.hasAttribute("data-vmore") || b.hasAttribute("data-z31-unwired")) &&
         !b.hasAttribute("aria-disabled")),
@@ -92,9 +93,12 @@ async function assertCards(next, saved, viewport, expected) {
     remote: !!el.querySelector("img[src], video, audio, a[href], iframe"),
     strip: el.parentElement.querySelector(":scope > [data-rowstrip]")?.getAttribute("data-rowstrip"),
   })));
-  assert.deepEqual(actual.map(({ slot, right, mount, variant, media, inert, remote, strip, more,
-    body, rangeLabel, sound, thumbnail, template, label, buttons, box, paint, ...fields }) => fields),
-  expected.map(({ title, transcript, duration, audio, ...fields }) => fields));
+  const without = (record, fields) => Object.fromEntries(
+    Object.entries(record).filter(([key]) => !fields.includes(key)));
+  assert.deepEqual(actual.map(card => without(card, ["slot", "right", "mount", "variant", "media", "inert",
+    "chromeIntact", "remote", "strip", "more", "body", "rangeLabel", "sound", "thumbnail", "template", "label",
+    "buttons", "box", "paint"])),
+  expected.map(card => without(card, ["title", "transcript", "duration", "audio"])));
   for (const [index, card] of actual.entries()) {
     const oracle = expected[index];
     const standalone = oracle.kind === "visual_only";
@@ -115,7 +119,8 @@ async function assertCards(next, saved, viewport, expected) {
     assert.equal(card.variant, viewport);
     assert.equal(card.media, hasFrame(oracle) ? "frame" : "unavailable");
     if (hasFrame(oracle)) assert.deepEqual(card.paint, ["rgb(15, 17, 22)", true, "cover", "50% 50%"]);
-    assert.equal(card.inert, true);
+    assert.equal(card.inert, !hasFrame(oracle));
+    assert.equal(card.chromeIntact, true);
     assert.equal(card.remote, false);
   }
   const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
@@ -136,11 +141,10 @@ export default {
     console.log("Z31 canonical live seed oracle:", JSON.stringify(expected));
     return { expected, regions, allRows: report.allRows };
   },
-  async afterLoad({ next, saved, viewport, requests, frames }, { expected }) {
+  async afterLoad({ next, saved, viewport, requests }, { expected }) {
     await assertCards(next, saved, viewport, expected);
     const cards = next.locator("[data-z31-footage]");
     const before = requests.length;
-    const framesBefore = frames.length;
     const url = next.url();
     const markup = await cards.evaluateAll(elements => elements.map(el => el.outerHTML));
     const scroller = next.locator("#next-page-scroller");
@@ -149,13 +153,14 @@ export default {
     // by DF-51 in a writable session (z51-visual-menus.js), so it has no note.
     const note = locator => locator.evaluate(el => {
       const after = globalThis.getComputedStyle(el, "::after");
-      return after.display === "none" ? null : after.content;
+      // A wired card (no data-z31-unwired) generates no ::after at all: content "none" is no note.
+      return after.display === "none" || after.content === "none" ? null : after.content;
     });
     const first = cards.first(), menu = first.locator("[data-vmore]");
     assert.equal(await note(first), null);
     assert.notEqual(await note(menu), '"Not available yet"');
     await first.hover();
-    assert.equal(await note(first), '"Not available yet"');
+    assert.equal(await note(first), hasFrame(expected[0]) ? null : '"Not available yet"');
     await menu.hover();
     assert.notEqual(await note(menu), '"Not available yet"');
     assert.equal(await note(first), null, "one note at a time");
@@ -165,16 +170,20 @@ export default {
     assert.equal(await menu.evaluate(el => el === document.activeElement), true);
     assert.notEqual(await note(menu), '"Not available yet"');
     await next.keyboard.press("Shift+Tab");
-    assert.equal(await note(first), '"Not available yet"');
+    assert.equal(await note(first), hasFrame(expected[0]) ? null : '"Not available yet"');
     await next.evaluate(() => document.activeElement?.blur());
-    for (const card of await cards.all()) {
+    for (const [index, oracle] of expected.entries()) {
+      const card = cards.nth(index);
       await card.click({ force: true });
-      for (const control of await card.locator("button:not([data-vmore])").all()) {
-        await control.click({ force: true });
-        await control.focus();
-        await control.press("Enter");
-        await control.press("Space");
-        assert.equal(await control.getAttribute("aria-expanded"), "false");
+      if (hasFrame(oracle)) {
+        const panel = next.locator("[data-next-occurrence-footage]");
+        await panel.waitFor({ state: "visible" });
+        assert.equal(await card.getAttribute("aria-expanded"), "true");
+        assert.equal(await panel.locator("[data-occurrence-toggle]").count(), 1);
+        await panel.locator("[data-occurrence-preview-close]").click();
+        await panel.waitFor({ state: "hidden" });
+      } else {
+        assert.equal(await next.locator("[data-next-occurrence-footage]:visible").count(), 0);
       }
       assert.equal(await card.getAttribute("aria-expanded"), "false");
     }
@@ -183,10 +192,12 @@ export default {
     await scroller.evaluate((el, top) => { el.scrollTop = top; }, originalScroll);
     await next.evaluate(() => new Promise(resolve => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve))));
     assert.equal(next.url(), url);
-    assert.equal(requests.length, before, "inert pointer and keyboard controls perform no requests");
-    assert.equal(frames.length, framesBefore, "inert controls perform no frame reads");
-    assert.deepEqual(await cards.evaluateAll(elements => elements.map(el => el.outerHTML)), markup);
+    assert.ok(requests.slice(before).every(r => r.method === "GET" || (r.method === "POST" && new globalThis.URL(r.url).pathname === "/authoring/research-media")), "opening and closing Footage only reads");
+    // Those reads are this check's own; the page-load GET-only assertion runs after it.
+    requests.splice(before);
     await assertCards(next, saved, viewport, expected);
+    assert.deepEqual(await cards.evaluateAll(elements => elements.map(el => el.outerHTML)), markup);
+    const beforeJump = requests.length;
     // The footage jump (r36 r12Goto): each use of a repeated clip lands 90 px below the script
     // pane's top and flashes. It reads nothing and changes nothing saved.
     const repeated = expected.find(card => Number(card.repeatCount) > 1);
@@ -203,7 +214,7 @@ export default {
       assert.equal(landed.flashing, 1);
     }
     await scroller.evaluate((el, top) => { el.scrollTop = top; }, originalScroll);
-    assert.equal(requests.length, before, "the jump performs no requests");
+    assert.equal(requests.length, beforeJump, "the jump performs no requests");
     assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
   },
   async beforeResize({ next }) {
@@ -258,13 +269,57 @@ export default {
           const receipt = await page.evaluate(async () => (await import("/next/app.js")).currentProject());
           assert.deepEqual(receipt.head, saved);
           assert.equal(receipt.headerContext.mode, "account");
+          // Compare the actual saved clip's marker to the legacy authoring
+          // paint path, which calls cardCommentCount without an assumed
+          // Research discussion. A Research pin alone is not thread evidence.
+          const legacyCount = await page.evaluate(async ({ projectId, rowId, payloadId, clipId }) => {
+            const { cardCommentCount } = await import("/comments-panel.js");
+            // Account GETs require the authoring header and the session's CSRF
+            // proof. Reuse the real read transport rather than an unauthenticated
+            // fetch (the account gateway correctly rejects it).
+            const { readProjectSession } = await import("/next/read-project.js");
+            const { get } = await readProjectSession(projectId);
+            const response = await get("/authoring/projects/" + projectId + "/comments");
+            if (!response.ok) throw Error("Missing legacy comment receipt: HTTP " + response.status);
+            const view = await response.json();
+            const card = [...document.querySelectorAll("[data-z31-footage]")].find(el =>
+              el.getAttribute("data-z31-row") === rowId &&
+              el.getAttribute("data-z31-payload") === payloadId &&
+              el.getAttribute("data-z31-clip") === clipId);
+            if (!card) throw Error("Missing exact seeded clip");
+            return { count: cardCommentCount(view, rowId, payloadId), revision: view.documentRevision,
+              marker: card.querySelector("[data-cmt-marker]")?.textContent };
+          }, { projectId: saved.projectId, rowId: oracle.rowId, payloadId: oracle.payloadId, clipId: oracle.clipId });
+          assert.equal(legacyCount.revision, saved.revision);
+          assert.equal(legacyCount.count, 1, "one real script thread for this seeded Research clip");
+          assert.equal(legacyCount.marker, "❝ " + legacyCount.count);
+          // The classic app must actually paint the same saved occurrence's count.
+          const classic = await browser.newPage({ storageState: account.storageState, viewport: size });
+          try {
+            await classic.goto(account.origin + "/?project=" + saved.projectId);
+            const sameClip = classic.locator('[data-row-id="' + oracle.rowId + '"] .visual-card[data-payload-id="' +
+              oracle.payloadId + '"][data-footage-placement="' + oracle.placementId + '"]');
+            const classicMarker = sameClip.locator("[data-comment-marker]");
+            await classicMarker.waitFor({ state: "attached", timeout: 60_000 });
+            assert.equal(await sameClip.count(), 1);
+            assert.equal(await classicMarker.innerText(), legacyCount.count + " comment");
+          } finally { await classic.close(); }
+          // The row, not the card box or a screenshot mask, supplies the corner tint.
+          const card = page.locator(region.app.selector);
+          const rowTint = () => card.evaluate(el => globalThis.getComputedStyle(el.closest("[data-rowband]")).backgroundColor);
+          await card.hover();
+          assert.equal(await rowTint(), "rgb(253, 253, 252)", "standalone hover tint");
+          await page.mouse.move(0, 0);
+          await card.focus();
+          assert.equal(await rowTint(), "rgb(253, 253, 252)", "standalone focus tint");
+          await card.evaluate(el => el.blur());
           const result = await compare(page);
-          assert.ok(recorded.requests.every(req => req.method === "GET" && req.url.startsWith(account.origin + "/")));
+          assert.ok(recorded.requests.every(req => req.method === "GET" && new URL(req.url).origin === account.origin));
           return result;
         } finally { await page.close(); }
       };
       await measureRegions(capture, selected, viewport, evidence, "Z31 whole-card baseline:");
-      assert.ok(requests.every(req => req.method === "GET" && req.url.startsWith(origin + "/")));
+      assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
     }
     await next.goto(url);
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });

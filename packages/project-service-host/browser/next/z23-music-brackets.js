@@ -7,6 +7,7 @@ import * as tickEnd from "./z23-tick-end.generated.js";
 import * as faceTemplate from "./z23-face.generated.js";
 import * as capStart from "./z23-cap-start.generated.js";
 import * as capEnd from "./z23-cap-end.generated.js";
+import { cssZoom } from "./z34-connectors.js";
 
 // r36 bedPass: each covered row's left cell holds the bed's spine (and the start
 // and end ticks), the first row holds its face, and caps sit at the first and last
@@ -124,7 +125,10 @@ export function mountMusicBrackets(root, saved, size) {
   const measure = () => {
     for (const { parts, startCap, endCap } of placed) {
       const rect = node => node.getBoundingClientRect();
-      const geometry = spineGeometry(parts.map(part => rect(part.left)), startCap && rect(startCap), endCap && rect(endCap));
+      const cells = parts.map(part => rect(part.left));
+      // Text small zooms the script: boxes are screen pixels, styles are CSS pixels.
+      const scale = cssZoom(parts[0].left, cells[0]) || 1;
+      const geometry = spineGeometry(cells, startCap && rect(startCap), endCap && rect(endCap), scale);
       parts.forEach(({ spine, start, end, lane }, i) => {
         const { top, endY } = geometry[i];
         for (const node of [spine, start, end]) {

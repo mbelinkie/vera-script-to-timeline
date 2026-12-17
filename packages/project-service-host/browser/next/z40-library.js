@@ -6,7 +6,7 @@ import * as controlsQuotes from "./z40-library-controls-quotes.generated.js";
 import * as quotes from "./z40-library-quotes-list.generated.js";
 import * as footage from "./z40-library-footage-list.generated.js";
 import { confirmedEmptyLibrary } from "./z43-library-state-data.js";
-import { row2Selected } from "./z11-row2-data.js";
+import { row2Selected, sidebarPanel } from "./z11-row2-data.js";
 import { COUNT_UNAVAILABLE, renderLibraryControls, renderLibraryHeader, renderLibraryList } from "./z40-library-controls.js";
 import { initialFilters, KINDS, planLibrary, radioKey, SORT_KEY, SORTS, USES } from "./z40-library-filter.js";
 
@@ -14,7 +14,7 @@ import { initialFilters, KINDS, planLibrary, radioKey, SORT_KEY, SORTS, USES } f
 export const controlTemplates = Object.freeze({ all: controlsAll, footage: controlsFootage, quotes: controlsQuotes });
 
 export function shouldMountLibrary(ctx) {
-  const selected = row2Selected(ctx.savedProject?.headerContext?.role, ctx.params?.get("z11-state"));
+  const selected = row2Selected(ctx.savedProject?.headerContext?.role, sidebarPanel(ctx.params));
   return Boolean(ctx.savedProject) && selected !== "stash" && selected !== "comments";
 }
 
@@ -88,7 +88,9 @@ export function mountLibrary(ctx) {
     if (order.some((node, index) => present[index] !== node)) footageList.append(...order);
     const count = filterBlock.querySelector("[data-fp-count]");
     const line = catalog?.status === "available" ? plan.count : COUNT_UNAVAILABLE;
-    if (count.textContent !== line) count.textContent = line;
+    // The line goes in the lifted text span, which the design's structure has.
+    const target = count.firstElementChild ?? count;
+    if (target.textContent !== line) target.textContent = line;
   }
 
   function focusIn(selector) {

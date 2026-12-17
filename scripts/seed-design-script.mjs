@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
 import { ResearchStandin } from "./design-research-standin.mjs";
 import { footageStandins, makeCutPackage, makeStandins, musicStandins } from "./design-seed-standins.mjs";
 import { inventory, inventoryMarkdown, MEMBER_ROLE, sourceVideos } from "./seed-design-inventory.mjs";
-import { ResearchApi, researchBearer, seedResearch } from "./seed-design-research.mjs";
+import { ResearchApi, researchBearer, seedResearch, QUOTE_VARIANTS } from "./seed-design-research.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SEED_FILE = path.join(ROOT, "design/fidelity/seed/harbor-lights.json");
@@ -478,29 +478,37 @@ async function bindFootage(writer, library, standinDirectory, exportRoot) {
 
 /** Music: the design's tracks enter Research's Library; the one bed (plan 8.1: across s16-s18)
  * is an ordinary music cue: Music menu choice on the first row, then its end bracket. */
-async function writeMusicLayer(writer, seed, api, researchProjectId, rowsByKey) {
+export function musicBedSpecs(seed, { audioVisualOnly = false } = {}) {
+  const [first, , last] = seed.script.music.bedRows;
+  const beds = [{ key: "M1", title: seed.script.music.cues.M1.title, first, last }];
+  if (audioVisualOnly) beds.push({ key: "Z23-visual-only", title: "Pier Morning Strings", first: "s02", last: "s03" });
+  return beds;
+}
+
+export async function writeMusicLayer(writer, seed, api, researchProjectId, rowsByKey, options) {
   const base = `/api/projects/${researchProjectId}`;
   const items = {};
-  for (const track of musicStandins(seed)) {
+  for (const track of musicStandins(seed, options)) {
     const source = await api.call("alex", `${base}/audio/from-url`, { body: { title: track.title, role: "music",
       idempotencyKey: `df03:music:${track.title}`, url: `https://standin.invalid/music/${encodeURIComponent(track.file)}` } });
     items[track.title] = await api.call("alex", `${base}/items`, { body: { kind: "audio", sourceId: source.id,
       idempotencyKey: `df03:music-item:${track.title}`, content: { title: track.title, role: "music", startMs: 0, endMs: track.seconds * 1000 } } });
   }
-  const [first, , last] = seed.script.music.bedRows;
-  const title = seed.script.music.cues.M1.title;
-  const menu = await writer.session.request(`/authoring/research/${writer.projectId}/projects/${researchProjectId}/music?offset=0`);
-  const choice = menu.music.find((entry) => entry.selection.itemId === items[title].id);
-  invariant(choice?.status === "candidate", `the Music menu does not offer ${title} (${choice?.status ?? "absent"})`);
-  const cueId = seedId("music-cue", "M1");
-  const startRow = writer.row(rowsByKey[first]);
-  await writer.rowEdit({ kind: "create_row_audio_span", cueId, rowId: startRow.id, expectedRowVersion: startRow.version,
-    selection: choice.selection });
-  await writer.rowEdit({ kind: "move_music_cue_endpoint", cueId, endpoint: "timelineOut",
-    point: { kind: "row_edge", blockId: rowsByKey[last], edge: "end" }, expectedRevision: writer.document.rowEditRevision ?? 0 });
+  const beds = musicBedSpecs(seed, options);
+  for (const { key, title, first, last } of beds) {
+    const menu = await writer.session.request(`/authoring/research/${writer.projectId}/projects/${researchProjectId}/music?offset=0`);
+    const choice = menu.music.find((entry) => entry.selection.itemId === items[title].id);
+    invariant(choice?.status === "candidate", `the Music menu does not offer ${title} (${choice?.status ?? "absent"})`);
+    const cueId = seedId("music-cue", key);
+    const startRow = writer.row(rowsByKey[first]);
+    await writer.rowEdit({ kind: "create_row_audio_span", cueId, rowId: startRow.id, expectedRowVersion: startRow.version,
+      selection: choice.selection });
+    await writer.rowEdit({ kind: "move_music_cue_endpoint", cueId, endpoint: "timelineOut",
+      point: { kind: "row_edge", blockId: rowsByKey[last], edge: "end" }, expectedRevision: writer.document.rowEditRevision ?? 0 });
+  }
   // The design's 2.5 s trim and 2 s fade use the cue settings commands, which need prepared
   // timeline inputs (a build) that the test host does not have: not entered.
-  return { tracks: Object.keys(items).length, beds: 1 };
+  return { tracks: Object.keys(items).length, beds: beds.length };
 }
 
 async function writeStashLayer(writer, seed, research, held = new Set()) {
@@ -804,6 +812,26 @@ function option(argv, name) {
   return index >= 0 ? argv[index + 1] : undefined;
 }
 
+// Use the normal authorized placement endpoint; no fabricated provenance or DOM.
+export async function placeGazetteVariant(writer, library) {
+  for (const key of ["Q-0031", "Q-0032"]) {
+    const quote = library.quotes[key];
+    invariant(quote, "Missing saved Gazette quote " + key);
+    const last = writer.document.activeDraft.blocks.at(-1);
+    invariant(last && last.type !== "section", "Gazette variant needs a populated final section");
+    const result = await writer.research("research-quote-insert", {
+      researchProjectId: library.projectId, quoteId: quote.id, quoteVersion: quote.version,
+      placement: { kind: "gap", destination: writer.gapAfter(last.id) },
+    });
+    invariant(result.ok, "Gazette quote placement refused");
+  }
+}
+
+export function quoteSeedProjectId(designId, run, variant = "default") {
+  invariant(QUOTE_VARIANTS.includes(variant), "Unknown quote seed variant");
+  return seedId("project", designId, run, ...(variant === "default" ? [] : [variant]));
+}
+
 // Never reuse the producer context or export the raw fixture cookie.
 export async function accountStorage(browser, account) {
   const context = await browser.newContext();
@@ -818,6 +846,10 @@ export async function accountStorage(browser, account) {
 export async function main(argv, { afterSeed, viewer: wantViewer = false } = {}) {
   const seed = JSON.parse(await readFile(SEED_FILE, "utf8"));
   const useStandin = argv.includes("--research-standin");
+  const variant = option(argv, "--quote-variant") ?? "default";
+  invariant(QUOTE_VARIANTS.includes(variant), "Unknown quote seed variant");
+  invariant(variant === "default" || (useStandin && argv.includes("--start-host") && argv.includes("--timed")),
+    "Quote variants require an isolated timed stand-in host");
   let researchUrl = option(argv, "--research-url");
   invariant(!(useStandin && researchUrl), "Give --research-url or --research-standin, not both.");
   const mediaDirectory = option(argv, "--media");
@@ -826,10 +858,15 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
   invariant(argv.includes("--start-host") || !(researchUrl || useStandin),
     "--origin cannot seed the comments and people layers: they need the test host's people accounts. " +
     "Use --start-host, or leave out Research to seed the script layer only.");
+  const audioVisualOnly = argv.includes("--z23-audio-visual-only");
+  invariant(!audioVisualOnly || (argv.includes("--start-host") && useStandin && option(argv, "--standins")
+    && option(argv, "--run") && option(argv, "--run") !== "default"),
+    "--z23-audio-visual-only requires an isolated named --start-host --research-standin --standins run.");
+  const musicOptions = { audioVisualOnly };
   const timedRun = argv.includes("--timed");
   invariant(!timedRun || (argv.includes("--start-host") && (researchUrl || useStandin)),
     "--timed needs --start-host and Research (the test host's fixture clock).");
-  const projectId = seedId("project", seed.design.id, option(argv, "--run") ?? "default");
+  const projectId = quoteSeedProjectId(seed.design.id, option(argv, "--run") ?? "default", variant);
   // Labelled stand-in footage and music (DF-82 replaces them with the Producer's files).
   const standinOption = option(argv, "--standins");
   const standinDirectory = standinOption ? path.resolve(standinOption) : null;
@@ -837,9 +874,9 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
     invariant(mediaDirectory, "--standins needs --media <dir> (the design thumbnails)");
     // Generate them unless every one is already there (a stopped run can leave some out).
     const expected = [...footageStandins(seed).map((item) => path.join("footage", item.file)),
-      ...musicStandins(seed).map((item) => path.join("music", item.file))];
+      ...musicStandins(seed, musicOptions).map((item) => path.join("music", item.file))];
     const present = await Promise.all(expected.map((file) => access(path.join(standinDirectory, file)).then(() => true, () => false)));
-    if (!present.every(Boolean)) await makeStandins(seed, mediaDirectory, standinDirectory);
+    if (!present.every(Boolean)) await makeStandins(seed, mediaDirectory, standinDirectory, musicOptions);
   }
   // Everything started from here on is stopped and removed in the finally, even when setup fails.
   let research = null;
@@ -847,8 +884,8 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
   let host = null;
   let browser = null;
   try {
-    research = useStandin
-      ? await new ResearchStandin({ audioDirectory: standinDirectory && path.join(standinDirectory, "music") }).listen() : null;
+    const standin = useStandin ? new ResearchStandin({ audioDirectory: standinDirectory && path.join(standinDirectory, "music") }) : null;
+    research = standin ? await standin.listen() : null;
     if (research) researchUrl = research.url;
     // The research-media worker's project media root and Research export root (test host only).
     // The worker refuses cache paths through symlinks (macOS /var and /tmp are links).
@@ -890,7 +927,7 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
     let library = null;
     let placements = null;
     if (researchUrl) {
-      library = await seedResearch(new ResearchApi(researchUrl), seed, mediaDirectory);
+      library = await seedResearch(new ResearchApi(researchUrl), seed, mediaDirectory, { standin, variant });
       const heldVisual = (key, visual) => Boolean(timed?.heldVisuals.has(`${key}:${String(visual.id).split("-").pop()}`));
       placements = await writePlacementLayer(writer, seed, script, library, heldVisual);
       placements.graphics = await writeGraphicLayer(writer, seed, placements.rows);
@@ -920,13 +957,15 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
           }
         }
         // Real Research imports music only from a public URL; the stand-in serves its own files.
-        if (research) placements.music = await writeMusicLayer(writer, seed, new ResearchApi(researchUrl), library.projectId, placements.rows);
+        if (research) placements.music = await writeMusicLayer(writer, seed, new ResearchApi(researchUrl), library.projectId, placements.rows, musicOptions);
       }
       if (host?.people) placements.comments = await writePeopleAndComments(writer, seed, host.people, placements.rows, clock);
       if (clock) await clock("now");
+      if (variant === "quote-gazette") await placeGazetteVariant(writer, library);
     }
     const report = {
       origin, projectId, revision: writer.revision, commands: writer.commands,
+      ...(variant === "default" ? {} : { quoteVariant: variant }),
       rows: Object.fromEntries(script.created.map((entry) => [entry.key, entry.rowId])),
       deleted: script.deleted.map((entry) => entry.key),
       ...(library ? { research: library, placed: placements.placed, allRows: placements.rows } : {}),
@@ -973,7 +1012,7 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
         actors: Object.fromEntries(Object.entries(host.people).map(([key, person]) => [key, person.actorId])) };
     }
     const lines = await inventory({ seed, document: savedBack.document, research: researchCounts, page, comments, members,
-      timed: timedEvidence, rowKeys: placements ? Object.entries(placements.rows) : null });
+      timed: timedEvidence, audioVisualOnly, rowKeys: placements ? Object.entries(placements.rows) : null });
     const shot = option(argv, "--screenshot");
     if (shot) await page.screenshot({ path: shot, fullPage: false });
     const inventoryOut = option(argv, "--inventory");

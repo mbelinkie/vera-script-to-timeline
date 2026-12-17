@@ -33,6 +33,11 @@ class Element {
       this.nodes.push(child);
     }
   }
+  replaceWith(node) {
+    node.parent = this.parent;
+    this.parent.nodes.splice(this.parent.nodes.indexOf(this), 1, node);
+    this.parent = null;
+  }
   remove() {
     if (this.parent) { this.parent.nodes.splice(this.parent.nodes.indexOf(this), 1); this.parent = null; }
   }

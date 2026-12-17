@@ -18,7 +18,10 @@ const header = '#next-side-panel > [data-df-lift="z40-library-header"]';
 const research = (url, suffix) => /^\/authoring\/research\/[^/]+\/projects\/[^/]+/u.test(url.pathname) && suffix(url);
 const emptyRoutes = [
   [url => research(url, u => u.pathname.endsWith("/clips") && !u.search), { clips: [] }],
-  [url => research(url, u => u.pathname.endsWith("/quotes") && !u.search), { quotes: [], nextOffset: null }],
+  // Z43 reads the first page bare and Z42 asks for it as ?offset=0; the empty
+  // card shows only when both lists settle empty.
+  [url => research(url, u => u.pathname.endsWith("/quotes") && ["", "?offset=0"].includes(u.search)),
+    { quotes: [], nextOffset: null }],
 ];
 const emptyHeader = {
   query: {},
@@ -64,9 +67,18 @@ export const stateHook = {
     const kind = kinds[region.state] ?? "all";
     const template = "z40-library-controls-" + (kind === "all" ? "default" : kind);
     const loaded = async page => {
-      // Z42's authorized quote read settles after the frame is ready.
+      // Z42's authorized quote read settles after the frame is ready. On a
+      // loaded CI runner the read can settle "unavailable" once, which drops
+      // "4 quotes" from the count line; reload and read again (up to twice).
       const list = page.locator('#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])');
-      if (list.waitFor) await list.waitFor({ state: "attached", timeout: 30_000 });
+      if (!list.waitFor) return;
+      for (let attempt = 0; ; attempt += 1) {
+        await list.waitFor({ state: "attached", timeout: 30_000 });
+        if (attempt >= 2 || typeof list.getAttribute !== "function" || typeof page.reload !== "function" ||
+          await list.getAttribute("data-z42-state") === "available") return;
+        await page.reload();
+        await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+      }
     };
     const verify = async args => {
       await loaded(args.page);

@@ -8,7 +8,8 @@ export function orderedStyles(regions) {
       || typeof region.mount !== "function"
       || (region.prepare !== undefined && typeof region.prepare !== "function")
       || (region.read !== undefined && typeof region.read !== "function")
-      || (region.release !== undefined && typeof region.release !== "function")) {
+      || (region.release !== undefined && typeof region.release !== "function")
+      || (region.persistOnScriptRemount !== undefined && typeof region.persistOnScriptRemount !== "boolean")) {
       throw new Error("Invalid or duplicate region: " + region.id);
     }
     ids.add(region.id);
@@ -168,9 +169,11 @@ export function loadStateStyles(document, template) {
 
 export function createRegionRuntime({ document, frame, status, compact, params, edits }, regions) {
   const slots = new Map();
-  const disposals = [];
+  // Each mount owns its cleanup stack. On a script-only redraw the header
+  // keeps its live DOM, listeners and resize subscription; other owners do not.
+  const disposals = new Map();
   const resizes = [];
-  let mounted = false, closed = false;
+  let mounted = false, closed = false, owner, pendingRemount;
   const resize = () => { for (const render of resizes) render(); };
   const ctx = {
     document, frame, compact, params, slots, edits,
@@ -190,22 +193,78 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
     },
     defer(dispose) {
       if (typeof dispose !== "function") throw new Error("Expected region cleanup");
-      disposals.push(dispose);
+      if (!owner) throw new Error("Cleanup must be registered during region mount");
+      disposals.get(owner).push(dispose);
     },
     onResize(render) {
-      resizes.push(render);
       ctx.defer(() => resizes.splice(resizes.indexOf(render), 1));
+      resizes.push(render);
     },
   };
-  function dispose() {
-    compact.removeEventListener("change", resize);
+  function cleanOwners(scriptOnly = false) {
     const errors = [];
-    while (disposals.length) {
-      try { disposals.pop()(); } catch (error) { errors.push(error); }
+    for (const region of [...regions].reverse()) {
+      if (scriptOnly && region.persistOnScriptRemount) continue;
+      const stack = disposals.get(region);
+      if (!stack) continue;
+      while (stack.length) {
+        try { stack.pop()(); } catch (error) { errors.push(error); }
+      }
+      disposals.delete(region);
     }
-    mounted = false;
     ctx.savedProject = undefined;
     if (errors.length) throw new AggregateError(errors, "Region cleanup failed");
+  }
+  function dispose() {
+    compact.removeEventListener("change", resize);
+    pendingRemount = undefined;
+    mounted = false;
+    cleanOwners();
+  }
+  function stateStyles(savedProject) {
+    ctx.savedProject = savedProject;
+    let templates;
+    try { templates = regions.flatMap(region => region.styleStates?.(ctx) ?? []); }
+    finally { ctx.savedProject = undefined; }
+    return loadStateStyleBatch(document, templates);
+  }
+  function mountOwners(savedProject, scriptOnly = false) {
+    ctx.savedProject = savedProject;
+    // A region whose content arrives after its own reads returns their promise.
+    // The page is ready only when all of them settle, so a reload never leaves
+    // reads in flight after ready (a failed read is that region's own state).
+    const reads = [];
+    try {
+      for (const region of regions) {
+        if (scriptOnly && region.persistOnScriptRemount) continue;
+        owner = region;
+        disposals.set(region, []);
+        reads.push(region.mount(ctx));
+      }
+      mounted = true;
+    } catch (error) {
+      // Observe pending reads even on a synchronous failure in a later owner.
+      void Promise.allSettled(reads);
+      if (!scriptOnly) {
+        try { dispose(); } catch (cleanupError) {
+          throw new AggregateError([error, cleanupError], "Region mount failed");
+        }
+      }
+      throw error;
+    } finally {
+      owner = undefined;
+    }
+    return Promise.allSettled(reads).then(() => undefined);
+  }
+  function close() {
+    if (closed) return;
+    closed = true;
+    const errors = [];
+    try { dispose(); } catch (error) { errors.push(error); }
+    for (const region of regions) {
+      try { region.release?.(ctx); } catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, "Region release failed");
   }
   return {
     prepare() {
@@ -226,44 +285,45 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
       }
     },
     // Regions name the family templates their live mount will render; load just those deltas.
-    loadStateStyles(savedProject) {
-      ctx.savedProject = savedProject;
-      let templates;
-      try { templates = regions.flatMap(region => region.styleStates?.(ctx) ?? []); } finally { ctx.savedProject = undefined; }
-      return loadStateStyleBatch(document, templates);
-    },
+    loadStateStyles: stateStyles,
     mount(savedProject) {
       if (closed) throw new Error("Regions are closed");
       if (mounted) throw new Error("Regions already mounted");
-      ctx.savedProject = savedProject;
       compact.addEventListener("change", resize);
-      // A region whose content arrives after its own reads returns their promise.
-      // The page is ready only when all of them settle, so a reload never leaves
-      // reads in flight after ready (a failed read is that region's own state).
-      const reads = [];
+      return mountOwners(savedProject);
+    },
+    // A script edit can refresh script-side projections, but not the stable
+    // project/session data and services captured by the persistent header.
+    async remount(savedProject) {
+      if (closed || !mounted || pendingRemount) throw new Error("Regions cannot remount");
+      const previous = ctx.savedProject;
+      const stable = ["project", "headerContext", "requestHeaders", "actorId", "appearanceSettings", "countdownSettings", "pictures"];
+      if (stable.some(key => !Object.is(previous[key], savedProject[key]))) {
+        throw new Error("Script remount cannot change the project receipt");
+      }
+      const token = {};
+      pendingRemount = token;
       try {
-        for (const region of regions) reads.push(region.mount(ctx));
-        mounted = true;
+        cleanOwners(true);
+        await stateStyles(savedProject);
+        if (pendingRemount !== token) throw new Error("Region remount cancelled");
+        await mountOwners(savedProject, true);
+        if (pendingRemount !== token) throw new Error("Region remount cancelled");
       } catch (error) {
-        try { dispose(); } catch (cleanupError) {
-          throw new AggregateError([error, cleanupError], "Region mount failed");
+        // A style or mount failure is terminal for this project. Do not leave
+        // the old header or its captured session alive on a failed redraw.
+        if (pendingRemount === token) {
+          try { close(); } catch (cleanupError) {
+            throw new AggregateError([error, cleanupError], "Region remount failed");
+          }
         }
         throw error;
+      } finally {
+        if (pendingRemount === token) pendingRemount = undefined;
       }
-      return Promise.allSettled(reads).then(() => undefined);
     },
     dispose,
-    // A real teardown (the page will not mount again), unlike a remount's dispose:
-    // clean up, then let each region release what it keeps across remounts.
-    close() {
-      if (closed) return;
-      closed = true;
-      const errors = [];
-      try { dispose(); } catch (error) { errors.push(error); }
-      for (const region of regions) {
-        try { region.release?.(ctx); } catch (error) { errors.push(error); }
-      }
-      if (errors.length) throw new AggregateError(errors, "Region release failed");
-    },
+    // A real teardown also releases what owners keep across mounts.
+    close,
   };
 }

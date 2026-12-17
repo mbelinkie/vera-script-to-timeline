@@ -48,7 +48,7 @@ function fixture() {
 
 test("saved card identities, cue ordering, ordinal, trim and repeat grouping are occurrence-local", () => {
   const document = fixture();
-  const snapshot = structuredClone(document);
+  const snapshot = globalThis.structuredClone(document);
   const cards = footageOccurrences(document);
   assert.deepEqual(cards.map(c => [c.rowId, c.placementId, c.payloadId, c.kind, c.ordinal, c.selected?.startFrame, c.selected?.endFrame]), [
     ["n", "overlay", "p-overlay", "overlay", 1, 8, 20],
@@ -83,6 +83,14 @@ test("invalid range and binding evidence never presents a selected trim or remot
   }
 });
 
+test("only standalone footage can carry a comment thread count", () => {
+  const document = fixture();
+  const cards = footageOccurrences(document);
+  const counts = new Map(cards.map(card => [card.key, 2]));
+  const counted = footageOccurrences(document, counts);
+  assert.deepEqual(counted.map(card => card.commentCount), [0, 0, 0, 0, 2, 2, 2]);
+});
+
 test("pinned unresolved footage, missing pin and unselected visual types have distinct ownership", () => {
   const unresolved = payload("p");
   unresolved.pictureKind = "unresolved_visual";
@@ -108,4 +116,19 @@ test("duplicate row or footage placement identities fail closed; stale cue uses 
   // The shared r36 numbering puts a visual with no resolved start after every resolved one.
   assert.equal(footageOccurrences(stale)[0].ordinal, 4);
   assert.deepEqual(footageOccurrences(saved()), []);
+});
+
+test("the real Footage entry resolves card row, placement and payload independently of repeated clip", async () => {
+  const { footageCardForNode, footageSelector, summaryText } = await import("../../packages/project-service-host/browser/next/youtube-footage-entry.js");
+  const document = fixture();
+  const cards = footageOccurrences(document);
+  const node = card => ({ getAttribute: name => ({ "data-z31-row": card.rowId,
+    "data-z31-placement": card.placementId, "data-z31-payload": card.payloadId })[name] });
+  assert.deepEqual(footageSelector(footageCardForNode(document, node(cards[1]))), { payloadId: "p-first" });
+  assert.deepEqual(footageSelector(footageCardForNode(document, node(cards[2]))), { payloadId: "p-later" });
+  assert.deepEqual(footageSelector(footageCardForNode(document, node(cards[4]))), { clipRowId: "w" });
+  assert.equal(footageSelector(footageCardForNode(document, node(cards[0]))), null);
+  assert.equal(footageSelector(footageCardForNode(document, node(cards[5]))), null);
+  assert.equal(footageCardForNode(document, node({ ...cards[1], payloadId: cards[2].payloadId })), null);
+  assert.equal(summaryText({ saved: { enabled: false, frames: [{}], groups: [{}] }, durationSeconds: 4 }), "Kept · 2 items · 4.0 s");
 });

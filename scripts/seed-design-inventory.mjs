@@ -45,7 +45,7 @@ export function sourceVideos(clipItems) {
 }
 
 /** Design and app side by side; `status` is match, differs or missing. */
-export async function inventory({ seed, document, research, page, comments, members, timed, rowKeys }) {
+export async function inventory({ seed, document, research, page, comments, members, timed, rowKeys, audioVisualOnly = false }) {
   const lines = [];
   const check = (item, design, app, note = "") => {
     const same = JSON.stringify(design) === JSON.stringify(app);
@@ -89,11 +89,17 @@ export async function inventory({ seed, document, research, page, comments, memb
   // Plan 8.1: one music bed, across rows s16-s18 (the design's bedRows), on Harbor Tide Bed.
   const beds = (document.rowAudioSpans ?? []).filter((span) => (span.role ?? "music") === "music");
   const bedRows = seed.script.music.bedRows;
-  check("Music beds", 1, beds.length || null, "Stand-in tone tracks (DF-82 brings the Producer's music)");
+  check("Music beds", audioVisualOnly ? 2 : 1, beds.length || null, "Stand-in tone tracks (DF-82 brings the Producer's music)");
   check("Music bed rows and track", [bedRows[0], bedRows.at(-1), seed.script.music.cues.M1.title],
     beds[0] ? [keyOf[beds[0].startRowId], keyOf[beds[0].timing?.timelineOut?.blockId ?? beds[0].endRowId],
       beds[0].source?.researchSelection?.title] : null,
     "The 2.5 s trim and 2 s fade need prepared timeline inputs (a build), which the test host has not");
+  if (audioVisualOnly) {
+    const second = beds.find(bed => bed.source?.researchSelection?.title === "Pier Morning Strings");
+    check("Visual-only music bed rows and track", ["s02", "s03", "Pier Morning Strings"],
+      second ? [keyOf[second.timing?.timelineIn?.blockId], keyOf[second.timing?.timelineOut?.blockId],
+        second.source.researchSelection.title] : null);
+  }
   if (research) {
     check("Library clips", seed.library.footage.length, research.clips);
     check("Library source videos", 9, research.videos);

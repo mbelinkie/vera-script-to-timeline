@@ -159,6 +159,13 @@ test("the writer saves a visual command as one Undo step with its expected versi
   assert.equal(w.read().message, "Keep one visual.");
 });
 
+test("Trim is wired only when the actual occurrence controller is supported", () => {
+  assert.equal(cardMenu({ kind: "clip", pinned: true, trim: true }).items.find(i => i.label === "Trim").action, "trim");
+  assert.equal(cardMenu({ kind: "clip", pinned: true }).items.find(i => i.label === "Trim").action, null);
+  assert.deepEqual(cardMenu({ kind: "clip", pinned: true, trim: true, standalone: true }).items.filter(i => i.action).map(i => i.action), ["trim"]);
+  assert.equal(menuAction("trim", {}, () => "unused"), null);
+});
+
 test("waiting cards use the waiting slot ID, never payload ID or narrated words", () => {
   const payload = { kind: "visual", payloadId: "wp", pictureKind: "intentional_placeholder" };
   const d = { activeDraft: { blocks: [{ ...row, unattachedVisuals: [
@@ -268,7 +275,7 @@ function selectionWriter({ initial = selectionDoc, editResult, deferEdit, refuse
 }
 
 test("selection capture snaps partial repeated words, skips directions and produces the r36 menu", () => {
-  const input = structuredClone(selected);
+  const input = globalThis.structuredClone(selected);
   const snap = captureSelection(selectionDoc, input);
   assert.ok(Object.isFrozen(snap) && Object.isFrozen(snap.selection));
   input.selection.start = 0;
@@ -425,7 +432,7 @@ test("selection commands cannot bypass the snapshot guard or be retargeted by mu
     slotId: "s", payloadId: "p", startTokenId: "second", endTokenId: "last", visualType: "need_to_find" })).ok, false);
   assert.equal(calls.length, 0);
   assert.equal(allocated(), 0);
-  const intent = selectionIntent(structuredClone(snapshot));
+  const intent = selectionIntent(globalThis.structuredClone(snapshot));
   const pick = writer.visual("r1", intent);
   intent.type = "placeholder";
   intent.snapshot.selection.start = 0;
@@ -479,37 +486,299 @@ test("optimistic capture refuses an intervening queued non-typing action", async
 });
 
 // Minimal DOM contract: exercise the actual menu owner without launching a browser.
-test("one menu owner keeps the detached selection rect and dispatches only guarded picks", () => {
-  const listeners = new Map(), calls = [];
-  let active;
+function mountMenuFixture(savedDocument, controls = [], { withFootage = false } = {}) {
+  const listeners = new Map(), calls = [], footageCalls = [];
+  const focusState = { active: undefined };
+  let holds = 0;
+  const holdEvents = [];
   class Element {
     constructor(tag, text) { this.tag = tag; this.text = text; this.attrs = {}; this.children = []; this.style = {}; this.scrollHeight = 200; }
     setAttribute(k, v) { this.attrs[k] = v; }
     getAttribute(k) { return this.attrs[k] ?? null; }
+    hasAttribute(k) { return Object.hasOwn(this.attrs, k); }
+    removeAttribute(k) { delete this.attrs[k]; }
+    get attributes() { return Object.keys(this.attrs).map(name => ({ name })); }
     append(...nodes) { for (const n of nodes) { n.parent = this; this.children.push(n); } }
     remove() { if (this.parent) this.parent.children = this.parent.children.filter(n => n !== this); }
     contains(node) { return this === node || this.children.some(n => n.contains(node)); }
-    focus() { active = this; }
+    focus() { focusState.active = this; }
+    matches(selector) {
+      return selector.split(",").some(part => {
+        const match = part.trim().match(/^\[([^=\]]+)(?:=([^\]]+))?\]$/u);
+        return match && this.hasAttribute(match[1]) && (match[2] === undefined || this.attrs[match[1]] === match[2]);
+      });
+    }
     querySelectorAll(selector) {
-      return this.children.flatMap(node => [...(selector === "[role=menuitem]" && node.attrs.role === "menuitem" ? [node] : []),
-        ...node.querySelectorAll(selector)]);
+      return this.children.flatMap(node => [...(node.matches(selector) ? [node] : []), ...node.querySelectorAll(selector)]);
     }
     querySelector(selector) { return this.querySelectorAll(selector)[0]; }
-    closest(selector) { return selector.includes("[role=menuitem]") && this.attrs.role === "menuitem" ? this : null; }
+    closest(selector) {
+      if (selector === "[data-menu-pop] [role=menuitem]") {
+        const item = this.closest("[role=menuitem]");
+        return item?.parent?.closest("[data-menu-pop]") ? item : null;
+      }
+      return this.matches(selector) ? this : this.parent?.closest(selector) ?? null;
+    }
+    getBoundingClientRect() { return { left: 700, right: 730, top: 200, bottom: 224 }; }
   }
   const frame = new Element("frame");
   const scroller = new Element("scroller");
   scroller.getBoundingClientRect = () => ({ top: 0, bottom: 800 });
   const doc = { createElementNS: (_, tag) => new Element(tag), createTextNode: text => new Element("#text", text),
-    get activeElement() { return active; }, defaultView: { innerWidth: 1280, innerHeight: 800, navigator: { platform: "MacIntel" },
-      addEventListener() {}, removeEventListener() {}, setTimeout, clearTimeout },
+    get activeElement() { return focusState.active; }, defaultView: { innerWidth: 1280, innerHeight: 800, navigator: { platform: "MacIntel" },
+      addEventListener() {}, removeEventListener() {}, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout },
     getElementById: id => id === "next-page-scroller" ? scroller : null, addEventListener: (name, fn) => listeners.set(name, fn),
     removeEventListener: name => listeners.delete(name) };
-  const root = { ownerDocument: doc, querySelectorAll: () => [] };
-  const edits = { writable: true, state: () => ({ document: selectionDoc }), leave() {}, settled: async () => {},
-    holdBlurRefresh: () => () => {},
-    visual: (...args) => calls.push(args) };
-  const owner = mountVisualMenus({ root, frame, edits, savedDocument: selectionDoc, viewport: () => "1280x800" });
+  const root = new Element("root");
+  root.ownerDocument = doc;
+  const buttons = controls.map(({ rowId, id, marker = "data-z32-unwired", add = false, footage }) => {
+    const rowNode = new Element("row");
+    rowNode.setAttribute("data-rowid", rowId);
+    root.append(rowNode);
+    const button = new Element("button");
+    button.setAttribute(add ? "data-addvisual" : "data-vmore", id);
+    button.setAttribute(marker, "");
+    button.setAttribute("aria-haspopup", "menu");
+    if (footage) {
+      const card = new Element("card");
+      for (const [key, value] of Object.entries(footage)) card.setAttribute(key, value);
+      rowNode.append(card);
+      card.append(button);
+    } else rowNode.append(button);
+    return button;
+  });
+  const edits = { writable: true, savedDocument, save: "saved",
+    state: () => ({ document: edits.savedDocument, writable: edits.writable, save: edits.save }),
+    leave() {}, settled: async () => {}, holdBlurRefresh: () => {
+      holds++;
+      holdEvents.push("hold");
+      let released = false;
+      return () => {
+        assert.equal(released, false, "each hold released once");
+        released = true;
+        holds--;
+        holdEvents.push("release");
+      };
+    }, visual: (...args) => { holdEvents.push("visual:" + holds); calls.push(args); } };
+  if (withFootage) edits.openFootage = (...args) => footageCalls.push(args);
+  const owner = mountVisualMenus({ root, frame, edits, savedDocument, viewport: () => "1280x800" });
+  return { owner, frame, scroller, edits, buttons, listeners, calls, footageCalls,
+    get active() { return focusState.active; }, get holds() { return holds; }, holdEvents, Element };
+}
+
+test("excluded row card and add triggers remain unwired while active cards open", () => {
+  const saved = { activeDraft: { blocks: [row, { ...row, id: "excluded", state: "excluded" }] } };
+  const { owner, frame, buttons: [excluded, add, active], listeners, calls } = mountMenuFixture(saved, [
+    { rowId: "excluded", id: "s1" },
+    { rowId: "excluded", id: "excluded", add: true, marker: "data-z35-unwired" },
+    { rowId: "r1", id: "s1" },
+  ]);
+  try {
+    assert.ok(excluded.hasAttribute("data-z32-unwired"), "excluded row must retain its unavailable marker");
+    assert.equal(excluded.getAttribute("aria-disabled"), "true");
+    assert.equal(excluded.getAttribute("aria-haspopup"), null);
+    assert.equal(excluded.getAttribute("aria-expanded"), null);
+    assert.ok(add.hasAttribute("data-z35-unwired"));
+    assert.equal(add.getAttribute("aria-disabled"), "true");
+    assert.equal(add.getAttribute("aria-haspopup"), null);
+    assert.equal(add.getAttribute("aria-expanded"), null);
+    for (const button of [excluded, add]) {
+      listeners.get("click")({ target: button, detail: 1 });
+      assert.equal(frame.children.length, 0);
+    }
+    assert.deepEqual(calls, []);
+    assert.equal(active.hasAttribute("data-z32-unwired"), false);
+    listeners.get("click")({ target: active, detail: 1 });
+    assert.equal(active.getAttribute("aria-expanded"), "true");
+    assert.equal(frame.children[0].attrs["aria-label"], "Onscreen Placeholder actions");
+  } finally { owner(); }
+});
+
+test("standalone menus require an actual action; eligible Trim and narrated menus stay wired", async () => {
+  const pin = { researchProjectId: "rp", clipId: "c" };
+  const clip = { kind: "visual", pictureKind: "clip", payloadId: "clip-payload" };
+  const saved = { activeDraft: { blocks: [
+    { id: "still", type: "visual_only", state: "active",
+      payload: { kind: "visual", pictureKind: "image", payloadId: "still-payload" },
+      additionalVisuals: [{ payload: { kind: "visual", pictureKind: "graphic", payloadId: "graphic-payload" } },
+        { payload: { ...clip, payloadId: "extra-clip" }, researchClip: pin }] },
+    { id: "clip", type: "visual_only", state: "active", payload: clip, researchClip: pin },
+    { id: "unbound", type: "visual_only", state: "active", payload: { ...clip, payloadId: "unbound-payload" } },
+    { ...row, unattachedVisuals: [{ slotId: "waiting", payload: { kind: "visual", pictureKind: "intentional_placeholder" } }] },
+  ] } };
+  const footage = (rowId, id, payloadId) => ({ "data-z31-footage": "card", "data-z31-row": rowId,
+    "data-z31-placement": id, "data-z31-payload": payloadId });
+  const { owner, frame, buttons, listeners, calls, footageCalls } = mountMenuFixture(saved, [
+    { rowId: "still", id: "still-payload" },
+    { rowId: "still", id: "graphic-payload", marker: "data-z33-unwired" },
+    { rowId: "still", id: "extra-clip", marker: "data-z31-unwired", footage: footage("still", "extra-clip", "extra-clip") },
+    { rowId: "unbound", id: "unbound", marker: "data-z31-unwired", footage: footage("unbound", "unbound", "unbound-payload") },
+    { rowId: "clip", id: "clip", marker: "data-z31-unwired", footage: footage("clip", "clip", "clip-payload") },
+    { rowId: "r1", id: "waiting" },
+    { rowId: "r1", id: "s2", marker: "data-z30-unwired" },
+  ], { withFootage: true });
+  const click = target => listeners.get("click")({ target, detail: 1 });
+  try {
+    for (const button of buttons.slice(0, 4)) {
+      assert.ok(button.attributes.some(({ name }) => /unwired/u.test(name)));
+      assert.equal(button.getAttribute("aria-disabled"), "true");
+      assert.equal(button.getAttribute("aria-haspopup"), null);
+      assert.equal(button.getAttribute("aria-expanded"), null);
+      click(button);
+      assert.equal(frame.children.length, 0);
+    }
+    const [trim, waiting, oc] = buttons.slice(4);
+    for (const button of [trim, waiting, oc]) {
+      assert.ok(!button.attributes.some(({ name }) => /unwired/u.test(name)));
+      assert.equal(button.getAttribute("aria-expanded"), "false");
+    }
+    click(trim);
+    const trimItems = frame.children[0].querySelectorAll("[role=menuitem]");
+    assert.deepEqual(trimItems.map(n => n.getAttribute("data-z51-action")).filter(Boolean), ["trim"]);
+    click(trimItems.find(n => n.getAttribute("data-z51-action") === "trim"));
+    await Promise.resolve();
+    assert.equal(footageCalls.length, 1);
+    assert.equal(footageCalls[0][0].rowId, "clip");
+    assert.equal(footageCalls[0][1], true);
+    assert.equal(frame.children.length, 0);
+    click(waiting);
+    assert.ok(frame.children[0].querySelectorAll("[role=menuitem]").some(n => n.getAttribute("data-z51-action") === "delete"));
+    owner.close();
+    click(oc);
+    assert.ok(frame.children[0].querySelectorAll("[role=menuitem]").every(n => !n.hasAttribute("data-z51-action")));
+    assert.deepEqual(calls, []);
+  } finally { owner(); }
+});
+
+// A real mounted pick waits for an independently controlled prior save.
+function pendingMenu(t, action = "delete") {
+  const prior = globalThis.CSS;
+  globalThis.CSS = { escape: value => value };
+  const fixture = mountMenuFixture(document, [{ rowId: "r1", id: "s1" }]);
+  const { owner, frame, buttons: [button], listeners, edits, Element } = fixture;
+  let settle;
+  const gate = new Promise(resolve => { settle = resolve; });
+  edits.save = "saving";
+  edits.settled = () => gate;
+  const click = target => listeners.get("click")({ target, detail: 1 });
+  click(button);
+  const item = frame.children[0].querySelector("[data-z51-action=" + action + "]");
+  assert.ok(item);
+  click(item);
+  t.after(() => { owner(); if (prior === undefined) delete globalThis.CSS; else globalThis.CSS = prior; });
+  return Object.assign(fixture, {
+    button, item, click,
+    outside() {
+      const target = new Element("outside");
+      listeners.get("pointerdown")({ target, isPrimary: true, button: 0, pointerId: 1, preventDefault() {} });
+      click(target);
+    },
+    scroll() {
+      button.getBoundingClientRect = () => ({ left: 700, right: 730, top: 160, bottom: 184 });
+      listeners.get("scroll")({ target: fixture.scroller });
+    },
+    async finish(save = "saved") {
+      edits.save = save;
+      settle();
+      await gate;
+      await Promise.resolve();
+    },
+  });
+}
+
+const deleteCall = ["r1", { kind: "delete_visual", blockId: "r1", slotId: "s1" }, "Delete Placeholder"];
+
+for (const dismiss of ["outside", "scroll"]) test("committed Delete survives " + dismiss + " while a save settles", async t => {
+  const f = pendingMenu(t);
+  f.click(f.item); // a second click on the same pick cannot queue a duplicate
+  assert.deepEqual(f.calls, []);
+  f[dismiss]();
+  assert.equal(f.frame.children.length, 0);
+  const heldWhileDismissed = f.holds;
+  f.click(f.button); // a second menu cannot queue another pick during settlement
+  assert.equal(f.frame.children.length, 0);
+  await f.finish();
+  assert.deepEqual(f.calls, [[...deleteCall, undefined]]);
+  assert.ok(heldWhileDismissed > 0, "dismissal must not release the committed pick hold");
+  assert.ok(f.holdEvents.some(e => /^visual:[1-9]/u.test(e)), "queue before releasing the final hold");
+  assert.equal(f.holds, 0);
+  assert.equal(f.frame.children.length, 0);
+});
+
+test("normal slow Delete dispatches once with its original focus target", async t => {
+  const f = pendingMenu(t);
+  f.click(f.item);
+  await f.finish();
+  assert.deepEqual(f.calls, [[...deleteCall, { selector: '#z20-script [data-rowid="r1"] [data-addvisual="r1"]' }]]);
+  assert.equal(f.holds, 0);
+  assert.equal(f.frame.children.length, 0);
+});
+
+for (const save of ["failed", "conflict"]) test("prior " + save + " save does not dispatch or retry Delete", async t => {
+  const f = pendingMenu(t);
+  // Failed remains writable in the real writer; conflict does not.
+  f.edits.writable = save !== "conflict";
+  await f.finish(save);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.edits.save, save);
+  assert.equal(f.holds, 0);
+  assert.equal(f.frame.children.length, 0);
+});
+
+for (const [name, change] of [
+  ["different document", f => { f.edits.savedDocument = { ...document, id: "other" }; }],
+  ["different project", f => { f.edits.savedDocument = { ...document, projectId: "other" }; }],
+  ["missing occurrence", f => { f.edits.savedDocument = withRow({ ...row, primaryVisualSequence: { slots: [] } }, document); }],
+  ["changed kind", f => { f.edits.savedDocument = withRow({ ...row, primaryVisualSequence: { slots: [
+    { ...row.primaryVisualSequence.slots[0], payload: { kind: "on_camera" } },
+  ] } }, document); }],
+  ["excluded row", f => { f.edits.savedDocument = withRow({ ...row, state: "excluded" }, document); }],
+  ["read-only", f => { f.edits.writable = false; }],
+]) test("dismissed Delete refuses " + name + " at settlement", async t => {
+  const f = pendingMenu(t);
+  f.outside();
+  change(f);
+  await f.finish();
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.holds, 0);
+});
+
+test("disposing a pending committed pick releases every hold and prevents dispatch", async t => {
+  const f = pendingMenu(t);
+  f.outside();
+  const held = f.holds;
+  f.owner();
+  assert.equal(f.holds, 0);
+  await f.finish();
+  assert.ok(held > 0);
+  assert.deepEqual(f.calls, []);
+  assert.equal(f.frame.children.length, 0);
+  assert.equal(f.holds, 0);
+});
+
+test("dismissed Change type navigation never reopens a submenu", async t => {
+  const f = pendingMenu(t, "type");
+  f.outside();
+  assert.equal(f.holds, 0, "navigation is cancelable immediately");
+  await f.finish();
+  assert.equal(f.frame.children.length, 0);
+  assert.deepEqual(f.calls, []);
+});
+
+test("canceling slow navigation permits a fresh committed pick", async t => {
+  const f = pendingMenu(t, "type");
+  f.outside();
+  f.click(f.button);
+  f.click(f.frame.children[0].querySelector("[data-z51-action=delete]"));
+  await f.finish();
+  assert.deepEqual(f.calls, [[...deleteCall, { selector: '#z20-script [data-rowid="r1"] [data-addvisual="r1"]' }]]);
+  assert.equal(f.holds, 0);
+  assert.equal(f.frame.children.length, 0);
+});
+
+test("one menu owner keeps the detached selection rect and dispatches only guarded picks", () => {
+  const fixture = mountMenuFixture(selectionDoc);
+  const { listeners, calls, frame, scroller, edits, owner, Element } = fixture;
   const snapshot = captureSelection(selectionDoc, selected);
   const prose = new Element("prose");
   const trigger = { snapshot, rect: { left: 150, right: 220, top: 100, bottom: 130 }, prose, keyboard: true };
@@ -535,7 +804,7 @@ test("one menu owner keeps the detached selection rect and dispatches only guard
   assert.equal(frame.children.length, 0);
   owner.openSelection(trigger);
   listeners.get("keydown")({ key: "Escape", preventDefault() {}, stopPropagation() {} });
-  assert.equal(active, prose);
+  assert.equal(fixture.active, prose);
   assert.equal(frame.children.length, 0);
   owner.openSelection(trigger);
   listeners.get("scroll")({ target: frame.children[0] });

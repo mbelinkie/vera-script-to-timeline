@@ -36,29 +36,84 @@ export default {
       await next.goto(origin + "/next/?project=" + copyId);
       await next.locator(frame).waitFor({ timeout: 30_000 });
       const view = next.locator("[data-vs-btn]");
+      const panel = next.locator("#r33-view");
+      async function expectViewClosed() {
+        assert.equal(await panel.count(), 0);
+        assert.equal(await view.getAttribute("aria-expanded"), "false");
+        assert.ok(await view.evaluate(el => el === document.activeElement));
+      }
       await view.click();
-      await next.locator("#r33-view").waitFor();
-      assert.equal(await next.locator("#r33-view").getAttribute("role"), "dialog");
+      await panel.waitFor();
+      assert.equal(await panel.getAttribute("role"), "dialog");
       await next.keyboard.press("Escape");
-      assert.equal(await next.locator("#r33-view").count(), 0);
-      assert.ok(await view.evaluate(el => el === document.activeElement));
+      await expectViewClosed();
 
-      await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).click();
-      await next.locator('[data-cmt-rm-item="stash"]').click();
+      await view.click();
+      await panel.getByText("Only changes your view. Others don’t see it.", { exact: true }).click();
+      assert.equal(await panel.count(), 1, "plain panel text does not dismiss View");
+      await next.keyboard.press("Escape");
+      await expectViewClosed();
+
+      await view.click();
+      const focusInView = () => view.evaluate(el => el.closest('[data-popwrap="vs"]').contains(document.activeElement));
+      assert.ok(await focusInView());
+      for (let n = 0; n < 6 && await focusInView(); n++) await next.keyboard.press("Tab");
+      assert.ok(!await focusInView(), "Tab can leave nonmodal View");
+      assert.ok(await next.evaluate(() => document.activeElement !== document.body), "Tab reached a page control");
+      assert.equal(await panel.count(), 1, "Tab leaves View open");
+      await next.keyboard.press("Escape");
+      await expectViewClosed();
+
       const notice = next.locator(toast);
-      await notice.waitFor();
-      assert.match(await notice.textContent(), /Stashed /u);
-      assert.equal(await notice.getAttribute("role"), "status");
-      const stashed = await fixture(page, path);
-      assert.ok(!stashed.document.activeDraft.blocks.some(b => b.id === row.id));
-      assert.ok(stashed.document.stash.some(b => b.rows.some(r => r.id === row.id)));
-      await notice.locator("[data-cmt-undo]").click();
-      await notice.waitFor();
-      await next.waitForFunction(() => document.querySelector("[data-cmt-toast]")?.textContent.includes("Action undone."));
-      assert.equal(await notice.locator("[data-cmt-undo]").count(), 0);
-      assert.deepEqual((await fixture(page, path)).document, original.document);
-      await notice.locator("[data-cmt-toast-x]").click();
+      async function stashAndUndo() {
+        await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).click();
+        await next.locator('[data-cmt-rm-item="stash"]').click();
+        await notice.waitFor();
+        assert.match(await notice.textContent(), /Stashed /u);
+        assert.equal(await notice.getAttribute("role"), "status");
+        const stashed = await fixture(page, path);
+        assert.ok(!stashed.document.activeDraft.blocks.some(b => b.id === row.id));
+        assert.ok(stashed.document.stash.some(b => b.rows.some(r => r.id === row.id)));
+        await notice.locator("[data-cmt-undo]").click();
+        await notice.waitFor();
+        await next.waitForFunction(() => document.querySelector("[data-cmt-toast]")?.textContent.includes("Action undone."));
+        assert.equal(await notice.locator("[data-cmt-undo]").count(), 0);
+        assert.deepEqual((await fixture(page, path)).document, original.document);
+      }
+      await stashAndUndo();
+      // A known live control precedes entry into the ordinary Undo receipt.
+      // Exercise Escape and native Enter across the two sizes.
+      await notice.hover();
+      await view.focus();
+      assert.ok(await view.evaluate(el => el === document.activeElement));
+      if (size.width === 1280) {
+        // Keyboard opening has no outside pointerdown. Both overlays can coexist;
+        // Escape on the toast must not strand either overlay or steal its focus return.
+        await next.keyboard.press("Enter");
+        await panel.waitFor();
+        await view.focus();
+      }
+      const close = notice.locator("[data-cmt-toast-x]");
+      await close.focus();
+      assert.ok(await close.evaluate(el => el === document.activeElement));
+      await next.keyboard.press(size.width === 1280 ? "Escape" : "Enter");
       assert.equal(await notice.count(), 0);
+      await expectViewClosed();
+      assert.deepEqual((await fixture(page, path)).document, original.document);
+
+      // A fresh actual receipt exercises native Space activation at each size.
+      await stashAndUndo();
+      await notice.hover();
+      await view.focus();
+      assert.ok(await view.evaluate(el => el === document.activeElement));
+      await close.focus();
+      assert.ok(await close.evaluate(el => el === document.activeElement));
+      await next.keyboard.down("Space");
+      assert.equal(await notice.count(), 1, "Space activates the native button on release");
+      await next.keyboard.up("Space");
+      assert.equal(await notice.count(), 0);
+      await expectViewClosed();
+      assert.deepEqual((await fixture(page, path)).document, original.document);
     }
     await next.goto(origin + "/next/?project=" + seed.document.projectId);
     await next.locator(frame).waitFor({ timeout: 30_000 });

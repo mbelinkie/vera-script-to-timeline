@@ -261,7 +261,9 @@ test("Z40 filter and header regions: every state the design shows them in, reach
         await hits[0][1]({ fulfill: async reply => answered.push([reply.status, JSON.parse(reply.body)]) });
       }
       assert.deepEqual(answered, [[200, { clips: [] }], [200, { quotes: [], nextOffset: null }]]);
-      for (const path of ["/authoring/research/p1/projects/r1/clips?offset=1", "/authoring/research/p1/projects/r1/quotes/q1/thumbnail",
+      const paged = [...routes].filter(([match]) => match(at("/authoring/research/p1/projects/r1/quotes?offset=0")));
+      assert.equal(paged.length, 1, "Z42's first quote page is answered too");
+      for (const path of ["/authoring/research/p1/projects/r1/quotes?offset=1", "/authoring/research/p1/projects/r1/clips?offset=1", "/authoring/research/p1/projects/r1/quotes/q1/thumbnail",
         "/authoring/projects/p1", "/next/app.js"]) {
         assert.equal([...routes].some(([match]) => match(at(path))), false, path);
       }
@@ -275,13 +277,20 @@ test("Z40 filter and header regions: every state the design shows them in, reach
   }
 });
 
-test("Z40 only mounts within an authorized saved project and respects the existing sidebar preview", () => {
+test("Z40 only mounts within an authorized saved project and respects the real sidebar panel", () => {
   const ctx = (role, query = "") => ({ savedProject: { headerContext: { role } }, params: new URLSearchParams(query) });
   assert.equal(shouldMountLibrary({ params: new URLSearchParams() }), false);
   assert.equal(shouldMountLibrary(ctx("producer")), true);
   assert.equal(shouldMountLibrary(ctx("viewer")), true);
-  assert.equal(shouldMountLibrary(ctx("producer", "z11-state=stash")), false);
-  assert.equal(shouldMountLibrary(ctx("producer", "z11-state=comments")), false);
+  assert.equal(shouldMountLibrary(ctx("producer", "panel=stash")), false);
+  assert.equal(shouldMountLibrary(ctx("producer", "panel=comments")), false);
+  for (const role of ["producer", "editor", "viewer"]) {
+    assert.equal(shouldMountLibrary(ctx(role, "z11-state=stash")), true, "obsolete preview is ignored");
+    assert.equal(shouldMountLibrary(ctx(role, "panel=role-viewer")), true);
+  }
+  for (const panel of ["stash", "comments"]) {
+    assert.equal(shouldMountLibrary(ctx("viewer", "panel=" + panel)), true);
+  }
 });
 
 test("only proven Library-wide empty hides filter chrome and both retained slots, including after resize", () => {
@@ -317,4 +326,19 @@ test("only proven Library-wide empty hides filter chrome and both retained slots
       assert.equal(footage.hasAttribute("data-z40-hidden"), false);
     }
   }
+});
+
+test("Z40 filter capture reloads once when the quote read settles unavailable", async () => {
+  const plan = stateHook.plan({ id: "s03.dfz-z40-filters.quote-select", state: "s03.quote-select",
+    app: { selector: "#next-side-panel [data-df-lift=\"z40-library-controls\"]" } });
+  const states = ["unavailable", "available"], steps = [];
+  const page = {
+    locator: selector => ({
+      waitFor: async () => steps.push("wait " + (selector.includes("next-frame") ? "frame" : "quotes")),
+      getAttribute: async () => states.shift(),
+    }),
+    reload: async () => steps.push("reload"),
+  };
+  await assert.rejects(plan.verify({ page }));
+  assert.deepEqual(steps, ["wait quotes", "reload", "wait frame", "wait quotes"]);
 });

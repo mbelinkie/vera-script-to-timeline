@@ -108,7 +108,7 @@ test("descriptor owns only its mounted root; resize follows sidePanel and cleanu
   first.append(sibling);
   let slot = first, viewport = sizes[0], resize, cleanup;
   const savedProject = receipt(rows);
-  const ctx = { document: dom, savedProject, params: new URLSearchParams("z11-state=stash"),
+  const ctx = { document: dom, savedProject, params: new URLSearchParams("panel=stash"),
     viewport: () => viewport, requireSlot(name) { assert.equal(name, "sidePanel"); return slot; },
     onResize(fn) { resize = fn; }, defer(fn) { cleanup = fn; } };
   assert.equal(region.styleOrder, 144);
@@ -186,5 +186,23 @@ test("a genuine empty Stash retains saved headings without manufacturing items",
     assert.equal(root.querySelectorAll("[data-sitem]").length, 0);
     assert.match(root.querySelectorAll("[data-empty]")[0].textContent, /Stash is empty/);
     assert.match(root.querySelectorAll("[data-sechead]")[0].textContent, /Retained heading/);
+  }
+});
+
+test("only writable Stash item triggers are connected; saved row provenance comes from its original gap", () => {
+  const saved = receipt([rows[0]]);
+  saved.head.document.activeDraft = { blocks: [{ id: "section1", type: "section", title: "Opening" }] };
+  saved.head.document.stash[0].originalGap = { sectionId: "section1", afterRowId: null, beforeRowId: null };
+  for (const viewport of sizes) {
+    const root = renderZ44Shell(dom, viewport, saved, populated, true);
+    const trigger = root.querySelectorAll("[data-more]")[0];
+    assert.equal(trigger.hasAttribute("data-z44-unwired"), false);
+    assert.equal(trigger.getAttribute("aria-expanded"), "false");
+    for (const button of root.querySelectorAll("button").filter(button => button !== trigger)) {
+      assert.ok(button.hasAttribute("data-z44-unwired"));
+    }
+    assert.equal(root.querySelectorAll("[data-r32from]")[0].textContent, "From Opening");
+    const readonly = renderZ44Shell(dom, viewport, saved, populated, false);
+    assert.ok(readonly.querySelectorAll("[data-more]")[0].hasAttribute("data-z44-unwired"));
   }
 });

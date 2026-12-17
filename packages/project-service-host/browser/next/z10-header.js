@@ -5,9 +5,12 @@ import * as researcher from "./z10-header-authoring-researcher.generated.js";
 import * as offline from "./z10-header-signin-unavailable-in-app.generated.js";
 import * as checking from "./z10-header-signin-reconnect-checking.generated.js";
 import * as longTitle from "./z10-header-authoring-long-name.generated.js";
+import * as gated from "./z10-header-authoring-not-available.generated.js";
 import * as demoted from "./z10-header-other-demoted.generated.js";
 import { headerLabels, headerModel } from "./z10-header-model.js";
 import { createReportController, reportTemplates } from "./z10-report.js";
+import { createAccountController } from "./z10-account.js";
+import { createSaveStatus } from "./z10-save-status.js";
 import { wireRowTips } from "./z10-row1-tips.js";
 
 import { attachAppearanceGear } from "./highlight-appearance-settings.js";
@@ -17,11 +20,13 @@ const templates = {
   "authoring-viewer": viewer, "authoring-researcher": researcher,
   "signin-unavailable-in-app": offline, "signin-reconnect-checking": checking,
   "authoring-long-name": longTitle, "other-demoted": demoted,
+  "authoring-not-available": gated,
 };
 
 // Explicit state selection is for synthetic measurement callers only. The live
 // mount derives its variant exclusively from the authorized saved receipt.
 export function headerState(model) {
+  if (model.authoringUnavailable === true) return "authoring-not-available";
   switch (model.role) {
     case "producer": return "authoring-producer";
     case "editor": return "authoring-editor";
@@ -64,6 +69,7 @@ export function renderHeader(document, viewport, model, state = headerState(mode
     "0.3.0:data-mode": "research",
     "0.3.0.0:text": "Research",
     "0.3.1:data-mode": "authoring",
+    ...(state === "authoring-not-available" ? { "0.3.1:aria-describedby": "" } : {}),
     "0.3.1.0:text": "Authoring",
     "0.4:data-topstatus": "1",
     "0.4:aria-label": "Status",
@@ -125,6 +131,14 @@ export function renderHeader(document, viewport, model, state = headerState(mode
     link.setAttribute("role", "link");
     link.setAttribute("tabindex", "0");
   }
+  // The approved invited-person row has neither mode selected. The marker
+  // is presentation-only, and is never derived from a URL or live receipt.
+  if (state === "authoring-not-available") {
+    root.querySelector('[data-mode="authoring"]').setAttribute("data-authoring-unavailable", "1");
+  }
+  const account = root.querySelector("[data-acct-btn]");
+  // Live mounts attach the menu controller; pure/synthetic rows remain inert until then.
+  if (!model.canSignOut) account.removeAttribute("aria-haspopup");
   root.querySelector("[data-gear]").setAttribute("title", "Project settings");
   return root;
 }
@@ -135,12 +149,19 @@ export function renderHeader(document, viewport, model, state = headerState(mode
 const reports = new WeakMap();
 /** The mounted header's Report a problem controller (measurement and tests). */
 export function headerReport(host) { return reports.get(host)?.report; }
+/** The live account attachment, kept separate from synthetic presentation fixtures. */
+export function headerAccount(host) { return reports.get(host)?.account; }
+/** The live View settings attachment, separate from synthetic presentation fixtures. */
+export function headerView(host) { return reports.get(host)?.view; }
 /** The live gear attachment, kept separate from synthetic presentation fixtures. */
 export function headerGear(host) { return reports.get(host)?.gear; }
 /** Row tooltip listeners must follow the rendered row, including fixture restoration. */
 export function headerRowTips(host) { return reports.get(host)?.tips; }
 
-export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)"), appearanceSettings, viewFactory) {
+/** Live save-status attachment, separate from synthetic measurement rows. */
+export function headerSaveStatus(host) { return reports.get(host)?.saveStatus; }
+
+export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)"), appearanceSettings, viewFactory, edits) {
   const model = headerModel(receipt);
   let entry = reports.get(host);
   if (!entry) {
@@ -152,13 +173,21 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
     entry.view = viewFactory?.(() => entry.report.state().open);
   }
   entry.receipt = receipt;
+  entry.saveStatus?.dispose();
+  const saveStatus = receipt.headerContext?.mode === "local" &&
+    (model.role === "producer" || model.role === "editor") && edits
+    ? createSaveStatus(edits, model.saveStatus) : undefined;
+  entry.saveStatus = saveStatus;
   const { report } = entry;
+  entry.account?.dispose();
+  const account = createAccountController({ document: host.ownerDocument, receipt: () => receipt });
+  entry.account = account;
   let detachGear;
   const gear = {
     detach() { detachGear?.(); detachGear = undefined; },
     attach(wrap) {
       gear.detach();
-      if (appearanceSettings) detachGear = attachAppearanceGear(wrap, appearanceSettings);
+      if (appearanceSettings) detachGear = attachAppearanceGear(wrap, appearanceSettings, receipt.countdownSettings);
     },
   };
   entry.gear = gear;
@@ -172,14 +201,18 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
   };
   entry.tips = tips;
   const render = () => {
+    saveStatus?.detach();
     gear.detach();
     const viewport = media.matches ? "1024x768" : "1280x800";
     tips.detach();
     report.detach();
+    account.detach();
     entry.view?.detach();
     const row = renderHeader(host.ownerDocument, viewport, model);
     host.replaceChildren(row);
+    saveStatus?.attach(row, viewport);
     report.attach(host.querySelector('[data-popwrap="report"]'), viewport);
+    account.attach(host.querySelector('[data-popwrap="acct"]'), viewport);
     entry.view?.attach(host.querySelector('[data-popwrap="vs"]'), viewport);
     gear.attach(host.querySelector('[data-popwrap="settings"]'));
     tips.attach(row, viewport);
@@ -189,10 +222,12 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
   media.addEventListener("change", render);
   return () => {
     media.removeEventListener("change", render);
+    saveStatus?.dispose();
     tips.detach();
     report.detach();
     entry.view?.detach();
     gear.detach();
+    account.dispose();
     host.replaceChildren();
   };
 }
@@ -203,9 +238,11 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
  */
 export function releaseHeader(host) {
   const entry = reports.get(host);
+  entry?.saveStatus?.dispose();
   entry?.tips?.detach();
   entry?.gear?.detach();
   entry?.report.dispose();
+  entry?.account?.dispose();
   entry?.view?.dispose();
   reports.delete(host);
   host.replaceChildren();

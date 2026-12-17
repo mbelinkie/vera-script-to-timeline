@@ -115,7 +115,8 @@ export default {
     assert.deepEqual(z20Regions.map((item) => item.id).sort(),
       ["s03.dfz-z20-row-frame.default", "s03.dfz-z20-section.default"]);
     for (const item of z20Regions) {
-      // DF-20 (#1141) locked the section heading at 0 px; the row frame waits on its content regions.
+      // DF-20 (#1141) locked the section heading. #1649 ancestor CI still has row
+      // residuals at both sizes; retain pending until measured green.
       assert.equal(item.status, item.id === "s03.dfz-z20-section.default" ? "locked" : "pending");
       assert.equal(item.state, region.state);
       assert.deepEqual(item.reference, region.reference);

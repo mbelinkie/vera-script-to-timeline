@@ -433,7 +433,7 @@ export interface VisualSequenceEditResultV2 {
   evidence?: VisualEditEvidenceV2;
 }
 
-export { validateScriptDocumentV2 } from "./authoring-v2-validation.js";
+export { validateScriptDocumentV2, isWordAnchorCurrentV2 } from "./authoring-v2-validation.js";
 export { editMusicCueV2, type MusicCueEditV2, type MusicCueEditResultV2 } from "./authoring-v2-music-cues.js";
 export {
   compareSecondaryTimingV2,
@@ -601,3 +601,5 @@ export type {
   AdaptedYouTubePresentationV2, YouTubePresentationResolutionV2, YouTubePresentationReviewV2,
   YouTubePresentationReviewReasonV2, YouTubePresentationWordLookupV2, YouTubePresentationLabelV2,
 } from "./authoring-v2-youtube-presentation.js";
+
+export { evaluateYouTubePresentation, DEFAULT_FADE_SECONDS, PAGE_WIDTH, PAGE_HEIGHT } from "./youtube-presentation-evaluator.js";

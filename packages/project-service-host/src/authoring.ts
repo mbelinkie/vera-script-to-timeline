@@ -1,3 +1,4 @@
+import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { readEv24AutomaticText } from "@vera/contracts/ev24-lower-third";
 import { EV24_MINIMUM_FRAMES, EV24_SETTING_HASH } from "@vera/contracts/ev24-identity";
 import { EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH } from "@vera/contracts/ev24-table";
@@ -752,10 +753,10 @@ function researchQuoteError(error: unknown): Response {
 
 type ResearchCatalogClip = Awaited<ReturnType<AuthoringResearchCatalog["clip"]>>;
 
-/** Optional enrichment only after the authorized clip read succeeds. Never cache roster data. */
+/** Optional enrichment only after the authorized catalog read succeeds. Never cache roster data. */
 async function currentResearchLoggerNames(catalog: AuthoringResearchCatalog, projectId: string,
-  clips: readonly ResearchCatalogClip[]): Promise<Map<string, string>> {
-  if (!catalog.members || !clips.some((clip) => clip.createdBy !== undefined)) return new Map();
+  loggerIds: readonly (string | undefined)[]): Promise<Map<string, string>> {
+  if (!catalog.members || !loggerIds.some((id) => id !== undefined)) return new Map();
   try {
     return new Map((await catalog.members(projectId)).map(({ userId, displayName }) =>
       [userId.toLowerCase(), displayName]));
@@ -810,11 +811,9 @@ export type TransitionEvidenceConfig = Pick<ResearchMediaConfig, "projectId" | "
 
 /** A server-owned selection from the existing capture/template system.
  * No implementation may take these pins from the gesture request. */
-export type YouTubePresentationHostPort = {
+export type YouTubePresentationHostPort = import("./youtube-presentation-projection.js").PresentationReadPort & {
   save: (projectId: string, input: YouTubePresentationSave) =>
     ReturnType<ProjectDocumentService["saveYouTubePresentation"]>;
-  selectedPins?: (document: ScriptDocumentV2, rowId: string, payloadId: string) =>
-    Promise<Pick<TrustedYouTubePresentationV2, "capture" | "template"> | undefined>;
 };
 
 /** Same-origin access to only the single-writer project/document routes. */
@@ -980,9 +979,10 @@ export function createAuthoringHandler(
     const accountRoute = /^\/projects\/[0-9a-f-]{36}\/(?:access|write-session|members(?:\/[0-9a-f-]{36})?)$/iu.test(path);
 
     const historyRoute = isHistoryBrowserRoute(path, request.method);
-    const accountRestore = trustedAccountBrowser && request.method === "POST" &&
-      /^\/projects\/[0-9a-f-]{36}\/checkpoints\/[0-9a-f-]{36}\/restore$/iu.test(path);
+    const restoreRoute = request.method === "POST" &&
+      /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/checkpoints\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/restore$/iu.test(path);
     const route = PROJECT.exec(path);
+    const countdownRoute = isCountdownBrowserRoute(path, request.method);
     const visualHoldDefault = request.method === "GET" ? VISUAL_HOLD_DEFAULT.exec(path) : null;
     const stillRoute = RESEARCH_STILLS.exec(path);
     const quoteRoute = RESEARCH_QUOTES.exec(path);
@@ -1028,7 +1028,7 @@ export function createAuthoringHandler(
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
     const isProblemReport = reportsProblem && request.method === "POST";
-    const allowed = isPageAuthoring || historyRoute || accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+    const allowed = countdownRoute || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
       (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
         route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
@@ -1055,6 +1055,17 @@ export function createAuthoringHandler(
     if (!trustedAccountBrowser && (startsSession || !matchesProof(request.headers.get("x-vera-session"), browserProof))) {
       return isPrompterExport ? prompterReply({ error: "authoring_browser_required" }, 401) :
         Response.json({ error: "authoring_browser_required" }, { status: 401 });
+    }
+    if (restoreRoute && !trustedAccountBrowser) {
+      // Local enrollment is not a live write session. Do not accept a browser
+      // supplied live basis or session; the API applies the durable room guard.
+      if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+        return Response.json({ error: "invalid_request" }, { status: 400 });
+      const body: unknown = await request.clone().json().catch(() => null);
+      if (!record(body) || !exact(body, ["expectedRevision", "clientMutationId"]) ||
+          !Number.isSafeInteger(body.expectedRevision) || Number(body.expectedRevision) < 0 ||
+          !uuid(body.clientMutationId))
+        return Response.json({ error: "invalid_request" }, { status: 400 });
     }
     if (trustedAccountBrowser) {
       // Even pure command previews must check current membership before computing edits.
@@ -1089,7 +1100,7 @@ export function createAuthoringHandler(
     if (isResearchMedia) {
       if (!researchMedia || !research) return researchResponse(404, { error: "research_media_unconfigured" });
       try {
-        return await handleResearchMedia(request, researchMedia, research, projects, authorization);
+        return await handleResearchMedia(request, researchMedia, research, projects, authorization, youtubePresentation);
       } catch (error) {
         request.signal.throwIfAborted();
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
@@ -1568,7 +1579,11 @@ export function createAuthoringHandler(
           }
           if (!research.catalog.quotes) return researchResponse(503, { error: "research_unavailable" });
           const { quotes, nextOffset } = await research.catalog.quotes(researchProjectId, researchNumber);
-          return researchResponse(200, { quotes: quotes.map(publicResearchQuote), nextOffset });
+          const names = await currentResearchLoggerNames(research.catalog, researchProjectId, quotes.map(({ logger }) => logger));
+          return researchResponse(200, { quotes: quotes.map((quote) => {
+            const loggerName = quote.logger === undefined ? undefined : boundedResearchMemberName(names.get(quote.logger.toLowerCase()));
+            return { ...publicResearchQuote(quote), ...(loggerName === undefined ? {} : { loggerName }) };
+          }), nextOffset });
         }
         if (stillRoute && researchNumber !== null) {
           const stillId = stillRoute[3];
@@ -1584,11 +1599,11 @@ export function createAuthoringHandler(
         }
         if (clipId) {
           const clip = await research.catalog.clip(researchProjectId, clipId);
-          const names = await currentResearchLoggerNames(research.catalog, researchProjectId, [clip]);
+          const names = await currentResearchLoggerNames(research.catalog, researchProjectId, [clip.createdBy]);
           return researchResponse(200, { clip: publicResearchClip(clip, names) });
         }
         const clips = await research.catalog.clips(researchProjectId);
-        const names = await currentResearchLoggerNames(research.catalog, researchProjectId, clips);
+        const names = await currentResearchLoggerNames(research.catalog, researchProjectId, clips.map(({ createdBy }) => createdBy));
         return researchResponse(200, { clips: clips.map((clip) => publicResearchClip(clip, names)) });
       } catch (error) {
         // Research's errors and headers can contain user data or credentials.
@@ -2535,6 +2550,10 @@ export function createAuthoringHandler(
     const headers = new Headers({ authorization });
     const contentType = request.headers.get("content-type");
     if (contentType) headers.set("content-type", contentType);
+    if (countdownRoute) for (const key of COUNTDOWN_FRAME_HEADERS) {
+      const value = request.headers.get(key);
+      if (value !== null) headers.set(key, value);
+    }
     if (isPageAuthoring && trustedAccountBrowser) {
       const lease = request.headers.get("x-vera-write-session");
       if (lease) headers.set("x-vera-write-session", lease);

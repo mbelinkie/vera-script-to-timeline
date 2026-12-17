@@ -41,6 +41,9 @@ import {
 const FIXED_TIME = new Date("2026-12-04T15:00:00.000Z");
 const SETTLE_CLOCK_MS = 20_000;
 const STEP_CLOCK_MS = 2_000;
+// A time-limited design state (e.g. r36's 1.2 s edit) must stay at the
+// requested instant through font loading, repeated paints and self-render.
+const frozenDesigns = new WeakSet();
 const CONTEXT_OPTIONS = {
   deviceScaleFactor: 1,
   colorScheme: "light",
@@ -316,7 +319,7 @@ function cropFromScreen(screenPng, screenClip, clip) {
  */
 export async function settle(page, selector) {
   await page.evaluate(() => document.fonts.ready);
-  await page.clock.runFor(SETTLE_CLOCK_MS);
+  if (!frozenDesigns.has(page)) await page.clock.runFor(SETTLE_CLOCK_MS);
   let previous = await screenshotRegion(page, selector);
   for (let attempt = 0; attempt < 40; attempt += 1) {
     await page.waitForTimeout(250);
@@ -349,13 +352,19 @@ export async function collectStructure(page, selector) {
         .join("")
         .replace(/\s+/g, " ")
         .trim();
+      // A closed select's options have no layout box, so their rectangle is all
+      // zeros and "relative to the region" would only record where the region
+      // sits on its page, which differs between the design and the app.
+      const select = element.closest("select");
+      const boxless = select !== null && select !== element && element.getClientRects().length === 0;
       elements.push({
         path: trail,
         tag: element.tagName.toLowerCase(),
         role: element.getAttribute("role") ?? "",
         text,
         aria,
-        box: { x: round(rect.x - origin.x), y: round(rect.y - origin.y), width: round(rect.width), height: round(rect.height) },
+        box: boxless ? { x: 0, y: 0, width: 0, height: 0 } :
+          { x: round(rect.x - origin.x), y: round(rect.y - origin.y), width: round(rect.width), height: round(rect.height) },
         // Embedded pictures become fresh blob: URLs on every load; their pixels are compared at level 2.
         style: Object.fromEntries(properties.map((property) => [property,
           style.getPropertyValue(property).replace(/blob:[^")]+/g, "blob:")])),
@@ -427,6 +436,7 @@ async function installClock(page) {
 }
 
 export async function pauseClock(page) {
+  if (frozenDesigns.has(page)) return;
   // The page clock keeps running between reading it and pausing it; on a busy
   // machine more than a second can pass, and pauseAt refuses a time in the past.
   for (let attempt = 1; ; attempt += 1) {
@@ -493,7 +503,8 @@ export async function openDesign(browser, server, references, staged, side, view
     await page.clock.runFor(SETTLE_CLOCK_MS);
     for (const step of steps) {
       await runStep(page, step, "design", viewportName);
-      await page.clock.runFor(STEP_CLOCK_MS);
+      await page.clock.runFor(step.freezeAfterMs ?? STEP_CLOCK_MS);
+      if (step.freezeAfterMs !== undefined) frozenDesigns.add(page);
     }
   }
   return { context, page, log };
@@ -710,13 +721,13 @@ export function evidenceImages(source, candidate) {
 }
 
 /** Compare two captures of the same region at all three levels. */
-export function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], sizes = [], exactWidths = [], limits = [] } = {}) {
+export function compareCaptures(left, right, { rectangles = [], ignoreProperties = [], sizes = [], exactWidths = [], limits = [], omitDesignOptions = [] } = {}) {
   const leftPng = rectangles.length ? maskRectangles(left.base.png, rectangles) : left.base.png;
   const rightPng = rectangles.length ? maskRectangles(right.base.png, rectangles) : right.base.png;
   const pixels = compareRgba(leftPng, rightPng, { sizes, rectangles });
   const maskLimits = checkMaskLimits(left.base.png, right.base.png, limits, { acceptedSize: pixels.acceptedSize });
   const structure = left.base.structure && right.base.structure ?
-    compareStructure(left.base.structure, right.base.structure, { ignoreProperties, exactWidths }) :
+    compareStructure(left.base.structure, right.base.structure, { ignoreProperties, exactWidths, omitDesignOptions }) :
     { match: false, differenceCount: 1, differences: [{ property: "region root", design: Boolean(left.base.structure), app: Boolean(right.base.structure) }] };
   const routes = (left.routes ?? []).map((route, index) => {
     const other = right.routes?.[index];
@@ -910,7 +921,7 @@ function errorLine(error) {
 /**
  * The render groups for one viewport. A state is rendered once per pass and
  * every region in it is cropped from that render. A region with interaction
- * routes, or one without a state (the DF-01 form), gets a render of its own.
+ * routes or its own reveal step, or one without a state (the DF-01 form), gets a render of its own.
  */
 function renderGroups(viewportName, selectedStates, selectedRegions, book) {
   const groups = [];
@@ -921,13 +932,15 @@ function renderGroups(viewportName, selectedStates, selectedRegions, book) {
       side: designSideOf({ state: state.id }, book),
       screen: state.frame ?? null,
       regions: selectedRegions.filter((region) => region.state === state.id && !region.routes?.length &&
-        region.viewports.includes(viewportName)),
+        !region.design?.setup?.length && region.viewports.includes(viewportName)),
     });
   }
   for (const region of selectedRegions.filter((candidate) => candidate.viewports.includes(viewportName) &&
-    (!candidate.state || candidate.routes?.length))) {
+    (!candidate.state || candidate.routes?.length || candidate.design?.setup?.length))) {
     const state = region.state ? book.states.find((candidate) => candidate.id === region.state) : null;
-    groups.push({ key: region.id, state, side: designSideOf(region, book), screen: region.design.selector ?? null, regions: [region], routed: true });
+    // With its own reveal the state's steps may be what draws the region, so wait for the state's screen.
+    const screen = (region.design.setup?.length ? state?.frame : region.design.selector) ?? null;
+    groups.push({ key: region.id, state, side: designSideOf(region, book), screen, regions: [region], routed: true });
   }
   return groups;
 }
@@ -977,6 +990,8 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
   let appStorage;
   let nextApp;
   let nextStorage;
+  let twoBedApp;
+  let twoBedStorage;
   const results = [];
   const stateResults = [];
   try {
@@ -991,6 +1006,13 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       const { needsViewer } = await import("./df-lift/measure-seed.mjs");
       nextApp = await startSeededApp(undefined, { viewer: work.some(({ groups }) => groups.some(group => group.regions.some(needsViewer))) });
       nextStorage = await enrollAppStorage(browser, nextApp);
+      // Z23's audio over a visuals-only row needs the separate two-bed project.
+      const { isZ23AudioVisualOnly } = await import("./df-lift/z23-music-brackets.measure-state.mjs");
+      if (work.some(({ groups }) => groups.some(group => group.regions.some(isZ23AudioVisualOnly)))) {
+        const { withSeed } = await import("./df-lift/measure-seed.mjs");
+        twoBedApp = await startSeededApp((use, options) => withSeed(use, { ...options, audioVisualOnly: true }));
+        twoBedStorage = await enrollAppStorage(browser, twoBedApp);
+      }
     }
     for (const { viewportName, groups } of work) {
       if (!verification.pass) break;
@@ -1029,6 +1051,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     await browser.close();
     await app?.stop();
     await nextApp?.stop();
+    await twoBedApp?.stop();
     await server.close();
   }
 
@@ -1145,7 +1168,9 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       }
 
       const onNext = region.app?.state === "next-project";
-      const [regionApp, regionStorage] = onNext ? [nextApp, nextStorage] : [app, appStorage];
+      const { isZ23AudioVisualOnly } = await import("./df-lift/z23-music-brackets.measure-state.mjs");
+      const [regionApp, regionStorage] = !onNext ? [app, appStorage]
+        : isZ23AudioVisualOnly(region) ? [twoBedApp, twoBedStorage] : [nextApp, nextStorage];
       let appResult;
       if (region.app === null) appResult = { measured: false, reason: "not reachable in the app yet" };
       else if (!regionStorage) appResult = { measured: false, reason: skipApp ? "app skipped (--no-app)" : "app not started" };

@@ -1,15 +1,15 @@
 import { mountRow2, row2StyleStates } from "./z11-row2.js";
-import { row2Counts, row2Selected, tabAddress } from "./z11-row2-data.js";
+import { row2Counts, row2Selected, sidebarPanel, tabAddress } from "./z11-row2-data.js";
 import { readLibraryBadgeCounts } from "./z11-library-counts.js";
 import { authorizedQuoteCatalog } from "./z42-catalog.js";
 import { shouldMountLibrary } from "./z40-library.js";
 import { decorateUndo } from "./z50-typing.js";
 import { mountUndoMenu } from "./z50-undo-menu.js";
-import { decorateSortRows, sortingRequested, createSortNavigation, consumeSortFocus } from "./z56-sorting.js";
+import { decorateSortRows, sortingRequested, createSortNavigation, consumeSortFocus, requestSortExit } from "./z56-sorting.js";
 
 import { canSort } from "./z56-sort-bar-model.js";
 
-const selected = ctx => row2Selected(ctx.savedProject.headerContext?.role, ctx.params.get("z11-state"));
+const selected = ctx => row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params));
 
 export default {
   id: "z11-row2",
@@ -56,7 +56,10 @@ export default {
     const libraryVisible = shouldMountLibrary(ctx);
     const row = mountRow2(host, selected(ctx), row2Counts(saved, null,
       libraryVisible ? undefined : saved.libraryBadgeCounts), ctx.compact,
-      tab => view.location.assign(tabAddress(view.location.href, tab)),
+      tab => {
+        const go = () => view.location.assign(tabAddress(view.location.href, tab));
+        if (sorting) requestSortExit(view, saved, go); else go();
+      },
       root => {
         if (edits) { decorateUndo(root, edits); menu.decorate(); }
         decorateSortRows(root, saved, sorting, ctx.compact.matches ? "1024x768" : "1280x800");

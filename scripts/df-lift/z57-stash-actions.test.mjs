@@ -71,7 +71,7 @@ test("the writer applies a row action through /authoring/command as one named Un
   const original = doc(row("r1", "One."), row("r2", "Two."));
   const w = createScriptWriter({ projectId, head: { document: original, revision, digest: "sha256:" + "0".repeat(64) },
     headers: {}, request, newId: () => "id" });
-  const result = await w.action(stashCommand("r1", () => "b1"), "Stash “One.”", { selector: "#rm-r1" });
+  const result = await w.action(stashCommand("r1", () => "b1"), "Stash “One.”", { selector: "#rm-r1" }, { selector: "#next-z11-row2 [data-undo]" });
   assert.equal(result.ok, true);
   await w.settled();
   assert.deepEqual(calls.map(call => call.path), ["/authoring/command", `/authoring/projects/${projectId}/document`]);
@@ -85,6 +85,10 @@ test("the writer applies a row action through /authoring/command as one named Un
   const undone = await w.undo();
   assert.equal(undone.document, original);
   assert.deepEqual(undone.focus, { selector: "#rm-r1" });
+  const redone = await w.redo();
+  assert.deepEqual(redone.document, state.document);
+  assert.deepEqual(redone.focus, { selector: "#next-z11-row2 [data-undo]" });
+  await w.settled();
 });
 
 test("a refused row action changes nothing and says why", async () => {
@@ -96,4 +100,430 @@ test("a refused row action changes nothing and says why", async () => {
   assert.equal(w.read().document, original);
   assert.deepEqual(w.read().undo, []);
   assert.equal(w.read().message, "Review the audio first.");
+});
+
+import { createPlacementChooser, filterChoices, placementIntent, placementFocus, sourceSection, stashMenuItems } from "../../packages/project-service-host/browser/next/z57-placement-model.js";
+import * as placementModel from "../../packages/project-service-host/browser/next/z57-placement-model.js";
+import { projectZ44 } from "../../packages/project-service-host/browser/next/z44-stash-model.js";
+import { savedPlacementCommand } from "../../packages/project-service-host/browser/stash-actions.js";
+
+function savedFixture() {
+  const saved = [row("saved", "Saved narration"), row("note", "A note", { attachedFootage: { clip: {
+    id: "attached", type: "visual_only", payload: { pictureKind: "clip" } } } }),
+  row("done", "Done descendant", { stashChecklist: { completed: true } }),
+  row("under", "Unfinished grandchild"), { id: "clip", type: "visual_only", payload: { pictureKind: "clip" } },
+  { id: "checked", type: "visual_only", payload: { pictureKind: "clip" }, stashChecklist: { completed: true } },
+  row("g1", "Group one"), row("g2", "Group two")];
+  const outline = (rowId, kind, parentRowId = null) => ({ rowId, kind, parentRowId, sectionId: "stash-sec" });
+  return {
+    ...doc(row("r1", "First row in the script"), { id: "sec", type: "section", title: "Harbor" },
+      row("r2", "Second row contains a very distinctive phrase"), { id: "empty", type: "section", title: "Empty heading" }),
+    id: "document", schemaVersion: "script-document/v2",
+    stash: [{ id: "bundle", rows: saved, supportingItems: [], originalGap: { sectionId: "sec", afterRowId: null, beforeRowId: "r2" } }],
+    stashSections: [{ id: "stash-sec", title: "Current stash heading", rowIds: [] }],
+    stashOutline: [outline("saved", "row"), outline("note", "note"), outline("done", "note", "note"),
+      outline("under", "row", "done"), outline("clip", "clip", "note"), outline("checked", "clip"),
+      outline("g1", "row"), outline("g2", "row")],
+    stashGroups: [{ id: "group", rowIds: ["g1", "g2"] }],
+  };
+}
+
+test("saved source actions match r36 variants and never wire a group member or an unrelated action", () => {
+  const model = savedFixture();
+  const items = (id, writable) => stashMenuItems(model, id, writable);
+  const pairs = id => items(id).map(item => [item.key, item.wired]);
+  assert.deepEqual(pairs("saved"), [["delete", false], ["place", true], ["edit", false], ["copy", true], ["move", false]]);
+  assert.deepEqual(pairs("note"), [["delete", false], ["place", true], ["replace", false], ["detach", false], ["move", false]]);
+  assert.deepEqual(pairs("done"), [["delete", false], ["place", true], ["footage", false], ["move", false]]);
+  assert.deepEqual(pairs("clip"), [["delete", false], ["place", true], ["open", false], ["move", false]]);
+  assert.equal(items("checked")[1].label, "Place in script… · every item here is completed");
+  assert.equal(items("checked")[1].wired, false);
+  assert.ok(items("g1").every(item => !item.wired));
+  assert.ok(items("saved", false).every(item => !item.wired && item.key !== "copy"));
+  assert.deepEqual(items("missing"), []);
+  for (const copy of [true, false]) assert.equal(createPlacementChooser(model, "g1", copy), null);
+  assert.equal(createPlacementChooser(model, "checked"), null);
+  assert.equal(createPlacementChooser(model, "note", true), null);
+  assert.equal(createPlacementChooser(model, "missing"), null);
+});
+
+test("exact gaps include the boundaries of every section and empty headings; filtering never confirms a hidden gap", () => {
+  const model = savedFixture();
+  const chooser = createPlacementChooser(model, "saved");
+  const expected = [
+    { sectionId: null, afterRowId: null, beforeRowId: "r1" },
+    { sectionId: null, afterRowId: "r1", beforeRowId: null },
+    { sectionId: "sec", afterRowId: null, beforeRowId: "r2" },
+    { sectionId: "sec", afterRowId: "r2", beforeRowId: null },
+    { sectionId: "empty", afterRowId: null, beforeRowId: null },
+  ];
+  assert.deepEqual(chooser.choices.map(c => c.intent.destination), expected);
+  assert.deepEqual(chooser.choices.map(c => c.section), ["Script", "Script", "Harbor", "Harbor", "Empty heading"]);
+  const [first, , third, fourth, last] = chooser.choices;
+  assert.equal(first.label, "At the start, before “First row in the script”");
+  assert.equal(last.label, "Empty section");
+  assert.equal(filterChoices(chooser.choices, "", null).selectedKey, first.key);
+  assert.equal(filterChoices(chooser.choices, " HARBOR ", fourth.key).selectedKey, fourth.key);
+  assert.equal(filterChoices(chooser.choices, "harbor", first.key).selectedKey, third.key);
+  assert.equal(filterChoices(chooser.choices, "distinctive phrase", null).selectedKey, third.key);
+  assert.deepEqual(filterChoices(chooser.choices, "nonsense", first.key), { visible: [], selectedKey: null });
+  assert.equal(placementIntent(chooser, "harbor", first.key), null);
+  assert.equal(placementIntent(chooser, "", null), null);
+  assert.deepEqual(savedPlacementCommand(model, placementIntent(chooser, "", last.key)), {
+    kind: "restore_stash_rows", rowIds: ["saved"], destination: expected[4],
+  });
+  model.activeDraft.blocks = [];
+  const empty = createPlacementChooser(model, "saved");
+  assert.deepEqual(empty.choices[0].intent.destination, { sectionId: null, afterRowId: null, beforeRowId: null });
+});
+
+test("note previews copy the selected note, skip checked descendants but include unfinished grandchildren and clips", () => {
+  const model = savedFixture();
+  const unchanged = structuredClone(model);
+  const chooser = createPlacementChooser(model, "note");
+  assert.equal(chooser.kind, "place_stash_rows");
+  assert.equal(chooser.includeEnabled, true);
+  const { withChildren, withoutChildren } = chooser;
+  assert.deepEqual([withChildren.count, withChildren.copiedNotes, withChildren.movedSavedRows,
+    withChildren.movedClips, withChildren.skippedCompleted, withChildren.attachedFootageCopies], [3, 1, 1, 1, 1, 1]);
+  assert.deepEqual([withoutChildren.count, withoutChildren.copiedNotes, withoutChildren.movedClips], [1, 1, 0]);
+  assert.match(withChildren.label, /Notes are copied and stay in Stash, checked/);
+  assert.match(withoutChildren.label, /items below stay in Stash/);
+  const intent = placementIntent(chooser, "", chooser.choices[0].key, false);
+  assert.equal(intent.includeDescendants, false);
+  assert.equal(savedPlacementCommand(model, intent).kind, "place_stash_rows");
+  assert.equal(createPlacementChooser(model, "done").withoutChildren.copiedNotes, 1);
+  const clip = createPlacementChooser(model, "clip");
+  assert.equal(clip.withChildren.movedClips, 1);
+  assert.deepEqual(placementFocus(clip).after, { selector: '[data-rowmenu="clip"]' });
+  assert.equal(createPlacementChooser(model, "under").kind, "place_stash_rows");
+  assert.deepEqual(model, unchanged);
+  // Entire grouped branches can move together under the existing contract,
+  // but a partial eligible group may not be submitted.
+  model.stashOutline[6].parentRowId = "note";
+  model.stashOutline[7].parentRowId = "note";
+  model.stashOutline.splice(5, 0, ...model.stashOutline.splice(6, 2));
+  assert.equal(createPlacementChooser(model, "note").withChildren.allowed, true);
+  model.stash[0].rows.find(r => r.id === "g1").stashChecklist = { completed: true };
+  const partial = createPlacementChooser(model, "note");
+  assert.equal(partial.withChildren.allowed, false);
+  assert.equal(placementIntent(partial, "", partial.choices[0].key, true), null);
+  assert.ok(placementIntent(partial, "", partial.choices[0].key, false));
+});
+
+test("copy has its own operation, snapshots remain exact across toggles, and history focus uses stable identities", () => {
+  const model = savedFixture();
+  const copy = createPlacementChooser(model, "saved", true);
+  const intent = placementIntent(copy, "", copy.choices[2].key);
+  assert.equal(copy.kind, "duplicate_stash_rows");
+  assert.equal(copy.withChildren.movedSavedRows, 0);
+  assert.equal(copy.withChildren.label, "Places 1 new row. The original stays in Stash.");
+  assert.equal(copy.withChildren.count, 1);
+  assert.deepEqual(copy.withChildren, copy.withoutChildren);
+  assert.deepEqual(savedPlacementCommand(model, intent), {
+    kind: "duplicate_stash_rows", rowIds: ["saved"], destination: { sectionId: "sec", afterRowId: null, beforeRowId: "r2" },
+  });
+  assert.equal(Object.isFrozen(intent.destination), true);
+  assert.equal(copy.choices[0].intent.stashSnapshot, intent.stashSnapshot);
+  assert.equal(copy.choices[0].intent.draftSnapshot, intent.draftSnapshot);
+  assert.deepEqual(placementFocus(copy), { undoFocus: { selector: '[data-more="saved"]' },
+    after: { selector: "#next-z11-row2 [data-undo]" } });
+  assert.deepEqual(placementFocus(createPlacementChooser(model, "saved")).after, { selector: '[data-rowmenu="saved"]' });
+  const note = createPlacementChooser(model, "note");
+  for (const change of [
+    m => m.activeDraft.blocks[0].text = "Changed outside destination",
+    m => m.stash[0].rows[0].text = "Changed source",
+    m => m.activeDraft.supportingItems = [{ id: "other" }],
+    m => m.stashGroups = [],
+  ]) {
+    const altered = structuredClone(model); change(altered);
+    assert.throws(() => savedPlacementCommand(altered, intent), /changed/);
+    assert.throws(() => savedPlacementCommand(altered, placementIntent(note, "", note.choices[0].key, false)), /changed/);
+  }
+});
+
+test("provenance uses the original Draft heading, not current Stash heading or a guessed title", () => {
+  const model = savedFixture();
+  assert.equal(sourceSection(model, "saved"), "From Harbor");
+  model.activeDraft.blocks[1].title = "Renamed";
+  assert.equal(sourceSection(model, "saved"), "From Renamed");
+  model.activeDraft.blocks.splice(1, 1);
+  assert.equal(sourceSection(model, "saved"), null);
+  delete model.stash[0].originalGap;
+  assert.equal(sourceSection(model, "saved"), null);
+});
+
+test("plain direction and visual-only row still use the ordinary action order and no-word audio wording", () => {
+  for (const value of [{ id: "v", type: "visual_only", payload: { kind: "visual", pictureKind: "clip" } },
+    row("d", "[camera direction]", { plainDirection: true })]) {
+    const items = rowMenuItems(value);
+    assert.deepEqual(items.map(item => item.key), ["stash", "music", "delete", "range"]);
+    assert.equal(items[1].label, "Add audio starting at this row’s start");
+    assert.equal(items[2].sub, value.type === "visual_only" ? "Asks first." : "Empty row. Undo stays available.");
+  }
+});
+
+import { renderPlacementDialog, renderStashMenu, mountStashPlacement } from "../../packages/project-service-host/browser/next/z57-stash-placement.js";
+
+// Lightweight DOM double: these tests exercise the real generated template
+// binders and event handlers without a browser or pixel comparison.
+function fakeDOM() {
+  const listeners = () => ({
+    events: new Map(),
+    addEventListener(name, fn) { const set = this.events.get(name) ?? new Set(); set.add(fn); this.events.set(name, set); },
+    removeEventListener(name, fn) { this.events.get(name)?.delete(fn); },
+    fire(name, extra = {}) {
+      const event = { type: name, target: this, preventDefault() { this.prevented = true; },
+        stopPropagation() {}, stopImmediatePropagation() {}, ...extra };
+      for (const fn of this.events.get(name) ?? []) fn(event);
+      return event;
+    },
+  });
+  const document = { ...listeners(), defaultView: listeners(), activeElement: null };
+  const match = (node, selector) => {
+    if (selector.includes(",")) return selector.split(",").some(s => match(node, s.trim()));
+    if (selector.includes(" ")) {
+      const at = selector.lastIndexOf(" ");
+      return match(node, selector.slice(at + 1)) && !!node.parent?.closest(selector.slice(0, at));
+    }
+    const not = selector.match(/:not\(([^)]+)\)/u);
+    if (not && match(node, not[1])) return false;
+    selector = selector.replace(/:not\([^)]+\)/gu, "");
+    if (selector.endsWith(":checked")) { if (!node.checked) return false; selector = selector.replace(":checked", ""); }
+    const tag = selector.match(/^[a-z]+/u);
+    if (tag && node.tag !== tag[0]) return false;
+    for (const [, key, value] of selector.matchAll(/\[([^=\]]+)(?:="([^"]+)")?\]/gu)) {
+      if (!node.hasAttribute(key) || (value !== undefined && node.getAttribute(key) !== value)) return false;
+    }
+    return node.tag !== "#text";
+  };
+  class Element {
+    constructor(tag, text = "") {
+      Object.assign(this, listeners());
+      this.tag = tag; this.text = text; this.attrs = {}; this.nodes = []; this.style = {};
+      this.ownerDocument = document; this.inert = false;
+    }
+    get children() { return this.nodes.filter(n => n.tag !== "#text"); }
+    get textContent() { return this.text + this.nodes.map(n => n.textContent).join(""); }
+    set textContent(text) { this.text = text; this.replaceChildren(); }
+    get disabled() { return this.hasAttribute("disabled"); }
+    set disabled(value) { if (value) this.setAttribute("disabled", ""); else this.removeAttribute("disabled"); }
+    setAttribute(key, value) { this.attrs[key] = String(value); }
+    getAttribute(key) { return this.attrs[key] ?? null; }
+    hasAttribute(key) { return Object.hasOwn(this.attrs, key); }
+    removeAttribute(key) { delete this.attrs[key]; }
+    append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.nodes.push(node); } }
+    replaceChildren(...nodes) { for (const node of [...this.nodes]) node.remove(); this.append(...nodes); }
+    remove() { if (this.parent) { this.parent.nodes.splice(this.parent.nodes.indexOf(this), 1); this.parent = undefined; } }
+    after(node) { const parent = this.parent; node.remove(); node.parent = parent; parent.nodes.splice(parent.nodes.indexOf(this) + 1, 0, node); }
+    before(node) { const parent = this.parent; node.remove(); node.parent = parent; parent.nodes.splice(parent.nodes.indexOf(this), 0, node); }
+    contains(node) { return this === node || this.nodes.some(n => n.contains(node)); }
+    closest(selector) { return match(this, selector) ? this : this.parent?.closest(selector) ?? null; }
+    querySelectorAll(selector) { return this.children.flatMap(n => [...(match(n, selector) ? [n] : []), ...n.querySelectorAll(selector)]); }
+    querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+    focus() { document.activeElement = this; document.fire("focusin", { target: this }); }
+  }
+  document.createElement = tag => new Element(tag);
+  document.createElementNS = (_, tag) => new Element(tag);
+  document.createTextNode = text => new Element("#text", text);
+  return document;
+}
+const node = (document, tag, attrs = {}) => {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+  return el;
+};
+
+test("both viewport lifts bind real menu, source, section headings and exact gaps; filter, include and pending controls", () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const document = fakeDOM(), model = savedFixture();
+    const row = node(document, "div", { "data-sitem": "note", "aria-level": "3" });
+    const trigger = node(document, "button", { "data-more": "note", "aria-label": "Note actions" });
+    row.append(trigger);
+    const menu = renderStashMenu(document, viewport, trigger, stashMenuItems(model, "note"));
+    assert.equal(menu.getAttribute("data-smenu"), "note");
+    assert.equal(menu.getAttribute("data-df-variant"), viewport);
+    assert.equal(menu.style.marginLeft, "36px");
+    assert.deepEqual(menu.querySelectorAll("[data-sact]").map(el => el.getAttribute("data-sact")), ["delete", "place", "replace", "detach", "move"]);
+    assert.equal(menu.querySelector('[data-sact="delete"]').hasAttribute("data-z57-unwired"), true);
+    const chooser = createPlacementChooser(model, "note");
+    const ui = renderPlacementDialog(document, viewport, chooser);
+    const dialog = ui.dialog, q = dialog.querySelector("[data-placeq]"), incl = dialog.querySelector("[data-incl]");
+    assert.equal(dialog.getAttribute("aria-modal"), "true");
+    assert.equal(dialog.getAttribute("data-df-variant"), viewport);
+    assert.ok(dialog.textContent.includes("A note"));
+    assert.equal(q.disabled, false);
+    assert.equal(incl.disabled, false);
+    assert.equal(incl.checked, true);
+    assert.equal(dialog.querySelectorAll("[data-gap]").length, chooser.choices.length);
+    assert.equal(ui.intent().includeDescendants, true);
+    incl.checked = false;
+    incl.fire("change");
+    assert.equal(ui.intent().includeDescendants, false);
+    assert.ok(dialog.querySelector("[data-placecount]").textContent.includes("items below stay"));
+    q.value = "empty heading";
+    q.fire("input");
+    assert.equal(dialog.querySelectorAll("[data-gap]").length, 1);
+    assert.equal(ui.intent().destination.sectionId, "empty");
+    q.value = "nothing here matches";
+    q.fire("input");
+    assert.equal(ui.intent(), null);
+    assert.equal(ui.go.disabled, true);
+    assert.equal(dialog.querySelector("[data-placenone]").textContent, "No destinations match.");
+    q.value = "";
+    q.fire("input");
+    assert.equal(ui.go.disabled, false);
+    ui.setBusy(true);
+    assert.equal(ui.intent(), null);
+    assert.ok(dialog.querySelectorAll("input, button").every(el => el.disabled));
+    ui.setBusy(false);
+    assert.equal(ui.intent().includeDescendants, false);
+    const copy = renderPlacementDialog(document, viewport, createPlacementChooser(model, "saved", true));
+    assert.equal(copy.dialog.querySelector("[data-incl]"), null);
+    assert.equal(copy.intent().kind, "duplicate_stash_rows");
+    assert.match(copy.dialog.querySelector("[data-placecount]").textContent, /original stays/u);
+  }
+});
+
+test("inline menu, Escape and modal cancel restore the trigger; only a confirmed visible gap dispatches once", async () => {
+  const document = fakeDOM(), model = savedFixture(), frame = node(document, "main");
+  const stash = node(document, "div", { "data-cmt-stash": "1" });
+  const row = node(document, "div", { "data-sitem": "saved", "aria-level": "1" });
+  const trigger = node(document, "button", { "data-more": "saved", "aria-label": "Saved row actions", "aria-expanded": "false" });
+  row.append(trigger); stash.append(row); frame.append(stash);
+  let release, resize;
+  const calls = [];
+  const edits = { writable: true, state: () => ({ document: model }), placement(...args) {
+    calls.push(args); return new Promise(resolve => { release = resolve; });
+  } };
+  const dispose = mountStashPlacement({ host: frame, frame, edits, viewport: () => "1280x800", onResize: fn => { resize = fn; } });
+  const click = target => frame.fire("click", { target });
+  click(trigger);
+  assert.equal(trigger.getAttribute("aria-expanded"), "true");
+  const menu = stash.querySelector("[data-smenu]");
+  assert.equal(menu.parent, stash);
+  assert.equal(document.activeElement.getAttribute("data-sact"), "delete");
+  click(menu.querySelector('[data-sact="delete"]'));
+  assert.equal(stash.querySelector("[data-smenu]"), menu);
+  document.defaultView.fire("keydown", { key: "ArrowDown", target: document.activeElement });
+  assert.equal(document.activeElement.getAttribute("data-sact"), "place");
+  document.defaultView.fire("keydown", { key: "Escape", target: document.activeElement });
+  assert.equal(document.activeElement, trigger);
+  assert.equal(stash.querySelector("[data-smenu]"), null);
+  click(trigger); click(stash.querySelector('[data-sact="place"]'));
+  let modal = frame.querySelector("[data-place]");
+  assert.equal(stash.inert, true);
+  modal.querySelector("[data-placecancel]").fire("click");
+  assert.equal(frame.querySelector("[data-place]"), null);
+  assert.equal(stash.inert, false);
+  assert.equal(document.activeElement, trigger);
+  click(trigger); resize();
+  assert.equal(stash.querySelector("[data-smenu]"), null);
+  click(trigger); click(stash.querySelector('[data-sact="copy"]'));
+  modal = frame.querySelector("[data-place]");
+  const go = modal.querySelector("[data-placego]");
+  go.fire("click"); go.fire("click");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0].kind, "duplicate_stash_rows");
+  assert.deepEqual(calls[0][2], placementFocus(createPlacementChooser(model, "saved", true)));
+  release({ ok: false });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(frame.querySelector("[data-place]"), null);
+  assert.equal(document.activeElement, trigger);
+  edits.writable = false;
+  click(trigger);
+  assert.equal(stash.querySelector("[data-smenu]"), null);
+  dispose();
+});
+
+test("duplicate preview counts the complete canonical note branch, including checked descendants", () => {
+  const model = savedFixture(), before = structuredClone(model);
+  const entries = projectZ44(model).sections.flatMap(section => section.entries);
+  const root = entries.find(entry => entry.rowId === "note");
+  // Same closed-branch semantics as extras-duplicate.test.ts; note roots
+  // are valid service inputs but intentionally not exposed by the Copy menu.
+  for (const include of [true, false]) {
+    const p = placementModel.preview(entries, root, "duplicate_stash_rows", include);
+    assert.equal(p.count, 4);
+    assert.equal(p.label, "Places 4 new rows. The originals stay in Stash.");
+    assert.deepEqual([p.skippedCompleted, p.movedClips, p.movedSavedRows], [0, 0, 0]);
+  }
+  assert.equal(createPlacementChooser(model, "note", true), null);
+  assert.deepEqual(model, before);
+});
+
+function remountFixture() {
+  const document = fakeDOM(), model = savedFixture();
+  const edits = { writable: true, state: () => ({ document: model }), placement() { assert.fail("unexpected write"); } };
+  let dispose, frame, trigger, resize;
+  const mount = (owner = edits, id = "saved", unwired = false) => {
+    dispose?.();
+    frame = node(document, "main");
+    const stash = node(document, "div", { "data-cmt-stash": "1" });
+    const row = node(document, "div", { "data-sitem": id, "aria-level": "1" });
+    trigger = node(document, "button", { "data-more": id, "aria-label": "Saved actions", "aria-expanded": "false" });
+    if (unwired) trigger.setAttribute("data-z44-unwired", "");
+    row.append(trigger); stash.append(row); frame.append(stash);
+    dispose = mountStashPlacement({ host: frame, frame, edits: owner, viewport: () => "1280x800", onResize: fn => { resize = fn; } });
+  };
+  mount();
+  return { document, edits, model, mount, get trigger() { return trigger; }, get frame() { return frame; },
+    menu: () => frame.querySelector("[data-smenu]"),
+    press: () => document.fire("pointerdown", { target: trigger, button: 0, pointerId: 1 }),
+    click: (detail = 1) => frame.fire("click", { target: trigger, detail, pointerId: 1 }),
+    escape: () => document.defaultView.fire("keydown", { target: document.activeElement, key: "Escape" }),
+    resize: () => resize(), dispose: () => dispose() };
+}
+
+test("first physical Stash press survives remount, trailing click is consumed only once", () => {
+  const f = remountFixture();
+  f.press();
+  f.mount();
+  assert.ok(f.menu());
+  assert.equal(f.trigger.getAttribute("aria-expanded"), "true");
+  assert.equal(f.document.activeElement.getAttribute("data-sact"), "delete");
+  f.document.fire("pointerup", { target: f.trigger, pointerId: 1 });
+  f.click();
+  assert.ok(f.menu(), "trailing physical click must not toggle the restored menu closed");
+  f.mount();
+  assert.ok(f.menu(), "already open menu survives another writer redraw");
+  f.press(); f.click();
+  assert.equal(f.menu(), null, "independent second click toggles normally");
+  f.press(); f.click();
+  f.escape();
+  assert.equal(f.document.activeElement, f.trigger);
+  f.mount();
+  assert.equal(f.menu(), null, "Escape cannot resurrect a menu");
+  f.dispose();
+});
+
+test("cancelled, outside, resized, nonwritable and different-controller presses do not reopen", () => {
+  const f = remountFixture();
+  f.press(); f.document.fire("pointercancel", { target: f.trigger, pointerId: 1 }); f.mount();
+  assert.equal(f.menu(), null);
+  f.press(); f.mount();
+  assert.ok(f.menu());
+  f.document.fire("pointercancel", { target: f.trigger, pointerId: 1 });
+  assert.equal(f.menu(), null);
+  f.mount();
+  assert.equal(f.menu(), null);
+  f.press(); f.document.fire("pointerup", { target: f.frame, pointerId: 1 }); f.mount();
+  assert.equal(f.menu(), null);
+  f.press(); f.document.fire("pointerdown", { target: f.frame, button: 0 }); f.mount();
+  assert.equal(f.menu(), null);
+  f.press(); f.resize(); f.mount();
+  assert.equal(f.menu(), null);
+  f.press(); f.edits.writable = false; f.mount();
+  assert.equal(f.menu(), null);
+  f.edits.writable = true; f.mount();
+  assert.equal(f.menu(), null);
+  f.press(); f.mount(f.edits, "saved", true);
+  assert.equal(f.menu(), null);
+  f.mount();
+  assert.equal(f.menu(), null);
+  f.press(); f.model.id = "different-document"; f.mount();
+  assert.equal(f.menu(), null);
+  f.press(); f.mount({ ...f.edits });
+  assert.equal(f.menu(), null);
+  f.dispose();
 });
