@@ -11,6 +11,18 @@ import { postReply, postStatus, postCreate, readDiscussions } from "./z58-discus
 const showing = ctx => row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) === "comments";
 const CONTROLS = ["data-cmt-composer", "data-cmt-close", "data-cmt-post", "data-cmt-discard", "data-cmt-resolve"];
 
+export function canFocusReopen(status) {
+  return !!status && !status.disabled && status.getAttribute("aria-disabled") !== "true" &&
+    !status.hasAttribute("data-z58-unwired");
+}
+
+// Earlier regions can remove the focused discussion during a resize; an
+// unrelated, still-connected active element must never lose focus to Z58.
+export function restoredDiscussionFocus(active, body, node, place) {
+  const lost = !active || active === body || !active.isConnected || node?.contains(active);
+  return lost && place ? place : null;
+}
+
 export default {
   id: "z58-discussion",
   styleOrder: 158,
@@ -98,9 +110,7 @@ function mountDiscussion(ctx) {
     place = null;
     const view = render();
     const status = node?.querySelector("[data-cmt-resolve]");
-    const canReopen = !!status && !status.disabled && status.getAttribute("aria-disabled") !== "true" &&
-      !status.hasAttribute("data-z58-unwired");
-    const name = initialDiscussionFocus(view, drafts.get(id)?.text ?? "", canReopen);
+    const name = initialDiscussionFocus(view, drafts.get(id)?.text ?? "", canFocusReopen(status));
     if (name) focus(name);
     place = control(document.activeElement) || null;
   };
@@ -307,9 +317,8 @@ function mountDiscussion(ctx) {
   // Z45 and Z12 rebuild the side panel first; the open discussion keeps its place and focus.
   const again = () => {
     if (!openId) return;
-    const active = document.activeElement;
-    const lost = !active || active === document.body || !active.isConnected || node?.contains(active);
-    if (lost && place) redraw(place);
+    const name = restoredDiscussionFocus(document.activeElement, document.body, node, place);
+    if (name) redraw(name);
     else render();
   };
   ctx.onResize(again);

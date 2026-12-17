@@ -170,6 +170,11 @@ async function replyLoop(fault?: "failed" | "rejected") {
       expect(await external.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
       await commentsChanged();
       expect(await external.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
+      // A blank-page blur also clears the remembered control before a later refresh.
+      await composer.focus();
+      await composer.evaluate(element => (element as HTMLElement).blur());
+      await commentsChanged();
+      expect(await page.evaluate(() => !!document.activeElement?.closest("[data-z58-discussion]"))).toBe(false);
       // Esc goes back to the list and keeps the draft (r36's hint line).
       await panel.locator("[data-cmt-composer]").focus();
       await page.keyboard.press("Escape");

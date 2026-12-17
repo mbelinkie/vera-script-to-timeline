@@ -1,11 +1,13 @@
 // DF-58 (#1165): a saved discussion opened from the Comments list, in r36's
 // discussion view (S03 Comment Discussion r32), with a real reply.
+/* global structuredClone, Response */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { discussionView, openableThreads, replyRequest, discussionPictureRequest, initialDiscussionFocus } from "../../packages/project-service-host/browser/next/z58-discussion-model.js";
 import { commentPanelView } from "../../packages/project-service-host/browser/next/z45-comments-model.js";
 import { renderDiscussion, paintDiscussionPicture } from "../../packages/project-service-host/browser/next/z58-discussion.js";
 import { stateHook } from "./z58-discussion.measure-state.mjs";
+import { canFocusReopen, restoredDiscussionFocus } from "../../packages/project-service-host/browser/next/98-z58-discussion.region.js";
 import { postReply, readDiscussions } from "../../packages/project-service-host/browser/next/z58-discussion-state.js";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
@@ -55,6 +57,31 @@ test("Z58 deliberate open focuses Reply except for an actionable empty resolved 
     [resolved, "", undefined, composer],
     [{...resolved, creating: true}, "", true, composer],
   ]) assert.equal(initialDiscussionFocus(view, draft, canReopen), expected);
+});
+
+test("Z58 Reopen focus requires an actual enabled and wired control", () => {
+  const status = (disabled, attrs) => ({disabled,
+    getAttribute: key => attrs[key] ?? null, hasAttribute: key => key in attrs});
+  assert.equal(canFocusReopen(null), false);
+  assert.equal(canFocusReopen(status(false, {"aria-disabled": "false"})), true);
+  assert.equal(canFocusReopen(status(true, {"aria-disabled": "false"})), false);
+  assert.equal(canFocusReopen(status(false, {"aria-disabled": "true"})), false);
+  assert.equal(canFocusReopen(status(false, {"data-z58-unwired": ""})), false);
+});
+
+test("Z58 ordinary rerender restores tracked controls without stealing external focus", () => {
+  const body = {isConnected: true}, inside = {isConnected: true}, outside = {isConnected: true};
+  const disconnected = {isConnected: false};
+  const node = {contains: active => active === inside};
+  for (const place of ["data-cmt-composer", "data-cmt-close", "data-cmt-resolve"]) {
+    for (const active of [null, body, disconnected, inside]) {
+      assert.equal(restoredDiscussionFocus(active, body, node, place), place);
+    }
+    assert.equal(restoredDiscussionFocus(outside, body, node, place), null);
+  }
+  for (const active of [null, body, disconnected, inside, outside]) {
+    assert.equal(restoredDiscussionFocus(active, body, node, null), null);
+  }
 });
 
 test("Z58 measurement preserves natural open and resolved focus, verifying rather than setting it", async () => {
