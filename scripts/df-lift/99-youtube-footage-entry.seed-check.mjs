@@ -68,9 +68,11 @@ async function exerciseEditor(browser, size) {
     const panel = page.locator(panelSelector);
     const toggle = panel.getByRole("checkbox", { name: "Present on YouTube page" });
     const edit = panel.getByRole("button", { name: "Edit presentation" });
-    const first = page.waitForResponse(res => presentationRead(res, host.origin, owner), { timeout });
-    await card.click();
-    const before = await projectionOf(await first, owner);
+    const [first] = await Promise.all([
+      page.waitForResponse(res => presentationRead(res, host.origin, owner), { timeout }),
+      card.click(),
+    ]);
+    const before = await projectionOf(first, owner);
     assert.equal(before.identity.revision, initial.revision);
     assert.equal(before.saved, null);
     assert.equal(before.canEnable, true);
@@ -78,9 +80,16 @@ async function exerciseEditor(browser, size) {
     await page.locator(ready).waitFor({ timeout });
     assert.equal(await toggle.isChecked(), false);
     assert.equal(await edit.isDisabled(), true);
-    const enabledRead = page.waitForResponse(res => presentationRead(res, host.origin, owner, initial.revision), { timeout });
-    await toggle.check();
-    const enabled = await projectionOf(await enabledRead, owner);
+    // The checkbox deliberately clears while the trusted save is pending.
+    // check() requires immediate checked state, which is not the saved state.
+    // Perform the real gesture and require the new acknowledged projection
+    // and checked/enabled controls below instead. Handle both promises now
+    // so a gesture failure is not masked by a waiter rejected during cleanup.
+    const [enabledRead] = await Promise.all([
+      page.waitForResponse(res => presentationRead(res, host.origin, owner, initial.revision), { timeout }),
+      toggle.click(),
+    ]);
+    const enabled = await projectionOf(enabledRead, owner);
     assert.equal(enabled.saved.enabled, true);
     assert.equal(enabled.captureStatus, "ready");
     await page.locator(editReady).waitFor({ timeout });
@@ -95,11 +104,13 @@ async function exerciseEditor(browser, size) {
     const openPanel = await panel.elementHandle();
     await prose.focus();
     await prose.press("End");
-    const refreshedRead = page.waitForResponse(res => presentationRead(res, host.origin, owner, enabled.identity.revision), { timeout });
     // One input event avoids accidentally accepting an intermediate saved
     // revision while the second character is still queued.
-    await page.keyboard.type("x");
-    const refreshed = await projectionOf(await refreshedRead, owner);
+    const [refreshedRead] = await Promise.all([
+      page.waitForResponse(res => presentationRead(res, host.origin, owner, enabled.identity.revision), { timeout }),
+      page.keyboard.type("x"),
+    ]);
+    const refreshed = await projectionOf(refreshedRead, owner);
     assert.equal(refreshed.saved.enabled, true);
     assert.equal(refreshed.captureStatus, "ready");
     await page.locator(editReady).waitFor({ timeout });
