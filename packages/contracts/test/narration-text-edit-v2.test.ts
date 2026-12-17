@@ -20,7 +20,12 @@ import {
   type NarrationTextReplacementV2,
   type RowEditCommandV2,
 } from "@vera/contracts/authoring-v2";
-import type { ContentSlot, NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { ContentSlot, NarrationBlockV2, NarratedVisualPayloadV2, PageSpotlightCueV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+
+import { pageSource } from "../src/research-page-records.js";
+import { pinNewPlacement } from "../src/page-revision.js";
+import { buildBaseHistory, ids } from "./page-revision-scenario.js";
+import { pageCueRowPayloads } from "../src/authoring-v2-page.js";
 
 const id = (value: number): string => `00000000-0000-4000-8000-${value.toString(16).padStart(12, "0")}`;
 const H = "now the harbor sleeps the harbor wakes";
@@ -888,4 +893,46 @@ describe("YouTube presentation follows the saved Research picture through narrat
     if (restored?.type !== "narration") throw new Error("Expected restored row");
     expect(restored.unattachedVisuals?.map(visual => visual.payload.youtubePresentation)).toEqual([state, state]);
   });
+});
+
+it("prunes only stale exact Page cues, preserving shared off groups and refusing version exhaustion", () => {
+  const row = rowOf("one two one three");
+  const history = buildBaseHistory();
+  const revision = history.revisions.at(-1)!;
+  const cues: PageSpotlightCueV2[] = [0, 1, 3].map((index, i) => ({
+    id: id(9900 + i), anchor: { blockId: row.id, tokenId: row.tokens[index]!.id, affinity: "before",
+      quotedWord: row.tokens[index]!.value, anchorVersion: 1 },
+    changes: [{ groupId: index === 3 ? ids.qualification : ids.revenue, direction: index === 0 ? "on" : "off" }],
+  }));
+  const payload: NarratedVisualPayloadV2 = { kind: "visual", payloadId: id(9905), pictureKind: "capture",
+    source: pageSource(id(9910), revision), sourceUsage: null, audioPolicy: "mute", framingPolicy: "contain",
+    pageFraming: { startPercent: 0, endPercent: 100, target: { kind: "auto" } },
+    pagePin: pinNewPlacement(history, { placementId: id(9905), cuedGroupIds: [ids.revenue, ids.qualification] }),
+    pageCues: cues };
+  (row.primaryVisualSequence!.slots[0] as ContentSlot).payload = payload;
+  const session = createRowEditSessionV2(documentOf(row));
+  const current = () => pageCueRowPayloads(editedRow(session.document))[0]!.payload;
+  const change = (startOffset: number, endOffset: number, insertedText: string) =>
+    session.apply({ kind: "edit_narration_text", rowId: row.id, ...edit(startOffset, endOffset, insertedText, 9911 + session.revision) });
+  const first = change(0, 3, "new");
+  expect(first.ok, JSON.stringify(first.diagnostics)).toBe(true);
+  expect(current()).toEqual({ ...payload, pageCues: cues.slice(1), pagePin: { ...payload.pagePin, placementVersion: 2 } });
+  expect(editedRow(session.document).tokens[0]!.id).toBe(row.tokens[0]!.id);
+  expect(editedRow(session.document).tokens[2]!.value).toBe("one");
+  expect(change(4, 8, "").ok).toBe(true);
+  expect(current()).toEqual({ ...payload, pageCues: cues.slice(2), pagePin: { ...payload.pagePin,
+    cuedGroupIds: [ids.qualification], placementVersion: 3 } });
+  expect(change(0, 3, "old").ok).toBe(true);
+  expect(current().pagePin?.placementVersion).toBe(3);
+  expect(current().pageCues).toEqual(cues.slice(2));
+  expect(session.undo().ok).toBe(true);
+  expect(session.undo().ok).toBe(true);
+  expect(current().pageCues).toEqual(cues.slice(1));
+  expect(session.redo().ok).toBe(true);
+  expect(current().pageCues).toEqual(cues.slice(2));
+  const exhausted = structuredClone(documentOf(row));
+  const exhaustedPayload = pageCueRowPayloads(editedRow(exhausted))[0]!.payload;
+  exhaustedPayload.pagePin!.placementVersion = Number.MAX_SAFE_INTEGER;
+  expect(applyRowEditV2(exhausted, 0, { kind: "edit_narration_text", rowId: row.id, ...edit(0, 3, "new", 9999) }))
+    .toMatchObject({ ok: false, document: exhausted, diagnostics: [{ code: "PAGE_CUE_VERSION_EXHAUSTED" }] });
 });

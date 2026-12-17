@@ -48,7 +48,7 @@ function fixture() {
 
 test("saved card identities, cue ordering, ordinal, trim and repeat grouping are occurrence-local", () => {
   const document = fixture();
-  const snapshot = structuredClone(document);
+  const snapshot = globalThis.structuredClone(document);
   const cards = footageOccurrences(document);
   assert.deepEqual(cards.map(c => [c.rowId, c.placementId, c.payloadId, c.kind, c.ordinal, c.selected?.startFrame, c.selected?.endFrame]), [
     ["n", "overlay", "p-overlay", "overlay", 1, 8, 20],
@@ -81,6 +81,14 @@ test("invalid range and binding evidence never presents a selected trim or remot
     const p = payload("p"); mutation(p);
     assert.equal(footageOccurrences(saved(wordless("w", p)))[0].selected, null);
   }
+});
+
+test("only standalone footage can carry a comment thread count", () => {
+  const document = fixture();
+  const cards = footageOccurrences(document);
+  const counts = new Map(cards.map(card => [card.key, 2]));
+  const counted = footageOccurrences(document, counts);
+  assert.deepEqual(counted.map(card => card.commentCount), [0, 0, 0, 0, 2, 2, 2]);
 });
 
 test("pinned unresolved footage, missing pin and unselected visual types have distinct ownership", () => {

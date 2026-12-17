@@ -43,7 +43,7 @@ it("lists saved threads as r36 does at both sizes, without writes", async () => 
       const errors: string[] = [];
       page.on("request", request => { if (!isPresenceTicket(request, h, "owner")) requests.push({ method: request.method(), url: request.url() }); });
       page.on("pageerror", error => errors.push(error.message));
-      await page.goto(h.origin + "/next/?project=" + h.projectId + "&z11-state=comments");
+      await page.goto(h.origin + "/next/?project=" + h.projectId + "&panel=comments");
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       const panel = page.locator("[data-z45-comments-panel]");
       const ids = () => panel.locator("[data-cmt-item]").evaluateAll(nodes => nodes.map(node => node.getAttribute("data-cmt-item")));
