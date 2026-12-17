@@ -129,16 +129,28 @@ async function replyLoop(fault?: "failed" | "rejected") {
       await expect.poll(() => discussion.locator("[data-cmt-post]").getAttribute("aria-disabled")).toBe("false");
       expect(await discussion.locator("[data-cmt-discard]").innerText()).toBe("Discard draft");
       expect(await composer.inputValue()).toBe("Agreed.");
+      await composer.evaluate(element => (element as HTMLTextAreaElement).setSelectionRange(1, 4));
+      const composerPlace = () => composer.evaluate(element => {
+        const input = element as HTMLTextAreaElement;
+        return [input === input.ownerDocument.activeElement, input.selectionStart, input.selectionEnd];
+      });
+      const commentsChanged = () => page.locator("#next-frame").evaluate(frame =>
+        frame.dispatchEvent(new CustomEvent("vera-comments-changed")));
+      await commentsChanged();
+      expect(await composerPlace()).toEqual([true, 1, 4]);
       // Status is available to the verified owner without acquiring a lease on load.
       const resolve = discussion.locator("[data-cmt-resolve]");
       expect(await resolve.getAttribute("data-z58-unwired")).toBeNull();
       expect(await resolve.getAttribute("aria-disabled")).toBe("false");
       for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+        await composer.focus();
+        await composer.evaluate(element => (element as HTMLTextAreaElement).setSelectionRange(1, 4));
         await page.setViewportSize(size);
         const variant = size.width + "x" + size.height;
         const current = panel.locator("[data-z58-discussion]");
         await expect.poll(() => current.getAttribute("data-df-variant")).toBe(variant);
         expect(await current.locator("[data-cmt-composer]").inputValue()).toBe("Agreed.");
+        expect(await composerPlace()).toEqual([true, 1, 4]);
         if (process.env.Z58_SHOTS) {
           await mkdir(process.env.Z58_SHOTS, { recursive: true });
           await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -148,14 +160,25 @@ async function replyLoop(fault?: "failed" | "rejected") {
       await page.setViewportSize({ width: 1280, height: 800 });
       await panel.locator("[data-cmt-resolve]").hover();
       expect(await panel.locator("[data-cmt-resolve]").getAttribute("data-z58-unwired")).toBeNull();
+      const backButton = discussion.locator("[data-cmt-close]");
+      await backButton.focus();
+      await commentsChanged();
+      expect(await backButton.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
+      // A deliberate move to the external comments toolbar is not a request to focus Reply again.
+      const external = page.locator("[data-cmt-view-btn]");
+      await external.focus();
+      expect(await external.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
+      await commentsChanged();
+      expect(await external.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
       // Esc goes back to the list and keeps the draft (r36's hint line).
       await panel.locator("[data-cmt-composer]").focus();
       await page.keyboard.press("Escape");
       await expect.poll(() => panel.locator("[data-z58-discussion]").count()).toBe(0);
       expect(await panel.locator("[data-cmt-list]").isVisible()).toBe(true);
       expect(await page.evaluate(() => document.activeElement?.getAttribute("data-cmt-item"))).toBe(text);
-      await item.click();
+      await page.keyboard.press("Enter");
       expect(await panel.locator("[data-cmt-composer]").inputValue()).toBe("Agreed.");
+      expect(await composer.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
       expect(writes).toEqual([]);
       // ⌘↵ (Ctrl+Enter here) posts the trimmed draft as a reply.
       await panel.locator("[data-cmt-composer]").press("Control+Enter");
@@ -266,11 +289,11 @@ async function replyLoop(fault?: "failed" | "rejected") {
       expect(await resolved.locator("[data-cmt-status]").innerText()).toBe("Resolved");
       expect(await lines(resolved.locator("[data-cmt-msgs]"))).toEqual(["Settled note", "Resolved."]);
       expect(await resolved.locator("[data-cmt-resolve]").innerText()).toBe("Reopen");
+      expect(await resolved.locator("[data-cmt-resolve]").evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
       if (process.env.Z58_SHOTS) {
         for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
           await page.setViewportSize(size);
           await expect.poll(() => panel.locator("[data-z58-discussion]").getAttribute("data-df-variant")).toBe(size.width + "x" + size.height);
-          await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
           await panel.locator("[data-z58-discussion]").screenshot({ path: `${process.env.Z58_SHOTS}/resolved-${size.width}x${size.height}.png` });
         }
       }
@@ -442,14 +465,48 @@ it("resolves and reopens through a lazy owner lease, preserves a draft, and relo
       await page.setViewportSize({width:1024,height:768});
       await expect.poll(() => page.locator("[data-z58-discussion]").getAttribute("data-df-variant")).toBe("1024x768");
       expect(await composer.inputValue()).toBe("Keep this unsent draft");
+      await page.locator("[data-cmt-close]").click();
+      await page.locator('[data-cmt-grp="res"]').click();
+      await item.click();
+      expect(await composer.inputValue()).toBe("Keep this unsent draft");
+      expect(await composer.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
+      expect(writes).toHaveLength(2);
       await page.reload();
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       expect(await badge.getAttribute("aria-label")).toContain("0 active");
       await page.locator('[data-cmt-grp="res"]').click();
       await item.click();
       expect(await status.innerText()).toBe("Reopen");
+      const statusFocused = () => status.evaluate(element => element === element.ownerDocument.activeElement);
+      expect(await statusFocused()).toBe(true);
+      expect(await status.evaluate(element => getComputedStyle(element).outlineStyle)).toBe("solid");
+      expect(await composer.inputValue()).toBe("");
+      await page.setViewportSize({width:1280,height:800});
+      await expect.poll(() => page.locator("[data-z58-discussion]").getAttribute("data-df-variant")).toBe("1280x800");
+      expect(await statusFocused()).toBe(true);
+      await page.locator("#next-frame").evaluate(frame => frame.dispatchEvent(new CustomEvent("vera-comments-changed")));
+      expect(await statusFocused()).toBe(true);
+      await page.locator("[data-cmt-close]").click();
+      expect(await item.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
+      await page.keyboard.press("Enter");
+      expect(await statusFocused()).toBe(true);
+      // Viewer can read the same resolved thread but cannot activate Reopen.
+      const viewer = await browser.newPage();
+      await viewer.context().addCookies([{name:"qa_account",value:h.cookies.viewer!.slice(11),
+        url:h.origin,httpOnly:true,sameSite:"Strict"}]);
+      const viewerWrites: string[] = [];
+      viewer.on("request", request => { if(request.method() !== "GET" && !isPresenceTicket(request, h, "viewer")) viewerWrites.push(new URL(request.url()).pathname); });
+      await viewer.goto(address);
+      await viewer.locator('#next-frame[data-state="ready"]').waitFor();
+      await viewer.locator('[data-cmt-grp="res"]').click();
+      await viewer.locator(`[data-cmt-item="${threadId}"]`).click();
+      expect(await viewer.locator("[data-cmt-resolve]").getAttribute("aria-disabled")).toBe("true");
+      expect(await viewer.locator("[data-cmt-composer]").evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
+      expect(viewerWrites).toEqual([]);
+      await viewer.context().close();
       expect(writes).toHaveLength(2);
-      await status.click();
+      expect(await statusFocused()).toBe(true);
+      await page.keyboard.press("Enter");
       await expect.poll(() => status.innerText()).toBe("Resolve");
       expect(await lines(page.locator("[data-cmt-msgs]"))).toEqual(["Status thread","Resolved.","Reopened."]);
       expect(await badge.getAttribute("aria-label")).toContain("1 active");
@@ -465,13 +522,6 @@ it("resolves and reopens through a lazy owner lease, preserves a draft, and relo
       expect(persisted).toMatchObject({commentRevision:3,threads:[{id:threadId,resolved:false,
         history:[{kind:"create"},{kind:"resolve"},{kind:"reopen"}]}]});
       await page.context().close();
-      const viewer = await browser.newPage();
-      await viewer.context().addCookies([{name:"qa_account",value:h.cookies.viewer!.slice(11),
-        url:h.origin,httpOnly:true,sameSite:"Strict"}]);
-      const viewerWrites: string[] = [];
-      viewer.on("request", request => { if(request.method() !== "GET" && !isPresenceTicket(request, h, "viewer")) viewerWrites.push(new URL(request.url()).pathname); });
-      await viewer.goto(address);
-      await viewer.locator('#next-frame[data-state="ready"]').waitFor();
       expect(viewerWrites).toEqual([]);
       const denied = await h.request(path+"/comments/operations","viewer",{method:"POST",
         headers:{"content-type":"application/json"},body:JSON.stringify({expectedCommentRevision:3,

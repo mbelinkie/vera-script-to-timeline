@@ -2,9 +2,10 @@
 // discussion view (S03 Comment Discussion r32), with a real reply.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { discussionView, openableThreads, replyRequest, discussionPictureRequest } from "../../packages/project-service-host/browser/next/z58-discussion-model.js";
+import { discussionView, openableThreads, replyRequest, discussionPictureRequest, initialDiscussionFocus } from "../../packages/project-service-host/browser/next/z58-discussion-model.js";
 import { commentPanelView } from "../../packages/project-service-host/browser/next/z45-comments-model.js";
 import { renderDiscussion, paintDiscussionPicture } from "../../packages/project-service-host/browser/next/z58-discussion.js";
+import { stateHook } from "./z58-discussion.measure-state.mjs";
 import { postReply, readDiscussions } from "../../packages/project-service-host/browser/next/z58-discussion-state.js";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
@@ -38,6 +39,56 @@ const threads = [text, done,
   thread("deleted", {kind: "block", blockId: "gone"}, {resolved: true}),
 ];
 const raw = {projectId, documentRevision: 4, commentRevision: 9, threads};
+
+test("Z58 deliberate open focuses Reply except for an actionable empty resolved discussion", () => {
+  const open = discussionView(raw, head, "text");
+  const resolved = discussionView(raw, head, "done");
+  const composer = "data-cmt-composer", reopen = "data-cmt-resolve";
+  for (const [view, draft, canReopen, expected] of [
+    [null, "", true, null],
+    [open, "", true, composer],
+    [open, "draft", true, composer],
+    [resolved, "", true, reopen],
+    [resolved, "  ", true, reopen],
+    [resolved, "draft", true, composer],
+    [resolved, "", false, composer],
+    [resolved, "", undefined, composer],
+    [{...resolved, creating: true}, "", true, composer],
+  ]) assert.equal(initialDiscussionFocus(view, draft, canReopen), expected);
+});
+
+test("Z58 measurement preserves natural open and resolved focus, verifying rather than setting it", async () => {
+  for (const state of ["open", "reply", "resolved"]) {
+    const clicks = [];
+    let active = state === "resolved" ? "[data-cmt-resolve]" : "[data-cmt-composer]";
+    let draft = "";
+    const locator = selector => ({
+      locator, first: () => locator(selector),
+      click: async () => {
+        clicks.push(selector);
+        if (selector === "[data-cmt-msgs]") active = null;
+      },
+      fill: async value => { draft = value; },
+      waitFor: async () => {},
+      innerText: async () => state === "resolved" ? "Reopen" : "Resolve",
+      inputValue: async () => draft,
+      evaluate: async fn => {
+        const element = {ownerDocument: {}};
+        element.ownerDocument.activeElement = active === selector ? element : null;
+        return fn(element);
+      },
+    });
+    const page = {locator};
+    const plan = stateHook.plan({id: "s03.dfz-z58-discussion." + state});
+    await plan.setup({page});
+    assert.equal(clicks.includes("[data-cmt-msgs]"), state === "reply");
+    await plan.verify({page});
+    if (state !== "reply") {
+      active = null;
+      await assert.rejects(plan.verify({page}), /natural discussion focus/);
+    }
+  }
+});
 
 test("Z58 opens all validated saved thread kinds, including resolved orphans", () => {
   assert.deepEqual([...openableThreads(raw, head)], threads.map(thread => thread.id));

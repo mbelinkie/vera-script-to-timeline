@@ -161,3 +161,10 @@ export function newDiscussionView(capture, head) {
     statusLabel:"", context:quote(capture.liveText.quote), entries:[], placeholder:"Start the discussion…",
     resolveLabel:"Resolve", creating:true};
 }
+
+// Only deliberate opening chooses a default; redraws restore the reader's place.
+export function initialDiscussionFocus(view, draft = "", canReopen = false) {
+  if (!view) return null;
+  return view.resolved && !view.creating && !draft.trim() && canReopen
+    ? "data-cmt-resolve" : "data-cmt-composer";
+}
