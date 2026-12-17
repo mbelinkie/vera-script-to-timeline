@@ -9,6 +9,27 @@
   line-clamp: 2;
 }
 
+/* Runtime narrated marker: the same chip as the lifted standalone marker.
+   Leave the type badge, flexible spacer, and menu at their captured paths. */
+#z20-script [data-z31-footage] [data-z31-narrated-comment] {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  height: 18px;
+  padding: 0 6px;
+  margin: 0 2px;
+  border: 1px solid #d1ad67;
+  border-radius: 999px;
+  background: #fbf4e3;
+  color: #6d5316;
+  font: 700 10.5px/1 Inter, sans-serif;
+  letter-spacing: normal;
+  text-transform: none;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
 /* r36's hover and focus rules for the Footage card (S03 Integrated Authoring r36.dc.html),
    as DF-30 does for On Camera. The card's ⋯ rests at opacity 0 and shows while the card or
    its row is hovered, while the card has focus (focusCard sets hoverSlot and hoverRow) or
