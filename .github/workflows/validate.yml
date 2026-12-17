@@ -34,6 +34,7 @@ jobs:
       python: ${{ steps.areas.outputs.python }}
       service_host: ${{ steps.areas.outputs.service_host }}
       design: ${{ steps.areas.outputs.design }}
+      lift: ${{ steps.areas.outputs.lift }}
     steps:
       # The classifier always comes from the base branch, so a PR cannot
       # change the rule that decides how it is tested.
@@ -74,7 +75,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && [ -f trusted/scripts/ci-areas.mjs ]; then
             cd candidate && node ../trusted/scripts/ci-areas.mjs
           else
-            printf 'python=true\nservice_host=true\ndesign=true\n' | tee -a "$GITHUB_OUTPUT"
+            printf 'python=true\nservice_host=true\ndesign=true\nlift=true\n' | tee -a "$GITHUB_OUTPUT"
           fi
 
   docs-only:
@@ -136,9 +137,10 @@ jobs:
         run: git diff --exit-code -- package-lock.json uv.lock
 
   timezones:
-    # Advisory PR check; independent of the required TypeScript and Python result.
+    # Advisory check, independent of the required TypeScript and Python result.
+    # Main and manual runs only: it took a runner for 34-42 minutes per PR push.
     name: Browser-free TypeScript tests (three time zones)
-    if: ${{ github.event_name == 'pull_request' }}
+    if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -318,9 +320,11 @@ jobs:
     # from another platform); their file ownership is still checked.
     # Sharded by whole region, six ways (GitHub Pro, 2026-12-15); every shard
     # still checks the full inventory and ownership.
+    # Pull requests skip it when no changed path can affect a recipe's output
+    # (scripts/ci-areas.mjs); main always runs it.
     name: Design lift drift (${{ matrix.shard }}/6)
     needs: classify
-    if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' }}
+    if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' && needs.classify.outputs.lift != 'false' }}
     runs-on: ubuntu-24.04
     # The sequential recipe replay has grown past 45 minutes on hosted CI.
     # Allow the full inventory to finish without skipping any drift checks.
@@ -469,6 +473,7 @@ jobs:
           RUN_PYTHON: ${{ needs.classify.outputs.python }}
           RUN_SERVICE_HOST: ${{ needs.classify.outputs.service_host }}
           RUN_DESIGN: ${{ needs.classify.outputs.design }}
+          RUN_LIFT: ${{ needs.classify.outputs.design == 'true' && needs.classify.outputs.lift != 'false' }}
           CLASSIFY: ${{ needs.classify.result }}
           DOCS: ${{ needs.docs-only.result }}
           CHECKS: ${{ needs.checks.result }}
@@ -510,7 +515,7 @@ jobs:
                   expect "$RUN_DESIGN" "$FIDELITY" &&
                   report "$REVISIONS" &&
                   report "$C0" &&
-                  expect "$RUN_DESIGN" "$LIFT" &&
+                  expect "$RUN_LIFT" "$LIFT" &&
                   expect "$RUN_DESIGN" "$SEED" ;;
             *) exit 1 ;;
           esac

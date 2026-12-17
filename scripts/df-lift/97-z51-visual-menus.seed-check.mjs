@@ -170,6 +170,116 @@ async function firstClickAfterTyping(next, row, trigger, head, { label, timing, 
   }
 }
 
+// An actual Delete click occurs while the typing PUT is held. Dismissing the
+// menu is not cancellation of that committed pick; the saved document is the oracle.
+async function pickDuringSave(next, row, trigger, head, { dismiss, fail = false }) {
+  const before = await head();
+  const slotId = row.primaryVisualSequence.slots[0].id;
+  const suffix = " z51slowpick";
+  const url = `**/authoring/projects/${before.document.projectId}/document`;
+  const prose = next.locator(`[data-prose="${row.id}"]`);
+  const rowOf = doc => doc.activeDraft.blocks.find(b => b.id === row.id);
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const puts = [], deletes = [];
+  const handler = async route => {
+    if (route.request().method() !== "PUT") return route.continue();
+    puts.push(route.request().postDataJSON());
+    if (puts.length === 1) {
+      await gate;
+      if (fail) return route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+    }
+    return route.continue();
+  };
+  const onRequest = request => {
+    if (request.method() === "POST" && request.url().endsWith("/authoring/command") &&
+        request.postDataJSON()?.command?.kind === "delete_visual") deletes.push(request.postDataJSON());
+  };
+  const state = () => next.evaluate(async () => (await import("/next/app.js")).currentEdits());
+  const remounted = () => waitForAsync(next, async () => {
+    const app = await import("/next/app.js");
+    return app.currentProject()?.head.document === app.currentEdits().document;
+  }, null, { timeout: 15_000 });
+  await next.route(url, handler);
+  next.on("request", onRequest);
+  try {
+    await trigger.scrollIntoViewIfNeeded();
+    await prose.evaluate(async el => {
+      el.focus({ preventScroll: true });
+      (await import("/next/z50-typing.js")).placeCaret(el, el.textContent.length);
+    });
+    const pending = next.waitForRequest(req => req.method() === "PUT" &&
+      req.url().endsWith(`/authoring/projects/${before.document.projectId}/document`), { timeout: 15_000 });
+    await next.keyboard.insertText(suffix);
+    const typed = (await pending).postDataJSON().document;
+    assert.equal(rowOf(typed).text, row.text + suffix);
+    await trigger.scrollIntoViewIfNeeded();
+    const box = await trigger.boundingBox();
+    assert.ok(box);
+    await next.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await next.locator(menu).waitFor({ state: "visible" });
+    assert.equal((await shown(next)).label, "Still Image actions");
+    await next.locator(menu + ' [data-z51-action="delete"]').click();
+    assert.equal((await state()).save, "saving");
+    assert.equal(deletes.length, 0);
+    assert.equal(await next.locator(menu).count(), 1);
+    if (dismiss === "scroll") {
+      await next.evaluate(() => {
+        const scroller = document.getElementById("next-page-scroller");
+        scroller.scrollTop += scroller.scrollTop > 40 ? -40 : 40;
+      });
+    } else await next.mouse.click(5, 5);
+    await next.locator(menu).waitFor({ state: "detached" });
+    assert.equal((await state()).save, "saving");
+    assert.deepEqual((await head()).document, before.document);
+    release();
+    if (fail) {
+      await next.waitForFunction(() => document.getElementById("next-frame").dataset.save === "failed");
+      // Blur refresh completes only after the pick releases its own hold.
+      await remounted();
+      const failed = await state();
+      assert.equal(failed.save, "failed");
+      assert.match(failed.message, /Couldn.t save the script/u);
+      assert.equal(await next.locator("#next-status").textContent(), failed.message);
+      assert.deepEqual(failed.undo, [{ label: "Edit narration" }]);
+      assert.equal(deletes.length, 0);
+      assert.equal(puts.length, 1, "no implicit retry of the failed PUT");
+      assert.equal(await next.locator('[data-cmt-toast]').count(), 0);
+      assert.deepEqual(await head(), before);
+    } else {
+      await waitForAsync(next, async ({ rowId, slotId, text }) => {
+        const state = (await import("/next/app.js")).currentEdits();
+        const row = state.document.activeDraft.blocks.find(b => b.id === rowId);
+        return state.save === "saved" && row.text === text &&
+          !row.primaryVisualSequence.slots.some(slot => slot.id === slotId);
+      }, { rowId: row.id, slotId, text: row.text + suffix }, { timeout: 15_000 });
+      await remounted();
+      assert.equal(deletes.length, 1);
+      assert.deepEqual(deletes[0].command, { kind: "delete_visual", blockId: row.id, slotId });
+      assert.equal(deletes[0].expectedSequenceVersion, rowOf(typed).primaryVisualSequence.version);
+      assert.deepEqual(deletes[0].document, typed);
+      const saved = await head();
+      assert.equal(rowOf(saved.document).text, row.text + suffix);
+      assert.ok(!rowOf(saved.document).primaryVisualSequence.slots.some(slot => slot.id === slotId));
+      assert.deepEqual(saved.document, (await state()).document);
+      assert.equal(puts.length, 2, "typing and exactly one Delete PUT");
+      assert.deepEqual((await state()).undo, [{ label: "Edit narration" }, { label: "Delete Still Image" }]);
+      assert.equal(await undoTitle(next), "Undo Delete Still Image (Cmd/Ctrl+Z)");
+      await act(next, () => next.keyboard.press("ControlOrMeta+z"));
+      await remounted();
+      assert.deepEqual((await head()).document, typed);
+      await act(next, () => next.keyboard.press("ControlOrMeta+z"));
+      await remounted();
+      assert.deepEqual((await head()).document, before.document);
+      assert.equal(await undoTitle(next), "Nothing to undo in this session");
+    }
+  } finally {
+    release();
+    next.off("request", onRequest);
+    await next.unroute(url, handler);
+  }
+}
+
 function standaloneCards(saved) {
   const cards = [];
   for (const row of saved.document.activeDraft.blocks.filter(b => b.type === "visual_only" && b.state !== "excluded")) {
@@ -183,7 +293,9 @@ function standaloneCards(saved) {
           ? { image: "Still Image", capture: "Web Capture" }[p.source.wantedPictureKind]
           : { image: "Still Image", capture: "Web Capture", intentional_placeholder: "Onscreen Placeholder",
             unresolved_visual: "Need to Find" }[p?.pictureKind];
-      if (kind) cards.push({ rowId: row.id, id: footage || graphic ? (index ? p.payloadId : row.id) : p.payloadId, kind });
+      if (kind) cards.push({ rowId: row.id, id: footage || graphic ? (index ? p.payloadId : row.id) : p.payloadId, kind,
+        // The existing Trim controller addresses only the primary standalone Research clip.
+        trim: !!(footage && index === 0 && item.researchClip?.researchProjectId && item.researchClip?.clipId) });
     });
   }
   return cards;
@@ -212,12 +324,37 @@ async function occurrenceMenus(next, saved, rowId, waitingId, head) {
   assert.deepEqual((await head()).document, saved.document);
   const standalone = standaloneCards(saved);
   assert.ok(standalone.length, "seed contains a supported standalone card");
-  for (const { rowId, id, kind } of standalone) {
+  assert.ok(standalone.some(card => !card.trim), "seed contains an all-inert standalone card");
+  assert.ok(standalone.some(card => card.trim), "seed contains a Trim-eligible standalone clip");
+  for (const { rowId, id, kind, trim } of standalone) {
+    if (!trim) {
+      const trigger = next.locator(`#z20-script [data-rowid="${rowId}"] [data-vmore="${id}"]`);
+      await unavailableTrigger(next, trigger);
+      continue;
+    }
     const state = await check(rowId, id, kind);
-    assert.ok(state.items.every(([label, action]) => action === "unwired" ||
-      (kind === "Footage" && label === "Trim" && action === "trim")));
+    assert.deepEqual(state.items.filter(([, action]) => action !== "unwired"), [["Trim", "trim"]]);
     await next.keyboard.press("Escape");
   }
+}
+
+async function unavailableTrigger(next, trigger) {
+  assert.equal(await trigger.getAttribute("aria-disabled"), "true");
+  assert.equal(await trigger.getAttribute("aria-haspopup"), null);
+  assert.equal(await trigger.getAttribute("aria-expanded"), null);
+  assert.ok(await trigger.evaluate(button => [...button.attributes].some(a => /^data-z\d+-unwired$/u.test(a.name))));
+  // A forced native click bypasses Playwright's aria-disabled wait so we also
+  // exercise the actual click handler, not just the unavailable markup.
+  await trigger.click({ force: true });
+  assert.equal(await next.locator(menu).count(), 0);
+}
+
+async function excludedMenus(next, saved, excludedId, head) {
+  assert.equal(saved.document.activeDraft.blocks.find(row => row.id === excludedId)?.state, "excluded");
+  const controls = next.locator(`#z20-script [data-rowid="${excludedId}"] :is([data-vmore],[data-addvisual])`);
+  // The renderer may omit excluded controls; every one it does render must be inert.
+  for (const trigger of await controls.all()) await unavailableTrigger(next, trigger);
+  assert.deepEqual(await head(), saved, "excluded controls do not change the saved head");
 }
 
 const toolbar = "[data-cmt-selbar]";
@@ -359,6 +496,33 @@ export default {
         pictureKind: "intentional_placeholder", source: { kind: "intentional_placeholder", text: "Z51 waiting fixture" },
         sourceUsage: null, audioPolicy: "mute", framingPolicy: waitingRow.primaryVisualSequence.slots[0].payload.framingPolicy ?? "contain" },
     }];
+    // An independent excluded narration row exercises actual card rendering
+    // without excluding a row with existing cues, pinned media or annotations.
+    const excludedId = randomUUID();
+    const text = "Z51 excluded fixture";
+    const placeholder = () => ({ kind: "visual", payloadId: randomUUID(),
+      pictureKind: "intentional_placeholder", source: { kind: "intentional_placeholder", text: "Z51 unavailable fixture" },
+      audioPolicy: "mute", framingPolicy: "contain" });
+    copy.activeDraft.blocks.push({ id: excludedId, type: "narration", orderKey: "row-" + excludedId, version: 1,
+      text, tokens: [...text.matchAll(/\S+/gu)].map(match => ({ id: randomUUID(), value: match[0],
+        startOffset: match.index, endOffset: match.index + match[0].length })),
+      primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{
+        id: randomUUID(), version: 1, kind: "content", relation: { kind: "base" },
+        boundaryBefore: { kind: "row_start" }, payload: { ...placeholder(), sourceUsage: null }, playoutPolicy: "match_structural_interval",
+      }] }, overlayEvents: [], timingPolicy: "narration_spine", state: "excluded", notes: [] });
+    if (!standaloneCards({ document: copy }).some(card => card.kind !== "Footage")) {
+      const id = randomUUID();
+      copy.activeDraft.blocks.push({ id, type: "visual_only", orderKey: "row-" + id, version: 1,
+        payload: placeholder(), visualOnlyTiming: { kind: "visual_only" } });
+    }
+    // The standalone payload has a different schema from a narrated payload.
+    // Fail with the real contract diagnostics rather than an opaque HTTP 400.
+    const validation = JSON.parse(execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+      import { readFileSync } from "node:fs";
+      import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
+      console.log(JSON.stringify(validateScriptDocumentV2(JSON.parse(readFileSync(0, "utf8")))));
+    `], { cwd: REPOSITORY_ROOT, input: JSON.stringify(copy), encoding: "utf8" }));
+    assert.equal(validation.valid, true, JSON.stringify(validation.diagnostics));
     await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
       clientRequestId: randomUUID(), document: copy });
     const original = await fixture(page, `/authoring/projects/${copyId}/document`);
@@ -372,6 +536,7 @@ export default {
       .primaryVisualSequence.slots.find(slot => slot.id === slotId);
     const trigger = next.locator(`#z20-script [data-rowid="${row.id}"] [data-vmore="${still.id}"]`);
 
+    await excludedMenus(next, original, excludedId, head);
     await occurrenceMenus(next, original, row.id, waitingId, head);
     await next.evaluate(async () => { globalThis.z51Edits = (await import("/next/app.js")).currentEdits; });
     const wordlessRow = original.document.activeDraft.blocks.find(block => block.type === "visual_only" && block.state !== "excluded");
@@ -391,6 +556,26 @@ export default {
         action: () => next.locator(menu + ' [data-z51-action="add:placeholder"]').click() });
       await firstClickAfterTyping(next, row, trigger, head, { label: "Still Image actions", timing: "held", close: "cancel" });
       assert.deepEqual((await head()).document, original.document);
+      await pickDuringSave(next, row, trigger, head, { dismiss: size.width === 1280 ? "outside" : "scroll" });
+      await pickDuringSave(next, row, trigger, head, { dismiss: "outside", fail: true });
+      // A failed PUT stays unsaved, by design. Reload only this disposable copy
+      // after verifying no mutation reached the host.
+      // Leaving the page blurs the prose, and blur flushes the unsaved edit
+      // (edits.leave). Drop that flush so the disposable copy stays pristine.
+      const discard = dialog => dialog.accept();
+      const documentUrl = `**/authoring/projects/${copyId}/document`;
+      const dropPut = route => route.request().method() === "PUT" ? route.abort() : route.continue();
+      await next.route(documentUrl, dropPut);
+      next.on("dialog", discard);
+      try {
+        await next.reload();
+        await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+      } finally {
+        next.off("dialog", discard);
+        await next.unroute(documentUrl, dropPut);
+      }
+      assert.deepEqual((await head()).document, original.document);
+      await next.evaluate(async () => { globalThis.z51Edits = (await import("/next/app.js")).currentEdits; });
     }
     await next.setViewportSize({ width: 1280, height: 800 });
 

@@ -354,7 +354,7 @@ describe("per-setting project settings model", () => {
     expect(() => checkedSettings(valid, doc.projectId, randomUUID())).toThrow();
   });
 
-  it("merges and resets each of exactly nine keys, preserving unrelated settings", () => {
+  it("merges and resets each of exactly ten keys, preserving unrelated settings", () => {
     const old = legacySettings();
     const values = {
       narrationPace: { source: "manual", manualWordsPerMinute: 180 },
@@ -369,6 +369,10 @@ describe("per-setting project settings model", () => {
       imageMotionDefault: { mode: "none" },
       hideEncodedBars: false,
       highlightAppearance: { dimPercent: 0, featherPageUnits: 40 },
+      wallOfTextCountdown: {
+        assetId: randomUUID(), contentHash: old.settingsHash, folderName: "countdown",
+        projectRelativeLocator: "countdowns/sequence", frameCount: 120, width: 3840, height: 2160,
+      },
     };
     expect(PROJECT_SETTING_KEYS).toEqual(Object.keys(values));
     let head: AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2 = old;
@@ -400,6 +404,42 @@ describe("per-setting project settings model", () => {
     const first = mergedSettings(null, old.projectId, old.id, 1, "hideEncodedBars", false);
     expect(first.settings).toMatchObject({ id: old.id, projectId: old.projectId, version: 1, hideEncodedBars: false });
     expect(sameSettingValue(null, first.settings, "hideEncodedBars")).toBe(false);
+  });
+
+  it("keeps legacy countdown unset and validates thumbnail bounds and exact project shape on read and write", () => {
+    const old = legacySettings();
+    const originalJson = JSON.stringify(old);
+    expect(checkedStoredSettings(old, old.projectId).settingsJson).toBe(originalJson);
+    expect(settingValue(old, "wallOfTextCountdown")).toBeNull();
+    expect(effectiveSettings(old).wallOfTextCountdown).toBeNull();
+    expect(upgradeSettingsV1(old)).not.toHaveProperty("wallOfTextCountdown");
+    const countdown = {
+      assetId: randomUUID(), contentHash: old.settingsHash, folderName: "countdown",
+      projectRelativeLocator: "countdowns/sequence", frameCount: 120, width: 3840, height: 2160,
+    };
+    const saved = mergedSettings(old, old.projectId, old.id, 8, "wallOfTextCountdown", countdown).settings;
+    expect(saved.wallOfTextCountdown).toEqual(countdown);
+    expect(effectiveSettings(saved).wallOfTextCountdown).toEqual(countdown);
+    expect(saved.wallOfTextCountdown).not.toHaveProperty("thumbnailFrame");
+    const manual = mergedSettings(saved, old.projectId, old.id, 9, "wallOfTextCountdown", {
+      ...countdown, thumbnailFrame: 120,
+    }).settings;
+    expect(effectiveSettings(manual).wallOfTextCountdown?.thumbnailFrame).toBe(120);
+    for (const invalid of [
+      { ...countdown, thumbnailFrame: 121 },
+      { ...countdown, width: 3841 },
+      { ...countdown, width: 9007199254740991, height: 5066549580791807 },
+    ]) {
+      expect(() => mergedSettings(saved, old.projectId, old.id, 9, "wallOfTextCountdown", invalid)).toThrow();
+      expect(() => checkedStoredSettings({ ...saved, wallOfTextCountdown: invalid }, old.projectId)).toThrow();
+    }
+    const otherFormat = { ...saved, videoFormat: { ...PROJECT_SETTINGS_DEFAULTS.videoFormat, resolution: "3840x2160" } };
+    expect(checkedStoredSettings(otherFormat, old.projectId).settings).toEqual(otherFormat);
+    expect(() => checkedSettings(otherFormat, old.projectId)).toThrow("Video format is not qualified.");
+    const reset = mergedSettings(manual, old.projectId, old.id, 10, "wallOfTextCountdown", null).settings;
+    expect(reset).not.toHaveProperty("wallOfTextCountdown");
+    expect(effectiveSettings(reset).wallOfTextCountdown).toBeNull();
+    expect(JSON.stringify(old)).toBe(originalJson);
   });
 
   it("treats the presenter still and its crop as one exact stored setting and clears stale crops", () => {

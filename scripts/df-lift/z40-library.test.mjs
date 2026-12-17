@@ -277,13 +277,20 @@ test("Z40 filter and header regions: every state the design shows them in, reach
   }
 });
 
-test("Z40 only mounts within an authorized saved project and respects the existing sidebar preview", () => {
+test("Z40 only mounts within an authorized saved project and respects the real sidebar panel", () => {
   const ctx = (role, query = "") => ({ savedProject: { headerContext: { role } }, params: new URLSearchParams(query) });
   assert.equal(shouldMountLibrary({ params: new URLSearchParams() }), false);
   assert.equal(shouldMountLibrary(ctx("producer")), true);
   assert.equal(shouldMountLibrary(ctx("viewer")), true);
-  assert.equal(shouldMountLibrary(ctx("producer", "z11-state=stash")), false);
-  assert.equal(shouldMountLibrary(ctx("producer", "z11-state=comments")), false);
+  assert.equal(shouldMountLibrary(ctx("producer", "panel=stash")), false);
+  assert.equal(shouldMountLibrary(ctx("producer", "panel=comments")), false);
+  for (const role of ["producer", "editor", "viewer"]) {
+    assert.equal(shouldMountLibrary(ctx(role, "z11-state=stash")), true, "obsolete preview is ignored");
+    assert.equal(shouldMountLibrary(ctx(role, "panel=role-viewer")), true);
+  }
+  for (const panel of ["stash", "comments"]) {
+    assert.equal(shouldMountLibrary(ctx("viewer", "panel=" + panel)), true);
+  }
 });
 
 test("only proven Library-wide empty hides filter chrome and both retained slots, including after resize", () => {
@@ -319,4 +326,19 @@ test("only proven Library-wide empty hides filter chrome and both retained slots
       assert.equal(footage.hasAttribute("data-z40-hidden"), false);
     }
   }
+});
+
+test("Z40 filter capture reloads once when the quote read settles unavailable", async () => {
+  const plan = stateHook.plan({ id: "s03.dfz-z40-filters.quote-select", state: "s03.quote-select",
+    app: { selector: "#next-side-panel [data-df-lift=\"z40-library-controls\"]" } });
+  const states = ["unavailable", "available"], steps = [];
+  const page = {
+    locator: selector => ({
+      waitFor: async () => steps.push("wait " + (selector.includes("next-frame") ? "frame" : "quotes")),
+      getAttribute: async () => states.shift(),
+    }),
+    reload: async () => steps.push("reload"),
+  };
+  await assert.rejects(plan.verify({ page }));
+  assert.deepEqual(steps, ["wait quotes", "reload", "wait frame", "wait quotes"]);
 });

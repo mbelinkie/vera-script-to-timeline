@@ -1,11 +1,12 @@
-import { assertPageWrites, editPage, type PageOperation, type VerifiedPageEvidence } from "./page-authoring.js";
+import { isDeepStrictEqual } from "node:util";
+import { assertPageWrites, editPage, pageOccurrence, pageRestorationState, pageCueRestorationState, pageCueHistoryStep, pageWriteRestorations, type PageOperation, type PageWriteCheck, type VerifiedPageEvidence } from "./page-authoring.js";
 import { randomUUID } from "node:crypto";
 
 import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
 import { replaceResearchClipV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import type { TemplateLibraryService } from "@vera/contracts/template-library";
-import type { PrincipalRef } from "@vera/contracts";
+import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
 import type { AuthoringProjectSettingsV2, ResearchClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
   ProjectAuthError,
@@ -689,12 +690,36 @@ export interface ProjectQuoteTemplates {
     ReturnType<ListQuoteTemplates> | Promise<ReturnType<ListQuoteTemplates>>;
 }
 
+export interface ProjectCountdownVerifier {
+  verify(projectId: string, actorId: string | undefined,
+    reference: NonNullable<AuthoringProjectSettingsV2["wallOfTextCountdown"]>): boolean | Promise<boolean>;
+}
+
 export class ProjectDocumentService {
   constructor(
     private readonly pool: SqlPool,
     private readonly auth: ProjectAuthorizationService,
     private readonly quoteTemplates?: ProjectQuoteTemplates,
+    private readonly countdownVerifier?: ProjectCountdownVerifier,
   ) {}
+
+  private async assertCountdown(projectId: string, actor: string, next: ProjectSettings | undefined,
+    previous?: ProjectSettings | null): Promise<void> {
+    const reference = next?.schemaVersion === "authoring-project-settings/v2" ? next.wallOfTextCountdown : undefined;
+    if (!reference) return;
+    const prior = previous?.schemaVersion === "authoring-project-settings/v2" ? previous.wallOfTextCountdown : undefined;
+    if (prior && fingerprint(prior) === fingerprint(reference)) return;
+    // Another Producer may choose the thumbnail of an already attached asset,
+    // but may not adopt a different actor's unreferenced upload.
+    const asset = { ...reference };
+    delete asset.thumbnailFrame;
+    const oldAsset = prior && { ...prior };
+    if (oldAsset) delete oldAsset.thumbnailFrame;
+    const sameAsset = oldAsset && fingerprint(asset) === fingerprint(oldAsset);
+    if (!await this.countdownVerifier?.verify(projectId, sameAsset ? undefined : actor, reference)) {
+      throw new ProjectDocumentInputError("Countdown asset is unavailable for this project.");
+    }
+  }
 
   private async selectableQuoteTemplates(projectId: string, actor: string): Promise<SelectableQuoteTemplate[]> {
     const result = await this.quoteTemplates?.listSelectableQuoteTemplates({ id: actor, grants: [
@@ -750,6 +775,51 @@ export class ProjectDocumentService {
     const row = result.rows[0];
     if (!row) throw missing();
     return row;
+  }
+
+  /** Internal capture reference authority, not a document read API. CaptureService
+   * authorizes the actor before invoking this lookup. A saved liveContentHash
+   * is a collaboration stamp, not the storage digest: ordinary saves can share
+   * it. Verify existence of the exact occurrence tuple in immutable history,
+   * never return a snapshot or infer a particular revision from the stamp.
+   * Page commands separately check the current document revision/digest CAS. */
+  async hasSavedDraftOccurrence(projectId: string, reference: DraftOccurrenceReference): Promise<boolean> {
+    if (reference.projectId !== projectId || !/^sha256:[0-9a-f]{64}$/u.test(reference.resourceVersionDigest)) return false;
+    try {
+      requireUuid(projectId);
+      requireUuid(reference.resourceId);
+      requireUuid(reference.occurrenceId);
+    } catch (error) {
+      if (error instanceof ProjectDocumentInputError) return false;
+      throw error;
+    }
+    return await this.transaction(async db => {
+      let before: number | null = null;
+      for (;;) {
+        // Text matches are candidate filters; verify the stored digest,
+        // typed document identity, exact stamp and actual active visual owner.
+        const result: { rows: readonly RevisionRow[] } = await db.query<RevisionRow>(
+          "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+            " WHERE r.project_id=$1 AND r.document_id=$2 AND strpos(r.document_json,$3)>0" +
+            " AND strpos(r.document_json,$4)>0 AND ($5::bigint IS NULL OR r.revision<$5)" +
+            " ORDER BY r.revision DESC LIMIT 16",
+          [projectId, reference.resourceId, reference.resourceVersionDigest, reference.occurrenceId, before],
+        );
+        for (const row of result.rows) {
+          const saved = verifiedRevision(projectId, row);
+          before = saved.revision;
+          if (saved.document.id !== reference.resourceId ||
+              saved.document.liveContentHash !== reference.resourceVersionDigest) continue;
+          try {
+            pageOccurrence(saved.document, reference.occurrenceId);
+            return true;
+          } catch (error) {
+            if (!(error instanceof ProjectDocumentError) || error.code !== "version_conflict") throw error;
+          }
+        }
+        if (result.rows.length < 16) return false;
+      }
+    });
   }
 
   /** Only call inside a transaction that has already passed view_history authorization. */
@@ -868,6 +938,83 @@ export class ProjectDocumentService {
     }
   }
 
+  /** The most recent actual occurrence, including an unselected or parked
+   * owner, is authoritative. Never skip an incompatible state for an older pin. */
+  private async lastSavedPageState(db: SqlClient, projectId: string, documentId: string,
+    beforeRevision: number, payloadId: string): Promise<unknown> {
+    let before = beforeRevision;
+    for (;;) {
+      const result = await db.query<RevisionRow>(
+        "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+          " WHERE r.project_id=$1 AND r.document_id=$2 AND r.revision < $3" +
+          " AND strpos(lower(r.document_json), $4) > 0 ORDER BY r.revision DESC LIMIT 16",
+        [projectId, documentId, before, payloadId.toLowerCase()],
+      );
+      for (const row of result.rows) {
+        const saved = verifiedRevision(projectId, row);
+        const state = pageRestorationState(saved.document, payloadId);
+        if (state !== undefined) return state;
+        before = saved.revision;
+      }
+      if (result.rows.length < 16) return undefined;
+    }
+  }
+
+  /** Walk only contiguous, verified same-owner cue history. Stop at the
+   * first explicit Page change, deletion, moved owner, or missing revision.
+   * Repeated saves/Undo/Redo of the same cue state may intervene. */
+  private async hasSavedCueHistory(db: SqlClient, projectId: string, saved: ScriptDocumentV2,
+    revision: number, payloadId: string, proposed: unknown): Promise<boolean> {
+    if (isDeepStrictEqual(pageCueRestorationState(saved, payloadId), proposed)) return true;
+    let cursor = saved, before = revision;
+    for (let page = 0; page < 16; page++) {
+      const result = await db.query<RevisionRow>(
+        "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+          " WHERE r.project_id=$1 AND r.document_id=$2 AND r.revision < $3" +
+          " AND strpos(lower(r.document_json), $4) > 0 ORDER BY r.revision DESC LIMIT 16",
+        [projectId, saved.id, before, payloadId.toLowerCase()],
+      );
+      for (const row of result.rows) {
+        const prior = verifiedRevision(projectId, row);
+        if (prior.revision !== before - 1 || !pageCueHistoryStep(prior.document, cursor, payloadId)) return false;
+        if (isDeepStrictEqual(pageCueRestorationState(prior.document, payloadId), proposed)) return true;
+        cursor = prior.document;
+        before = prior.revision;
+      }
+      if (result.rows.length < 16) return false;
+    }
+    return false;
+  }
+
+  private async verifyPageRestorations(db: SqlClient, projectId: string, saved: ScriptDocumentV2,
+    revision: number, check: PageWriteCheck): Promise<void> {
+    for (const [id, { state: proposed, kind }] of check.restorations) {
+      if (kind === "cue_history") {
+        if (!await this.hasSavedCueHistory(db, projectId, saved, revision, id, proposed))
+          throw new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
+        continue;
+      }
+      const current = pageRestorationState(saved, id);
+      const authoritative = current === undefined
+        ? await this.lastSavedPageState(db, projectId, saved.id, revision, id) : current;
+      if (!isDeepStrictEqual(authoritative, proposed))
+        throw new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
+    }
+  }
+
+  /** Live ingress is already authorized and serialized by collaboration.
+   * For a pending deletion the locked saved head itself is the proof. */
+  async assertLivePageWrites(db: SqlClient, projectId: string, previous: unknown, next: unknown): Promise<boolean> {
+    const check = pageWriteRestorations(previous, next);
+    if (!check.restorations.size) return check.cueChange;
+    const basis = await this.readLiveBasis(db, projectId);
+    const proposed = requireObject(next);
+    if (proposed.id !== basis.documentId || proposed.projectId !== projectId)
+      throw new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
+    await this.verifyPageRestorations(db, projectId, basis.document, basis.documentRevision, check);
+    return check.cueChange;
+  }
+
   /** Append a new immutable revision before CAS, all in the caller's authorized transaction. */
   private async appendDocumentHead(
     db: SqlClient, projectId: string, current: HeadRow, previousDocument: ScriptDocumentV2,
@@ -879,7 +1026,8 @@ export class ProjectDocumentService {
   ): Promise<MutationReceipt> {
     if (!restore) {
       assertFrozenQuotePinsOnPut(previousDocument, next.document);
-      if (!verifiedPageCommand) assertPageWrites(previousDocument, next.document);
+      if (!verifiedPageCommand) await this.verifyPageRestorations(db, projectId, previousDocument, expected,
+        pageWriteRestorations(previousDocument, next.document));
       if (!trustedPresentationEdit) await assertFrozenYouTubePresentationsOnPut(previousDocument, next.document,
         payloadId => this.lastSavedYouTubeOwner(db, projectId, current.document_id, expected, payloadId));
     }
@@ -1284,6 +1432,7 @@ export class ProjectDocumentService {
       }
       assertPageWrites(undefined, document.document);
       await this.assertQuoteDefault(projectId, creator, settings?.settings);
+      await this.assertCountdown(projectId, creator, settings?.settings);
       await db.query(
         "INSERT INTO stt_projects(id,title,created_by,client_create_request_id,create_request_digest) " +
           "VALUES($1,$2,$3,$4,$5)",
@@ -2358,6 +2507,7 @@ export class ProjectDocumentService {
           ...(current ? { currentDigest: current.content_digest } : {}) });
       }
       await this.assertQuoteDefault(projectId, actor, settings.settings);
+      await this.assertCountdown(projectId, actor, settings.settings, current ? verifiedSettingsRow(projectId, current) : null);
       if (expected >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
       const revision = expected + 1;
       await this.appendSettings(db, projectId, current, revision, expected, actor, mutationId, requestDigest, settings);
@@ -2408,6 +2558,7 @@ export class ProjectDocumentService {
       if (headRevision >= Number.MAX_SAFE_INTEGER) throw new ProjectDocumentInputError("Settings revision exhausted.");
       const revision = headRevision + 1;
       const next = mergedSettings(headDoc, projectId, current?.settings_id ?? randomUUID(), revision, key, value);
+      await this.assertCountdown(projectId, actor, next.settings, headDoc);
       await this.appendSettings(db, projectId, current, revision, base, actor, mutationId, requestDigest, next);
       return { projectId, clientMutationId: mutationId, settingsRevision: revision,
         digest: next.digest, setting: key, value: settingValue(next.settings, key), duplicateDelivery: false };
