@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { URLSearchParams } from "node:url";
 import { createFooter, footerBindings, pictureChangeCount, spokenWordCount, transitionCount } from "../../packages/project-service-host/browser/next/footer.js";
 import { createPageScroller } from "../../packages/project-service-host/browser/next/page-scroller.js";
 import { createBodyRow } from "../../packages/project-service-host/browser/next/body-row.js";
