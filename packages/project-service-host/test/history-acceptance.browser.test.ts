@@ -351,7 +351,12 @@ it("#896 Chromium rebuilt account History: three roles, paginated read, reload/r
         // then replace its body with a real separately authorized receipt.
         let injected = 0;
         await page.route(path, async route => {
-          const real = await route.fetch();
+          // Chromium adds sec-fetch-* after interception, so route.fetch()
+          // lacks them and the host's same-origin gate answers 403. This is
+          // the page's own same-origin read: restore the header it would carry.
+          const real = await route.fetch({
+            headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" },
+          });
           expect(real.status()).toBe(200);
           expect((await real.json() as CheckpointPage).projectId).toBe(h.projectId);
           injected++;
@@ -361,7 +366,7 @@ it("#896 Chromium rebuilt account History: three roles, paginated read, reload/r
           await page.goto(historyUrl(h));
           const root = historyRoot(page);
           await root.waitFor({ state: "visible" });
-          expect(injected).toBe(1);
+          await expect.poll(() => injected).toBe(1);
           expect(await root.getAttribute("data-z62-history")).toBe("unavailable");
           expect(await root.innerText()).toContain("History unavailable in this session.");
           expect(await root.locator("[data-z62-revision], [data-r32cp]").count()).toBe(0);
