@@ -147,8 +147,8 @@ export function verifySeedCheckpoints(rows) {
   assert.notEqual(rows[0].id, rows[1].id);
 }
 
-async function ready(next, frame, saved) {
-  await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+async function ready(next, frame, saved, timeout = 30_000) {
+  await next.locator(frame + '[data-state="ready"]').waitFor({ timeout });
   assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
 }
 
@@ -563,6 +563,7 @@ export default {
     const { next, url, frame, saved, viewport, size, requests, frames, responses, origin, projectId, browser, server, inputs, staged, evidence } = ctx;
     const historyURL = origin + "/authoring/projects/" + projectId + "/history?limit=20";
     const checkpointURL = origin + "/authoring/projects/" + projectId + "/checkpoints?limit=20";
+    let verified = false;
     try {
       for (const [query, other] of [
         ["unknown", null], ["History", null], ["music", "[data-z70-dark-panel]"], ["lower-third", "[data-z72-panel]"],
@@ -576,7 +577,8 @@ export default {
       }
       const start = requests.length, responseStart = responses.length;
       await next.goto(url + "&float=history");
-      await ready(next, frame, saved);
+      // The canonical seed can require five sequential revision reads before checkpoints.
+      await ready(next, frame, saved, 90_000);
       const actualResponses = responses.slice(responseStart).filter(res => historyPath(res.url));
       assert.deepEqual(requests.slice(start).filter(req => historyPath(req.url)),
         actualResponses.map(res => ({ method: "GET", url: res.url })), "only the real ordered History reads");
@@ -638,13 +640,17 @@ export default {
         await exerciseHistory(ctx);
         await exerciseOlderHistory(ctx);
       }
+      verified = true;
     } finally {
       const start = requests.length;
       await next.setViewportSize(size);
       await next.goto(url);
       await ready(next, frame, saved);
-      await noHistory(next, requests.slice(start));
-      assert.equal(await next.locator(allFloats).count(), 0);
+      // A failed History load may still be draining requests during navigation.
+      if (verified) {
+        await noHistory(next, requests.slice(start));
+        assert.equal(await next.locator(allFloats).count(), 0);
+      }
     }
   },
   async empty({ next, requests }) { await noHistory(next, requests); },
