@@ -129,28 +129,28 @@ async function replyLoop(fault?: "failed" | "rejected") {
       await expect.poll(() => discussion.locator("[data-cmt-post]").getAttribute("aria-disabled")).toBe("false");
       expect(await discussion.locator("[data-cmt-discard]").innerText()).toBe("Discard draft");
       expect(await composer.inputValue()).toBe("Agreed.");
-      await composer.evaluate(element => (element as HTMLTextAreaElement).setSelectionRange(1, 4));
+      await composer.evaluate(element => (element as HTMLTextAreaElement).setSelectionRange(1, 4, "backward"));
       const composerPlace = () => composer.evaluate(element => {
         const input = element as HTMLTextAreaElement;
-        return [input === input.ownerDocument.activeElement, input.selectionStart, input.selectionEnd];
+        return [input === input.ownerDocument.activeElement, input.selectionStart, input.selectionEnd, input.selectionDirection];
       });
       const commentsChanged = () => page.locator("#next-frame").evaluate(frame =>
         frame.dispatchEvent(new CustomEvent("vera-comments-changed")));
       await commentsChanged();
-      expect(await composerPlace()).toEqual([true, 1, 4]);
+      expect(await composerPlace()).toEqual([true, 1, 4, "backward"]);
       // Status is available to the verified owner without acquiring a lease on load.
       const resolve = discussion.locator("[data-cmt-resolve]");
       expect(await resolve.getAttribute("data-z58-unwired")).toBeNull();
       expect(await resolve.getAttribute("aria-disabled")).toBe("false");
       for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
         await composer.focus();
-        await composer.evaluate(element => (element as HTMLTextAreaElement).setSelectionRange(1, 4));
+        await composer.evaluate(element => (element as HTMLTextAreaElement).setSelectionRange(1, 4, "backward"));
         await page.setViewportSize(size);
         const variant = size.width + "x" + size.height;
         const current = panel.locator("[data-z58-discussion]");
         await expect.poll(() => current.getAttribute("data-df-variant")).toBe(variant);
         expect(await current.locator("[data-cmt-composer]").inputValue()).toBe("Agreed.");
-        expect(await composerPlace()).toEqual([true, 1, 4]);
+        expect(await composerPlace()).toEqual([true, 1, 4, "backward"]);
         if (process.env.Z58_SHOTS) {
           await mkdir(process.env.Z58_SHOTS, { recursive: true });
           await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());

@@ -37,14 +37,23 @@ export default {
         // script row being typed in keeps its place across a resize (and its pending
         // redraw sees focus still in the script).
         const focused = ctx.document.activeElement;
-        const selection = ctx.document.getSelection?.();
-        const caret = focused && mounted.row.contains(focused) && selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
+        const within = focused && mounted.row.contains(focused);
+        // Text controls have their own selection; restoring a document Range
+        // after moving them can collapse that selection (including Reply).
+        const textCaret = within && typeof focused.selectionStart === "number" &&
+          typeof focused.selectionEnd === "number"
+          ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
+        const selection = textCaret ? null : ctx.document.getSelection?.();
+        const caret = within && selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
         rowMount.append(...mounted.rowMount.childNodes);
         panel.append(...mounted.panel.childNodes);
         mounted.row.replaceWith(row);
         mounted.footer.replaceWith(footer);
         root.scrollTop = scrollTop;
-        if (caret && focused.isConnected && ctx.document.activeElement !== focused) {
+        if (textCaret && focused.isConnected) {
+          if (ctx.document.activeElement !== focused) focused.focus({ preventScroll: true });
+          focused.setSelectionRange(...textCaret);
+        } else if (caret && focused.isConnected && ctx.document.activeElement !== focused) {
           focused.focus({ preventScroll: true });
           selection.removeAllRanges();
           selection.addRange(caret);

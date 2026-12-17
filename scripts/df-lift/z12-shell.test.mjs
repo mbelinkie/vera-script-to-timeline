@@ -174,13 +174,28 @@ test("shell region reapplies the query zoom while moving existing mounts on resi
     const parent = parents.get(node);
     if (parent) parent.children.splice(parent.children.indexOf(node), 1);
     parents.delete(node);
+    // A browser can lose native text selection when its focused node moves.
+    if (node === document.activeElement) {
+      document.activeElement = null;
+      node.setSelectionRange?.(0, 0, "none");
+    }
   };
   const document = {
     ...draftDom,
+    activeElement: null,
+    getSelection: () => ({
+      rangeCount: 1,
+      getRangeAt: () => ({ cloneRange: () => ({}) }),
+      removeAllRanges() {},
+      addRange() { document.activeElement?.setSelectionRange?.(0, 0, "none"); },
+    }),
     createElementNS(namespace, tag) {
       const element = draftDom.createElementNS(namespace, tag);
       return Object.assign(element, {
         childNodes: element.children,
+        contains: target => descendants(element).includes(target),
+        isConnected: true,
+        focus() { document.activeElement = this; },
         append(...nodes) {
           for (const node of nodes) {
             detach(node);
@@ -202,7 +217,14 @@ test("shell region reapplies the query zoom while moving existing mounts on resi
   for (const [query, zoom] of [["text=small", "0.8"], ["thumbs=0", undefined], ["", undefined]]) {
     const frame = document.createElementNS("", "div");
     const script = document.createElementNS("", "div");
-    const library = document.createElementNS("", "div");
+    const library = Object.assign(document.createElementNS("", "textarea"), {
+      selectionStart: 0, selectionEnd: 0, selectionDirection: "none",
+      setSelectionRange(start, end, direction) {
+        this.selectionStart = start;
+        this.selectionEnd = end;
+        this.selectionDirection = direction;
+      },
+    });
     let viewport = "1280x800", resize;
     const cleanup = [], slots = new Map();
     shellRegion.mount({
@@ -215,7 +237,11 @@ test("shell region reapplies the query zoom while moving existing mounts on resi
       if (variant !== viewport) {
         const previous = slots.get("rowMount");
         viewport = variant;
+        library.focus();
+        library.setSelectionRange(1, 4, "backward");
         resize();
+        assert.equal(document.activeElement, library);
+        assert.deepEqual([library.selectionStart, library.selectionEnd, library.selectionDirection], [1, 4, "backward"]);
         assert.notEqual(slots.get("rowMount"), previous);
         assert.deepEqual(previous.children, []);
       }
@@ -227,6 +253,7 @@ test("shell region reapplies the query zoom while moving existing mounts on resi
       assert.deepEqual(descendants(frame).filter(node => node.style?.zoom !== undefined),
         zoom === undefined ? [] : [body]);
     }
+    document.activeElement = null;
     for (const dispose of cleanup.reverse()) dispose();
     assert.deepEqual(frame.children, []);
     assert.equal(slots.size, 0);

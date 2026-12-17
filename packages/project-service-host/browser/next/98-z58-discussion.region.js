@@ -124,7 +124,7 @@ function mountDiscussion(ctx) {
   };
   const redraw = name => {
     const composer = node?.querySelector("[data-cmt-composer]");
-    const caret = composer ? [composer.selectionStart, composer.selectionEnd] : null;
+    const caret = composer ? [composer.selectionStart, composer.selectionEnd, composer.selectionDirection] : null;
     render();
     focus(name);
     if (name === "data-cmt-composer" && caret) node?.querySelector("[data-cmt-composer]")?.setSelectionRange(...caret);
