@@ -294,11 +294,15 @@ async function assertProseGeometry(next, region, state, viewport) {
   assert.equal(selection.caret, selection.end);
   assert.ok(observed.lines.length > 1, "representative prose wraps naturally");
   if (state !== "default") assert.equal(observed.wrap, "auto", "authoring greedy wrap");
+  if (state !== "default") {
+    const [width, height, lines] = viewport === "1280x800" ? [502, 157, 6] : [387, 183, 7];
+    const label = state === "text-small" ? "small" : "thumbs-off";
+    assert.ok(Math.abs(observed.width - width) <= 2, label + " prose width: " + JSON.stringify(observed));
+    assert.ok(Math.abs(observed.height - height) <= 2, label + " prose height: " + JSON.stringify(observed));
+    assert.equal(observed.lines.length, lines, label + " prose line count: " + JSON.stringify(observed));
+    assert.ok(Math.abs(observed.font - 14.5) < 0.1, label + " prose font: " + JSON.stringify(observed));
+  }
   if (state === "text-small") {
-    const [width, height] = viewport === "1280x800" ? [502, 157] : [387, 183];
-    assert.ok(Math.abs(observed.width - width) <= 2, "small prose width: " + JSON.stringify(observed));
-    assert.ok(Math.abs(observed.height - height) <= 2, "small prose height: " + JSON.stringify(observed));
-    assert.ok(Math.abs(observed.font - 14.5) < 0.1, "small prose font: " + JSON.stringify(observed));
     assert.ok(Math.abs(parseFloat(observed.outline) - 3) <= 0.5, "small prose focus: " + JSON.stringify(observed));
   }
 }
@@ -372,6 +376,23 @@ async function assertAuthoringStartCaps(next) {
   }
 }
 
+// Overlay caps are independent lifted chrome, not prose text runs. Their
+// actual glyph must retain its own font and tracking in both authoring states.
+async function assertOverlayCapTypography(next) {
+  const caps = await next.locator('[data-prose][role="textbox"] [data-z34-cap] [data-z34-glyph]').evaluateAll(nodes =>
+    nodes.map(node => {
+      const style = getComputedStyle(node), glyph = getComputedStyle(node, "::after");
+      return { edge: node.closest("[data-z34-cap]").dataset.overlayCap,
+        size: [style.fontSize, glyph.fontSize], tracking: [style.letterSpacing, glyph.letterSpacing] };
+    }));
+  assert.ok(caps.some(cap => cap.edge === "open") && caps.some(cap => cap.edge === "close"),
+    "seed includes both actual graphic overlay markers");
+  for (const cap of caps) {
+    assert.deepEqual(cap.size, ["13.5px", "13.5px"], "overlay glyph retains lifted font");
+    assert.deepEqual(cap.tracking, ["normal", "normal"], "overlay glyph retains lifted tracking");
+  }
+}
+
 // Remove actual local declarations from the mounted stylesheet, exercise the
 // same positive assertions, and restore their exact CSSOM representation before
 // taking any evidence. No source files, saved documents or fixtures are changed.
@@ -382,6 +403,7 @@ async function assertStyleMutation(next, kind, check, failure) {
       wrap: ["z21-prose-thumbs-off", "z21-prose-text-small", "role", ["text-wrap-style"]],
       small: ["z21-prose-text-small", "data-prose", "role", ["inline-size", "font-size"]],
       compact: ["z21-prose-text-small", "1024x768", "role", ["letter-spacing"]],
+      "compact-thumbs": ["z21-prose-thumbs-off", "1024x768", "role", ["letter-spacing"]],
       focus: ["z21-prose-text-small", "data-prose", ":focus", ["outline-width"]],
     };
     const [a, b, c, properties] = mutations[kind];
@@ -524,6 +546,7 @@ export default {
         await next.evaluate(() => document.fonts.ready);
         await assertSavedProse(next, saved, camera, state, viewport);
         await assertAuthoringStartCaps(next);
+        await assertOverlayCapTypography(next);
         await assertTopology(next);
         await assertWhitespaceLayout(next, viewport);
         await assertProseGeometry(next, prose, state, viewport);
@@ -535,6 +558,9 @@ export default {
       } else {
         const check = () => assertProseGeometry(next, prose, state, viewport);
         await assertStyleMutation(next, "wrap", check, /authoring greedy wrap/u);
+        if (state === "thumbs-off" && viewport === "1024x768") {
+          await assertStyleMutation(next, "compact-thumbs", check, /thumbs-off prose height/u);
+        }
         if (state === "text-small") {
           await assertStyleMutation(next, "small", check, /small prose (width|height|font)/u);
           await assertStyleMutation(next, "focus", check, /small prose focus/u);
