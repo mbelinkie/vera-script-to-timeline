@@ -291,7 +291,8 @@ test("authorized receipt mounts exact primary, waiting and standalone markers at
           await read(reply);
           mountAndCheck(0, 0, 0);
         }
-        for (const get of [async () => ({ ok: false }), async () => { throw Error("offline"); },
+        for (const get of [async () => ({ ok: false }), async () => ({ ok: false, json: async () => raw }),
+          async () => { throw Error("offline"); },
           async () => ({ ok: true, json: async () => { throw Error("invalid JSON"); } })]) {
           await read(raw);
           await region.read(ctx, get, new Map());
@@ -371,7 +372,8 @@ test("exact saved receipt projects supported anchors independently of repeated R
     await read(bad);
     assert.equal(ctx.savedProject.footageCommentCounts, null);
   }
-  for (const get of [async () => ({ ok: false }), async () => { throw Error("offline"); },
+  for (const get of [async () => ({ ok: false }), async () => ({ ok: false, json: async () => raw }),
+    async () => { throw Error("offline"); },
     async () => ({ ok: true, json: async () => { throw Error("invalid JSON"); } })]) {
     await read(raw);
     await region.read(ctx, get, new Map());
