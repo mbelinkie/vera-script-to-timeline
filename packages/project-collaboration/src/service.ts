@@ -263,12 +263,12 @@ export class ProjectCollaborationService {
 
   private async log(
     db: SqlClient, projectId: string, room: Room, actor: string,
-    origin: LiveHistoryEntry["origin"], update: Uint8Array, clients: readonly number[],
+    origin: LiveHistoryEntry["origin"], update: Uint8Array, clients: readonly number[], folded?: number,
   ): Promise<void> {
     room.liveSequence += 1;
     await db.query(
-      "INSERT INTO stt_live_updates(project_id,live_sequence,actor_id,origin,update_base64) VALUES($1,$2,$3,$4,$5)",
-      [projectId, room.liveSequence, actor, origin, base64(update)],
+      "INSERT INTO stt_live_updates(project_id,live_sequence,actor_id,origin,update_base64,document_basis) VALUES($1,$2,$3,$4,$5,$6)",
+      [projectId, room.liveSequence, actor, origin, base64(update), origin === "client" ? room.documentRevision : folded ?? null],
     );
     for (const client of clients) {
       await db.query(
@@ -372,7 +372,7 @@ export class ProjectCollaborationService {
     if (!changed) return;
     const update = Y.encodeStateAsUpdate(fork, before);
     Y.applyUpdate(room.doc, update, "document_save");
-    await this.log(db, projectId, room, basis.documentUpdatedBy, "document_save", update, [fork.clientID]);
+    await this.log(db, projectId, room, basis.documentUpdatedBy, "document_save", update, [fork.clientID], basis.documentRevision);
     updates.push(update);
     if (!saved) {
       if (room.materialization === "current") room.materializedSequence = room.liveSequence;

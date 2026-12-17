@@ -148,6 +148,7 @@
       "test/comment-anchors.test.ts",
       "test/contribution-evidence-normalize.test.ts",
       "test/contribution-evidence.test.ts",
+      "test/contribution-lineage.test.ts",
       "test/contribution-projection.test.ts",
       "test/contribution-review.test.ts",
       "test/tree.test.ts",

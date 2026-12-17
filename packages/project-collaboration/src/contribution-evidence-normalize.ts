@@ -25,6 +25,8 @@ export type ContributionEvidence =
   | {
     kind: "entity";
     fields: string[];
+    /** Source and successor IDs of complete words retained by the Yjs fold. */
+    rekeys?: [string, string][];
     before: ContributionLocation | null;
     after: ContributionLocation | null;
     beforeContentId: string | null;
