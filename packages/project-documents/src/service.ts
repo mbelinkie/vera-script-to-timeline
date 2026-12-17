@@ -1,11 +1,12 @@
-import { assertPageWrites, editPage, type PageOperation, type VerifiedPageEvidence } from "./page-authoring.js";
+import { isDeepStrictEqual } from "node:util";
+import { assertPageWrites, editPage, pageOccurrence, pageRestorationState, pageCueRestorationState, pageCueHistoryStep, pageWriteRestorations, type PageOperation, type PageWriteCheck, type VerifiedPageEvidence } from "./page-authoring.js";
 import { randomUUID } from "node:crypto";
 
 import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
 import { replaceResearchClipV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import type { TemplateLibraryService } from "@vera/contracts/template-library";
-import type { PrincipalRef } from "@vera/contracts";
+import type { DraftOccurrenceReference, PrincipalRef } from "@vera/contracts";
 import type { AuthoringProjectSettingsV2, ResearchClipSnapshotV2, RowGapV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
   ProjectAuthError,
@@ -47,7 +48,7 @@ import {
   sha256,
 } from "./model.js";
 import { reconcileCommentsForDocumentRevision } from "./comments.js";
-import { compareDocuments, compareDocumentsStructured, type SemanticChange,
+import { compareDocuments, compareDocumentsStructured, summarizeRevisionChange, type SemanticChange,
   type StructuredChange } from "./semantic-diff.js";
 import { applyExtrasHistory } from "./extras-history.js";
 import { applyExtrasStorageOperation, parseExtrasOperationCommand } from "./extras-operations.js";
@@ -194,9 +195,14 @@ export interface DocumentRevisionSummary {
   createdAt: string;
   restoreOrigin: { checkpointId: string; sourceRevision: number; sourceDigest: string } | null;
 }
+/** Presentation enrichment is list-only; immutable detail and compare receipts stay unchanged. */
+export interface DocumentHistoryEntry extends DocumentRevisionSummary {
+  changeSummary?: string;
+  actorDisplayName?: string;
+}
 export interface DocumentHistoryPage {
   projectId: string;
-  revisions: readonly DocumentRevisionSummary[];
+  revisions: readonly DocumentHistoryEntry[];
   /** Exclusive cursor for the next page, or null when fully consumed. */
   nextBeforeRevision: number | null;
 }
@@ -235,9 +241,13 @@ export interface CheckpointView extends CheckpointSummary {
   projectId: string;
   document: ScriptDocumentV2;
 }
+export interface CheckpointHistoryEntry extends CheckpointSummary {
+  createdByDisplayName?: string;
+  approvedByDisplayName?: string;
+}
 export interface CheckpointPage {
   projectId: string;
-  checkpoints: readonly CheckpointSummary[];
+  checkpoints: readonly CheckpointHistoryEntry[];
   nextBeforeCheckpointId: string | null;
 }
 export interface CheckpointCreateReceipt extends Omit<CheckpointView, "approval"> {
@@ -689,6 +699,17 @@ export interface ProjectQuoteTemplates {
     ReturnType<ListQuoteTemplates> | Promise<ReturnType<ListQuoteTemplates>>;
 }
 
+/** Host-owned, project-scoped lookup of verified Timeline actor IDs. No identity inference. */
+export type HistoryAuthorNames = (projectId: string, actorIds: readonly string[]) => ReadonlyMap<string, string>;
+
+function verifiedDisplayName(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const name = value.trim();
+  if (!name || name.length > 100 || /[\p{Cc}\p{Cf}]/u.test(name) ||
+      /@|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/iu.test(name)) return undefined;
+  return name;
+}
+
 export interface ProjectCountdownVerifier {
   verify(projectId: string, actorId: string | undefined,
     reference: NonNullable<AuthoringProjectSettingsV2["wallOfTextCountdown"]>): boolean | Promise<boolean>;
@@ -700,7 +721,24 @@ export class ProjectDocumentService {
     private readonly auth: ProjectAuthorizationService,
     private readonly quoteTemplates?: ProjectQuoteTemplates,
     private readonly countdownVerifier?: ProjectCountdownVerifier,
+    private readonly historyAuthorNames?: HistoryAuthorNames,
   ) {}
+
+  private historyNames(projectId: string, actorIds: readonly string[]): ReadonlyMap<string, string> {
+    try {
+      const ids = [...new Set(actorIds)];
+      const supplied = this.historyAuthorNames?.(projectId, ids);
+      const names = new Map<string, string>();
+      for (const id of ids) {
+        const name = verifiedDisplayName(supplied?.get(id));
+        if (name && name !== id) names.set(id, name);
+      }
+      return names;
+    } catch {
+      // Presentation metadata is optional and must not prevent authorized history reads.
+      return new Map();
+    }
+  }
 
   private async assertCountdown(projectId: string, actor: string, next: ProjectSettings | undefined,
     previous?: ProjectSettings | null): Promise<void> {
@@ -774,6 +812,51 @@ export class ProjectDocumentService {
     const row = result.rows[0];
     if (!row) throw missing();
     return row;
+  }
+
+  /** Internal capture reference authority, not a document read API. CaptureService
+   * authorizes the actor before invoking this lookup. A saved liveContentHash
+   * is a collaboration stamp, not the storage digest: ordinary saves can share
+   * it. Verify existence of the exact occurrence tuple in immutable history,
+   * never return a snapshot or infer a particular revision from the stamp.
+   * Page commands separately check the current document revision/digest CAS. */
+  async hasSavedDraftOccurrence(projectId: string, reference: DraftOccurrenceReference): Promise<boolean> {
+    if (reference.projectId !== projectId || !/^sha256:[0-9a-f]{64}$/u.test(reference.resourceVersionDigest)) return false;
+    try {
+      requireUuid(projectId);
+      requireUuid(reference.resourceId);
+      requireUuid(reference.occurrenceId);
+    } catch (error) {
+      if (error instanceof ProjectDocumentInputError) return false;
+      throw error;
+    }
+    return await this.transaction(async db => {
+      let before: number | null = null;
+      for (;;) {
+        // Text matches are candidate filters; verify the stored digest,
+        // typed document identity, exact stamp and actual active visual owner.
+        const result: { rows: readonly RevisionRow[] } = await db.query<RevisionRow>(
+          "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+            " WHERE r.project_id=$1 AND r.document_id=$2 AND strpos(r.document_json,$3)>0" +
+            " AND strpos(r.document_json,$4)>0 AND ($5::bigint IS NULL OR r.revision<$5)" +
+            " ORDER BY r.revision DESC LIMIT 16",
+          [projectId, reference.resourceId, reference.resourceVersionDigest, reference.occurrenceId, before],
+        );
+        for (const row of result.rows) {
+          const saved = verifiedRevision(projectId, row);
+          before = saved.revision;
+          if (saved.document.id !== reference.resourceId ||
+              saved.document.liveContentHash !== reference.resourceVersionDigest) continue;
+          try {
+            pageOccurrence(saved.document, reference.occurrenceId);
+            return true;
+          } catch (error) {
+            if (!(error instanceof ProjectDocumentError) || error.code !== "version_conflict") throw error;
+          }
+        }
+        if (result.rows.length < 16) return false;
+      }
+    });
   }
 
   /** Only call inside a transaction that has already passed view_history authorization. */
@@ -892,6 +975,83 @@ export class ProjectDocumentService {
     }
   }
 
+  /** The most recent actual occurrence, including an unselected or parked
+   * owner, is authoritative. Never skip an incompatible state for an older pin. */
+  private async lastSavedPageState(db: SqlClient, projectId: string, documentId: string,
+    beforeRevision: number, payloadId: string): Promise<unknown> {
+    let before = beforeRevision;
+    for (;;) {
+      const result = await db.query<RevisionRow>(
+        "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+          " WHERE r.project_id=$1 AND r.document_id=$2 AND r.revision < $3" +
+          " AND strpos(lower(r.document_json), $4) > 0 ORDER BY r.revision DESC LIMIT 16",
+        [projectId, documentId, before, payloadId.toLowerCase()],
+      );
+      for (const row of result.rows) {
+        const saved = verifiedRevision(projectId, row);
+        const state = pageRestorationState(saved.document, payloadId);
+        if (state !== undefined) return state;
+        before = saved.revision;
+      }
+      if (result.rows.length < 16) return undefined;
+    }
+  }
+
+  /** Walk only contiguous, verified same-owner cue history. Stop at the
+   * first explicit Page change, deletion, moved owner, or missing revision.
+   * Repeated saves/Undo/Redo of the same cue state may intervene. */
+  private async hasSavedCueHistory(db: SqlClient, projectId: string, saved: ScriptDocumentV2,
+    revision: number, payloadId: string, proposed: unknown): Promise<boolean> {
+    if (isDeepStrictEqual(pageCueRestorationState(saved, payloadId), proposed)) return true;
+    let cursor = saved, before = revision;
+    for (let page = 0; page < 16; page++) {
+      const result = await db.query<RevisionRow>(
+        "SELECT " + REVISION_COLUMNS + REVISION_FROM +
+          " WHERE r.project_id=$1 AND r.document_id=$2 AND r.revision < $3" +
+          " AND strpos(lower(r.document_json), $4) > 0 ORDER BY r.revision DESC LIMIT 16",
+        [projectId, saved.id, before, payloadId.toLowerCase()],
+      );
+      for (const row of result.rows) {
+        const prior = verifiedRevision(projectId, row);
+        if (prior.revision !== before - 1 || !pageCueHistoryStep(prior.document, cursor, payloadId)) return false;
+        if (isDeepStrictEqual(pageCueRestorationState(prior.document, payloadId), proposed)) return true;
+        cursor = prior.document;
+        before = prior.revision;
+      }
+      if (result.rows.length < 16) return false;
+    }
+    return false;
+  }
+
+  private async verifyPageRestorations(db: SqlClient, projectId: string, saved: ScriptDocumentV2,
+    revision: number, check: PageWriteCheck): Promise<void> {
+    for (const [id, { state: proposed, kind }] of check.restorations) {
+      if (kind === "cue_history") {
+        if (!await this.hasSavedCueHistory(db, projectId, saved, revision, id, proposed))
+          throw new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
+        continue;
+      }
+      const current = pageRestorationState(saved, id);
+      const authoritative = current === undefined
+        ? await this.lastSavedPageState(db, projectId, saved.id, revision, id) : current;
+      if (!isDeepStrictEqual(authoritative, proposed))
+        throw new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
+    }
+  }
+
+  /** Live ingress is already authorized and serialized by collaboration.
+   * For a pending deletion the locked saved head itself is the proof. */
+  async assertLivePageWrites(db: SqlClient, projectId: string, previous: unknown, next: unknown): Promise<boolean> {
+    const check = pageWriteRestorations(previous, next);
+    if (!check.restorations.size) return check.cueChange;
+    const basis = await this.readLiveBasis(db, projectId);
+    const proposed = requireObject(next);
+    if (proposed.id !== basis.documentId || proposed.projectId !== projectId)
+      throw new ProjectDocumentError("invalid_request", 400, { operationCode: "PAGE_COMMAND_REQUIRED" });
+    await this.verifyPageRestorations(db, projectId, basis.document, basis.documentRevision, check);
+    return check.cueChange;
+  }
+
   /** Append a new immutable revision before CAS, all in the caller's authorized transaction. */
   private async appendDocumentHead(
     db: SqlClient, projectId: string, current: HeadRow, previousDocument: ScriptDocumentV2,
@@ -903,7 +1063,8 @@ export class ProjectDocumentService {
   ): Promise<MutationReceipt> {
     if (!restore) {
       assertFrozenQuotePinsOnPut(previousDocument, next.document);
-      if (!verifiedPageCommand) assertPageWrites(previousDocument, next.document);
+      if (!verifiedPageCommand) await this.verifyPageRestorations(db, projectId, previousDocument, expected,
+        pageWriteRestorations(previousDocument, next.document));
       if (!trustedPresentationEdit) await assertFrozenYouTubePresentationsOnPut(previousDocument, next.document,
         payloadId => this.lastSavedYouTubeOwner(db, projectId, current.document_id, expected, payloadId));
     }
@@ -1090,12 +1251,25 @@ export class ProjectDocumentService {
     return await this.authorized(projectId, principal, "view_history", async (db) => {
       const result = await db.query<CheckpointRow>(
         "SELECT " + CHECKPOINT_COLUMNS + CHECKPOINT_FROM +
-          " WHERE c.project_id=$1 AND ($2::uuid IS NULL OR c.checkpoint_id < $2::uuid)" +
-          " ORDER BY c.checkpoint_id DESC LIMIT $3",
+          // Match the millisecond precision of the public createdAt DTO. Resolve
+          // the UUID cursor within this project; a missing/foreign cursor yields no rows.
+          " WHERE c.project_id=$1 AND ($2::uuid IS NULL OR" +
+          " (date_trunc('milliseconds', c.created_at), c.checkpoint_id) <" +
+          " (SELECT date_trunc('milliseconds', prior.created_at), prior.checkpoint_id" +
+          " FROM stt_document_checkpoints prior WHERE prior.project_id=$1 AND prior.checkpoint_id=$2::uuid))" +
+          " ORDER BY date_trunc('milliseconds', c.created_at) DESC, c.checkpoint_id DESC LIMIT $3",
         [projectId, before, limit + 1],
       );
-      const checkpoints = result.rows.slice(0, limit)
+      const summaries = result.rows.slice(0, limit)
         .map((row) => checkpointSummary(verifiedCheckpoint(projectId, row)));
+      const names = this.historyNames(projectId, summaries.flatMap(row =>
+        [row.createdBy, ...(row.approval ? [row.approval.approvedBy] : [])]));
+      const checkpoints: CheckpointHistoryEntry[] = summaries.map(row => {
+        const createdByDisplayName = names.get(row.createdBy);
+        const approvedByDisplayName = row.approval ? names.get(row.approval.approvedBy) : undefined;
+        return { ...row, ...(createdByDisplayName ? { createdByDisplayName } : {}),
+          ...(approvedByDisplayName ? { approvedByDisplayName } : {}) };
+      });
       return { projectId, checkpoints, nextBeforeCheckpointId: result.rows.length > limit ?
         (checkpoints[checkpoints.length - 1]?.checkpointId ?? null) : null };
     });
@@ -1224,8 +1398,22 @@ export class ProjectDocumentService {
           " ORDER BY r.revision DESC LIMIT $3",
         [projectId, before, limit + 1],
       );
-      const revisions = result.rows.slice(0, limit)
-        .map((row) => verifiedRevision(projectId, row).attribution);
+      // The existing lookahead row is also the oldest displayed row's predecessor.
+      // Verify both snapshots before deriving any presentation data.
+      const snapshots = result.rows.map(row => verifiedRevision(projectId, row));
+      const displayed = snapshots.slice(0, limit);
+      const names = this.historyNames(projectId, displayed.map(row => row.attribution.actorId));
+      const revisions: DocumentHistoryEntry[] = displayed.map((row, index) => {
+        const previous = snapshots[index + 1];
+        if (row.revision > 0 && (!previous || previous.revision !== row.revision - 1 ||
+            previous.document.id !== row.document.id)) throw unavailable();
+        if (row.revision === 0 && previous) throw unavailable();
+        const actorDisplayName = names.get(row.attribution.actorId);
+        const changeSummary = row.attribution.restoreOrigin
+          ? "Restored from revision " + row.attribution.restoreOrigin.sourceRevision
+          : previous ? summarizeRevisionChange(previous.document, row.document) : "Created script";
+        return { ...row.attribution, changeSummary, ...(actorDisplayName ? { actorDisplayName } : {}) };
+      });
       return { projectId, revisions, nextBeforeRevision: result.rows.length > limit ?
         (revisions[revisions.length - 1]?.revision ?? null) : null };
     });

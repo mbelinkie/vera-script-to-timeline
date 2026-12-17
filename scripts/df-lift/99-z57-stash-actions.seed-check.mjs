@@ -50,7 +50,7 @@ export default {
   async empty({ next, origin, emptyId, emptySaved }) {
     const originalUrl = next.url();
     try {
-      await next.goto(origin + "/next/?project=" + emptyId + "&z11-state=stash");
+      await next.goto(origin + "/next/?project=" + emptyId + "&panel=stash");
       await next.locator(frame + '[data-state="ready"]').waitFor();
       await next.locator("[data-cmt-stash] [data-empty]").waitFor();
       assert.equal(await next.locator("[data-cmt-stash] [data-more], [data-smenu], [data-place]").count(), 0);
@@ -81,7 +81,7 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     const { copyId, original } = await createSavedCopy(page, seed);
     const row = original.document.activeDraft.blocks.find(block => block.type === "narration" && !block.plainDirection && block.text.length > 20);
     await next.setViewportSize(size);
-    await next.goto(origin + "/next/?project=" + copyId + "&z11-state=stash");
+    await next.goto(origin + "/next/?project=" + copyId + "&panel=stash");
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
     await next.evaluate(async () => { globalThis.z57Edits = (await import("/next/app.js")).currentEdits; });
     const button = next.locator(`#z20-script [data-rowmenu="${row.id}"]`);
@@ -179,12 +179,14 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
 
     // Copy into script creates a fresh row and leaves the original in Stash.
     await openChooser("copy");
+    const copyCount = await dialog.locator("[data-placecount]").textContent();
+    assert.equal(copyCount.trim(), "Places 1 new row. The original stays in Stash.");
     await dialog.locator("[data-placego]").click();
     await savedAfter(next, restashed.revision);
     const copied = await fixture(page, `/authoring/projects/${copyId}/document`);
     const oldIds = new Set(head.document.activeDraft.blocks.map(block => block.id));
     const added = copied.document.activeDraft.blocks.filter(block => !oldIds.has(block.id));
-    assert.equal(added.length, 1);
+    assert.equal(added.length, Number(copyCount.match(/Places (\d+) new row/u)[1]));
     assert.notEqual(added[0].id, row.id);
     assert.equal(added[0].text, row.text);
     assert.deepEqual(copied.document.stash, head.document.stash);
@@ -288,6 +290,45 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     assert.deepEqual(await fixture(page, `/authoring/projects/${copyId}/document`), returned);
     console.log("Z57 saved return and reopen " + size.width + "x" + size.height + " revision " + returned.revision);
 
+    // The common synthetic seed also has saved Stash items. A single physical
+    // click after typing must open the menu on the live (redrawn) trigger.
+    await next.evaluate(async () => { globalThis.z57Edits = (await import("/next/app.js")).currentEdits; });
+    const otherTrigger = next.locator("[data-cmt-stash] [data-more]:not([data-z44-unwired])").first();
+    await otherTrigger.waitFor();
+    const otherId = await otherTrigger.getAttribute("data-more");
+    const liveTrigger = next.locator(`[data-cmt-stash] [data-more="${otherId}"]`);
+    await prose.focus();
+    await prose.evaluate(element => {
+      const range = element.ownerDocument.createRange();
+      range.selectNodeContents(element);
+      range.collapse(false);
+      element.ownerDocument.getSelection().removeAllRanges();
+      element.ownerDocument.getSelection().addRange(range);
+    });
+    await next.keyboard.type(" again");
+    await savedAfter(next, returned.revision);
+    const typedHead = await fixture(page, `/authoring/projects/${copyId}/document`);
+    assert.equal(typedHead.document.activeDraft.blocks.find(block => block.id === row.id).text, row.text + " ahoy again");
+    assert.ok(await prose.evaluate(el => el === document.activeElement));
+    await liveTrigger.evaluate(el => { globalThis.z57PriorTrigger = el; });
+    await liveTrigger.click();
+    const liveMenu = next.locator(`[data-smenu="${otherId}"]`);
+    await next.waitForFunction(() => !globalThis.z57PriorTrigger.isConnected);
+    await liveMenu.waitFor();
+    assert.equal(await next.locator("[data-smenu]").count(), 1);
+    assert.equal(await liveTrigger.getAttribute("aria-expanded"), "true");
+    await next.waitForFunction(() => document.activeElement?.getAttribute("data-sact") === "delete");
+    assert.deepEqual(await fixture(page, `/authoring/projects/${copyId}/document`), typedHead);
+    await next.keyboard.press("Escape");
+    await liveMenu.waitFor({ state: "detached" });
+    assert.ok(await liveTrigger.evaluate(el => el === document.activeElement));
+    await liveTrigger.click();
+    await liveMenu.waitFor();
+    await liveTrigger.click();
+    await liveMenu.waitFor({ state: "detached" });
+    assert.deepEqual(await fixture(page, `/authoring/projects/${copyId}/document`), typedHead);
+
+
     await next.goto(origin + "/next/?project=" + seed.document.projectId);
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
 }
@@ -313,7 +354,7 @@ async function runNoteClipActions({ next, page, origin, saved: seed }, size) {
   assert.notEqual(sourceRows.get(clip.rowId).stashChecklist?.completed, true);
   const existing = new Set(original.document.activeDraft.blocks.map(row => row.id));
   await next.setViewportSize(size);
-  await next.goto(origin + "/next/?project=" + copyId + "&z11-state=stash");
+  await next.goto(origin + "/next/?project=" + copyId + "&panel=stash");
   await next.locator(frame + '[data-state="ready"]').waitFor();
   await next.evaluate(async () => { globalThis.z57Edits = (await import("/next/app.js")).currentEdits; });
   const dialog = next.locator("[data-place]");
@@ -397,7 +438,7 @@ async function assertAccountReadOnly({ browser, account, projectId, saved, page 
           JSON.parse(req.postData() ?? "{}").action === "frame") return;
       writes.push(req.method());
     });
-    await next.goto(account.origin + "/next/?project=" + projectId + "&z11-state=stash");
+    await next.goto(account.origin + "/next/?project=" + projectId + "&panel=stash");
     await next.locator(frame + '[data-state="ready"]').waitFor();
     const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
     assert.equal(receipt.headerContext.mode, "account");

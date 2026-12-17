@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { areasForPath, areasForPaths, classifyAreas } from "./ci-areas.mjs";
+import { affectsLift, areasForPath, areasForPaths, classifyAreas, classifyLift } from "./ci-areas.mjs";
 import { FIDELITY_REFERENCES_PATH, RUNTIME_MARKDOWN_PATHS } from "./ci-docs-only.mjs";
 
 const ALL = { python: true, service_host: true, design: true };
@@ -174,5 +174,26 @@ test("the CLI writes one flag per area to the Actions output", (t) => {
     env: { ...process.env, GITHUB_EVENT_NAME: "pull_request", VERA_BASE_SHA: baseSha, VERA_HEAD_SHA: headSha, GITHUB_OUTPUT: output },
   });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(readFileSync(output, "utf8"), "python=true\nservice_host=false\ndesign=false\n");
+  assert.equal(readFileSync(output, "utf8"), "python=true\nservice_host=false\ndesign=false\nlift=false\n");
+});
+
+test("the lift drift check runs only for paths that can change a recipe's output", () => {
+  for (const file of ["design/fidelity/regions.json", "scripts/df-lift/regenerate.mjs", "scripts/df-lift/regions/z56.lift.json",
+    "scripts/visual-fidelity-capture.mjs", "packages/project-service-host/browser/next/z56-sort-bar.generated.js",
+    "package-lock.json", ".github/workflows/validate.yml", "something-new.txt"]) {
+    assert.equal(affectsLift(file), true, file);
+  }
+  for (const file of ["packages/project-service-host/browser/next/z56-sorting.js", "packages/project-builds/src/index.ts",
+    "scripts/df-lift/99-z42-quotes.seed-check.mjs", "scripts/df-lift/z41-accepted.test.mjs", "scripts/seed-design-research.mjs",
+    "python/vera_timeline_agent/x.py", "tests/test_x.py", "AGENTS.md"]) {
+    assert.equal(affectsLift(file), false, file);
+  }
+});
+
+test("lift is classified from the pull request diff and always runs on a push", (t) => {
+  const { root, baseSha } = fixture(t);
+  write(root, "packages/project-service-host/browser/next/a.js", "export {};\n");
+  const headSha = commit(root);
+  assert.equal(classifyLift({ eventName: "pull_request", baseSha, headSha, cwd: root }), false);
+  assert.equal(classifyLift({ eventName: "push" }), true);
 });

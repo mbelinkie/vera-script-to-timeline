@@ -16,7 +16,9 @@ from typing import Any, Literal, cast
 from .build_compiler_bridge import BridgeOutput, invoke_bridge
 from .build_jobs import BuildJobError, NeedsAction
 from .build_stage_receipt import canonical_json
+from .inbound_write import reconcile_script
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
+from .review_memory import last_review, memory_path, remember_review
 from .review_target_rules import inbound_review, outbound_resolve_rows
 from .row_timeline_map import SCHEMA_VERSION_V2, validate_saved_row_map
 from .three_way_compare import compare_three_way_rows
@@ -120,6 +122,8 @@ def compare_offline(
     *,
     bridge: Bridge = invoke_bridge,
     inbound: bool = False,
+    answers: Mapping[str, str] | None = None,
+    reconciled_script: Path | None = None,
     outbound: bool = False,
     offline_sources: Sequence[str] = (),
 ) -> dict[str, Any]:
@@ -218,7 +222,17 @@ def compare_offline(
     }
     review = {**snapshots, "baselineMap": saved, "observation": observed}
     if inbound:
-        comparison["inboundReview"] = inbound_review(review)
+        memory = memory_path(current, saved)
+        history = last_review(memory)
+        inbound_result = inbound_review(review, history, answers)
+        comparison["inboundReview"] = inbound_result
+        if reconciled_script is not None:
+            replacement = reconcile_script(
+                current_bytes, review, answers or {}, history
+            )
+            with reconciled_script.open("xb") as target:
+                target.write(replacement)
+            remember_review(memory, inbound_result)
     if outbound:
         comparison["outboundReviewInput"] = outbound_review_input(
             review, offline_sources
@@ -300,6 +314,16 @@ def parser() -> argparse.ArgumentParser:
         help="include inbound review cards and offline clip IDs",
     )
     command.add_argument(
+        "--answers",
+        type=Path,
+        help="JSON object keyed by first row of each inbound card",
+    )
+    command.add_argument(
+        "--reconciled-script",
+        type=Path,
+        help="write a new script after all decidable cards are answered",
+    )
+    command.add_argument(
         "--outbound", action="store_true", help="include S05 review input"
     )
     command.add_argument(
@@ -314,6 +338,12 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     command = parser()
     args = command.parse_args(argv)
+    if (args.answers and not args.inbound) or (
+        args.reconciled_script and not args.answers
+    ):
+        command.error(
+            "--answers requires --inbound and --reconciled-script requires --answers"
+        )
     if args.offline_source and not args.outbound:
         command.error("--offline-source requires --outbound")
     inputs = (args.baseline_output, args.observation, args.script, args.dependencies)
@@ -331,6 +361,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             else compare_offline(
                 *(cast(Path, path) for path in inputs),
                 inbound=args.inbound,
+                answers=_json_file(args.answers, "answers") if args.answers else None,
+                reconciled_script=args.reconciled_script,
                 outbound=args.outbound,
                 offline_sources=args.offline_source,
             )

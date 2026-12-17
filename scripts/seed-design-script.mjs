@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
 import { ResearchStandin } from "./design-research-standin.mjs";
 import { footageStandins, makeCutPackage, makeStandins, musicStandins } from "./design-seed-standins.mjs";
 import { inventory, inventoryMarkdown, MEMBER_ROLE, sourceVideos } from "./seed-design-inventory.mjs";
-import { ResearchApi, researchBearer, seedResearch } from "./seed-design-research.mjs";
+import { ResearchApi, researchBearer, seedResearch, QUOTE_VARIANTS } from "./seed-design-research.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SEED_FILE = path.join(ROOT, "design/fidelity/seed/harbor-lights.json");
@@ -753,6 +753,70 @@ async function writeTimedEvents(writer, seed, research, people, clock, rowsByKey
   return made;
 }
 
+// Two real immutable checkpoints, with the actual synthetic members as authors.
+export async function seedHistoryCheckpoints(session, projectId, people, fetchRequest = fetch) {
+  const project = "/authoring/projects/" + projectId;
+  const base = session.origin + "/v1/projects/" + projectId + "/checkpoints";
+  const head = await session.request(project + "/document");
+  invariant(head.revision >= 2, "History checkpoint seed needs two saved predecessors");
+  const post = async (actor, suffix, body) => {
+    const response = await fetchRequest(base + suffix, { method: "POST",
+      headers: { Authorization: actor.bearer, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    invariant(response.status === 201, "checkpoint seed POST failed (" + response.status + ")");
+    return await response.json();
+  };
+  const ids = [seedId("history-checkpoint-a", projectId), seedId("history-checkpoint-b", projectId)].sort().reverse();
+  const create = async (actor, index, name) => {
+    const sourceRevision = head.revision - index - 1;
+    const source = await session.request(project + "/history/" + sourceRevision);
+    const checkpointId = ids[index];
+    const created = await post(actor, "", { checkpointId, name, sourceRevision,
+      clientMutationId: seedId("history-checkpoint-create", projectId, checkpointId) });
+    invariant(created.checkpointId === checkpointId && created.projectId === projectId &&
+      created.sourceRevision === sourceRevision && created.sourceDigest === source.digest &&
+      source.attribution.digest === source.digest && created.duplicateDelivery === false &&
+      JSON.stringify(created.document) === JSON.stringify(source.document) &&
+      created.documentId === head.document.id && created.createdBy === actor.actorId &&
+      created.name === name && created.approval === null, "invalid checkpoint creation receipt");
+    return created;
+  };
+  // Create the pending cut last so it sorts first by timestamp or by ID on a tie.
+  const approved = await create(people.dana, 1, "Approved review cut");
+  const pending = await create(people.jonah, 0, "Cut for Dana");
+  // The canonical people are Editors. Dana must actually be Producer to approve;
+  // temporarily grant this synthetic account the role and restore the inventory.
+  const memberPath = project + "/members/" + people.dana.actorId;
+  const roster = await session.request(project + "/members");
+  invariant(roster.members.find(member => member.actorId === people.dana.actorId)?.role === MEMBER_ROLE,
+    "unexpected Dana fixture role");
+  await session.request(memberPath, "PATCH", { role: "producer" });
+  try {
+    const receipt = await post(people.dana, "/" + approved.checkpointId + "/approve", {
+      clientMutationId: seedId("history-checkpoint-approve", projectId, approved.checkpointId),
+    });
+    invariant(receipt.projectId === projectId && receipt.checkpointId === approved.checkpointId &&
+      receipt.approvedBy === people.dana.actorId && receipt.duplicateDelivery === false, "invalid approval receipt");
+  } finally {
+    await session.request(memberPath, "PATCH", { role: MEMBER_ROLE });
+  }
+  const restoredRoster = await session.request(project + "/members");
+  invariant(restoredRoster.members.find(member => member.actorId === people.dana.actorId)?.role === MEMBER_ROLE,
+    "Dana fixture role was not restored");
+  const list = await session.request(project + "/checkpoints?limit=20");
+  invariant(list.projectId === projectId && list.nextBeforeCheckpointId === null && list.checkpoints.length === 2,
+    "expected two saved checkpoints");
+  for (const [index, row] of list.checkpoints.entries()) {
+    const original = [pending, approved][index];
+    invariant(row.checkpointId === original.checkpointId && row.sourceDigest === original.sourceDigest &&
+      row.sourceRevision === original.sourceRevision && row.createdBy === original.createdBy &&
+      (index === 0 ? row.approval === null : row.approval?.approvedBy === people.dana.actorId), "checkpoint readback mismatch");
+  }
+  const after = await session.request(project + "/document");
+  invariant(JSON.stringify(after) === JSON.stringify(head), "checkpoint seed changed saved head");
+  return list.checkpoints.map(({ checkpointId, sourceRevision, sourceDigest, createdBy, approval }) =>
+    ({ checkpointId, sourceRevision, sourceDigest, createdBy, approval }));
+}
+
 export async function startHost(env = {}) {
   // The people's bearers come back through a private 0600 file, never through stdout.
   const secrets = env.VERA_FIDELITY_PEOPLE ? await mkdtemp(path.join(os.tmpdir(), "vera-df03-people-")) : null;
@@ -812,6 +876,26 @@ function option(argv, name) {
   return index >= 0 ? argv[index + 1] : undefined;
 }
 
+// Use the normal authorized placement endpoint; no fabricated provenance or DOM.
+export async function placeGazetteVariant(writer, library) {
+  for (const key of ["Q-0031", "Q-0032"]) {
+    const quote = library.quotes[key];
+    invariant(quote, "Missing saved Gazette quote " + key);
+    const last = writer.document.activeDraft.blocks.at(-1);
+    invariant(last && last.type !== "section", "Gazette variant needs a populated final section");
+    const result = await writer.research("research-quote-insert", {
+      researchProjectId: library.projectId, quoteId: quote.id, quoteVersion: quote.version,
+      placement: { kind: "gap", destination: writer.gapAfter(last.id) },
+    });
+    invariant(result.ok, "Gazette quote placement refused");
+  }
+}
+
+export function quoteSeedProjectId(designId, run, variant = "default") {
+  invariant(QUOTE_VARIANTS.includes(variant), "Unknown quote seed variant");
+  return seedId("project", designId, run, ...(variant === "default" ? [] : [variant]));
+}
+
 // Never reuse the producer context or export the raw fixture cookie.
 export async function accountStorage(browser, account) {
   const context = await browser.newContext();
@@ -826,6 +910,10 @@ export async function accountStorage(browser, account) {
 export async function main(argv, { afterSeed, viewer: wantViewer = false } = {}) {
   const seed = JSON.parse(await readFile(SEED_FILE, "utf8"));
   const useStandin = argv.includes("--research-standin");
+  const variant = option(argv, "--quote-variant") ?? "default";
+  invariant(QUOTE_VARIANTS.includes(variant), "Unknown quote seed variant");
+  invariant(variant === "default" || (useStandin && argv.includes("--start-host") && argv.includes("--timed")),
+    "Quote variants require an isolated timed stand-in host");
   let researchUrl = option(argv, "--research-url");
   invariant(!(useStandin && researchUrl), "Give --research-url or --research-standin, not both.");
   const mediaDirectory = option(argv, "--media");
@@ -842,7 +930,7 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
   const timedRun = argv.includes("--timed");
   invariant(!timedRun || (argv.includes("--start-host") && (researchUrl || useStandin)),
     "--timed needs --start-host and Research (the test host's fixture clock).");
-  const projectId = seedId("project", seed.design.id, option(argv, "--run") ?? "default");
+  const projectId = quoteSeedProjectId(seed.design.id, option(argv, "--run") ?? "default", variant);
   // Labelled stand-in footage and music (DF-82 replaces them with the Producer's files).
   const standinOption = option(argv, "--standins");
   const standinDirectory = standinOption ? path.resolve(standinOption) : null;
@@ -860,8 +948,8 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
   let host = null;
   let browser = null;
   try {
-    research = useStandin
-      ? await new ResearchStandin({ audioDirectory: standinDirectory && path.join(standinDirectory, "music") }).listen() : null;
+    const standin = useStandin ? new ResearchStandin({ audioDirectory: standinDirectory && path.join(standinDirectory, "music") }) : null;
+    research = standin ? await standin.listen() : null;
     if (research) researchUrl = research.url;
     // The research-media worker's project media root and Research export root (test host only).
     // The worker refuses cache paths through symlinks (macOS /var and /tmp are links).
@@ -876,7 +964,8 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
     }
     host = argv.includes("--start-host")
       ? await startHost({ VERA_FIDELITY_PEOPLE: Object.keys(seed.people.members).join(","),
-        ...(timedRun ? { VERA_FIDELITY_CLOCK: "1" } : {}), ...(wantViewer ? { VERA_FIDELITY_VIEWER: "1" } : {}), ...mediaEnv,
+        ...(timedRun ? { VERA_FIDELITY_CLOCK: "1", VERA_FIDELITY_HISTORY_PROJECT: projectId,
+          VERA_FIDELITY_HISTORY_NAMES: JSON.stringify({ ...seed.people.members, owner: seed.people.signedIn.name }) } : {}), ...(wantViewer ? { VERA_FIDELITY_VIEWER: "1" } : {}), ...mediaEnv,
         ...(researchUrl ? { VERA_RESEARCH_URL: researchUrl, VERA_RESEARCH_BEARER: researchBearer("alex") } : {}) })
       : null;
     const origin = host?.origin ?? option(argv, "--origin");
@@ -903,7 +992,7 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
     let library = null;
     let placements = null;
     if (researchUrl) {
-      library = await seedResearch(new ResearchApi(researchUrl), seed, mediaDirectory);
+      library = await seedResearch(new ResearchApi(researchUrl), seed, mediaDirectory, { standin, variant });
       const heldVisual = (key, visual) => Boolean(timed?.heldVisuals.has(`${key}:${String(visual.id).split("-").pop()}`));
       placements = await writePlacementLayer(writer, seed, script, library, heldVisual);
       placements.graphics = await writeGraphicLayer(writer, seed, placements.rows);
@@ -937,9 +1026,13 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
       }
       if (host?.people) placements.comments = await writePeopleAndComments(writer, seed, host.people, placements.rows, clock);
       if (clock) await clock("now");
+      if (variant === "quote-gazette") await placeGazetteVariant(writer, library);
     }
+    const historyCheckpoints = timed ? await seedHistoryCheckpoints(session, projectId, host.people) : null;
     const report = {
+      ...(historyCheckpoints ? { historyCheckpoints } : {}),
       origin, projectId, revision: writer.revision, commands: writer.commands,
+      ...(variant === "default" ? {} : { quoteVariant: variant }),
       rows: Object.fromEntries(script.created.map((entry) => [entry.key, entry.rowId])),
       deleted: script.deleted.map((entry) => entry.key),
       ...(library ? { research: library, placed: placements.placed, allRows: placements.rows } : {}),

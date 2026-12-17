@@ -18,7 +18,7 @@ import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
 import { CollaborationHub, createCollaborationUpgradeHandler,
   liveCommentAnchorResolver, ProjectCollaborationService } from "@vera/project-collaboration";
 import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, ProjectDocumentService, ResearchChoiceReadService,
-  type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type ResearchAuthorizedReadPort, SubtitleCopyService,
+  type FootageReplacementSave, type YouTubePresentationSave, type ProjectQuoteTemplates, type HistoryAuthorNames, type ResearchAuthorizedReadPort, SubtitleCopyService,
   PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
@@ -82,6 +82,8 @@ export interface QaHostInfrastructure {
   problemReports?: ProblemReportConfig;
   /** Trusted, already-validated quote registry; absent means legacy EV24 only. */
   quoteTemplates?: ProjectQuoteTemplates;
+  /** Optional verified, project-scoped Timeline author names; absent uses neutral history labels. */
+  historyAuthorNames?: HistoryAuthorNames;
   /** Explicit private project asset root, outside both checkout trees. */
   countdownRoot?: string;
 }
@@ -199,7 +201,7 @@ export async function startQaServer(
       }
     }
     const countdownStore = new CountdownStore(countdownRoot, checkoutRoots);
-    const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates, countdownStore);
+    const documents = new ProjectDocumentService(pool, auth, infrastructure.quoteTemplates, countdownStore, infrastructure.historyAuthorNames);
     const countdown = createCountdownAuthoringHandler(auth, identity, documents, countdownStore);
     const agents = new ProjectAgentAuthenticationService(pool, auth);
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,
