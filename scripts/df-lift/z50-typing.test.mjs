@@ -354,16 +354,13 @@ test("rapid-writing seed observes the actual held route and drains it before rem
   const caret = { rowId: "row", offset: 4 };
   const install = s.page.route;
   s.page.route = async (...args) => { await install(...args); s.calls.push("route"); };
-  let ready = false;
-  s.page.waitForTimeout = async () => { ready = true; };
-  s.page.evaluate = async (_check, target) => {
+  s.page.waitForFunction = async (_check, target) => {
     assert.deepEqual(target, caret);
     s.calls.push("caret");
-    return ready;
   };
   assert.equal(await typeDuringHeldSplit(s.page, { caret }), true);
   await s.finished();
-  assert.deepEqual(s.calls, ["route", "caret", "caret", "Tab", "q", "continue", "unroute"]);
+  assert.deepEqual(s.calls, ["route", "caret", "Tab", "q", "continue", "unroute"]);
 });
 
 test("rapid-writing seed releases and drains the held route even when typing fails", async () => {

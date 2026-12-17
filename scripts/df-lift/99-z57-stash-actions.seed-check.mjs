@@ -310,12 +310,6 @@ async function runSavedActions({ next, page, origin, saved: seed }, size) {
     const typedHead = await fixture(page, `/authoring/projects/${copyId}/document`);
     assert.equal(typedHead.document.activeDraft.blocks.find(block => block.id === row.id).text, row.text + " ahoy again");
     assert.ok(await prose.evaluate(el => el === document.activeElement));
-    // Finish scrolling and actionability checks before recording the trigger.
-    // A resize replaces the Stash panel and dismisses its menus.
-    await liveTrigger.click({ trial: true });
-    await next.evaluate(() => new Promise(resolve =>
-      globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(() => resolve()))));
-    assert.ok(await prose.evaluate(el => el === document.activeElement));
     await liveTrigger.evaluate(el => { globalThis.z57PriorTrigger = el; });
     await liveTrigger.click();
     const liveMenu = next.locator(`[data-smenu="${otherId}"]`);
