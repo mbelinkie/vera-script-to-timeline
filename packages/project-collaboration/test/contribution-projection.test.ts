@@ -121,7 +121,9 @@ describe("trusted contribution projection", () => {
     const after = words(["x", "go"], ["y", "go"]);
     const result = project([event(1, "Dana", "row", "modified", { fields: ["text"], beforeText: before, afterText: after })],
       [target("row", script(), { text: after })]);
-    expect(result.visibleReferences.map(ref => ref.parts.map(part => [part.part, part.state]))).toEqual([[["word:y", "current"]]]);
+    // One addition is known, but either copy could have been prepended.
+    expect(result.visibleReferences.map(ref => ref.parts.map(part => [part.part, part.state, part.interval])))
+      .toEqual([[["word:y", "unknown", null]]]);
   });
 
   it("keeps a located text-field part when a text edit leaves every word token unchanged", () => {

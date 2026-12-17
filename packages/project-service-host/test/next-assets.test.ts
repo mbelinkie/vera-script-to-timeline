@@ -55,6 +55,21 @@ it("serves the independent shell, module, CSS and the bundled Inter faces withou
   expect(upstream).not.toHaveBeenCalled();
 });
 
+it("serves the DF-53 planner and its existing shared pure helpers through same-origin asset routes", async () => {
+  const path = "/next/z53-card-drag-model.js";
+  const response = await get(path);
+  expect(response?.status).toBe(200);
+  const source = await response?.text();
+  for (const helper of ["../visual-only-actions.js", "../visual-selection.js"]) {
+    expect(source).toContain('from "' + helper + '"');
+    const url = new URL(helper, origin + path);
+    const asset = await get(url.pathname);
+    expect(asset?.status).toBe(200);
+    expect(asset?.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    expect(asset?.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+  }
+});
+
 it("refuses missing, nonpublic, encoded, nested and non-GET assets", async () => {
   for (const path of ["/next/missing.js", "/next/index.html", "/next/read-project.d.ts", "/next/app.js.map",
     "/next/.hidden.js", "/next/nested/app.js", "/next/%2e%2e%2fapp.js", "/next/..%5capp.js",

@@ -17,7 +17,7 @@ const capture = "@vera/public-page-capture";
 const browserFiles = {
   [host]: [
     "account.browser", "clip-breaker.browser", "collaboration-authoring.browser",
-    "collaboration-card-reorder.browser", "collaboration-sorting.browser", "comments-authoring.browser",
+    "collaboration-card-reorder.browser", "countdown-settings.browser", "collaboration-sorting.browser", "comments-authoring.browser",
     "history-authoring.browser", "history-m3.browser", "history-restore.browser", "live-authoring.browser",
     "research-still-panel.browser", "youtube-timeline.browser", "youtube-viewport.browser",
     "collaboration-panel", "comments-composer", "comments-panel", "contributions-annotations",

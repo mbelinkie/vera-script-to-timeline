@@ -73,6 +73,17 @@ export class ResearchStandin {
     this.audioDirectory = audioDirectory;
     this.users = new Map();
     this.projects = new Map();
+    this.quotePictures = new Map();
+  }
+
+  // Test-only retained source picture, owned by a real seeded catalog source.
+  keepQuotePicture(projectId, sourceId, bytes, unavailable = false) {
+    if (!this.projects.get(projectId)?.sources.has(sourceId)) throw Error("Unknown quote picture source");
+    const { width, height } = pngSize(bytes);
+    const asset = () => ({ versionId: randomUUID(), sha256: sha256(bytes), byteCount: bytes.length,
+      mimeType: "image/png", width, height });
+    this.quotePictures.set(projectId + "/" + sourceId, { bytes, unavailable,
+      manifest: { revisionId: randomUUID(), assets: { original: asset(), thumbnail: asset() } } });
   }
 
   user(request) {
@@ -145,6 +156,16 @@ export class ResearchStandin {
     if (kind === "clips") {
       if (!id) return { status: 200, body: [...project.clips.values()].reverse() };
       return project.clips.has(id) ? { status: 200, body: project.clips.get(id) } : notFound("Clip not found.");
+    }
+    if (kind === "library-reference-pictures" && request.method === "GET" && id === "source" && sub) {
+      const picture = this.quotePictures.get(project.id + "/" + sub);
+      if (!picture) return notFound("Reference picture not found.");
+      // A retained image the current reader cannot access, not a nonexistent image.
+      // The real client collapses ordinary 404/503 to absence.
+      if (picture.unavailable) return { status: 403, body: { error: { code: "forbidden", message: "Picture unavailable." } } };
+      if (!leaf) return { status: 200, body: picture.manifest };
+      if (leaf === "original" || leaf === "thumbnail") return { status: 200, type: "image/png", bytes: picture.bytes };
+      return notFound("Reference picture asset not found.");
     }
     if (kind === "sources" && request.method === "POST") {
       const { idempotencyKey, ...input } = json();

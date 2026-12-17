@@ -1,12 +1,14 @@
+import { sameCommentAnchor } from "../comments-composer.js";
 // DF-58 (#1165): the saved comments behind Z58, and a reply through the
 // existing comment operations (comments-client.js, authoring-v2-comments).
 import { createCommentsClient } from "../comments-client.js";
 import { matchingCommentView, readCommentReply } from "./z22-data.js";
-import { commentPanelView } from "./z45-comments-model.js";
-import { openableThreads, replyRequest } from "./z58-discussion-model.js";
+import { commentPanelView, commentTargets } from "./z45-comments-model.js";
+import { replyRequest, statusRequest, createRequest } from "./z58-discussion-model.js";
 
 function discussions(view, head) {
-  return matchingCommentView(view, head) ? { view, openable: openableThreads(view, head) } : null;
+  const targets = commentTargets(view, head);
+  return targets ? { view, openable: new Set(targets.map(({thread}) => thread.id)) } : null;
 }
 
 /** The same single comments read Z22 and Z45 use; only an account session reads comments. */
@@ -75,4 +77,104 @@ export async function postReply(saved, threadId, draft, { request = fetch, makeI
     return { posted: false, retry: input, ...refreshed };
   }
   return submit(body, true);
+}
+
+export function acceptsMutationReceipt(receipt, projectId, input) {
+  return Number.isSafeInteger(input?.expectedCommentRevision) && input.expectedCommentRevision >= 0 &&
+    input.expectedCommentRevision < Number.MAX_SAFE_INTEGER && receipt?.projectId === projectId &&
+    receipt.clientMutationId === input.clientMutationId && receipt.commentRevision === input.expectedCommentRevision + 1 &&
+    typeof receipt.duplicateDelivery === "boolean" && typeof receipt.digest === "string" && /^sha256:[0-9a-f]{64}$/u.test(receipt.digest);
+}
+
+/** Status receipts prove the action, not the current status. Never synthesize
+ * history or infer a successful mutation from another actor's matching state. */
+export async function postStatus(saved, threadId, kind, {makeId, retry} = {}) {
+  const current = saved.commentDiscussions;
+  const cap = saved.commentAccount;
+  const projectId = saved.head.projectId;
+  if (!cap?.canStatus || cap.projectId !== projectId || !current?.openable.has(threadId) ||
+      current.confirmed?.length) return {changed: false};
+  const body = retry ?? statusRequest(current.view, threadId, kind, makeId);
+  if (!body || body.operation.threadId !== threadId || body.operation.kind !== kind) return {changed: false};
+  let receipt, conflict;
+  try { receipt = await cap.status(body); }
+  catch (error) {
+    if (!cap.active || error?.status === 401 || error?.status === 403) return {changed: false, denied: true};
+    if (error?.status !== 409 || error.body?.error !== "version_conflict" ||
+        !Number.isSafeInteger(error.body.currentCommentRevision) ||
+        error.body.currentCommentRevision <= body.expectedCommentRevision) return {changed: false, retry: body};
+    conflict = error.body.currentCommentRevision;
+  }
+  const committed = acceptsMutationReceipt(receipt, projectId, body);
+  if (!committed && conflict === undefined) return {changed: false, retry: body};
+  const view = await cap.read().catch(() => null);
+  if (!cap.active) return {changed: false, denied: true};
+  const next = discussions(view, saved.head);
+  if (!next?.openable.has(threadId) || view.commentRevision < Math.max(
+    current.view.commentRevision, current.confirmedRevision ?? 0, conflict ?? receipt.commentRevision)) {
+    return committed ? {changed: true, refreshRequired: true} : {changed: false, refreshRequired: true};
+  }
+  // At the exact committed revision, an opposite status means an inconsistent
+  // read. At a later revision another actor may legitimately have toggled it.
+  if (committed && view.commentRevision === receipt.commentRevision &&
+      view.threads.find(t => t.id === threadId).resolved !== (kind === "resolve")) {
+    return {changed: true, refreshRequired: true};
+  }
+  // An explicit CAS rejection is known not to have committed. Refresh and let
+  // the user choose again rather than automatically changing a newer thread.
+  return {changed: committed, view, discussions: next, panelView: commentPanelView(view, saved.head)};
+}
+
+
+// A create has its own immutable capture and mutation identity. Never retry a
+// rejected stale anchor on a new document or invent a successful thread.
+export async function postCreate(saved, capture, draft, {makeId, retry} = {}) {
+  const current = saved.commentDiscussions, cap = saved.commentAccount;
+  if (!cap?.active || cap.projectId !== saved.head.projectId || !current || current.confirmed?.length) return {posted:false};
+  const active = view => commentTargets(view,saved.head)?.find(({thread,attached}) =>
+    attached && !thread.resolved && sameCommentAnchor(thread.attachment.anchor,capture?.anchor));
+  const duplicate = !retry && active(current.view);
+  if (duplicate) return {posted:false, duplicateThreadId:duplicate.thread.id};
+  const body = retry ?? createRequest(current.view, capture, draft, makeId);
+  if (!body || body.operation.kind !== "create" ||
+      !sameCommentAnchor(body.operation.anchor,capture?.anchor) ||
+      body.operation.anchorCapture?.projectId !== cap.projectId ||
+      body.operation.anchorCapture.documentRevision !== saved.head.revision) return {posted:false};
+  let receipt, conflict;
+  try { receipt = await cap.create(body); }
+  catch (error) {
+    if (!cap.active || [401,403].includes(error?.status)) return {posted:false, denied:true};
+    if (error?.status === 409 && error.body?.error === "version_conflict" &&
+        Number.isSafeInteger(error.body.currentCommentRevision) &&
+        error.body.currentCommentRevision > body.expectedCommentRevision) conflict = error.body.currentCommentRevision;
+    else if (error?.status === 409 && error.body?.commentAnchor === "selection_changed") return {posted:false, stale:true};
+    else if ([400,409,422].includes(error?.status)) return {posted:false, refreshRequired:true};
+    else return {posted:false, retry:body};
+  }
+  const committed = acceptsMutationReceipt(receipt, cap.projectId, body);
+  if (!committed && !Number.isSafeInteger(conflict)) return {posted:false,retry:body};
+  const view = await cap.read().catch(() => null);
+  const minimumRevision = Math.max(current.view.commentRevision, conflict ?? receipt.commentRevision);
+  // A document replacement also advances the comment CAS revision. That
+  // rejection precedes the server's anchor check. A verified newer basis
+  // invalidates the frozen selection, but must never be applied to old rows.
+  if (!committed && cap.active &&
+      view?.documentRevision > saved.head.revision && view.commentRevision >= minimumRevision &&
+      matchingCommentView(view, {projectId:cap.projectId, revision:view.documentRevision})) {
+    return {posted:false, stale:true, refreshRequired:true};
+  }
+  const next = discussions(view, saved.head);
+  if (!cap.active || !next || view.commentRevision < minimumRevision)
+    return {posted:committed, refreshRequired:true};
+  const thread = view.threads.find(t => t.id === body.operation.threadId);
+  if (committed && (!thread || !next.openable.has(thread.id) ||
+      !commentTargets(view,saved.head)?.find(t => t.thread.id === thread.id)?.attached ||
+      thread.attachment.quotedText !== capture.liveText.quote ||
+      messageIn(view,body.operation)?.body !== body.operation.body ||
+      !sameCommentAnchor(thread.attachment.anchor,body.operation.anchor)))
+    return {posted:true, refreshRequired:true};
+  const existing = !committed && active(view);
+  return {posted:committed, threadId:committed ? thread.id : undefined,
+    duplicateThreadId:existing ? existing.thread.id : undefined, view, discussions:next,
+    panelView:commentPanelView(view,saved.head)};
 }
