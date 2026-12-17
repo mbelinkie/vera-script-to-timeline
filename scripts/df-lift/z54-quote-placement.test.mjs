@@ -74,6 +74,23 @@ test("prepared insertion must carry the exact quote provenance immediately befor
   assert.equal(matchesQuoteDestination(model,placement,{...row,tokens:[...row.tokens,inserted]},event),false);
   assert.equal(matchesQuoteDestination(model,placement,{...prepared,tokens:prepared.tokens.map(t=>
     t.id===inserted.id?{...t,researchQuoteProvenance:{...inserted.researchQuoteProvenance,useId:id(99)}}:t)},event),false);
+  // A valid destination and new provenance alone cannot authorize dropping,
+  // replacing or re-identifying existing words outside the inserted range.
+  for (const tokens of [prepared.tokens.slice(1),
+    prepared.tokens.map(t => t.id === id(10) ? {...t, value:"Changed"} : t),
+    prepared.tokens.map(t => t.id === id(10) ? {...t, id:id(99)} : t),
+    prepared.tokens.map(t => t.id === id(10) ? {...t, spoken:false} : t)]) {
+    assert.equal(matchesQuoteDestination(model,placement,{...prepared,tokens},event),false);
+  }
+});
+
+test("prepared attachment retains the whole original narration token sequence", async () => {
+  const { matchesQuoteDestination } = await import("../../packages/project-service-host/browser/next/z54-quote-placement-model.js");
+  const placement = resolveQuoteTarget(model,captureQuoteTarget(model,at(1,10)));
+  const event = { timing: { start: { anchor: { tokenId: id(10) } }, end: { anchor: { tokenId: id(11) } } } };
+  assert.equal(matchesQuoteDestination(model,placement,row,event),true);
+  const changed = {...row,tokens:row.tokens.map(t => t.id === id(12) ? {...t,id:id(99)} : t)};
+  assert.equal(matchesQuoteDestination(model,placement,changed,event),false);
 });
 
 test("prepared gap placement must split the exact captured adjacency in its original section", async () => {

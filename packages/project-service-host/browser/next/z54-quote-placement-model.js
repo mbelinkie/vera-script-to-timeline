@@ -83,10 +83,13 @@ export function matchesQuoteDestination(model, placement, row, event, prepared) 
   const words = row.tokens.filter(token => token.spoken !== false);
   const start = words.findIndex(token => token.id === first), end = words.findIndex(token => token.id === last);
   if (start < 0 || end < start) return false;
+  const prior = model.activeDraft.blocks.find(block => block.id === placement.rowId);
+  const sameOriginalTokens = tokens => Array.isArray(prior?.tokens) && tokens.length === prior.tokens.length &&
+    tokens.every((token, i) => token.id === prior.tokens[i].id && token.value === prior.tokens[i].value &&
+      (token.spoken !== false) === (prior.tokens[i].spoken !== false));
   if (placement.kind === "selected_words") {
-    const prior = model.activeDraft.blocks.find(block => block.id === placement.rowId);
     return row.id === placement.rowId && row.text === prior?.text &&
-      first === placement.startTokenId && last === placement.endTokenId;
+      first === placement.startTokenId && last === placement.endTokenId && sameOriginalTokens(row.tokens);
   }
   const box = event.quoteBox;
   if (!words.slice(start, end + 1).every(token => {
@@ -104,5 +107,13 @@ export function matchesQuoteDestination(model, placement, row, event, prepared) 
       gaps.some(gap => sameGap(gap, { sectionId, afterRowId, beforeRowId: row.id })) &&
       gaps.some(gap => sameGap(gap, { sectionId, afterRowId: row.id, beforeRowId }));
   }
-  return row.id === placement.rowId && (words[end + 1]?.id ?? null) === placement.beforeTokenId;
+  // The host inserts a distinct contiguous run. Existing narration (including
+  // direction tokens) must remain in order, with no reused token identities.
+  const firstIndex = row.tokens.indexOf(words[start]), lastIndex = row.tokens.indexOf(words[end]);
+  const inserted = row.tokens.slice(firstIndex, lastIndex + 1);
+  const originalIds = new Set(prior?.tokens?.map(token => token.id));
+  return row.id === placement.rowId && (words[end + 1]?.id ?? null) === placement.beforeTokenId &&
+    inserted.every(token => token.spoken !== false && !originalIds.has(token.id)) &&
+    new Set(inserted.map(token => token.id)).size === inserted.length &&
+    sameOriginalTokens([...row.tokens.slice(0, firstIndex), ...row.tokens.slice(lastIndex + 1)]);
 }

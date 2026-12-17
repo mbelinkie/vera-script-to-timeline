@@ -132,8 +132,10 @@ export default {
       assert.equal(await next.locator(dialog + " [data-q30go]").count(), 0);
       await next.keyboard.press("Escape");
       await next.locator(dialog).waitFor({ state: "detached" });
+      assert.deepEqual(await head(), original, "closing without a destination must not write");
       await openTarget(next, row, q1.itemId, "invalid");
       await next.locator(dialog + " [data-q30cancel]").click();
+      assert.deepEqual(await head(), original, "closing an invalid destination must not write");
       await openTarget(next, row, q1.itemId, "insert");
       await next.locator(dialog + " [data-q30cancel]").click();
       assert.deepEqual(await head(), original);
@@ -142,7 +144,12 @@ export default {
       const inserted = await savedAction(next, head, () => size.width === 1280 ?
         next.locator(dialog + " [data-q30go]").click() : next.keyboard.press("Enter"));
       await next.locator(dialog).waitFor({ state: "detached" });
-      assertPlacement(inserted, q1, { rowId: row.id, beforeId: boundary(row).id });
+      const insertedRow = assertPlacement(inserted, q1, { rowId: row.id, beforeId: boundary(row).id });
+      const priorIds = new Set(row.tokens.map(token => token.id));
+      const addedIds = insertedRow.tokens.filter(token => !priorIds.has(token.id)).map(token => token.id);
+      assert.ok(addedIds.length > 0);
+      assert.deepEqual(insertedRow.tokens.filter(token => priorIds.has(token.id)).map(token => [token.id, token.value]),
+        row.tokens.map(token => [token.id, token.value]), "insertion preserves every original token in order");
       assert.equal((await current(next)).undo.length, 1);
       const undone = await savedAction(next, head, () => next.keyboard.press("ControlOrMeta+z"));
       assert.deepEqual(undone.document, original.document);
@@ -153,6 +160,9 @@ export default {
       await ready(next);
       assert.deepEqual((await next.evaluate(async () => (await import("/next/app.js")).currentProject())).head, redone);
       assert.equal(await next.locator(card(q1.itemId)).getAttribute("data-z42-use-count"), "1");
+      const marks = next.locator(prose(row.id) + " [data-z54-provenance]");
+      assert.deepEqual(await marks.evaluateAll(nodes => nodes.map(node => node.getAttribute("data-w"))), addedIds,
+        "reopened inserted words, and only those words, retain their provenance marks");
       const edited = blocks(redone).find(b => b.id === row.id);
       await openTarget(next, edited, q4.itemId, "attach");
       assert.match(await next.locator(dialog).textContent(), /Need to Find/u);
