@@ -28,3 +28,10 @@
   display: grid; gap: 3px; max-width: 250px; padding: 6px 8px; border: 1px solid #8b929e;
   border-radius: 6px; background: rgb(255 255 255 / 95%); box-shadow: 0 8px 22px rgb(0 0 0 / 22%);
   color: #16181c; font: 500 11.5px/1.35 Inter, sans-serif; }
+
+/* Attribution belongs to saved spoken tokens, independently of the quote box. */
+[data-z54-provenance] {
+  text-decoration: underline dotted #8a6a2a;
+  text-decoration-thickness: 1.5px;
+  text-underline-offset: 2px;
+}

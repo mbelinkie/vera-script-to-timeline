@@ -1,0 +1,197 @@
+/* global document */
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { selectText } from "./select-text.mjs";
+import { waitForAsync } from "./wait-async.mjs";
+import { savedUses } from "./99-z42-quotes.seed-check.mjs";
+
+const dialog = "[data-q30dlg]";
+const list = '[role="list"][aria-label="Quotes"][data-z42-state="available"]';
+const card = id => '[data-z42-card="' + id + '"]';
+const prose = id => '[data-prose="' + id + '"]';
+const ready = page => page.locator(list).waitFor({ state: "attached", timeout: 30_000 });
+const current = page => page.evaluate(async () => (await import("/next/app.js")).currentEdits());
+const blocks = saved => saved.document.activeDraft.blocks;
+const spoken = row => row.tokens.filter(token => token.spoken !== false);
+export const findRow = saved => blocks(saved).find(row => row.type === "narration" && row.state === "active" &&
+  row.text.startsWith("Across the channel") && !row.plainDirection && row.primaryVisualSequence && spoken(row).length > 3 &&
+  spoken(row).some((token, index) => index > 0 && /[.!?][”"’)]*$/u.test(row.text.slice(0, token.startOffset).trimEnd())));
+const boundary = row => spoken(row).find((token, index) => index > 0 && /[.!?][”"’)]*$/u.test(row.text.slice(0, token.startOffset).trimEnd()));
+
+async function fixture(page, pathname, method = "GET", body) {
+  const result = await page.evaluate(async ({ pathname, method, body }) => {
+    const headers = { "X-VERA-Authoring": "1",
+      "X-VERA-Session": globalThis.localStorage.getItem("vera.authoring.sessionProof") ?? "" };
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const response = await globalThis.fetch(pathname, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: response.status, body: await response.json() };
+  }, { pathname, method, body });
+  assert.ok(result.status >= 200 && result.status < 300, method + " " + pathname + ": " + result.status + " " + JSON.stringify(result.body));
+  return result.body;
+}
+
+export async function openTarget(page, row, quoteId, kind, wholeSentence = false) {
+  await ready(page);
+  const place = page.locator(card(quoteId) + " [data-q30place]");
+  await place.scrollIntoViewIfNeeded();
+  const start = kind === "attach" ? spoken(row)[0].startOffset : kind === "invalid" ? spoken(row).find(t => t.value.length > 2).startOffset + 1 : boundary(row).startOffset;
+  const end = kind === "attach" ? (wholeSentence ? spoken(row)[spoken(row).indexOf(boundary(row)) - 1] : spoken(row)[2]).endOffset : start;
+  await selectText(page, page.locator(prose(row.id)), start, end);
+  await place.click();
+  await page.locator(dialog).waitFor();
+  if (kind === "invalid") {
+    assert.equal(await page.locator(dialog + " [data-q30go]").count(), 0);
+  } else {
+    assert.equal(await page.locator(dialog + " [data-q30go]").textContent(), kind === "attach" ? "Attach quote" : "Insert quote");
+    assert.equal(await page.locator("[data-cmt-selbar]").count(), 0);
+    assert.ok(await page.locator(kind === "attach" ? "[data-z54-range]" : "[data-z54-caret]").count());
+  }
+}
+
+async function savedAction(next, head, run) {
+  const before = await head();
+  await run();
+  await waitForAsync(next, async revision => {
+    const state = (await import("/next/app.js")).currentEdits();
+    if (state?.message) throw Error(state.message);
+    return state?.save === "saved" && state.revision > revision;
+  }, before.revision, { timeout: 30_000 });
+  return head();
+}
+
+function assertPlacement(saved, quote, { rowId, first, last, beforeId, unchanged, missing = false } = {}) {
+  const matches = blocks(saved).flatMap(row => (row.overlayEvents ?? []).filter(event =>
+    event.quoteBox?.researchQuoteId === quote.itemId).map(event => ({ row, event })));
+  assert.equal(matches.length, 1);
+  const { row, event } = matches[0], box = event.quoteBox;
+  if (rowId) assert.equal(row.id, rowId);
+  assert.equal(box.researchProjectId, quote.researchProjectId);
+  assert.equal(box.researchSourceId, quote.sourceId);
+  assert.equal(box.researchQuoteVersion, quote.itemVersion);
+  for (const name of ["speakerName", "speakerTitle", "citationText", "italicSpan"]) {
+    const empty = name.startsWith("speaker") ? "" : null;
+    assert.deepEqual(box[name] ?? empty, quote[name] ?? empty, name);
+  }
+  assert.equal(box.displayText, quote.displayText);
+  assert.ok(box.researchQuoteUseId);
+  const background = row.primaryVisualSequence.slots.find(slot => slot.payload?.payloadId === box.backgroundPayloadId);
+  assert.ok(background, "saved overlay links to a real background");
+  assert.equal(background.payload.pictureKind, missing ? "unresolved_visual" : "image");
+  const words = spoken(row), a = words.findIndex(t => t.id === event.timing.start.anchor.tokenId),
+    b = words.findIndex(t => t.id === event.timing.end.anchor.tokenId);
+  assert.ok(a >= 0 && b >= a);
+  if (unchanged !== undefined) {
+    assert.equal(row.text, unchanged);
+    assert.equal(words[a].id, first);
+    assert.equal(words[b].id, last);
+  } else {
+    if (beforeId !== undefined) assert.equal(words[b + 1]?.id ?? null, beforeId);
+    const source = /[\[\]]/u.test(quote.displayText) ? quote.text : quote.displayText;
+    const quoted = /^(?:“.*”|".*")$/su.test(source.trim()) ? source.trim() : "“" + source.trim() + "”";
+    assert.equal(row.text.slice(words[a].startOffset, words[b].endOffset), quoted);
+    for (const token of words.slice(a, b + 1)) assert.deepEqual(token.researchQuoteProvenance, {
+      researchProjectId: quote.researchProjectId, researchQuoteId: quote.itemId,
+      researchSourceId: quote.sourceId, useId: box.researchQuoteUseId,
+    });
+  }
+  assert.equal(savedUses(saved, quote), 1);
+  return row;
+}
+
+export default {
+  id: "z54-quote-placement",
+  async afterLoad({ next, report }) {
+    await ready(next);
+    assert.equal(await next.locator(dialog).count(), 0);
+    assert.ok(await next.locator(card(report.research.quotes["Q-0031"].id) + " [data-q30place]").isEnabled());
+  },
+  async afterStates({ next, page, origin, saved: seed, report }) {
+    // Isolated saved copies leave the default seed and other owners unchanged.
+    for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+      const copyId = randomUUID();
+      const copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
+      copy.id = randomUUID();
+      await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
+        clientRequestId: randomUUID(), document: copy });
+      const head = () => fixture(page, "/authoring/projects/" + copyId + "/document");
+      const original = await head();
+      const row = findRow(original);
+      assert.ok(row);
+      await next.setViewportSize(size);
+      await next.goto(origin + "/next/?project=" + copyId);
+      await next.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+      await ready(next);
+      const catalog = await fixture(page, "/authoring/research/" + copyId + "/projects/" + report.research.projectId + "/quotes?offset=0");
+      const quote = key => {
+        const q = catalog.quotes.find(q => q.itemId === report.research.quotes[key].id);
+        assert.ok(q, "authorized quote " + key);
+        return q;
+      };
+      const q1 = quote("Q-0031"), q4 = quote("Q-0034"), q2 = quote("Q-0032");
+      await next.locator(card(q1.itemId) + " [data-q30place]").click();
+      await next.locator(dialog).waitFor();
+      assert.equal(await next.locator(dialog + " [data-q30go]").count(), 0);
+      await next.keyboard.press("Escape");
+      await next.locator(dialog).waitFor({ state: "detached" });
+      await openTarget(next, row, q1.itemId, "invalid");
+      await next.locator(dialog + " [data-q30cancel]").click();
+      await openTarget(next, row, q1.itemId, "insert");
+      await next.locator(dialog + " [data-q30cancel]").click();
+      assert.deepEqual(await head(), original);
+      assert.equal((await current(next)).undo.length, 0);
+      await openTarget(next, row, q1.itemId, "insert");
+      const inserted = await savedAction(next, head, () => size.width === 1280 ?
+        next.locator(dialog + " [data-q30go]").click() : next.keyboard.press("Enter"));
+      await next.locator(dialog).waitFor({ state: "detached" });
+      assertPlacement(inserted, q1, { rowId: row.id, beforeId: boundary(row).id });
+      assert.equal((await current(next)).undo.length, 1);
+      const undone = await savedAction(next, head, () => next.keyboard.press("ControlOrMeta+z"));
+      assert.deepEqual(undone.document, original.document);
+      const redone = await savedAction(next, head, () => next.keyboard.press("ControlOrMeta+Shift+z"));
+      assert.deepEqual(redone.document, inserted.document);
+      await next.reload();
+      await next.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+      await ready(next);
+      assert.deepEqual((await next.evaluate(async () => (await import("/next/app.js")).currentProject())).head, redone);
+      assert.equal(await next.locator(card(q1.itemId)).getAttribute("data-z42-use-count"), "1");
+      const edited = blocks(redone).find(b => b.id === row.id);
+      await openTarget(next, edited, q4.itemId, "attach");
+      assert.match(await next.locator(dialog).textContent(), /Need to Find/u);
+      const attached = await savedAction(next, head, () => next.locator(dialog + " [data-q30go]").click());
+      await next.locator(dialog).waitFor({ state: "detached" });
+      assertPlacement(attached, q4, { rowId: row.id, first: spoken(edited)[0].id,
+        last: spoken(edited)[2].id, unchanged: edited.text, missing: true });
+      await next.reload();
+      await next.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+      await ready(next);
+      assert.deepEqual((await next.evaluate(async () => (await import("/next/app.js")).currentProject())).head, attached);
+      // Drag a different quote to the exact visible row gap. Pointer input, not a direct POST.
+      const source = next.locator(card(q2.itemId) + " [data-q30excerpt]");
+      const band = next.locator('[data-rowband="' + row.id + '"]');
+      await band.scrollIntoViewIfNeeded();
+      await source.scrollIntoViewIfNeeded();
+      const from = await source.boundingBox(), to = await band.boundingBox();
+      assert.ok(from && to);
+      await savedAction(next, head, async () => {
+        await next.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+        await next.mouse.down();
+        try {
+          await next.mouse.move(to.x + 12, to.y + to.height - 2, { steps: 15 });
+          await next.locator("[data-z54-gap]").waitFor();
+        } finally { await next.mouse.up(); }
+      });
+      const gap = await head();
+      const added = assertPlacement(gap, q2, { beforeId: null });
+      assert.equal(blocks(gap).findIndex(b => b.id === added.id), blocks(gap).findIndex(b => b.id === row.id) + 1);
+      await next.reload();
+      await next.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+      assert.deepEqual((await next.evaluate(async () => (await import("/next/app.js")).currentProject())).head, gap);
+      console.log("Z54 saved insertion, attachment, gap, cancellation, Undo/Redo, reopen:", size.width + "x" + size.height);
+    }
+    await next.goto(origin + "/next/?project=" + seed.document.projectId);
+    await next.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+  },
+  async denied({ denied }) {
+    assert.equal(await denied.locator(dialog).count(), 0);
+  },
+};

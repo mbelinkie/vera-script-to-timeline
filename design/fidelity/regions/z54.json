@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s03.dfz-z54-dialog.quote-caret",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "state": "s03.quote-caret",
+      "design": {
+        "selector": "[data-q30dlg]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-q30card=\"Q-0031\"] [data-q30place]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-q30dlg]"
+      },
+      "note": "Native saved narration destination and real authorized Library action; compare at both sizes before any lock."
+    },
+    {
+      "id": "s03.dfz-z54-target-label.quote-caret",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "state": "s03.quote-caret",
+      "design": {
+        "selector": "[data-q30tag]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-q30card=\"Q-0031\"] [data-q30place]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z54-tag]"
+      },
+      "note": "Native saved narration destination and real authorized Library action; compare at both sizes before any lock."
+    },
+    {
+      "id": "s03.dfz-z54-dialog.quote-select",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "state": "s03.quote-select",
+      "design": {
+        "selector": "[data-q30dlg]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-q30card=\"Q-0031\"] [data-q30place]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-q30dlg]"
+      },
+      "note": "Native saved narration destination and real authorized Library action; compare at both sizes before any lock."
+    },
+    {
+      "id": "s03.dfz-z54-target-label.quote-select",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r30",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "state": "s03.quote-select",
+      "design": {
+        "selector": "[data-q30tag]",
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-q30card=\"Q-0031\"] [data-q30place]"
+            }
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-z54-tag]"
+      },
+      "note": "Native saved narration destination and real authorized Library action; compare at both sizes before any lock."
+    }
+  ]
+}
