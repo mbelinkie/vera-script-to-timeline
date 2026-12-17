@@ -273,22 +273,28 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
   dismiss.addEventListener("click", () => edits.dismissTrimReceipt(renderedReceipt));
   openFromNotice.addEventListener("click", () => openEditor());
 
+  let togglePending = false;
   const refresh = () => {
     if (disposed || controller.signal.aborted) return;
     renderReceipt();
     if (!projection) return;
     const matches = matchesPresentationProjection(edits.state(), card, projection) && edits.state().save === "saved";
-    toggle.checked = !!projection.saved?.enabled;
-    toggle.disabled = !matches || !(toggle.checked ? projection.canDisable : projection.canEnable);
-    edit.disabled = !matches || !toggle.checked;
+    // The writer notifies synchronously when its queue becomes busy. Keep
+    // the requested checkbox position while that command is pending, but
+    // never allow it to grant editor or write authority before acknowledgement.
+    if (!togglePending) toggle.checked = !!projection.saved?.enabled;
+    toggle.disabled = togglePending || !matches || !(toggle.checked ? projection.canDisable : projection.canEnable);
+    edit.disabled = togglePending || !matches || !toggle.checked;
     summary.textContent = summaryText(projection) +
       (projection.captureStatus === "ready" ? "" : " · Capture unavailable");
   };
   toggle.addEventListener("change", async () => {
-    if (disposed || controller.signal.aborted || edits.footage !== selection) return;
+    if (disposed || controller.signal.aborted || edits.footage !== selection || togglePending) return;
     const enabled = toggle.checked;
+    togglePending = true;
     toggle.disabled = edit.disabled = true;
     const result = await edits.togglePresentation(card, projection, enabled, focus);
+    togglePending = false;
     if (!disposed && !controller.signal.aborted && !result.ok) { refresh(); summary.textContent = result.message; }
   });
   let disposeEditor;

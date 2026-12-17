@@ -2756,7 +2756,7 @@ describe("browser authoring over the local project service", () => {
         let projectionRequested = false;
         await page.route("**/authoring/research-media", async route => {
           const request = route.request().postDataJSON() as { action?: string; expectedRevision?: number } | null;
-          if (request?.action === "presentation" && (request.expectedRevision ?? 0) > initial.revision) {
+          if (request?.action === "presentation" && request.expectedRevision === initial.revision + 2) {
             projectionRequested = true;
             await heldProjection;
           }
@@ -2772,7 +2772,9 @@ describe("browser authoring over the local project service", () => {
           expect(await preview.isHidden()).toBe(true);
         } finally {
           releaseProjection();
-          await page.unroute("**/authoring/research-media");
+          // Drain the route handler before unregistering it or navigating;
+          // otherwise the released continuation can race route teardown.
+          await page.unrouteAll({ behavior: "wait" });
         }
         expect(row(restored).payload.youtubePresentation).toEqual(row(initial).payload.youtubePresentation);
         const out = await propose("out", 1);
@@ -2832,7 +2834,25 @@ describe("browser authoring over the local project service", () => {
       await assertSaved(0, 1, false);
       expect(await notice.isHidden()).toBe(true);
       await expect.poll(() => toggle.isEnabled()).toBe(true);
-      await toggle.check();
+      let releaseEnable: () => void = () => undefined;
+      const heldEnable = new Promise<void>(resolve => { releaseEnable = resolve; });
+      let enableRequested = false;
+      await page.route("**/authoring/youtube-presentation", async route => {
+        enableRequested = true;
+        await heldEnable;
+        await route.continue();
+      });
+      try {
+        await toggle.check();
+        await expect.poll(() => enableRequested).toBe(true);
+        expect(await toggle.isChecked()).toBe(true);
+        expect(await toggle.isDisabled()).toBe(true);
+        expect(await panel.getByRole("button", { name: "Edit presentation" }).isDisabled()).toBe(true);
+        await assertSaved(0, 1, false);
+      } finally {
+        releaseEnable();
+        await page.unrouteAll({ behavior: "wait" });
+      }
       await assertSaved(0, 1);
       expect(await notice.isHidden()).toBe(true);
       await panel.getByRole("button", { name: "Reset to logged range" }).click();
