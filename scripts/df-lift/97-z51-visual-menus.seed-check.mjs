@@ -240,8 +240,21 @@ async function pickDuringSave(next, row, trigger, head, { dismiss, fail = false 
       await remounted();
       const failed = await state();
       assert.equal(failed.save, "failed");
-      assert.match(failed.message, /Couldn.t save the script/u);
-      assert.equal(await next.locator("#next-status").textContent(), failed.message);
+      assert.equal(failed.message, "Couldn’t save the script. Your unsaved changes are still here.");
+      // DF-61 owns the visible save status. A blur remount clears the generic
+      // project-load message, but must preserve the actionable header status
+      // and the unsaved narration, without replaying the canceled pick.
+      const header = next.locator("#next-z10-header [data-topline1]");
+      const sync = header.locator("[data-sync]");
+      const retry = header.locator("[data-sync-retry]");
+      assert.equal(await sync.textContent(), "Sync failed");
+      assert.equal(await sync.getAttribute("role"), "status");
+      assert.equal(await sync.isVisible(), true);
+      assert.equal(await retry.textContent(), "Try again");
+      assert.equal(await retry.isVisible(), true);
+      assert.equal(await retry.isEnabled(), true);
+      assert.equal(await prose.textContent(), row.text + suffix);
+      assert.deepEqual(failed.document, typed);
       assert.deepEqual(failed.undo, [{ label: "Edit narration" }]);
       assert.equal(deletes.length, 0);
       assert.equal(puts.length, 1, "no implicit retry of the failed PUT");
