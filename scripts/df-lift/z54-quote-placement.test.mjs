@@ -17,7 +17,7 @@ test("only exact sentence boundaries (including whitespace) are insertion target
       expectedRowVersion:3, expectedSequenceVersion:5, beforeTokenId });
   }
   for (const offset of [-1,1,5,6,15,16,17,23]) assert.equal(captureQuoteTarget(model,at(offset)),null);
-  const direction = structuredClone(model);
+  const direction = globalThis.structuredClone(model);
   direction.activeDraft.blocks[0].tokens[2].spoken = false;
   assert.equal(captureQuoteTarget(direction,at(12)),null);
 });
@@ -34,11 +34,11 @@ test("selected words retain exact spoken identities; stale scope, sequence or to
     m => m.activeDraft.blocks[0].state="excluded", m => m.activeDraft.blocks[0].plainDirection=true,
     m => m.activeDraft.blocks[0].text="Changed", m => m.activeDraft.blocks[0].id=id(99),
   ]) {
-    const changed=structuredClone(model); mutate(changed);
+    const changed=globalThis.structuredClone(model); mutate(changed);
     assert.equal(resolveQuoteTarget(changed,snapshot),null);
     assert.equal(resolveQuoteTarget(changed,caret),null);
   }
-  const changed=structuredClone(model);
+  const changed=globalThis.structuredClone(model);
   changed.activeDraft.blocks[0].tokens[0].id=id(98);
   changed.activeDraft.blocks[0].tokens[2].id=id(99);
   assert.equal(resolveQuoteTarget(changed,snapshot),null);
@@ -49,7 +49,7 @@ test("gap targets require exact section and adjacent rows", () => {
   const target={kind:"gap",destination:{sectionId:null,afterRowId:row.id,beforeRowId:null}};
   const snapshot=captureQuoteTarget(model,target);
   assert.deepEqual(resolveQuoteTarget(model,snapshot),target);
-  const changed=structuredClone(model);
+  const changed=globalThis.structuredClone(model);
   changed.activeDraft.blocks.push({...row,id:id(99)});
   assert.equal(resolveQuoteTarget(changed,snapshot),null);
   assert.equal(captureQuoteTarget(model,{...target,destination:{...target.destination,sectionId:id(99)}}),null);
@@ -175,7 +175,7 @@ function domFixture() {
   const click = async node => { fire(node,"click"); await tick(); };
   return { doc, root, prose, cardRoot, button, controller, fire, choose, click, tick, captured, writes,
     get holds(){return holds;}, get closed(){return closed;}, stale(){current=false;}, readOnly(){writable=false;},
-    change(){currentModel=structuredClone(model);currentModel.activeDraft.blocks[0].version++;},
+    change(){currentModel=globalThis.structuredClone(model);currentModel.activeDraft.blocks[0].version++;},
     get listeners(){return listeners.size+viewListeners.size;} };
 }
 

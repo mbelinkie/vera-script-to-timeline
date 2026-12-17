@@ -1,4 +1,3 @@
-/* global document */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { selectText } from "./select-text.mjs";
@@ -86,7 +85,7 @@ function assertPlacement(saved, quote, { rowId, first, last, beforeId, unchanged
     assert.equal(words[b].id, last);
   } else {
     if (beforeId !== undefined) assert.equal(words[b + 1]?.id ?? null, beforeId);
-    const source = /[\[\]]/u.test(quote.displayText) ? quote.text : quote.displayText;
+    const source = (quote.displayText.includes("[") || quote.displayText.includes("]")) ? quote.text : quote.displayText;
     const quoted = /^(?:“.*”|".*")$/su.test(source.trim()) ? source.trim() : "“" + source.trim() + "”";
     assert.equal(row.text.slice(words[a].startOffset, words[b].endOffset), quoted);
     for (const token of words.slice(a, b + 1)) assert.deepEqual(token.researchQuoteProvenance, {

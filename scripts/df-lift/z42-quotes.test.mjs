@@ -1,4 +1,4 @@
-/* global setImmediate */
+/* global setImmediate, Response, AbortController, Headers, URLSearchParams, Blob, setTimeout, clearTimeout, URL */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdir, readFile } from "node:fs/promises";
