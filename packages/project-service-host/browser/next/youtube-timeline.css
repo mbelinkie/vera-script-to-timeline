@@ -110,8 +110,8 @@
   background: repeating-linear-gradient(135deg, #13151a33 0 4px, #13151a55 4px 8px);
   pointer-events: none;
 }
-.youtube-timeline__trim { position: absolute; top: 0; bottom: 0; border-left: 1px dashed var(--ytl-muted); font-size: 10px; pointer-events: none; }
-.youtube-timeline__trim.is-out { transform: translateX(-100%); border-left: 0; border-right: 1px dashed var(--ytl-muted); }
+.youtube-timeline__trim, .youtube-timeline__header-trim { position: absolute; top: 0; bottom: 0; border-left: 1px dashed var(--ytl-muted); font-size: 10px; pointer-events: none; }
+.youtube-timeline__trim.is-out, .youtube-timeline__header-trim.is-out { transform: translateX(-100%); border-left: 0; border-right: 1px dashed var(--ytl-muted); }
 .youtube-timeline__playhead {
   position: absolute;
   top: 0;
@@ -146,3 +146,57 @@
 }
 .youtube-timeline__menu button { text-align: left; }
 .youtube-timeline__menu-reason { max-width: 220px; font-size: 11px; color: var(--ytl-muted); }
+
+/* One scroll coordinate system for words and all lanes. The clock/word strip
+   remains pinned above vertically scrolling rows. */
+.youtube-timeline__pinned {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #202228;
+}
+.youtube-timeline__header-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--ytl-gold);
+  pointer-events: none;
+}
+.youtube-timeline__header-playhead::before {
+  content: "";
+  position: absolute;
+  left: -3px;
+  width: 7px;
+  height: 7px;
+  background: var(--ytl-gold);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+.youtube-timeline__menu { z-index: 3; }
+.youtube-timeline button.youtube-timeline__edge {
+  position: absolute;
+  z-index: 1;
+  width: 15px;
+  height: 14px;
+  padding: 0;
+  line-height: 10px;
+  font-size: 14px;
+  font-weight: bold;
+  transform: translateX(-50%);
+  border: 1px solid #f0c56c;
+  background: #302719;
+  color: #f0c56c;
+  touch-action: none;
+  cursor: ew-resize;
+}
+.youtube-timeline button[aria-disabled="true"] { opacity: .55; cursor: default; }
+.youtube-timeline button.youtube-timeline__edge:focus-visible { z-index: 2; outline-offset: 0; }
+
+.youtube-timeline__scroll { scroll-padding-top: 60px; }
+.youtube-timeline__header-trim { z-index: 1; }
+
+.youtube-timeline__lane[data-kind="highlight"] button.youtube-timeline__item.is-retained {
+  background: #39352e;
+  border-style: dashed;
+  color: var(--ytl-muted);
+}
