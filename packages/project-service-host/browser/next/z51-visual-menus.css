@@ -42,3 +42,14 @@
 #z20-script [data-z32-kind]:has([data-vmore]:is(:hover, :focus-visible))::after {
   display: none;
 }
+
+/* The ordinary menu hint's first baseline is 1px low (#1591). Give its
+   first line 2px more leading and recover that space above the block:
+   subsequent wrapped lines and the menu height keep their original positions.
+   The selected-word Footage shortcut is not an ordinary hint. */
+[data-menu-pop][data-df-lift="z51-menu"]:not([data-z51-selection-menu]) [data-df-lift="z51-menu-item-meta"] [data-df-node="0.0.1"] {
+  margin-top: -2px;
+}
+[data-menu-pop][data-df-lift="z51-menu"]:not([data-z51-selection-menu]) [data-df-lift="z51-menu-item-meta"] [data-df-node="0.0.1"]::first-line {
+  line-height: calc(1.35em + 2px);
+}
