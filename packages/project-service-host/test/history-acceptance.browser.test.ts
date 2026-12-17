@@ -323,20 +323,26 @@ it("#896 Chromium rebuilt account History: three roles, paginated read, reload/r
         // Optional final-phase synthetic interaction evidence, not a seed or a
         // fidelity comparison. Only capture after actual mounted assertions.
         const directory = process.env.VERA_DESIGN_EVIDENCE_DIR;
-        if (directory) {
-          await mkdir(directory, { recursive: true });
-          for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
-            await page.setViewportSize(size);
-            const root = historyRoot(page);
-            await expect.poll(() => root.getAttribute("data-df-variant")).toBe(size.width + "x" + size.height);
-            const bounds = await root.boundingBox();
-            expect(bounds).not.toBeNull();
-            expect(bounds!.x).toBeGreaterThanOrEqual(0);
-            expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(size.width + 1);
-            expect(await root.locator("[data-z62-revision]").count()).toBe(22);
-            await page.screenshot({ path: join(directory, "history-account-" + size.width + "x" + size.height + ".png") });
-          }
+        if (directory) await mkdir(directory, { recursive: true });
+        const close = historyRoot(page).locator("[data-r32hist-close]");
+        await close.focus();
+        for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+          await page.setViewportSize(size);
+          const root = historyRoot(page);
+          await expect.poll(() => root.getAttribute("data-df-variant")).toBe(size.width + "x" + size.height);
+          const bounds = await root.boundingBox();
+          expect(bounds).not.toBeNull();
+          expect(bounds!.x).toBeGreaterThanOrEqual(0);
+          expect(bounds!.y).toBeGreaterThanOrEqual(0);
+          expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(size.width + 1);
+          expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(size.height + 1);
+          expect(await root.locator("[data-z62-revision]").count()).toBe(22);
+          expect(await close.evaluate(node => node === document.activeElement)).toBe(true);
+          if (directory) await page.screenshot({ path: join(directory, "history-account-" + size.width + "x" + size.height + ".png") });
         }
+        await page.keyboard.press("Escape");
+        await historyRoot(page).waitFor({ state: "detached" });
+        expect(new URL(page.url()).searchParams.has("float")).toBe(false);
       }
       if (role === "viewer") {
         await assertDeniedProject(page, h, foreignId);

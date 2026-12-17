@@ -44,6 +44,10 @@ const mixedFiles = {
       expectedTests: 9,
       omitted: ["browser authoring over the local project service (entire suite)"],
     },
+    "history-acceptance.browser": {
+      names: ["#896 authenticated saved History seam: three real roles, exclusive paging and immutable approved checkpoint"],
+      omitted: ["#896 Chromium rebuilt account History: three roles, paginated read, reload/restart and denied access"],
+    },
     "history-compare": {
       names: [
         "saved text comparison matches stable row IDs, uses actual semantic #717 order and compares two checkpoint revisions against one head without mutation",

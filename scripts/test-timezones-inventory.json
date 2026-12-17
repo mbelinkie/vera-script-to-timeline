@@ -215,6 +215,7 @@
       "test/export-authoring.test.ts",
       "test/footage-trim-timing.test.ts",
       "test/highlight-appearance-settings.test.ts",
+      "test/history-acceptance.browser.test.ts",
       "test/history-authoring.browser.test.ts",
       "test/history-compare.test.ts",
       "test/history-m3.browser.test.ts",
