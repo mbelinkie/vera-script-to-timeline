@@ -5212,3 +5212,16 @@ def test_issue1034_export_checks_exact_effect_angle_and_span(
     else:
         with pytest.raises(TransitionRefusal, match=expected_error):
             verify_edge_wipe_otio(document, [plan], 1)
+
+
+def test_fractional_narration_head_trim_requires_matching_source_start() -> None:
+    proof = _fractional_narration_proof(duration_frames=172)
+    event, _, _, _, observations = proof
+    event["sourceRange"]["startFrame"] = 12
+    event["v2Event"]["sourceRange"] = {"startFrame": 12, "endFrame": 184}
+    observations["actual_start"] = 12
+    observations["actual_end"] = 182
+    observations["source_times"]["GetSourceStartTime"] = 12 * 1001 / 24000
+    assert _fractional_source_range_matches(proof)
+    observations["actual_start"] = 0
+    assert not _fractional_source_range_matches(proof)
