@@ -11,7 +11,7 @@ uv run python -m vera_timeline_agent.three_way_compare_cli --inbound \
 ```
 
 The extra `inboundReview.cards` list groups editor decisions. The existing
-comparison stays available for clip-level evidence. Neither command applies edits.
+comparison stays available for clip-level evidence. Both comparisons leave Resolve untouched.
 `inboundReview.offline` lists Resolve item IDs whose local source file was
 missing. An empty list cannot prove all media online. Unreadable paths and
 unsupported media can leave availability unknown. Framing compares only
@@ -57,3 +57,23 @@ framing and covered track order after save, close and reopen. No render is
 needed. The offline tests compare compiler events with the observed edit,
 excluding unanswered blocked changes and checking refreshed narration
 identity separately for Combine.
+
+## Review memory (#1432)
+
+A successful `--reconciled-script` write remembers just the deferred row
+IDs under `~/.local/state/vera/inbound-review/`. The key covers the script,
+VERA project, Resolve project and timeline. Reopening `--inbound` reads the
+last completed review even after a restart. The badge follows a row across
+further edits, including a split passage. It never creates a card on its own.
+A new completed review replaces the list, including with an empty list.
+Previewing answers leaves it alone.
+
+For outbound review, pass the script shown at opening and the latest script
+to `flagNewerScriptRows(cards, openedDocument, latestDocument)`. This returns
+fresh cards with the original selections, IDs and block reasons. The original
+plan stays frozen. The initial card builder also accepts a later document as
+its second argument. In Python, pass `latest_document` to `outbound_cards`.
+Affected cards supply
+`newerRows`, the badge “Newer script version available” and the action
+“Update row”. Continuing uses the frozen version. The caller can refresh
+the indicated rows explicitly. This comparison never runs a timeline update.
