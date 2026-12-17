@@ -255,6 +255,23 @@ function targetLocator(page, target) {
 export async function runStep(page, step, side, viewport) {
   if (step.viewport && step.viewport !== viewport) return "skipped";
   const target = side === "design" ? step.design ?? step.target : step.app === undefined ? step.target : step.app;
+  if (step.action === "pointer-cancel") {
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    return "done";
+  }
+  if (step.action === "pointer-preview") {
+    if (!target) return "unmapped";
+    const source = targetLocator(page, target);
+    await source.scrollIntoViewIfNeeded();
+    const box = await source.boundingBox();
+    if (!box) throw Error("Pointer preview source is not visible");
+    const x = box.x + box.width * step.x, y = box.y + box.height * step.y;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + step.dx, y + step.dy, { steps: 4 });
+    return "done";
+  }
   if (step.action === "press") {
     if (target) await targetLocator(page, target).press(step.key);
     else await page.keyboard.press(step.key);

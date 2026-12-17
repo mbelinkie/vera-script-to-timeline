@@ -1,6 +1,6 @@
-import { setImmediate } from "node:timers";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setImmediate } from "node:timers";
 import { createEdits, mountUndoKeys, mountWritingInput, writingIntent, replayText, inputRange } from "../../packages/project-service-host/browser/next/z50-typing.js";
 
 function writingGate() {
@@ -427,13 +427,13 @@ function setup() {
   let saved = { text: "before" }, settling = Promise.resolve(), refuse = false;
   globalThis.CSS ??= { escape: value => value };
   const prose = { isContentEditable: true, closest: () => prose };
-  const trigger = { closest: () => null, focus() { document.activeElement = trigger; } };
+  const trigger = { closest: () => null, focus(options) { this.focusOptions = options; document.activeElement = trigger; } };
   const document = { activeElement: prose, querySelector: selector => selector === "#trigger" ? trigger : null };
   const draws = [];
   const edits = createEdits({ document, status: {}, remount: async (head, restore) => {
     draws.push(head);
     document.activeElement = null;
-    restore();
+    await restore();
   } });
   edits.attach({
     read: () => ({ document: saved, writable: true, undo: [1], redo: [1] }),
@@ -444,7 +444,8 @@ function setup() {
     },
     settled: () => settling,
     visual: async () => { saved = { text: "visual" }; return { ok: true }; },
-    undo: async () => { saved = { text: "before" }; return { ok: true }; },
+    undo: async () => { saved = { text: "before" }; return { ok: true, focus: { selector: "#trigger" } }; },
+    undoAction: async () => { saved = { text: "before" }; return { ok: true, focus: { selector: "#trigger" } }; },
   });
   return { edits, document, prose, trigger, draws,
     delay() { const gate = deferred(); settling = gate.promise; return gate.resolve; },
@@ -536,12 +537,24 @@ test("explicit Undo or refused typing redraw despite a hold; stale disposal cann
   assert.deepEqual(s.draws, [{ text: "before" }, { text: "before" }]);
 });
 
+test("toast Undo redraw focuses its restored control without scrolling; keyboard Undo keeps navigation", async () => {
+  const s = setup();
+  await s.edits.undoAction(7);
+  assert.equal(s.document.activeElement, s.trigger);
+  assert.deepEqual(s.trigger.focusOptions, { preventScroll: true });
+  await s.edits.undo("keyboard");
+  assert.equal(s.document.activeElement, s.trigger);
+  assert.equal(s.trigger.focusOptions, undefined);
+});
+
 test("Undo key reaches history from the controller's own hidden input but not from other fields", () => {
   const handlers = {};
   const doc = { addEventListener: (name, fn) => { handlers[name] = fn; }, removeEventListener() {}, activeElement: null };
   const calls = [];
-  const sink = { closest: () => ({}) };
-  const other = { closest: () => ({}) };
+  const field = selector => selector === ".yt-editor" ? null : {};
+  const sink = { closest: field };
+  const other = { closest: field };
+  const editor = { closest: () => ({}) };
   const edits = { writable: true, writingTarget: target => target === sink ? {} : null,
     undo: from => calls.push(["undo", from]), redo: () => calls.push(["redo"]) };
   mountUndoKeys(doc, edits);
@@ -550,5 +563,7 @@ test("Undo key reaches history from the controller's own hidden input but not fr
   assert.equal(press(sink), true);
   assert.equal(press(sink, { shiftKey: true }), true);
   assert.equal(press(other), false);
+  // The YouTube presentation editor keeps its own Undo/Redo.
+  assert.equal(press(editor), false);
   assert.deepEqual(calls, [["undo", "keyboard"], ["redo"]]);
 });
