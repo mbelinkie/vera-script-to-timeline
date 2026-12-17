@@ -237,8 +237,8 @@ Each area has one open issue labelled `polish`. Find a region's issue by its id:
 
 | Issue | Regions |
 | --- | --- |
-| #1590 Header | `s03.header-row*`, `s03.dfz-z10*`, `s03.dfz-z11*`, `s03.project-settings`, `s03.view-settings`, `s03.history`, `s03.build`, `s03.undo-menu`, `s03.dfz-z50-undo*` |
-| #1591 Script page | every other `s03.*` region (script, rows, visual cards, menus, footer, `s03.app-window`) |
+| #1590 Header | `s03.header-row*`, `s03.dfz-z10*`, `s03.project-settings`, `s03.view-settings`, `s03.history`, `s03.build`, `s03.undo-menu`, `s03.dfz-z50-undo*` |
+| #1591 Script page | `s03.dfz-z11*`, every other `s03.*` region (script, rows, visual cards, menus, footer, `s03.app-window`) |
 | #1592 Library | `s03.library`, `s03.dfz-z40*` to `s03.dfz-z43*` |
 | #1593 Stash and Extras | `s03.stash`, `s03.dfz-z44*`, `tl1107.*` |
 | #1594 Comments | `s03.comments`, `s03.dfz-z45*`, `s03.dfz-z58*` |
