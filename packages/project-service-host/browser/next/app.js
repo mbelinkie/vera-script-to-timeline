@@ -84,6 +84,7 @@ async function start() {
     }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
       const writer = scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
+        libraryCatalog: () => (savedProject ?? project).libraryFootage,
         onChange: state => {
           frame.dataset.revision = String(state.revision);
           frame.dataset.save = state.save;

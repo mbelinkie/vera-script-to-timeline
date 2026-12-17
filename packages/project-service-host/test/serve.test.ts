@@ -2956,6 +2956,44 @@ process.stdin.on("end", () => {
     expect(h.projects).not.toHaveBeenCalled();
   });
 
+  it("reauthorizes each DF-53 waiting drop and refuses stale row or revoked catalog without a document write", async () => {
+    const h = await researchBrowserRequests();
+    const f = insertionFixture();
+    const placement = { kind: "unattached", rowId: f.first.id, expectedRowVersion: f.first.version,
+      expectedSequenceVersion: f.first.primaryVisualSequence!.version };
+    const post = (body: unknown) => h.read("research-insert", { method: "POST", body });
+    const original = structuredClone(f.document);
+    const response = await post({ ...f.common, placement });
+    expect(response.status).toBe(200);
+    const first = await response.json() as CommandResult;
+    expect(first.ok, JSON.stringify(first.diagnostics)).toBe(true);
+    const row = first.document.activeDraft.blocks[0] as NarrationBlockV2;
+    expect(row.tokens).toEqual(f.first.tokens);
+    expect(row.primaryVisualSequence!.slots).toEqual(f.first.primaryVisualSequence!.slots);
+    expect(row.unattachedVisuals).toHaveLength(1);
+    expect(row.unattachedVisuals![0]!.payload).toMatchObject({ researchClip: {
+      researchProjectId: RESEARCH_PROJECT, clipId: RESEARCH_CLIP, clipVersion: f.common.clipVersion,
+    } });
+    const next = { ...f.common, document: first.document, expectedDocumentRevision: first.document.rowEditRevision };
+    const stale = await (await post({ ...next, placement })).json() as CommandResult;
+    expect(stale.ok).toBe(false);
+    expect(stale.document).toEqual(first.document);
+    const current = { ...placement, expectedRowVersion: row.version,
+      expectedSequenceVersion: row.primaryVisualSequence!.version };
+    h.fake.state.visible = false;
+    expect((await post({ ...next, placement: current })).status).toBe(403);
+    h.fake.state.visible = true;
+    const repeated = await (await post({ ...next, placement: current })).json() as CommandResult;
+    expect(repeated.ok, JSON.stringify(repeated.diagnostics)).toBe(true);
+    const uses = (repeated.document.activeDraft.blocks[0] as NarrationBlockV2).unattachedVisuals!;
+    expect(uses).toHaveLength(2);
+    expect(uses[0]).toEqual(row.unattachedVisuals![0]);
+    expect(uses[1]!.slotId).not.toBe(uses[0]!.slotId);
+    expect(f.document).toEqual(original);
+    expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(4);
+    expect(h.projects).not.toHaveBeenCalled();
+  });
+
   it("refuses forged source, stale version, wrong project and unsafe browser/session without Research read", async () => {
     const h = await researchBrowserRequests();
     const f = insertionFixture();

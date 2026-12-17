@@ -1,4 +1,4 @@
-/* global document, getComputedStyle, DataTransfer, Event, InputEvent, StaticRange, CompositionEvent */
+/* global document, getComputedStyle, DataTransfer, InputEvent, StaticRange, CompositionEvent */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -63,9 +63,9 @@ const caretAt = (next, rowId, offset) => next.evaluate(async ([rowId, offset]) =
 const focusedRow = next => next.evaluate(() => document.activeElement?.getAttribute("data-prose"));
 const rowIds = head => head.document.activeDraft.blocks.map(block => block.id);
 
-async function drainSplitRoutes(next, pattern, delaySplit, handlers) {
+async function drainHeldRoutes(next, pattern, handler, handlers) {
   const results = await Promise.allSettled(handlers);
-  await next.unroute(pattern, delaySplit);
+  await next.unroute(pattern, handler);
   const failed = results.find(result => result.status === "rejected");
   if (failed) throw failed.reason;
 }
@@ -118,7 +118,7 @@ export async function typeDuringHeldSplit(next, { caret, timeoutMs = 30_000 } = 
     release();
     // Do not let unroute take over a route whose continuation is still pending.
     // Drain even if a handler fails, and never suppress its error.
-    await drainSplitRoutes(next, pattern, delaySplit, handlers);
+    await drainHeldRoutes(next, pattern, delaySplit, handlers);
   }
 }
 
@@ -231,7 +231,7 @@ async function rapidComposition(next, page, copyId, row, original) {
   } finally {
     release();
     // Let every held continuation finish before the route is removed.
-    await drainSplitRoutes(next, pattern, delaySplit, handlers);
+    await drainHeldRoutes(next, pattern, delaySplit, handlers);
   }
   const suffix = row.text.slice(at);
   await next.waitForFunction(({ index, suffix }) => {
@@ -379,7 +379,7 @@ async function saveIntegrity(next, page, origin, copyId) {
     await probe.keyboard.insertText(" stale");
     await probe.waitForFunction(() => globalThis.z50Edits()?.save === "conflict");
     assert.equal(await probe.evaluate(() => globalThis.z50Edits().writable), false);
-    assert.equal(await probe.evaluate(() => !globalThis.dispatchEvent(new Event("beforeunload", { cancelable: true }))), true);
+    assert.equal(await probe.evaluate(() => !globalThis.dispatchEvent(new globalThis.Event("beforeunload", { cancelable: true }))), true);
     await probe.keyboard.insertText(" refused");
     await probe.keyboard.press("ControlOrMeta+z");
     await probe.keyboard.press("ControlOrMeta+Shift+z");
@@ -474,7 +474,7 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
   const row = original.document.activeDraft.blocks.find(block => block.type === "narration" &&
     !block.plainDirection && block.text.length > 20);
   assert.ok(row);
-  const text = row.text + " syncprobe";
+  let text = row.text + " syncprobe";
   await next.setViewportSize(size);
   await next.goto(origin + "/next/?project=" + copyId);
   await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
@@ -483,26 +483,15 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
   const prose = next.locator(`[data-prose="${row.id}"]`);
   const target = origin + "/authoring/projects/" + copyId + "/document";
   const attempts = [];
-  const first = Promise.withResolvers(), second = Promise.withResolvers();
-  const entered = [Promise.withResolvers(), Promise.withResolvers(), Promise.withResolvers()];
+  const gates = Array.from({ length: 3 }, () => Promise.withResolvers());
+  const entered = Array.from({ length: 4 }, () => Promise.withResolvers());
   const handler = async route => {
     if (route.request().method() !== "PUT") return route.continue();
     const index = attempts.push(route.request().postDataJSON()) - 1;
-    if (index === 0) {
-      entered[0].resolve();
-      await first.promise;
-      return route.fulfill({ status: 503, contentType: "application/json", body: "{}" });
-    }
-    if (index === 1) {
-      // DF-50 retries once on its own; fail that too so the failure stays on screen.
-      entered[1].resolve();
-      return route.fulfill({ status: 503, contentType: "application/json", body: "{}" });
-    }
-    if (index === 2) {
-      entered[2].resolve();
-      await second.promise;
-    }
-    if (index > 2) return route.abort();
+    if (index < entered.length) entered[index].resolve();
+    if (index < gates.length) await gates[index].promise;
+    if (index < 2) return route.fulfill({ status: 503, contentType: "application/json", body: "{}" });
+    if (index > 3) return route.abort();
     return route.continue();
   };
   const snapshot = async (save, label, retryCount) => {
@@ -548,35 +537,107 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
     await capture("held");
     // A screenshot alone cannot prove the request was still held.
     await snapshot("saving", "Saving…", 0);
-    first.resolve();
-    await enteredPut(1);
+    gates[0].resolve();
     records.failed = await snapshot("failed", "Sync failed", 1);
     assert.match(records.failed.message, /unsaved changes are still here/i);
     assert.equal(records.failed.revision, original.revision);
     assert.deepEqual(await headOf(page, copyId), original, "failed PUT has not committed");
     assert.equal(await retry.textContent(), "Try again");
     assert.equal(await retry.getAttribute("aria-disabled"), null);
+    // Observe actual DOM transitions, including transient changes between polls.
+    await header.evaluate(el => {
+      const label = el.querySelector("[data-sync] span");
+      const button = el.querySelector("[data-sync-retry]");
+      const status = document.querySelector("#next-status");
+      const changes = [];
+      const observer = new globalThis.MutationObserver(records => changes.push(...records));
+      observer.observe(el, { childList: true, subtree: true });
+      observer.observe(status, { childList: true });
+      globalThis.df61Sticky = { label, button, status, changes, observer };
+    });
     await capture("failed");
+    // Wait for the scheduled retry before typing, proving it works without
+    // another edit. Both edits during the held replay must retain failure.
+    await enteredPut(1);
+    await snapshot("failed", "Sync failed", 1);
+    text += " more";
+    await next.keyboard.insertText(" more");
+    await waitForAsync(next, async ({ rowId, text }) =>
+      (await import("/next/app.js")).currentEdits().document.activeDraft.blocks.find(b => b.id === rowId)?.text === text,
+    { rowId: row.id, text }, { timeout: 8000 });
+    records.automaticHeld = await snapshot("failed", "Sync failed", 1);
+    assert.deepEqual(attempts[1], attempts[0]);
+    text += " again";
+    await next.keyboard.insertText(" again");
+    await waitForAsync(next, async ({ rowId, text }) =>
+      (await import("/next/app.js")).currentEdits().document.activeDraft.blocks.find(b => b.id === rowId)?.text === text,
+    { rowId: row.id, text }, { timeout: 8000 });
+    await snapshot("failed", "Sync failed", 1);
+    const messagesBeforeFailure = await next.evaluate(() => {
+      const { status, observer, changes } = globalThis.df61Sticky;
+      changes.push(...observer.takeRecords());
+      return changes.filter(r => r.target === status).length;
+    });
+    const failedResponse = next.waitForResponse(response => response.url() === target &&
+      response.request().method() === "PUT" && response.status() === 503);
+    gates[1].resolve();
+    await (await failedResponse).finished();
+    // Wait for the failed replay's notification, not just a still-failed label.
+    await next.waitForFunction(before => {
+      const { status, changes } = globalThis.df61Sticky;
+      return changes.filter(r => r.target === status).length > before;
+    }, messagesBeforeFailure);
+    await snapshot("failed", "Sync failed", 1);
+    const sticky = await header.evaluate(el => {
+      const { label, button, status, changes, observer } = globalThis.df61Sticky;
+      changes.push(...observer.takeRecords());
+      observer.disconnect();
+      return { same: el.querySelector("[data-sync-retry]") === button,
+        labels: changes.filter(r => r.target === label).flatMap(r => Array.from(r.addedNodes, n => n.textContent)),
+        messages: changes.filter(r => r.target === status).map(r => Array.from(r.addedNodes, n => n.textContent).join("")),
+        removed: changes.some(r => Array.from(r.removedNodes).some(n => n === button || n.contains?.(button))) };
+    });
+    assert.equal(sticky.same, true);
+    assert.equal(sticky.removed, false);
+    assert.ok(sticky.labels.every(label => label === "Sync failed"), JSON.stringify(sticky));
+    assert.ok(sticky.messages.length && sticky.messages.every(message => message === records.failed.message), JSON.stringify(sticky));
+    records.sticky = sticky;
+    assert.equal(await next.locator("#next-status").innerText(), records.failed.message);
+    assert.deepEqual(await headOf(page, copyId), original);
+    // Native keyboard navigation establishes focus-visible, not merely focus().
     await retry.focus();
-    await retry.press("Enter");
+    await next.keyboard.press("Shift+Tab");
+    await next.keyboard.press("Tab");
+    const ring = await retry.evaluate(button => {
+      const css = getComputedStyle(button);
+      return { focused: button === document.activeElement && button.matches(":focus-visible"),
+        style: css.outlineStyle, width: css.outlineWidth, offset: css.outlineOffset, color: css.outlineColor };
+    });
+    assert.deepEqual(ring, { focused: true, style: "solid", width: "2px", offset: "2px", color: "rgb(196, 155, 80)" });
+    records.ring = ring;
+    await capture("retry-focus");
+    await next.keyboard.press("Enter");
     await enteredPut(2);
     records.retrying = await snapshot("saving", "Saving…", 0);
     assert.equal(await header.locator("[data-sync]").evaluate(status => document.activeElement === status), true,
       "keyboard focus remains at the status during retry");
-    assert.deepEqual(attempts[1], attempts[0], "automatic retry reuses exact mutation ID, expected revision and body");
     assert.deepEqual(attempts[2], attempts[0], "retry reuses exact mutation ID, expected revision and body");
     assert.deepEqual(await headOf(page, copyId), original, "retry still held");
-    second.resolve();
+    gates[2].resolve();
+    await enteredPut(3);
     await settledAs(next, row.id, text);
     records.recovered = await snapshot("saved", "Saved", 0);
     assert.equal(records.recovered.message, "");
     assert.equal(await next.locator("#next-status").innerText(), "");
-    assert.equal(attempts.length, 3);
+    assert.equal(attempts.length, 4);
+    assert.equal(attempts[3].expectedRevision, original.revision + 1);
+    assert.notEqual(attempts[3].clientMutationId, attempts[0].clientMutationId);
+    assert.equal(attempts[3].document.activeDraft.blocks.find(b => b.id === row.id).text, text);
     const head = await headOf(page, copyId);
-    assert.equal(head.revision, original.revision + 1);
+    assert.equal(head.revision, original.revision + 2);
     assert.equal(head.revision, records.recovered.revision);
     assert.equal(head.digest, records.recovered.digest);
-    assert.deepEqual(head.document, attempts[0].document);
+    assert.deepEqual(head.document, attempts[3].document);
     await capture("recovered");
     await next.reload();
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
@@ -590,8 +651,7 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
       JSON.stringify(receipt, null, 2) + "\n");
     console.log("DF-61 verified live recovery:", JSON.stringify(receipt));
   } finally {
-    first.resolve();
-    second.resolve();
+    for (const gate of gates) gate.resolve();
     await next.unroute(target, handler);
     await next.goto(origin + "/next/?project=" + seed.document.projectId);
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
