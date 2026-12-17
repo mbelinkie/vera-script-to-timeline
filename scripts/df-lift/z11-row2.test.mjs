@@ -238,7 +238,8 @@ test("Z11 reads only real panel addresses, not role queries or invalid panel val
     assert.equal(address.hash, "#row");
     const requested = sidebarPanel(address.searchParams);
     assert.equal(requested, tab);
-    assert.equal(row2Selected("viewer", requested), "role-viewer", "URL cannot promote the actual Viewer");
+    assert.equal(row2Selected("viewer", requested), tab === "comments" ? "viewer-comments" : "role-viewer",
+      "URL cannot promote the actual Viewer beyond Comments");
     assert.equal(row2Selected("editor", requested), tab === "library" ? "default" : tab);
   }
 });

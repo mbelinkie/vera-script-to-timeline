@@ -49,10 +49,14 @@ async function assertRow2(page, state, viewport, viewerCounts = null) {
     counts.comments === null ? "—" : String(counts.comments));
   const commentsLabel = counts.comments === null ? "Comments, count unavailable." : "Comments, " + counts.comments + " active.";
   assert.ok((await row.locator("[data-cmt-view-btn]").getAttribute("aria-label")).startsWith(commentsLabel + " "));
+  // Main lets a Viewer with an active comment account open Comments; its other tabs stay inert.
+  const viewerComments = state === "role-viewer" && await page.evaluate(async () =>
+    Boolean((await import("/next/app.js")).currentProject()?.commentAccount?.active));
   for (const [marker, tab] of Object.entries(tabs)) {
     const button = row.locator("[" + marker + "]");
     assert.equal(await button.getAttribute("aria-pressed"), String(tab === openTab(state)));
-    assert.equal(await button.getAttribute("data-z11-tab"), state === "role-viewer" || tab === openTab(state) ? null : tab);
+    const wired = state === "role-viewer" ? viewerComments && tab === "comments" : tab !== openTab(state);
+    assert.equal(await button.getAttribute("data-z11-tab"), wired ? tab : null);
   }
   assert.equal(await row.locator("[data-undo]").count(), state === "role-viewer" ? 0 : 1);
   assert.equal(await row.locator("[data-otosort]").count(), state === "role-viewer" ? 0 : 1);
@@ -204,7 +208,8 @@ async function checkViewer({ browser, viewer, origin, projectId, saved, readSave
         await writeFile(path.join(evidence, region.id + "-" + viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
         console.log("Seeded Z11 regional measurement:", JSON.stringify(result));
         // Forged editing-role/panel addresses cannot mount a different Viewer sidebar.
-        for (const query of ["panel=stash", "panel=comments", "role=producer&panel=stash"]) {
+        // (panel=comments is the Viewer's real Comments address on main, so it is not forged.)
+        for (const query of ["panel=stash", "role=producer&panel=stash"]) {
           await page.goto(address.href + "&" + query);
           await assertViewerReceipt(page, { projectId, saved });
           await traffic.settled();
