@@ -96,11 +96,14 @@ function compare(a: ContributionRecord, b: ContributionRecord): number {
  * position decides. A document record carries the live head it was saved from
  * (liveBasis), so every live operation at or below it came first. Nothing else
  * orders two streams: not a shared token ID or word, nor wall-clock time, nor
- * the stream sort order. A document operation is never proven before a live one.
+ * the stream sort order. A client record can likewise carry its incorporated document revision.
  */
 function before(a: ContributionRecord, b: ContributionRecord): boolean {
   const left = a.sourceCursor, right = b.sourceCursor;
   if (left.stream === right.stream) return left.position < right.position;
+  if (left.stream === "document" && right.stream === "live") {
+    return b.documentBasis !== undefined && left.position <= b.documentBasis;
+  }
   return left.stream === "live" && right.stream === "document" &&
     b.liveBasis !== undefined && left.position <= b.liveBasis;
 }
@@ -125,6 +128,7 @@ interface TokenDiff {
   pairs: { old: Token; next: Token }[];
   removed: Token[];
   added: Token[];
+  ambiguous?: Set<Token>;
 }
 
 /**
@@ -136,7 +140,24 @@ interface TokenDiff {
  * corresponding runs between two ordered anchors, and never when the anchors
  * were reordered. Do not turn a move or a bookkeeping-only rekey into edits.
  */
-function changedTokens(before: ContributionText | null, after: ContributionText | null): TokenDiff {
+function changedTokens(before: ContributionText | null, after: ContributionText | null,
+  rekeys?: [string, string][]): TokenDiff {
+  if (before && after && rekeys?.length) {
+    // Reserve proven successors BEFORE text matching, including identical duplicates.
+    const links = new Map(rekeys);
+    const original = new Map<Token, Token>();
+    const tokens = before.tokens.map(old => {
+      const id = links.get(old.id);
+      if (!id) return old;
+      const alias = { ...old, id };
+      original.set(alias, old);
+      return alias;
+    });
+    const diff = changedTokens({ ...before, tokens }, after);
+    for (const pair of diff.pairs) pair.old = original.get(pair.old) ?? pair.old;
+    diff.removed = diff.removed.map(token => original.get(token) ?? token);
+    return diff;
+  }
   if (before && after && before.value === after.value) {
     // Identical text: every word is unchanged. Only a retained ID (same word
     // under the same ID) pairs; regenerated IDs are never paired by position or
@@ -153,7 +174,7 @@ function changedTokens(before: ContributionText | null, after: ContributionText 
   }
   const old = before?.tokens ?? [];
   const next = after?.tokens ?? [];
-  if (!before || !after) return { pairs: [], removed: old, added: next };
+  if (!before || !after || !old.length || !next.length) return { pairs: [], removed: old, added: next };
   const nextById = new Map(next.map(token => [token.id, token]));
   const pairs: TokenDiff["pairs"] = [];
   const unchangedOld = new Set<Token>(), unchangedNext = new Set<Token>();
@@ -166,6 +187,7 @@ function changedTokens(before: ContributionText | null, after: ContributionText 
       unchangedOld.add(token); unchangedNext.add(match); pairs.push({ old: token, next: match });
     }
   }
+  const ambiguous = new Set<Token>();
   const anchors = old.filter(token => reservedOld.has(token));
   const nextIndex = new Map(next.map((token, index) => [token, index]));
   const anchorIndexes = anchors.map(token => nextIndex.get(nextById.get(token.id)!)!);
@@ -179,6 +201,18 @@ function changedTokens(before: ContributionText | null, after: ContributionText 
     const nextRuns = runs(next, token => reservedNext.has(token));
     for (let run = 0; run < oldRuns.length; run++) {
       const freeOld = oldRuns[run]!, freeNext = nextRuns[run]!;
+      // When one old copy could be either of two fresh equal words we
+      // know the count delta, but cannot name a position for the addition.
+      if (freeOld.length && freeNext.length > 1) {
+        const existing = new Set(freeOld.map(t => tokenValue(before, t)));
+        const seen = new Set<string>(), repeated = new Set<string>();
+        for (const token of freeNext) {
+          const value = tokenValue(after, token);
+          if (existing.has(value) && seen.has(value)) repeated.add(value);
+          seen.add(value);
+        }
+        for (const token of freeNext) if (repeated.has(tokenValue(after, token))) ambiguous.add(token);
+      }
       const match = (a: number, b: number) => {
         unchangedOld.add(freeOld[a]!); unchangedNext.add(freeNext[b]!); pairs.push({ old: freeOld[a]!, next: freeNext[b]! });
       };
@@ -192,7 +226,7 @@ function changedTokens(before: ContributionText | null, after: ContributionText 
   return {
     pairs,
     removed: old.filter(token => !unchangedOld.has(token)),
-    added: next.filter(token => !unchangedNext.has(token)),
+    ambiguous, added: next.filter(token => !unchangedNext.has(token)),
   };
 }
 
@@ -203,6 +237,7 @@ interface WorkPart {
   view: ContributionPart;
   /** A removed word consumes a former attribution for the same token. */
   historical: boolean;
+  ordinaryJoin?: true;
   /** The word occurrence this part inserted (or, when historical, ended). */
   occ?: Occurrence;
   /** A gap part: the occurrences on each side (null at an edge) and the token IDs they carry in the edit's text. */
@@ -229,11 +264,22 @@ interface Occurrence {
   value: string;
   /** A later version of its stream gave this word another ID. Nothing proves where it went, so it is unknown. */
   rekeyed?: true;
+  /** Records whose ending of this occurrence was undone when the same ID and word came back. */
+  revivedFrom?: Set<string>;
+  /** The records that brought this occurrence back. */
+  revivedBy?: ContributionRecord[];
 }
 interface Lineage {
   /** The text the previous record in this stream left. A different `beforeText` value breaks the chain. */
   value: string;
   byToken: Map<string, Occurrence>;
+  /**
+   * Occurrences this chain ended, by token ID, with the record that ended them.
+   * Live word IDs come from a word's first character, so a keystroke beside a
+   * word (type then Backspace, or delete then retype a space) ends it and then
+   * brings back the same ID and word. That is the original word, not new typing.
+   */
+  ended: Map<string, { occ: Occurrence; by: string }>;
 }
 /**
  * Walk one stream's records for a target in position order, carrying each
@@ -244,8 +290,7 @@ function traceOccurrences(lineages: Map<string, Lineage>, key: string, record: C
   before: ContributionText | null, after: ContributionText | null, diff: TokenDiff) {
   const id = recordId(record), stream = record.sourceCursor.stream;
   const previous = lineages.get(key);
-  // Words carry over only by a verified token ID with the same word. Place and
-  // text never carry a word: a regenerated ID leaves the old occurrence rekeyed.
+  // A verified fold may update the active ID. Text equality alone cannot.
   const chained = previous !== undefined && before !== null && previous.value === before.value;
   const beforeOccurrence = new Map<Token, Occurrence>();
   const carried = new Set<Occurrence>();
@@ -261,16 +306,35 @@ function traceOccurrences(lineages: Map<string, Lineage>, key: string, record: C
     }
   }
   const afterOccurrence = new Map<Token, Occurrence>();
+  const links = record.evidence.kind === "entity" && record.evidence.rekeys
+    ? new Map(record.evidence.rekeys) : undefined;
   const paired = new Set<Token>();
   for (const pair of diff.pairs) {
-    if (pair.old.id === pair.next.id) { afterOccurrence.set(pair.next, beforeOccurrence.get(pair.old)!); paired.add(pair.old); }
+    if (pair.old.id === pair.next.id || links?.get(pair.old.id) === pair.next.id) {
+      const occurrence = beforeOccurrence.get(pair.old)!;
+      occurrence.tokenId = pair.next.id;
+      afterOccurrence.set(pair.next, occurrence);
+      paired.add(pair.old);
+    }
   }
   const removedTokens = new Set(diff.removed);
   for (const token of before?.tokens ?? []) {
     if (!paired.has(token) && !removedTokens.has(token)) beforeOccurrence.get(token)!.rekeyed = true;
   }
   const started = new Map<Token, Occurrence>();
+  const revived = new Set<Token>();
+  const ended: Lineage["ended"] = chained ? new Map(previous.ended) : new Map<string, { occ: Occurrence; by: string }>();
   for (const token of diff.added) {
+    const prior = ended.get(token.id);
+    ended.delete(token.id);
+    if (prior && prior.occ.value === tokenValue(after!, token)) {
+      prior.occ.tokenId = token.id;
+      (prior.occ.revivedFrom ??= new Set()).add(prior.by);
+      (prior.occ.revivedBy ??= []).push(record);
+      afterOccurrence.set(token, prior.occ);
+      revived.add(token);
+      continue;
+    }
     started.set(token, { id: "occ:" + id + ":" + token.id, tokenId: token.id, value: tokenValue(after!, token) });
     afterOccurrence.set(token, started.get(token)!);
   }
@@ -279,10 +343,27 @@ function traceOccurrences(lineages: Map<string, Lineage>, key: string, record: C
       afterOccurrence.set(token, { id: "base:" + stream + ":" + id + ":" + token.id, tokenId: token.id, value: tokenValue(after!, token) });
     }
   }
+  // Only a word whose characters survived inside another word (a merge) can come
+  // back under its ID. A deleted word that is retyped gets new IDs live.
+  // A merge is a keystroke-sized edit: the word ends up inside a word with
+  // another ID ("now" -> "xnow") or joined with another removed word
+  // ("go now" -> "gonow"). Extending a word under its own ID ("cat" ->
+  // "cats") is ordinary typing, not a merge, so the old text cannot return.
+  if (diff.added.length <= 4 && diff.removed.length <= 8) {
+    const removedValues = diff.removed.map(token => ({ token, value: tokenValue(before!, token) }));
+    for (const { token, value } of removedValues) {
+      const merged = diff.added.some(next => {
+        const text = tokenValue(after!, next);
+        if (!text.includes(value)) return false;
+        return next.id !== token.id || removedValues.some(other => other.token !== token && text.includes(other.value));
+      });
+      if (merged) ended.set(token.id, { occ: beforeOccurrence.get(token)!, by: id });
+    }
+  }
   if (after) {
-    lineages.set(key, { value: after.value, byToken: new Map([...afterOccurrence].map(([token, occ]) => [token.id, occ])) });
+    lineages.set(key, { value: after.value, ended, byToken: new Map([...afterOccurrence].map(([token, occ]) => [token.id, occ])) });
   } else lineages.delete(key);
-  return { ended: (token: Token) => beforeOccurrence.get(token)!, started, before: beforeOccurrence, after: afterOccurrence };
+  return { ended: (token: Token) => beforeOccurrence.get(token)!, started, revived, before: beforeOccurrence, after: afterOccurrence };
 }
 interface Unit {
   id: string;
@@ -290,7 +371,7 @@ interface Unit {
   parts: WorkPart[];
 }
 
-interface Gap { ends: { left: GapEnd | null; right: GapEnd | null }; value: string }
+interface Gap { ordinaryJoin?: true; ends: { left: GapEnd | null; right: GapEnd | null }; value: string }
 /** The text between adjacent occurrences, keyed by them (`^` and `$` at the edges). */
 function gapsOf(text: ContributionText, occurrenceOf: (token: Token) => Occurrence): Map<string, Gap> {
   const gaps = new Map<string, Gap>();
@@ -308,11 +389,17 @@ function gapsOf(text: ContributionText, occurrenceOf: (token: Token) => Occurren
 /** One gap per changed spacing or punctuation run whose two bounding occurrences survive the edit. */
 function changedGaps(before: ContributionText | null, after: ContributionText | null,
   trace: { before: Map<Token, Occurrence>; after: Map<Token, Occurrence> }): Gap[] {
-  if (!before || !after || before.value === after.value) return [];
+  if (!before || !after || before.value === after.value || (!before.tokens.length && after.tokens.length)) return [];
   const old = gapsOf(before, token => trace.before.get(token)!);
+  const survived = new Set(trace.before.values());
   return [...gapsOf(after, token => trace.after.get(token)!)].filter(([key, gap]) => {
     const prior = old.get(key);
-    return prior !== undefined && prior.value !== gap.value;
+    if (prior) return prior.value !== gap.value;
+    // Rejoining separated words can recreate an authored gap. An ordinary
+    // separator created by deletion alone is not a separate text contribution.
+    if (gap.value === " " || !gap.value) gap.ordinaryJoin = true;
+    return (!gap.ends.left || survived.has(gap.ends.left.occ)) &&
+      (!gap.ends.right || survived.has(gap.ends.right.occ));
   }).map(([, gap]) => gap);
 }
 /**
@@ -329,6 +416,7 @@ function gapState(gap: Gap, current: CurrentContributionTarget | undefined, loca
   const now = tokensById(text);
   const bound = (end: GapEnd | null) => {
     if (!end) return "edge" as const;
+    if (end.occ.rekeyed) return "missing" as const;
     const actual = now.get(end.tokenId);
     return actual === undefined ? "missing" as const
       : tokenValue(text, actual) === end.occ.value ? actual : "changed" as const;
@@ -357,15 +445,16 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
   const location = present ? current.location : null;
   const historicalLocation = evidence.before;
   const parts: WorkPart[] = [];
+  const op = operation(record);
   function add(part: string, state: PartState, interval: ContributionPart["interval"] = null, historical = false,
     occ?: Occurrence, gap?: WorkPart["gap"], verified = false) {
-    parts.push({ record, target, historical, verified, op: operation(record), ...occ === undefined ? {} : { occ }, ...gap === undefined ? {} : { gap },
+    parts.push({ record, target, historical, verified, op, ...occ === undefined ? {} : { occ }, ...gap === undefined ? {} : { gap },
       key: JSON.stringify(gap ? [target, "gap", gap.left?.occ.id ?? "^", gap.right?.occ.id ?? "$"] :
         occ ? [target, "occ", occ.id] : [target, part]),
       view: { semanticId: record.semanticId, collection, part, state, location: historical ? historicalLocation : state === "current" ? location : null, interval } });
   }
   const state = present && location ? "current" : current?.state === "absent" ? "overwritten" : "unknown";
-  const diff = changedTokens(evidence.beforeText, evidence.afterText);
+  const diff = changedTokens(evidence.beforeText, evidence.afterText, evidence.rekeys);
   const trace = traceOccurrences(lineages, JSON.stringify([target, record.sourceCursor.stream]), record,
     evidence.beforeText, evidence.afterText, diff);
   if (record.changeKind === "removed") {
@@ -396,8 +485,16 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
       if (!gapsDone) {
         gapsDone = true;
         for (const gap of changedGaps(evidence.beforeText, evidence.afterText, trace)) {
-          const found = gapState(gap, current, state);
-          add("field:" + field, found.state, null, false, undefined, gap.ends, found.verified);
+          add("field:" + field, "unknown", null, false, undefined, gap.ends);
+          const part = parts.at(-1)!;
+          if (gap.ordinaryJoin) part.ordinaryJoin = true;
+          part.finalize = () => {
+            for (const end of [gap.ends.left, gap.ends.right]) if (end) end.tokenId = end.occ.tokenId;
+            const found = gapState(gap, current, state);
+            part.verified = found.verified;
+            part.view.state = found.state;
+            part.view.location = found.state === "current" ? location : null;
+          };
           emitted = true;
         }
       }
@@ -420,14 +517,15 @@ function entityParts(record: ContributionRecord, current: CurrentContributionTar
   const currentText = current?.text;
   const currentTokens = currentText ? tokensById(currentText) : new Map<string, Token>();
   for (const token of added) {
+    if (trace.revived.has(token)) continue;
     const occ = trace.started.get(token);
     add("word:" + token.id, "unknown", null, false, occ);
     const part = parts.at(-1)!;
     // Resolved after every record is seen. The word is credited only while the
-    // current text holds its own token ID with the same word. A rekeyed
-    // occurrence is unknown: nothing proves which current word it became.
+    // current text holds its active ID with the same word.
     part.finalize = () => {
-      const candidate = currentTokens.get(token.id);
+      if (diff.ambiguous?.has(token) && state !== "overwritten") return;
+      const candidate = currentTokens.get(occ?.tokenId ?? token.id);
       const actual = !occ?.rekeyed && candidate !== undefined && currentText != null && evidence.afterText !== null &&
         tokenValue(currentText, candidate) === tokenValue(evidence.afterText, token) ? candidate : undefined;
       const retained = candidate !== undefined;
@@ -455,8 +553,24 @@ function collectUnits(records: readonly ContributionRecord[], current: ReadonlyM
       addedRows.set(JSON.stringify([operation(record), record.semanticId]), record);
     }
   }
-  for (const record of records) {
+  const folds = new Map<string, EntityEvidence>();
+  for (const original of records) {
+    let record = original;
+    if (record.origin === "system" && record.evidence.kind === "entity" && record.evidence.rekeys) {
+      // Process a fold in live sequence order without counting it as an edit.
+      entityParts(record, undefined, lineages);
+      folds.set(JSON.stringify([record.documentBasis, record.semanticId]), record.evidence);
+      continue;
+    }
     if (record.origin !== "user" || !record.actorId) continue;
+    if (record.sourceCursor.stream === "document" && record.evidence.kind === "entity" &&
+        record.evidence.after?.collection === "row") {
+      const fold = folds.get(JSON.stringify([record.sourceCursor.position, record.semanticId]));
+      if (fold?.rekeys && JSON.stringify(fold.beforeText) === JSON.stringify(record.evidence.beforeText) &&
+          JSON.stringify(fold.afterText) === JSON.stringify(record.evidence.afterText)) {
+        record = { ...record, evidence: { ...record.evidence, rekeys: fold.rekeys } };
+      }
+    }
     let id = recordId(record);
     let parts: WorkPart[];
     if (record.evidence.kind === "entity") {
@@ -499,7 +613,27 @@ function collectUnits(records: readonly ContributionRecord[], current: ReadonlyM
     for (const part of parts) unit.parts.push(part);
     units.set(id, unit);
   }
-  for (const unit of units.values()) for (const part of unit.parts) part.finalize?.();
+  for (const unit of units.values()) {
+    // An ending later undone by the same word returning is not a removal.
+    unit.parts = unit.parts.filter(part => !(part.historical && part.occ?.revivedFrom?.has(recordId(part.record))));
+    for (const part of unit.parts) part.finalize?.();
+  }
+  // An ordinary join matters only if it competes with an earlier spacing
+  // claim. Otherwise a deletion would also look like a new text edit.
+  if (![...units.values()].some(unit => unit.parts.some(part => part.ordinaryJoin))) return [...units.values()];
+  const written = new Map<string, WorkPart[]>();
+  const gapKey = (part: WorkPart) => JSON.stringify([part.target, part.gap!.left?.tokenId, part.gap!.right?.tokenId]);
+  for (const unit of units.values()) for (const part of unit.parts) {
+    if (!part.gap || part.ordinaryJoin) continue;
+    const key = gapKey(part);
+    const list = written.get(key) ?? [];
+    list.push(part);
+    written.set(key, list);
+  }
+  for (const unit of units.values()) {
+    unit.parts = unit.parts.filter(part => !part.ordinaryJoin ||
+      written.get(gapKey(part))?.some(write => !before(part.record, write.record)));
+  }
   return [...units.values()];
 }
 
@@ -514,6 +648,9 @@ function groupBy<T>(items: readonly T[], key: (item: T) => string): Map<string, 
 
 /** Only evidence-proven order (see `before`) makes a later writer; unordered claims stay unknown. */
 function resolveLatest(units: Unit[]): void {
+  // One atomic edit has no competing writer. Its finalizers already checked
+  // every interval against the cutoff, so no succession indexes are needed.
+  if (units.length === 1 && units[0]!.records.length === 1) return;
   const byTarget = new Map<string, WorkPart[]>();
   for (const unit of units) for (const part of unit.parts) {
     const list = byTarget.get(part.target) ?? [];
@@ -546,7 +683,7 @@ function resolveLatest(units: Unit[]): void {
     // the same ID is proven later, or when a saved removal of the same word
     // (a different stream) is proven later by the save's live basis. A shared
     // ID or word, wall-clock time and stream sort order prove nothing. A saved
-    // insertion followed by a live removal is unordered, so it stays unknown.
+    // insertion needs the live removal to carry a covering document basis.
     // Parts are indexed by token ID once, so a large paste is not rescanned per word.
     const inserted = parts.filter(part => !part.historical && part.occ);
     const ended = parts.filter(part => part.historical && part.occ);
@@ -557,7 +694,10 @@ function resolveLatest(units: Unit[]): void {
     for (const part of inserted) {
       if (part.view.state === "overwritten" || part.occ!.rekeyed) continue;
       const tokenId = part.occ!.tokenId;
-      if ((insertedBy.get(tokenId) ?? []).some(other => other.op !== part.op && before(part.record, other.record)) ||
+      // A merge that the same word later split back out of does not replace it.
+      const undone = (other: WorkPart) => part.occ!.revivedBy?.some(revival =>
+        operation(revival) === other.op || before(other.record, revival)) ?? false;
+      if ((insertedBy.get(tokenId) ?? []).some(other => other.op !== part.op && before(part.record, other.record) && !undone(other)) ||
           !part.verified && (endedBy.get(tokenId) ?? []).some(removal => removal.occ!.value === part.occ!.value &&
             removal.record.sourceCursor.stream !== part.record.sourceCursor.stream && before(part.record, removal.record))) overwrite(part);
     }
