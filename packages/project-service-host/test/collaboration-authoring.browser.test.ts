@@ -860,6 +860,20 @@ it.each(["stale version", "wrong actor", "denied access"] as const)(
       page.on("request", request => {
         if (request.url().endsWith("/authoring/account")) accountRefreshes += 1;
       });
+      if (invalid === "denied access") {
+        // A non-OK fetch is rejected by the access adapter at headers, without
+        // reading its body. Observe the real refresh signal being cancelled
+        // when the mount stops, rather than requiring that body to finish.
+        await page.evaluate(accessPath => {
+          const originalFetch = window.fetch.bind(window);
+          window.fetch = (input, init) => {
+            if (input === accessPath) init?.signal?.addEventListener("abort", () => {
+              document.documentElement.dataset.deniedRefreshStopped = "true";
+            }, { once: true });
+            return originalFetch(input, init);
+          };
+        }, accessPath);
+      }
       await page.route(path, async route => {
         refreshes += 1;
         // Only the browser's refresh receives the forged receipt. Do not replay
@@ -872,17 +886,25 @@ it.each(["stale version", "wrong actor", "denied access"] as const)(
           membershipVersion: invalid === "stale version" ? 1 : 2,
         } });
       });
-      // Wait for a completed browser request, with a bounded diagnostic if
-      // the route never runs or the response body is not delivered.
-      const refreshed = page.waitForEvent("requestfinished", {
-        predicate: request => request.url() === h.origin + accessPath && request.method() === "GET",
-        timeout: 15_000,
-      });
+      // A 200 receipt must finish its body. For a 403, headers plus prompt
+      // cancellation of the actual refresh prove delivery and fail-closed
+      // handling even if Chromium reports the unread body as aborted.
+      const refreshed = invalid === "denied access"
+        ? page.waitForResponse(response => response.url() === h.origin + accessPath &&
+          response.request().method() === "GET", { timeout: 15_000 })
+        : page.waitForEvent("requestfinished", {
+          predicate: request => request.url() === h.origin + accessPath && request.method() === "GET",
+          timeout: 15_000,
+        }).then(request => request.response());
       expect((await h.request(`/authoring/projects/${h.projectId}/members/${actorId}`, "owner", {
         method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: "viewer" }),
       })).status).toBe(200);
-      const delivered = await (await refreshed).response();
+      const delivered = await refreshed;
       expect(delivered?.status()).toBe(invalid === "denied access" ? 403 : 200);
+      if (invalid === "denied access") {
+        await expect.poll(() => page.locator("html").getAttribute("data-denied-refresh-stopped"),
+          { timeout: 3000 }).toBe("true");
+      }
       const authoritative = await h.request(accessPath, "editor");
       expect(authoritative.status).toBe(200);
       expect(await authoritative.json()).toMatchObject({ actorId, role: "viewer", membershipVersion: 2 });
