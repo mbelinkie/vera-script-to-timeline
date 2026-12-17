@@ -513,8 +513,10 @@ test("Undo key reaches history from the controller's own hidden input but not fr
   const handlers = {};
   const doc = { addEventListener: (name, fn) => { handlers[name] = fn; }, removeEventListener() {}, activeElement: null };
   const calls = [];
-  const sink = { closest: () => ({}) };
-  const other = { closest: () => ({}) };
+  const field = selector => selector === ".yt-editor" ? null : {};
+  const sink = { closest: field };
+  const other = { closest: field };
+  const editor = { closest: () => ({}) };
   const edits = { writable: true, writingTarget: target => target === sink ? {} : null,
     undo: from => calls.push(["undo", from]), redo: () => calls.push(["redo"]) };
   mountUndoKeys(doc, edits);
@@ -523,5 +525,7 @@ test("Undo key reaches history from the controller's own hidden input but not fr
   assert.equal(press(sink), true);
   assert.equal(press(sink, { shiftKey: true }), true);
   assert.equal(press(other), false);
+  // The YouTube presentation editor keeps its own Undo/Redo.
+  assert.equal(press(editor), false);
   assert.deepEqual(calls, [["undo", "keyboard"], ["redo"]]);
 });

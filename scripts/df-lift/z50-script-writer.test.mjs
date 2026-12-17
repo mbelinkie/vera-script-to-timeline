@@ -818,18 +818,23 @@ test("unattached controller refuses placement; attached controller redraws only 
 
 // The dedicated save has already advanced the host head. The fake enforces
 // the same immutable presentation guard as ordinary document ingress.
-function presentationFixture({ refusedStatus, corruptReceipt, initialState } = {}) {
+function presentationFixture({ refusedStatus, corruptReceipt, initialState, primary = false } = {}) {
   const digestAt = rev => "sha256:" + rev.toString(16).padStart(64, "0");
   const pin = { researchProjectId: "research", clipId: "clip", clipVersion: 2 };
   const occurrence = id => ({ type: "visual_only", id, version: 1, state: "active", researchClip: pin,
     payload: { kind: "visual", pictureKind: "clip", payloadId: id + "-payload",
       ...(initialState && id === "v1" ? { youtubePresentation: structuredClone(initialState) } : {}) } });
-  let saved = { ...doc(row("r1", "before"), occurrence("v1"), occurrence("v2")), id: "document", rowEditRevision: 0 };
+  const first = occurrence("v1");
+  const primaryRow = { ...row("v1", "narrated"), version: 1, primaryVisualSequence: { version: 1,
+    slots: [{ id: "slot", kind: "content", version: 1, payload: { ...first.payload, researchClip: pin } }] } };
+  let saved = { ...doc(row("r1", "before"), primary ? primaryRow : first, occurrence("v2")), id: "document", rowEditRevision: 0 };
   let revision = 4, deny = refusedStatus, bad = corruptReceipt;
-  const card = id => ({ kind: "visual_only", rowId: id, placementId: id, payloadId: id + "-payload" });
+  const card = id => ({ kind: primary && id === "v1" ? "primary" : "visual_only",
+    rowId: id, placementId: primary && id === "v1" ? "slot" : id, payloadId: id + "-payload" });
   const calls = [];
   const owner = (document, id) => document.activeDraft.blocks.find(b => b.id === id);
-  const state = (document, id = "v1") => owner(document, id)?.payload.youtubePresentation;
+  const payload = r => r?.payload ?? r?.primaryVisualSequence?.slots[0].payload;
+  const state = (document, id = "v1") => payload(owner(document, id))?.youtubePresentation;
   const request = async (path, init) => {
     const body = JSON.parse(init.body);
     calls.push({ path, method: init.method, body });
@@ -858,12 +863,13 @@ function presentationFixture({ refusedStatus, corruptReceipt, initialState } = {
     assert.equal(body.expectedRowEditRevision, saved.rowEditRevision);
     if (path === "/authoring/research-media") {
       const r = owner(saved, body.rowId);
-      if (!r || r.payload.payloadId !== body.payloadId) return response({}, 404);
+      if (!r || payload(r).payloadId !== body.payloadId) return response({}, 404);
       const current = state(saved, r.id);
       return response({ identity: { projectId, documentId: saved.id, revision, digest: digestAt(revision),
-        rowEditRevision: saved.rowEditRevision, rowId: r.id, placementId: r.id, payloadId: r.payload.payloadId,
-        rowVersion: r.version, slotVersion: null, sequenceVersion: null, ...pin },
-        saved: current ?? null, canEnable: !current?.enabled, canDisable: !!current?.enabled });
+        rowEditRevision: saved.rowEditRevision, rowId: r.id, placementId: card(r.id).placementId, payloadId: payload(r).payloadId,
+        rowVersion: r.version, slotVersion: r.primaryVisualSequence?.slots[0].version ?? null,
+        sequenceVersion: r.primaryVisualSequence?.version ?? null, ...pin },
+        saved: current ?? null, resolution: { status: "ready" }, canEnable: !current?.enabled, canDisable: !!current?.enabled });
     }
     if (path === "/authoring/research-trim") {
       const next = structuredClone(saved);
@@ -876,14 +882,23 @@ function presentationFixture({ refusedStatus, corruptReceipt, initialState } = {
     const { command } = body;
     const r = owner(saved, command.rowId);
     assert.equal(command.expectedRowVersion, r.version);
-    assert.equal(command.payloadId, r.payload.payloadId);
-    assert.equal(command.expectedSlotVersion, null);
-    assert.equal(command.expectedSequenceVersion, null);
+    assert.equal(command.payloadId, payload(r).payloadId);
+    assert.equal(command.expectedSlotVersion, r.primaryVisualSequence?.slots[0].version ?? null);
+    assert.equal(command.expectedSequenceVersion, r.primaryVisualSequence?.version ?? null);
     const previous = state(saved, r.id) ?? { capture: { id: "pin" }, template: { id: "template" }, frames: [], groups: [] };
-    r.payload.youtubePresentation = { ...previous, enabled: command.edit.enabled };
-    r.version++; saved.rowEditRevision++; revision++;
-    return response({ projectId, clientMutationId: bad ? "wrong" : body.clientMutationId, revision,
-      digest: digestAt(revision), document: saved });
+    payload(r).youtubePresentation = command.edit.kind === "set_authored"
+      ? { ...previous, frames: command.edit.frames, groups: command.edit.groups }
+      : { ...previous, enabled: command.edit.enabled };
+    if (r.primaryVisualSequence) { r.primaryVisualSequence.version++; r.primaryVisualSequence.slots[0].version++; }
+    else r.version++;
+    saved.rowEditRevision++; revision++;
+    const returned = structuredClone(saved);
+    if (bad === "state") payload(owner(returned, r.id)).youtubePresentation.groups = [];
+    if (bad === "sibling") owner(returned, "v2").version++;
+    if (bad === "pin") payload(owner(returned, r.id)).youtubePresentation.capture = { id: "wrong" };
+    if (bad === "owner") owner(returned, r.id).version++;
+    return response({ projectId, clientMutationId: bad === true ? "wrong" : body.clientMutationId, revision,
+      digest: bad === "digest" ? "wrong" : digestAt(revision), document: returned });
   };
   let serial = 0;
   const w = createScriptWriter({ projectId, head: { document: structuredClone(saved), revision, digest: digestAt(revision) },
@@ -1231,3 +1246,98 @@ for (const failure of ["lost response", "invalid receipt"]) {
     assert.equal(w.read().document.activeDraft.blocks[0].text, "firstx");
   });
 }
+
+const authoredInitial = { enabled: true, capture: { id: "pin" }, template: { id: "template" },
+  frames: [{ id: "camera" }], groups: [{ id: "legacy", boxes: [{ id: "first-box" }] }] };
+const authoredGroups = [...authoredInitial.groups, { id: "new", boxes: [{ id: "new-box" }] }];
+const saveAuthored = (w, card, projection, groups = authoredGroups) =>
+  w.setAuthoredPresentation(card, projection, projection.saved.frames, groups, "Draw highlight", null);
+
+for (const primary of [false, true]) {
+  test("authored receipt, stale queued basis and mixed inverse history: " + (primary ? "primary" : "wordless"), async () => {
+    const { w, calls, card, state } = presentationFixture({ initialState: authoredInitial, primary });
+    await w.edit("r1", "before", "after");
+    const c = card("v1"), projection = await w.presentation(c);
+    const first = saveAuthored(w, c, projection);
+    const duplicate = saveAuthored(w, c, projection);
+    assert.equal((await first).ok, true);
+    assert.equal((await duplicate).ok, false);
+    assert.deepEqual(state("v1").groups, authoredGroups);
+    assert.equal(state("v2"), undefined);
+    assert.equal(calls.filter(x => x.path === "/authoring/youtube-presentation").length, 1);
+    assert.equal(calls.filter(x => x.method === "PUT").length, 1);
+    await w.edit("r1", "after", "final");
+    assert.equal((await w.undo(3)).ok, true);
+    await w.settled();
+    assert.deepEqual(state("v1"), authoredInitial);
+    assert.equal(w.read().document.activeDraft.blocks[0].text, "before");
+    assert.equal(w.read().redo.length, 1);
+    assert.equal((await w.redo()).ok, true);
+    await w.settled();
+    assert.deepEqual(state("v1"), { ...authoredInitial, groups: authoredGroups });
+    assert.equal(w.read().document.activeDraft.blocks[0].text, "final");
+    assert.equal(calls.filter(x => x.path === "/authoring/youtube-presentation").length, 3);
+  });
+}
+
+test("authored no-op, cross-owner, denied inverse and action receipt", async () => {
+  const { w, calls, card, state, setDeny } = presentationFixture({ initialState: authoredInitial });
+  const c = card("v1"), projection = await w.presentation(c);
+  assert.equal((await saveAuthored(w, c, projection, authoredInitial.groups)).ok, false);
+  assert.equal((await saveAuthored(w, card("v2"), projection)).ok, false);
+  assert.equal(calls.filter(x => x.path === "/authoring/youtube-presentation").length, 0);
+  setDeny(403);
+  assert.equal((await saveAuthored(w, c, projection)).ok, false);
+  assert.equal(w.read().undo.length, 0);
+  setDeny(undefined);
+  const receipt = await saveAuthored(w, c, projection);
+  assert.equal(receipt.ok, true);
+  setDeny(403);
+  assert.equal((await w.undo()).ok, false);
+  assert.equal(w.read().undo.length, 1);
+  assert.equal(w.read().redo.length, 0);
+  assert.deepEqual(state("v1").groups, authoredGroups);
+  setDeny(undefined);
+  assert.equal((await w.undoAction(receipt.undoToken)).ok, true);
+  assert.deepEqual(state("v1"), authoredInitial);
+  assert.equal((await w.undoAction(receipt.undoToken)).ok, false);
+  assert.equal((await w.redo()).ok, true);
+  assert.deepEqual(state("v1").groups, authoredGroups);
+  assert.equal(calls.filter(x => x.method === "PUT").length, 0);
+});
+
+for (const corruptReceipt of [true, "state", "sibling", "pin", "owner", "digest"]) {
+  test("authored receipt fails closed: " + corruptReceipt, async () => {
+    const { w, calls, card, state } = presentationFixture({ initialState: authoredInitial, corruptReceipt });
+    const c = card("v1"), projection = await w.presentation(c);
+    assert.equal((await saveAuthored(w, c, projection)).ok, false);
+    assert.deepEqual(state("v1"), authoredInitial);
+    assert.equal(w.read().save, "conflict");
+    assert.equal(w.read().writable, false);
+    assert.equal(w.read().undo.length, 0);
+    assert.equal(calls.filter(x => x.method === "PUT").length, 0);
+  });
+}
+
+
+test("panel history shares the writer stack but only operates on this placement's newest authored action", async () => {
+  const { w, calls, card, state } = presentationFixture({ initialState: authoredInitial });
+  const c = card("v1"), projection = await w.presentation(c);
+  assert.equal(!!w.presentationHistoryAvailable(c, "undo"), false);
+  assert.equal((await saveAuthored(w, c, projection)).ok, true);
+  assert.equal(w.presentationHistoryAvailable(c, "undo"), true);
+  assert.equal(!!w.presentationHistoryAvailable(card("v2"), "undo"), false);
+  const latest = await w.presentation(c);
+  const epoch = w.read().undoEpoch;
+  assert.equal((await w.presentationHistory(c, latest, "undo", epoch - 1)).ok, false);
+  assert.equal((await w.presentationHistory(card("v2"), latest, "undo", epoch)).ok, false);
+  assert.equal((await w.presentationHistory(c, latest, "undo", epoch)).ok, true);
+  assert.deepEqual(state("v1"), authoredInitial);
+  assert.equal(w.presentationHistoryAvailable(c, "redo"), true);
+  assert.equal((await w.presentationHistory(c, await w.presentation(c), "redo", w.read().undoEpoch)).ok, true);
+  assert.deepEqual(state("v1").groups, authoredGroups);
+  await w.edit("r1", "before", "after");
+  await w.settled();
+  assert.equal(!!w.presentationHistoryAvailable(c, "undo"), false);
+  assert.equal(calls.filter(x => x.path === "/authoring/youtube-presentation").length, 3);
+});
