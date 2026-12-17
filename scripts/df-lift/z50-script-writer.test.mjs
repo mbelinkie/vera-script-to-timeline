@@ -822,7 +822,7 @@ test("unattached controller refuses placement; attached controller redraws only 
 
 // The dedicated save has already advanced the host head. The fake enforces
 // the same immutable presentation guard as ordinary document ingress.
-function presentationFixture({ refusedStatus, corruptReceipt, initialState, primary = false, onChange, onPresentation } = {}) {
+function presentationFixture({ refusedStatus, corruptReceipt, initialState, primary = false, onChange, onPresentation, trimDenied, putDenied } = {}) {
   const digestAt = rev => "sha256:" + rev.toString(16).padStart(64, "0");
   const pin = { researchProjectId: "research", clipId: "clip", clipVersion: 2 };
   const occurrence = id => ({ type: "visual_only", id, version: 1, state: "active", researchClip: pin,
@@ -854,6 +854,7 @@ function presentationFixture({ refusedStatus, corruptReceipt, initialState, prim
       return response({ ok: true, document: next });
     }
     if (init.method === "PUT") {
+      if (putDenied) return response({}, putDenied);
       assert.equal(body.expectedRevision, revision);
       for (const id of ["v1", "v2"]) {
         if (owner(saved, id) && owner(body.document, id)) assert.deepEqual(state(body.document, id), state(saved, id));
@@ -877,6 +878,7 @@ function presentationFixture({ refusedStatus, corruptReceipt, initialState, prim
       return response(onPresentation ? await onPresentation(value, init.signal, saved) : value);
     }
     if (path === "/authoring/research-trim") {
+      if (trimDenied) return response({}, trimDenied);
       const next = structuredClone(saved);
       owner(next, body.command.clipRowId).trim = body.command.startFrame;
       next.rowEditRevision++;
@@ -1134,12 +1136,40 @@ test("real occurrence trim route uses exact basis and ordinary one-save history"
   const { w, calls } = presentationFixture();
   const basis = w.read();
   const command = { kind: "trim_research_clip", clipRowId: "v1", edge: "range", startFrame: 5, endFrame: 10 };
-  assert.equal((await w.trim(basis, command)).ok, true);
+  const receipt = await w.trim(basis, command);
+  assert.equal(receipt.ok, true);
+  assert.equal(receipt.undoToken, w.read().undoEpoch);
+  assert.equal(receipt.head.document, w.read().document);
+  assert.equal(receipt.head.revision, w.read().revision);
+  assert.equal(receipt.head.digest, w.read().digest);
+  assert.equal(w.read().save, "saved");
   assert.deepEqual(calls[0].body.command, command);
   assert.equal(calls[0].path, "/authoring/research-trim");
   assert.equal(calls.filter(c => c.method === "PUT").length, 1);
   assert.equal((await w.trim(basis, command)).ok, false);
   assert.equal(calls.length, 2);
+  const next = await w.trim(w.read(), { ...command, startFrame: 6 });
+  assert.equal(next.ok, true);
+  assert.notEqual(next.undoToken, receipt.undoToken);
+  assert.deepEqual(await w.undoAction(receipt.undoToken), { ok: false });
+  assert.equal((await w.undoAction(next.undoToken)).ok, true);
+  await w.settled();
+  assert.equal(w.read().document.activeDraft.blocks.find(b => b.id === "v1").trim, 5);
+  assert.equal(calls.filter(c => c.method === "PUT").length, 3);
+});
+
+test("trim route refusal and unacknowledged PUT never issue a trim receipt", async () => {
+  const command = { kind: "trim_research_clip", clipRowId: "v1", edge: "range", startFrame: 5, endFrame: 10 };
+  for (const options of [{ trimDenied: 409 }, { putDenied: 503 }]) {
+    const { w, calls } = presentationFixture(options);
+    const receipt = await w.trim(w.read(), command);
+    assert.equal(receipt.ok, false);
+    assert.equal(receipt.undoToken, undefined);
+    assert.equal(receipt.head, undefined);
+    assert.equal(calls.filter(c => c.method === "PUT").length, options.putDenied ? 1 : 0);
+    if (options.trimDenied) assert.equal(w.read().undo.length, 0);
+    else assert.equal(w.read().save, "failed");
+  }
 });
 
 const replaceLast = (rowId, text) => ({ kind: "edit_narration_text", rowId, startOffset: 0, endOffset: 100, insertedText: text });

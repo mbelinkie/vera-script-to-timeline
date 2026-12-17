@@ -3,6 +3,7 @@
 // `edit_narration_text` through the writer's queue. The other regions are not
 // touched while a row has focus. When focus leaves the script's text, or on
 // Undo outside the mounted text snapshot, redraw from the writer’s document.
+import { matchesPresentationProjection } from "./youtube-presentation-model.js";
 import { pasteBlocks, undoTitle } from "./z50-script-writer.js";
 
 export const focusHint = "Return: paragraph · Tab: split row · Esc: leave text";
@@ -124,13 +125,17 @@ export function createEdits({ document, status, remount }) {
   }
   const notify = () => {
     const state = writer?.read();
-    // The failed-save look belongs to DF-61; until then the page's live status says it.
+    // Preserve pending input and the writer's explanation; invalidate an obsolete trim receipt.
     if (state) status.textContent = [state.message, retainedInput && "Input not applied; copy your pending text here: " + retainedInput].filter(Boolean).join(" ");
+    if (footage?.trimReceipt && !matchesTrimReceipt(state, footage.trimReceipt)) footage.trimReceipt = null;
     for (const listener of listeners) listener(state);
   };
   let restoreTyping;
   // Session-only selection survives the writer’s region remount.
   let footage = null;
+  const matchesTrimReceipt = (state, receipt) => !!state && state.undoEpoch === receipt.undoToken &&
+    state.document === receipt.head.document && state.revision === receipt.head.revision &&
+    state.digest === receipt.head.digest && state.undo.at(-1)?.label === "Trim footage";
   let pendingBlur = null;
   const blurHolds = new Set();
   // One writing handoff belongs to one source row, writer and operation.
@@ -275,7 +280,7 @@ export function createEdits({ document, status, remount }) {
   };
   const edits = {
     onTypingUndo(restore) { restoreTyping = restore; },
-    attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; receiptSequence += 1; writer = next; notify(); },
+    attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; receiptSequence += 1; if (footage) footage.trimReceipt = null; writer = next; notify(); },
     hasRetainedInput: () => !!retainedInput || !!writing?.inputs.length,
     writingTarget(target) {
       return writing && (target === writing.sink ||
@@ -333,8 +338,12 @@ export function createEdits({ document, status, remount }) {
     },
     presentation: (card, signal) => writer?.presentation(card, signal),
     async togglePresentation(card, projection, enabled, focus) {
-      const result = await writer.togglePresentation(card, projection, enabled, focus);
-      if (result.ok) await redraw();
+      const owner = writer, selection = footage;
+      const result = await owner.togglePresentation(card, projection, enabled, focus);
+      if (result.ok && owner === writer) {
+        if (footage === selection && selection) selection.trimReceipt = null;
+        await redraw();
+      }
       return result;
     },
     async setAuthoredPresentation(card, projection, frames, groups, label, focus) {
@@ -360,10 +369,34 @@ export function createEdits({ document, status, remount }) {
       if (result.ok) await redraw();
       return result.ok;
     },
-    async trimFootage(basis, command, focus) {
-      const result = await writer.trim(basis, command, focus);
-      if (result.ok) await redraw();
+    async trimFootage(basis, command, focus, before) {
+      const owner = writer, selection = footage;
+      const card = selection?.card;
+      const ownsCommand = card && (card.kind === "visual_only"
+        ? command.clipRowId === card.rowId && command.payloadId === undefined
+        : command.payloadId === card.payloadId && command.clipRowId === undefined);
+      const exactBefore = ownsCommand && matchesPresentationProjection(basis, card, before) ? before : null;
+      const result = await owner.trim(basis, command, focus);
+      if (owner !== writer) return false;
+      if (result.ok) {
+        // Keep the acknowledged basis across the redraw. The new panel reads
+        // the actual saved projection instead of trusting the predicted one.
+        if (selection && footage === selection) {
+          selection.trimReceipt = exactBefore?.saved?.enabled && result.head &&
+            matchesTrimReceipt(owner.read(), result)
+            ? { before: exactBefore, head: result.head, undoToken: result.undoToken, command } : null;
+        }
+        await redraw();
+      }
       return result.ok;
+    },
+    dismissTrimReceipt(receipt) {
+      if (footage?.trimReceipt === receipt) { footage.trimReceipt = null; notify(); }
+    },
+    async undoTrim(receipt) {
+      if (!receipt || footage?.trimReceipt !== receipt || !matchesTrimReceipt(writer?.read(), receipt) ||
+          (!writer.read().writable || writer.read().save !== "saved")) return { ok: false };
+      return edits.undoAction(receipt.undoToken);
     },
     /** Run one typed change of a row's text through the queue. */
     async type(rowId, before, after) {
