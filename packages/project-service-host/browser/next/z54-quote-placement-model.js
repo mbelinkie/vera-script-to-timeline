@@ -77,7 +77,7 @@ export function quoteIdentity(card) {
 }
 
 /** The new quote overlay must be anchored at the requested exact destination. */
-export function matchesQuoteDestination(model, placement, row, event) {
+export function matchesQuoteDestination(model, placement, row, event, prepared) {
   if (row?.type !== "narration" || row.state !== "active" || !Array.isArray(row.tokens)) return false;
   const first = event.timing?.start?.anchor?.tokenId, last = event.timing?.end?.anchor?.tokenId;
   const words = row.tokens.filter(token => token.spoken !== false);
@@ -96,7 +96,13 @@ export function matchesQuoteDestination(model, placement, row, event) {
       provenance.researchQuoteId === box.researchQuoteId &&
       provenance.researchSourceId === box.researchSourceId;
   })) return false;
-  if (placement.kind === "gap") return !model.activeDraft.blocks.some(block => block.id === row.id) &&
-    start === 0 && end === words.length - 1;
+  if (placement.kind === "gap") {
+    const { sectionId, afterRowId, beforeRowId } = placement.destination;
+    const gaps = rowGaps(prepared?.activeDraft?.blocks);
+    return !model.activeDraft.blocks.some(block => block.id === row.id) &&
+      start === 0 && end === words.length - 1 &&
+      gaps.some(gap => sameGap(gap, { sectionId, afterRowId, beforeRowId: row.id })) &&
+      gaps.some(gap => sameGap(gap, { sectionId, afterRowId: row.id, beforeRowId }));
+  }
   return row.id === placement.rowId && (words[end + 1]?.id ?? null) === placement.beforeTokenId;
 }

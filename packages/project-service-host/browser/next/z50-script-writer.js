@@ -823,7 +823,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (additions.length !== 1 || box.researchProjectId !== identity.projectId ||
               box.researchQuoteId !== identity.itemId || box.researchSourceId !== identity.sourceId ||
               box.researchQuoteVersion !== identity.itemVersion || !box.researchQuoteUseId ||
-              !matchesQuoteDestination(prior, placement, added.row, added.event))
+              !matchesQuoteDestination(prior, placement, added.row, added.event, next))
             return refuse("The prepared quote did not match the requested destination.");
         } catch {
           return refuse("Quote placement could not be prepared.");

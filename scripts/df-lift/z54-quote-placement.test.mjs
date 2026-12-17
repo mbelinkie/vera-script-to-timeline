@@ -76,6 +76,24 @@ test("prepared insertion must carry the exact quote provenance immediately befor
     t.id===inserted.id?{...t,researchQuoteProvenance:{...inserted.researchQuoteProvenance,useId:id(99)}}:t)},event),false);
 });
 
+test("prepared gap placement must split the exact captured adjacency in its original section", async () => {
+  const { matchesQuoteDestination } = await import("../../packages/project-service-host/browser/next/z54-quote-placement-model.js");
+  const heading = { type: "section", id: id(30) }, second = { ...row, id: id(31) };
+  const prior = { ...model, activeDraft: { blocks: [heading, row, second], supportingItems: [] } };
+  const placement = { kind: "gap", destination: { sectionId: heading.id, afterRowId: row.id, beforeRowId: second.id } };
+  const box = { researchProjectId: id(6), researchQuoteId: id(7), researchSourceId: id(8), researchQuoteUseId: id(9) };
+  const event = { quoteBox: box, timing: { start: { anchor: { tokenId: id(20) } }, end: { anchor: { tokenId: id(20) } } } };
+  const inserted = { ...row, id: id(32), tokens: [{ id: id(20), value: "Quote", researchQuoteProvenance: {
+    researchProjectId: id(6), researchQuoteId: id(7), researchSourceId: id(8), useId: id(9),
+  } }] };
+  const prepared = blocks => ({ ...prior, activeDraft: { ...prior.activeDraft, blocks } });
+  assert.equal(matchesQuoteDestination(prior, placement, inserted, event, prepared([heading, row, inserted, second])), true);
+  for (const blocks of [[heading, inserted, row, second], [heading, row, second, inserted],
+    [heading, row, { type: "section", id: id(33) }, inserted, second]]) {
+    assert.equal(matchesQuoteDestination(prior, placement, inserted, event, prepared(blocks)), false);
+  }
+});
+
 import { mountQuotePlacement, quoteGapAt, quoteDialogPosition } from "../../packages/project-service-host/browser/next/z54-quote-placement.js";
 
 function domFixture() {
