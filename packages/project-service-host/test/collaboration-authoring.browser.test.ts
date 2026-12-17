@@ -604,3 +604,41 @@ it("keeps toolbar Retry available after a refused reconnect with a blank project
     await h.stop();
   }
 }, 60_000);
+
+it("shows verified Script activity on /next/ and shares selections without editing", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch();
+  try {
+    const viewer = await trackedPage(await actorContext(browser, h, "viewer"));
+    const { page } = viewer;
+    await page.goto(`${h.origin}/next/?project=${h.projectId}`);
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    const chip = page.locator("[data-r32pres]");
+    await expect.poll(() => viewer.sockets.size).toBe(1);
+    expect(await chip.count()).toBe(0);
+    const editor = await actorPage(browser, h, "editor");
+    const name = "Member " + h.actors.editor!.principalId.slice(0, 8);
+    const label = () => chip.getAttribute("aria-label", { timeout: 3000 });
+    await expect.poll(label).toBe(name + " is present");
+    await narration(editor.page).click();
+    await expect.poll(label).toBe(name + " is editing row 1");
+    await insertAt(editor.page, 0, "Accepted edit. ");
+    await expect.poll(label).toBe(name + " edited row 1 · just now");
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.locator('[data-r32pres][tabindex="0"]').focus();
+    const tip = chip.getByRole("tooltip", { includeHidden: true });
+    expect(await tip.textContent()).toBe(await label());
+    await page.keyboard.press("Escape");
+    expect(await tip.count()).toBe(0);
+    expect(await chip.evaluate(node => node === document.activeElement)).toBe(true);
+    await page.locator("[data-rowband]").first().click();
+    await peer(editor.page, h.actors.viewer!.principalId, "selected");
+    await editor.context.close();
+    await expect.poll(() => chip.count()).toBe(0);
+    expect(viewer.opened()).toBe(1);
+    expect(viewer.errors).toEqual([]);
+  } finally {
+    await browser.close();
+    await h.stop();
+  }
+}, 90_000);

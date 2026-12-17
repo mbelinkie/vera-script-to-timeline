@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { createNarrationRow, tokenAtPoint } from "../../packages/project-service-host/browser/next/narration-region.js";
+import { createNarrationRow, locateWord, tokenAtPoint } from "../../packages/project-service-host/browser/next/narration-region.js";
 import { mountAnnotations, primaryOrdinals } from "../../packages/project-service-host/browser/next/z22-annotations.js";
+import { bracketEndpoints } from "../../packages/project-service-host/browser/next/z22-data.js";
 
 // Minimal DOM for identity, ownership and rollback. Real CSS and visibility
 // are independently asserted by the seeded and authorized Chromium checks.
@@ -53,19 +54,20 @@ const dom = {
   createElementNS: (_,tag) => new Node(tag),
   createTextNode: text => new Node("#text",text),
 };
-function fixture(trailing = "") {
+function fixture(trailing = "", role = "viewer", prepareRow = () => {}) {
   const {document} = JSON.parse(readFileSync(new URL("../../tests/data/authoring_v2/issue_173/compiler/root-child-overlay-return.input.golden.json",import.meta.url)));
   const row = document.activeDraft.blocks[0];
   row.text += trailing;
+  prepareRow(row);
   document.activeDraft.blocks = [row];
   const root = new Node("div");
-  const prose = createNarrationRow(dom,row,"1280x800");
+  const prose = createNarrationRow(dom,row,"1280x800",undefined,{viewer:role==="viewer",editable:role==="editor"});
   root.append(prose);
   const tokens = row.tokens.slice(0,2).map(({id,value}) => ({id,value}));
   const thread = {id:"thread",resolved:false,attachment:{status:"attached",anchor:{kind:"text",blockId:row.id,
     startTokenId:tokens[0].id,endTokenId:tokens[1].id},tokens}};
   const head = {projectId:document.projectId,revision:1,document};
-  const saved = {head,commentView:{projectId:head.projectId,documentRevision:1,commentRevision:1,threads:[thread]},headerContext:{role:"viewer"}};
+  const saved = {head,commentView:{projectId:head.projectId,documentRevision:1,commentRevision:1,threads:[thread]},headerContext:{role}};
   return {root,prose,row,saved};
 }
 test("binds exact tokens and saved slots, keeps original nodes and all intervening text, and reverses owned mounts",()=>{
@@ -101,6 +103,61 @@ test("binds exact tokens and saved slots, keeps original nodes and all interveni
   assert.equal(prose.textContent,original);
   assert.deepEqual(prose.children.flatMap(chunk=>chunk.children),originalRuns);
 });
+// Camera base, visual child, camera return: the representative Viewer shape.
+function cameraCutaway(row, pictureKind, relation = "cutaway") {
+  const [base, child] = row.primaryVisualSequence.slots;
+  [base.payload, child.payload] = [child.payload, {...base.payload,pictureKind}];
+  if (relation === "sequential") {
+    child.relation = {kind:"sequential"};
+    row.primaryVisualSequence.slots.pop();
+  }
+}
+
+test("Viewer clip cutaway keeps both saved endpoints but omits only its opening glyph",()=>{
+  for (const role of ["viewer","editor","producer","unknown"]) {
+    const {root,prose,row,saved} = fixture("",role,row=>cameraCutaway(row,"clip"));
+    const child = row.primaryVisualSequence.slots[1];
+    const savedBefore = JSON.stringify(saved);
+    const originalRuns = prose.children.flatMap(chunk=>chunk.children);
+    const originalWords = row.tokens.map(token=>locateWord(prose,token.id).node);
+    const expected = [{slotId:child.id,payloadId:child.payload.payloadId,startTokenIndex:1,
+      endTokenIndexExclusive:2,startTokenId:row.tokens[1].id,lastTokenId:row.tokens[1].id}];
+    assert.deepEqual(bracketEndpoints(row),expected);
+    const mounted = mountAnnotations(root,saved,"1280x800");
+    const caps = root.querySelectorAll("[data-z22-cap]");
+    assert.deepEqual(caps.map(node=>[node.dataset.z22Cap,node.dataset.z22Slot,node.dataset.z22Token,node.dataset.z22Ordinal,node.dataset.z22Glyph]),
+      [["start",child.id,row.tokens[1].id,"1",role==="viewer"?"":"⟦1"],
+       ["end",child.id,row.tokens[1].id,"1","1⟧"]],role);
+    assert.ok(caps.every(node=>node.tag==="span" && !node.attrs.has("tabindex")));
+    assert.equal(prose.textContent,row.text);
+    assert.deepEqual(bracketEndpoints(row),expected);
+    assert.equal(JSON.stringify(saved),savedBefore);
+    assert.deepEqual(root.querySelectorAll("[data-w]").map(node=>node.dataset.w),row.tokens.slice(0,2).map(t=>t.id));
+    mounted.resize("1024x768");
+    assert.ok(caps.every(node=>node.dataset.dfVariant==="1024x768"));
+    assert.deepEqual(caps.map(node=>node.dataset.z22Glyph),[role==="viewer"?"":"⟦1","1⟧"]);
+    mounted.dispose();
+    assert.equal(root.querySelectorAll("[data-z22-cap]").length,0);
+    assert.equal(root.querySelectorAll("[data-z22-highlight]").length,0);
+    assert.deepEqual(prose.children.flatMap(chunk=>chunk.children),originalRuns);
+    assert.deepEqual(row.tokens.map(token=>locateWord(prose,token.id).node),originalWords);
+    assert.equal(prose.textContent,row.text);
+    assert.equal(JSON.stringify(saved),savedBefore);
+  }
+});
+
+test("Viewer explicit sequential clips and non-clip cutaways keep both glyphs",()=>{
+  for (const [pictureKind,relation] of [["clip","sequential"],["image","cutaway"],["graphic","cutaway"]]) {
+    const {root,row,saved,prose} = fixture("","viewer",row=>cameraCutaway(row,pictureKind,relation));
+    const slot = row.primaryVisualSequence.slots[1];
+    const mounted = mountAnnotations(root,saved,"1280x800");
+    assert.deepEqual(root.querySelectorAll("[data-z22-cap]").map(node=>[node.dataset.z22Slot,node.dataset.z22Glyph]),
+      [[slot.id,"⟦1"],[slot.id,"1⟧"]],pictureKind+":"+relation);
+    mounted.dispose();
+    assert.equal(prose.textContent,row.text);
+  }
+});
+
 test("no mismatched comment revision is painted and malformed token identity fails closed",()=>{
   const {root,prose,row,saved} = fixture();
   saved.commentView.documentRevision++;
@@ -220,7 +277,7 @@ test("typing in a run keeps the words before and after the typed stretch reachab
 test("edited bracket endpoints retain their owned leaf and undo preserves text", async () => {
   const { locateWord, wordElement } = await import("../../packages/project-service-host/browser/next/narration-region.js");
   for (const edge of ["start", "end"]) {
-    const {root,prose,saved} = fixture();
+    const {root,prose,saved} = fixture("", "editor");
     const mounted = mountAnnotations(root,saved,"1280x800");
     const id = root.querySelectorAll("[data-z22-cap]").find(cap => cap.dataset.z22Cap === edge).dataset.z22Token;
     const before = wordElement(prose,id);
@@ -237,7 +294,7 @@ test("edited bracket endpoints retain their owned leaf and undo preserves text",
 test("a new word typed beside a bracket endpoint keeps the endpoint resolvable and hittable", async () => {
   const { wordElement } = await import("../../packages/project-service-host/browser/next/narration-region.js");
   for (const [edge,type] of [["start", word => "and " + word], ["end", word => word + " and"]]) {
-    const {root,prose,saved} = fixture();
+    const {root,prose,saved} = fixture("", "editor");
     const mounted = mountAnnotations(root,saved,"1280x800");
     const id = root.querySelectorAll("[data-z22-cap]").find(cap => cap.dataset.z22Cap === edge).dataset.z22Token;
     const leaf = wordElement(prose,id);

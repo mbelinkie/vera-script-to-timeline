@@ -468,33 +468,59 @@ export function requestSortExit(view, saved, go) {
   message.setAttribute("role", "status");
   message.textContent = state.message || "Review the trial order. Accept to save it, or discard to restore the previous order.";
   dialog.append(message);
-  let running = false;
+  let running = false, generation = 0;
+  const currentDialog = () => view.document.querySelector("[data-z56-dialog]") === dialog;
   const run = async action => {
-    if (running) return;
+    if (running || trial.read().busy || !currentDialog()) return;
     running = true;
     for (const control of dialog.querySelectorAll("button")) control.disabled = true;
+    let result;
     try {
-      const result = await action();
-      if (result?.ok) { close(); go(); return; }
-      message.textContent = result?.message || trial.read().message || "Sorting could not be completed.";
-      // An uncertain or stale result requires a fresh choice, never a stale
-      // Discard control. Reopen from Back to retry.
-      close();
+      result = await action();
+    } catch (error) {
+      result = { ok: false, message: error?.message };
     } finally { running = false; }
+    if (result?.ok) { close(); go(); return; }
+    if (!currentDialog()) return;
+    message.textContent = result?.message || trial.read().message || "Sorting could not be completed.";
+    choices().focus({ preventScroll: true });
   };
-  dialog.addEventListener("cancel", event => { if (running) event.preventDefault(); });
-  if (!state.stale || state.uncertain) button("data-oaccept", state.uncertain ? "Retry acceptance" : "Accept", () => void run(() => trial.accept()));
-  if (!state.uncertain) button("data-odiscardall", state.stale ? "Abandon and reload" : "Discard", () => {
-    if (!view.confirm(state.stale ? "Abandon this trial and reload the saved script?" : "Discard all Sorting changes?")) return;
-    void run(() => state.stale ? { ok: trial.abandon() } : trial.discard());
-  });
-  button("data-oreturn", "Return to sorting", close).autofocus = true;
+  // Keep the original modal and refusal visible. An ambiguous save may have
+  // committed: only the controller's pinned acceptance can be retried.
+  const choices = () => {
+    const latest = trial.read();
+    const version = ++generation;
+    for (const control of dialog.querySelectorAll("button")) control.remove();
+    const available = () => currentDialog() && version === generation && !running && !trial.read().busy;
+    const guard = action => () => {
+      if (!available()) return;
+      const now = trial.read();
+      if (!!now.stale !== !!latest.stale || !!now.uncertain !== !!latest.uncertain) {
+        if (now.message) message.textContent = now.message;
+        choices().focus({ preventScroll: true });
+        return; // A changed label requires a new explicit choice.
+      }
+      action(now);
+    };
+    if (!latest.stale || latest.uncertain) button("data-oaccept", latest.uncertain ? "Retry acceptance" : "Accept",
+      guard(() => void run(() => trial.accept())));
+    if (!latest.uncertain) button("data-odiscardall", latest.stale ? "Abandon and reload" : "Discard", guard(now => {
+      if (!view.confirm(now.stale ? "Abandon this trial and reload the saved script?" : "Discard all Sorting changes?")) return;
+      void run(() => now.stale ? { ok: trial.abandon() } : trial.discard());
+    }));
+    const back = button("data-oreturn", "Return to sorting", () => { if (available()) close(); });
+    back.autofocus = true;
+    return back;
+  };
+  dialog.addEventListener("cancel", event => { if (running || trial.read().busy) event.preventDefault(); });
+  choices();
   modal.show();
 }
 
 export function createSortInteraction(saved, document, changed) {
   const trial = saved.sortTrial;
   let selection = { ids: [], anchorId: null };
+  let navigationAnchor = null;
   const current = () => trial?.read();
   const doc = () => current()?.document ?? saved.head.document;
   const sections = () => sortingView(doc()).sections;
@@ -504,7 +530,10 @@ export function createSortInteraction(saved, document, changed) {
     selection = next;
     changed();
   };
-  const clear = () => { if (selection.ids.length) set({ ids: [], anchorId: null }); };
+  const clear = () => {
+    navigationAnchor = null;
+    if (selection.ids.length) set({ ids: [], anchorId: null });
+  };
   const source = rowId => rowIdsForHandle(sections(), selection.ids, rowId);
   const dispatch = (kind, value, gap) => {
     if (!enabled()) return;
@@ -543,12 +572,28 @@ export function createSortInteraction(saved, document, changed) {
   const undo = () => { if (enabled() && current().undoDepth) void trial.undo(); };
   return {
     document: doc, enabled, supported: Boolean(trial), selected: () => [...selection.ids], source, dispatch,
-    reconcile() { if (selection.ids.length && !selectionRun(sections(), selection.ids)) selection = { ids: [], anchorId: null }; },
-    toggle(id) { if (enabled()) set(toggleSelection(sections(), selection, id)); },
+    reconcile() {
+      if (!selection.ids.length && !navigationAnchor) return;
+      const list = sections();
+      if (selection.ids.length && !selectionRun(list, selection.ids)) selection = { ids: [], anchorId: null };
+      if (navigationAnchor && !selectionRun(list, [navigationAnchor])) navigationAnchor = null;
+    },
+    // Plain arrows move focus and the next range origin, not the selected run.
+    navigate(to) {
+      if (enabled() && selectionRun(sections(), [to])) navigationAnchor = to;
+    },
+    toggle(id) {
+      if (!enabled()) return;
+      const next = toggleSelection(sections(), selection, id);
+      if (next) { navigationAnchor = null; set(next); }
+    },
     extend(from, to) {
       if (!enabled()) return null;
-      const next = extendSelection(sections(), selection.anchorId ?? from, to);
-      set(next);
+      // Plain navigation starts a fresh range at the actual focused row.
+      // Focus may have moved again by click or tab since the last arrow.
+      const anchor = navigationAnchor === null ? selection.anchorId ?? from : from;
+      const next = extendSelection(sections(), anchor, to);
+      if (next) { navigationAnchor = null; set(next); }
       return next;
     },
     clear, undo,
@@ -581,6 +626,7 @@ function bindSortList(body, sections, interaction) {
       if (!target) return;
       event.preventDefault();
       const to = target.getAttribute("data-orow");
+      if (!event.shiftKey) interaction.navigate(to);
       const extended = event.shiftKey ? interaction.extend(id, to) : null;
       // Selection changes rebuild the list; find the row in the new panel.
       // A range never crosses the section boundary.

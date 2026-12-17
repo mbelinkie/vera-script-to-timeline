@@ -1,4 +1,4 @@
-/* global document, getComputedStyle, DataTransfer, InputEvent, StaticRange, CompositionEvent, Event */
+/* global document, getComputedStyle, DataTransfer, Event, InputEvent, StaticRange, CompositionEvent */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
@@ -80,14 +80,14 @@ async function waitForRestoredProse(next, rowId, text) {
   await next.waitForFunction(restoredProseReady, { rowId, text }, { timeout: 15_000 });
 }
 
-async function drainRoutes(next, pattern, handler, handlers) {
+async function drainSplitRoutes(next, pattern, delaySplit, handlers) {
   const results = await Promise.allSettled(handlers);
-  await next.unroute(pattern, handler);
+  await next.unroute(pattern, delaySplit);
   const failed = results.find(result => result.status === "rejected");
   if (failed) throw failed.reason;
 }
 
-export async function typeDuringHeldSplit(next, timeoutMs = 30_000) {
+export async function typeDuringHeldSplit(next, { caret, timeoutMs = 30_000 } = {}) {
   let release, observe, timeout;
   const held = new Promise(resolve => { release = resolve; });
   const observed = new Promise(resolve => { observe = resolve; });
@@ -112,6 +112,17 @@ export async function typeDuringHeldSplit(next, timeoutMs = 30_000) {
   };
   await next.route(pattern, delaySplit);
   try {
+    // Installing the route yields to the previous Undo's remount. Resolve the
+    // live editable row afterwards, with no await between focus and selection.
+    if (caret) await next.waitForFunction(async ({ rowId, offset }) => {
+      const { placeCaret } = await import("/next/z50-typing.js");
+      const prose = document.querySelector(`[data-prose="${rowId}"]`);
+      if (!prose?.isContentEditable) return false;
+      prose.focus();
+      placeCaret(prose, offset);
+      const selection = document.getSelection();
+      return document.activeElement === prose && selection?.isCollapsed && prose.contains(selection.anchorNode);
+    }, caret, { timeout: timeoutMs });
     await next.keyboard.press("Tab");
     await Promise.race([observed, new Promise((_, reject) => {
       timeout = setTimeout(() => reject(new Error("Z50 split_row POST was not intercepted after Tab")), timeoutMs);
@@ -124,7 +135,7 @@ export async function typeDuringHeldSplit(next, timeoutMs = 30_000) {
     release();
     // Do not let unroute take over a route whose continuation is still pending.
     // Drain even if a handler fails, and never suppress its error.
-    await drainRoutes(next, pattern, delaySplit, handlers);
+    await drainSplitRoutes(next, pattern, delaySplit, handlers);
   }
 }
 
@@ -134,13 +145,7 @@ async function rapidWriting(next, page, copyId, row, original) {
   const at = row.tokens[2].startOffset;
   const index = rowIds(original).indexOf(row.id);
   const suffix = row.text.slice(at);
-  await caretAt(next, row.id, at);
-  assert.equal(await next.evaluate(async id => {
-    const { caretOffset } = await import("/next/z50-typing.js");
-    const prose = document.querySelector(`[data-prose="${id}"]`);
-    return document.activeElement === prose ? caretOffset(prose, document.getSelection()) : null;
-  }, row.id), at, "the independent split starts at the intended word in the focused prose");
-  const intercepted = await typeDuringHeldSplit(next);
+  const intercepted = await typeDuringHeldSplit(next, { caret: { rowId: row.id, offset: at } });
   await next.waitForFunction(({ index, suffix, length }) => {
     const state = globalThis.z50Edits();
     const rows = state.document.activeDraft.blocks;
@@ -243,7 +248,7 @@ async function rapidComposition(next, page, copyId, row, original) {
   } finally {
     release();
     // Let every held continuation finish before the route is removed.
-    await drainRoutes(next, pattern, delaySplit, handlers);
+    await drainSplitRoutes(next, pattern, delaySplit, handlers);
   }
   const suffix = row.text.slice(at);
   await next.waitForFunction(({ index, suffix }) => {
@@ -496,7 +501,7 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
   const target = origin + "/authoring/projects/" + copyId + "/document";
   const attempts = [];
   const first = Promise.withResolvers(), second = Promise.withResolvers();
-  const entered = [Promise.withResolvers(), Promise.withResolvers()];
+  const entered = [Promise.withResolvers(), Promise.withResolvers(), Promise.withResolvers()];
   const handler = async route => {
     if (route.request().method() !== "PUT") return route.continue();
     const index = attempts.push(route.request().postDataJSON()) - 1;
@@ -506,10 +511,15 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
       return route.fulfill({ status: 503, contentType: "application/json", body: "{}" });
     }
     if (index === 1) {
+      // DF-50 retries once on its own; fail that too so the failure stays on screen.
       entered[1].resolve();
+      return route.fulfill({ status: 503, contentType: "application/json", body: "{}" });
+    }
+    if (index === 2) {
+      entered[2].resolve();
       await second.promise;
     }
-    if (index > 1) return route.abort();
+    if (index > 2) return route.abort();
     return route.continue();
   };
   const snapshot = async (save, label, retryCount) => {
@@ -556,6 +566,7 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
     // A screenshot alone cannot prove the request was still held.
     await snapshot("saving", "Saving…", 0);
     first.resolve();
+    await enteredPut(1);
     records.failed = await snapshot("failed", "Sync failed", 1);
     assert.match(records.failed.message, /unsaved changes are still here/i);
     assert.equal(records.failed.revision, original.revision);
@@ -565,18 +576,19 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
     await capture("failed");
     await retry.focus();
     await retry.press("Enter");
-    await enteredPut(1);
+    await enteredPut(2);
     records.retrying = await snapshot("saving", "Saving…", 0);
     assert.equal(await header.locator("[data-sync]").evaluate(status => document.activeElement === status), true,
       "keyboard focus remains at the status during retry");
-    assert.deepEqual(attempts[1], attempts[0], "retry reuses exact mutation ID, expected revision and body");
+    assert.deepEqual(attempts[1], attempts[0], "automatic retry reuses exact mutation ID, expected revision and body");
+    assert.deepEqual(attempts[2], attempts[0], "retry reuses exact mutation ID, expected revision and body");
     assert.deepEqual(await headOf(page, copyId), original, "retry still held");
     second.resolve();
     await settledAs(next, row.id, text);
     records.recovered = await snapshot("saved", "Saved", 0);
     assert.equal(records.recovered.message, "");
     assert.equal(await next.locator("#next-status").innerText(), "");
-    assert.equal(attempts.length, 2);
+    assert.equal(attempts.length, 3);
     const head = await headOf(page, copyId);
     assert.equal(head.revision, original.revision + 1);
     assert.equal(head.revision, records.recovered.revision);

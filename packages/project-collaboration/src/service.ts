@@ -12,7 +12,6 @@ import {
 } from "@vera/project-authorization";
 import {
   checkedDocument,
-  assertPageWrites,
   ProjectDocumentError,
   ProjectDocumentInputError,
   requireUuid,
@@ -264,12 +263,12 @@ export class ProjectCollaborationService {
 
   private async log(
     db: SqlClient, projectId: string, room: Room, actor: string,
-    origin: LiveHistoryEntry["origin"], update: Uint8Array, clients: readonly number[],
+    origin: LiveHistoryEntry["origin"], update: Uint8Array, clients: readonly number[], folded?: number,
   ): Promise<void> {
     room.liveSequence += 1;
     await db.query(
-      "INSERT INTO stt_live_updates(project_id,live_sequence,actor_id,origin,update_base64) VALUES($1,$2,$3,$4,$5)",
-      [projectId, room.liveSequence, actor, origin, base64(update)],
+      "INSERT INTO stt_live_updates(project_id,live_sequence,actor_id,origin,update_base64,document_basis) VALUES($1,$2,$3,$4,$5,$6)",
+      [projectId, room.liveSequence, actor, origin, base64(update), origin === "client" ? room.documentRevision : folded ?? null],
     );
     for (const client of clients) {
       await db.query(
@@ -373,7 +372,7 @@ export class ProjectCollaborationService {
     if (!changed) return;
     const update = Y.encodeStateAsUpdate(fork, before);
     Y.applyUpdate(room.doc, update, "document_save");
-    await this.log(db, projectId, room, basis.documentUpdatedBy, "document_save", update, [fork.clientID]);
+    await this.log(db, projectId, room, basis.documentUpdatedBy, "document_save", update, [fork.clientID], basis.documentRevision);
     updates.push(update);
     if (!saved) {
       if (room.materialization === "current") room.materializedSequence = room.liveSequence;
@@ -428,11 +427,19 @@ export class ProjectCollaborationService {
     if (!changed) return false;
     // Refuse protected Page changes before logging or broadcasting the client update.
     // The transaction/serial error path discards the mutated room cache.
-    try { assertPageWrites(previousDocument, readRoot(room.doc).document); }
+    let cueChange: boolean;
+    try { cueChange = await this.documents.assertLivePageWrites(db, projectId, previousDocument, readRoot(room.doc).document); }
     catch { throw new CollaborationError("update_refused"); }
     await this.log(db, projectId, room, actor, "client", update, clients);
     room.lastActor = actor;
     room.materialization = "pending";
+    // A cue delta advances its pin once. Persist each accepted delta so a
+    // delayed batch cannot collapse multiple distinct pin advances into one
+    // unverifiable saved transition (or lose the exact Undo basis).
+    if (cueChange) {
+      await this.materialize(db, projectId, room);
+      if (this.statusOf(projectId, room).materialization !== "current") throw new CollaborationError("update_refused");
+    }
     return true;
   }
 
@@ -637,6 +644,15 @@ export class ProjectCollaborationService {
    * Call inside the transaction that consumes the saved head, before taking
    * the document lock. Live writes take these same locks in the same order.
    */
+  async assertNoLiveRoom(db: SqlClient, projectIdInput: string): Promise<void> {
+    const projectId = requireUuid(projectIdInput);
+    // Same SERIALIZABLE transaction as restore; room creation reads and locks
+    // the saved head before inserting. Its read/write dependency on that head
+    // and this predicate read prevent a concurrent first room from slipping in.
+    const stored = await db.query("SELECT project_id FROM stt_live_heads WHERE project_id=$1 FOR UPDATE", [projectId]);
+    if (stored.rows.length) throw new ProjectDocumentError("version_conflict", 409, { liveHead: "room_exists" });
+  }
+
   async assertNoPendingPageWrite(db: SqlClient, projectId: string): Promise<void> {
     // Same live-row-before-saved-head lock order as materialization.
     const result = await db.query<{ materialization: string }>(
