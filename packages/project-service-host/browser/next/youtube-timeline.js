@@ -1,5 +1,5 @@
 import {
-  buildGeometry, clampSource, endStopTransition, layoutLane, playbackRange, stepWord,
+  buildGeometry, clampSource, edgePosition, edgeTarget, endStopTransition, layoutLane, playbackRange, stepWord,
   timeDisplay, timeToX, validateTimelineState, wordAction, wordAt, wordSeek, xToTime,
 } from "./youtube-timeline-model.js";
 
@@ -59,6 +59,9 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
   scrub.tabIndex = 0;
   scrub.setAttribute("role", "slider");
   scrub.setAttribute("aria-label", "Source time");
+  const pinned = make("div", "pinned");
+  const headerPlayhead = make("div", "header-playhead");
+  headerPlayhead.setAttribute("aria-hidden", "true");
   const words = make("div", "words");
   words.setAttribute("aria-label", "Words");
   const camera = make("div", "lane");
@@ -72,7 +75,11 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
   const inMark = make("div", "trim", "In");
   const outMark = make("div", "trim", "Out");
   outMark.classList.add("is-out");
-  track.append(before, after, scrub, words,
+  const headerBefore = make("div", "excluded"), headerAfter = make("div", "excluded");
+  const headerIn = make("div", "header-trim", "In"), headerOut = make("div", "header-trim", "Out");
+  headerOut.classList.add("is-out");
+  pinned.append(headerBefore, headerAfter, scrub, words, headerIn, headerOut, headerPlayhead);
+  track.append(before, after, pinned,
     make("div", "lane-label", "Camera"), camera,
     make("div", "lane-label", "Highlights"), highlights, inMark, outMark, playhead);
   viewport.append(track);
@@ -90,14 +97,14 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
 
   let disposed = false, state = null, geometry = null, structure = null;
   let mode = null, menuWord = null, current = null, latched = false;
-  let wordNodes = new Map(), laneNodes = [], drag = null;
+  let wordNodes = new Map(), laneNodes = [], edgeNodes = [], drag = null, edgeDrag = null;
 
   const canSeek = () => !!(state?.clockAvailable && state.words.length && geometry);
   const canPlay = () => !!(canSeek() && playbackRange(state, state.sourceTimeSeconds));
   const canAdd = (id, kind) => wordAction(state, id, kind, state?.editable);
   const anyAdd = kind => !!state?.editable && state.words.some(word => canAdd(word.id, kind));
   const focus = element => {
-    if (element?.isConnected && !element.disabled) element.focus({ preventScroll: true });
+    if (element?.isConnected && !element.disabled && !element.hidden) element.focus({ preventScroll: true });
   };
 
   function closeMenu(restore = false) {
@@ -161,8 +168,8 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     }
   }
 
-  function reveal(sourceSeconds) {
-    const x = timeToX(geometry, sourceSeconds);
+  function reveal(sourceSeconds) { revealX(timeToX(geometry, sourceSeconds)); }
+  function revealX(x) {
     if (x === null) return;
     const width = viewport.clientWidth;
     const left = viewport.scrollLeft;
@@ -222,13 +229,33 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     if (end !== undefined) element.style.width = px(timeToX(geometry, end) - x);
   }
 
+  function cancelEdge() {
+    const g = edgeDrag;
+    edgeDrag = null;
+    if (!g) return;
+    g.node.style.left = px(g.origin);
+    if (g.node.hasPointerCapture(g.pointerId)) g.node.releasePointerCapture(g.pointerId);
+  }
+  function revealRow(selection) {
+    const row = laneNodes.find(item => item.kind === selection?.kind && item.id === selection.id)?.node;
+    if (!row) return;
+    const bounds = row.getBoundingClientRect(), view = viewport.getBoundingClientRect();
+    const top = pinned.getBoundingClientRect().bottom;
+    const bottom = view.top + viewport.clientHeight;
+    if (bounds.top < top) viewport.scrollTop -= top - bounds.top;
+    else if (bounds.bottom > bottom) viewport.scrollTop += bounds.bottom - bottom;
+  }
+
   function renderLayout() {
+    cancelEdge();
     const active = doc.activeElement;
     const focusedWord = [...wordNodes].find(([, node]) => node === active)?.[0];
     const focusedLane = laneNodes.find(({ node }) => node === active);
+    const focusedEdge = edgeNodes.find(({ node }) => node === active);
     const left = viewport.scrollLeft, top = viewport.scrollTop;
     wordNodes = new Map();
     laneNodes = [];
+    edgeNodes = [];
     current = null;
     words.replaceChildren();
     camera.replaceChildren();
@@ -240,7 +267,8 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     probe.textContent = "";
     viewport.hidden = !geometry || !state?.words.length;
     if (!geometry) return;
-    track.style.width = px(geometry.width);
+    const hasEdges = callbacks.onHighlightEdge && state.highlights.some(item => item.edges);
+    track.style.width = px(geometry.width + (hasEdges ? 24 : 0));
     for (const word of state.words) {
       const node = button("word", word.text);
       node.dataset.wordId = word.id;
@@ -262,23 +290,53 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
         node.dataset.trimStatus = status;
         node.title = (item.label ?? kindLabel(kind)) + (status === "active" ? "" :
           status === "inactive" ? " · Inactive" : " · Shortened by trim");
+        node.classList.toggle("is-retained", kind === "highlight" && !!item.edges && status === "inactive");
         node.setAttribute("aria-label", node.title);
         if (startSeconds === endSeconds) node.classList.add("is-point");
         node.style.top = px(row * 28);
         place(node, startSeconds, endSeconds);
         lane.append(node);
         laneNodes.push({ node, kind, id: item.id });
+        if (kind === "highlight" && item.edges && callbacks.onHighlightEdge) {
+          for (const edge of ["start", "end"]) {
+            const wordId = item.edges[edge + "WordId"];
+            const x = edgePosition(state, geometry, wordId);
+            if (x === null) continue;
+            const handle = button("edge", edge === "start" ? "‹" : "›");
+            handle.dataset.edge = edge;
+            handle.dataset.highlightId = item.id;
+            handle.style.left = px(x);
+            handle.style.top = px(row * 28 + (edge === "start" ? 0 : 13));
+            const word = state.words.find(w => w.id === wordId);
+            handle.setAttribute("aria-label", (edge === "start" ? "Highlight start" : "Highlight fade-out start") +
+              (word ? " · " + word.text + " (word " + (state.words.indexOf(word) + 1) + ")" : " · Through end"));
+            handle.title = handle.getAttribute("aria-label");
+            handle.hidden = state.selected?.kind !== "highlight" || state.selected.id !== item.id;
+            lane.append(handle);
+            edgeNodes.push({ node: handle, id: item.id, edge, wordId, x });
+          }
+        }
       }
     }
     place(before, state.footage.startSeconds, state.use.startSeconds);
     place(after, state.use.endSeconds, state.footage.endSeconds);
     place(inMark, state.use.startSeconds);
     place(outMark, state.use.endSeconds);
+    place(headerBefore, state.footage.startSeconds, state.use.startSeconds);
+    place(headerAfter, state.use.endSeconds, state.footage.endSeconds);
+    place(headerIn, state.use.startSeconds);
+    place(headerOut, state.use.endSeconds);
     refreshChoice();
     viewport.scrollLeft = left;
     viewport.scrollTop = top;
     if (focusedWord !== undefined) focus(wordNodes.get(focusedWord));
     if (focusedLane) focus(laneNodes.find(item => item.kind === focusedLane.kind && item.id === focusedLane.id)?.node);
+    if (focusedEdge) {
+      const next = edgeNodes.find(item => item.id === focusedEdge.id && item.edge === focusedEdge.edge);
+      focus(next?.node);
+      if (next && !next.node.hidden && next.x !== focusedEdge.x) revealX(next.x);
+    }
+    if (focusedLane || focusedEdge) revealRow(state.selected);
     refreshMenu();
   }
 
@@ -305,7 +363,8 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
       for (const attr of ["aria-valuemin", "aria-valuemax", "aria-valuenow", "aria-valuetext"]) scrub.removeAttribute(attr);
     }
     playhead.hidden = t === null || !geometry;
-    if (!playhead.hidden) place(playhead, t);
+    headerPlayhead.hidden = playhead.hidden;
+    if (!playhead.hidden) { place(playhead, t); place(headerPlayhead, t); }
     const id = t !== null && state ? wordAt(state.words, t, state.use)?.id ?? null : null;
     if (id !== current) {
       wordNodes.get(current)?.removeAttribute("aria-current");
@@ -313,8 +372,12 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
       current = id;
     }
     for (const { node, kind, id: itemId } of laneNodes) {
-      node.disabled = !state?.editable;
+      node.setAttribute("aria-disabled", String(!state?.editable));
       node.setAttribute("aria-pressed", String(state?.selected?.kind === kind && state.selected.id === itemId));
+    }
+    for (const { node, id } of edgeNodes) {
+      node.hidden = state?.selected?.kind !== "highlight" || state.selected.id !== id;
+      node.setAttribute("aria-disabled", String(!state?.editable));
     }
   }
 
@@ -324,6 +387,8 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     state = validateTimelineState(nextState);
     const key = state ? JSON.stringify([state.footage, state.use, state.words, state.holds, state.highlights]) : null;
     const rebuild = mounting || key !== structure;
+    const selectionChanged = old?.selected?.kind !== state?.selected?.kind || old?.selected?.id !== state?.selected?.id;
+    if (rebuild || selectionChanged || !state?.editable) cancelEdge();
     structure = key;
     if (mode !== null && !anyAdd(mode)) mode = null;
     if (rebuild) renderLayout();
@@ -332,6 +397,7 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
       refreshMenu();
     }
     renderClock();
+    if (selectionChanged) revealRow(state?.selected);
     if (state && (mounting || (state.playing && (old?.sourceTimeSeconds !== state.sourceTimeSeconds || rebuild)))) {
       reveal(clampSource(state.use, state.sourceTimeSeconds));
     }
@@ -374,11 +440,67 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     });
   }
 
+  function selectedEdge(node) {
+    return state?.editable && state.selected?.kind === "highlight" &&
+      edgeNodes.find(entry => entry.node === node && entry.id === state.selected.id);
+  }
+  function emitEdge(entry, target) {
+    if (target && selectedEdge(entry.node) && target.wordId !== entry.wordId)
+      callbacks.onHighlightEdge({ id: entry.id, edge: entry.edge, wordId: target.wordId });
+  }
+  const pointerTarget = (event, g) => edgeTarget(state, geometry, g.edge,
+    event.clientX - track.getBoundingClientRect().left - g.offset);
+  listen(highlights, "pointerdown", event => {
+    const entry = selectedEdge(event.target.closest("button[data-edge]"));
+    if (!entry || edgeDrag || drag !== null || event.button !== 0) return;
+    event.preventDefault();
+    closeMenu(); clearMode();
+    focus(entry.node);
+    edgeDrag = { ...entry, pointerId: event.pointerId, origin: entry.x,
+      startClientX: event.clientX, startScrollLeft: viewport.scrollLeft,
+      offset: event.clientX - track.getBoundingClientRect().left - entry.x };
+    entry.node.setPointerCapture(event.pointerId);
+  });
+  listen(highlights, "pointermove", event => {
+    const g = edgeDrag;
+    if (!g || event.pointerId !== g.pointerId) return;
+    if (!selectedEdge(g.node)) { cancelEdge(); return; }
+    const r = viewport.getBoundingClientRect();
+    if (event.clientX > r.right - 16) viewport.scrollLeft += 20;
+    else if (event.clientX < r.left + 16) viewport.scrollLeft -= 20;
+    const target = pointerTarget(event, g);
+    const x = target && edgePosition(state, geometry, target.wordId);
+    if (x !== null && x !== undefined) g.node.style.left = px(x);
+  });
+  listen(highlights, "pointerup", event => {
+    const g = edgeDrag;
+    if (!g || g.pointerId !== event.pointerId) return;
+    const moved = Math.abs(event.clientX - g.startClientX + viewport.scrollLeft - g.startScrollLeft) > 2;
+    const target = moved && pointerTarget(event, g);
+    cancelEdge();
+    emitEdge(g, target);
+  });
+  for (const type of ["pointercancel", "lostpointercapture"]) {
+    listen(highlights, type, event => { if (edgeDrag?.pointerId === event.pointerId) cancelEdge(); });
+  }
+  listen(highlights, "keydown", event => {
+    const entry = selectedEdge(event.target.closest("button[data-edge]"));
+    if (!entry || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
+        !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault(); event.stopPropagation();
+    const count = state.words.length;
+    const index = entry.wordId === null ? count : state.words.findIndex(w => w.id === entry.wordId);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? count - 1
+      : index + (event.key === "ArrowLeft" ? -1 : 1);
+    const target = Math.max(0, Math.min(entry.edge === "end" ? count : count - 1, next));
+    emitEdge(entry, { wordId: target === count ? null : state.words[target].id });
+  });
+
   function seekPointer(event, pauseFirst) {
     seek(() => xToTime(geometry, event.clientX - track.getBoundingClientRect().left), pauseFirst);
   }
   listen(scrub, "pointerdown", event => {
-    if (!canSeek() || event.button !== 0 || drag !== null) return;
+    if (!canSeek() || event.button !== 0 || drag !== null || edgeDrag) return;
     closeMenu();
     focus(scrub);
     drag = event.pointerId;
@@ -392,12 +514,21 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     listen(scrub, type, event => { if (drag === event.pointerId) drag = null; });
   }
   listen(viewport, "scroll", positionMenu);
+  listen(viewport, "focusin", event => {
+    const lane = laneNodes.find(item => item.node === event.target);
+    const edge = edgeNodes.find(item => item.node === event.target);
+    if (lane) revealRow(lane);
+    else if (edge) revealRow({ kind: "highlight", id: edge.id });
+  });
   listen(doc, "pointerdown", event => {
     if (menuWord !== null && !menu.contains(event.target) && !words.contains(event.target)) closeMenu();
   });
   listen(surface, "keydown", event => {
     if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey ||
         event.target.closest("input,textarea,select,[contenteditable]:not([contenteditable=false])")) return;
+    if (event.key === "Escape" && edgeDrag) {
+      event.preventDefault(); event.stopPropagation(); cancelEdge(); return;
+    }
     if (event.key === "Escape" && (menuWord !== null || mode !== null)) {
       event.preventDefault();
       event.stopPropagation();
@@ -445,6 +576,7 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     dispose() {
       if (disposed) return;
       disposed = true;
+      cancelEdge();
       abort.abort();
       observer?.disconnect();
       surface.remove();

@@ -3,7 +3,8 @@ import { mountOccurrenceFootage } from "../research-panel.js";
 import { cueExcerpt } from "../footage-trim-timing.js";
 import { footageOccurrences } from "./z31-footage-model.js";
 import { compareTrimProjections, previewTrim, proposedInterval } from "./youtube-trim-projection.js";
-import { matchesPresentationProjection, placementSummary } from "./youtube-presentation-model.js";
+import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
+import { matchesPresentationProjection, placementSummary, presentationReadBody } from "./youtube-presentation-model.js";
 
 export function footageCardIndex(doc) {
   return new Map(footageOccurrences(doc).filter(card => card.clipId).map(card => [JSON.stringify([card.rowId, card.placementId, card.payloadId]), card]));
@@ -37,6 +38,81 @@ function changeLabel(projection, change) {
   const label = (items, id) => items.find(item => item.id === id)?.label ?? id;
   if (change.kind === "transition") return "Transition " + change.id.map(id => label(frames, id)).join(" → ");
   return change.kind === "frame" ? "Camera " + label(frames, change.id) : "Highlight " + label(groups, change.id);
+}
+
+// The panel owns one exact occurrence, not a clip shared by several cards.
+function occurrenceKey(card) {
+  return JSON.stringify([card.rowId, card.placementId, card.payloadId]);
+}
+
+// Subscribe to the acknowledged head rather than a DOM event. Record the
+// attempted identity before calling the read (which may itself notify).
+// A failed/unavailable read is not a reason to spin on the same head.
+export function subscribePresentation({ edits, selection, signal, paint }) {
+  let attempt, indexedDocument, cardIndex;
+  const cancel = () => { attempt?.controller.abort(); attempt = undefined; };
+  const active = () => !signal.aborted && edits.footage === selection;
+  const update = () => {
+    if (!active()) { cancel(); return; }
+    const state = edits.state();
+    if (!state?.writable || state.save !== "saved") {
+      paint({ card: attempt?.card, projection: null, settled: false });
+      return;
+    }
+    if (indexedDocument !== state.document) {
+      indexedDocument = state.document;
+      cardIndex = footageCardIndex(indexedDocument);
+    }
+    const card = cardIndex.get(occurrenceKey(selection.card));
+    const body = presentationReadBody(state.document.projectId, state, card);
+    if (!body) {
+      cancel();
+      paint({ card, projection: null, settled: true });
+      return;
+    }
+    const key = JSON.stringify([state.document.id, body, card.kind, card.placementId, card.clipKey, card.clipVersion]);
+    if (attempt?.key === key) {
+      paint({ card, projection: matchesPresentationProjection(state, card, attempt.value) ? attempt.value : null,
+        settled: attempt.settled });
+      return;
+    }
+    cancel();
+    const pending = { key, card, controller: new AbortController(), settled: false };
+    attempt = pending;
+    paint({ card, projection: null, settled: false });
+    if (!active() || attempt !== pending) return;
+    // Defer invocation until the attempt is registered even for synchronous
+    // notifications, and ignore responses from cancelled or superseded reads.
+    void Promise.resolve().then(() => active() && attempt === pending
+      ? edits.presentation(card, pending.controller.signal) : null).then(value => {
+      if (!active() || attempt !== pending) return;
+      pending.value = value;
+      pending.settled = true;
+      update();
+    }, () => {
+      if (!active() || attempt !== pending) return;
+      pending.settled = true;
+      update();
+    });
+  };
+  const unsubscribe = edits.subscribe(update);
+  const dispose = () => { cancel(); unsubscribe(); signal.removeEventListener("abort", dispose); };
+  signal.addEventListener("abort", dispose, { once: true });
+  update();
+  return dispose;
+}
+
+export function paintPresentationControls({ entry, toggle, edit, summary }, projection, settled) {
+  toggle.checked = !!projection?.saved?.enabled;
+  toggle.disabled = !projection || !(toggle.checked ? projection.canDisable : projection.canEnable);
+  edit.disabled = !projection || !toggle.checked;
+  if (projection) {
+    entry.hidden = false;
+    summary.textContent = summaryText(projection) +
+      (projection.captureStatus === "ready" ? "" : " · Capture unavailable");
+  } else {
+    summary.textContent = settled ? "Presentation unavailable" : "Checking presentation…";
+  }
 }
 
 // Same real occurrence trim controls and controller as classic Authoring;
@@ -163,20 +239,18 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     if (disposed || basis !== getBasis()) throw new Error("The saved script changed. Reopen this footage.");
     return result;
   };
-  let projection, projectionFinished = false;
+  let projection, projectionCard, settledBasis;
   // The descriptor and presentation are independent authorized reads. Do not
   // allow a new trim against a remounted (e.g. undone) range before its exact
   // presentation read has settled. A terminal unavailable read still permits
   // ordinary trim; stale results never unlock a different saved basis.
-  const projectionBasis = getBasis();
   const canTrim = basis => {
     const row = basis.document.activeDraft.blocks.find(item => item.id === card.rowId);
     const payload = card.kind === "visual_only" && card.placementId === card.rowId ? row?.payload
       : card.kind === "primary" ? row?.primaryVisualSequence?.slots.find(slot =>
         slot.kind === "content" && slot.id === card.placementId)?.payload : null;
     const enabled = payload?.payloadId === card.payloadId && payload.youtubePresentation?.enabled;
-    return !enabled || (projectionFinished && (basis === projectionBasis ||
-      matchesPresentationProjection(basis, card, projection)));
+    return !enabled || basis === settledBasis;
   };
   const preview = panel.querySelector("[data-youtube-trim-preview]");
   function renderProposal(proposal) {
@@ -223,16 +297,17 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
   notice.append(headline, explanation, details, actions);
   entry.append(label, summary, edit, notice);
   let renderedReceipt = null, renderedProjection;
-  function renderReceipt(unavailable = projectionFinished) {
+  function renderReceipt() {
     const receipt = selection.trimReceipt;
     const state = edits.state();
-    const exact = receipt && edits.footage === selection &&
+    const exact = receipt && state && edits.footage === selection &&
       state.undoEpoch === receipt.undoToken && state.document === receipt.head.document &&
       state.revision === receipt.head.revision && state.digest === receipt.head.digest;
-    const matched = exact && matchesPresentationProjection(state, card, projection);
-    if (!exact || !state.writable || state.save !== "saved" || (!matched && !unavailable)) {
+    const matched = exact && matchesPresentationProjection(state, projectionCard, projection);
+    if (!exact || !state.writable || state.save !== "saved" || (!matched && !settled)) {
       notice.hidden = true; return;
     }
+    entry.hidden = false;
     if (renderedReceipt === receipt && renderedProjection === projection) {
       notice.hidden = !!notice.dataset.noChanges; return;
     }
@@ -273,78 +348,138 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
   dismiss.addEventListener("click", () => edits.dismissTrimReceipt(renderedReceipt));
   openFromNotice.addEventListener("click", () => openEditor());
 
-  let togglePending = false;
+  const controls = { entry, toggle, edit, summary };
+  paintPresentationControls(controls, null, false);
+  let disposeEditor, owned, toggling, settled = false;
+  const sameSession = () => !disposed && !controller.signal.aborted && edits.footage === selection;
+  const current = () => {
+    if (!sameSession()) return false;
+    const state = edits.state();
+    if (!state?.writable) return false;
+    if (owned) {
+      // Only this transaction may span the old saved head and its next
+      // revision; neither state is editable until its exact receipt and read.
+      const i = owned.before.identity;
+      return ["saving", "saved"].includes(state.save) && state.document.id === i.documentId &&
+        state.document.projectId === i.projectId &&
+        (state.revision === i.revision && state.document === owned.document && state.digest === i.digest ||
+         state.revision === i.revision + 1 && state.document.rowEditRevision === i.rowEditRevision + 1);
+    }
+    return state.save === "saved" && !!projectionCard && matchesPresentationProjection(state, projectionCard, projection);
+  };
   const refresh = () => {
     if (disposed || controller.signal.aborted) return;
+    // While a toggle saves, keep showing the user's choice; the save's own
+    // state changes must not flip the box back to the old saved value.
     renderReceipt();
-    if (!projection) return;
-    const matches = matchesPresentationProjection(edits.state(), card, projection) && edits.state().save === "saved";
-    // The writer notifies synchronously when its queue becomes busy. Keep
-    // the requested checkbox position while that command is pending, but
-    // never allow it to grant editor or write authority before acknowledgement.
-    if (!togglePending) toggle.checked = !!projection.saved?.enabled;
-    toggle.disabled = togglePending || !matches || !(toggle.checked ? projection.canDisable : projection.canEnable);
-    edit.disabled = togglePending || !matches || !toggle.checked;
-    summary.textContent = summaryText(projection) +
-      (projection.captureStatus === "ready" ? "" : " · Capture unavailable");
+    if (toggling) { toggle.checked = toggling.enabled; toggle.disabled = edit.disabled = true; return; }
+    paintPresentationControls(controls, current() ? projection : null, settled);
   };
   toggle.addEventListener("change", async () => {
-    if (disposed || controller.signal.aborted || edits.footage !== selection || togglePending) return;
+    if (toggling || owned || disposeEditor || !current()) { refresh(); return; }
     const enabled = toggle.checked;
-    togglePending = true;
-    toggle.disabled = edit.disabled = true;
-    const result = await edits.togglePresentation(card, projection, enabled, focus);
-    togglePending = false;
-    if (!disposed && !controller.signal.aborted && !result.ok) { refresh(); summary.textContent = result.message; }
+    const attempt = toggling = { enabled };
+    refresh();
+    let result;
+    try { result = await edits.togglePresentation(projectionCard, projection, enabled, focus); }
+    finally { if (toggling === attempt) toggling = undefined; }
+    if (disposed || controller.signal.aborted) return;
+    refresh();
+    if (!result.ok) summary.textContent = result.message;
   });
-  let disposeEditor;
-  const current = () => !disposed && !controller.signal.aborted && edits.footage === selection &&
-    edits.state().save === "saved" && matchesPresentationProjection(edits.state(), card, projection);
   const closeEditor = () => {
+    owned = undefined;
     disposeEditor?.(); disposeEditor = undefined;
     selection.editor = false;
-    if (disposed || controller.signal.aborted || edits.footage !== selection) return;
+    if (!sameSession()) return;
     trim.show(card.rowId, card.placementId, selection.trim);
     refresh();
     if (!edit.disabled) edit.focus({ preventScroll: true });
   };
+  const transact = async (before, action) => {
+    const card = projectionCard;
+    if (owned || before !== projection || !current()) return { ok: false, message: "Presentation changed. Reopen this footage." };
+    const token = { before, document: edits.state().document };
+    owned = token;
+    let result;
+    try {
+      result = await action();
+      if (owned !== token || !current()) return { ok: false };
+      if (!result?.ok) return { ok: false, message: result?.message || "Presentation was not saved. Reopen this footage." };
+      const head = edits.state();
+      if (head.save !== "saved" || head.document !== result.document || head.revision !== before.identity.revision + 1)
+        return { ok: false, message: "Presentation receipt changed. Reopen this footage." };
+      const next = await edits.presentation(card, controller.signal);
+      if (owned !== token || !current()) return { ok: false };
+      const after = edits.state();
+      const row = head.document.activeDraft.blocks.find(value => value.id === card.rowId);
+      const payload = row?.type === "visual_only" ? row.payload :
+        row?.primaryVisualSequence?.slots.find(slot => slot.id === card.placementId && slot.kind === "content")?.payload;
+      if (!next || !same(next.saved, payload?.youtubePresentation) || after.document !== head.document || after.revision !== head.revision || after.digest !== head.digest ||
+          after.save !== "saved" || !matchesPresentationProjection(after, card, next))
+        return { ok: false, message: "Presentation refresh failed. Reopen this footage." };
+      projection = next;
+      return { ok: true, projection: next };
+    } catch {
+      return { ok: false, message: "Presentation refresh failed. Reopen this footage." };
+    } finally {
+      if (owned === token) {
+        owned = undefined;
+        refresh();
+        if (!current()) {
+          closeEditor();
+          summary.textContent = "Presentation changed. Reopen this footage.";
+        }
+      }
+    }
+  };
   const openEditor = () => {
-    if (disposeEditor || !current() || !projection.saved?.enabled) return;
+    if (disposeEditor || !current() || !projection?.saved?.enabled) return;
     selection.editor = true;
     trim.close(false);
-    disposeEditor = mountYouTubePresentationEditor({ frame, card, projection, current, onDone: closeEditor });
+    const editorCard = projectionCard;
+    disposeEditor = mountYouTubePresentationEditor({ frame, card: editorCard, projection, current, onDone: closeEditor,
+      commit: (before, frames, groups, label) => transact(before,
+        () => edits.setAuthoredPresentation(editorCard, before, frames, groups, label, focus)),
+      history: (before, direction) => transact(before, () => edits.presentationHistory(editorCard, before, direction)),
+      historyAvailable: direction => edits.presentationHistoryAvailable(editorCard, direction),
+    });
   };
   edit.addEventListener("click", openEditor);
-  const unsubscribe = edits.subscribe(() => {
-    if (disposed || controller.signal.aborted) return;
-    refresh();
-    if (disposeEditor && !current()) closeEditor();
-    if (!disposeEditor) trim.update();
-  });
-  void edits.presentation(card, controller.signal).then(value => {
-    if (disposed || controller.signal.aborted || !value ||
-        !matchesPresentationProjection(edits.state(), card, value)) {
-      if (!disposed && !controller.signal.aborted) {
-        projectionFinished = true; trim.update();
-        if (selection.trimReceipt) { entry.hidden = false; toggle.disabled = edit.disabled = true; renderReceipt(true); }
-        if (selection.editor) closeEditor();
+  subscribePresentation({ edits, selection, signal: controller.signal,
+    paint({ card: latest, projection: value, settled: done }) {
+      if (disposed || controller.signal.aborted) return;
+      settled = done;
+      settledBasis = done ? getBasis() : null;
+      // The editor's own save and re-read own the projection until they settle.
+      if (owned) return;
+      if (done && !latest) {
+        disposeEditor?.(); disposeEditor = undefined;
+        selection.editor = false;
+        edits.closeFootage(); disposePanel(); node.setAttribute("aria-expanded", "false");
+        return;
       }
-      return;
-    }
-    projection = value; projectionFinished = true; entry.hidden = false; refresh(); trim.update();
-    if (selection.editor) { if (current() && projection.saved?.enabled) openEditor(); else closeEditor(); }
-  }).catch(() => {
-    if (disposed || controller.signal.aborted) return;
-    projectionFinished = true; trim.update();
-    if (selection.trimReceipt) { entry.hidden = false; toggle.disabled = edit.disabled = true; renderReceipt(true); }
-    if (selection.editor) closeEditor();
-  });
+      // Keep the projection already held (e.g. by an open editor after its own
+      // save) while it still matches the acknowledged head.
+      const state = edits.state();
+      const keep = !!projection && !!latest && state?.writable && state.save === "saved" &&
+        matchesPresentationProjection(state, latest, projection);
+      const changedProjection = !keep && projection !== value;
+      if (!keep) { projectionCard = latest; projection = value; }
+      refresh();
+      if (disposeEditor && (changedProjection || !current())) closeEditor();
+      else if (selection.editor && done) {
+        if (current() && projection?.saved?.enabled) openEditor(); else closeEditor();
+      }
+      if (!disposeEditor) trim.update();
+    } });
   function disposePanel() {
     if (disposed) return;
     disposed = true;
+    owned = undefined;
+    if (disposeEditor) selection.editor = false;
     disposeEditor?.();
     controller.abort();
-    unsubscribe();
     trim.dispose();
     panel.remove();
   }

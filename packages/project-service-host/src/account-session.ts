@@ -1,3 +1,4 @@
+import { isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -24,6 +25,8 @@ export interface BrowserAccountPort {
 export interface AccountMode {
   identity: SuiteIdentityPort;
   sessions?: BrowserAccountPort;
+  /** Isolated snapshot gateways have no shared Script room. */
+  scriptPresence?: boolean;
 }
 function reply(status: number, body: unknown): Response {
   return Response.json(body, { status, headers: {
@@ -222,7 +225,8 @@ export function createAccountAuthoringHandler(
       // Sign-in is unauthenticated but still requires exact origin and a custom header.
       if (signIn) return await mode.sessions.signIn(request);
       const { session, principal } = await verifiedSession(request, origin, mode, auth);
-      if (account) return reply(200, { mode: "account", actorId: principal.principalId, csrfToken: session.csrfToken });
+      if (account) return reply(200, { mode: "account", actorId: principal.principalId, csrfToken: session.csrfToken,
+        ...(mode.scriptPresence === false && { scriptPresence: false }) });
       if (!matches(request.headers.get("x-vera-csrf"), session.csrfToken)) {
         return reply(403, { error: "csrf_required" });
       }
@@ -256,7 +260,8 @@ export function createAccountAuthoringHandler(
       // checks manage_settings (including replays); never grant a document lease here.
       const settingsPatch = request.method === "PATCH" &&
         /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/settings$/u.test(url.pathname);
-      if (request.method !== "GET" && !settingsPatch && url.pathname !== "/authoring/projects" &&
+      const countdownRoute = isCountdownBrowserRoute(url.pathname.slice("/authoring".length), request.method);
+      if (request.method !== "GET" && !settingsPatch && !countdownRoute && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
         const body = await request.clone().json().catch(() => null) as {

@@ -1,6 +1,7 @@
 /* global document */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { waitForAsync } from "./wait-async.mjs";
 
 async function fixture(page, pathname, method = "GET", body) {
   const result = await page.evaluate(async ({ pathname, method, body }) => {
@@ -64,22 +65,25 @@ export default {
       await next.keyboard.press("Escape");
       await expectViewClosed();
 
-      await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).click();
-      await next.locator('[data-cmt-rm-item="stash"]').click();
       const notice = next.locator(toast);
-      await notice.waitFor();
-      assert.match(await notice.textContent(), /Stashed /u);
-      assert.equal(await notice.getAttribute("role"), "status");
-      const stashed = await fixture(page, path);
-      assert.ok(!stashed.document.activeDraft.blocks.some(b => b.id === row.id));
-      assert.ok(stashed.document.stash.some(b => b.rows.some(r => r.id === row.id)));
-      await notice.locator("[data-cmt-undo]").click();
-      await notice.waitFor();
-      await next.waitForFunction(() => document.querySelector("[data-cmt-toast]")?.textContent.includes("Action undone."));
-      assert.equal(await notice.locator("[data-cmt-undo]").count(), 0);
-      assert.deepEqual((await fixture(page, path)).document, original.document);
+      async function stashAndUndo() {
+        await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).click();
+        await next.locator('[data-cmt-rm-item="stash"]').click();
+        await notice.waitFor();
+        assert.match(await notice.textContent(), /Stashed /u);
+        assert.equal(await notice.getAttribute("role"), "status");
+        const stashed = await fixture(page, path);
+        assert.ok(!stashed.document.activeDraft.blocks.some(b => b.id === row.id));
+        assert.ok(stashed.document.stash.some(b => b.rows.some(r => r.id === row.id)));
+        await notice.locator("[data-cmt-undo]").click();
+        await notice.waitFor();
+        await next.waitForFunction(() => document.querySelector("[data-cmt-toast]")?.textContent.includes("Action undone."));
+        assert.equal(await notice.locator("[data-cmt-undo]").count(), 0);
+        assert.deepEqual((await fixture(page, path)).document, original.document);
+      }
+      await stashAndUndo();
       // A known live control precedes entry into the ordinary Undo receipt.
-      // Exercise both native keyboard dismissal paths across the two sizes.
+      // Exercise Escape and native Enter across the two sizes.
       await notice.hover();
       await view.focus();
       assert.ok(await view.evaluate(el => el === document.activeElement));
@@ -96,6 +100,63 @@ export default {
       await next.keyboard.press(size.width === 1280 ? "Escape" : "Enter");
       assert.equal(await notice.count(), 0);
       await expectViewClosed();
+      assert.deepEqual((await fixture(page, path)).document, original.document);
+
+      // A fresh actual receipt exercises native Space activation at each size.
+      await stashAndUndo();
+      await notice.hover();
+      await view.focus();
+      assert.ok(await view.evaluate(el => el === document.activeElement));
+      await close.focus();
+      assert.ok(await close.evaluate(el => el === document.activeElement));
+      await next.keyboard.down("Space");
+      assert.equal(await notice.count(), 1, "Space activates the native button on release");
+      await next.keyboard.up("Space");
+      assert.equal(await notice.count(), 0);
+      await expectViewClosed();
+      // Native clicks must not scroll a still-focused offscreen script control
+      // back into view, including the later authoritative Undo redraw.
+      const stash = async () => {
+        await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).click();
+        await next.locator('[data-cmt-rm-item="stash"]').click();
+        await notice.waitFor();
+        assert.match(await notice.textContent(), /Stashed /u);
+        assert.ok(!(await fixture(page, path)).document.activeDraft.blocks.some(b => b.id === row.id));
+      };
+      const scrollPosition = () => next.evaluate(() => ({
+        top: document.getElementById("next-page-scroller").scrollTop, window: globalThis.scrollY,
+      }));
+      const scrollAway = async () => {
+        // Keep a real script field focused while moving the scroller away.
+        const prior = next.locator("#z20-script [data-prose][contenteditable=true]").first();
+        await notice.hover();
+        await prior.focus();
+        const position = await prior.evaluate(el => {
+          const scroller = document.getElementById("next-page-scroller");
+          scroller.scrollTop = scroller.scrollHeight;
+          const field = el.getBoundingClientRect(), view = scroller.getBoundingClientRect();
+          return { top: scroller.scrollTop, offscreen: field.bottom < view.top,
+            focused: document.activeElement === el };
+        });
+        assert.ok(position.top > 0 && position.offscreen && position.focused, JSON.stringify(position));
+        return { prior, before: await scrollPosition() };
+      };
+      await stash();
+      const dismissed = await scrollAway();
+      await notice.locator("[data-cmt-toast-x]").click();
+      assert.equal(await notice.count(), 0);
+      assert.ok(await dismissed.prior.evaluate(el => document.activeElement === el));
+      assert.deepEqual(await scrollPosition(), dismissed.before, "native X preserves scroller and window");
+      // Restore through the real header Undo, then get a fresh action receipt.
+      await next.locator("#next-z11-row2 [data-undo]").click();
+      await waitForAsync(next, async () => (await import("/next/app.js")).currentEdits()?.save === "saved");
+      assert.deepEqual((await fixture(page, path)).document, original.document);
+      await stash();
+      const undone = await scrollAway();
+      await notice.locator("[data-cmt-undo]").click();
+      await next.waitForFunction(() => document.querySelector("[data-cmt-toast]")?.textContent.includes("Action undone."));
+      assert.deepEqual(await scrollPosition(), undone.before, "native Undo preserves scroll after redraw");
+      assert.ok(await next.locator(`#z20-script [data-rowmenu="${row.id}"]`).evaluate(el => document.activeElement === el));
       assert.deepEqual((await fixture(page, path)).document, original.document);
     }
     await next.goto(origin + "/next/?project=" + seed.document.projectId);

@@ -1,4 +1,4 @@
-import { row2Selected } from "./z11-row2-data.js";
+import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
 import { renderComments } from "./z45-comments.js";
 
 export default {
@@ -8,12 +8,12 @@ export default {
   async read(ctx, get, scope) {
     const { readCommentPanel } = await import("./z45-comments-model.js");
     const saved = ctx.savedProject;
-    const showing = row2Selected(saved.headerContext?.role, ctx.params.get("z11-state")) === "comments";
+    const showing = row2Tab(row2Selected(saved.headerContext?.role, sidebarPanel(ctx.params))) === "comments";
     // Row 2 always needs the authoritative active count, but hidden panels retain no snippets.
     saved.commentPanelView = await readCommentPanel(get, saved.head, saved.headerContext?.mode, scope, showing);
   },
   mount(ctx) {
-    if (row2Selected(ctx.savedProject.headerContext?.role, ctx.params.get("z11-state")) !== "comments") return;
+    if (row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) !== "comments") return;
     let owned, panel, originalLabel;
     // Orphaned and Resolved start collapsed (r36 `cmGrp`); opening one is view state only.
     const expanded = new Set();

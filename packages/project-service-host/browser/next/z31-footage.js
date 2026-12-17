@@ -58,9 +58,8 @@ export function createFootageCard(document, card, viewport, role) {
   }
   if (comments) Object.assign(values, {
     "0.0.1:data-cmt-marker": card.placementId,
-    "0.0.1:aria-label": card.commentCount === 1
-      ? "Visual · " + card.title + ". 1 comment. Opens in the Comments sidebar."
-      : card.commentCount + " comment threads on this visual. Opens the discussion.",
+    "0.0.1:aria-label": "Visual · " + card.title + ". " + card.commentCount +
+      (card.commentCount === 1 ? " comment." : " comments.") + " Opens in the Comments sidebar.",
     "0.0.1.0.0:text": "❝ " + card.commentCount,
   });
   if (role !== "viewer") {

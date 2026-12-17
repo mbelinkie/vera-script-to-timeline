@@ -41,6 +41,7 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
   image.draggable = false;
   const layer = make("div", "yt-viewport__overlays", canvas);
   const live = make("div", "yt-viewport__live", layer);
+  const draft = make("div", "yt-viewport__draft", layer);
   const toolbar = make("div", "yt-viewport__toolbar", shell);
   toolbar.setAttribute("role", "group");
   toolbar.setAttribute("aria-label", "Source page navigation");
@@ -168,6 +169,8 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
     image.style.transform = `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})`;
     live.hidden = !rectOnPage(props.liveRect, page);
     if (!live.hidden) position(live, props.liveRect);
+    draft.hidden = !rectOnPage(props.draftRect, page);
+    if (!draft.hidden) position(draft, props.draftRect);
     const current = overlays();
     for (const [key, entry] of nodes) {
       if (!current.has(key)) {

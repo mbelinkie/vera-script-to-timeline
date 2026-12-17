@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
-import { chromium, type Page, type Request } from "playwright";
+import { chromium, type Page, type Request, type Response } from "playwright";
 import { expect, it } from "vitest";
 import { ProjectCommentService } from "@vera/project-documents";
-import { accountFixture } from "./account-fixture.js";
+import type { CommentAnchorV2 } from "@vera/contracts/authoring-v2";
+import type { NarrationBlockV2 } from "@vera/contracts/v2";
+import { accountFixture, isPresenceTicket } from "./account-fixture.js";
 
 const lines = async (locator: { innerText(): Promise<string> }) => (await locator.innerText()).split("\n").filter(Boolean);
 
@@ -76,7 +78,7 @@ async function replyLoop(fault?: "failed" | "rejected") {
       }>();
       page.on("pageerror", error => errors.push(error.message));
       page.on("request", request => {
-        if (request.method() !== "GET") writes.push({ method: request.method(), url: request.url(), body: request.postDataJSON() });
+        if (request.method() !== "GET" && !isPresenceTicket(request, h, "owner")) writes.push({ method: request.method(), url: request.url(), body: request.postDataJSON() });
         const path = new URL(request.url()).pathname;
         if (path !== commentPath && path !== commentPath + "/operations") return;
         trace.set(request, { sequence: trace.size + 1, method: request.method(),
@@ -96,7 +98,7 @@ async function replyLoop(fault?: "failed" | "rejected") {
         const event = trace.get(request);
         if (event) event.failure = request.failure()?.errorText ?? "request failed";
       });
-      await page.goto(h.origin + "/next/?project=" + h.projectId + "&z11-state=comments");
+      await page.goto(h.origin + "/next/?project=" + h.projectId + "&panel=comments");
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       const panel = page.locator("[data-z45-comments-panel]");
       const item = panel.locator(`[data-cmt-item="${text}"]`);
@@ -127,10 +129,10 @@ async function replyLoop(fault?: "failed" | "rejected") {
       await expect.poll(() => discussion.locator("[data-cmt-post]").getAttribute("aria-disabled")).toBe("false");
       expect(await discussion.locator("[data-cmt-discard]").innerText()).toBe("Discard draft");
       expect(await composer.inputValue()).toBe("Agreed.");
-      // Resolve is not wired yet: as designed, with the note on hover only.
+      // Status is available to the verified owner without acquiring a lease on load.
       const resolve = discussion.locator("[data-cmt-resolve]");
-      const note = () => resolve.evaluate(node => getComputedStyle(node, "::after").display);
-      expect(await note()).toBe("none");
+      expect(await resolve.getAttribute("data-z58-unwired")).toBeNull();
+      expect(await resolve.getAttribute("aria-disabled")).toBe("false");
       for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
         await page.setViewportSize(size);
         const variant = size.width + "x" + size.height;
@@ -145,7 +147,7 @@ async function replyLoop(fault?: "failed" | "rejected") {
       }
       await page.setViewportSize({ width: 1280, height: 800 });
       await panel.locator("[data-cmt-resolve]").hover();
-      expect(await panel.locator("[data-cmt-resolve]").evaluate(node => getComputedStyle(node, "::after").content)).toBe('"Not available yet"');
+      expect(await panel.locator("[data-cmt-resolve]").getAttribute("data-z58-unwired")).toBeNull();
       // Esc goes back to the list and keeps the draft (r36's hint line).
       await panel.locator("[data-cmt-composer]").focus();
       await page.keyboard.press("Escape");
@@ -297,7 +299,7 @@ async function withDiscussion(run: (page: Page,
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
       await page.context().addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
         url: h.origin, httpOnly: true, sameSite: "Strict" }]);
-      await page.goto(h.origin + "/next/?project=" + h.projectId + "&z11-state=comments");
+      await page.goto(h.origin + "/next/?project=" + h.projectId + "&panel=comments");
       await page.locator(`[data-cmt-item="${threadId}"]`).click();
       await run(page, async (expectedCommentRevision, body) => {
         await service.applyOperation(h.projectId, h.actors.owner!, {
@@ -393,3 +395,322 @@ it("replays the exact request when Post is pressed again after losing the receip
     expect(await alert.count()).toBe(0);
   });
 }, 90_000);
+
+it("resolves and reopens through a lazy owner lease, preserves a draft, and reloads the saved status; Viewer cannot lease", async () => {
+  const h = await accountFixture();
+  try {
+    const row = h.document.activeDraft.blocks[0]!;
+    const threadId = randomUUID();
+    const service = new ProjectCommentService(h.pool, h.auth);
+    await service.applyOperation(h.projectId, h.actors.owner!, {
+      expectedCommentRevision: 0, clientMutationId: randomUUID(),
+      operation: {kind: "create", threadId, messageId: randomUUID(), body: "Status thread",
+        mentionActorIds: [], anchor: {kind: "block", blockId: row.id}},
+    });
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const path = "/authoring/projects/" + h.projectId;
+    const address = h.origin + "/next/?project=" + h.projectId + "&panel=comments";
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage({viewport: {width: 1280, height: 800}});
+      await page.context().addCookies([{name:"qa_account", value:h.cookies.owner!.slice(11),
+        url:h.origin, httpOnly:true, sameSite:"Strict"}]);
+      const writes: {path:string; payload:unknown; leased:boolean}[] = [];
+      page.on("request", request => {
+        if (request.method() === "POST" && !isPresenceTicket(request, h, "owner")) writes.push({path:new URL(request.url()).pathname,
+          payload:request.postDataJSON(), leased:!!request.headers()["x-vera-write-session"]});
+      });
+      await page.goto(address);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      const item = page.locator(`[data-cmt-item="${threadId}"]`);
+      await item.click();
+      const status = page.locator("[data-cmt-resolve]");
+      const composer = page.locator("[data-cmt-composer]");
+      const badge = page.locator("[data-cmt-view-btn]");
+      expect(writes).toEqual([]);
+      expect(await badge.getAttribute("aria-label")).toContain("1 active");
+      await composer.fill("Keep this unsent draft");
+      await status.click();
+      await expect.poll(() => status.innerText()).toBe("Reopen");
+      expect(await composer.inputValue()).toBe("Keep this unsent draft");
+      expect(await lines(page.locator("[data-cmt-msgs]"))).toEqual(["Status thread", "Resolved."]);
+      expect(await badge.getAttribute("aria-label")).toContain("0 active");
+      expect(writes).toHaveLength(2);
+      expect(writes[0]).toEqual({path:path+"/write-session",payload:{},leased:false});
+      expect(writes[1]).toMatchObject({path:path+"/comments/operations", leased:true,
+        payload:{expectedCommentRevision:1,operation:{kind:"resolve",threadId}}});
+      await page.setViewportSize({width:1024,height:768});
+      await expect.poll(() => page.locator("[data-z58-discussion]").getAttribute("data-df-variant")).toBe("1024x768");
+      expect(await composer.inputValue()).toBe("Keep this unsent draft");
+      await page.reload();
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      expect(await badge.getAttribute("aria-label")).toContain("0 active");
+      await page.locator('[data-cmt-grp="res"]').click();
+      await item.click();
+      expect(await status.innerText()).toBe("Reopen");
+      expect(writes).toHaveLength(2);
+      await status.click();
+      await expect.poll(() => status.innerText()).toBe("Resolve");
+      expect(await lines(page.locator("[data-cmt-msgs]"))).toEqual(["Status thread","Resolved.","Reopened."]);
+      expect(await badge.getAttribute("aria-label")).toContain("1 active");
+      expect(writes).toHaveLength(4);
+      expect(writes[3]).toMatchObject({path:path+"/comments/operations", leased:true,
+        payload:{expectedCommentRevision:2,operation:{kind:"reopen",threadId}}});
+      await page.reload();
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await item.click();
+      expect(await status.innerText()).toBe("Resolve");
+      expect(await lines(page.locator("[data-cmt-msgs]"))).toEqual(["Status thread","Resolved.","Reopened."]);
+      const persisted: unknown = await (await h.request(path+"/comments")).json();
+      expect(persisted).toMatchObject({commentRevision:3,threads:[{id:threadId,resolved:false,
+        history:[{kind:"create"},{kind:"resolve"},{kind:"reopen"}]}]});
+      await page.context().close();
+      const viewer = await browser.newPage();
+      await viewer.context().addCookies([{name:"qa_account",value:h.cookies.viewer!.slice(11),
+        url:h.origin,httpOnly:true,sameSite:"Strict"}]);
+      const viewerWrites: string[] = [];
+      viewer.on("request", request => { if(request.method() !== "GET" && !isPresenceTicket(request, h, "viewer")) viewerWrites.push(new URL(request.url()).pathname); });
+      await viewer.goto(address);
+      await viewer.locator('#next-frame[data-state="ready"]').waitFor();
+      expect(viewerWrites).toEqual([]);
+      const denied = await h.request(path+"/comments/operations","viewer",{method:"POST",
+        headers:{"content-type":"application/json"},body:JSON.stringify({expectedCommentRevision:3,
+          clientMutationId:randomUUID(),operation:{kind:"resolve",threadId}})});
+      expect(denied.status).toBe(403);
+      const leaseDenied = await h.request(path+"/write-session","viewer",{method:"POST",
+        headers:{"content-type":"application/json"},body:"{}"});
+      expect(leaseDenied.status).toBe(403);
+      expect(await (await h.request(path+"/comments")).json()).toEqual(persisted);
+      expect(await h.documents.getDocument(h.projectId,h.actors.owner!)).toEqual(before);
+    } finally { await browser.close(); }
+  } finally { await h.stop(); }
+}, 180_000);
+
+// Real saved /next/ selections: exercise the browser's UTF-16 range, the
+// collaboration ticket/socket, server-side relative proof, durable receipt,
+// and readback; no stubbed selection or comment endpoint.
+it("creates selected-word discussions as owner and Viewer, reopens the exact active target, and refuses stale capture", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch();
+  try {
+    // The base account fixture is intentionally a single word. Use a real saved
+    // multiword document with repeated words so identity, not substring matching,
+    // determines the anchor. Keep the original visual occurrence intact.
+    const fixtureDocument = structuredClone(h.document);
+    const row = fixtureDocument.activeDraft.blocks[0];
+    if (row?.type !== "narration") throw new Error("Expected a narration fixture");
+    row.text = "hello hello world";
+    row.tokens = [
+      {id:randomUUID(),value:"hello",startOffset:0,endOffset:5},
+      {id:randomUUID(),value:"hello",startOffset:6,endOffset:11},
+      {id:randomUUID(),value:"world",startOffset:12,endOffset:17},
+    ];
+    row.version++;
+    await h.documents.putDocument(h.projectId,h.actors.owner!,{
+      expectedRevision:0,clientMutationId:randomUUID(),document:fixtureDocument,
+    });
+    const tokens = row.tokens;
+    const path = "/authoring/projects/" + h.projectId;
+    const address = h.origin + "/next/?project=" + h.projectId;
+    const before = await h.documents.getDocument(h.projectId,h.actors.owner!);
+    const view = async () => await (await h.request(path+"/comments")).json() as import("@vera/project-documents").CommentView;
+    const operations: {payload: unknown; leased: boolean}[] = [];
+    const otherWrites: string[] = [];
+    const open = async (page: Page, token: typeof tokens[number], keyboard = false) => {
+      // The narration renderer coalesces plain words into style runs; only
+      // annotated words necessarily have data-w leaves. Select actual prose
+      // by its saved UTF-16 offsets, including either occurrence of "hello".
+      const prose = page.locator(`[data-prose="${row.id}"]`);
+      await prose.scrollIntoViewIfNeeded();
+      await prose.evaluate((el, {startOffset,endOffset,value,text}) => {
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+          acceptNode: node => node.parentElement?.closest("[data-cap]")
+            ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+        });
+        const nodes: Text[] = [];
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          if ((node as Text).length) nodes.push(node as Text);
+        }
+        if (nodes.map(node=>node.data).join("") !== text) throw new Error("Rendered prose differs from saved text");
+        const point = (offset: number, end: boolean): [Text,number] => {
+          for (const node of nodes) {
+            if (offset < node.length || (offset === node.length && (end || node === nodes.at(-1)))) return [node,offset];
+            offset -= node.length;
+          }
+          throw new Error("Saved word offset outside rendered prose");
+        };
+        // Reverse native range, not an offset or anchor sent by a test port.
+        const selection = document.getSelection()!;
+        selection.setBaseAndExtent(...point(endOffset,true),...point(startOffset,false));
+        if (selection.toString() !== value) throw new Error("Native range does not select the saved word");
+        el.dispatchEvent(new MouseEvent("mouseup",{bubbles:true}));
+      }, {startOffset:token.startOffset,endOffset:token.endOffset,value:token.value,text:row.text});
+      const button = page.locator('[data-cmt-selbtn="comment"]');
+      await button.waitFor();
+      expect(await button.getAttribute("data-z51-unwired")).toBe(null);
+      if (keyboard) {
+        await button.focus();
+        await page.keyboard.press("Enter");
+      } else await button.click();
+      await page.locator("[data-z58-discussion]").waitFor();
+    };
+    for (const [index,who] of ["owner","viewer"].entries()) {
+      const token = tokens[index]!;
+      const page = await browser.newPage({viewport:index===0?{width:1280,height:800}:{width:1024,height:768}});
+      await page.context().addCookies([{name:"qa_account",value:h.cookies[who]!.slice(11),url:h.origin,httpOnly:true,sameSite:"Strict"}]);
+      page.on("request",request=>{
+        if (request.method() === "GET") return;
+        const pathname = new URL(request.url()).pathname;
+        if (pathname === path+"/comments/operations") operations.push({payload:request.postDataJSON(),leased:!!request.headers()["x-vera-write-session"]});
+        else otherWrites.push(pathname);
+      });
+      const isTicket = (response: Response) =>
+        response.ok() && new URL(response.url()).pathname === path + "/collaboration-ticket";
+      await Promise.all([page.waitForResponse(isTicket), page.goto(address)]);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      // Capture opens one connection. Remounting from Library to Comments
+      // must also reconnect the page's presence subscription.
+      let tickets = 0;
+      await Promise.all([
+        page.waitForResponse(response => isTicket(response) && ++tickets === 2, { timeout: 10_000 }),
+        open(page,token,who==="viewer"),
+      ]);
+      expect(operations).toHaveLength(index);
+      expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe("new");
+      expect(await page.locator("[data-cmt-echo]").innerText()).toBe("“"+token.value+"”");
+      expect(await page.locator("[data-cmt-resolve]").count()).toBe(0);
+      expect(await page.locator("[data-prose][contenteditable]").count()).toBe(0);
+      await page.locator("[data-cmt-composer]").fill("Selected "+who);
+      await page.locator("[data-cmt-post]").click();
+      await expect.poll(()=>page.locator("[data-cmt-msgs]").innerText(),{timeout:20_000}).toContain("Selected "+who);
+      const saved = await view();
+      const thread = saved.threads.find(t=>t.messages.some(m=>m.body==="Selected "+who))!;
+      const anchor = {kind:"text",blockId:row.id,startTokenId:token.id,endTokenId:token.id};
+      expect(thread.attachment).toMatchObject({anchor,status:"attached",quotedText:token.value});
+      expect(operations[index]).toMatchObject({leased:false,payload:{expectedCommentRevision:index,
+        operation:{kind:"create",threadId:thread.id,anchor,anchorCapture:{projectId:h.projectId,documentRevision:before.revision,
+          anchor,liveText:{quote:token.value,startRelative:expect.any(String) as unknown,endRelative:expect.any(String) as unknown,characterDigest:expect.stringMatching(/^[a-f0-9]{64}$/u) as unknown}}}}});
+      expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe(thread.id);
+      if (who==="viewer") {
+        expect(await page.locator("[data-undo],[data-otosort]").count()).toBe(0);
+        expect(await page.locator("[data-cmt-resolve]").getAttribute("aria-disabled")).toBe("true");
+      }
+      await page.reload();
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await page.locator(`[data-cmt-item="${thread.id}"]`).click();
+      expect(await page.locator("[data-cmt-msgs]").innerText()).toContain("Selected "+who);
+      await page.locator("[data-cmt-close]").click();
+      await open(page,token);
+      expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe(thread.id);
+      expect(operations).toHaveLength(index+1);
+      if (who==="viewer") {
+        await page.locator("[data-cmt-close]").click();
+        await open(page,tokens[2]!);
+        expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe("new");
+        await page.locator("[data-cmt-composer]").fill("Keep stale draft");
+        // Another actor changes the saved basis after the original live capture.
+        await h.documents.putDocument(h.projectId,h.actors.owner!,{expectedRevision:before.revision,
+          clientMutationId:randomUUID(),document:{...before.document,title:"Changed basis after capture"}});
+        const refused = page.waitForResponse(response=>response.url().endsWith("/comments/operations") && response.request().method()==="POST");
+        await page.locator("[data-cmt-post]").click();
+        const rejected = await refused;
+        expect(rejected.status()).toBe(409);
+        // Replacing the saved document also advances the comment CAS. The
+        // rejection occurs before the anchor check, so read the newer basis
+        // without attaching it to the old page or attempting a new write.
+        expect(await rejected.json()).toEqual({error:"version_conflict",currentCommentRevision:3});
+        await expect.poll(()=>page.locator("[data-z58-discussion] [role=alert]").innerText()).toContain("The script changed. Copy your draft, reload and select the words again.");
+        expect(await page.locator("[data-cmt-composer]").inputValue()).toBe("Keep stale draft");
+        const after = await view();
+        expect(after.documentRevision).toBe(before.revision+1);
+        expect(after.commentRevision).toBe(3);
+        expect(after.threads).toHaveLength(2);
+        expect(operations).toHaveLength(3);
+      }
+      await page.context().close();
+    }
+    expect(otherWrites.every(p=>p===path+"/collaboration-ticket")).toBe(true);
+    expect(operations.every(operation=>!operation.leased)).toBe(true);
+  } finally { await browser.close(); await h.stop(); }
+},180_000);
+
+it("opens saved card, gap, orphan and resolved orphan discussions at both sizes", async () => {
+  const h = await accountFixture();
+  try {
+    const document = structuredClone(h.document);
+    const first = document.activeDraft.blocks[0];
+    if (first?.type !== "narration" || !first.primaryVisualSequence?.slots[0] || !first.tokens[0])
+      throw new Error("Expected the saved word and visual fixture");
+    const second: NarrationBlockV2 = {
+      ...structuredClone(first),id:randomUUID(),orderKey:"b0",text:"Other row",
+      tokens:[{id:randomUUID(),value:"Other",startOffset:0,endOffset:5},
+        {id:randomUUID(),value:"row",startOffset:6,endOffset:9}],
+      primaryVisualSequence:{id:randomUUID(),version:1,slots:[{
+        id:randomUUID(),kind:"content",version:1,relation:{kind:"base"},
+        boundaryBefore:{kind:"row_start"},payload:{kind:"on_camera",presenterChoiceId:null},
+        playoutPolicy:"match_structural_interval",
+      }]},
+    };
+    document.activeDraft.blocks.push(second);
+    await h.documents.putDocument(h.projectId,h.actors.owner!,{
+      expectedRevision:0,clientMutationId:randomUUID(),document,
+    });
+    const service = new ProjectCommentService(h.pool,h.auth);
+    let revision = 0;
+    const create = async (anchor: CommentAnchorV2, body: string) => {
+      const threadId = randomUUID();
+      await service.applyOperation(h.projectId,h.actors.owner!,{
+        expectedCommentRevision:revision++,clientMutationId:randomUUID(),
+        operation:{kind:"create",threadId,messageId:randomUUID(),body,mentionActorIds:[],anchor},
+      });
+      return threadId;
+    };
+    const card = await create({kind:"card",blockId:first.id,cardId:first.primaryVisualSequence.slots[0].id},"Card note");
+    const gap = await create({kind:"between_blocks",afterBlockId:first.id,beforeBlockId:second.id},"Gap note");
+    const word = {kind:"text",blockId:first.id,startTokenId:first.tokens[0].id,endTokenId:first.tokens[0].id} as const;
+    const orphan = await create(word,"Original word note");
+    const resolved = await create(word,"Resolved original note");
+    await service.applyOperation(h.projectId,h.actors.owner!,{
+      expectedCommentRevision:revision++,clientMutationId:randomUUID(),operation:{kind:"resolve",threadId:resolved},
+    });
+    first.text = "changed";
+    first.tokens = [{id:randomUUID(),value:"changed",startOffset:0,endOffset:7}];
+    first.version++;
+    await h.documents.putDocument(h.projectId,h.actors.owner!,{
+      expectedRevision:1,clientMutationId:randomUUID(),document,
+    });
+    const view = await service.getComments(h.projectId,h.actors.owner!);
+    expect(view.threads.find(t=>t.id===orphan)?.attachment).toMatchObject({status:"stale",quotedText:"hello"});
+    expect(view.threads.find(t=>t.id===resolved)?.attachment).toMatchObject({status:"stale",quotedText:"hello"});
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      await page.context().addCookies([{name:"qa_account",value:h.cookies.owner!.slice(11),url:h.origin,httpOnly:true,sameSite:"Strict"}]);
+      const address = h.origin+"/next/?project="+h.projectId+"&panel=comments";
+      for (const size of [{width:1280,height:800},{width:1024,height:768}]) {
+        await page.setViewportSize(size);
+        await page.goto(address);
+        await page.locator('#next-frame[data-state="ready"]').waitFor();
+        for (const [id,body,context,group] of [
+          [card,"Card note","Footage",""],
+          [gap,"Gap note","Other row",""],
+          [orphan,"Original word note","hello","orph"],
+          [resolved,"Resolved original note","hello","res"],
+        ] as const) {
+          if (group) await page.locator(`[data-cmt-grp="${group}"]`).click();
+          const item = page.locator(`[data-cmt-item="${id}"]`);
+          expect(await item.getAttribute("data-z45-unwired")).toBeNull();
+          await item.click();
+          const panel = page.locator(`[data-cmt-panel="${id}"]`);
+          await panel.waitFor();
+          expect(await panel.locator("[data-cmt-echo]").innerText()).toContain(context);
+          expect(await panel.locator("[data-cmt-msgs]").innerText()).toContain(body);
+          if (group) expect(await panel.locator("[data-cmt-loc]").innerText()).toContain("edited");
+          if (group === "res") expect(await panel.locator("[data-cmt-status]").innerText()).toContain("Resolved");
+          await panel.locator("[data-cmt-close]").click();
+        }
+      }
+      expect(await service.getComments(h.projectId,h.actors.owner!)).toEqual(view);
+    } finally { await browser.close(); }
+  } finally { await h.stop(); }
+},180_000);

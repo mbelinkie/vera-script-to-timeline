@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { mkdtemp, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
-import { pathToFileURL } from "node:url";
+import { pathToFileURL, URL } from "node:url";
 import { assertSeedOwners, createSeedDispatcher, loadSeedChecks, parseSeedSelection, resolveSeedSelection, seedCheckIds, seedCheckNames } from "./seed-dispatch.mjs";
 
 test("seed discovery finds flat owners in deterministic order and rejects malformed or missing entries", async (t) => {
@@ -38,6 +38,14 @@ test("every tracked browser region owns a seeded check", async () => {
   const seedNames = await readdir(new URL(".", import.meta.url));
   const browserNames = await readdir(new URL("../../packages/project-service-host/browser/next/", import.meta.url));
   assertSeedOwners(seedNames, browserNames);
+});
+
+test("YouTube Footage owner registers the separate viewport interaction without changing its load hook", async () => {
+  const checks = await loadSeedChecks(new URL(".", import.meta.url),
+    new URL("../../packages/project-service-host/browser/next/", import.meta.url), { only: ["youtube-footage-entry"] });
+  assert.equal(checks.length, 1);
+  assert.equal(typeof checks[0].afterLoad, "function");
+  assert.equal(typeof checks[0].perViewportStates, "function");
 });
 
 test("dispatcher retains private setup state, sequential execution and reverse resize cleanup", async () => {
@@ -170,4 +178,12 @@ test("the actual full acceptance inventory includes the Z35 Viewer check", async
   const { default: viewer } = await import("./96-z35-viewer.seed-check.mjs");
   assert.equal(viewer.id, "z35-viewer");
   assert.equal(typeof viewer.afterLoad, "function");
+});
+
+test("the YouTube load-time assertion precedes the Z31 footage interactions", async () => {
+  const ids = await seedCheckIds(new URL(".", import.meta.url));
+  const entry = ids.indexOf("youtube-footage-entry");
+  const footage = ids.indexOf("z31-footage");
+  assert.ok(entry >= 0 && footage >= 0 && entry < footage,
+    "the fresh-load panel absence assertion must run before Z31 opens and hides a panel");
 });

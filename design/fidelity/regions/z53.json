@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "id": "s03.dfz-z53-card.cancelled",
+      "kind": "region",
+      "status": "locked",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "state": "s03.default",
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-slot=\"PILOT-newer-0-s01-s01v1\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#z20-script > [data-z20-block=\"1c101240-9434-5ef3-93ec-34b36bcfc578\"] > [data-z20-mount=\"right\"] > [data-z32-kind=\"still\"]:nth-child(1 of [data-z32-kind=\"still\"])"
+      },
+      "note": "Escape during a visual card drag must restore the original first still in s01. Compare the released card to the resting r36 card. The held ghost is excluded per #1633."
+    }
+  ]
+}

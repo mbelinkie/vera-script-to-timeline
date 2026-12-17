@@ -50,7 +50,7 @@ export default {
     const fixture = await provisionZ68Fixture(page, { baseProjectId: projectId });
     const selectedUrl = new URL(url);
     selectedUrl.searchParams.set("project", fixture.projectId);
-    selectedUrl.searchParams.set("z11-state", "stash");
+    selectedUrl.searchParams.set("panel", "stash");
     selectedUrl.searchParams.set("stash-view", "script");
     const ready = () => next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 120_000 });
     const root = next.locator(selector);
@@ -158,7 +158,7 @@ export default {
   },
   async perViewportStates({ next, viewport, url, saved, frame }) {
     try {
-      await next.goto(url + "&z11-state=stash&stash-view=script");
+      await next.goto(url + "&panel=stash&stash-view=script");
       await next.locator(frame + '[data-state="ready"]').waitFor();
       await verify(next, viewport, saved);
       const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
@@ -169,7 +169,7 @@ export default {
       await next.locator(frame + '[data-state="ready"]').waitFor();
       await next.locator('[data-df-family="z44-stash"]').first().waitFor();
       assert.equal(new URL(next.url()).searchParams.get("stash-view"), null);
-      assert.equal(new URL(next.url()).searchParams.get("z11-state"), "stash");
+      assert.equal(new URL(next.url()).searchParams.get("panel"), "stash");
     } finally {
       await next.setViewportSize(VIEWPORTS[viewport]);
       await next.goto(url);

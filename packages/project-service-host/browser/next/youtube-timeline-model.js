@@ -39,10 +39,20 @@ export function validateTimeline(input) {
   }
   let previousEnd = footage.startSeconds;
   for (const word of words) {
-    if (word.startSeconds < previousEnd) return null;
+    if (word.startSeconds < previousEnd ||
+        (word.onsetSeconds !== undefined && (!finite(word.onsetSeconds) ||
+          word.onsetSeconds > word.startSeconds ||
+          (previousEnd !== footage.startSeconds && word.onsetSeconds !== word.startSeconds)))) return null;
     previousEnd = word.endSeconds;
   }
   if (words.length && previousEnd !== footage.endSeconds) return null;
+  for (const item of highlights) {
+    if (item.edges === undefined) continue;
+    const start = words.findIndex(word => word.id === item.edges?.startWordId);
+    const end = item.edges?.endWordId === null ? null : words.findIndex(word => word.id === item.edges?.endWordId);
+    if (start < 0 || (end !== null && end < start) ||
+        words.some(word => word.onsetSeconds === undefined)) return null;
+  }
   // Camera holds must not overlap; highlights intentionally may.
   const ordered = [...holds].sort((a, b) => a.startSeconds - b.startSeconds);
   for (let i = 1; i < ordered.length; i++) {
@@ -177,6 +187,28 @@ function map(geometry, value, from0, from1, to0, to1) {
 
 export const timeToX = (geometry, time) => map(geometry, time, "t0", "t1", "x0", "x1");
 export const xToTime = (geometry, x) => map(geometry, x, "x0", "x1", "t0", "t1");
+
+// Resolve against the full source word order, never visible text or a clipped
+// fade-support bar. The final word remains finite until its right edge is passed.
+export function edgeTarget(model, geometry, edge, x) {
+  if (!model?.words.length || !geometry || !finite(x) ||
+      !["start", "end"].includes(edge) || model.words.some(w => !finite(w.onsetSeconds))) return null;
+  if (edge === "end" && x > geometry.width) return { wordId: null };
+  let best = null, distance = Infinity;
+  for (const word of model.words) {
+    const at = timeToX(geometry, word.onsetSeconds);
+    if (at === null) return null;
+    const next = Math.abs(x - at);
+    if (next < distance) { best = word.id; distance = next; }
+  }
+  return best === null ? null : { wordId: best };
+}
+
+export function edgePosition(model, geometry, target) {
+  if (target === null) return geometry ? geometry.width + 12 : null;
+  const word = model?.words.find(w => w.id === target);
+  return word ? timeToX(geometry, word.onsetSeconds) : null;
+}
 
 // The resolver knows real support (including through-end and fades beyond the
 // logged cut). Standalone consumers without status use their finite spans.

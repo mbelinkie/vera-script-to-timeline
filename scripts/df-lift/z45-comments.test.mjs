@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { commentPanelView, firstLast } from "../../packages/project-service-host/browser/next/z45-comments-model.js";
+import { openableThreads } from "../../packages/project-service-host/browser/next/z58-discussion-model.js";
 import { renderComments } from "../../packages/project-service-host/browser/next/z45-comments.js";
 import { readProjectSession } from "../../packages/project-service-host/browser/next/read-project.js";
 
@@ -115,6 +116,9 @@ test("Z45 renders r36's groups from real data; only Active is open until a group
       assert.equal("data-z45-unwired" in button.attrs, !button.attrs["data-cmt-grp"]);
       assert.ok(Object.keys(button.attrs).every(k=>!/^on|^href$|^formaction$/u.test(k)));
     }
+    const discussions = renderComments(doc,viewport,view,new Set(["orph","res"]),openableThreads(raw,head));
+    assert.equal(items(discussions).length, threads.length);
+    assert.ok(all(discussions).filter(n=>n.attrs?.["data-cmt-item"]).every(n=>!("data-z45-unwired" in n.attrs)));
     assert.match(text(renderComments(doc,viewport,null)), /Comments unavailable/);
     assert.doesNotMatch(text(renderComments(doc,viewport,null)), /No active discussions/);
     const empty = renderComments(doc,viewport,commentPanelView({...raw,threads:[]},head));
@@ -136,7 +140,7 @@ test("Z45 GET projection is explicit, authorized, same-revision and distinct fro
       return Response.json({project:{projectId,title:"Synthetic"}});
     };
     const {savedProject: result, get}=await readProjectSession(projectId,"a".repeat(64),request,{includeHeaderContext:true});
-    const runtime = createRegionRuntime({params:new URLSearchParams({ "z11-state":selected==="viewer-comments"?"comments":selected })}, [annotations, comments]);
+    const runtime = createRegionRuntime({params:new URLSearchParams({ "panel":selected==="viewer-comments"?"comments":selected })}, [annotations, comments]);
     await runtime.readRegions(result,get);
     assert.equal(Object.hasOwn(result,"get"),false);
     assert.equal(Object.hasOwn(result,"pictureHeaders"),false);
@@ -145,7 +149,7 @@ test("Z45 GET projection is explicit, authorized, same-revision and distinct fro
     if (mode === "local") assert.equal(result.commentPanelView, null);
     else {
       assert.equal(result.commentPanelView.groups[0].count, 4);
-      if (selected === "comments") {
+      if (selected === "comments" || selected === "viewer-comments") {
         assert.deepEqual(result.commentPanelView, commentPanelView(raw, head));
         assert.equal(result.commentPanelView.groups[0].items[1].snippet, "Saved message card");
       } else {

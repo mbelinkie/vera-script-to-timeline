@@ -50,7 +50,7 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
   // Card pictures reuse exactly the verified headers of this read.
   if (includePictureHeaders) result.pictureHeaders = { ...headers };
   if (!includeHeaderContext) return { savedProject: result, get };
-  let actorId = null;
+  let actorId = null, membershipVersion = null, accountAccess = null;
   const headerContext = { mode: identity.mode, role: null, memberCount: null };
   try {
     const accessResponse = await get(path + "/access");
@@ -62,7 +62,9 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
         Number.isSafeInteger(member.membershipVersion) && member.membershipVersion > 0;
       if (validMember(access) && (identity.mode === "local" || access.actorId === identity.actorId)) {
         actorId = access.actorId;
+        if (identity.mode === "account" && identity.scriptPresence !== false) membershipVersion = access.membershipVersion;
         headerContext.role = access.role;
+        if (identity.mode === "account") accountAccess = {actorId: access.actorId, role: access.role, membershipVersion: access.membershipVersion};
         if (access.role === "producer") {
           const rosterResponse = await get(path + "/members");
           if (rosterResponse.ok) {
@@ -79,7 +81,7 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
       }
     }
   } catch { /* Optional context must never fabricate a role or prevent a saved snapshot read. */ }
-  return { savedProject: { ...result, headerContext }, get, actorId };
+  return { savedProject: { ...result, headerContext }, get, actorId, membershipVersion, accountAccess };
 }
 
 // Existing core-only readers receive the saved receipt, not the session capability.

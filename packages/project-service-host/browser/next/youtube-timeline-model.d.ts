@@ -6,6 +6,8 @@ export interface SourceSpan {
 export interface TimelineWord extends SourceSpan {
   readonly id: string;
   readonly text: string;
+  /** Acoustic player onset, which can precede the first clipped logged hold. */
+  readonly onsetSeconds?: number;
 }
 export type TimelineTrimStatus = "active" | "clipped" | "inactive";
 export interface TimelineLaneItem extends SourceSpan {
@@ -13,6 +15,7 @@ export interface TimelineLaneItem extends SourceSpan {
   readonly label?: string;
   /** Exact resolver status, when supplied; inactive highlights may have empty support. */
   readonly status?: TimelineTrimStatus;
+  readonly edges?: { readonly startWordId: string; readonly endWordId: string | null };
 }
 export type TimelineKind = "camera" | "highlight";
 export interface TimelineSelection {
@@ -72,6 +75,10 @@ export function buildGeometry(model: TimelineModel | null, widthForWord: (word: 
   gapWidth?: number): TimelineGeometry | null;
 export function timeToX(geometry: TimelineGeometry | null, time: number): number | null;
 export function xToTime(geometry: TimelineGeometry | null, x: number): number | null;
+export function edgeTarget(model: TimelineModel | null, geometry: TimelineGeometry | null,
+  edge: "start" | "end", x: number): { wordId: string | null } | null;
+export function edgePosition(model: TimelineModel | null, geometry: TimelineGeometry | null,
+  target: string | null): number | null;
 /** Display-only spans; excluded items remain at their authored location. */
 export function layoutLane(items: readonly TimelineLaneItem[], use: SourceSpan):
   { item: TimelineLaneItem; status: TimelineTrimStatus; startSeconds: number; endSeconds: number; row: number }[];

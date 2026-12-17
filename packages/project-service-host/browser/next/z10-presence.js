@@ -1,0 +1,159 @@
+import { authorColor } from "./author-presentation.js";
+import { instantiate } from "./z10-presence.generated.js";
+
+// Only the Script socket roster identifies peers. Awareness carries positions,
+// never names, roles or proof of an accepted edit.
+export function presenceModel(snapshot, rows) {
+  const peers = new Map(snapshot.roster.map(peer => [peer.actorId, peer]));
+  peers.delete(snapshot.actorId);
+  if (!peers.size) return null;
+  const activities = new Map(snapshot.presence.map(item => [item.actorId, item]));
+  const messages = [];
+  for (const [id, member] of peers) {
+    const activity = activities.get(id);
+    const row = rows.get(activity?.selectedRowId);
+    const name = "Member " + id.slice(0, 8);
+    if (!row) messages.push(name + " is present");
+    else if (member.canEdit && activity.recentEdit) messages.push(name + " edited row " + row.number + " · just now");
+    else if (member.canEdit && Number.isInteger(activity.cursor)) messages.push(name + " is editing row " + row.number);
+    else {
+      const card = row.cards.indexOf(activity.selectedCardId);
+      messages.push(name + " selected " + (card < 0 ? "" : "visual " + (card + 1) + " in ") + "row " + row.number);
+    }
+  }
+  const first = peers.keys().next().value;
+  return { initials: first.slice(0, 2).toUpperCase(), label: messages.join(" · "), color: authorColor(first) };
+}
+
+export function createPresenceStatus(host) {
+  const doc = host.ownerDocument;
+  let status, label, tip, timer;
+  const dismiss = () => { clearTimeout(timer); tip?.remove(); tip = undefined; };
+  function measure() {
+    const clipped = label.scrollWidth > label.clientWidth;
+    label.toggleAttribute("data-clipped", clipped);
+    status.tabIndex = clipped ? 0 : -1;
+    if (!clipped) dismiss();
+    return clipped;
+  }
+  function reveal() {
+    clearTimeout(timer);
+    if (!measure() || tip) return;
+    tip = doc.createElement("span");
+    tip.dataset.r36tip = "pres";
+    tip.setAttribute("role", "tooltip");
+    tip.setAttribute("aria-hidden", "true");
+    const text = doc.createElement("span");
+    text.textContent = label.textContent;
+    tip.append(text);
+    status.append(tip);
+  }
+  function leave() {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (!status.matches(":hover, :focus")) dismiss();
+    }, 150);
+  }
+  function escape(event) {
+    if (event.key === "Escape" && tip) {
+      event.preventDefault();
+      event.stopPropagation();
+      dismiss();
+    }
+  }
+  const resize = new ResizeObserver(measure);
+  function clear() {
+    dismiss();
+    resize.disconnect();
+    doc.removeEventListener("keydown", escape, true);
+    status?.remove();
+    status = undefined;
+  }
+  function update(model) {
+    if (!model) return clear();
+    if (!status?.isConnected) {
+      clear();
+      const row = host.querySelector("[data-topline1]");
+      status = instantiate(doc, row.dataset.dfVariant, {
+        "0:data-r32pres": "1", "0:aria-label": model.label, "0.0.0.0:text": model.initials,
+        "0.0.1:data-r35pres-label": "1", "0.0.1.0.0:text": model.label,
+      });
+      label = status.querySelector("[data-r35pres-label]");
+      status.addEventListener("mouseenter", reveal);
+      status.addEventListener("focus", reveal);
+      status.addEventListener("mouseleave", leave);
+      status.addEventListener("blur", leave);
+      doc.addEventListener("keydown", escape, true);
+      row.querySelector("[data-chip-pad]").before(status);
+      resize.observe(label);
+    } else if (status.getAttribute("aria-label") !== model.label) {
+      status.setAttribute("aria-label", model.label);
+      label.previousElementSibling.textContent = model.initials;
+      label.firstElementChild.textContent = model.label;
+      if (tip) tip.firstElementChild.textContent = model.label;
+    }
+    if (model.color) label.previousElementSibling.style.backgroundColor = model.color;
+    else label.previousElementSibling.style.removeProperty("background-color");
+    measure();
+  }
+  return { update, clear };
+}
+
+export function mountScriptPresence(host, receipt, media) {
+  if (receipt.headerContext?.mode !== "account" || !receipt.actorId || !receipt.membershipVersion) return () => {};
+  const doc = host.ownerDocument, win = doc.defaultView;
+  const status = createPresenceStatus(host);
+  const access = { projectId: receipt.project.projectId, actorId: receipt.actorId,
+    role: receipt.headerContext.role, membershipVersion: receipt.membershipVersion,
+    csrfToken: receipt.requestHeaders["X-VERA-CSRF"] };
+  let lifetime;
+  function stop() {
+    lifetime?.abort();
+    status.clear();
+  }
+  async function start() {
+    stop();
+    lifetime = new AbortController();
+    const { signal } = lifetime;
+    try {
+      const { openLiveAuthoring } = await import("/live-authoring.js");
+      signal.throwIfAborted();
+      const binding = await openLiveAuthoring(access, 0, { signal, onAccessEnded: stop });
+      if (signal.aborted) return;
+      const rows = new Map();
+      for (const row of doc.querySelectorAll("#next-page-scroller [data-rowband]")) {
+        rows.set(row.dataset.rowband, { number: rows.size + 1,
+          cards: Array.from(row.querySelectorAll("[data-next-card-slot]"), card => card.dataset.nextCardSlot) });
+      }
+      const render = () => status.update(presenceModel(binding.readPresence(), rows));
+      binding.subscribe(render);
+      media.addEventListener("change", render, { signal });
+      render();
+      // Account documents here are saved snapshots. Publish selections only,
+      // never an editing cursor, even for an Editor or Producer.
+      function select(target) {
+        const id = target?.closest?.("[data-rowband]")?.dataset.rowband;
+        const card = target?.closest?.("[data-next-card-slot]")?.dataset.nextCardSlot;
+        binding.setPresence(!doc.hidden && rows.has(id) ?
+          { selectedRowId: id, ...(card && { selectedCardId: card }) } : {});
+      }
+      for (const event of ["click", "focusin"]) doc.addEventListener(event, e => select(e.target), { signal });
+      doc.addEventListener("focusout", e => select(e.relatedTarget), { signal });
+      doc.addEventListener("visibilitychange", () => select(doc.activeElement), { signal });
+      win.addEventListener("blur", () => select(null), { signal });
+      win.addEventListener("focus", () => select(doc.activeElement), { signal });
+    } catch {
+      // A missing collaboration service must not take down the saved script.
+      if (!signal.aborted) stop();
+    }
+  }
+  const resume = event => { if (event.persisted) void start(); };
+  win.addEventListener("pagehide", stop);
+  win.addEventListener("pageshow", resume);
+  void start();
+  return () => {
+    win.removeEventListener("pagehide", stop);
+    win.removeEventListener("pageshow", resume);
+    stop();
+  };
+}
