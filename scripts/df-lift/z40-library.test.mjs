@@ -277,13 +277,20 @@ test("Z40 filter and header regions: every state the design shows them in, reach
   }
 });
 
-test("Z40 only mounts within an authorized saved project and respects the existing sidebar preview", () => {
+test("Z40 only mounts within an authorized saved project and respects the real sidebar panel", () => {
   const ctx = (role, query = "") => ({ savedProject: { headerContext: { role } }, params: new URLSearchParams(query) });
   assert.equal(shouldMountLibrary({ params: new URLSearchParams() }), false);
   assert.equal(shouldMountLibrary(ctx("producer")), true);
   assert.equal(shouldMountLibrary(ctx("viewer")), true);
-  assert.equal(shouldMountLibrary(ctx("producer", "z11-state=stash")), false);
-  assert.equal(shouldMountLibrary(ctx("producer", "z11-state=comments")), false);
+  assert.equal(shouldMountLibrary(ctx("producer", "panel=stash")), false);
+  assert.equal(shouldMountLibrary(ctx("producer", "panel=comments")), false);
+  for (const role of ["producer", "editor", "viewer"]) {
+    assert.equal(shouldMountLibrary(ctx(role, "z11-state=stash")), true, "obsolete preview is ignored");
+    assert.equal(shouldMountLibrary(ctx(role, "panel=role-viewer")), true);
+  }
+  for (const panel of ["stash", "comments"]) {
+    assert.equal(shouldMountLibrary(ctx("viewer", "panel=" + panel)), true);
+  }
 });
 
 test("only proven Library-wide empty hides filter chrome and both retained slots, including after resize", () => {

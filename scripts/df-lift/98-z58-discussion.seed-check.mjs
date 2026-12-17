@@ -7,7 +7,7 @@ export default {
   async afterLoad({next}) {assert.equal(await next.locator("[data-z58-discussion]").count(),0);},
   async perViewportStates({next, url, frame}) {
     try {
-      await next.goto(url+"&z11-state=comments");
+      await next.goto(url+"&panel=comments");
       await next.locator(frame+'[data-state="ready"]').waitFor();
       await next.locator("[data-z45-comments-panel]").waitFor();
       assert.equal(await next.locator("[data-z58-discussion]").count(),0);

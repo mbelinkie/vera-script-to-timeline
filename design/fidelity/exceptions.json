@@ -5219,6 +5219,48 @@
           "maxChannelDelta": 2
         }
       }
+    },
+    {
+      "id": "z21-prose-bracket-wrap-size-default-1024",
+      "region": "s03.dfz-z21-prose.default",
+      "viewport": "1024x768",
+      "difference": "Exact compact prose geometry: design 387×183, app 387×209; the visible estimated-start bracket and retained saved whitespace reflow the representative paragraph.",
+      "reason": "Producer approval recorded in #1591 and #1657 (tl1142-prose-decisions-1214); exact size proposed in #1142 comment 7708694382 and confirmed for default and thumbs-off in main Validate 49737914501 (1b378c74086e7bfc46d7c73bd6785e5126f15782). The linked DF-22 Producer comment approves the bracket behavior; the prose extension is recorded in the issues above. Size only; no pixel or structure exemption. Remains pending until exact candidate evidence.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879"
+      },
+      "size": {
+        "design": [
+          387,
+          183
+        ],
+        "app": [
+          387,
+          209
+        ]
+      }
+    },
+    {
+      "id": "z21-prose-bracket-wrap-size-thumbs-off-1024",
+      "region": "s03.dfz-z21-prose.thumbs-off",
+      "viewport": "1024x768",
+      "difference": "Exact compact prose geometry: design 387×183, app 387×209; the visible estimated-start bracket and retained saved whitespace reflow the representative paragraph.",
+      "reason": "Producer approval recorded in #1591 and #1657 (tl1142-prose-decisions-1214); exact size proposed in #1142 comment 7708694382 and confirmed for default and thumbs-off in main Validate 49737914501 (1b378c74086e7bfc46d7c73bd6785e5126f15782). The linked DF-22 Producer comment approves the bracket behavior; the prose extension is recorded in the issues above. Size only; no pixel or structure exemption. Remains pending until exact candidate evidence.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879"
+      },
+      "size": {
+        "design": [
+          387,
+          183
+        ],
+        "app": [
+          387,
+          209
+        ]
+      }
     }
   ]
 }
