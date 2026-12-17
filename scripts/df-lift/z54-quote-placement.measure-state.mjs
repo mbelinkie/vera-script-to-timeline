@@ -21,7 +21,7 @@ export const stateHook = {
       async verify({ page }) {
         assert.equal(await page.locator(region.app.selector).count(), 1);
         assert.equal(await page.locator("[data-q30dlg] [data-q30go]").textContent(),
-          kind === "insert" ? "Insert quote" : "Attach quote");
+          kind === "insert" ? "Insert quote" : "Attach quote", "wrong seeded state for " + region.id);
       },
       async restore({ page }) {
         await page.keyboard.press("Escape");

@@ -196,6 +196,32 @@ function domFixture() {
     get listeners(){return listeners.size+viewListeners.size;} };
 }
 
+test("only quote cards hold the typing refresh when focus enters the side panel", () => {
+  const f = domFixture();
+  const stash = { closest: selector => selector.includes("#next-side-panel") ? stash : null };
+  f.choose(12);
+  f.fire(f.doc, "focusout", { target: f.prose, relatedTarget: stash });
+  assert.equal(f.holds, 0);
+  f.fire(f.doc, "focusout", { target: f.prose, relatedTarget: f.button });
+  assert.equal(f.holds, 1);
+  f.fire(f.doc, "focusout", { target: f.button, relatedTarget: stash });
+  assert.equal(f.holds, 0);
+  f.controller.dispose();
+});
+
+test("a queued side-panel scroll closes the dialog only if its card moved", async () => {
+  const f = domFixture();
+  await f.click(f.button);
+  const scroll = () => f.fire(f.doc, "scroll", { target: { id: "next-side-panel" } });
+  scroll();
+  assert.ok(f.doc.body.querySelector("[data-q30dlg]"));
+  const rect = f.cardRoot.getBoundingClientRect();
+  f.cardRoot.getBoundingClientRect = () => ({ ...rect, top: rect.top - 10 });
+  scroll();
+  assert.equal(f.doc.body.querySelector("[data-q30dlg]"), undefined);
+  f.controller.dispose();
+});
+
 test("native caret confirms once, holds blur, then releases the overlay and focus", async () => {
   const f=domFixture(); f.choose(12);
   await f.click(f.button);

@@ -231,6 +231,7 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
     const sidebar = info.cardRoot.closest("[data-cmt-sidebar]") ?? document.getElementById("next-side-panel");
     const bounds = sidebar?.getBoundingClientRect() ?? frame.getBoundingClientRect();
     const f = frame.getBoundingClientRect(), c = info.cardRoot.getBoundingClientRect();
+    info.anchor = c;
     pos(dialog, { width: quoteDialogPosition(c, bounds, f, 0).width });
     pos(dialog, quoteDialogPosition(c, bounds, f, dialog.offsetHeight));
     (info.go ?? cancel).focus({ preventScroll: true });
@@ -326,10 +327,11 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
   const focusout = event => {
     if (root.contains(event.target) && event.target.closest?.("[data-prose]")) {
       track();
-      if (event.relatedTarget?.closest?.("[data-z42-card], #next-side-panel")) acquire();
+      // Stash shares the side panel and needs the pending typing refresh.
+      if (event.relatedTarget?.closest?.("[data-z42-card]")) acquire();
     }
     if (active?.dialog?.contains(event.target) && !active.dialog.contains(event.relatedTarget) && !active.submitted) close(false);
-    if (!active && !drag && event.target.closest?.("#next-side-panel") && !event.relatedTarget?.closest?.("#next-side-panel")) release();
+    if (!active && !drag && event.target.closest?.("[data-z42-card]") && !event.relatedTarget?.closest?.("[data-z42-card]")) release();
   };
   const keyboard = event => {
     if (event.key === "Escape" && (active || drag)) {
@@ -338,7 +340,14 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
   };
   const compositionstart = () => { composing = true; remembered = undefined; if (!active?.submitted) close(false); };
   const compositionend = () => { composing = false; track(); };
-  const scroll = () => { if (active && !active.submitted || drag) close(false); };
+  const scroll = event => {
+    // Bringing Place into view can queue a scroll delivered after the click.
+    if (active?.anchor && event?.target?.id === "next-side-panel") {
+      const now = active.cardRoot.getBoundingClientRect();
+      if (now.top === active.anchor.top && now.left === active.anchor.left) return;
+    }
+    if (active && !active.submitted || drag) close(false);
+  };
   const blur = () => { scroll(); if (!active && !drag) release(); };
   const listeners = { selectionchange: track, keyup: track, mouseup: track, input: track, focusout, pointerdown: down, keydown: keyboard, compositionstart, compositionend };
   for (const [type, listener] of Object.entries(listeners)) document.addEventListener(type, listener, true);
