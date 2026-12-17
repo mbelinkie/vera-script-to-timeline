@@ -116,6 +116,40 @@ test("Z58 shows a discussion in r36's words from the saved thread only", () => {
   assert.doesNotMatch(JSON.stringify(discussionView(raw, head, "text")), /actor/);
 });
 
+function attributedThread() {
+  return {...done, messages: [
+    {...msg("a1", "Same"), actorId: "opaque", authorLabel: "  @one  ", timeLabel: "Tue 09:02"},
+    {...msg("a2", "Same"), actorId: "opaque", authorLabel: "@two", timeLabel: null},
+    {...msg("a3", "Same"), authorLabel: 17, timeLabel: " Thu 09:10 "},
+    {...msg("a4", "Same"), authorLabel: " \t ", timeLabel: {}},
+  ], history: [
+    {kind: "create", actorId: "not-a-label"}, {kind: "resolve", actorId: "not-a-label", authorLabel: "Not a message", timeLabel: "Never"},
+    {kind: "reopen", actorId: "not-a-label"}, {kind: "reply", actorId: "not-a-label"},
+    {kind: "reply", actorId: "not-a-label"}, {kind: "reply", actorId: "not-a-label"}, {kind: "resolve", actorId: "not-a-label"},
+  ]};
+}
+
+test("Z58 keeps optional attribution on the exact message, including history fallback", () => {
+  const thread = attributedThread();
+  const view = {...raw, threads: [thread, text]};
+  const before = structuredClone(view);
+  const people = [
+    {system: false, body: "Same", authorLabel: "@one", timeLabel: "Tue 09:02"},
+    {system: false, body: "Same", authorLabel: "@two"},
+    {system: false, body: "Same", timeLabel: "Thu 09:10"},
+    {system: false, body: "Same"},
+  ];
+  assert.deepEqual(discussionView(view, head, "done").entries, [people[0], {system: true, body: "Resolved."},
+    {system: true, body: "Reopened."}, ...people.slice(1), {system: true, body: "Resolved."}]);
+  assert.deepEqual(discussionView(view, head, "text").entries, discussionView(raw, head, "text").entries);
+  for (const history of [undefined, thread.history.slice(0, 3), [...thread.history, {kind: "reply", actorId: "extra"}]]) {
+    assert.deepEqual(discussionView({...view, threads: [{...thread, history}]}, head, "done").entries, people);
+  }
+  assert.deepEqual(discussionView({...view, threads: [{...thread, messages: [...thread.messages].reverse()}]}, head, "done")
+    .entries.filter(entry => !entry.system), [...people].reverse());
+  assert.deepEqual(view, before);
+});
+
 test("Z58 builds an exact reply operation against the saved comment revision, or none", () => {
   let n = 0;
   const id = () => ["00000000-0000-4000-8000-00000000000" + n++][0];
@@ -258,6 +292,30 @@ test("Z58 renders the lifted parts with real data at both sizes", () => {
     for (const button of walk(typed).filter(n => n.tag === "button")) {
       assert.equal(button.attrs.type, "button");
       assert.ok(Object.keys(button.attrs).every(k => !/^on|^href$|^formaction$/u.test(k)));
+    }
+  }
+});
+
+test("Z58 renders only supplied person metadata in the lifted slots at both sizes", () => {
+  const thread = attributedThread();
+  thread.messages[0].authorLabel = "<img src=x onerror=alert(1)>";
+  for (const viewport of ["1280x800", "1024x768"]) {
+    for (const [resolved, draft] of [[false, ""], [false, "A reply"], [true, ""]]) {
+      const saved = {...thread, resolved, history: resolved ? thread.history : thread.history.slice(0, -1)};
+      const view = discussionView({...raw, threads: [saved]}, head, "done");
+      // The receipt-only entry is intentionally body-only until a verified read.
+      view.entries.push({system: false, body: "Same"});
+      const root = renderDiscussion(doc, viewport, view, draft);
+      const people = walk(root).filter(n => n.attrs?.["data-df-lift"] === "z58-message-person");
+      assert.deepEqual(people.map(words), [["<img src=x onerror=alert(1)>", "Tue 09:02", "Same"],
+        ["@two", "Same"], ["Thu 09:10", "Same"], ["Same"], ["Same"]]);
+      assert.deepEqual(people.map(n => n.children.map(child => child.attrs["data-df-node"])),
+        [["0.0", "0.1"], ["0.0", "0.1"], ["0.0", "0.1"], ["0.1"], ["0.1"]]);
+      assert.deepEqual(people.slice(0, 3).map(n => n.children[0].children.map(child => child.attrs["data-df-node"])),
+        [["0.0.0", "0.0.1"], ["0.0.0"], ["0.0.1"]]);
+      assert.ok(!walk(root).some(n => n.tag === "img" || Object.keys(n.attrs ?? {}).some(key => /^on/u.test(key))));
+      const system = walk(root).filter(n => n.attrs?.["data-df-lift"] === "z58-message-system");
+      assert.deepEqual(system.map(words), resolved ? [["Resolved."], ["Reopened."], ["Resolved."]] : [["Resolved."], ["Reopened."]]);
     }
   }
 });

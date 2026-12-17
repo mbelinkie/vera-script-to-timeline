@@ -16,12 +16,26 @@ export function openableThreads(view, head) {
   return new Set(threadsOf(view, head).keys());
 }
 
+// Display labels, when supplied, belong to the saved message itself. The
+// current wire DTO has no such labels; never substitute actor IDs or times.
+function displayLabel(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function personEntry(message) {
+  const authorLabel = displayLabel(message.authorLabel);
+  const timeLabel = displayLabel(message.timeLabel);
+  return {system: false, body: message.body,
+    ...(authorLabel === undefined ? {} : {authorLabel}),
+    ...(timeLabel === undefined ? {} : {timeLabel})};
+}
+
 // r36 adds a system line when a thread is resolved or reopened (cmResolve). The
 // saved history gives that order; if it does not account for every message, the
 // messages are shown alone. Reattachment lines need the target's name, which
 // the history does not keep, so they are left out.
 function entries(thread) {
-  const messages = thread.messages.map(message => ({system: false, body: message.body}));
+  const messages = thread.messages.map(personEntry);
   const history = Array.isArray(thread.history) ? thread.history : [];
   const result = [];
   let next = 0;
