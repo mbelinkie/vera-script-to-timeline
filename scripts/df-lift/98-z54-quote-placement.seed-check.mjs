@@ -98,9 +98,10 @@ function assertPlacement(saved, quote, { rowId, first, last, beforeId, unchanged
 }
 
 // Real pointer presses on static dialog chrome must not trigger focusout dismissal.
-async function pressDialogChrome(next) {
+const chromeSelectors = ["[data-z54-header] > :first-child", "[data-z54-destination] > :last-child"];
+async function pressDialogChrome(next, selectors = chromeSelectors) {
   const destination = await next.locator(dialog + " [data-z54-destination]").textContent();
-  for (const selector of ["[data-z54-header] > :first-child", "[data-z54-destination] > :last-child"]) {
+  for (const selector of selectors) {
     await next.locator(dialog + " " + selector).click();
     assert.equal(await next.locator(dialog).count(), 1, "native chrome click keeps dialog open: " + selector);
     assert.equal(await next.locator(dialog + " [data-z54-destination]").textContent(), destination);
@@ -166,6 +167,18 @@ async function offscreenDrag({ next, page, origin, seed, size, quote, mode }) {
       const beforeCue = await next.locator("[data-z54-gap], [data-z54-caret], [data-z54-range], [data-z54-ghost]").evaluateAll(nodes =>
         nodes.map(n => [n.getAttributeNames().find(a => a.startsWith("data-z54-")), n.style.top, n.style.left, n.textContent]));
       if (mode === "wheel") await next.mouse.wheel(0, Math.ceil(initial.targetBottom - center - 2));
+      // Observe the first real scroll independently of the target geometry.
+      // On the unfixed code wheel scroll dismisses the drag; edge never moves.
+      try {
+        await next.waitForFunction(scrollTop =>
+          document.getElementById("next-page-scroller").scrollTop > scrollTop,
+        initial.scrollTop, { timeout: 15_000 });
+      } catch (error) {
+        if (error.name !== "TimeoutError") throw error;
+        assert.ok(await scroller.evaluate(el => el.scrollTop) > initial.scrollTop, "native " + mode + " scroll must move script");
+        throw error;
+      }
+      assert.equal(await next.locator("[data-z54-dragging]").count(), 1, mode + " must not cancel active drag");
       await next.waitForFunction(({ id, scrollTop, mode, center }) => {
         const el = document.getElementById("next-page-scroller");
         const target = [...el.querySelectorAll("[data-rowband]")].find(n => n.getAttribute("data-rowband") === id);
@@ -196,7 +209,14 @@ async function offscreenDrag({ next, page, origin, seed, size, quote, mode }) {
           return !!gap && Math.abs(parseFloat(gap.style.top) - target.getBoundingClientRect().bottom) <= 1;
         }, initial.id);
       }
+    } catch (error) {
+      // A failed assertion must never accidentally release onto an old target.
+      await next.keyboard.press("Escape");
+      throw error;
     } finally { await next.mouse.up(); }
+  }).catch(async error => {
+    assert.deepEqual(await head(), prior, "failed/cancelled native drag must not write");
+    throw error;
   });
   const saved = await head();
   const added = assertPlacement(saved, quote, { beforeId: null });
@@ -240,6 +260,24 @@ export default {
         return q;
       };
       const q1 = quote("Q-0031"), q4 = quote("Q-0034"), q2 = quote("Q-0032");
+      // The separate disposable-checkout verifier restores the original
+      // production files and runs only these same regressions on them.
+      if (process.env.VERA_Z54_NATIVE_RED === "1") {
+        const namedFailure = message => error => error.code === "ERR_ASSERTION" && error.message.includes(message);
+        for (const selector of chromeSelectors) {
+          await openTarget(next, row, q1.itemId, "insert");
+          const message = "native chrome click keeps dialog open: " + selector;
+          await assert.rejects(() => pressDialogChrome(next, [selector]), namedFailure(message));
+          assert.equal(await next.locator(dialog).count(), 0);
+          assert.deepEqual(await head(), original);
+          console.log("Z54 baseline detected:", message, size.width + "x" + size.height);
+        }
+        for (const [mode, message] of [["wheel", "wheel must not cancel active drag"], ["edge", "native edge scroll must move script"]]) {
+          await assert.rejects(() => offscreenDrag({ next, page, origin, seed, size, quote: q2, mode }), namedFailure(message));
+          console.log("Z54 baseline detected:", message, size.width + "x" + size.height);
+        }
+        continue;
+      }
       await next.locator(card(q1.itemId) + " [data-q30place]").click();
       await next.locator(dialog).waitFor();
       assert.equal(await next.locator(dialog + " [data-q30go]").count(), 0);
