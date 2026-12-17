@@ -259,6 +259,26 @@ async function assertViewerClipCaps(page, region, saved) {
   assert.equal(close.align, "center");
 }
 
+async function assertAuthoringStartCaps(next) {
+  const caps = await next.locator('[data-prose][role="textbox"] [data-z22-cap="start"]').evaluateAll(nodes => nodes.map(node => {
+    const shell = getComputedStyle(node), glyph = getComputedStyle(node, "::after");
+    return { kind: node.dataset.dfFamily, drag: node.hasAttribute("data-z52-drag"),
+      glyph: glyph.content, ordinal: node.dataset.z22Ordinal, text: node.textContent,
+      font: [shell.fontFamily, glyph.fontFamily], color: [shell.color, glyph.color],
+      cursor: [shell.cursor, glyph.cursor], pointer: [shell.pointerEvents, glyph.pointerEvents] };
+  }));
+  assert.ok(caps.some(cap => cap.kind === "z22-cap-open" && cap.drag), "seed has a wired still start");
+  assert.ok(caps.some(cap => cap.kind === "z22-clip-cap-open" && cap.drag), "seed has a wired clip start");
+  for (const cap of caps) {
+    assert.equal(cap.glyph, JSON.stringify("⟦" + cap.ordinal));
+    assert.equal(cap.text, "", "glyph never enters saved text");
+    for (const font of cap.font) assert.match(font, /monospace/iu);
+    assert.deepEqual(cap.color, Array(2).fill("rgb(36, 79, 105)"));
+    assert.deepEqual(cap.cursor, Array(2).fill(cap.drag ? "ew-resize" : "default"));
+    assert.deepEqual(cap.pointer, Array(2).fill(cap.drag ? "auto" : "none"));
+  }
+}
+
 // Exercise the actual account rather than simulating role in the producer page.
 async function assertViewerProse({ browser, viewer, origin, projectId, saved, readSaved, viewport, size, reload, inputs }, camera) {
   const region = inputs.regions.regions.find(item => item.id === "s03.dfz-z21-prose.role-viewer");
@@ -373,6 +393,7 @@ export default {
         await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
         await next.evaluate(() => document.fonts.ready);
         await assertSavedProse(next, saved, camera, state, viewport);
+        await assertAuthoringStartCaps(next);
         await assertTopology(next);
         await assertWhitespaceLayout(next, viewport);
         const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
