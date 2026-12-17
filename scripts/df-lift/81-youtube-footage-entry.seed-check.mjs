@@ -5,7 +5,6 @@ import { AppSession, seedId, startHost } from "../seed-design-script.mjs";
 const timeout = 125_000;
 const panelSelector = "[data-next-occurrence-footage]";
 const ready = "[data-next-occurrence-footage] [data-youtube-presentation-entry] input:not(:disabled)";
-const editReady = "[data-next-occurrence-footage] [data-youtube-presentation-entry] button:not(:disabled)";
 
 function presentationRead(response, origin, owner, after = -1) {
   const req = response.request();
@@ -68,7 +67,8 @@ async function exerciseEditor(browser, size) {
     const panel = page.locator(panelSelector);
     assert.equal(await panel.count(), 0, "fresh isolated project has no Footage panel");
     const toggle = panel.getByRole("checkbox", { name: "Present on YouTube page" });
-    const edit = panel.getByRole("button", { name: "Edit presentation" });
+    const edit = panel.getByRole("button", { name: "Edit presentation", exact: true });
+    const editReady = edit.and(panel.locator("button:enabled"));
     const [first] = await Promise.all([
       page.waitForResponse(res => presentationRead(res, host.origin, owner), { timeout }),
       card.click(),
@@ -93,7 +93,7 @@ async function exerciseEditor(browser, size) {
     const enabled = await projectionOf(enabledRead, owner);
     assert.equal(enabled.saved.enabled, true);
     assert.equal(enabled.captureStatus, "ready");
-    await page.locator(editReady).waitFor({ timeout });
+    await editReady.waitFor({ timeout });
     assert.equal(await toggle.isChecked(), true);
     assert.equal(await card.getAttribute("aria-expanded"), "true");
 
@@ -114,7 +114,7 @@ async function exerciseEditor(browser, size) {
     const refreshed = await projectionOf(refreshedRead, owner);
     assert.equal(refreshed.saved.enabled, true);
     assert.equal(refreshed.captureStatus, "ready");
-    await page.locator(editReady).waitFor({ timeout });
+    await editReady.waitFor({ timeout });
     await page.waitForFunction(async ({ rowId, expectedText, revision }) => {
       const state = (await import("/next/app.js")).currentEdits();
       return state?.save === "saved" && state.revision === revision &&
