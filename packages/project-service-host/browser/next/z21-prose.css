@@ -1,0 +1,20 @@
+/* Keep literal spaces and newlines from the saved script, but let ordinary
+   runs wrap greedily instead of rebalancing the last lines in these states.
+   Z22/Z34 still own nowrap at their anchored words. */
+[data-prose][role="textbox"]:is([data-df-lift="z21-prose-thumbs-off"], [data-df-lift="z21-prose-text-small"]),
+[data-prose][role="textbox"]:is([data-df-lift="z21-prose-thumbs-off"], [data-df-lift="z21-prose-text-small"]) [data-df-node^="0."]:not([data-df-family]) {
+  text-wrap-style: auto;
+}
+
+/* The small-state prose reference has the same effective 14.5px type and
+   1.8 leading as default, despite the document body's 80% zoom. Compensate
+   only the prose runs, not the surrounding cards, caps or row controls.
+   The reference's inline measure is about 98.2% of the small-state cell.
+   Height remains intrinsic to the text. */
+[data-prose][role="textbox"][data-df-lift="z21-prose-text-small"] {
+  inline-size: 98.2%;
+}
+[data-prose][role="textbox"][data-df-lift="z21-prose-text-small"],
+[data-prose][role="textbox"][data-df-lift="z21-prose-text-small"] [data-df-node^="0."]:not([data-df-family]) {
+  font-size: 18.125px;
+}

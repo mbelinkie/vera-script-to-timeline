@@ -166,8 +166,9 @@ async function assertTopology(next) {
 async function assertWhitespaceLayout(next, viewport) {
   const observed = await next.evaluate(async (size) => {
     const { createNarrationRow, narrationTemplate } = await import("/next/narration-region.js");
+    const { caretOffset, inputRange, placeCaret } = await import("/next/z50-typing.js");
     const mount = document.createElement("div");
-    document.querySelector("#next-narration").append(mount);
+    document.querySelector("#next-doc-body").append(mount);
     const text = "A  B\nC";
     try {
       const tokens = ["A", "B", "C"].map((value, index) => {
@@ -177,10 +178,11 @@ async function assertWhitespaceLayout(next, viewport) {
       const rows = [
         { type: "narration", id: "whitespace-probe", text, tokens },
         { type: "direction", id: "direction-probe", text },
+        { type: "narration", id: "editable-whitespace-probe", state: "active", text, tokens },
       ];
       const template = narrationTemplate(new URL(location.href).searchParams);
-      for (const row of rows) mount.append(createNarrationRow(document, row, size, template));
-      return [...mount.querySelectorAll("[data-prose]")].map(paragraph => {
+      for (const row of rows) mount.append(createNarrationRow(document, row, size, template, { editable: true }));
+      const whitespace = [...mount.querySelectorAll("[data-prose]")].map(paragraph => {
         const characters = [];
         const leaves = [...paragraph.querySelectorAll("span")].flatMap(span =>
           [...span.childNodes].filter(node => node.nodeType === 3));
@@ -194,12 +196,42 @@ async function assertWhitespaceLayout(next, viewport) {
               collapse: getComputedStyle(leaf.parentElement).getPropertyValue("white-space-collapse") });
           }
         }
-        return { text: paragraph.textContent, characters };
+        let selectionProbe = null;
+        if (paragraph.isContentEditable) {
+          const selection = document.getSelection();
+          placeCaret(paragraph, 1);
+          const start = [selection.anchorNode, selection.anchorOffset];
+          placeCaret(paragraph, 6);
+          selection.setBaseAndExtent(...start, selection.focusNode, selection.focusOffset);
+          selectionProbe = { text: selection.getRangeAt(0).toString(), range: inputRange(paragraph, {}),
+            caret: caretOffset(paragraph, selection) };
+          selection.removeAllRanges();
+          paragraph.blur();
+        }
+        return { text: paragraph.textContent, characters, editable: paragraph.isContentEditable, selectionProbe };
       });
+      // Same width, different amounts of text: no fixed paragraph height.
+      mount.style.width = "180px";
+      const heights = [1, 40].map(count => {
+        const text = Array(count).fill("word").join(" ");
+        const tokens = Array.from({ length: count }, (_, i) => ({
+          id: "length-" + i, value: "word", startOffset: i * 5, endOffset: i * 5 + 4, spoken: true,
+        }));
+        const paragraph = createNarrationRow(document, {
+          type: "narration", state: "active", id: "length-" + count, text, tokens,
+        }, size, template, { editable: true });
+        mount.append(paragraph);
+        return paragraph.getBoundingClientRect().height;
+      });
+      return { whitespace, heights };
     } finally { mount.remove(); }
   }, viewport);
-  assert.equal(observed.length, 2);
-  for (const row of observed) {
+  assert.equal(observed.whitespace.length, 3);
+  assert.ok(observed.heights[0] > 0 && observed.heights[1] > observed.heights[0] * 2,
+    "prose height grows with actual text");
+  assert.deepEqual(observed.whitespace.map(row => row.editable), [false, false, true]);
+  assert.deepEqual(observed.whitespace[2].selectionProbe, { text: "  B\nC", range: { start: 1, end: 6 }, caret: 6 });
+  for (const row of observed.whitespace) {
     assert.equal(row.text, "A  B\nC");
     assert.equal(row.characters.map(character => character.text).join(""), row.text);
     for (const character of row.characters.filter(character => /\s/u.test(character.text))) {
@@ -207,6 +239,67 @@ async function assertWhitespaceLayout(next, viewport) {
     }
     assert.ok(row.characters[1].width > 0 && row.characters[2].width > 0, "both literal spaces occupy layout width");
     assert.ok(row.characters[5].top > row.characters[3].top, "literal newline moves following text onto another line");
+  }
+}
+
+// Use the existing reference selector, not a special fixture or a forced
+// paragraph height. Inspect real text rectangles and the native editable focus.
+async function assertProseGeometry(next, region, state, viewport) {
+  const target = next.locator(region.app.selector);
+  assert.equal(await target.count(), 1);
+  const observed = await target.evaluate(async paragraph => {
+    const { caretOffset, inputRange, placeCaret } = await import("/next/z50-typing.js");
+    const style = getComputedStyle(paragraph);
+    const box = paragraph.getBoundingClientRect();
+    const zoom = paragraph.currentCSSZoom;
+    const walker = document.createTreeWalker(paragraph, 4);
+    const lines = new Set();
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) if (rect.width > 0) lines.add(Math.round(rect.top));
+    }
+    const wrap = style.textWrapStyle;
+    const font = parseFloat(style.fontSize) * zoom;
+    const text = paragraph.textContent;
+    const cap = paragraph.querySelector('[data-z22-cap="start"][data-z52-drag]');
+    let selectionProbe = null, outline = null;
+    if (paragraph.isContentEditable && cap) {
+      const selection = document.getSelection();
+      const prefix = document.createRange();
+      prefix.selectNodeContents(paragraph);
+      prefix.setEndBefore(cap);
+      const at = prefix.toString().length;
+      const start = Math.max(0, at - 1), end = Math.min(text.length, at + 1);
+      paragraph.focus({ preventScroll: true });
+      outline = getComputedStyle(paragraph).outlineWidth;
+      placeCaret(paragraph, start);
+      const from = [selection.anchorNode, selection.anchorOffset];
+      placeCaret(paragraph, end);
+      selection.setBaseAndExtent(...from, selection.focusNode, selection.focusOffset);
+      selectionProbe = { text: selection.getRangeAt(0).toString(), expected: text.slice(start, end),
+        range: inputRange(paragraph, {}), start, end, caret: caretOffset(paragraph, selection) };
+      selection.removeAllRanges();
+      paragraph.blur();
+    }
+    return { width: box.width, height: box.height, lines: [...lines], zoom, wrap, font, outline,
+      selectionProbe, unchanged: paragraph.textContent === text };
+  });
+  console.log("Z21 authoring prose geometry:", state, viewport, JSON.stringify(observed));
+  assert.ok(observed.unchanged);
+  assert.ok(observed.selectionProbe, "real editable representative has a wired visual start");
+  const selection = observed.selectionProbe;
+  assert.equal(selection.text, selection.expected);
+  assert.deepEqual(selection.range, { start: selection.start, end: selection.end });
+  assert.equal(selection.caret, selection.end);
+  assert.ok(observed.lines.length > 1, "representative prose wraps naturally");
+  if (state !== "default") assert.equal(observed.wrap, "auto");
+  if (state === "text-small") {
+    const [width, height] = viewport === "1280x800" ? [502, 157] : [387, 183];
+    assert.ok(Math.abs(observed.width - width) <= 2, JSON.stringify(observed));
+    assert.ok(Math.abs(observed.height - height) <= 2, JSON.stringify(observed));
+    assert.ok(Math.abs(observed.font - 14.5) < 0.1, JSON.stringify(observed));
+    assert.ok(Math.abs(parseFloat(observed.outline) - 3) <= 0.5, JSON.stringify(observed));
   }
 }
 
@@ -396,6 +489,7 @@ export default {
         await assertAuthoringStartCaps(next);
         await assertTopology(next);
         await assertWhitespaceLayout(next, viewport);
+        await assertProseGeometry(next, prose, state, viewport);
         const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
         assert.deepEqual(receipt.head, saved);
       }
