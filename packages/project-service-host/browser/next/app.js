@@ -1,5 +1,6 @@
 import { row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 import { createCommentAccountCapability } from "./comment-account-capability.js";
+import { createImageBackgroundSettings } from "./image-background-settings.js";
 import { createCountdownSettings } from "./countdown-settings.js";
 import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCardPictures } from "./card-pictures.js";
@@ -32,6 +33,7 @@ let sessionGet;
 let openingComment = false;
 let appearanceSettings;
 let countdownSettings;
+let backgroundSettings;
 let sortTrial;
 let scriptWriter;
 export function currentProject() { return savedProject; }
@@ -39,7 +41,7 @@ export function currentEdits() { return edits.state(); }
 
 function regionReceipt(project) {
   return { ...project, pictures, requestHeaders, actorId, membershipVersion,
-    appearanceSettings, countdownSettings, sortTrial, commentAccount, openComment };
+    appearanceSettings, countdownSettings, backgroundSettings, sortTrial, commentAccount, openComment };
 }
 
 async function remount(scriptDocument, restore) {
@@ -140,6 +142,8 @@ async function start() {
       const options = { projectId, headers: requestHeaders, role: context.role };
       appearanceSettings = createAppearanceSettings(options);
       countdownSettings = createCountdownSettings(options);
+      backgroundSettings = createImageBackgroundSettings(options);
+      addEventListener("pagehide", event => { if (!event.persisted) backgroundSettings?.dispose(); });
     }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
       const writer = scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
@@ -193,6 +197,8 @@ function failProject() {
   appearanceSettings = undefined;
   countdownSettings?.dispose();
   countdownSettings = undefined;
+  backgroundSettings?.dispose();
+  backgroundSettings = undefined;
   pictures?.dispose();
   pictures = undefined;
   requestHeaders = undefined;

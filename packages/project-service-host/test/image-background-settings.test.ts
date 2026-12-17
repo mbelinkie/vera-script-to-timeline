@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
-  backgroundPatch, createImageBackgroundSettings, readBackgroundView, sameBackground, validBackground,
+  backgroundLabel, backgroundPatch, createImageBackgroundSettings, displayedBackground, readBackgroundView, sameBackground, validBackground,
   type ImageBackground,
 } from "../browser/next/image-background-settings.js";
 
@@ -194,5 +194,40 @@ describe("project image background controller", () => {
     await saving; await controller.open(); await controller.reload(); await controller.retry();
     expect(request).toHaveBeenCalledTimes(2);
     expect(listener).toHaveBeenCalledTimes(count);
+  });
+});
+
+describe("background card projection", () => {
+  it("never displays a speculative default before a verified read or a rejected write as saved", async () => {
+    const { controller, request } = setup();
+    expect(displayedBackground(controller.state())).toBeNull();
+    request.mockResolvedValueOnce(view(1, blur));
+    await controller.open();
+    expect(displayedBackground(controller.state())).toEqual(blur);
+    controller.edit(solid);
+    const delayed = deferred<Response>();
+    request.mockReturnValueOnce(delayed.promise);
+    const saving = controller.save();
+    expect(displayedBackground(controller.state())).toEqual(solid);
+    delayed.resolve(Response.json({}, { status: 500 }));
+    await saving;
+    expect(controller.state().phase).toBe("unavailable");
+    expect(displayedBackground(controller.state())).toEqual(blur);
+    expect(backgroundLabel(blur)).toBe("Blurred copy of the image");
+    expect(backgroundLabel(solid)).toBe("Solid color #123abc");
+    expect(backgroundLabel(null)).toBe("Black (default)");
+  });
+  it("retains verified value and disables implicit retries across a closed, failed card", async () => {
+    const { controller, request } = setup();
+    request.mockResolvedValueOnce(view());
+    await controller.open();
+    controller.edit(solid);
+    request.mockRejectedValueOnce(new Error("offline"));
+    await controller.save();
+    expect(displayedBackground(controller.state())).toEqual(black);
+    controller.close();
+    await controller.open();
+    expect(controller.state().phase).toBe("uncertain");
+    expect(request).toHaveBeenCalledTimes(2);
   });
 });

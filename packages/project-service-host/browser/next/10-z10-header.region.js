@@ -16,6 +16,7 @@ export default {
     "z10-sync-retry.generated.css",
     "highlight-appearance-settings.css",
     "countdown-settings.css",
+    "image-background-settings.css",
     // After the header's own sheets: the panel and tooltip sit inside row 1.
     "z10-report-base.generated.css",
     "z10-report-tip.generated.css",

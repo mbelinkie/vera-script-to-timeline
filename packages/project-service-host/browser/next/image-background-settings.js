@@ -174,3 +174,110 @@ export function createImageBackgroundSettings({ projectId, headers, role, reques
     },
   };
 }
+
+// The card owns its controls; the project controller survives panel close and header remount.
+const backgroundLabels = { black: "Black (default)", blurred_copy: "Blurred copy of the image", solid: "Solid color" };
+const inactiveColor = "#2f353e";
+export function backgroundLabel(value) {
+  if (value === null) return "Black (default)";
+  return value.mode === "solid" ? "Solid color " + value.color : backgroundLabels[value.mode];
+}
+
+/** Display verified previous value after a failed write; never present an unknown read as default. */
+export function displayedBackground(state) {
+  return ["unavailable", "uncertain", "loading", "conflict"].includes(state.phase) ? state.current?.value ?? null : state.draft;
+}
+
+export function mountImageBackgroundCard(parent, controller) {
+  const doc = parent.ownerDocument;
+  const make = (tag, text) => {
+    const node = doc.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    return node;
+  };
+  const section = make("section");
+  section.className = "image-background-settings";
+  const heading = make("h3", "Images");
+  const row = make("div");
+  row.dataset.sub = "bg"; row.tabIndex = -1;
+  const title = make("div"); title.className = "image-background-title";
+  const btn = (label, action, attr) => {
+    const node = make("button", label); node.type = "button";
+    node.setAttribute(attr, "bg"); node.addEventListener("click", action);
+    return node;
+  };
+  const reset = btn("Reset to default", () => void controller.save(true), "data-ps-reset");
+  reset.setAttribute("aria-label", "Reset Background behind images to default");
+  title.append(make("strong", "Background behind images"), reset);
+  const description = make("p", "What fills the empty space when an image is shown whole.");
+  const group = make("div"); group.setAttribute("role", "radiogroup");
+  group.setAttribute("aria-label", "Background behind images");
+  const radios = {};
+  const color = make("input"); color.type = "color"; color.dataset.psBgcolor = "1"; color.dataset.psEdit = "1";
+  color.setAttribute("aria-label", "Solid background color");
+  const hex = make("span"); hex.className = "image-background-hex";
+  for (const [mode, label] of Object.entries(backgroundLabels)) {
+    const input = make("input"); input.type = "radio"; input.name = "ps-bg"; input.value = mode; input.dataset.psEdit = "1";
+    radios[mode] = input;
+    const item = make("label"); item.append(input, doc.createTextNode(label));
+    input.addEventListener("change", () => {
+      if (!input.checked) return;
+      controller.edit(mode === "solid" ? { mode, color: color.value } : { mode });
+      void controller.save();
+    });
+    if (mode === "solid") {
+      const solid = make("span"); solid.className = "image-background-solid";
+      solid.append(item, color, hex); group.append(solid);
+    } else group.append(item);
+  }
+  color.addEventListener("change", () => {
+    controller.edit({ mode: "solid", color: color.value });
+    void controller.save();
+  });
+  const status = make("div"); status.className = "image-background-status";
+  status.setAttribute("role", "status");
+  const check = make("span", "✓"); check.className = "image-background-check"; check.setAttribute("aria-hidden", "true");
+  const statusText = make("span"); status.append(check, statusText);
+  const failure = make("div"); failure.dataset.psFailed = "bg"; failure.setAttribute("role", "alert");
+  const failureText = make("span");
+  const recover = make("div"); recover.className = "image-background-actions";
+  const retry = btn("Try again", () => void controller.retry(), "data-ps-retry");
+  const read = btn("Read current settings", () => void controller.reload(), "data-bg-read");
+  recover.append(retry, read); failure.append(failureText, recover);
+  const conflict = make("div"); conflict.dataset.psConflict = "bg"; conflict.setAttribute("role", "alert");
+  const conflictText = make("span");
+  const actions = make("div"); actions.className = "image-background-actions";
+  actions.append(btn("Apply again", () => void controller.resolveConflict(true), "data-ps-reapply"),
+    btn("Keep", () => void controller.resolveConflict(false), "data-ps-keep"));
+  conflict.append(make("strong", "Settings changed elsewhere"), conflictText, actions);
+  row.append(title, description, group, status, failure, conflict);
+  section.append(heading, row); parent.append(section);
+  const unsubscribe = controller.subscribe(s => {
+    row.dataset.phase = s.phase;
+    const enabled = s.writable && s.phase === "ready";
+    const value = displayedBackground(s);
+    for (const [mode, input] of Object.entries(radios)) {
+      input.checked = value?.mode === mode;
+      input.disabled = !enabled;
+    }
+    color.disabled = !enabled || value?.mode !== "solid";
+    const nextColor = value?.mode === "solid" ? value.color : inactiveColor;
+    if (color.value !== nextColor) color.value = nextColor;
+    hex.textContent = nextColor;
+    reset.hidden = !s.writable || !s.current || s.current.stored === null;
+    reset.disabled = !enabled;
+    const saved = s.phase === "ready" && !!s.message;
+    check.hidden = !saved;
+    if (saved) status.dataset.psSaved = "bg"; else delete status.dataset.psSaved;
+    statusText.textContent = saved || s.phase === "saving" ? s.message : s.phase === "loading" ? "Loading settings…" : "";
+    status.hidden = !statusText.textContent;
+    failure.hidden = !["unavailable", "uncertain"].includes(s.phase);
+    failureText.textContent = s.message;
+    retry.hidden = s.phase !== "uncertain" || !s.writable;
+    conflict.hidden = s.phase !== "conflict";
+    conflictText.textContent = s.current && s.phase === "conflict" ?
+      "You chose " + backgroundLabel(s.intended) + ". Current: " + backgroundLabel(s.current.value) + "." : "";
+  });
+  void controller.open();
+  return () => { unsubscribe(); controller.close(); section.remove(); };
+}

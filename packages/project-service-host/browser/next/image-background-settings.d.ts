@@ -30,3 +30,6 @@ export function createImageBackgroundSettings(options: {
   resolveConflict(applyAgain: boolean): Promise<void>;
   dispose(): void;
 };
+export function backgroundLabel(value: ImageBackground | null): string;
+export function displayedBackground(state: State): ImageBackground | null;
+export function mountImageBackgroundCard(parent: HTMLElement, controller: ReturnType<typeof createImageBackgroundSettings>): () => void;
