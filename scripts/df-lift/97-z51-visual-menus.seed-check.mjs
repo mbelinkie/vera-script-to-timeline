@@ -187,7 +187,8 @@ async function pickDuringSave(next, row, trigger, head, { dismiss, fail = false 
     puts.push(route.request().postDataJSON());
     if (puts.length === 1) {
       await gate;
-      if (fail) return route.fulfill({ status: 500, contentType: "application/json", body: "{}" });
+      // A 4xx is not retried; a 5xx would trigger DF-50's one automatic retry and race the asserts.
+      if (fail) return route.fulfill({ status: 400, contentType: "application/json", body: "{}" });
     }
     return route.continue();
   };
