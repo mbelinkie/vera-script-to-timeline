@@ -2822,8 +2822,11 @@ describe("browser authoring over the local project service", () => {
         await expect.poll(async () => (await read()).saved?.groups[0], { timeout: 30_000 }).toEqual(two.saved!.groups[0]);
         await editor.getByRole("button", { name: "Delete highlight", exact: true }).click();
         await expect.poll(async () => (await read()).saved?.groups.length, { timeout: 30_000 }).toBe(4);
-        await editor.getByRole("button", { name: "Undo", exact: true }).click();
+        const editorUndo = editor.getByRole("button", { name: "Undo", exact: true });
+        await expect.poll(() => editorUndo.isEnabled(), { timeout: 30_000 }).toBe(true);
+        await page.keyboard.press("ControlOrMeta+z");
         await expect.poll(async () => (await read()).saved?.groups[0], { timeout: 30_000 }).toEqual(two.saved!.groups[0]);
+        expect(await editor.isVisible()).toBe(true);
         const retained = await read();
         await editor.getByRole("button", { name: "Done", exact: true }).click();
         await page.reload();

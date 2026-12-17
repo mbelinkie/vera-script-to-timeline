@@ -272,6 +272,7 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   saveStatus.setAttribute("role", "status");
   const details = make("section", "yt-editor__details", inspector);
   details.setAttribute("aria-label", "Presentation inspector");
+  details.tabIndex = -1;
   const timelineMount = make("div", "yt-editor__timeline", shell);
   let preferred;
   try { const stored = win.localStorage.getItem(WIDTH_KEY); preferred = stored === null ? undefined : Number(stored); } catch { /* UI only */ }
@@ -359,7 +360,11 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       if (!state.viewport.imageSrc) make("p", "yt-editor__hint", details, "An authorized page capture is required to edit.");
     }
     inspector.scrollTop = inspectorTop;
-    if (focusedKey) [...details.querySelectorAll("[data-action]")].find(node => node.dataset.action === focusedKey)?.focus({ preventScroll: true });
+    if (focusedKey) {
+      const replacement = [...details.querySelectorAll("[data-action]")].find(node => node.dataset.action === focusedKey);
+      // Deleting the selection removes its controls. Keep keyboard undo inside the editor.
+      (replacement ?? details).focus({ preventScroll: true });
+    }
   }
   const initial = controller.snapshot();
   viewport = mountYouTubeViewport(sourceMount, initial.viewport, {
