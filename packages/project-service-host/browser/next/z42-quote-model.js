@@ -76,6 +76,29 @@ export function quoteUses(document, projectId, itemId, allowLegacy = false) {
   return [...seen.values()];
 }
 
+// Citation spans use Unicode code points, not JavaScript UTF-16 offsets.
+export function citationParts(citation, span) {
+  const full = text(citation), points = Array.from(full);
+  if (!span || !Number.isSafeInteger(span.start) || !Number.isSafeInteger(span.end) ||
+      span.start < 0 || span.start >= span.end || span.end > points.length) {
+    return { before: full, italic: "", after: "" };
+  }
+  return { before: points.slice(0, span.start).join(""), italic: points.slice(span.start, span.end).join(""),
+    after: points.slice(span.end).join("") };
+}
+
+function presentationKind(quote) {
+  if (quote.sourceKind === "web_page") return "article";
+  if (quote.sourceKind === "offline" && ["book", "interview"].includes(quote.sourceSubtype)) return quote.sourceSubtype;
+  return "unknown";
+}
+
+function loggerName(value) {
+  if (typeof value !== "string" || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Surrogate}]/u.test(value)) return null;
+  const name = value.trim();
+  return name && name.length <= 80 && !validId(name) ? name : null;
+}
+
 export function projectQuoteCards(quotes, document, projectId, allowLegacy = false) {
   if (!validId(projectId) || !Array.isArray(quotes)) return null;
   const seen = new Set(), cards = [];
@@ -93,8 +116,10 @@ export function projectQuoteCards(quotes, document, projectId, allowLegacy = fal
       projectId: norm(projectId), itemId: norm(quote.itemId), sourceId: norm(quote.sourceId),
       itemVersion: quote.itemVersion, title: text(quote.sourceTitle) || text(quote.speakerName) || "Research quote",
       text: text(quote.displayText) || quote.text,
-      speaker: [text(quote.speakerName), text(quote.speakerTitle)].filter(Boolean).join(" · "),
-      citation: text(quote.citationText), useCount: uses.length, uses,
+      speaker: [text(quote.speakerName), text(quote.speakerTitle)].filter(Boolean).join(presentationKind(quote) === "interview" ? ", " : " · "),
+      citation: text(quote.citationText), citationParts: citationParts(quote.citationText, quote.italicSpan),
+      presentationKind: presentationKind(quote), loggerName: loggerName(quote.loggerName),
+      useCount: uses.length, uses,
       loggedAt: typeof quote.createdAt === "string" && Number.isFinite(Date.parse(quote.createdAt))
         ? new Date(quote.createdAt).toISOString() : null,
     });

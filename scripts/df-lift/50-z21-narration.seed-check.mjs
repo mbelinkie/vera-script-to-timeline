@@ -5,6 +5,8 @@ import path from "node:path";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 import { assertReceipt, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
 import { execFileSync } from "node:child_process";
+import { bracketEndpoints } from "../../packages/project-service-host/browser/next/z22-data.js";
+import { primaryOrdinals } from "../../packages/project-service-host/browser/next/z22-annotations.js";
 
 const z21States = [["default", ""], ["text-small", "&text=small"], ["thumbs-off", "&thumbs=0"]];
 
@@ -208,6 +210,55 @@ async function assertWhitespaceLayout(next, viewport) {
   }
 }
 
+// Real Viewer capture: identify the representative clip from the saved primary
+// sequence, not a hardcoded slot UUID, text match, or overlay cap.
+async function assertViewerClipCaps(page, region, saved) {
+  const target = page.locator(region.app.selector);
+  assert.equal(await target.count(), 1);
+  assert.equal(await target.evaluate(node => getComputedStyle(node).cursor), "text");
+  for (const selector of [":scope > span", ":scope > span > span"]) {
+    const cursors = await target.locator(selector).evaluateAll(nodes => nodes.map(node => getComputedStyle(node).cursor));
+    assert.deepEqual([...new Set(cursors)], ["text"], "Viewer prose cursor on " + selector);
+  }
+  const rowId = await target.getAttribute("data-prose");
+  const row = saved.document.activeDraft.blocks.find(block => block.id === rowId);
+  assert.ok(row, "representative prose belongs to a saved row");
+  const clips = row.primaryVisualSequence.slots.filter(slot =>
+    slot.kind === "content" && slot.relation.kind === "cutaway" &&
+    slot.payload.kind === "visual" && slot.payload.pictureKind === "clip");
+  assert.equal(clips.length, 1, "representative row contains one primary clip cutaway");
+  const slot = clips[0];
+  const bracket = bracketEndpoints(row).find(item => item.slotId === slot.id);
+  assert.ok(bracket, "saved clip has both structural endpoints");
+  const ordinal = primaryOrdinals(row, saved.document).get(slot.id);
+  assert.ok(Number.isInteger(ordinal) && ordinal > 0);
+  const caps = await target.locator("[data-z22-cap]").evaluateAll(nodes => nodes.map(node => {
+    const glyph = getComputedStyle(node, "::after");
+    return {
+      edge: node.dataset.z22Cap, slot: node.dataset.z22Slot, token: node.dataset.z22Token,
+      ordinal: Number(node.dataset.z22Ordinal), glyph: glyph.content,
+      font: glyph.fontFamily, size: glyph.fontSize, weight: glyph.fontWeight,
+      color: glyph.color, align: glyph.textAlign, lineHeight: glyph.lineHeight,
+      tag: node.tagName, focusable: node.tabIndex >= 0,
+      pointer: getComputedStyle(node).pointerEvents, cursor: getComputedStyle(node).cursor,
+    };
+  }));
+  assert.deepEqual(caps.map(({edge,slot,token,ordinal,glyph}) => ({edge,slot,token,ordinal,glyph})), [
+    {edge:"start",slot:slot.id,token:bracket.startTokenId,ordinal,glyph:'""'},
+    {edge:"end",slot:slot.id,token:bracket.lastTokenId,ordinal,glyph:JSON.stringify(ordinal+"⟧")},
+  ], "only the closing glyph is visible; both cap identities remain");
+  assert.ok(caps.every(cap => cap.tag === "SPAN" && !cap.focusable && cap.pointer === "none"),
+    "Viewer caps remain inert");
+  assert.ok(caps.every(cap => cap.cursor === "default"), "Viewer caps have no drag cursor");
+  const close = caps[1];
+  assert.match(close.font, /monospace|Menlo/iu, "actual closing glyph uses lifted monospace");
+  assert.equal(close.size, "13.5px");
+  assert.equal(close.weight, "600");
+  assert.equal(close.lineHeight, "13.5px");
+  assert.equal(close.color, "rgb(36, 79, 105)");
+  assert.equal(close.align, "center");
+}
+
 // Exercise the actual account rather than simulating role in the producer page.
 async function assertViewerProse({ browser, viewer, origin, projectId, saved, readSaved, viewport, size, reload, inputs }, camera) {
   const region = inputs.regions.regions.find(item => item.id === "s03.dfz-z21-prose.role-viewer");
@@ -230,6 +281,7 @@ async function assertViewerProse({ browser, viewer, origin, projectId, saved, re
         await traffic.settled();
         await assertSavedProse(page, saved, camera, "default", viewport, { viewer: true });
         await assertTopology(page);
+        await assertViewerClipCaps(page, region, saved);
       };
       await verify();
       if (reload) { await page.reload(); await verify(); }
