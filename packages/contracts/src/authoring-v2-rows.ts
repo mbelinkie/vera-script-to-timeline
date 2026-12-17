@@ -24,6 +24,7 @@ import {
   promoteWordlessNarrationV2, toNarratedPlacementV2, wordlessPlacementsV2,
 } from "./authoring-v2-wordless.js";
 import { TABLE_FATAL_CODES } from "./ev24-table-codes.js";
+import { pageCueRowPayloads, prunePageCues } from "./authoring-v2-page.js";
 import { spliceNarrationTextV2 } from "./authoring-v2-narration-text.js";
 import { spokenTokensV2 } from "./authoring-v2-stage-directions.js";
 import { attachVisualV2, emptyRowCoverageV2, isCoverageRefusalV2, reconcileNarrationTextCoverageV2 } from "./authoring-v2-coverage.js";
@@ -3064,6 +3065,18 @@ export function applyRowEditV2(
         return refused(document, "TABLE_HIGHLIGHT_STALE", "The Table or its range overlay version cannot advance.");
       }
       blocks[index] = row;
+    }
+    const nextRow = blocks[index];
+    if (nextRow.type === "narration" || nextRow.type === "visual_only") {
+      try {
+        for (const { payload } of pageCueRowPayloads(nextRow)) {
+          const pruned = prunePageCues(payload, anchor => nextRow.type === "narration" &&
+            isWordAnchorCurrentV2(anchor, nextRow));
+          if (pruned !== payload) Object.assign(payload, pruned);
+        }
+      } catch {
+        return refused(document, "PAGE_CUE_VERSION_EXHAUSTED", "The Page cue placement version cannot advance.");
+      }
     }
     const lostIds = new Set([...splice.deletedTokenIds, ...splice.reshapedTokenIds.keys()]);
     const nextTokens = new Map(splice.row.tokens.map((token) => [token.id, token]));

@@ -1,4 +1,4 @@
-import type { NarratedVisualPayloadV2, StandaloneVisualPayloadV2, PageRasterRectV2, LocalPageCaptureIdentityV2, ResearchPageRevisionSourceV2 } from "./generated/contracts-v2.js";
+import type { NarrationBlockV2, VisualOnlyBlockV2, PageSpotlightCueV2, NarratedVisualPayloadV2, StandaloneVisualPayloadV2, PageRasterRectV2, LocalPageCaptureIdentityV2, ResearchPageRevisionSourceV2 } from "./generated/contracts-v2.js";
 import type { PagePlacementPin, PageRevision } from "./page-revision.js";
 import type { SpotlightCue } from "./authoring-v2-spotlight-cues.js";
 
@@ -25,6 +25,35 @@ export function advancePageCuePin(pin: PagePlacementPin, revision: PageRevision,
     throw new Error("Page placement version exhausted.");
   }
   return { ...pin, cuedGroupIds, placementVersion: pin.placementVersion + 1 };
+}
+
+/** Stable actual row owners, including coverage that temporarily waits for words. */
+export function pageCueRowPayloads(row: NarrationBlockV2 | VisualOnlyBlockV2): { ownerId: string; payload: Visual }[] {
+  if (row.type === "visual_only") {
+    return [row, ...(row.additionalVisuals ?? [])].flatMap(({ payload }) => {
+      const slot = row.clearedNarration?.slots.find(item => item.visualId === payload.payloadId);
+      return slot ? [{ ownerId: "slot:" + row.clearedNarration!.id + ":" + slot.id, payload }] : [];
+    });
+  }
+  return [
+    ...(row.primaryVisualSequence?.slots ?? []).flatMap(slot => slot.kind === "content" && slot.payload.kind === "visual"
+      ? [{ ownerId: "slot:" + row.primaryVisualSequence!.id + ":" + slot.id, payload: slot.payload }] : []),
+    ...(row.unattachedVisuals ?? []).map(item => ({ ownerId: "slot:" + row.primaryVisualSequence?.id + ":" + item.slotId, payload: item.payload })),
+    ...row.overlayEvents.map(event => ({ ownerId: "overlay:" + event.id, payload: event.payload })),
+  ];
+}
+
+/** Removing existing cues requires no new revision/group authority: the union
+ * is a subset of the previously verified groups. Never retarget an anchor. */
+export function prunePageCues(payload: Visual, current: (anchor: PageSpotlightCueV2["anchor"]) => boolean): Visual {
+  if (payload.source.kind !== "research_page_revision" || !payload.pagePin || !payload.pageCues?.length) return payload;
+  const cues = payload.pageCues.filter(cue => current(cue.anchor));
+  if (cues.length === payload.pageCues.length) return payload;
+  const pin = payload.pagePin;
+  if (!Number.isSafeInteger(pin.placementVersion) || pin.placementVersion < 1 ||
+      pin.placementVersion >= Number.MAX_SAFE_INTEGER) throw new Error("Page placement version exhausted.");
+  return { ...payload, pageCues: cues, pagePin: { ...pin, cuedGroupIds: cuedPageGroups(cues),
+    placementVersion: pin.placementVersion + 1 } };
 }
 
 function inside(rect: PageRasterRectV2, width: number, height: number): boolean {

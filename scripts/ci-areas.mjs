@@ -98,10 +98,37 @@ export function areasForPaths(changedPaths, options) {
   return Object.fromEntries(AREAS.map((area) => [area, selected.has(area)]));
 }
 
+// The lift drift check is one of the design jobs, but it only replays recipes
+// against the locked designs. These design-area paths cannot change its result;
+// anything else that selects design, unknown paths included, runs it.
+const LIFT_UNAFFECTED = Object.freeze([
+  /^packages\/(project-service-host|project-authorization|project-builds|project-collaboration|project-documents)\/(?!(.*\/)?(package\.json|tsconfig[^/]*\.json|vitest[^/]*\.[cm]?[jt]s)$)(?!.*\.generated\.(js|css)$)/,
+  /^scripts\/(design-|seed-design-|long-script)/,
+  /^scripts\/df-lift\/.*\.(seed-check|test|measure-state)\.mjs$/,
+  /^(python|contracts|packages\/contracts|tests\/data)\//,
+]);
+
+/** Whether one changed path can change the lift drift check's result. */
+export function affectsLift(filePath, options) {
+  return areasForPath(filePath, options).includes("design") && !LIFT_UNAFFECTED.some((pattern) => pattern.test(filePath));
+}
+
 const allAreas = () => Object.fromEntries(AREAS.map((area) => [area, true]));
 
-export function classifyAreas({ eventName, baseSha, headSha, cwd = process.cwd() }) {
-  if (eventName !== "pull_request") return allAreas();
+export function classifyAreas(options) {
+  const changed = changedIn(options);
+  return changed ? areasForPaths(changed.paths, changed) : allAreas();
+}
+
+/** Whether the lift drift check must run; true whenever the changes are unknown. */
+export function classifyLift(options) {
+  const changed = changedIn(options);
+  return !changed || changed.paths.some((filePath) => affectsLift(filePath, changed));
+}
+
+/** The pull request's changed paths and locked docs, or null to run everything. */
+function changedIn({ eventName, baseSha, headSha, cwd = process.cwd() }) {
+  if (eventName !== "pull_request") return null;
   if (!COMMIT_SHA.test(baseSha ?? "") || !COMMIT_SHA.test(headSha ?? "")) {
     throw new Error("Pull request base and head must be commit SHAs");
   }
@@ -113,27 +140,28 @@ export function classifyAreas({ eventName, baseSha, headSha, cwd = process.cwd()
       maxBuffer: 16 * 1024 * 1024,
     }),
   );
-  if (!changedPaths || changedPaths.length === 0) return allAreas();
+  if (!changedPaths || changedPaths.length === 0) return null;
 
   // Docs paths locked by the design references feed the design jobs. Read the
   // lock from every commit involved, so a PR cannot unlock and edit at once.
   const locked = new Set();
   for (const treeSha of new Set([mergeBase, baseSha, headSha])) {
     const paths = lockedFidelityPaths(cwd, treeSha);
-    if (!paths) return allAreas();
+    if (!paths) return null;
     for (const filePath of paths) locked.add(filePath);
   }
-  return areasForPaths(changedPaths, { locked });
+  return { paths: changedPaths, locked };
 }
 
 function main() {
-  const areas = classifyAreas({
+  const options = {
     eventName: process.env.GITHUB_EVENT_NAME,
     baseSha: process.env.VERA_BASE_SHA,
     headSha: process.env.VERA_HEAD_SHA,
-  });
+  };
+  const areas = classifyAreas(options);
   if (!process.env.GITHUB_OUTPUT) throw new Error("GITHUB_OUTPUT is required");
-  const lines = AREAS.map((area) => `${area}=${areas[area]}`);
+  const lines = [...AREAS.map((area) => `${area}=${areas[area]}`), `lift=${classifyLift(options)}`];
   console.log(lines.join("\n"));
   appendFileSync(process.env.GITHUB_OUTPUT, `${lines.join("\n")}\n`);
 }

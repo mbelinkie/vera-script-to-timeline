@@ -58,6 +58,17 @@ export function savedLibraryUses(document) {
   return uses;
 }
 
+/** Refresh counts from the committed document without expanding catalog authorization. */
+export function refreshLibraryUses(catalog, document) {
+  if (catalog?.status !== "available") return catalog;
+  const uses = savedLibraryUses(document);
+  return { ...catalog, cards: catalog.cards.map(card => {
+    const matching = uses.filter(use => validId(use.projectId) && validId(use.clipId) && key(use.projectId) === card.projectId && key(use.clipId) === card.clipId);
+    return { ...card, scriptCount: matching.filter(use => use.surface === "script").length,
+      stashCount: matching.filter(use => use.surface === "stash").length };
+  }) };
+}
+
 export function selectLibraryProject(projects, activeProjectIds) {
   if (!Array.isArray(projects) || !projects.every(p => validId(p?.id)) ||
       !Array.isArray(activeProjectIds) || !activeProjectIds.every(validId)) return null;

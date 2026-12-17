@@ -929,7 +929,7 @@ function buildTimedRows(document: ScriptDocumentV2, dependencies: CompilerDepend
         tokenTimes.set(mark.tokenId, { start, end, evidenced: !!end });
         if (start) tokenFrames.set(mark.tokenId, framesAt(start, rateFraction(dependencies.timeline.frameRate)));
       }
-      const durationFrames = durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate);
+      const durationFrames = block.resolveCut?.narrationFrames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate);
       rows.push({ kind: "narration", block, map, startFrame: cursor, durationFrames, tokenFrames, tokenTimes });
       cursor = safe(BigInt(cursor) + BigInt(durationFrames), "timeline duration");
       continue;
@@ -969,7 +969,7 @@ function buildTimedRows(document: ScriptDocumentV2, dependencies: CompilerDepend
         tokenFrames.set(item.tokenId, framesAt(start, rateFraction(dependencies.timeline.frameRate)));
         prior = start;
       });
-      const durationFrames = durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate);
+      const durationFrames = block.resolveCut?.narrationFrames ?? durationFramesForSamples(audio.durationSamples, audio.sampleRate, dependencies.timeline.frameRate);
       if (durationFrames <= 0) throw new RangeError("narration audio collapses to zero frames");
       const audioDuration = frac(BigInt(audio.durationSamples), BigInt(audio.sampleRate));
       if (map.tokens.some((item) => {
@@ -1301,6 +1301,32 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
     }
   }
   for (const row of built.rows) {
+    const cut = row.block.resolveCut;
+    if (cut) {
+      // Native media identities are project-local. Never invent a prepared
+      // source, verification hash or portable media binding for one.
+      for (const [index, clip] of cut.clips.entries()) {
+        const track = dependencies.tracks.find(t => t.kind === clip.trackKind && t.index === clip.trackIndex);
+        if (!track) throw new RangeError(`Missing Resolve track ${clip.trackKind} ${clip.trackIndex}`);
+        const startFrame = safe(BigInt(row.startFrame) + BigInt(clip.offset), "Resolve clip start");
+        const endFrame = safe(BigInt(startFrame) + BigInt(clip.durationFrames), "Resolve clip end");
+        const sourceRange = clip.sourceStartFrame !== undefined && clip.sourceEndFrame !== undefined
+          ? { startFrame: clip.sourceStartFrame, endFrame: clip.sourceEndFrame } : null;
+        events.push({
+          eventId: stableId(`resolve:${document.id}:${row.block.id}:${index}:${clip.mediaId}`),
+          kind: "resolve_clip", resolveClip: clip, trackId: track.id,
+          trackRole: clip.trackKind === "audio" ? "music" : clip.trackIndex === 1 ? "primary_root" : "overlay",
+          recordRange: { startFrame, endFrame }, sourceRange,
+          sourceTimeMapping: null, preparationBindingHash: null, audio: null,
+          provenance: {
+            documentId: document.id, blockId: row.block.id, sequenceId: null, slotId: null,
+            payloadId: null, overlayEventId: null, sourceId: null, originalSourceHash: null,
+            deliveredSourceHash: null, timingMapHash: null, compilerVersion: dependencies.compiler.version,
+          },
+        });
+      }
+      continue;
+    }
     if (row.kind === "visual_only") {
       const rowDiagnosticStart = diagnostics.length;
       const rowEvents: TimelineEventV2[] = [];
@@ -2016,6 +2042,7 @@ function resolvePlan(document: ScriptDocumentV2, dependencies: CompilerDependenc
   }
   const expectedPayloadIds = new Set<string>();
   for (const block of document.activeDraft.blocks) {
+    if ("resolveCut" in block && block.resolveCut) continue;
     if (block.type === "visual_only") for (const visual of [block, ...block.additionalVisuals ?? []]) {
       if (wallCountdownPlanning && visual.payload.pictureKind === "wall_of_text") continue;
       if (visual.payload.source.kind !== "intentional_placeholder" && visual.payload.source.kind !== "unresolved_visual") expectedPayloadIds.add(visual.payload.payloadId);
@@ -2949,8 +2976,11 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
       if (row.kind !== "narration") continue;
       const provenanceEvidence = "verification" in row.map ? boundaryEvidenceOutputFieldsV2(row.map, sha256CanonicalJson(row.map)) : {};
       const start = row.startFrame; const end = start + row.durationFrames;
+      // An accepted Resolve head trim starts the narration audio later in its source.
+      const head = row.block.resolveCut?.narrationSourceStartFrame;
+      const narrationSource = head === undefined ? null : { startFrame: head, endFrame: head + row.durationFrames };
       const eventId = stableId(`narration:${document.id}:${row.block.id}:${row.map.audio!.narrationAssetId}`);
-      resolved.events.push({ eventId, kind: "narration", trackId: dependencies.roles.narrationTrackId, trackRole: "narration", recordRange: { startFrame: start, endFrame: end }, provenance: { documentId: document.id, blockId: row.block.id, sequenceId: null, slotId: null, payloadId: null, overlayEventId: null, sourceId: row.map.audio!.narrationAssetId, originalSourceHash: row.map.audio!.audioHash, deliveredSourceHash: row.map.audio!.audioHash, timingMapHash: row.map.timingHash, ...provenanceEvidence, compilerVersion: dependencies.compiler.version }, sourceRange: null, sourceTimeMapping: null, preparationBindingHash: null, audio: null });
+      resolved.events.push({ eventId, kind: "narration", trackId: dependencies.roles.narrationTrackId, trackRole: "narration", recordRange: { startFrame: start, endFrame: end }, provenance: { documentId: document.id, blockId: row.block.id, sequenceId: null, slotId: null, payloadId: null, overlayEventId: null, sourceId: row.map.audio!.narrationAssetId, originalSourceHash: row.map.audio!.audioHash, deliveredSourceHash: row.map.audio!.audioHash, timingMapHash: row.map.timingHash, ...provenanceEvidence, compilerVersion: dependencies.compiler.version }, sourceRange: narrationSource, sourceTimeMapping: null, preparationBindingHash: null, audio: null });
     }
     const musicAnchorReviews = new Map(documentDiagnostics.flatMap((item) =>
       item.code === "MUSIC_CUE_ANCHOR_REVIEW" && item.entityId ? [[item.entityId, item.message] as const] : []));
@@ -3041,11 +3071,11 @@ export function compileTimelineV2(documentInput: unknown, dependenciesInput: unk
       const blocked = (event.kind === "script_marker" && event.marker && blockedMarkerItemIds.has(event.marker.supportingItemId)) || resolved.diagnostics.some((item) => (item.severity === "blocking" || item.severity === "error") && (item.entity.id === event.provenance.blockId || item.entity.id === event.eventId || item.entity.id === event.provenance.slotId));
       const temporaryPresenter = event.kind === "placeholder" && resolved.diagnostics.some((item) => item.code === "TEMPORARY_PRESENTER_STILL" && item.entity.id === event.provenance.slotId);
       const intentionalSlate = event.kind === "placeholder" && event.pictureTreatment?.kind === "slate" && event.pictureTreatment.purpose === "intentional";
-      const disposition = blocked ? "blocked" as const : temporaryPresenter ? "manual_completion" as const : event.kind === "placeholder" && !intentionalSlate ? "placeholder" as const : "placed" as const;
+      const disposition = blocked ? "blocked" as const : temporaryPresenter || event.resolveClip ? "manual_completion" as const : event.kind === "placeholder" && !intentionalSlate ? "placeholder" as const : "placed" as const;
       const markerItem = event.marker ? document.activeDraft.supportingItems.find((item) => item.id === event.marker!.supportingItemId) : undefined;
       const markerSection = event.marker ? document.activeDraft.blocks.find((block): block is SectionBlock => block.type === "section" && block.id === event.marker!.supportingItemId) : undefined;
       const slate = event.pictureTreatment?.kind === "slate" ? event.pictureTreatment : null;
-      const message = markerItem ? markerItem.content : markerSection ? markerSection.title
+      const message = event.resolveClip ? "Native Resolve media requires project-local binding." : markerItem ? markerItem.content : markerSection ? markerSection.title
         : temporaryPresenter ? "Temporary presenter still requires manual replacement when an accepted presenter source is available."
           : event.kind === "placeholder" && intentionalSlate ? `Intentional picture slate: ${slate?.text ?? ""}`
             : event.kind === "placeholder" ? `Blocked ${slate?.purpose === "undefined" ? "undefined visual" : "unresolved visual request"}; the preview slate is explicit and does not make this row build-ready.`
