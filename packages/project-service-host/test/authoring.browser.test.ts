@@ -9,7 +9,7 @@ import { createRequire } from "node:module";
 import { promisify } from "node:util";
 
 import { PGlite } from "@electric-sql/pglite";
-import { applyRowEditV2, createResearchClipOccurrenceV2, projectPrimarySequenceV2, snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, createResearchClipOccurrenceV2, evaluateYouTubePresentation, projectPrimarySequenceV2, snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
 import { matchingResearchCutTranscript, ResearchReadError, type ResearchAudioChoice, type ResearchAudioRole } from "@vera/contracts/research-clip-client";
 import { resolveMediaRequirementsV2, sourceDurationV2 } from "@vera/contracts/compiler-core-v2";
 import type { SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
@@ -2557,6 +2557,7 @@ describe("browser authoring over the local project service", () => {
       const wordIn = panel.getByRole("button", { name: "Transcript in bracket" });
       const wordOut = panel.getByRole("button", { name: "Transcript out bracket" });
       await wordIn.press("ArrowRight");
+      await wordIn.press("Enter");
       await expect.poll(async () => (await loadOwners()).root?.visualOnlyTiming.selectedSourceRange)
         .toEqual({ startFrame: 3, durationFrames: 2 });
       await page.getByRole("button", { name: "Undo Trim footage" }).click();
@@ -2711,6 +2712,13 @@ describe("browser authoring over the local project service", () => {
       const preview = panel.locator("[data-youtube-trim-preview]");
       const notice = panel.locator("[data-youtube-trim-notice]");
       const toggle = panel.getByRole("checkbox", { name: "Present on YouTube page" });
+      const editor = page.getByRole("dialog", { name: "YouTube presentation editor" });
+      const sampleMoveAndFade = async (head: SavedDocument) => {
+        const { resolution } = await project(head);
+        if (resolution?.status !== "ready") throw new Error("Expected a resolved presentation");
+        // 25 ms after fade-out starts, inside the gap between the two camera holds.
+        return evaluateYouTubePresentation(resolution.input, .655);
+      };
       const open = async () => {
         await card.click();
         await expect.poll(() => toggle.isChecked()).toBe(true);
@@ -2743,6 +2751,30 @@ describe("browser authoring over the local project service", () => {
         await page.goto(`${origin}/next/?project=${projectId}`);
         await open();
         const initial = await assertSaved(0, 8);
+        // Frame 1 is still before the first authored hold. Presentation is on,
+        // but moving through this leading gap changes no item status.
+        const unchanged = await propose("in", 1);
+        expect(await preview.isHidden()).toBe(true);
+        await commit(unchanged);
+        const unchangedHead = await assertSaved(1, 8);
+        expect(await notice.isHidden()).toBe(true);
+        const bracket = panel.getByRole("button", { name: "Transcript in bracket" });
+        await expect.poll(() => bracket.isEnabled()).toBe(true);
+        await bracket.press("End");
+        expect(await preview.getAttribute("data-warning")).not.toBeNull();
+        expect(await read()).toEqual(unchangedHead);
+        await bracket.press("Escape");
+        expect(await preview.isHidden()).toBe(true);
+        expect(await read()).toEqual(unchangedHead);
+        await bracket.press("End");
+        await bracket.press("Enter");
+        await expect.poll(() => notice.isVisible()).toBe(true);
+        expect(row(await read()).visualOnlyTiming.selectedSourceRange?.startFrame).toBeGreaterThan(1);
+        await notice.getByRole("button", { name: "Undo trim" }).click();
+        await assertSaved(1, 8);
+        await commit(await propose("in", 0));
+        const beforeShortening = await assertSaved(0, 8);
+        expect(await notice.isHidden()).toBe(true);
         const neutral = await propose("out", 7);
         expect(await preview.isVisible()).toBe(true);
         expect(await preview.getAttribute("data-warning")).toBeNull();
@@ -2758,7 +2790,7 @@ describe("browser authoring over the local project service", () => {
         let projectionRequested = false;
         await page.route("**/authoring/research-media", async route => {
           const request = route.request().postDataJSON() as { action?: string; expectedRevision?: number } | null;
-          if (request?.action === "presentation" && request.expectedRevision === initial.revision + 2) {
+          if (request?.action === "presentation" && request.expectedRevision === beforeShortening.revision + 2) {
             projectionRequested = true;
             await heldProjection;
           }
@@ -2794,7 +2826,6 @@ describe("browser authoring over the local project service", () => {
         expect(await notice.locator("li").count()).toBe(4);
         expect(await notice.textContent()).toContain("restore them automatically");
         await notice.getByRole("button", { name: "Open editor" }).click();
-        const editor = page.getByRole("dialog", { name: "YouTube presentation editor" });
         const lane = editor.locator(`[data-item-id="${early}"]`);
         await expect.poll(() => lane.isEnabled()).toBe(true);
         expect(await lane.getAttribute("data-trim-status")).toBe("inactive");
@@ -2812,7 +2843,11 @@ describe("browser authoring over the local project service", () => {
         await assertSaved(0, 4);
         await expect.poll(() => notice.isVisible()).toBe(true);
         await commit(await propose("in", 2));
-        await assertSaved(2, 4);
+        const shortened = await assertSaved(2, 4);
+        const shortenedSample = await sampleMoveAndFade(shortened);
+        expect(shortenedSample.crop.y).toBe(0);
+        expect(shortenedSample.groups[0]).toMatchObject({ id: group, status: "clipped" });
+        expect(shortenedSample.groups[0]!.opacity).toBeCloseTo(.43 * .75);
         await expect.poll(() => notice.isVisible()).toBe(true);
         await commit(await propose("out", 8));
         await assertSaved(2, 8);
@@ -2821,8 +2856,17 @@ describe("browser authoring over the local project service", () => {
         await notice.getByRole("button", { name: "Undo trim" }).click();
         await assertSaved(2, 4);
         await panel.getByRole("button", { name: "Reset to logged range" }).click();
-        await assertSaved(0, 8);
+        const extended = await assertSaved(0, 8);
         await expect.poll(() => notice.isVisible()).toBe(true);
+        await notice.getByRole("button", { name: "Open editor" }).click();
+        await expect.poll(() => lane.isEnabled()).toBe(true);
+        expect(await lane.getAttribute("data-trim-status")).toBe("active");
+        expect(await editor.locator(`[data-item-id="${late}"]`).getAttribute("data-trim-status")).toBe("active");
+        const extendedSample = await sampleMoveAndFade(extended);
+        const progress = (.655 - .587) / (.714 - .587);
+        expect(extendedSample.crop.y).toBeCloseTo(300 * progress ** 2 * (3 - 2 * progress));
+        expect(extendedSample.groups[0]!.opacity).toBeCloseTo(shortenedSample.groups[0]!.opacity, 8);
+        await editor.getByRole("button", { name: "Done" }).click();
         await notice.getByRole("button", { name: "Dismiss" }).click();
         expect(await notice.isHidden()).toBe(true);
       }

@@ -1536,6 +1536,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
   const timingNote = find("timing");
   let showFullTranscript = false;
   let wordDrag = null;
+  let wordKeyProposal = null;
   let focusWordEdge = null;
   let selected, model, occurrence, interval, basis, descriptor, lookup, lookupError, playhead, gesture;
   let frameRequest = null;
@@ -1689,7 +1690,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     selected = null;
     gesture = null;
     onProposal?.(null);
-    wordDrag = focusWordEdge = null;
+    wordDrag = wordKeyProposal = focusWordEdge = null;
     showFullTranscript = false;
     pending = false;
     moving = panelPosition = null;
@@ -1735,7 +1736,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     button.type = "button";
     button.dataset.occurrenceWordEdge = edge;
     button.setAttribute("aria-label", edge === "in" ? "Transcript in bracket" : "Transcript out bracket");
-    button.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight Home End");
+    button.setAttribute("aria-keyshortcuts", "ArrowLeft ArrowRight Home End Enter Space Escape");
     return button;
   }
 
@@ -1900,6 +1901,8 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       interval = boundInterval(occurrence.owner);
       gesture = null;
       wordDrag = null;
+      if (wordKeyProposal) feedback.textContent = "";
+      wordKeyProposal = null;
       onProposal?.(null);
       invalidateMedia();
       basis = nextBasis;
@@ -1982,7 +1985,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
   toggle.addEventListener("click", () => {
     openTrim = !openTrim;
     gesture = null;
-    wordDrag = null;
+    wordDrag = wordKeyProposal = null;
     onProposal?.(null);
     feedback.textContent = "";
     player.clear();
@@ -2012,6 +2015,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
   });
 
   const begin = () => {
+    clearWordKeyProposal();
     if (!gesture && trimReady()) gesture = basis;
   };
   function announceProposal(command, proof = basis) {
@@ -2024,6 +2028,7 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       { basis: proof, interval: { ...interval }, command: { ...command, ...owner() } });
   }
   async function apply(command, proof) {
+    clearWordKeyProposal();
     if (!selected || !proof || basis !== proof || !trimReady() || getDocument() !== model) {
       onProposal?.(null);
       resetInputs();
@@ -2099,11 +2104,12 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
       [clearOut, () => interval && ({ edge: "range", startFrame: interval.start, endFrame: interval.max })],
     ];
     for (const [button, command] of immediate) {
-      const preview = () => { if (!button.disabled) announceProposal(command()); };
+      const preview = () => { if (!wordKeyProposal && !button.disabled) announceProposal(command()); };
+      const clear = () => { if (!wordKeyProposal) onProposal(null); };
       button.addEventListener("pointerenter", preview);
       button.addEventListener("focus", preview);
-      button.addEventListener("pointerleave", () => onProposal(null));
-      button.addEventListener("blur", () => onProposal(null));
+      button.addEventListener("pointerleave", clear);
+      button.addEventListener("blur", clear);
     }
   }
   function wordProposal(edge, frame) {
@@ -2137,18 +2143,45 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     drawSelection(start, end);
   }
 
+  function clearWordKeyProposal() {
+    if (!wordKeyProposal) return;
+    wordKeyProposal = null;
+    feedback.textContent = "";
+    drawWordProposal(null, null, null);
+    onProposal?.(null);
+  }
+
+  transcript.addEventListener("focusout", clearWordKeyProposal);
   transcript.addEventListener("keydown", event => {
     const edge = event.target.dataset.occurrenceWordEdge;
     const timing = descriptor?.transcriptTiming;
-    if (!edge || !openTrim || !trimReady() || timing?.precision !== "word" ||
-        !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    if (!edge || !openTrim || !trimReady() || gesture || timing?.precision !== "word") return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      if (wordKeyProposal?.edge === edge) {
+        const { command, proof } = wordKeyProposal;
+        void apply(command, proof);
+      }
+      return;
+    }
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
-    const current = edge === "in" ? interval.start : interval.end;
+    const saved = edge === "in" ? interval.start : interval.end;
+    const current = wordKeyProposal?.frame ?? saved;
     const frames = [...new Set(timing.entries.map(entry => edge === "in" ? entry.startFrame : entry.endFrame))]
       .filter(frame => wordProposal(edge, frame)).sort((a, b) => a - b);
     const frame = event.key === "Home" ? frames[0] : event.key === "End" ? frames.at(-1) :
       event.key === "ArrowLeft" ? frames.findLast(value => value < current) : frames.find(value => value > current);
-    if (frame !== undefined && frame !== current) void apply(wordProposal(edge, frame), basis);
+    if (frame === undefined || frame === current) return;
+    if (frame === saved) {
+      clearWordKeyProposal();
+      return;
+    }
+    const command = wordProposal(edge, frame);
+    wordKeyProposal = { edge, frame, command, proof: basis };
+    drawWordProposal(edge, command, null);
+    announceProposal(command);
+    feedback.textContent = `Proposed frames ${command.startFrame}–${command.endFrame}. Press Enter to apply or Escape to cancel.`;
   });
 
   transcript.addEventListener("pointerdown", event => {
@@ -2194,7 +2227,8 @@ export function mountOccurrenceFootage({ root, getDocument, getBasis, commit, me
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      if (gesture) {
+      if (wordKeyProposal) clearWordKeyProposal();
+      else if (gesture) {
         if (wordDrag) drawWordProposal(null, null, null);
         gesture = wordDrag = null;
         onProposal?.(null);
