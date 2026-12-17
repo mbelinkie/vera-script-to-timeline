@@ -11,7 +11,7 @@ This document covers steps 1 and 2. Presenter footage is months away, so these r
 
 ## How it was checked
 
-- `python/vera_timeline_agent/review_target_rules.py` is a working prototype of the rules below. VERA doesn't use it.
+- `python/vera_timeline_agent/review_target_rules.py` supplies the offline review cards and the design comparison.
 - `uv run python -m vera_timeline_agent.review_target_cli` runs it on every example in `tests/data/review_scenarios/` and compares its cards with what the design shows.
 - `tests/test_review_target_rules.py` fails if any example stops matching. When backend work starts, these become the acceptance tests.
 - Four examples can't be run, because they are screen states, not changes: I07 (review lifecycle), O01a (first creation), O08 (Resolve connection) and O10 (render).
@@ -21,7 +21,7 @@ This document covers steps 1 and 2. Presenter footage is months away, so these r
   - the Dormant and "Deferred last review" flags;
   - the summary counts.
 - **What it doesn't cover:** wording, consequence text and change marks. Those are listed under design fixes.
-- **Facts Resolve doesn't report to VERA today:** framing, offline media, an earlier Defer and a newer script version. These are given to the rules in a small `future.json` per example. Each one is a backend ticket.
+- The examples use `future.json` for framing and offline media. I08 and CR-I replay prior answers, and O03 supplies a later script. See [review memory](inbound-readback.md#review-memory-1432).
 
 ## The rules
 

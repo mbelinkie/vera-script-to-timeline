@@ -141,6 +141,16 @@ it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
       const selected = page.locator(overlay("outline", "late"));
       expect(await selected.evaluate(node => getComputedStyle(node).borderTopColor)).toBe("rgb(245, 196, 81)");
       expect(await page.locator(overlay("outline", "early")).evaluate(node => getComputedStyle(node).borderTopStyle)).toBe("dashed");
+      await update(page, { frames: fixture.frames.map(frame => ({ ...frame,
+        trimStatus: frame.id === "late" ? "inactive" as const : "clipped" as const })) });
+      expect(await selected.getAttribute("data-state")).toBe("selected");
+      expect(await selected.evaluate(node => getComputedStyle(node).borderTopStyle)).toBe("dotted");
+      expect(await page.locator(overlay("outline", "early")).getAttribute("data-trim-status")).toBe("clipped");
+      await page.getByRole("button", { name: "Hide inactive overlays" }).click();
+      expect(await selected.isVisible()).toBe(true);
+      expect(await page.locator(overlay("outline", "early")).isVisible()).toBe(true);
+      await page.getByRole("button", { name: "Hide inactive overlays" }).click();
+      await update(page, { frames: fixture.frames });
       expect(await page.locator(overlay("outline", "box")).evaluate(node => getComputedStyle(node).borderTopColor)).toBe("rgb(183, 138, 255)");
       expect(await page.locator(overlay("badge", "box")).textContent()).toBe("<b>Highlight</b>");
       expect(await page.locator(overlay("badge", "box") + " b").count()).toBe(0);

@@ -1,10 +1,10 @@
-/* global document, URL */
+/* global document, URL, getComputedStyle */
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { screenshotRegion } from "../visual-fidelity-capture.mjs";
 import { measureReference } from "./measure-seed.mjs";
-import { headerFixtureKeys, headerFixtureFor, setupHeader, restoreHeader, syncFixtureIds, syncFixtureFor, setupSyncFixture, verifySyncFixture } from "./z10-header.measure-state.mjs";
+import { headerFixtureKeys, headerFixtureFor, setupHeader, restoreHeader, syncFixtureIds, syncFixtureFor, setupSyncFixture, verifySyncFixture, verifyLongSyncFailed } from "./z10-header.measure-state.mjs";
 
 const shellSelector = '#next-frame > [data-product-nav="1"]';
 
@@ -34,7 +34,7 @@ async function assertHeaderShell(page, viewport) {
   assert.ok(nav.y + nav.height <= scroller.y);
 }
 
-async function assertPresentation(header, viewport, expected) {
+async function assertPresentation(header, viewport, expected, retryExpected = false) {
   assert.equal(await header.count(), 1);
   assert.equal(await header.getAttribute("data-df-lift"), "z10-header-" + expected.template);
   assert.equal(await header.getAttribute("data-df-variant"), viewport);
@@ -45,6 +45,18 @@ async function assertPresentation(header, viewport, expected) {
   assert.equal(await header.locator("[data-chip]").textContent(), expected.role);
   assert.equal(await header.locator("[data-chip]").getAttribute("aria-label"), expected.roleLabel);
   assert.equal(await header.locator("[data-sync]").textContent(), expected.saveStatus);
+  const retry = header.locator("[data-sync-retry]");
+  assert.equal(await retry.count(), retryExpected ? 1 : 0);
+  if (retryExpected) {
+    assert.equal(await retry.textContent(), "Try again");
+    assert.equal(await retry.getAttribute("aria-disabled"), "true");
+    assert.ok(await retry.isVisible());
+  }
+  if (expected.saveStatus === "Sync failed") {
+    assert.equal(await header.locator("[data-sync]").evaluate(status =>
+      getComputedStyle(status.parentElement.querySelector(':scope > [aria-hidden="true"]')).backgroundColor),
+    "rgb(224, 122, 122)");
+  }
   const presence = header.locator("[data-pres]");
   assert.equal(await presence.count(), expected.presence ? 1 : 0);
   if (expected.presence) {
@@ -79,9 +91,9 @@ async function assertPresentation(header, viewport, expected) {
   assert.doesNotMatch(await header.textContent(), /Alex Rivera|alex@harborlights|Jonah edited|Timeline project|Script to Timeline|\bMembers\b|\d+ members?\b/);
 }
 
-async function assertInertControls(header, live = false) {
+async function assertInertControls(header, live = false, retryExpected = false) {
   assert.equal(await header.locator("a").count(), 3);
-  assert.equal(await header.locator("button").count(), 4);
+  assert.equal(await header.locator("button").count(), retryExpected ? 5 : 4);
   // Report stays live in fixtures; the mounted row also enables gear, View settings and account.
   if (live) {
     const gear = header.locator("[data-gear]");
@@ -163,7 +175,8 @@ export default {
     for (const state of headerFixtureKeys) {
       const headerRegion = inputs.regions.regions.find((item) =>
         item.id === "s03.dfz-z10.header-row1." + state);
-      assert.ok(headerRegion && headerRegion.status === "pending");
+      assert.ok(headerRegion && (headerRegion.status === "pending" ||
+        (state === "long-sync-failed" && headerRegion.status === "locked")));
       assert.equal(headerRegion.design.selector, "[data-topline1]");
       assert.equal(headerRegion.app.selector, "#next-z10-header [data-topline1]");
       const entry = headerFixtureFor(headerRegion);
@@ -183,11 +196,13 @@ export default {
         assert.equal(expected.saveStatus, statuses[state] ?? "Saved");
         assert.deepEqual(expected.presence, ["presence-jonah", "long-sync-failed"].includes(state)
           ? { label: "Synthetic participant activity", initials: "SP" } : null);
-        await assertPresentation(header, viewport, expected);
+        const retryExpected = state === "long-sync-failed";
+        await assertPresentation(header, viewport, expected, retryExpected);
+        if (retryExpected) await verifyLongSyncFailed({ page: next, viewport, selector: headerRegion.app.selector });
         const box = await header.boundingBox();
         assert.ok(box && box.width > 0 && box.height > 0);
         const before = requests.length;
-        await assertInertControls(header, state === "role-producer");
+        await assertInertControls(header, state === "role-producer", retryExpected);
         assert.equal(next.url(), url);
         assert.equal(requests.length, before, "synthetic state controls make no requests");
         // Remove the test-induced focus from the inert button. The

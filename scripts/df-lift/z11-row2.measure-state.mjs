@@ -25,9 +25,11 @@ export const stateHook = {
       label: state === "default" ? "live seeded Library landing (actual editing role)" : "live seeded row2 " + state,
       ...(panel !== "library" ? { setup: ({ page }) => page.locator(selector + " " + markers[panel]).hover() } : {}),
       async verify({ page, viewport }) {
-        const actual = await page.evaluate(async () => (await import("/next/app.js")).currentProject()?.headerContext?.role ?? null);
+        const context = await page.evaluate(async () => (await import("/next/app.js")).currentProject()?.headerContext ?? null);
+        const actual = context?.role;
         const wrong = () => new Error("wrong seeded state: expected " + state + " with actual role and sidebar " + panel);
-        if (!roles.includes(actual) || (role !== undefined && actual !== role)) throw wrong();
+        if (!roles.includes(actual) || (role !== undefined && actual !== role) ||
+            (state === "role-viewer" && context?.mode !== "account")) throw wrong();
         const expected = state === "default" && actual === "producer" ? "role-producer" : state;
         await verifyTemplate({ page, viewport, selector, template: "z11-row2-" + expected });
         const size = page.viewportSize();

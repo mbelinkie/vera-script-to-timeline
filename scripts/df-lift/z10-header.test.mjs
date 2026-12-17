@@ -171,6 +171,20 @@ test("Z10 r3 templates bind saved text, four roles and explicit synthetic states
   assert.equal(textOf(find(renderHeader(fakeDocument, "1280x800", unknown), "data-chip")), "Read only");
 });
 
+test("Z10 explicit Sync failed presentation has failed tone without retry authority at both sizes", () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    for (const [template, role] of [["authoring-long-name", "editor"], ["authoring-researcher", "researcher"]]) {
+      const model = { ...producer, role, saveStatus: "Sync failed" };
+      const row = renderHeader(fakeDocument, viewport, model, template);
+      const status = find(row, "data-sync");
+      assert.equal(status.parentNode.getAttribute("data-save-tone"), "failed", viewport + " " + template);
+      assert.equal(find(row, "data-sync-retry"), undefined);
+      const healthy = renderHeader(fakeDocument, viewport, { ...model, saveStatus: "Saved" }, template);
+      assert.notEqual(find(healthy, "data-sync").parentNode.getAttribute("data-save-tone"), "failed");
+    }
+  }
+});
+
 test("Z10 mount switches only its own row on viewport change and releases the listener", () => {
   const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; },
     querySelector(selector) { return this.children[0].querySelector(selector); } };
@@ -189,6 +203,32 @@ test("Z10 mount switches only its own row on viewport change and releases the li
   cleanup();
   assert.deepEqual(host.children, []);
   assert.equal(listener, undefined);
+});
+
+const failedCapture = {
+  label: "Sync failed", tone: "failed", color: "rgb(224, 122, 122)",
+  retryCount: 1, retryLabel: "Try again", retryDisabled: "true", retryVisible: true, retryOrder: true,
+};
+
+test("Z10 exact long-sync-failed verification rejects missing, healthy, active or misplaced retry state", async () => {
+  const { stateHook } = await import("./z10-header.measure-state.mjs");
+  const selector = "#next-z10-header [data-topline1]";
+  const region = { id: "s03.dfz-z10.header-row1.long-sync-failed", state: "tl1104.authoring-long-sync-failed",
+    design: { selector: "[data-topline1]" }, app: { selector } };
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const pageFor = snapshot => ({ locator: () => ({
+      count: async () => 1,
+      getAttribute: async name => name === "data-df-lift" ? "z10-header-authoring-long-name" : viewport,
+      evaluate: async () => snapshot,
+    }) });
+    const verify = stateHook.plan(region).verify;
+    await verify({ page: pageFor(failedCapture), viewport });
+    for (const patch of [{ label: "Saved" }, { tone: null }, { color: "rgb(111, 191, 138)" },
+      { retryCount: 0 }, { retryCount: 2 }, { retryLabel: "Retry" }, { retryDisabled: null },
+      { retryVisible: false }, { retryOrder: false }]) {
+      await assert.rejects(verify({ page: pageFor({ ...failedCapture, ...patch }), viewport }), /wrong seeded state/);
+    }
+  }
 });
 
 test("Z10 measurement maps exact registered r3 states, not legacy or arbitrary variants", async () => {
@@ -221,10 +261,15 @@ test("Z10 measurement maps exact registered r3 states, not legacy or arbitrary v
       const calls = [];
       const page = { evaluate: async (_fn, args) => calls.push(args), locator: selector => {
         assert.equal(selector, r.app.selector);
-        return { count: async () => 1, getAttribute: async name => name === "data-df-lift" ? "z10-header-" + template : viewport };
+        return { count: async () => 1, getAttribute: async name => name === "data-df-lift" ? "z10-header-" + template : viewport,
+          evaluate: async () => failedCapture };
       } };
       await plan.setup({ page, viewport });
-      assert.deepEqual(calls, [{ viewport, state: fixture, template }]);
+      const setupCalls = [{ viewport, state: fixture, template }];
+      if (fixture === "long-sync-failed" || fixture === "researcher-long-sync") {
+        setupCalls.push({ viewport, save: "failed", retry: fixture === "long-sync-failed" });
+      }
+      assert.deepEqual(calls, setupCalls);
       await plan.verify({ page, viewport });
       await assert.rejects(plan.verify({ page, viewport: viewport === "1280x800" ? "1024x768" : "1280x800" }), /wrong seeded state/);
       await plan.restore({ page, viewport });

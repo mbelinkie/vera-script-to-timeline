@@ -1,7 +1,7 @@
 import {
   MIN_SCALE, MAX_SCALE, validPage, rectOnPage, safeBounds, center, rectCenter,
   clientPoint, project, unproject, anchorAt, zoomAt, panBy, resizeView,
-  fitHorizontal, fitRects, revealRect, wheelPixels, pinchMetrics,
+  fitHorizontal, fitRects, revealRect, wheelPixels, pinchMetrics, overlayAppearance,
 } from "./youtube-viewport-model.js";
 
 // The badge is at most 80px wide, centered above its frame; handles are
@@ -41,6 +41,7 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
   image.draggable = false;
   const layer = make("div", "yt-viewport__overlays", canvas);
   const live = make("div", "yt-viewport__live", layer);
+  const draft = make("div", "yt-viewport__draft", layer);
   const toolbar = make("div", "yt-viewport__toolbar", shell);
   toolbar.setAttribute("role", "group");
   toolbar.setAttribute("aria-label", "Source page navigation");
@@ -68,7 +69,7 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
   const nodes = new Map();
   const sourceIdentity = p => p.sourceId ?? p.imageSrc;
   const selected = o => o.kind === "frame" ? props.selectedFrameId === o.id : props.selectedHighlightId === o.id;
-  const visible = o => !hideInactive || selected(o) || o.inactive === false;
+  const visible = o => overlayAppearance(o, selected(o), hideInactive).visible;
   const overlays = () => {
     const result = new Map();
     for (const [kind, list] of [["frame", props.frames], ["highlight", props.highlights]]) {
@@ -168,6 +169,8 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
     image.style.transform = `translate(${view.tx}px, ${view.ty}px) scale(${view.scale})`;
     live.hidden = !rectOnPage(props.liveRect, page);
     if (!live.hidden) position(live, props.liveRect);
+    draft.hidden = !rectOnPage(props.draftRect, page);
+    if (!draft.hidden) position(draft, props.draftRect);
     const current = overlays();
     for (const [key, entry] of nodes) {
       if (!current.has(key)) {
@@ -178,12 +181,13 @@ export function mountYouTubeViewport(root, initialProps, callbacks = {}) {
     for (const o of current.values()) {
       if (!nodes.has(o.key)) nodes.set(o.key, createOverlay(o));
       const { outline, badge, handles } = nodes.get(o.key);
-      const active = selected(o), shown = visible(o);
-      const state = active ? "selected" : o.inactive === false ? "active" : "inactive";
+      const active = selected(o);
+      const { state, trimStatus, visible: shown } = overlayAppearance(o, active, hideInactive);
       for (const node of [outline, badge, ...handles]) {
         node.dataset.kind = o.kind;
         node.dataset.overlayId = o.id;
         node.dataset.state = state;
+        node.dataset.trimStatus = trimStatus;
         node.hidden = !shown;
       }
       if (!shown) continue;

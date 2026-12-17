@@ -1,5 +1,8 @@
-import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
+import { evaluateYouTubePresentation, DEFAULT_FADE_SECONDS, type EvaluationInput } from "@vera/contracts/youtube-presentation-evaluator";
+import { compareTrim } from "../browser/next/youtube-trim-impact.js";
+import { compareTrimProjections, normalizedSupport, previewTrim, proposedInterval, proposedUse,
+  trimItems, trimSnapshot } from "../browser/next/youtube-trim-projection.js";
+import { captureFixture } from "./youtube-presentation-capture-fixture.js";
 import { describe, expect, it, vi } from "vitest";
 import { createResearchClipOccurrenceV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { presentationTimeBase, type ResearchPresentationTiming } from "@vera/contracts/research-presentation-timing";
@@ -9,9 +12,11 @@ import { ProjectAuthError } from "@vera/project-authorization";
 import { researchCandidate, researchId, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
 import { appliedInspectorWidth, preferredInspectorWidth, placementSummary, selectionFromViewport,
   viewportSelection, selectionFromTimeline, reconcileSelection, presentationReadBody,
-  matchesPresentationProjection, toggleBody } from "../browser/next/youtube-presentation-model.js";
+  matchesPresentationProjection, toggleBody, setAuthoredBody } from "../browser/next/youtube-presentation-model.js";
 import { createPresentationEditorController, type PresentationEditorIntent } from "../browser/next/youtube-presentation-editor.js";
-import { validateTimeline } from "../browser/next/youtube-timeline-model.js";
+import { anchorAt, anchorIndex, drawHighlight, highlightGeometry, reviseHighlightBox, removeHighlight,
+  highlightTiming, reviseHighlightTiming } from "../browser/next/youtube-highlight-editor-model.js";
+import { layoutLane, validateTimeline } from "../browser/next/youtube-timeline-model.js";
 import { projectYouTubePresentation, verifiedCapture, type PresentationEvidence } from "../src/youtube-presentation-projection.js";
 import { handleResearchMedia } from "../src/research-media-authoring.js";
 import type { AuthoringResearchAccess } from "../src/authoring.js";
@@ -155,23 +160,133 @@ describe("YouTube presentation editor placement projection", () => {
   });
 });
 
-function captureFixture() {
-  // Actual encoded synthetic image, only in the test; the product does not
-  // create a fallback or accept browser-supplied capture bytes.
-  const { PNG } = createRequire(import.meta.url)("pngjs") as {
-    PNG: { new(options: { width: number; height: number }): { data: Buffer };
-      sync: { write(png: { data: Buffer }): Buffer } };
-  };
-  const image = new PNG({ width: 1280, height: 2880 });
-  image.data.fill(255);
-  const png = PNG.sync.write(image);
-  const pin = { ...pins().capture, rasterDigest: "sha256:" + createHash("sha256").update(png).digest("hex") };
-  return { pin, png };
-}
+describe("exact reversible trim projections", () => {
+  it("agrees with canonical evaluation at both edges, default fade and empty/through-end support", () => {
+    const box = (id: string) => ({ id, x: 0, y: 0, width: 20, height: 20 });
+    const input: EvaluationInput = {
+      use: { startSeconds: 0, endSeconds: 10 },
+      frames: [
+        { id: "b", hold: { startSeconds: 6, endSeconds: 8 }, crop: { x: 0, y: 0, width: 640 }, outgoing: "cut" },
+        { id: "a", hold: { startSeconds: 1, endSeconds: 3 }, crop: { x: 0, y: 0, width: 640 }, outgoing: "ease" },
+        { id: "c", hold: { startSeconds: 8, endSeconds: 9 }, crop: { x: 0, y: 0, width: 640 }, outgoing: "linear" },
+      ],
+      groups: [
+        { id: "a", onSeconds: 2, offSeconds: 4, boxes: [box("1"), box("2")] },
+        { id: "open", onSeconds: 3, boxes: [box("3")] },
+        { id: "empty", onSeconds: 3, offSeconds: 3, boxes: [box("4")] },
+        { id: "early", onSeconds: 2, offSeconds: 2.1, fadeOutSeconds: 0.5, boxes: [box("5")] },
+      ],
+    };
+    const original = structuredClone(input);
+    expect(DEFAULT_FADE_SECONDS).toBe(0.3);
+    const edges = [0, 1, 2, 2.1, 2.4, 2.6, 3, 4, 4.3, 6, 8, 9, 10];
+    for (const startSeconds of edges) for (const endSeconds of edges) {
+      if (startSeconds >= endSeconds) continue;
+      const use = { startSeconds, endSeconds };
+      const items = trimItems(input, use);
+      const evaluated = evaluateYouTubePresentation({ ...input, use }, startSeconds);
+      for (const [kind, expected] of [["frame", evaluated.frames], ["highlight", evaluated.groups]] as const) {
+        expect(items.filter(item => item.kind === kind)).toHaveLength(expected.length);
+        for (const e of expected) {
+          const item = items.find(x => x.kind === kind && x.id === e.id);
+          expect(item?.status).toBe(e.status);
+          expect(item?.visibleSeconds).toBe(e.visible ? e.visible.endSeconds - e.visible.startSeconds : undefined);
+        }
+      }
+      expect(items.filter(x => x.kind === "transition").map(x => x.id)).toEqual([["a", "b"], ["b", "c"]]);
+    }
+    const cut = trimItems(input, { startSeconds: 6, endSeconds: 8 });
+    expect(cut.find(x => x.kind === "highlight" && x.id === "a")).toMatchObject({ status: "inactive" });
+    expect(cut.find(x => x.kind === "highlight" && x.id === "open")).toMatchObject({ status: "clipped", side: "in" });
+    expect(cut.filter(x => x.kind === "transition").map(x => x.status)).toEqual(["inactive", "inactive"]);
+    expect(compareTrim(trimItems(input, input.use), cut).notice?.byKind.highlight.excluded).toBe(2);
+    expect(input).toEqual(original);
+    expect(normalizedSupport(1, 5, { startSeconds: 2, endSeconds: 4 })).toEqual({
+      status: "clipped", side: "both", visibleSeconds: 2,
+    });
+    expect(normalizedSupport(2, 2, { startSeconds: 1, endSeconds: 3 })).toEqual({ status: "inactive" });
+    expect(normalizedSupport(3, Infinity, { startSeconds: 2, endSeconds: 4 })).toEqual({ status: "active", visibleSeconds: 1 });
+  });
+
+  it("predicts the independently resolved fractional frame clock without drift or boundary guesses", () => {
+    const fractional = { ...wordEvidence, frameDuration: q(1001, 24000) };
+    const fullBasis = presentationTimeBase(fractional, offset, { startFrame: 0, durationFrames: 96 });
+    const asSpan = (basis: typeof fullBasis) => ({
+      startSeconds: basis.playerRange.start.numerator / basis.playerRange.start.denominator,
+      endSeconds: basis.playerRange.end.numerator / basis.playerRange.end.denominator,
+    });
+    const footage = asSpan(fullBasis);
+    const saved = { min: 0, max: 96, start: 24, end: 60 };
+    const base = presentationTimeBase(fractional, offset, { startFrame: 24, durationFrames: 36 });
+    for (let start = 0; start < 96; start++) {
+      for (const end of [start + 1, 96]) {
+        const proposed = proposedInterval(saved, { edge: "range", startFrame: start, endFrame: end });
+        expect(proposedUse(base, saved, proposed, footage)).toEqual(asSpan(
+          presentationTimeBase(fractional, offset, { startFrame: start, durationFrames: end - start })));
+      }
+    }
+    expect(proposedInterval(saved, { edge: "range", startFrame: 50, endFrame: 50 })).toBeNull();
+    expect(proposedInterval(saved, { edge: "range", startFrame: -1, endFrame: 60 })).toBeNull();
+    expect(proposedUse(base, saved, { ...saved, max: 95 }, footage)).toBeNull();
+    expect(proposedUse(base, saved, saved, { ...footage, endSeconds: footage.endSeconds + 0.001 })).toBeNull();
+    expect(proposedUse({ ...base, duration: q(1) }, saved, saved, footage)).toBeNull();
+  });
+
+  it("compares actual saved projections, restores authored IDs, and rejects stale ranges, owners and evidence", () => {
+    const { head, row, card } = fixture();
+    row.payload.youtubePresentation = state();
+    const saved = structuredClone(row.payload.youtubePresentation);
+    function project(startFrame: number, endFrame: number) {
+      row.visualOnlyTiming.selectedSourceRange = { startFrame, durationFrames: endFrame - startFrame };
+      const result = projectYouTubePresentation(head, card.rowId, card.payloadId, {
+        ...evidence, timing: { status: "word", sourceTrackRole: "english_only",
+          sourceBasis: presentationTimeBase(wordEvidence, offset, { startFrame, durationFrames: endFrame - startFrame }) },
+      })!;
+      return structuredClone(result);
+    }
+    const before = project(0, 96);
+    const range = before.trimRange!;
+    expect(range).toMatchObject({ min: 0, max: 96, start: 0, end: 96 });
+    expect(trimSnapshot(before)).not.toBeNull();
+    const cut = project(72, 96);
+    const command = { edge: "range", startFrame: 72, endFrame: 96 } as const;
+    const predicted = previewTrim(before, range, command);
+    expect(predicted).toEqual(compareTrimProjections(before, cut));
+    expect(predicted?.notice?.counts.excluded).toBe(3);
+    expect(predicted?.preview.warning).toBe(true);
+    const restored = project(0, 96);
+    expect(compareTrimProjections(cut, restored)).toEqual(previewTrim(cut, cut.trimRange!, { edge: "reset" }));
+    expect(compareTrimProjections(cut, restored)?.notice?.counts.restored).toBe(3);
+    expect(compareTrimProjections(cut, restored)?.preview.warning).toBe(false);
+    expect(restored.saved).toEqual(saved);
+    expect(row.payload.youtubePresentation).toEqual(saved);
+    expect(compareTrimProjections(before, restored)?.notice).toBeNull();
+    expect(previewTrim(before, { ...range, start: 1 }, command)).toBeNull();
+    expect(previewTrim(null, range, command)).toBeNull();
+    expect(compareTrimProjections(before, { ...cut, identity: { ...cut.identity, placementId: "other" } })).toBeNull();
+    expect(compareTrimProjections(before, { ...cut, trimRange: { ...cut.trimRange!, mediaReferenceId: "other" } })).toBeNull();
+    const changed = structuredClone(cut);
+    changed.saved!.frames[0]!.crop.width = 800;
+    expect(compareTrimProjections(before, changed)).toBeNull();
+    const stale = structuredClone(cut);
+    if (stale.timing.status !== "word") throw new Error("expected word timing");
+    stale.timing.sourceBasis.holds[0]!.text = "changed";
+    expect(compareTrimProjections(before, stale)).toBeNull();
+    const wrong = structuredClone(before);
+    if (wrong.resolution?.status !== "ready") throw new Error("expected ready");
+    wrong.resolution.frames[0] = { ...wrong.resolution.frames[0]!, status: "inactive" };
+    expect(previewTrim(wrong, range, command)).toBeNull();
+    row.payload.youtubePresentation.enabled = false;
+    const off = project(0, 96);
+    expect(previewTrim(off, range, command)).toEqual({ preview: { status: "disabled", warning: false }, notice: null });
+    expect(compareTrimProjections(before, off)).toBeNull();
+    expect(previewTrim({ ...before, timing: { status: "cue_only" } }, range, command)).toBeNull();
+  });
+});
 
 describe("guarded presentation read and immutable capture", () => {
   it("only supplies bytes matching the exact capture revision and digest", () => {
-    const raster = captureFixture();
+    const raster = captureFixture(pins().capture);
     expect(verifiedCapture(raster.pin, raster)).toMatchObject({ width: 1280, height: 2880, mimeType: "image/png" });
     expect(verifiedCapture({ ...raster.pin, revisionId: researchId(123) }, raster)).toBeNull();
     expect(verifiedCapture({ ...raster.pin, rasterDigest: hash }, raster)).toBeNull();
@@ -205,7 +320,7 @@ describe("guarded presentation read and immutable capture", () => {
     expect(await (await post()).json()).toMatchObject({ captureStatus: "selection_unavailable",
       canEnable: false, canDisable: false, timing: { status: "unavailable" } });
     // Retained authored state is still disableable on an unresolved cut.
-    const raster = captureFixture();
+    const raster = captureFixture(pins().capture);
     row.payload.youtubePresentation = { ...pins(), capture: raster.pin, enabled: true, frames: [], groups: [] };
     expect(await (await post()).json()).toMatchObject({ captureStatus: "unavailable", canDisable: true });
     const readCapture = vi.fn(() => Promise.resolve(raster));
@@ -229,7 +344,7 @@ describe("guarded presentation read and immutable capture", () => {
 describe("mounted presentation parent controller", () => {
   function setup(ready = true, empty = false) {
     const { head, row, card } = fixture();
-    const raster = captureFixture();
+    const raster = captureFixture(pins().capture);
     row.payload.youtubePresentation = { ...state(), capture: raster.pin,
       ...(empty ? { frames: [], groups: [] } : {}) };
     const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence,
@@ -264,6 +379,48 @@ describe("mounted presentation parent controller", () => {
     expect(publish).toHaveBeenCalledTimes(calls);
     expect(controller.snapshot().viewport.liveRect).toEqual({ ...projection.staticPreview!.crop,
       height: projection.staticPreview!.crop.width * 9 / 16 });
+  });
+
+  it("retains selectable inactive frames and group boxes, including selection across surfaces", () => {
+    const { controller, projection, intent } = setup();
+    const before = structuredClone(projection.saved);
+    const inactive = projection.saved!.frames[1]!;
+    const clipped = projection.saved!.frames[0]!;
+    controller.capture("blob:synthetic");
+    controller.timelineCallbacks.onSelect({ kind: "camera", id: inactive.id });
+    const snapshot = controller.snapshot();
+    expect(snapshot.selectedLabel?.status).toBe("inactive");
+    expect(snapshot.viewport.frames).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: inactive.id, inactive: true, trimStatus: "inactive" }),
+      expect.objectContaining({ id: clipped.id, inactive: false, trimStatus: "clipped" }),
+    ]));
+    expect(snapshot.viewport.selectedFrameId).toBe(inactive.id);
+    expect(layoutLane(snapshot.timeline!.holds, snapshot.timeline!.use).find(item => item.item.id === inactive.id))
+      .toMatchObject({ item: { id: inactive.id }, status: "inactive", startSeconds: 4.5, endSeconds: 5.5 });
+    controller.viewportCallbacks.onSelect({ kind: "frame", id: clipped.id });
+    expect(controller.snapshot().selectedLabel?.status).toBe("clipped");
+    expect(controller.snapshot().timeline?.selected?.id).toBe(clipped.id);
+    expect(projection.saved).toEqual(before);
+    expect(intent).not.toHaveBeenCalled();
+  });
+
+  it("keeps zero-duration highlight support as a selectable point and does not invent a fade", () => {
+    const { head, row, card } = fixture();
+    const raster = captureFixture(pins().capture);
+    const authored = state();
+    authored.groups[0]!.off = authored.groups[0]!.on;
+    row.payload.youtubePresentation = { ...authored, capture: raster.pin };
+    const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, raster)!;
+    const group = authored.groups[0]!;
+    const controller = createPresentationEditorController({ projection, current: () => true,
+      publish: vi.fn(), intent: vi.fn(), close: vi.fn() });
+    controller.capture("blob:synthetic");
+    controller.timelineCallbacks.onSelect({ kind: "highlight", id: group.id });
+    const snapshot = controller.snapshot();
+    expect(snapshot.selectedLabel?.status).toBe("inactive");
+    expect(snapshot.timeline?.highlights).toEqual([expect.objectContaining({ id: group.id, status: "inactive",
+      startSeconds: 2.5, endSeconds: 2.5 })]);
+    expect(snapshot.viewport.highlights?.map(x => [x.id, x.trimStatus])).toEqual(group.boxes.map(box => [box.id, "inactive"]));
   });
 
   it("routes exact full-cut word references, rejects excluded/occupied/unknown words, and cancels without writes", () => {
@@ -333,6 +490,148 @@ describe("mounted presentation parent controller", () => {
     expect(controller.resize(717)).toBe(360);
   });
 
+  function editableSetup() {
+    const { head, row, card } = fixture();
+    const raster = captureFixture(pins().capture);
+    row.payload.youtubePresentation = { ...state(), capture: raster.pin };
+    const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, raster)!;
+    let fresh = projection, live = true, id = 991000;
+    const commit = vi.fn((before: typeof projection, frames: YouTubePresentationV2["frames"], groups: YouTubePresentationV2["groups"]): Promise<{ ok: true; projection: typeof projection } | { ok: false; message: string }> => {
+      expect(before).toBe(fresh);
+      row.payload.youtubePresentation = { ...before.saved!, frames, groups };
+      row.version++; head.revision++; head.document.rowEditRevision = (head.document.rowEditRevision ?? 0) + 1;
+      fresh = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, raster)!;
+      return Promise.resolve({ ok: true as const, projection: fresh });
+    });
+    const controller = createPresentationEditorController({ projection, current: () => live, publish: vi.fn(),
+      intent: vi.fn(), close: vi.fn(), commit, newId: () => researchId(++id) });
+    controller.capture("blob:synthetic");
+    const sample = { phase: "start" as const, pointerId: 1, hit: null, start: { x: 50, y: 60 },
+      point: { x: 50, y: 60 }, startScreen: { x: 200, y: 240 }, screenPoint: { x: 200, y: 240 }, scale: 4 };
+    const draw = () => {
+      controller.viewportCallbacks.onEditIntent(sample);
+      const end = { ...sample, phase: "end" as const, point: { x: 80, y: 100 }, screenPoint: { x: 320, y: 400 } };
+      controller.viewportCallbacks.onEditIntent({ ...end, phase: "move" });
+      expect(controller.snapshot().viewport.draftRect).toEqual({ x: 50, y: 60, width: 30, height: 40 });
+      controller.viewportCallbacks.onEditIntent(end);
+      controller.viewportCallbacks.onEditIntent(end);
+    };
+    const start = () => controller.timelineCallbacks.onAdd({ kind: "highlight", wordId: anchor(1).ref.tokenId });
+    return { controller, commit, projection, sample, draw, start, stale: () => { live = false; } };
+  }
+  it("commits only the terminal draw, appends boxes to the acknowledged group, then removes one or all", async () => {
+    const { controller, commit, projection, draw, start } = editableSetup();
+    start();
+    expect(controller.snapshot().viewport.mode).toBe("draw");
+    draw();
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(controller.snapshot().busy).toBe(true);
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    const selected = controller.snapshot().selection!;
+    if (selected.kind !== "highlight") throw new Error("expected highlight");
+    expect(controller.snapshot().viewport.imageSrc).toBe("blob:synthetic");
+    expect(controller.snapshot().viewport.frames).toHaveLength(projection.saved!.frames.length);
+    controller.addBox(); draw();
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect(controller.snapshot().selection?.id).toBe(selected.id);
+    expect(controller.snapshot().item).toMatchObject({ boxes: [{ id: selected.boxId }, { id: researchId(991003) }] });
+    controller.remove(true);
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().selection).toEqual(selected);
+    controller.remove(true);
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().selection).toBeNull();
+    expect(commit).toHaveBeenCalledTimes(4);
+    expect(commit.mock.lastCall?.[2]).toEqual(projection.saved!.groups);
+  });
+  it("cancels drafts and ignores late terminal samples, then locks after a refused save", async () => {
+    const { controller, commit, start, draw, sample, stale } = editableSetup();
+    start(); controller.viewportCallbacks.onEditIntent(sample);
+    controller.cancel();
+    controller.viewportCallbacks.onEditIntent({ ...sample, phase: "end", point: { x: 80, y: 100 },
+      screenPoint: { x: 320, y: 400 } });
+    expect(commit).not.toHaveBeenCalled();
+    commit.mockResolvedValueOnce({ ok: false, message: "Presentation was not confirmed." });
+    start(); draw();
+    await vi.waitFor(() => expect(controller.snapshot().locked).toBe(true));
+    expect(controller.snapshot().viewport.editable).toBe(false);
+    expect(controller.snapshot().message).toBe("Presentation was not confirmed.");
+    start(); stale(); controller.remove(false);
+    expect(commit).toHaveBeenCalledTimes(1);
+  });
+  it("moves and resizes the selected box from its original geometry at 400% with one write per gesture", async () => {
+    const { controller, commit, projection } = editableSetup();
+    const box = projection.saved!.groups[0]!.boxes[1]!;
+    controller.viewportCallbacks.onSelect({ kind: "highlight", id: box.id });
+    const edit = controller.viewportCallbacks.onEditIntent;
+    const move = { phase: "start" as const, pointerId: 2, hit: { kind: "highlight" as const, id: box.id, role: "body" as const },
+      start: { x: 100, y: 200 }, point: { x: 100, y: 200 }, startScreen: { x: 400, y: 800 },
+      screenPoint: { x: 400, y: 800 }, scale: 4 };
+    edit(move);
+    const end = { ...move, point: { x: 120, y: 230 }, screenPoint: { x: 480, y: 920 } };
+    edit({ ...end, phase: "move" });
+    expect(controller.snapshot().viewport.draftRect).toEqual({ x: 120, y: 230, width: 80, height: 90 });
+    expect(commit).not.toHaveBeenCalled();
+    edit({ ...end, phase: "end" });
+    edit({ ...end, phase: "cancel" });
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(commit).toHaveBeenCalledTimes(1);
+    const resize = { ...move, pointerId: 3, hit: { ...move.hit, role: "se" as const },
+      start: { x: 200, y: 320 }, point: { x: 200, y: 320 } };
+    edit(resize);
+    edit({ ...resize, phase: "end", point: { x: 205, y: 330 } });
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect(controller.snapshot().viewport.highlights?.find(h => h.id === box.id)?.rect).toMatchObject({
+      x: 120, y: 230, width: 85, height: 100 });
+    expect(controller.snapshot().viewport.selectedHighlightId).toBe(box.id);
+  });
+  it("commits exact selected word-edge and independent fade edits once, not no-ops or stale intents", async () => {
+    const { controller, projection, commit, stale } = editableSetup();
+    const group = projection.saved!.groups[0]!;
+    const edge = controller.timelineCallbacks.onHighlightEdge!.bind(controller.timelineCallbacks);
+    controller.timelineCallbacks.onSelect({ kind: "highlight", id: group.id });
+    expect(controller.snapshot().timeline?.highlights?.[0]?.edges).toEqual({
+      startWordId: anchor(1).ref.tokenId, endWordId: anchor(2).ref.tokenId,
+    });
+    expect(controller.snapshot().timeline?.words[3]?.onsetSeconds).toBe(4.5);
+    edge({ id: group.id, edge: "end", wordId: anchor(2).ref.tokenId });
+    edge({ id: group.id, edge: "start", wordId: "repeat" });
+    edge({ id: "wrong", edge: "end", wordId: null });
+    expect(commit).not.toHaveBeenCalled();
+    edge({ id: group.id, edge: "end", wordId: anchor(3).ref.tokenId });
+    edge({ id: group.id, edge: "end", wordId: null }); // busy; not queued
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(controller.snapshot().item).toMatchObject({ off: anchor(3), fadeOutSeconds: .3 });
+    expect(commit.mock.lastCall?.[1]).toEqual(projection.saved!.frames);
+    controller.timingEdit(group.id, { kind: "fade", field: "fadeIn", direction: 1 });
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().item).toMatchObject({ fadeInSeconds: .4, fadeOutSeconds: .3 });
+    controller.timingEdit(group.id, { kind: "fade", field: "fadeOut", direction: -1 });
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().item).toMatchObject({ fadeInSeconds: .4, fadeOutSeconds: .2 });
+    edge({ id: group.id, edge: "end", wordId: null });
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().item).not.toHaveProperty("off");
+    expect(controller.snapshot().timeline?.highlights?.[0]?.edges?.endWordId).toBeNull();
+    controller.timingEdit(group.id, { kind: "fade", field: "fadeOut", direction: 1 });
+    edge({ id: group.id, edge: "end", wordId: null });
+    expect(commit).toHaveBeenCalledTimes(4);
+    stale();
+    edge({ id: group.id, edge: "end", wordId: anchor(2).ref.tokenId });
+    expect(commit).toHaveBeenCalledTimes(4);
+  });
+  it("does not adopt a late refresh after session invalidation", async () => {
+    const { controller, commit, start, draw, stale } = editableSetup();
+    start(); draw(); stale();
+    await Promise.resolve(); await Promise.resolve();
+    expect(controller.snapshot().selection).toBeNull();
+    expect(commit).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
   it("keeps a ready empty presentation at the canonical top crop without a fake clock", () => {
     const { controller, projection } = setup(true, true);
     controller.capture("blob:synthetic");
@@ -341,5 +640,131 @@ describe("mounted presentation parent controller", () => {
         liveRect: { x: 0, y: 0, width: projection.pageWidth, height: projection.pageWidth * 9 / 16 } },
       timeline: { sourceTimeSeconds: null, clockAvailable: false, playing: false, holds: [], highlights: [] },
     });
+  });
+});
+
+describe("placement-local manual highlight proposals", () => {
+  const base = timing.status === "word" ? timing.sourceBasis : full;
+  const groupId = researchId(990008), boxId = researchId(990009), extraBoxId = researchId(990010);
+  const drag = { phase: "end" as const, start: { x: 50, y: 60 }, point: { x: 80, y: 100 },
+    startScreen: { x: 200, y: 240 }, screenPoint: { x: 320, y: 400 }, scale: 4 };
+  it("binds exact full-cut repeated words, and rejects ambiguous or stale witnesses", () => {
+    expect(anchorAt(base, 2)).toEqual(anchor(2));
+    expect(anchorIndex(base, anchor(2))).toBe(2);
+    expect(anchorIndex(base, { ...anchor(2), ordinal: 1 })).toBeNull();
+    expect(anchorIndex(base, { ...anchor(2), text: "other" })).toBeNull();
+    expect(anchorIndex(base, { ...anchor(2), ref: { ...anchor(2).ref, trackVersion: 99 } })).toBeNull();
+    const ambiguous = structuredClone(base);
+    ambiguous.holds[0]!.ref = { ...ambiguous.holds[2]!.ref };
+    expect(anchorIndex(ambiguous, anchor(2))).toBeNull();
+  });
+  it("does not persist an undrawn or canceled draft; creates independent groups and append-only boxes", () => {
+    const saved = state();
+    const before = structuredClone(saved);
+    const target = { kind: "new" as const, anchor: anchor(1) };
+    expect(drawHighlight(saved, base, target, { ...drag, phase: "cancel" }, boxId, groupId)).toBeNull();
+    expect(drawHighlight(saved, base, target, { ...drag, screenPoint: { x: 206, y: 400 } }, boxId, groupId)).toBeNull();
+    expect(drawHighlight(saved, base, target, drag, boxId, saved.frames[0]!.id)).toBeNull();
+    const created = drawHighlight(saved, base, target, drag, boxId, groupId)!;
+    expect(created.selection).toEqual({ kind: "highlight", id: groupId, boxId });
+    expect(created.groups[0]).toBe(saved.groups[0]);
+    expect(created.groups[1]).toEqual({ id: groupId, on: anchor(1), fadeInSeconds: 0.3, fadeOutSeconds: 0.3,
+      boxes: [{ id: boxId, x: 50, y: 60, width: 30, height: 40 }] });
+    const next = { ...saved, groups: created.groups };
+    expect(drawHighlight(next, base, { kind: "existing", id: groupId }, drag, boxId.toUpperCase())).toBeNull();
+    const appended = drawHighlight(next, base, { kind: "existing", id: groupId }, drag, extraBoxId)!;
+    expect(appended.groups[0]).toBe(saved.groups[0]);
+    expect(appended.groups[1]!.boxes[0]).toBe(created.groups[1]!.boxes[0]);
+    expect(appended.groups[1]!.boxes).toHaveLength(2);
+    expect(saved).toEqual(before);
+  });
+  it("uses original geometry at 400%, commits terminal changes only, and distinguishes box from group removal", () => {
+    const saved = state();
+    const group = saved.groups[0]!, box = group.boxes[1]!;
+    const original = structuredClone(saved);
+    const move = { ...drag, start: { x: 100, y: 200 }, point: { x: 121.25, y: 231.5 } };
+    expect(highlightGeometry(saved, group.id, box.id, { ...move, phase: "move" })).toEqual({
+      x: 121.25, y: 231.5, width: 80, height: 90 });
+    expect(reviseHighlightBox(saved, group.id, box.id, { ...move, phase: "move" })).toBeNull();
+    const moved = reviseHighlightBox(saved, group.id, box.id, move)!;
+    expect(moved.groups[0]!.boxes[0]).toBe(group.boxes[0]);
+    expect(moved.groups[0]!.boxes[1]).toEqual({ ...box, x: 121.25, y: 231.5 });
+    const resized = reviseHighlightBox(saved, group.id, box.id, { ...move, point: { x: 1000, y: 1000 } }, "nw")!;
+    expect(resized.groups[0]!.boxes[1]).toEqual({ id: box.id, x: 176, y: 286, width: 4, height: 4 });
+    const removed = removeHighlight(saved, group.id, box.id)!;
+    expect(removed.groups[0]!.boxes).toEqual([group.boxes[0]]);
+    expect(removed.selection).toEqual({ kind: "highlight", id: group.id, boxId: group.boxes[0].id });
+    expect(removeHighlight({ ...saved, groups: removed.groups }, group.id, group.boxes[0].id)).toEqual({ groups: [], selection: null });
+    expect(removeHighlight(saved, group.id)).toEqual({ groups: [], selection: null });
+    expect(saved).toEqual(original);
+  });
+  it("steps and repairs a legacy tie only when the selected edge is explicitly revised", () => {
+    const saved = state();
+    const group = saved.groups[0]!;
+    group.off = structuredClone(group.on);
+    const sibling = { ...structuredClone(group), id: groupId, boxes: [{ ...group.boxes[0], id: boxId }] } as typeof group;
+    saved.groups.push(sibling);
+    const before = structuredClone(saved);
+    expect(highlightTiming(base, group)).toEqual({ start: 1, end: 1, fadeIn: 0.3, fadeOut: 0.3 });
+    expect(reviseHighlightTiming(saved, base, group.id, { kind: "start", target: 1 })).toBeNull();
+    expect(reviseHighlightTiming(saved, base, group.id, { kind: "end", target: 1 })).toBeNull();
+    expect(reviseHighlightTiming(saved, base, group.id, { kind: "end", target: 0 })).toBeNull();
+    const fade = reviseHighlightTiming(saved, base, group.id, { kind: "fade", field: "fadeOut", direction: 1 })!;
+    expect(fade.groups[0]).toEqual({ ...group, fadeOutSeconds: 0.4 });
+    expect(fade.groups[1]).toBe(sibling);
+    const later = reviseHighlightTiming(saved, base, group.id, { kind: "end", target: 3 })!;
+    expect(later.groups[0]!.off).toEqual(anchor(3));
+    const earlier = reviseHighlightTiming(saved, base, group.id, { kind: "start", target: 0 })!;
+    expect(earlier.groups[0]!.on).toEqual(anchor(0));
+    expect(earlier.groups[0]!.off).toEqual(anchor(1));
+    const open = reviseHighlightTiming(saved, base, group.id, { kind: "end", target: "beyond" })!;
+    expect(open.groups[0]).not.toHaveProperty("off");
+    expect(open.groups[0]!.fadeOutSeconds).toBe(0.3);
+    expect(reviseHighlightTiming({ ...saved, groups: open.groups }, base, group.id,
+      { kind: "fade", field: "fadeOut", direction: 1 })).toBeNull();
+    expect(saved).toEqual(before);
+  });
+  it("distinguishes final word from beyond, clamps independent fades and rejects stale anchors", () => {
+    const saved = state(), group = saved.groups[0]!;
+    const later = reviseHighlightTiming(saved, base, group.id, { kind: "end", target: 3 })!;
+    expect(later.groups[0]!.off).toEqual(anchor(3));
+    expect(reviseHighlightTiming({ ...saved, groups: later.groups }, base, group.id, { kind: "end", target: 3 })).toBeNull();
+    const open = reviseHighlightTiming({ ...saved, groups: later.groups }, base, group.id, { kind: "end", target: "beyond" })!;
+    expect(open.groups[0]!.off).toBeUndefined();
+    group.fadeInSeconds = 2; group.fadeOutSeconds = 0.1;
+    expect(reviseHighlightTiming(saved, base, group.id, { kind: "fade", field: "fadeIn", direction: 1 })).toBeNull();
+    expect(reviseHighlightTiming(saved, base, group.id, { kind: "fade", field: "fadeOut", direction: -1 })).toBeNull();
+    const down = reviseHighlightTiming(saved, base, group.id, { kind: "fade", field: "fadeIn", direction: -1 })!;
+    expect(down.groups[0]).toMatchObject({ fadeInSeconds: 1.9, fadeOutSeconds: 0.1 });
+    group.on = { ...group.on, ordinal: 2 };
+    expect(reviseHighlightTiming(saved, base, group.id, { kind: "end", target: "beyond" })).toBeNull();
+  });
+  it("preserves both authored durations on edge edits and changes only the selected fade", () => {
+    const saved = state(), group = saved.groups[0]!;
+    group.fadeInSeconds = .8;
+    group.fadeOutSeconds = 1.4;
+    const end = reviseHighlightTiming(saved, base, group.id, { kind: "end", target: 3 })!;
+    expect(end.groups[0]).toMatchObject({ off: anchor(3), fadeInSeconds: .8, fadeOutSeconds: 1.4 });
+    const fade = reviseHighlightTiming(saved, base, group.id, { kind: "fade", field: "fadeIn", direction: 1 })!;
+    expect(fade.groups[0]).toMatchObject({ fadeInSeconds: .9, fadeOutSeconds: 1.4 });
+  });
+  it("constructs only a changed authored command on the exact saved projection", () => {
+    const { head, row, card } = fixture();
+    row.payload.youtubePresentation = state();
+    const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence)!;
+    const saved = projection.saved!;
+    const proposal = drawHighlight(saved, base, { kind: "new", anchor: anchor(1) }, drag, boxId, groupId)!;
+    const id = researchId(990500);
+    expect(setAuthoredBody(head.document.projectId, head, card, projection, saved.frames, saved.groups, id)).toBeNull();
+    const request = setAuthoredBody(head.document.projectId, head, card, projection, saved.frames, proposal.groups, id)!;
+    expect(request).toEqual({ timelineProjectId: head.document.projectId, expectedRevision: head.revision,
+      expectedDigest: head.digest, expectedRowEditRevision: head.document.rowEditRevision ?? 0, clientMutationId: id,
+      command: { kind: "edit_youtube_presentation", rowId: row.id, payloadId: card.payloadId,
+        expectedRowVersion: row.version, expectedSequenceVersion: null, expectedSlotVersion: null,
+        edit: { kind: "set_authored", frames: saved.frames, groups: proposal.groups } } });
+    expect(setAuthoredBody(head.document.projectId, { ...head, revision: head.revision + 1 },
+      card, projection, saved.frames, proposal.groups, id)).toBeNull();
+    expect(setAuthoredBody(head.document.projectId, head, { ...card, placementId: groupId },
+      projection, saved.frames, proposal.groups, id)).toBeNull();
   });
 });
