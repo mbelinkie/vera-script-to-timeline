@@ -321,3 +321,63 @@ describe("authorized per-setting storage", () => {
     expect((await service.getSettings(other.projectId, owner)).settingsRevision).toBe(0);
   });
 });
+
+describe("durable countdown reference boundary", () => {
+  it("checks create, PUT and PATCH; retains old revisions, handles replacement and authorized replay", async () => {
+    const { db, pool, auth, owner, editor, projectId } = await setup();
+    const descriptor = {
+      assetId: randomUUID(), folderName: "countdown", contentHash: "sha256:" + "c".repeat(64),
+      projectRelativeLocator: "countdowns/" + randomUUID(), frameCount: 3, width: 16, height: 9,
+    };
+    const replacement = { ...descriptor, assetId: randomUUID(), contentHash: "sha256:" + "d".repeat(64) };
+    const verify = vi.fn((id: string, actor: string | undefined, value: typeof descriptor) => {
+      const asset = { ...value } as typeof descriptor & { thumbnailFrame?: number };
+      delete asset.thumbnailFrame;
+      return id === projectId && (actor === undefined || actor === owner.principalId) &&
+        [descriptor, replacement].some(candidate => fingerprint(candidate) === fingerprint(asset));
+    });
+    const service = new ProjectDocumentService(pool, auth, undefined, { verify });
+    const withoutStore = new ProjectDocumentService(pool, auth);
+    await expect(withoutStore.patchSetting(projectId, owner, patch(0, "wallOfTextCountdown", descriptor)))
+      .rejects.toMatchObject({ status: 400 });
+    const other = initialProject();
+    const createSettings = { ...settingsFor(other.projectId), schemaVersion: "authoring-project-settings/v2" as const,
+      wallOfTextCountdown: descriptor };
+    await expect(service.createProject(owner, { ...other, settings: createSettings })).rejects.toMatchObject({ status: 400 });
+    const forged = { ...descriptor, frameCount: 4 };
+    const settings = { ...settingsFor(projectId), schemaVersion: "authoring-project-settings/v2" as const,
+      wallOfTextCountdown: forged };
+    await expect(service.putSettings(projectId, owner, { expectedSettingsRevision: 0, clientMutationId: randomUUID(), settings }))
+      .rejects.toMatchObject({ status: 400 });
+    await expect(service.patchSetting(projectId, owner, patch(0, "wallOfTextCountdown", forged)))
+      .rejects.toMatchObject({ status: 400 });
+    await auth.changeMembership(projectId, owner, editor.principalId, "producer");
+    await expect(service.patchSetting(projectId, editor, patch(0, "wallOfTextCountdown", descriptor)))
+      .rejects.toMatchObject({ status: 400 });
+    const select = patch(0, "wallOfTextCountdown", descriptor);
+    const receipt = await service.patchSetting(projectId, owner, select);
+    expect(receipt.value).toEqual(descriptor);
+    expect((await service.getSettings(projectId, owner)).effective.wallOfTextCountdown).toEqual(descriptor);
+    verify.mockClear();
+    await withoutStore.patchSetting(projectId, owner, patch(0, "hideEncodedBars", true));
+    expect(verify).not.toHaveBeenCalled();
+    const thumbnail = { ...descriptor, thumbnailFrame: 2 };
+    await service.patchSetting(projectId, editor, patch(2, "wallOfTextCountdown", thumbnail));
+    expect(verify).toHaveBeenLastCalledWith(projectId, undefined, thumbnail);
+    await expect(service.patchSetting(projectId, owner, patch(1, "wallOfTextCountdown", replacement)))
+      .rejects.toMatchObject({ code: "setting_conflict" });
+    const current = (await service.getSettings(projectId, owner)).settings!;
+    await service.putSettings(projectId, owner, { expectedSettingsRevision: 3, clientMutationId: randomUUID(),
+      settings: { ...current, wallOfTextCountdown: replacement } });
+    expect((await service.getSettings(projectId, owner)).effective.wallOfTextCountdown).toEqual(replacement);
+    expect(await service.patchSetting(projectId, owner, select)).toEqual({ ...receipt, duplicateDelivery: true });
+    await auth.changeMembership(projectId, owner, editor.principalId, "viewer");
+    await expect(service.patchSetting(projectId, editor, patch(4, "wallOfTextCountdown", null)))
+      .rejects.toMatchObject({ status: 403 });
+    await service.patchSetting(projectId, owner, patch(4, "wallOfTextCountdown", null));
+    expect((await service.getSettings(projectId, owner)).effective.wallOfTextCountdown).toBeNull();
+    const history = await db.query<{ settings_json: string }>(
+      "SELECT settings_json FROM stt_settings_revisions WHERE project_id=$1 AND settings_revision=1", [projectId]);
+    expect(JSON.parse(history.rows[0]!.settings_json)).toMatchObject({ wallOfTextCountdown: descriptor });
+  });
+});

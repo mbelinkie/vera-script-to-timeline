@@ -3,12 +3,13 @@ import { readFileSync } from "node:fs";
 import { PNG } from "pngjs";
 import { expect, it, vi } from "vitest";
 import { createPage } from "@vera/contracts/page-revision";
+import { ProjectCollaborationService } from "@vera/project-collaboration";
 import type { LeaseAssignment, LeaseProof, PublicPageCaptureProvenanceV1, StagedObjectDescriptor } from "@vera/contracts";
 import type { DocumentView, PageForwardCommand } from "@vera/project-documents";
 import { applyPublicCaptureMigration, CAPTURE_PROFILE_V2, CapabilitySigner, CaptureService,
   CaptureServiceError, captureConfigurationVersionId, canonicalJson, type JsonValue, MemoryImmutableObjectStore,
   OUTPUT_HEIGHT, OUTPUT_WIDTH, PooledCaptureDatabase, readPinnedLocalCapture, RestrictedRequestCipher, sha256 } from "@vera/public-page-capture";
-import type { PageAuthoringInfrastructure } from "../src/page-authoring.js";
+import { createPageAuthoringReferencePort, type PageAuthoringInfrastructure } from "../src/page-authoring.js";
 import type { LocalPageCaptureIdentityV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import { accountFixture } from "./account-fixture.js";
 
@@ -237,31 +238,37 @@ it("acquires, previews and places a local URL, then explicitly switches recaptur
         visualOnlyTiming: { kind: "visual_only", durationOverrideMs: 4000 } });
     }
     await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: 0, clientMutationId: randomUUID(), document });
-    // Synthetic reference authority recognizes actual saved fixture snapshots,
-    // including historical versions required for Undo. Authorization is real.
-    const known = new Map<string, ScriptDocumentV2>();
-    const saved = async () => {
-      const head = await h.documents.getDocument(h.projectId, h.actors.owner!);
-      known.set(head.document.liveContentHash, head.document);
-      return head;
-    };
+    const saved = () => h.documents.getDocument(h.projectId, h.actors.owner!);
+    const references = createPageAuthoringReferencePort(h.documents);
     const service = new CaptureService({
       authorization: h.auth, database: new PooledCaptureDatabase(h.pool),
       objects: new MemoryImmutableObjectStore(), capabilities: new CapabilitySigner(Buffer.alloc(32, 2)),
       cipher: new RestrictedRequestCipher(Buffer.alloc(32, 1)), denialFingerprintKey: Buffer.alloc(32, 3),
       workerAuthorization: { authorize: id => id === workerId ? Promise.resolve() : Promise.reject(new Error("Unknown worker")) },
-      references: { validate: (project, reference) => {
-        const snapshot = known.get(reference.resourceVersionDigest);
-        if (project !== h.projectId || reference.projectId !== project || reference.kind !== "draft_occurrence" ||
-            snapshot?.id !== reference.resourceId ||
-            !snapshot.activeDraft.blocks.some(b => b.type === "visual_only" && b.payload.payloadId === reference.occurrenceId))
-          return Promise.reject(new CaptureServiceError("resource_not_found", "Unknown fixture reference"));
-        return Promise.resolve();
-      } },
+      references,
       now: () => new Date("2026-09-08T16:00:05.000Z"),
     });
     infrastructure.capture = service;
     const initial = await saved();
+    const initialRef = { projectId: h.projectId, kind: "draft_occurrence" as const,
+      resourceId: initial.document.id, resourceVersionDigest: initial.document.liveContentHash, occurrenceId };
+    await expect(service.validateAuthoringReference(h.projectId, initialRef, h.actors.editor!)).resolves.toBeUndefined();
+    for (const reference of [
+      { ...initialRef, projectId: randomUUID() },
+      { ...initialRef, resourceId: randomUUID() },
+      { ...initialRef, resourceVersionDigest: sha256("unknown stamp") },
+      { ...initialRef, resourceVersionDigest: initial.digest },
+      { ...initialRef, occurrenceId: randomUUID() },
+    ]) {
+      await expect(service.validateAuthoringReference(h.projectId, reference, h.actors.editor!))
+        .rejects.toMatchObject({ code: "resource_not_found", status: 404 });
+    }
+    await expect(references.validate(randomUUID(), initialRef, "read"))
+      .rejects.toMatchObject({ code: "resource_not_found", status: 404 });
+    await expect(references.validate(h.projectId, { projectId: h.projectId, kind: "document_revision",
+      resourceId: initial.document.id, resourceVersionDigest: initial.digest }, "read"))
+      .rejects.toMatchObject({ code: "resource_not_found", status: 404 });
+    expect(await saved()).toEqual(initial);
     const writeSessionId = await h.auth.openWriteSession(h.projectId, h.actors.editor!);
     const base = `/authoring/projects/${h.projectId}/document`;
     const post = (route: string, head: DocumentView, command: unknown, who = "editor", clientMutationId?: string) =>
@@ -294,7 +301,10 @@ it("acquires, previews and places a local URL, then explicitly switches recaptur
     const queued = await post("job", initial, { kind: "job", jobId: job.jobId });
     expect(queued.status).toBe(200);
     expect(await queued.json()).toMatchObject({ state: "queued", revisionId: null });
-    expect((await post("preview", initial, { kind: "preview", jobId: job.jobId })).status).not.toBe(200);
+    const pendingPreview = await post("preview", initial, { kind: "preview", jobId: job.jobId });
+    expect(pendingPreview.status).toBe(404);
+    expect(await pendingPreview.json()).toMatchObject({ error: "not_found", operationCode: "resource_not_found" });
+    expect(await saved()).toEqual(initial);
     const publish = async (jobId: string, red: number) => {
       const bytes = raster(red);
       const staged = await stageForCommit(service, bytes, workerId, jobId);
@@ -324,7 +334,20 @@ it("acquires, previews and places a local URL, then explicitly switches recaptur
     const insert = command(job.jobId, one);
     const placed = await post("operations", initial, insert, "editor", randomUUID());
     expect(placed.status).toBe(200);
+    const placedHead = await saved();
+    // A later saved collaboration stamp must not invalidate the original
+    // selection reference. Ordinary Page commands preserve the stamp.
+    expect(placedHead.document.liveContentHash).toBe(initialRef.resourceVersionDigest);
+    const nextDocument = structuredClone(placedHead.document);
+    nextDocument.liveContentHash = sha256("later saved collaboration stamp");
+    await h.documents.putDocument(h.projectId, h.actors.owner!, { expectedRevision: placedHead.revision,
+      clientMutationId: randomUUID(), document: nextDocument });
     const afterFirst = await saved();
+    const currentRef = { ...initialRef, resourceVersionDigest: afterFirst.document.liveContentHash };
+    expect(currentRef.resourceVersionDigest).not.toBe(initialRef.resourceVersionDigest);
+    await expect(service.validateAuthoringReference(h.projectId, initialRef, h.actors.editor!)).resolves.toBeUndefined();
+    await expect(service.validateAuthoringReference(h.projectId, currentRef, h.actors.editor!)).resolves.toBeUndefined();
+    expect(await saved()).toEqual(afterFirst);
     const payload = (head: DocumentView, id: string) => {
       const block = head.document.activeDraft.blocks.find(b => b.type === "visual_only" && b.payload.payloadId === id);
       if (block?.type !== "visual_only") throw new Error("Missing test occurrence");
@@ -378,5 +401,42 @@ it("acquires, previews and places a local URL, then explicitly switches recaptur
     expect((await readPinnedLocalCapture(service, identity(restored), ref, h.actors.editor!)).equals(first.bytes)).toBe(true);
     expect((await readPinnedLocalCapture(service, identity(afterSecond), ref, h.actors.editor!)).equals(second.bytes)).toBe(true);
     await reload(restored);
+    // The ordinary editor history path writes a document snapshot, not a
+    // Page-specific command. Exercise that same HTTP boundary for deletion Undo.
+    const deletedDocument = structuredClone(restored.document);
+    deletedDocument.activeDraft.blocks = deletedDocument.activeDraft.blocks.filter(
+      row => row.type !== "visual_only" || row.payload.payloadId !== occurrenceId);
+    const put = async (who: string, document: ScriptDocumentV2, expectedRevision: number, clientMutationId = randomUUID()) => {
+      // Account writes require the actual acknowledged live head, including
+      // when no browser is connected. A viewer open cannot acquire a lease.
+      const collaboration = new ProjectCollaborationService(h.pool, h.auth, h.documents);
+      try {
+        const { status } = await collaboration.open(h.projectId, h.actors.viewer!);
+        return await h.request(base, who, { method: "PUT", headers: { "content-type": "application/json",
+          "x-vera-write-session": writeSessionId }, body: JSON.stringify({ document, expectedRevision, clientMutationId,
+          liveHead: { digest: status.documentDigest, liveSequence: status.liveSequence } }) });
+      } finally { await collaboration.close(); }
+    };
+    expect((await put("editor", deletedDocument, restored.revision)).status).toBe(200);
+    const deleted = await saved();
+    expect(deleted.document).toEqual(deletedDocument);
+    expect((await put("viewer", restored.document, deleted.revision)).status).toBe(403);
+    expect((await put("editor", restored.document, restored.revision)).status).toBe(409);
+    const forged = structuredClone(restored.document);
+    const forgedRow = forged.activeDraft.blocks.find(
+      row => row.type === "visual_only" && row.payload.payloadId === occurrenceId)!;
+    forgedRow.id = randomUUID();
+    const refused = await put("editor", forged, deleted.revision);
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ operationCode: "PAGE_COMMAND_REQUIRED" });
+    expect(await saved()).toEqual(deleted);
+    const restoreMutation = randomUUID();
+    expect((await put("editor", restored.document, deleted.revision, restoreMutation)).status).toBe(200);
+    const deletionUndo = await saved();
+    expect(deletionUndo.document).toEqual(restored.document);
+    expect((await put("editor", restored.document, deleted.revision, restoreMutation)).status).toBe(200);
+    expect(await saved()).toEqual(deletionUndo);
+    await reload(deletionUndo);
+    expect((await readPinnedLocalCapture(service, identity(deletionUndo), ref, h.actors.editor!)).equals(first.bytes)).toBe(true);
   } finally { await h.stop(); }
 }, 120_000);

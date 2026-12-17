@@ -78,7 +78,11 @@ it("#75 a Producer can save, name, approve, compare and restore one cut without 
     await expect.poll(() => panel(page).innerText(), wait).toContain("Saved revision " + before.revision);
     const revisionRow = panel(page).locator('[data-revision="' + before.revision + '"]');
     await expect.poll(() => revisionRow.innerText(), wait).toContain(owner.principalId);
-    expect(await revisionRow.innerText()).toContain((await getRevision(before.revision)).attribution.createdAt);
+    // The panel shows the saved instant in the viewer's own format (#1580).
+    const shownAt = await page.evaluate(instant => new Date(instant)
+      .toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }),
+    (await getRevision(before.revision)).attribution.createdAt);
+    expect(await revisionRow.innerText()).toContain(shownAt);
     await row.getByRole("button", { name: "Compare with now" }).click();
     const comparison = panel(page).locator(".history-compare");
     await expect.poll(() => comparison.innerText(), wait).toContain("Before: " + original);

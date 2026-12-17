@@ -103,6 +103,8 @@ test("a refused row action changes nothing and says why", async () => {
 });
 
 import { createPlacementChooser, filterChoices, placementIntent, placementFocus, sourceSection, stashMenuItems } from "../../packages/project-service-host/browser/next/z57-placement-model.js";
+import * as placementModel from "../../packages/project-service-host/browser/next/z57-placement-model.js";
+import { projectZ44 } from "../../packages/project-service-host/browser/next/z44-stash-model.js";
 import { savedPlacementCommand } from "../../packages/project-service-host/browser/stash-actions.js";
 
 function savedFixture() {
@@ -215,7 +217,9 @@ test("copy has its own operation, snapshots remain exact across toggles, and his
   const intent = placementIntent(copy, "", copy.choices[2].key);
   assert.equal(copy.kind, "duplicate_stash_rows");
   assert.equal(copy.withChildren.movedSavedRows, 0);
-  assert.match(copy.withChildren.label, /original stays in Stash/);
+  assert.equal(copy.withChildren.label, "Places 1 new row. The original stays in Stash.");
+  assert.equal(copy.withChildren.count, 1);
+  assert.deepEqual(copy.withChildren, copy.withoutChildren);
   assert.deepEqual(savedPlacementCommand(model, intent), {
     kind: "duplicate_stash_rows", rowIds: ["saved"], destination: { sectionId: "sec", afterRowId: null, beforeRowId: "r2" },
   });
@@ -269,7 +273,7 @@ function fakeDOM() {
     addEventListener(name, fn) { const set = this.events.get(name) ?? new Set(); set.add(fn); this.events.set(name, set); },
     removeEventListener(name, fn) { this.events.get(name)?.delete(fn); },
     fire(name, extra = {}) {
-      const event = { target: this, preventDefault() { this.prevented = true; },
+      const event = { type: name, target: this, preventDefault() { this.prevented = true; },
         stopPropagation() {}, stopImmediatePropagation() {}, ...extra };
       for (const fn of this.events.get(name) ?? []) fn(event);
       return event;
@@ -430,4 +434,96 @@ test("inline menu, Escape and modal cancel restore the trigger; only a confirmed
   click(trigger);
   assert.equal(stash.querySelector("[data-smenu]"), null);
   dispose();
+});
+
+test("duplicate preview counts the complete canonical note branch, including checked descendants", () => {
+  const model = savedFixture(), before = structuredClone(model);
+  const entries = projectZ44(model).sections.flatMap(section => section.entries);
+  const root = entries.find(entry => entry.rowId === "note");
+  // Same closed-branch semantics as extras-duplicate.test.ts; note roots
+  // are valid service inputs but intentionally not exposed by the Copy menu.
+  for (const include of [true, false]) {
+    const p = placementModel.preview(entries, root, "duplicate_stash_rows", include);
+    assert.equal(p.count, 4);
+    assert.equal(p.label, "Places 4 new rows. The originals stay in Stash.");
+    assert.deepEqual([p.skippedCompleted, p.movedClips, p.movedSavedRows], [0, 0, 0]);
+  }
+  assert.equal(createPlacementChooser(model, "note", true), null);
+  assert.deepEqual(model, before);
+});
+
+function remountFixture() {
+  const document = fakeDOM(), model = savedFixture();
+  const edits = { writable: true, state: () => ({ document: model }), placement() { assert.fail("unexpected write"); } };
+  let dispose, frame, trigger, resize;
+  const mount = (owner = edits, id = "saved", unwired = false) => {
+    dispose?.();
+    frame = node(document, "main");
+    const stash = node(document, "div", { "data-cmt-stash": "1" });
+    const row = node(document, "div", { "data-sitem": id, "aria-level": "1" });
+    trigger = node(document, "button", { "data-more": id, "aria-label": "Saved actions", "aria-expanded": "false" });
+    if (unwired) trigger.setAttribute("data-z44-unwired", "");
+    row.append(trigger); stash.append(row); frame.append(stash);
+    dispose = mountStashPlacement({ host: frame, frame, edits: owner, viewport: () => "1280x800", onResize: fn => { resize = fn; } });
+  };
+  mount();
+  return { document, edits, model, mount, get trigger() { return trigger; }, get frame() { return frame; },
+    menu: () => frame.querySelector("[data-smenu]"),
+    press: () => document.fire("pointerdown", { target: trigger, button: 0, pointerId: 1 }),
+    click: (detail = 1) => frame.fire("click", { target: trigger, detail, pointerId: 1 }),
+    escape: () => document.defaultView.fire("keydown", { target: document.activeElement, key: "Escape" }),
+    resize: () => resize(), dispose: () => dispose() };
+}
+
+test("first physical Stash press survives remount, trailing click is consumed only once", () => {
+  const f = remountFixture();
+  f.press();
+  f.mount();
+  assert.ok(f.menu());
+  assert.equal(f.trigger.getAttribute("aria-expanded"), "true");
+  assert.equal(f.document.activeElement.getAttribute("data-sact"), "delete");
+  f.document.fire("pointerup", { target: f.trigger, pointerId: 1 });
+  f.click();
+  assert.ok(f.menu(), "trailing physical click must not toggle the restored menu closed");
+  f.mount();
+  assert.ok(f.menu(), "already open menu survives another writer redraw");
+  f.press(); f.click();
+  assert.equal(f.menu(), null, "independent second click toggles normally");
+  f.press(); f.click();
+  f.escape();
+  assert.equal(f.document.activeElement, f.trigger);
+  f.mount();
+  assert.equal(f.menu(), null, "Escape cannot resurrect a menu");
+  f.dispose();
+});
+
+test("cancelled, outside, resized, nonwritable and different-controller presses do not reopen", () => {
+  const f = remountFixture();
+  f.press(); f.document.fire("pointercancel", { target: f.trigger, pointerId: 1 }); f.mount();
+  assert.equal(f.menu(), null);
+  f.press(); f.mount();
+  assert.ok(f.menu());
+  f.document.fire("pointercancel", { target: f.trigger, pointerId: 1 });
+  assert.equal(f.menu(), null);
+  f.mount();
+  assert.equal(f.menu(), null);
+  f.press(); f.document.fire("pointerup", { target: f.frame, pointerId: 1 }); f.mount();
+  assert.equal(f.menu(), null);
+  f.press(); f.document.fire("pointerdown", { target: f.frame, button: 0 }); f.mount();
+  assert.equal(f.menu(), null);
+  f.press(); f.resize(); f.mount();
+  assert.equal(f.menu(), null);
+  f.press(); f.edits.writable = false; f.mount();
+  assert.equal(f.menu(), null);
+  f.edits.writable = true; f.mount();
+  assert.equal(f.menu(), null);
+  f.press(); f.mount(f.edits, "saved", true);
+  assert.equal(f.menu(), null);
+  f.mount();
+  assert.equal(f.menu(), null);
+  f.press(); f.model.id = "different-document"; f.mount();
+  assert.equal(f.menu(), null);
+  f.press(); f.mount({ ...f.edits });
+  assert.equal(f.menu(), null);
+  f.dispose();
 });

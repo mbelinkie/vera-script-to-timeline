@@ -221,6 +221,8 @@ async function main(): Promise<void> {
       migrate: () => Promise.resolve([]),
       ...(researchMedia ? { researchMedia } : {}),
       accountMode: {
+        // Each screenshot gateway is its own server. Keep its snapshot GET-only.
+        scriptPresence: false,
         identity: { authenticate: request => {
           if (request.headers.get("authorization") !== authorization) return Promise.reject(new Error("unverified"));
           return Promise.resolve({ issuer, subject });

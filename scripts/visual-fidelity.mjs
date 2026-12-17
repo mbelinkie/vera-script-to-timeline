@@ -836,7 +836,13 @@ export function validateStateBook(book, references) {
       for (const step of steps) validateStep(`${label} viewportSetup`, step);
     }
     invariant(Array.isArray(state.setup ?? []), `${label}: setup must be a list of steps`);
-    for (const step of state.setup ?? []) validateStep(`${label} setup`, step);
+    for (const step of state.setup ?? []) {
+      validateStep(`${label} setup`, step);
+      if (step.freezeAfterMs !== undefined) {
+        invariant(step === state.setup.at(-1) && Number.isSafeInteger(step.freezeAfterMs) &&
+          step.freezeAfterMs > 0 && step.freezeAfterMs < 2000, `${label}: freezeAfterMs needs a final step before 2 s`);
+      }
+    }
   }
   return book;
 }

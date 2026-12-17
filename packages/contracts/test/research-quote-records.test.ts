@@ -40,7 +40,7 @@ describe("Research quote record readers", () => {
   it("describes the quote with a stable citation and italic span", () => {
     expect(describeResearchQuote(readResearchQuote(item, projectId), source)).toEqual({
       ...choice, citationText: "Synthetic Book. p. 12.", italicSpan: { start: 0, end: 14 },
-      sourceKind: "offline", sourceTitle: "Synthetic Book", credit: "Synthetic credit",
+      sourceKind: "offline", sourceSubtype: "book", sourceTitle: "Synthetic Book", credit: "Synthetic credit",
     });
   });
 
@@ -50,10 +50,9 @@ describe("Research quote record readers", () => {
     expect(described).toMatchObject({ citationText: "Custom citation", citationOverridden: true, italicSpan: null });
     expect(publicResearchQuote(described)).toEqual({
       ...choice, sourceTitle: "Synthetic Book", citationText: "Custom citation", credit: "Synthetic credit",
+      italicSpan: null, sourceKind: "offline", sourceSubtype: "book",
     });
     expect(() => describeResearchQuote({ ...quote, details: { citationOverride: "x".repeat(20001) } }, source)).toThrow("invalid or too long");
     expect(Object.keys(publicResearchQuote(described))).not.toContain("citationOverridden");
-    expect(Object.keys(publicResearchQuote(described))).not.toContain("sourceKind");
-    expect(Object.keys(publicResearchQuote(described))).not.toContain("italicSpan");
   });
 });
