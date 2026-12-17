@@ -320,6 +320,9 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
     }
   }
   const down = event => {
+    // Static dialog text and buttons can blur the focused action before click.
+    // Preserve focus for an internal primary press, not for real focus departure.
+    if (active?.dialog?.contains(event.target) && event.button === 0 && event.isPrimary !== false) event.preventDefault();
     if (active && !active.submitted && !active.dialog?.contains(event.target) && !active.cardRoot.contains(event.target)) close(false);
     if (!active && !drag && !event.target.closest?.("[data-z42-card]")) release();
     if (root.contains(event.target) && !event.target.closest?.("[data-prose]")) remembered = undefined;
