@@ -129,6 +129,26 @@ async function assertCards(next, saved, viewport, expected) {
   assert.equal(receipt.headerContext.role, "producer", "actual enrolled role, not a query override");
 }
 
+function cardAppearance(card) {
+  return card.evaluate(el => {
+    const row = el.closest("[data-rowband]");
+    const cell = el.parentElement;
+    const style = globalThis.getComputedStyle(el);
+    const cellStyle = globalThis.getComputedStyle(cell);
+    const box = el.getBoundingClientRect(), backing = row.getBoundingClientRect();
+    return {
+      tint: globalThis.getComputedStyle(row).backgroundColor,
+      cellBackground: cellStyle.backgroundColor,
+      cellBottomBorder: cellStyle.borderBottomWidth,
+      cardBackground: style.backgroundColor,
+      radius: style.borderRadius,
+      borderColor: style.borderTopColor,
+      borderBottomWidth: style.borderBottomWidth,
+      geometry: [box.width, box.height, box.bottom - backing.bottom],
+    };
+  });
+}
+
 export default {
   id: "z31-footage",
   async setup({ saved, report, inputs }) {
@@ -142,7 +162,7 @@ export default {
     console.log("Z31 canonical live seed oracle:", JSON.stringify(expected));
     return { expected, regions, allRows: report.allRows };
   },
-  async afterLoad({ next, saved, viewport, requests }, { expected }) {
+  async afterLoad({ next, saved, viewport, requests }, { expected, allRows }) {
     await assertCards(next, saved, viewport, expected);
     const cards = next.locator("[data-z31-footage]");
     const before = requests.length;
@@ -175,13 +195,27 @@ export default {
     await next.evaluate(() => document.activeElement?.blur());
     for (const [index, oracle] of expected.entries()) {
       const card = cards.nth(index);
+      const isK2 = oracle.rowId === allRows.k2;
+      let resting;
+      if (isK2) {
+        await next.mouse.move(0, 0);
+        await next.evaluate(() => document.activeElement?.blur());
+        resting = await cardAppearance(card);
+      }
       await card.click({ force: true });
       if (hasFrame(oracle)) {
         const panel = next.locator("[data-next-occurrence-footage]");
         await panel.waitFor({ state: "visible" });
         assert.equal(await card.getAttribute("aria-expanded"), "true");
         assert.equal(await panel.locator("[data-occurrence-toggle]").count(), 1);
-        await panel.locator("[data-occurrence-preview-close]").click();
+        const close = panel.locator("[data-occurrence-preview-close]");
+        if (isK2) {
+          await close.hover();
+          assert.equal(await card.evaluate(el => el.matches(":hover, :focus")), false);
+          assert.equal(await card.getAttribute("aria-expanded"), "true");
+          assert.deepEqual(await cardAppearance(card), resting, "open K2 keeps its resting paint and geometry when the pointer is in the panel");
+        }
+        await close.click();
         await panel.waitFor({ state: "hidden" });
       } else {
         assert.equal(await next.locator("[data-next-occurrence-footage]:visible").count(), 0);
@@ -307,36 +341,20 @@ export default {
           } finally { await classic.close(); }
           // The row, not the card box or a screenshot mask, supplies the corner tint.
           const card = page.locator(region.app.selector);
-          const appearance = () => card.evaluate(el => {
-            const row = el.closest("[data-rowband]");
-            const cell = el.parentElement;
-            const style = globalThis.getComputedStyle(el);
-            const cellStyle = globalThis.getComputedStyle(cell);
-            const box = el.getBoundingClientRect(), backing = row.getBoundingClientRect();
-            return {
-              tint: globalThis.getComputedStyle(row).backgroundColor,
-              cellBackground: cellStyle.backgroundColor,
-              cellBottomBorder: cellStyle.borderBottomWidth,
-              cardBackground: style.backgroundColor,
-              radius: style.borderRadius,
-              borderBottomWidth: style.borderBottomWidth,
-              geometry: [box.width, box.height, box.bottom - backing.bottom],
-            };
-          });
           await page.mouse.move(0, 0);
-          const rest = await appearance();
+          const rest = await cardAppearance(card);
           assert.equal(rest.tint, "rgba(0, 0, 0, 0)", "resting row has no hover tint");
           assert.equal(rest.cellBackground, "rgba(0, 0, 0, 0)", "right cell exposes the row tint at corners and bottom");
           assert.equal(rest.cellBottomBorder, "0px", "right cell adds no contrasting bottom border");
           assert.equal(rest.radius, "8px", "card keeps its rounded corners");
-          const tinted = { ...rest, tint: "rgb(253, 253, 252)" };
+          const tinted = { ...rest, tint: "rgb(253, 253, 252)", borderColor: "rgb(107, 152, 181)" };
           await card.hover();
-          assert.deepEqual(await appearance(), tinted, "hover tints the backing without changing card geometry or fill");
+          assert.deepEqual(await cardAppearance(card), tinted, "hover tints the backing without changing card geometry or fill");
           await page.mouse.move(0, 0);
           await card.focus();
-          assert.deepEqual(await appearance(), tinted, "focus uses the same backing without changing geometry or fill");
+          assert.deepEqual(await cardAppearance(card), tinted, "focus uses the same backing without changing geometry or fill");
           await card.evaluate(el => el.blur());
-          assert.deepEqual(await appearance(), rest, "leaving hover and focus restores the resting appearance");
+          assert.deepEqual(await cardAppearance(card), rest, "leaving hover and focus restores the resting appearance");
           const result = await compare(page);
           assert.ok(recorded.requests.every(req => req.method === "GET" && new URL(req.url).origin === account.origin));
           return result;
