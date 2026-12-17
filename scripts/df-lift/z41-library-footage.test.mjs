@@ -322,6 +322,23 @@ test("only Z40 slot, no duplicate owner, resize replaces owned cards and cleanup
   assert.deepEqual(list.children,[sentinel]);
 });
 
+test("Library label layout permits long text without shrinking the dot or remove control", async () => {
+  const css = await readFile(new URL("../../packages/project-service-host/browser/next/z41-library.css", import.meta.url), "utf8");
+  const prefix = "#next-side-panel [data-z41-card] ";
+  const rules = new Map([...css.replace(/\/\*[\s\S]*?\*\//gu, "").matchAll(/([^{}]+)\{([^{}]+)\}/gu)]
+    .map(([, selector, declarations]) => [selector.trim(), declarations.trim()]));
+  assert.match(rules.get(prefix + "[data-flabs]") ?? "", /min-width: 0;/u);
+  const chip = rules.get(prefix + "[data-flab]") ?? "";
+  for (const declaration of ["min-width: 0;", "max-width: 100%;", "height: auto;", "min-height: 22px;"]) {
+    assert.ok(chip.includes(declaration), declaration);
+  }
+  assert.match(rules.get(prefix + "[data-flabfilter]") ?? "", /min-width: 0;/u);
+  const text = rules.get(prefix + "[data-flabfilter],\n" + prefix + "[data-flabfilter] span") ?? "";
+  assert.match(text, /white-space: normal;/u);
+  assert.match(text, /overflow-wrap: anywhere;/u);
+  assert.match(rules.get(prefix + "[data-flabrm]") ?? "", /flex-shrink: 0;/u);
+});
+
 test("the thumbnail's focus ring shows only on :focus-visible, not baked into the card at rest", async () => {
   const css = await readFile(new URL("../../packages/project-service-host/browser/next/z41-library.css", import.meta.url), "utf8");
   assert.match(css, /\[data-z41-card\] \[data-fthumb\] \{\s*outline: 3px none rgb\(231, 228, 221\);\s*outline-offset: 0;\s*\}/);
@@ -353,19 +370,31 @@ test("Z41 resize assertion waits for the real asynchronous viewport transition, 
   let settled = false;
   const expected = [{ id: c, title: "Harbor" }];
   let actualVariant = "1280x800";
+  let layoutChecks = 0;
+  let layoutErrors = [];
+  let reads = 0;
   const next = { locator(selector) {
     if (selector === '[data-z41-card][data-df-variant="1280x800"]') return {
-      first: () => ({ waitFor: async options => { assert.deepEqual(options, { state: "attached" }); settled = true; } }),
+      first: () => ({ waitFor: async options => { assert.deepEqual(options, { state: "attached" }); settled = true; reads = 0; } }),
     };
     assert.equal(selector, "[data-z41-card]");
     return { evaluateAll: async () => {
       assert.ok(settled, "media-query change has not settled yet");
+      if (++reads === 2) {
+        layoutChecks++;
+        return layoutErrors;
+      }
       return expected.map(card => ({ ...card, variant: actualVariant, media: "unavailable", owner: "Project footage", inert: true, unsafe: false }));
     } };
   } };
   await seedCheck.resized({ next, viewport: "1280x800" }, { expected });
+  assert.equal(layoutChecks, 1);
+  layoutErrors = ["Harbor: summary overlaps footer"];
+  await assert.rejects(seedCheck.resized({ next, viewport: "1280x800" }, { expected }), /Z41 date, summary and chip geometry/);
+  assert.equal(layoutChecks, 2);
   actualVariant = "1024x768";
   await assert.rejects(seedCheck.resized({ next, viewport: "1280x800" }, { expected }), /deep-equal/);
+  assert.equal(layoutChecks, 2, "stale card variant fails before geometry");
 });
 
 test("refresh only usage counts from saved document, never expand authorized catalog", async () => {
