@@ -1,0 +1,301 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity } from "../../packages/project-service-host/browser/next/z54-quote-placement-model.js";
+
+const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
+const row = { id: id(3), type: "narration", state: "active", text: "First line. Next line!",
+  version: 3, primaryVisualSequence: { id: id(4), version: 5 },
+  tokens: [[0,5],[6,11],[12,16],[17,22]].map(([startOffset,endOffset], i) =>
+    ({ id: id(10+i), value: "First line. Next line!".slice(startOffset,endOffset), startOffset, endOffset })) };
+const model = { projectId: id(1), id: id(2), activeDraft: { blocks: [row], supportingItems: [] } };
+const at = (start,end=start) => ({ rowId: row.id, text: row.text, selection: { start,end } });
+
+test("only exact sentence boundaries (including whitespace) are insertion targets", () => {
+  for (const [offset, beforeTokenId] of [[0,id(10)],[11,id(12)],[12,id(12)],[22,null]]) {
+    const snapshot = captureQuoteTarget(model, at(offset));
+    assert.deepEqual(resolveQuoteTarget(model,snapshot), { kind:"insert", rowId:row.id,
+      expectedRowVersion:3, expectedSequenceVersion:5, beforeTokenId });
+  }
+  for (const offset of [-1,1,5,6,15,16,17,23]) assert.equal(captureQuoteTarget(model,at(offset)),null);
+  const direction = globalThis.structuredClone(model);
+  direction.activeDraft.blocks[0].tokens[2].spoken = false;
+  assert.equal(captureQuoteTarget(direction,at(12)),null);
+});
+
+test("selected words retain exact spoken identities; stale scope, sequence or token refuses", () => {
+  const snapshot = captureQuoteTarget(model, at(1,10));
+  assert.deepEqual(resolveQuoteTarget(model,snapshot), { kind:"selected_words", rowId:row.id,
+    expectedRowVersion:3, expectedSequenceVersion:5,startTokenId:id(10),endTokenId:id(11) });
+  const caret = captureQuoteTarget(model,at(12));
+  for (const mutate of [
+    m => m.projectId=id(99), m => m.id=id(99), m => m.activeDraft.blocks[0].version++,
+    m => m.activeDraft.blocks[0].primaryVisualSequence.version++,
+    m => m.activeDraft.blocks[0].primaryVisualSequence.id=id(99),
+    m => m.activeDraft.blocks[0].state="excluded", m => m.activeDraft.blocks[0].plainDirection=true,
+    m => m.activeDraft.blocks[0].text="Changed", m => m.activeDraft.blocks[0].id=id(99),
+  ]) {
+    const changed=globalThis.structuredClone(model); mutate(changed);
+    assert.equal(resolveQuoteTarget(changed,snapshot),null);
+    assert.equal(resolveQuoteTarget(changed,caret),null);
+  }
+  const changed=globalThis.structuredClone(model);
+  changed.activeDraft.blocks[0].tokens[0].id=id(98);
+  changed.activeDraft.blocks[0].tokens[2].id=id(99);
+  assert.equal(resolveQuoteTarget(changed,snapshot),null);
+  assert.equal(resolveQuoteTarget(changed,caret),null);
+});
+
+test("gap targets require exact section and adjacent rows", () => {
+  const target={kind:"gap",destination:{sectionId:null,afterRowId:row.id,beforeRowId:null}};
+  const snapshot=captureQuoteTarget(model,target);
+  assert.deepEqual(resolveQuoteTarget(model,snapshot),target);
+  const changed=globalThis.structuredClone(model);
+  changed.activeDraft.blocks.push({...row,id:id(99)});
+  assert.equal(resolveQuoteTarget(changed,snapshot),null);
+  assert.equal(captureQuoteTarget(model,{...target,destination:{...target.destination,sectionId:id(99)}}),null);
+});
+
+test("card identity excludes preview text and requires exact positive version and UUIDs", () => {
+  const card={projectId:id(6),itemId:id(7),sourceId:id(8),itemVersion:2,text:"Preview"};
+  assert.deepEqual(quoteIdentity(card),{projectId:id(6),itemId:id(7),sourceId:id(8),itemVersion:2});
+  assert.equal(quoteIdentity({...card,itemVersion:0}),null);
+  assert.equal(quoteIdentity({...card,sourceId:"foreign"}),null);
+});
+
+test("prepared insertion must carry the exact quote provenance immediately before the captured word", async () => {
+  const { matchesQuoteDestination } = await import("../../packages/project-service-host/browser/next/z54-quote-placement-model.js");
+  const placement=resolveQuoteTarget(model,captureQuoteTarget(model,at(12)));
+  const box={researchProjectId:id(6),researchQuoteId:id(7),researchSourceId:id(8),researchQuoteUseId:id(9)};
+  const event={quoteBox:box,timing:{start:{anchor:{tokenId:id(20)}},end:{anchor:{tokenId:id(20)}}}};
+  const inserted={id:id(20),value:"Quote",researchQuoteProvenance:{researchProjectId:id(6),
+    researchQuoteId:id(7),researchSourceId:id(8),useId:id(9)}};
+  const prepared={...row,tokens:[...row.tokens.slice(0,2),inserted,...row.tokens.slice(2)]};
+  assert.equal(matchesQuoteDestination(model,placement,prepared,event),true);
+  assert.equal(matchesQuoteDestination(model,placement,{...row,tokens:[...row.tokens,inserted]},event),false);
+  assert.equal(matchesQuoteDestination(model,placement,{...prepared,tokens:prepared.tokens.map(t=>
+    t.id===inserted.id?{...t,researchQuoteProvenance:{...inserted.researchQuoteProvenance,useId:id(99)}}:t)},event),false);
+  // A valid destination and new provenance alone cannot authorize dropping,
+  // replacing or re-identifying existing words outside the inserted range.
+  for (const tokens of [prepared.tokens.slice(1),
+    prepared.tokens.map(t => t.id === id(10) ? {...t, value:"Changed"} : t),
+    prepared.tokens.map(t => t.id === id(10) ? {...t, id:id(99)} : t),
+    prepared.tokens.map(t => t.id === id(10) ? {...t, spoken:false} : t)]) {
+    assert.equal(matchesQuoteDestination(model,placement,{...prepared,tokens},event),false);
+  }
+});
+
+test("prepared attachment retains the whole original narration token sequence", async () => {
+  const { matchesQuoteDestination } = await import("../../packages/project-service-host/browser/next/z54-quote-placement-model.js");
+  const placement = resolveQuoteTarget(model,captureQuoteTarget(model,at(1,10)));
+  const event = { timing: { start: { anchor: { tokenId: id(10) } }, end: { anchor: { tokenId: id(11) } } } };
+  assert.equal(matchesQuoteDestination(model,placement,row,event),true);
+  const changed = {...row,tokens:row.tokens.map(t => t.id === id(12) ? {...t,id:id(99)} : t)};
+  assert.equal(matchesQuoteDestination(model,placement,changed,event),false);
+});
+
+test("prepared gap placement must split the exact captured adjacency in its original section", async () => {
+  const { matchesQuoteDestination } = await import("../../packages/project-service-host/browser/next/z54-quote-placement-model.js");
+  const heading = { type: "section", id: id(30) }, second = { ...row, id: id(31) };
+  const prior = { ...model, activeDraft: { blocks: [heading, row, second], supportingItems: [] } };
+  const placement = { kind: "gap", destination: { sectionId: heading.id, afterRowId: row.id, beforeRowId: second.id } };
+  const box = { researchProjectId: id(6), researchQuoteId: id(7), researchSourceId: id(8), researchQuoteUseId: id(9) };
+  const event = { quoteBox: box, timing: { start: { anchor: { tokenId: id(20) } }, end: { anchor: { tokenId: id(20) } } } };
+  const inserted = { ...row, id: id(32), tokens: [{ id: id(20), value: "Quote", researchQuoteProvenance: {
+    researchProjectId: id(6), researchQuoteId: id(7), researchSourceId: id(8), useId: id(9),
+  } }] };
+  const prepared = blocks => ({ ...prior, activeDraft: { ...prior.activeDraft, blocks } });
+  assert.equal(matchesQuoteDestination(prior, placement, inserted, event, prepared([heading, row, inserted, second])), true);
+  for (const blocks of [[heading, inserted, row, second], [heading, row, second, inserted],
+    [heading, row, { type: "section", id: id(33) }, inserted, second]]) {
+    assert.equal(matchesQuoteDestination(prior, placement, inserted, event, prepared(blocks)), false);
+  }
+});
+
+import { mountQuotePlacement, quoteGapAt, quoteDialogPosition, quoteTargetRects, quoteDestinationText } from "../../packages/project-service-host/browser/next/z54-quote-placement.js";
+
+function domFixture() {
+  const rect = { left: 20, top: 80, right: 300, bottom: 100, width: 280, height: 20 };
+  const listeners = new Map(), viewListeners = new Map();
+  let selection = null, current = true, writable = true, currentModel = model, captured = [], writes = [], holds = 0, closed = 0;
+  const doc = {
+    activeElement: null, getSelection: () => selection,
+    addEventListener(k, fn) { listeners.set(k, fn); },
+    removeEventListener(k, fn) { if (listeners.get(k) === fn) listeners.delete(k); },
+    defaultView: {
+      addEventListener(k, fn) { viewListeners.set(k, fn); },
+      removeEventListener(k) { viewListeners.delete(k); },
+    },
+    createElement(tag) { return new Node(tag); },
+    getElementById: () => null,
+    createTreeWalker(prose) {
+      let node = { length: row.text.length, parentElement: prose };
+      return { nextNode() { const next = node; node = null; return next; } };
+    },
+    createRange() {
+      let start = 0, end = 0;
+      return { selectNodeContents() {}, setStart(_node, offset) { start = offset; }, setEnd(_node, offset) { end = offset; },
+        cloneContents: () => fragment(row.text.slice(0, end)),
+        getClientRects: () => [{ ...rect, left: rect.left + start * 10, right: rect.left + end * 10, width: (end - start) * 10 }] };
+    },
+    elementFromPoint: () => null,
+  };
+  const fragment = text => ({ textContent: text, querySelectorAll: () => [] });
+  class Node {
+    constructor(tag) { this.tag = tag; this.nodeType = 1; this.attrs = {}; this.style = {}; this.children = []; this.listeners = new Map(); this.ownerDocument = doc; }
+    get isConnected() { return this === doc.body || !!this.parentElement?.isConnected; }
+    get offsetHeight() { return 100; }
+    get offsetWidth() { return 220; }
+    setAttribute(k,v) { this.attrs[k] = v; }
+    getAttribute(k) { return this.attrs[k] ?? null; }
+    removeAttribute(k) { delete this.attrs[k]; }
+    append(...nodes) { for (const n of nodes) { n.parentElement = this; this.children.push(n); } }
+    remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(n => n !== this); this.parentElement = null; }
+    contains(n) { return n === this || this.children.some(c => c.contains(n)); }
+    matches(s) { return s.startsWith("[") ? Object.hasOwn(this.attrs, s.slice(1,-1)) : this.tag === s; }
+    closest(s) { return s.split(/, */u).some(part => this.matches(part)) ? this : this.parentElement?.closest(s); }
+    querySelectorAll(s) { return this.children.flatMap(n => [...(n.matches(s) ? [n] : []), ...n.querySelectorAll(s)]); }
+    querySelector(s) { return this.querySelectorAll(s)[0]; }
+    addEventListener(k, fn) { this.listeners.set(k, fn); }
+    focus(options) { doc.activeElement = this; this.focusOptions = options; }
+    getBoundingClientRect() { return rect; }
+    cloneNode() { return fragment(row.text); }
+    setPointerCapture() {}
+    releasePointerCapture() {}
+  }
+  doc.body = new Node("body");
+  const root = new Node("main"), band = new Node("div"), prose = new Node("p"), cardRoot = new Node("article"), button = new Node("button");
+  band.setAttribute("data-rowband", row.id); prose.setAttribute("data-prose", row.id);
+  cardRoot.setAttribute("data-z42-card", id(7)); button.setAttribute("data-q30place", "");
+  doc.body.append(root, cardRoot); root.append(band); band.append(prose); cardRoot.append(button);
+  const card = { projectId: id(6), itemId: id(7), sourceId: id(8), itemVersion: 1, text: "Preview", speaker: "Speaker" };
+  const edits = {
+    get writable() { return writable; },
+    state: () => ({ document: currentModel }),
+    captureQuoteTarget(target) { captured.push(target); return Promise.resolve(captureQuoteTarget(currentModel,target)); },
+    holdBlurRefresh() { holds++; return () => { holds--; }; },
+    async placeQuote(card, snapshot, opts) { writes.push({ card, snapshot, opts, current: opts.current() }); return { ok: true }; },
+  };
+  const controller = mountQuotePlacement({root,frame:doc.body,edits,closeOthers:()=>{closed++;}});
+  controller.bind(cardRoot,button,card,"missing",()=>current);
+  const fire = (node, type, props = {}) => {
+    const event = { target: node, button: 0, pointerId: 1, clientX: 40, clientY: 10,
+      preventDefault(){},stopPropagation(){},stopImmediatePropagation(){},...props };
+    (node === doc ? listeners : node.listeners).get(type)?.(event);
+  };
+  function choose(start,end=start) {
+    const range = { startContainer: prose, endContainer: prose, startOffset:start,endOffset:end,
+      getBoundingClientRect: () => rect, getClientRects: () => [rect] };
+    selection = { rangeCount:1,isCollapsed:start===end,getRangeAt:()=>range };
+    prose.focus(); fire(doc,"selectionchange");
+  }
+  const tick = async () => { await Promise.resolve(); await Promise.resolve(); };
+  const click = async node => { fire(node,"click"); await tick(); };
+  return { doc, root, prose, cardRoot, button, controller, fire, choose, click, tick, captured, writes,
+    get holds(){return holds;}, get closed(){return closed;}, stale(){current=false;}, readOnly(){writable=false;},
+    change(){currentModel=globalThis.structuredClone(model);currentModel.activeDraft.blocks[0].version++;},
+    get listeners(){return listeners.size+viewListeners.size;} };
+}
+
+test("only quote cards hold the typing refresh when focus enters the side panel", () => {
+  const f = domFixture();
+  const stash = { closest: selector => selector.includes("#next-side-panel") ? stash : null };
+  f.choose(12);
+  f.fire(f.doc, "focusout", { target: f.prose, relatedTarget: stash });
+  assert.equal(f.holds, 0);
+  f.fire(f.doc, "focusout", { target: f.prose, relatedTarget: f.button });
+  assert.equal(f.holds, 1);
+  f.fire(f.doc, "focusout", { target: f.button, relatedTarget: stash });
+  assert.equal(f.holds, 0);
+  f.controller.dispose();
+});
+
+test("a queued side-panel scroll closes the dialog only if its card moved", async () => {
+  const f = domFixture();
+  await f.click(f.button);
+  const scroll = () => f.fire(f.doc, "scroll", { target: { id: "next-side-panel" } });
+  scroll();
+  assert.ok(f.doc.body.querySelector("[data-q30dlg]"));
+  const rect = f.cardRoot.getBoundingClientRect();
+  f.cardRoot.getBoundingClientRect = () => ({ ...rect, top: rect.top - 10 });
+  scroll();
+  assert.equal(f.doc.body.querySelector("[data-q30dlg]"), undefined);
+  f.controller.dispose();
+});
+
+test("native caret confirms once, holds blur, then releases the overlay and focus", async () => {
+  const f=domFixture(); f.choose(12);
+  await f.click(f.button);
+  const dialog=f.doc.body.querySelector("[data-q30dlg]"), go=dialog.querySelector("[data-q30go]");
+  assert.equal(go.textContent,"Insert quote");
+  assert.equal(f.doc.activeElement,go); assert.equal(f.holds,1); assert.equal(f.closed,1);
+  assert.ok(f.doc.body.querySelector("[data-z54-caret]"));
+  f.fire(go,"click"); f.fire(go,"click"); await f.tick();
+  assert.equal(f.writes.length,1); assert.equal(f.writes[0].snapshot.beforeTokenId,id(12)); assert.equal(f.writes[0].current,true);
+  assert.equal(f.holds,0); assert.equal(f.doc.activeElement,f.button); assert.equal(f.controller.owns(),false);
+  f.controller.dispose(); assert.equal(f.listeners,0);
+});
+
+test("native range attachment, cancel and latest invalid caret never reuse old valid target", async () => {
+  const f=domFixture(); f.choose(1,10); await f.click(f.button);
+  assert.equal(f.doc.body.querySelector("[data-q30go]").textContent,"Attach quote");
+  assert.equal(f.doc.body.querySelector("[data-z54-range]").style.width, "116px");
+  assert.match(f.doc.body.querySelector("[data-z54-destination]").children[1].textContent, /on “First line.” \(2 words\)/u);
+  await f.click(f.doc.body.querySelector("[data-q30cancel]"));
+  assert.equal(f.writes.length,0); assert.equal(f.holds,0);
+  f.choose(2); await f.click(f.button);
+  assert.equal(f.doc.body.querySelector("[data-q30go]"),undefined);
+  assert.equal(f.doc.body.querySelector("[data-q30cancel]").textContent,"Close");
+  f.fire(f.doc,"keydown",{key:"Escape"}); assert.equal(f.holds,0);
+  f.controller.dispose();
+});
+
+test("stale role, card and row invalidate the exact confirmation; disposal cancels pending capture", async () => {
+  for (const change of ["stale","readOnly","change"]) {
+    const f=domFixture(); f.choose(12); await f.click(f.button);
+    const go=f.doc.body.querySelector("[data-q30go]"); f[change](); await f.click(go);
+    assert.equal(f.writes.length,0); assert.equal(f.holds,0); f.controller.dispose();
+  }
+  const f=domFixture(); f.choose(12); f.fire(f.button,"click"); f.controller.dispose(); await f.tick();
+  assert.equal(f.doc.body.querySelector("[data-q30dlg]"),undefined); assert.equal(f.holds,0);
+});
+
+test("drag requires a matching preview and release; pointercancel and unmatched drop do not write", async () => {
+  for (const end of ["pointercancel","unmatched","pointerup"]) {
+    const f=domFixture();
+    f.fire(f.cardRoot,"pointerdown");
+    f.fire(f.cardRoot,"pointermove",{clientY:100});
+    assert.ok(f.doc.body.querySelector("[data-z54-gap]"));
+    f.fire(f.cardRoot,end==="unmatched"?"pointerup":end,{clientY:end==="unmatched"?10:100});
+    await f.tick();
+    assert.equal(f.writes.length,end==="pointerup"?1:0);
+    if (end==="pointerup") assert.equal(f.writes[0].snapshot.destination.afterRowId,row.id);
+    assert.equal(f.holds,0); assert.equal(f.doc.body.querySelector("[data-z54-gap]"),undefined);
+    f.controller.dispose();
+  }
+});
+
+test("dialog positions below the card when possible, beside when constrained", () => {
+  assert.deepEqual(quoteDialogPosition({top:100,bottom:150},{top:0,bottom:700,left:900,right:1250,width:350},{top:0,bottom:800,left:0},100),
+    {width:334,left:908,top:158});
+  assert.equal(quoteDialogPosition({top:90,bottom:190},{top:0,bottom:250,left:700,right:1000,width:300},{top:0,bottom:250,left:0},150).left,408);
+  const f=domFixture(); assert.equal(quoteGapAt(f.root,model.activeDraft.blocks,40,100).target.destination.afterRowId,row.id); f.controller.dispose();
+});
+
+test("cue geometry follows exact committed whole words and normalized sentence boundary", () => {
+  const f = domFixture();
+  const selected = captureQuoteTarget(model, at(1, 10));
+  assert.deepEqual(quoteTargetRects(f.prose, row, selected), [
+    { left: 20, right: 130, top: 80, bottom: 100, width: 110, height: 20 },
+  ]);
+  const before = captureQuoteTarget(model, at(11));
+  assert.deepEqual(quoteTargetRects(f.prose, row, before), [
+    { left: 140, right: 140, top: 80, bottom: 100, width: 0, height: 20 },
+  ]);
+  f.controller.dispose();
+});
+
+test("confirmation describes the exact committed destination without internal identifiers", () => {
+  assert.equal(quoteDestinationText(row, captureQuoteTarget(model, at(11))), "before “Next line!…”");
+  assert.equal(quoteDestinationText(row, captureQuoteTarget(model, at(22))), "at the end of “First line. Next…”");
+  assert.equal(quoteDestinationText(row, captureQuoteTarget(model, at(1, 10))), "on “First line.” (2 words)");
+});

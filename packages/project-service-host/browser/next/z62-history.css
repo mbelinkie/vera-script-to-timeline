@@ -33,3 +33,43 @@
 [data-z62-restore-confirmation] > [role="status"] {
   flex-basis: 100%;
 }
+
+/* Constrain the intrinsic grid tracks so a long name cannot widen the panel. */
+[data-z62-history][data-df-lift="z62-history"][data-df-variant],
+[data-z62-history][data-df-lift="z62-history"] [data-r32revs],
+[data-z62-history][data-df-lift="z62-history"] [data-z62-revision],
+[data-z62-history][data-df-lift="z62-history"] [data-r32cp] {
+  grid-template-columns: minmax(0, 1fr);
+}
+/* The reference uses single-line attribution; retain the full text in the DOM. */
+[data-z62-history][data-df-lift="z62-history"] [data-r32head],
+[data-z62-history][data-df-lift="z62-history"] [data-df-node="0.7.0.0"],
+[data-z62-history][data-df-lift="z62-history"] [data-df-node="0.4.1"] {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+[data-z62-history][data-df-lift="z62-history"] [data-r32head] > span,
+[data-z62-history][data-df-lift="z62-history"] [data-df-node="0.7.0.0.0"],
+[data-z62-history][data-df-lift="z62-history"] [data-df-node="0.4.1.0"] {
+  white-space: nowrap;
+}
+[data-z62-history][data-df-lift="z62-history"] [data-z62-checkpoint-empty] {
+  font: 400 11.5px/1.4 Inter, sans-serif;
+  color: #3f4650;
+}
+[data-z62-history][data-df-lift="z62-history"] [data-z62-approved="true"] [data-df-node="0.4.2"] {
+  background: #eaf5ed;
+  color: #1f5a33;
+}
+[data-z62-history][data-df-lift="z62-history"] [data-z62-approved="true"] [data-df-node="0.4.2.0"] {
+  color: #1f5a33;
+}
+[data-z62-history][data-df-lift="z62-history"] [data-z62-approved="false"] [data-df-node="0.4.2"] {
+  background: #e4e7eb;
+  color: #2b2f36;
+}
+[data-z62-history][data-df-lift="z62-history"] [data-z62-approved="false"] [data-df-node="0.4.2.0"] {
+  color: #2b2f36;
+}

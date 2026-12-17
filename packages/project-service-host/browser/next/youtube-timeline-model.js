@@ -9,11 +9,15 @@ const contained = (inner, outer) => span(inner) &&
 export const overlaps = (a, b) =>
   a.startSeconds < b.endSeconds && a.endSeconds > b.startSeconds;
 
-function validItems(items, footage, isWord = false) {
+function validItems(items, footage, isWord = false, allowEmpty = false) {
   if (!Array.isArray(items)) return false;
   const ids = new Set();
   for (const item of items) {
-    if (!contained(item, footage) || !id(item.id) || ids.has(item.id) ||
+    const empty = allowEmpty && item?.status === "inactive" &&
+      finite(item.startSeconds) && item.startSeconds === item.endSeconds &&
+      item.startSeconds >= footage.startSeconds && item.endSeconds <= footage.endSeconds;
+    if ((!contained(item, footage) && !empty) || !id(item.id) || ids.has(item.id) ||
+        (!isWord && item.status !== undefined && !["active", "clipped", "inactive"].includes(item.status)) ||
         (isWord ? !id(item.text) : item.label !== undefined && !id(item.label))) return false;
     ids.add(item.id);
   }
@@ -25,13 +29,30 @@ export function validateTimeline(input) {
   const { footage, use, words, holds, highlights = [] } = input ?? {};
   if (!span(footage) || footage.startSeconds < 0 || !contained(use, footage) ||
       !validItems(words, footage, true) || !validItems(holds, footage) ||
-      !validItems(highlights, footage)) return null;
+      !validItems(highlights, footage, false, true)) return null;
+  // The resolver may report clipped even when the displayed finite span
+  // is wholly inside use (e.g. fade support extends beyond the logged cut).
+  // But an inactive nonempty span cannot overlap use, and vice versa.
+  for (const item of [...holds, ...highlights]) {
+    if (item.status !== undefined &&
+        (item.status === "inactive") === (span(item) && overlaps(item, use))) return null;
+  }
   let previousEnd = footage.startSeconds;
   for (const word of words) {
-    if (word.startSeconds < previousEnd) return null;
+    if (word.startSeconds < previousEnd ||
+        (word.onsetSeconds !== undefined && (!finite(word.onsetSeconds) ||
+          word.onsetSeconds > word.startSeconds ||
+          (previousEnd !== footage.startSeconds && word.onsetSeconds !== word.startSeconds)))) return null;
     previousEnd = word.endSeconds;
   }
   if (words.length && previousEnd !== footage.endSeconds) return null;
+  for (const item of highlights) {
+    if (item.edges === undefined) continue;
+    const start = words.findIndex(word => word.id === item.edges?.startWordId);
+    const end = item.edges?.endWordId === null ? null : words.findIndex(word => word.id === item.edges?.endWordId);
+    if (start < 0 || (end !== null && end < start) ||
+        words.some(word => word.onsetSeconds === undefined)) return null;
+  }
   // Camera holds must not overlap; highlights intentionally may.
   const ordered = [...holds].sort((a, b) => a.startSeconds - b.startSeconds);
   for (let i = 1; i < ordered.length; i++) {
@@ -167,18 +188,47 @@ function map(geometry, value, from0, from1, to0, to1) {
 export const timeToX = (geometry, time) => map(geometry, time, "t0", "t1", "x0", "x1");
 export const xToTime = (geometry, x) => map(geometry, x, "x0", "x1", "t0", "t1");
 
-// Clip retained lane spans for display only. Pack overlaps into separate rows
-// without changing the original IDs or spans (touching intervals share a row).
+// Resolve against the full source word order, never visible text or a clipped
+// fade-support bar. The final word remains finite until its right edge is passed.
+export function edgeTarget(model, geometry, edge, x) {
+  if (!model?.words.length || !geometry || !finite(x) ||
+      !["start", "end"].includes(edge) || model.words.some(w => !finite(w.onsetSeconds))) return null;
+  if (edge === "end" && x > geometry.width) return { wordId: null };
+  let best = null, distance = Infinity;
+  for (const word of model.words) {
+    const at = timeToX(geometry, word.onsetSeconds);
+    if (at === null) return null;
+    const next = Math.abs(x - at);
+    if (next < distance) { best = word.id; distance = next; }
+  }
+  return best === null ? null : { wordId: best };
+}
+
+export function edgePosition(model, geometry, target) {
+  if (target === null) return geometry ? geometry.width + 12 : null;
+  const word = model?.words.find(w => w.id === target);
+  return word ? timeToX(geometry, word.onsetSeconds) : null;
+}
+
+// The resolver knows real support (including through-end and fades beyond the
+// logged cut). Standalone consumers without status use their finite spans.
+// Keep excluded entries at their original location.
 export function layoutLane(items, use) {
   const ends = [];
-  return items.filter(item => overlaps(item, use))
-    .map(item => ({ item, startSeconds: Math.max(item.startSeconds, use.startSeconds),
-      endSeconds: Math.min(item.endSeconds, use.endSeconds) }))
-    .sort((a, b) => a.startSeconds - b.startSeconds || a.endSeconds - b.endSeconds)
+  return items.map(item => {
+    const status = item.status ?? (!overlaps(item, use) ? "inactive" :
+      item.startSeconds < use.startSeconds || item.endSeconds > use.endSeconds ? "clipped" : "active");
+    const inactive = status === "inactive";
+    return { item, status,
+      startSeconds: inactive ? item.startSeconds : Math.max(item.startSeconds, use.startSeconds),
+      endSeconds: inactive ? item.endSeconds : Math.min(item.endSeconds, use.endSeconds) };
+  }).sort((a, b) => a.startSeconds - b.startSeconds || a.endSeconds - b.endSeconds)
     .map(span => {
-      let row = ends.findIndex(end => end <= span.startSeconds);
+      // A zero-support highlight gets a point marker, not an invented interval.
+      let row = ends.findIndex(end => end.time < span.startSeconds ||
+        (end.time === span.startSeconds && !end.point));
       if (row === -1) row = ends.length;
-      ends[row] = span.endSeconds;
+      ends[row] = { time: span.endSeconds, point: span.startSeconds === span.endSeconds };
       return { ...span, row };
     });
 }

@@ -201,7 +201,16 @@ test("Extras uses the real Stash address and preserves project, sorting and frag
   assert.equal(viewAddress(original, "script"), script);
   assert.equal(viewAddress(script, "notes"), stash);
   assert.equal(viewAddress(script, "all"), stash);
-  assert.equal(z68View(new URLSearchParams("z11-state=stash&stash-view=script")), null);
+  for (const panel of ["library", "comments", "role-producer", "role-viewer", "administrator"]) {
+    const query = new URLSearchParams("panel=" + panel + "&stash-view=script&role=producer");
+    assert.equal(z68View(query), null, panel);
+    assert.equal(z68Template(sample(), query), null, panel);
+  }
+  const scriptParams = new URL(script).searchParams;
+  assert.equal(z68View(scriptParams), "script");
+  assert.equal(z68Template(sample(), scriptParams), few);
+  scriptParams.set("role", "producer");
+  assert.equal(z68Template(blank("viewer"), scriptParams), null, "address cannot grant editing authority");
 });
 
 test("Restore, ⋯ and text size are not wired yet; the picker and the filter are", () => {

@@ -1,4 +1,4 @@
-/* global document */
+/* global document, getComputedStyle */
 import { verifyTemplate } from "./measure-region.mjs";
 
 const prefix = "s03.dfz-z10.header-row1.";
@@ -50,30 +50,35 @@ export function syncFixtureFor(region) {
   return { key, ...entry };
 }
 
-export async function setupSyncFixture({ page, viewport, entry }) {
-  if (entry.key === "saved") return setupHeader({ page, viewport, state: "role-producer" });
-  await setupHeader({ page, viewport, state: "default" });
-  // Exercise the production projection without granting write authority or
-  // modifying the enrolled project's saved head. The retry image is inert.
-  await page.evaluate(async ({ viewport, entry }) => {
+// Exercise the production projection without granting write authority or
+// modifying the enrolled project's saved head. The retry image is inert.
+async function projectSyntheticSave({ page, viewport, save, retry }) {
+  await page.evaluate(async ({ viewport, save, retry }) => {
     const { createSaveStatus } = await import("/next/z10-save-status.js");
     const host = document.getElementById("next-z10-header");
     const row = host.querySelector("[data-topline1]");
     const controller = createSaveStatus({
-      state: () => ({ save: entry.save, writable: false }),
+      state: () => ({ save, writable: false }),
       subscribe: () => () => {},
     }, "");
     controller.attach(row, viewport);
     controller.dispose();
-    if (entry.key === "retry") {
+    if (retry) {
       const template = await import("/next/z10-sync-retry.generated.js");
       const button = template.instantiate(document, viewport, {
         "0:data-sync-retry": "1", "0.0:text": "Try again",
       });
       button.setAttribute("aria-disabled", "true");
-      row.querySelector("[data-topstatus]").insertBefore(button, row.querySelector("[data-chip-pad]"));
+      row.querySelector("[data-topstatus]").insertBefore(button,
+        row.querySelector("[data-pres]") ?? row.querySelector("[data-chip-pad]"));
     }
-  }, { viewport, entry });
+  }, { viewport, save, retry });
+}
+
+export async function setupSyncFixture({ page, viewport, entry }) {
+  if (entry.key === "saved") return setupHeader({ page, viewport, state: "role-producer" });
+  await setupHeader({ page, viewport, state: "default" });
+  await projectSyntheticSave({ page, viewport, save: entry.save, retry: entry.key === "retry" });
 }
 
 export async function verifySyncFixture({ page, viewport, entry }) {
@@ -100,7 +105,7 @@ export async function verifySyncFixture({ page, viewport, entry }) {
 export async function setupHeader({ page, viewport, state }) {
   if (!Object.hasOwn(bySuffix, state)) throw new Error("unsupported header state: " + state);
   const template = bySuffix[state];
-  return page.evaluate(async ({ viewport, state, template }) => {
+  const expected = await page.evaluate(async ({ viewport, state, template }) => {
     const { currentProject } = await import("/next/app.js");
     const { headerModel, headerLabels } = await import("/next/z10-header-model.js");
     const { headerTemplate, renderHeader, headerReport, headerGear, headerRowTips, headerAccount, headerView, headerSaveStatus } = await import("/next/z10-header.js");
@@ -147,6 +152,38 @@ export async function setupHeader({ page, viewport, state }) {
       accountInitials: model.accountInitials, presence: model.presence, saveStatus: model.saveStatus,
       authoringUnavailable: model.authoringUnavailable === true, template };
   }, { viewport, state, template });
+  if (state === "long-sync-failed" || state === "researcher-long-sync") {
+    await projectSyntheticSave({ page, viewport, save: "failed", retry: state === "long-sync-failed" });
+  }
+  return expected;
+}
+
+export async function verifyLongSyncFailed({ page, viewport, selector }) {
+  await verifyTemplate({ page, viewport, selector, template: "z10-header-authoring-long-name" });
+  const capture = await page.locator(selector).evaluate(row => {
+    const status = row.querySelector("[data-sync]");
+    const wrap = status?.parentElement;
+    const dot = wrap?.querySelector(':scope > [aria-hidden="true"]');
+    const retries = row.querySelectorAll("[data-sync-retry]");
+    const retry = retries[0];
+    const box = retry?.getBoundingClientRect();
+    return {
+      label: status?.textContent,
+      tone: wrap?.getAttribute("data-save-tone"),
+      color: dot && getComputedStyle(dot).backgroundColor,
+      retryCount: retries.length,
+      retryLabel: retry?.textContent,
+      retryDisabled: retry?.getAttribute("aria-disabled"),
+      retryVisible: Boolean(box?.width && box?.height && getComputedStyle(retry).visibility === "visible"),
+      retryOrder: Boolean(retry && wrap?.nextElementSibling === retry &&
+        retry.nextElementSibling === row.querySelector("[data-pres]")),
+    };
+  });
+  if (capture.label !== "Sync failed" || capture.tone !== "failed" || capture.color !== "rgb(224, 122, 122)" ||
+      capture.retryCount !== 1 || capture.retryLabel !== "Try again" || capture.retryDisabled !== "true" ||
+      !capture.retryVisible || !capture.retryOrder) {
+    throw Error("wrong seeded state for long-sync-failed: " + JSON.stringify(capture));
+  }
 }
 
 export async function restoreHeader({ page, viewport }) {
@@ -191,7 +228,9 @@ export const stateHook = {
       label: entry.live ? "live seeded producer" : "synthetic state on saved seed",
       setup: args => setupHeader({ ...args, state: entry.fixture }),
       restore: restoreHeader,
-      verify: args => verifyTemplate({ ...args, selector: region.app.selector, template: "z10-header-" + entry.template }),
+      verify: args => entry.fixture === "long-sync-failed"
+        ? verifyLongSyncFailed({ ...args, selector: region.app.selector })
+        : verifyTemplate({ ...args, selector: region.app.selector, template: "z10-header-" + entry.template }),
     };
   },
 };

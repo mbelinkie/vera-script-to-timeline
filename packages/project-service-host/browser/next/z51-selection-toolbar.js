@@ -15,15 +15,15 @@ const action = (key, label, sectionBreak = false) => ({ key, label, sectionBreak
 
 // r36 group boundaries depend on the range, not on its sampled text. A whole
 // row can join but cannot split; a section break leaves the join visible.
-export function selectionActions(blocks, rowId, words, { viewer = false, writable = false } = {}) {
+export function selectionActions(blocks, rowId, words, { viewer = false, writable = false, commentable = false } = {}) {
   const index = blocks.findIndex(block => block.id === rowId);
   const row = blocks[index];
   const spoken = row?.tokens?.filter(token => token.spoken !== false) ?? [];
   if (!words || row?.type !== "narration" || row.state !== "active" || row.plainDirection || !spoken.length) return [];
-  if (viewer || !writable) return [{ ...action("comment", "Add comment"), border: "next" }];
+  if (viewer || !writable) return [{ ...action("comment", "Add comment"), available: commentable, border: "next" }];
   const atStart = words.startOffset === spoken[0].startOffset;
   const atEnd = words.endOffset === spoken.at(-1).endOffset;
-  const groups = [[action("visual", "Add visual"), action("comment", "Add comment")], [], [action("stash", "Stash words")]];
+  const groups = [[action("visual", "Add visual"), {...action("comment", "Add comment"), available: commentable}], [], [action("stash", "Stash words")]];
   if (atStart || atEnd) {
     if (!(atStart && atEnd)) groups[1].push(action("split", "Split into new row"));
     for (const [edge, delta, key, label] of [
@@ -49,8 +49,8 @@ function narrationText(fragment) {
 
 // Read native ranges in UTF-16; no token DOM indexing or substring searching.
 // The actual saved token boundaries are resolved separately, including repeats.
-export function readSelection(root, selection) {
-  if (!selection?.rangeCount || selection.isCollapsed) return null;
+export function readSelection(root, selection, { caret = false } = {}) {
+  if (!selection?.rangeCount || (!caret && selection.isCollapsed)) return null;
   const range = selection.getRangeAt(0);
   const a = proseOf(range.startContainer), b = proseOf(range.endContainer);
   const within = node => node && root.contains(node);
@@ -126,12 +126,24 @@ export function snapSelection(prose, selection, words) {
 }
 
 export function mountSelectionToolbar({ root, scroller, viewport, model, viewer, writable,
-  capture, onAdd, onSelection, onLeave, menuOpen = () => false }) {
+  capture, onAdd, commentable = () => false, onComment, onSelection, onLeave, menuOpen = () => false, placementOwns = () => false }) {
   const document = root.ownerDocument;
   let bar, current, generation = 0, composing = false, disposed = false;
-  const close = () => { generation++; bar?.remove(); bar = undefined; current = undefined; };
+  const close = () => {
+    generation++;
+    const previous = bar;
+    // Relinquish ownership before removal can synchronously dispatch focusout.
+    bar = undefined;
+    current = undefined;
+    previous?.remove();
+  };
+  const focusProse = prose => {
+    if (!prose?.isContentEditable || !prose.isConnected || !root.contains(prose)) return false;
+    prose.focus({ preventScroll: true });
+    return document.activeElement === prose;
+  };
   const refresh = async (snap = true) => {
-    if (disposed || composing || menuOpen()) return;
+    if (disposed || composing || menuOpen() || placementOwns()) return;
     const selected = readSelection(root, document.getSelection());
     close();
     const ticket = generation;
@@ -139,7 +151,7 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
     onSelection?.();
     // Resolve optimistic prose only through the writer's already queued edit.
     const snapshot = writable && !viewer && selected.target ? await capture(selected.target) : null;
-    if (disposed || generation !== ticket || composing || menuOpen()) return;
+    if (disposed || generation !== ticket || composing || menuOpen() || placementOwns()) return;
     const live = readSelection(root, document.getSelection());
     if (!live || JSON.stringify(live.target) !== JSON.stringify(selected.target) || live.bad !== selected.bad) return;
     const blocks = model().activeDraft.blocks;
@@ -148,7 +160,7 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
     const words = writable && !viewer ? resolveSelection(model(), snapshot) :
       eligible && row.text === selected.target.text ? selectedSpokenWords(row, selected.target.selection) : null;
     const bad = selected.bad ?? (!words ? "Select narration words only" : undefined);
-    const actions = bad ? [] : selectionActions(blocks, row.id, words, { viewer, writable });
+    const actions = bad ? [] : selectionActions(blocks, row.id, words, { viewer, writable, commentable: commentable() && !!words?.startTokenId && !!words?.endTokenId });
     if (!bad && !actions.length) return;
     if (words && snap) snapSelection(selected.prose, document.getSelection(), words);
     current = { ...selected, snapshot, words };
@@ -160,7 +172,18 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
       const button = event.target.closest("[data-cmt-selbtn]");
       if (!button) return;
       event.stopPropagation();
-      if (button.getAttribute("data-cmt-selbtn") === "visual" && writable && !viewer && current?.snapshot) {
+      if (button.getAttribute("data-cmt-selbtn") === "comment" && commentable() && current?.target && current.words) {
+        const live = readSelection(root, document.getSelection());
+        const row = model().activeDraft.blocks.find(r => r.id === current.target.rowId);
+        const words = !!row && !!live?.target && row.state === "active" && row.type === "narration" &&
+          live.target.rowId === row.id && live.target.text === row.text &&
+          selectedSpokenWords(row, live.target.selection, true);
+        if (!words || words.startTokenId !== current.words.startTokenId || words.endTokenId !== current.words.endTokenId ||
+            words.startOffset !== current.words.startOffset || words.endOffset !== current.words.endOffset) return;
+        if (!onComment?.({kind:"text", blockId:row.id, startTokenId:words.startTokenId, endTokenId:words.endTokenId})) return;
+        close();
+        document.getSelection()?.removeAllRanges();
+      } else if (button.getAttribute("data-cmt-selbtn") === "visual" && writable && !viewer && current?.snapshot) {
         const trigger = { ...current, rect: button.getBoundingClientRect(), keyboard: event.detail === 0 };
         // Open/focus the menu before removing the focused toolbar, and preserve
         // the rect and snapshot even though its button will be detached.
@@ -173,7 +196,10 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
   };
   const inside = target => bar?.contains(target) || target?.closest?.("[data-z51-selection-menu]");
   const mouseup = event => {
-    if (!inside(event.target) && !menuOpen()) void refresh();
+    // A card-menu mouseup may retain the native prose range. Let its click
+    // reach the menu owner instead of refreshing and closing the popup.
+    if (!inside(event.target) && !event.target?.closest?.('[data-menu-pop][data-df-lift="z51-menu"]') &&
+        !menuOpen()) void refresh();
   };
   // Keep the moving endpoint native while Shift is held; snap once on release.
   const keyup = event => { if (!inside(event.target) && (event.shiftKey || event.key === "Shift")) void refresh(!event.shiftKey); };
@@ -188,15 +214,16 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
     if (document.getSelection()?.isCollapsed && !inside(document.activeElement) && !menuOpen()) close();
   };
   const keydown = event => {
-    if (composing || event.isComposing || menuOpen()) return;
+    if (composing || event.isComposing || menuOpen() || placementOwns()) return;
     if (event.key === "Escape" && bar) {
       const prose = current?.prose;
       close();
       document.getSelection()?.removeAllRanges();
-      if (prose?.isContentEditable) prose.focus();
+      focusProse(prose);
       event.preventDefault();
       event.stopPropagation();
-    } else if (event.key === "Tab" && !event.shiftKey && root.contains(event.target) &&
+    } else if (event.key === "Tab" && !event.shiftKey && (root.contains(event.target) ||
+        (event.target === document.body && current?.target)) &&
         (current?.target || readSelection(root, document.getSelection())?.target)) {
       const button = bar?.querySelector("[data-cmt-selbtn]");
       if (!button) return; // Invalid or not-yet-resolved selections must not trap Tab.
@@ -217,8 +244,9 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
   const input = () => close();
   const scroll = () => {
     const owned = bar?.contains(document.activeElement);
+    const prose = owned ? current?.prose : undefined;
     close();
-    if (owned) onLeave?.();
+    if (owned && !focusProse(prose)) onLeave?.();
   };
   const listeners = { mouseup, keyup, selectionchange, focusout, compositionstart, compositionend, input };
   for (const [name, fn] of Object.entries(listeners)) document.addEventListener(name, fn);
