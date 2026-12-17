@@ -346,6 +346,103 @@ it("refreshes only the verified same-actor Script presence receipt", async () =>
   expect(request.mock.calls.every(([, init]) => init?.signal?.aborted)).toBe(true);
 });
 
+it.each(["account", "access"] as const)("retries a transient Script presence %s 503 with a fresh account read", async stage => {
+  const projectId = randomUUID(), actorId = randomUUID();
+  let accounts = 0, accesses = 0;
+  const request = vi.fn<typeof fetch>(async (path, init) => {
+    if (path === "/authoring/account") {
+      accounts += 1;
+      if (stage === "account" && accounts === 1) return new Response(null, { status: 503 });
+      return Response.json({ mode: "account", actorId, csrfToken: `token-${accounts}` });
+    }
+    accesses += 1;
+    expect(new Headers(init?.headers).get("X-VERA-CSRF")).toBe(`token-${accounts}`);
+    if (stage === "access" && accesses === 1) return new Response(null, { status: 503 });
+    return Response.json({ actorId, role: "viewer", membershipVersion: 2 });
+  });
+  expect(await readScriptPresenceAccess(projectId, actorId, request)).toEqual({
+    projectId, actorId, role: "viewer", membershipVersion: 2, csrfToken: "token-2",
+  });
+  expect(accounts).toBe(2);
+  expect(accesses).toBe(stage === "account" ? 1 : 2);
+});
+
+it.each(["account", "access"] as const)("retries a Script presence network failure at %s", async stage => {
+  const projectId = randomUUID(), actorId = randomUUID();
+  let accounts = 0, accesses = 0;
+  const request = vi.fn<typeof fetch>(async path => {
+    if (path === "/authoring/account") {
+      accounts += 1;
+      if (stage === "account" && accounts === 1) throw new TypeError("Failed to fetch");
+      return Response.json({ mode: "account", actorId, csrfToken: `token-${accounts}` });
+    }
+    accesses += 1;
+    if (stage === "access" && accesses === 1) throw new TypeError("Failed to fetch");
+    return Response.json({ actorId, role: "viewer", membershipVersion: 2 });
+  });
+  expect(await readScriptPresenceAccess(projectId, actorId, request)).toMatchObject({
+    role: "viewer", membershipVersion: 2, csrfToken: "token-2",
+  });
+  expect(accounts).toBe(2);
+  expect(accesses).toBe(stage === "account" ? 1 : 2);
+});
+
+it("uses serial capped backoff for repeated Script presence failures", async () => {
+  vi.useFakeTimers();
+  try {
+    const projectId = randomUUID(), actorId = randomUUID();
+    let accounts = 0;
+    const request = vi.fn<typeof fetch>(async path => {
+      if (path === "/authoring/account") {
+        if (++accounts <= 6) return new Response(null, { status: 503 });
+        return Response.json({ mode: "account", actorId, csrfToken: "fresh" });
+      }
+      return Response.json({ actorId, role: "viewer", membershipVersion: 2 });
+    });
+    const pending = readScriptPresenceAccess(projectId, actorId, request);
+    await vi.advanceTimersByTimeAsync(0);
+    for (const [index, delay] of [250, 500, 1000, 2000, 4000, 4000].entries()) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(accounts).toBe(index + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(accounts).toBe(index + 2);
+    }
+    expect(await pending).toMatchObject({ role: "viewer", membershipVersion: 2 });
+    expect(request).toHaveBeenCalledTimes(8);
+  } finally { vi.useRealTimers(); }
+});
+
+it("cancels Script presence backoff without issuing a further request", async () => {
+  vi.useFakeTimers();
+  try {
+    const controller = new AbortController();
+    const request = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 503 }));
+    const pending = readScriptPresenceAccess(randomUUID(), randomUUID(), request, controller.signal);
+    const aborted = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledTimes(1);
+    controller.abort();
+    await aborted;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(request).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each([401, 403])("stops Script presence refresh on %s after a transient failure", async status => {
+  const projectId = randomUUID(), actorId = randomUUID();
+  const request = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ mode: "account", actorId, csrfToken: "first" }))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ mode: "account", actorId, csrfToken: "second" }))
+    .mockResolvedValueOnce(new Response(null, { status }));
+  expect(await readScriptPresenceAccess(projectId, actorId, request)).toBeNull();
+  expect(request.mock.calls.map(([path]) => path)).toEqual([
+    "/authoring/account", `/authoring/projects/${projectId}/access`,
+    "/authoring/account", `/authoring/projects/${projectId}/access`,
+  ]);
+  expect(new Headers(request.mock.calls[3]?.[1]?.headers).get("X-VERA-CSRF")).toBe("second");
+});
+
 it("does not refresh Script presence with invalid identifiers or an invalid account", async () => {
   const projectId = randomUUID(), actorId = randomUUID();
   const valid = { mode: "account", actorId, csrfToken: "fresh" };
