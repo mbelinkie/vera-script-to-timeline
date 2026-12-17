@@ -171,7 +171,7 @@ async function offscreenDrag({ next, page, origin, seed, size, quote, mode }) {
       // On the unfixed code wheel scroll dismisses the drag; edge never moves.
       try {
         await next.waitForFunction(scrollTop =>
-          document.getElementById("next-page-scroller").scrollTop > scrollTop,
+          globalThis.document.getElementById("next-page-scroller").scrollTop > scrollTop,
         initial.scrollTop, { timeout: 15_000 });
       } catch (error) {
         if (error.name !== "TimeoutError") throw error;
@@ -180,13 +180,13 @@ async function offscreenDrag({ next, page, origin, seed, size, quote, mode }) {
       }
       assert.equal(await next.locator("[data-z54-dragging]").count(), 1, mode + " must not cancel active drag");
       await next.waitForFunction(({ id, scrollTop, mode, center }) => {
-        const el = document.getElementById("next-page-scroller");
+        const el = globalThis.document.getElementById("next-page-scroller");
         const target = [...el.querySelectorAll("[data-rowband]")].find(n => n.getAttribute("data-rowband") === id);
         const viewport = el.getBoundingClientRect(), rect = target.getBoundingClientRect();
         const top = viewport.top + el.clientTop, bottom = top + el.clientHeight;
         if (!(el.scrollTop > scrollTop && rect.bottom > top + 48 && rect.bottom < bottom - 48)) return false;
         if (mode === "wheel") {
-          const gap = document.querySelector("[data-z54-gap]");
+          const gap = globalThis.document.querySelector("[data-z54-gap]");
           return Math.abs(rect.bottom - center) < 15 && !!gap &&
             Math.abs(parseFloat(gap.style.top) - rect.bottom) <= 1;
         }
@@ -204,8 +204,8 @@ async function offscreenDrag({ next, page, origin, seed, size, quote, mode }) {
         assert.ok(to);
         await next.mouse.move(to.x + 12, to.y + to.height - 2);
         await next.waitForFunction(id => {
-          const target = [...document.querySelectorAll("[data-rowband]")].find(n => n.getAttribute("data-rowband") === id);
-          const gap = document.querySelector("[data-z54-gap]");
+          const target = [...globalThis.document.querySelectorAll("[data-rowband]")].find(n => n.getAttribute("data-rowband") === id);
+          const gap = globalThis.document.querySelector("[data-z54-gap]");
           return !!gap && Math.abs(parseFloat(gap.style.top) - target.getBoundingClientRect().bottom) <= 1;
         }, initial.id);
       }
