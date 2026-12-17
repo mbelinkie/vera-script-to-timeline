@@ -97,6 +97,86 @@ function assertPlacement(saved, quote, { rowId, first, last, beforeId, unchanged
   return row;
 }
 
+// Real pointer presses on static dialog chrome must not trigger focusout dismissal.
+async function pressDialogChrome(next) {
+  const destination = await next.locator(dialog + " [data-z54-destination]").textContent();
+  for (const selector of ["[data-z54-header] > :first-child", "[data-z54-destination] > :last-child"]) {
+    await next.locator(dialog + " " + selector).click();
+    assert.equal(await next.locator(dialog).count(), 1, "native chrome click keeps dialog open: " + selector);
+    assert.equal(await next.locator(dialog + " [data-z54-destination]").textContent(), destination);
+    assert.equal(await next.locator(dialog + " [data-q30go]").isEnabled(), true);
+    assert.equal(await next.locator("[data-z54-caret]").count(), 1);
+  }
+}
+
+// Use a fresh seeded copy for each real offscreen drag, so exact quote use and
+// adjacency can be checked independently of the other placement scenarios.
+async function offscreenDrag({ next, page, origin, seed, size, quote, mode }) {
+  const copyId = randomUUID();
+  const copy = JSON.parse(JSON.stringify(seed.document).replaceAll(seed.document.projectId, copyId));
+  copy.id = randomUUID();
+  await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
+    clientRequestId: randomUUID(), document: copy });
+  const head = () => fixture(page, "/authoring/projects/" + copyId + "/document");
+  const prior = await head();
+  await next.setViewportSize(size);
+  await next.goto(origin + "/next/?project=" + copyId);
+  await next.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+  await ready(next);
+  const source = next.locator(card(quote.itemId) + " [data-q30excerpt]");
+  await source.scrollIntoViewIfNeeded();
+  const from = await source.boundingBox();
+  assert.ok(from);
+  const scroller = next.locator("#next-page-scroller");
+  const initial = await scroller.evaluate((el, ids) => {
+    const r = el.getBoundingClientRect();
+    const top = r.top + el.clientTop, bottom = top + el.clientHeight;
+    const candidates = [...el.querySelectorAll("[data-rowband]")].filter(n => ids.includes(n.getAttribute("data-rowband")))
+      .map(n => ({ id: n.getAttribute("data-rowband"), rect: n.getBoundingClientRect() }))
+      .filter(({ rect }) => rect.top >= bottom && rect.height > 0 && rect.left + 12 < r.left + el.clientWidth)
+      .sort((a, b) => a.rect.top - b.rect.top);
+    const target = candidates[0];
+    if (!target) return null;
+    return { id: target.id, x: target.rect.left + 12, top, bottom, scrollTop: el.scrollTop,
+      targetTop: target.rect.top, targetBottom: target.rect.bottom };
+  }, blocks(prior).filter(row => row.type === "narration" && row.state === "active").map(row => row.id));
+  assert.ok(initial, mode + " requires a row initially entirely below the script viewport");
+  assert.ok(initial.targetTop >= initial.bottom);
+  const band = next.locator('[data-rowband="' + initial.id + '"]');
+  await savedAction(next, head, async () => {
+    await next.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+    await next.mouse.down();
+    try {
+      const center = initial.top + (initial.bottom - initial.top) * 0.55;
+      await next.mouse.move(initial.x, mode === "edge" ? initial.bottom - 8 : center, { steps: 15 });
+      assert.equal(await next.locator("[data-z54-dragging]").count(), 1);
+      if (mode === "wheel") await next.mouse.wheel(0, Math.ceil(initial.targetBottom - center));
+      await next.waitForFunction(({ id, scrollTop }) => {
+        const el = document.getElementById("next-page-scroller");
+        const target = [...el.querySelectorAll("[data-rowband]")].find(n => n.getAttribute("data-rowband") === id);
+        const viewport = el.getBoundingClientRect(), rect = target.getBoundingClientRect();
+        const top = viewport.top + el.clientTop, bottom = top + el.clientHeight;
+        return el.scrollTop > scrollTop && rect.bottom > top + 32 && rect.bottom < bottom - 32;
+      }, initial, { timeout: 15_000 });
+      assert.equal(await next.locator("[data-z54-dragging]").count(), 1, mode + " must not cancel active drag");
+      const to = await band.boundingBox();
+      assert.ok(to);
+      await next.mouse.move(to.x + 12, to.y + to.height - 2);
+      await next.locator("[data-z54-gap]").waitFor();
+    } finally { await next.mouse.up(); }
+  });
+  const saved = await head();
+  const added = assertPlacement(saved, quote, { beforeId: null });
+  assert.equal(blocks(saved).findIndex(b => b.id === added.id), blocks(saved).findIndex(b => b.id === initial.id) + 1,
+    mode + " drops after the initially offscreen row, not the old target");
+  assert.equal((await current(next)).undo.length, 1);
+  assert.equal(await next.locator("[data-z54-dragging], [data-z54-ghost], [data-z54-gap]").count(), 0);
+  await next.reload();
+  await next.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+  assert.deepEqual((await next.evaluate(async () => (await import("/next/app.js")).currentProject())).head, saved);
+  console.log("Z54 native " + mode + " offscreen placement and reopen:", size.width + "x" + size.height);
+}
+
 export default {
   id: "z54-quote-placement",
   async afterLoad({ next, report }) {
@@ -137,10 +217,12 @@ export default {
       await next.locator(dialog + " [data-q30cancel]").click();
       assert.deepEqual(await head(), original, "closing an invalid destination must not write");
       await openTarget(next, row, q1.itemId, "insert");
+      await pressDialogChrome(next);
       await next.locator(dialog + " [data-q30cancel]").click();
       assert.deepEqual(await head(), original);
       assert.equal((await current(next)).undo.length, 0);
       await openTarget(next, row, q1.itemId, "insert");
+      await pressDialogChrome(next);
       const inserted = await savedAction(next, head, () => size.width === 1280 ?
         next.locator(dialog + " [data-q30go]").click() : next.keyboard.press("Enter"));
       await next.locator(dialog).waitFor({ state: "detached" });
@@ -196,6 +278,9 @@ export default {
       await next.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
       assert.deepEqual((await next.evaluate(async () => (await import("/next/app.js")).currentProject())).head, gap);
       console.log("Z54 saved insertion, attachment, gap, cancellation, Undo/Redo, reopen:", size.width + "x" + size.height);
+      for (const mode of ["wheel", "edge"]) {
+        await offscreenDrag({ next, page, origin, seed, size, quote: q2, mode });
+      }
     }
     await next.goto(origin + "/next/?project=" + seed.document.projectId);
     await next.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
