@@ -1,4 +1,5 @@
 import { footageTemplate, mountLibraryFootage } from "./z41-library-footage.js";
+import { refreshLibraryUses } from "./z41-library-data.js";
 import { shouldMountLibrary } from "./z40-library.js";
 
 export default {
@@ -14,7 +15,9 @@ export default {
     saved.libraryFootage = await readFootageCatalog(get, saved.project.projectId, saved.head.document);
   },
   styleStates(ctx) {
-    const catalog = ctx.savedProject?.libraryFootage;
+    const saved = ctx.savedProject;
+    if (saved?.libraryFootage) saved.libraryFootage = refreshLibraryUses(saved.libraryFootage, saved.head.document);
+    const catalog = saved?.libraryFootage;
     return catalog?.status === "available" ? [...new Set(catalog.cards.map(footageTemplate))] : [];
   },
   mount: mountLibraryFootage,

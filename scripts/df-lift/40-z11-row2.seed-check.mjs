@@ -221,7 +221,7 @@ export default {
               const button = row.locator("[" + marker + "]");
               assert.equal(await button.count(), 1);
               assert.equal(await button.getAttribute("aria-pressed"), String(tab === "library"));
-              assert.equal(await button.getAttribute("data-z11-tab"), null);
+              assert.equal(await button.getAttribute("data-z11-tab"), tab === "comments" ? "comments" : null);
             }
             const stash = savedStashCount(saved.document);
             assert.ok(Number.isSafeInteger(stash) && stash > 0);
@@ -241,11 +241,13 @@ export default {
               "Library, count unavailable. Closes the library panel.");
             const controls = await row.locator("button").evaluateAll(buttons => buttons.map(button => ({
               type: button.type, tabIndex: button.tabIndex, unwired: button.hasAttribute("data-z11-unwired"),
-              tab: button.hasAttribute("data-z11-tab"), disabled: button.getAttribute("aria-disabled"),
+              tab: button.getAttribute("data-z11-tab"), comments: button.hasAttribute("data-cmt-view-btn"),
+              disabled: button.getAttribute("aria-disabled"),
             })));
             assert.equal(controls.length, 6);
             for (const control of controls) assert.deepEqual(control,
-              { type: "button", tabIndex: 0, unwired: true, tab: false, disabled: null });
+              { type: "button", tabIndex: 0, unwired: !control.comments,
+                tab: control.comments ? "comments" : null, comments: control.comments, disabled: null });
             assert.ok(traffic.requests.every(req => req.method === "GET" && new URL(req.url).origin === session.origin));
             assert.deepEqual(errors, []);
           };
@@ -255,7 +257,7 @@ export default {
           await page.reload();
           await verify();
           const before = await snapshot();
-          for (const button of await row.locator("button").all()) {
+          for (const button of await row.locator("button:not([data-cmt-view-btn])").all()) {
             await button.click();
             await verify();
             assert.deepEqual(await snapshot(), before, "Viewer pointer activation is inert");
@@ -277,6 +279,31 @@ export default {
             measureReference({ browser, server, inputs, staged, page, region, viewport, fixture: plan.label }));
           await verify();
           assert.deepEqual(await snapshot(), before, "Viewer capture leaves the session unchanged");
+          // DF-58 authorizes the real signed-in Viewer to open Comments. It is
+          // navigation, not a script edit; prove the allowed exception at both
+          // sizes and keep the five other controls inert above.
+          const commentsUrl = viewerUrl + "&panel=comments";
+          const commentsButton = row.locator("[data-cmt-view-btn]");
+          const libraryButton = row.locator("[data-foot-btn]");
+          for (const key of [null, "Enter", "Space"]) {
+            await Promise.all([page.waitForURL(commentsUrl), key === null ? commentsButton.click() :
+              commentsButton.press(key)]);
+            const receipt = await assertReceipt(page, projectId, saved);
+            assert.equal(receipt.headerContext?.mode, "account");
+            assert.equal(receipt.headerContext?.role, "viewer");
+            assert.equal(await row.getAttribute("data-df-variant"), viewport);
+            assert.equal(await row.getAttribute("data-z11-viewer-comments"), "");
+            assert.equal(await commentsButton.getAttribute("aria-pressed"), "true");
+            assert.equal(await libraryButton.getAttribute("data-z11-tab"), "library");
+            assert.equal(await row.locator("[data-stash-btn]").getAttribute("data-z11-tab"), null);
+            assert.equal(await row.locator("[data-undo], [data-undomenu], [data-otosort], [data-z56-sort]").count(), 0);
+            assert.ok(await page.locator("#next-side-panel[data-z45-comments-panel]").isVisible());
+            assert.equal(await panel.count(), 0);
+            await Promise.all([page.waitForURL(viewerUrl), key === null ? libraryButton.click() :
+              libraryButton.press(key)]);
+            await verify();
+            assert.deepEqual(await readSaved(), saved, "Viewer Comments navigation leaves the saved script unchanged");
+          }
           assert.deepEqual(await readSaved(), saved, "Viewer leaves the producer's saved receipt unchanged");
           await writeFile(path.join(evidence, region.id + "-" + viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
           console.log("Seeded real Z11 Viewer regional measurement:", JSON.stringify({ ...result, structure: {

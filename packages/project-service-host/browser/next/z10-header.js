@@ -116,6 +116,11 @@ export function renderHeader(document, viewport, model, state = headerState(mode
     } : { "0.9.0.1.0:text": "▾" }),
   };
   const root = template.instantiate(document, viewport, values);
+  // An explicit failed presentation must not inherit the healthy lifted dot.
+  // This is presentation only; retry authority remains with createSaveStatus.
+  if (model.saveStatus === "Sync failed") {
+    root.querySelector("[data-sync]").parentNode.setAttribute("data-save-tone", "failed");
+  }
   // There is no live presence feed. Remove the sample slot rather than invent
   // a participant. A supplied synthetic fixture retains the lifted avatar.
   if (!presence) root.querySelector("[data-pres]").remove();

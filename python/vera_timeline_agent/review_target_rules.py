@@ -100,10 +100,17 @@ def _runs(rows: Iterable[str], order: Sequence[str]) -> list[list[str]]:
 # Script side: what the script changed since the last agreed version
 
 
+def _is_bed(event: Mapping[str, Any]) -> bool:
+    return bool(
+        event["kind"] == "music"
+        or (event["kind"] == "resolve_clip" and event["trackRole"] == "music")
+    )
+
+
 def _events_by_row(manifest: Mapping[str, Any]) -> dict[str, list[Json]]:
     out: dict[str, list[Json]] = {}
     for event in manifest["events"]:
-        if event["kind"] not in {"music", "script_marker"}:
+        if event["kind"] != "script_marker" and not _is_bed(event):
             out.setdefault(event["provenance"].get("blockId"), []).append(event)
     return out
 
@@ -122,6 +129,7 @@ def _row_shape(events: Sequence[Mapping[str, Any]]) -> dict[str, tuple[Any, ...]
             # Placeholders have no source range.
             (e.get("sourceRange") or {}).get("startFrame"),
             (e.get("sourceRange") or {}).get("endFrame"),
+            e.get("resolveClip"),
             e["provenance"].get("deliveredSourceHash"),
             repr(e.get("pictureTreatment")),
         )
@@ -135,7 +143,10 @@ def _music_shape(
     """T6: a music bed is described by its rows, offset, gain and length rule."""
     out: dict[str, tuple[Any, ...]] = {}
     for e in manifest["events"]:
-        if e["kind"] != "music":
+        if not _is_bed(e):
+            continue
+        if e["kind"] == "resolve_clip":
+            out[e["eventId"]] = (e["provenance"]["blockId"], e["resolveClip"])
             continue
         music = e["music"]
         start, end = e["recordRange"]["startFrame"], e["recordRange"]["endFrame"]
@@ -246,7 +257,9 @@ def _script_rows(changes: Mapping[str, Any]) -> dict[str, set[str]]:
 
 
 def _kinds(manifest: Mapping[str, Any]) -> dict[str, str]:
-    return {e["eventId"]: e["kind"] for e in manifest["events"]}
+    return {
+        e["eventId"]: "music" if _is_bed(e) else e["kind"] for e in manifest["events"]
+    }
 
 
 def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Json:
@@ -425,6 +438,7 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
         "order": order,
         "removed": removed_rows,
         "nowOrder": now_order,
+        "starts": {key: span[0] for key, span in spans.items()},
         "moved": sorted(moved, key=now_order.index),
         "edited": edited,
         "music": music,
@@ -507,7 +521,9 @@ def _merge_cards(cards: list[Json]) -> list[Json]:
 
 
 def inbound_review(
-    case: Mapping[str, Any], history: Mapping[str, Any] | None = None
+    case: Mapping[str, Any],
+    history: Mapping[str, Any] | None = None,
+    answers: Mapping[str, str] | None = None,
 ) -> Json:
     """Report offline native identities independently of editorial decisions."""
     offline = sorted(
@@ -516,7 +532,27 @@ def inbound_review(
         for item in row["items"]
         if item.get("offline")
     )
-    return {"cards": inbound_cards(case, history or {}), "offline": offline}
+    cards = inbound_cards(case, history or {})
+    pending = dict(answers or {})
+    decisions = []
+    for card in cards:
+        # The first row identifies the entire decision, including passage moves.
+        key = card["rows"][0]
+        if card["blocked"]:
+            card["decision"] = None
+            continue
+        if key in pending and pending[key] not in card["choices"]:
+            raise ValueError(f"Invalid choice for {key}")
+        card["decision"] = pending.pop(key, "Undecided")
+        decisions.append(card["decision"])
+    if pending:
+        raise ValueError(f"No decidable card for {sorted(pending)}")
+    return {
+        "cards": cards,
+        "offline": offline,
+        # Blocked cards never hold Reconcile back (I01 has only those).
+        "canReconcile": bool(cards) and "Undecided" not in decisions,
+    }
 
 
 def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list[Json]:
@@ -584,6 +620,8 @@ def inbound_cards(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> list
         else:
             card.update(state="resolve_changed", blocked=False, choices=DECIDE)
         card["carriedOver"] = bool(deferred & set(rows))
+        if card["carriedOver"]:
+            card["badge"] = "Deferred last review"
         if card["blocked"]:
             rows.sort(key=resolve["nowOrder"].index)
         elif "merge" in card["kinds"]:
@@ -606,6 +644,22 @@ def _resolve_touch(resolve: Mapping[str, Any], rows: Sequence[str]) -> set[str]:
     return touch
 
 
+def _newer_rows(opened: Mapping[str, Any], latest: Mapping[str, Any]) -> set[str]:
+    """T22 compares the open review to the live script, not the build baseline."""
+    if any(opened.get(k) != latest.get(k) for k in ("projectId", "id")):
+        raise ValueError("Newer script belongs to another project or document")
+
+    def contents(doc: Mapping[str, Any]) -> Json:
+        rows: Json = {b["id"]: (b, []) for b in _blocks(doc)}
+        for span in doc.get("rowAudioSpans", []):
+            rows[span["startRowId"]][1].append(span)
+        return rows
+
+    before, after = contents(opened), contents(latest)
+    changed = {r for r in before.keys() | after.keys() if before.get(r) != after.get(r)}
+    return changed | _stable_order(list(before), list(after))
+
+
 def outbound_resolve_rows(fixture: Mapping[str, Any]) -> set[str]:
     # Framing read back from Resolve belongs to the inbound review only.
     resolve = resolve_changes(fixture, {})
@@ -620,7 +674,10 @@ def outbound_resolve_rows(fixture: Mapping[str, Any]) -> set[str]:
 
 
 def outbound_cards(
-    fixture: Mapping[str, Any], future: Mapping[str, Any]
+    fixture: Mapping[str, Any],
+    future: Mapping[str, Any],
+    *,
+    latest_document: Mapping[str, Any] | None = None,
 ) -> tuple[list[Json], Json]:
     """The S05 review: one card per script change (T1-T8, T13, T18-T22)."""
     changes = script_changes(fixture)
@@ -637,8 +694,17 @@ def outbound_cards(
     for row in b_order:
         if row in changes["changed"] and row not in changes["moved"]:
             raw.append(_card("outbound", [row], kinds=["row-edited"]))
-    for owner in sorted(set(changes["music"].values()), key=b_order.index):
-        raw.append(_card("outbound", [owner], kinds=["music"]))
+    owners = set(changes["music"].values())
+    baseline_rows = set(b_order)
+    owner_order = [*b_order, *(row for row in order if row not in baseline_rows)]
+    unknown = owners.difference(owner_order)
+    if unknown:
+        raise ValueError(
+            "Music review owner is absent from both snapshots: " + sorted(unknown)[0]
+        )
+    for owner in owner_order:
+        if owner in owners:
+            raw.append(_card("outbound", [owner], kinds=["music"]))
     cards = _merge_cards(raw)
     for marker in changes["markers"]:
         cards.append(_card("outbound", [marker], kinds=["marker"], marker=True))
@@ -658,7 +724,20 @@ def outbound_cards(
             card.update(disposition="blocked", blockedReason=OFFLINE)
         else:
             card.update(disposition="selected", blockedReason=None)
-    extra = {"newerVersion": bool(future.get("newerScriptVersion"))}
+    newer = (
+        _newer_rows(fixture["currentDocument"], latest_document)
+        if latest_document is not None
+        else set()
+    )
+    for card in cards:
+        affected = [row for row in card["rows"] if row in newer]
+        if affected:
+            card.update(
+                newerRows=affected,
+                badge="Newer script version available",
+                action="Update row",
+            )
+    extra = {"newerVersion": any("newerRows" in card for card in cards)}
     return cards, extra
 
 

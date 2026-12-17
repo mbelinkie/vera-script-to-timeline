@@ -3355,7 +3355,6 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                                     source_record.get("kind") == "audio"
                                     and event.get("kind") == "narration"
                                     and isinstance(event.get("v2Event"), Mapping)
-                                    and event["v2Event"].get("sourceRange") is None
                                 )
                             )
                         )
@@ -4023,9 +4022,16 @@ def _fractional_source_range_matches(
             record_start, authored_duration = _frame_range(
                 event.get("recordRange"), "narration record range"
             )
+            authored_range = (
+                (0, record_duration)
+                if manifest_event.get("sourceRange", "missing") is None
+                else _manifest_range(
+                    manifest_event.get("sourceRange"), "narration manifest source range"
+                )
+            )
+            source_end = view_source_start + view_source_duration
             if (
-                manifest_event.get("sourceRange", "missing") is not None
-                or view_source_start != 0
+                (view_source_start, view_source_duration) != authored_range
                 or view_source_duration != record_duration
                 or record_start < 0
                 or not isinstance(narration_audio, Mapping)
@@ -4042,21 +4048,23 @@ def _fractional_source_range_matches(
             expected_duration = math.ceil(exact_frames)
             if (
                 authored_duration != record_duration
-                or expected_duration < record_duration
-                or actual_start != 0
+                or expected_duration < source_end
+                or actual_start != view_source_start
             ):
                 return False
             start_error = _source_time_error_samples(
-                source_times.get("GetSourceStartTime"), Fraction(0), sample_rate
+                source_times.get("GetSourceStartTime"),
+                view_source_start * rate_seconds,
+                sample_rate,
             )
             eof_error = _source_time_error_samples(
                 source_times.get("GetSourceEndTime"),
                 Fraction(sample_count, sample_rate),
                 sample_rate,
             )
-            record_end_error = _source_time_error_samples(
+            source_end_error = _source_time_error_samples(
                 source_times.get("GetSourceEndTime"),
-                record_duration * rate_seconds,
+                source_end * rate_seconds,
                 sample_rate,
             )
             return (
@@ -4068,23 +4076,23 @@ def _fractional_source_range_matches(
                         # frame when the audio ends inside it, and for some
                         # lengths that end exactly on a frame (452 frames at
                         # 24 fps on Studio 21.1.1). The source end time must
-                        # then prove the whole file is used. Studio 21.2 can
+                        # then prove the cut reaches EOF. Studio 21.2 can
                         # also report the exclusive end at 23.976 fps.
-                        expected_duration == record_duration
+                        expected_duration == source_end
                         and (
-                            actual_end == record_duration - 2
+                            actual_end == source_end - 2
                             or (
                                 rate == _QUALIFIED_FRACTIONAL_RATE
-                                and actual_end == record_duration
+                                and actual_end == source_end
                             )
                         )
                         and eof_error is not None
                         and abs(eof_error) <= 1
                     )
                     or (
-                        actual_end == record_duration - 1
-                        and record_end_error is not None
-                        and abs(record_end_error) <= 1
+                        actual_end == source_end - 1
+                        and source_end_error is not None
+                        and abs(source_end_error) <= 1
                     )
                 )
             )
