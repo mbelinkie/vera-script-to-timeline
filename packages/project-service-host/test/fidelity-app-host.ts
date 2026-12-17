@@ -47,6 +47,7 @@ import type { QaConfig } from "../src/qa-config.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { startQaServer, type QaHostInfrastructure } from "../src/serve.js";
+import { createPresentationSeed } from "./youtube-presentation-seed-fixture.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
 /* The host speaks PostgreSQL through this pool port; serialize PGlite's single session. */
@@ -183,8 +184,14 @@ async function main(): Promise<void> {
     return applied;
   } : migratePGlite;
   const researchMedia = researchMediaFromEnvironment(process.env);
+  // The YouTube seed runs a separate host, not the shared Harbor Lights project.
+  const presentationSeed = process.env.VERA_FIDELITY_YOUTUBE_PRESENTATION === "1"
+    ? await createPresentationSeed(directory) : undefined;
   // Only the canonical synthetic seed project gets its verified fixture identities.
   const historyProject = process.env.VERA_FIDELITY_HISTORY_PROJECT;
+  if (presentationSeed && (researchMedia || researchCatalog || people.length || viewer || fixtureClock || historyProject)) {
+    throw new Error("YouTube presentation seed requires an isolated host");
+  }
   const historyNames = new Map<string, string>();
   const historyAuthorNames: NonNullable<QaHostInfrastructure["historyAuthorNames"]> = (projectId, actorIds) =>
     new Map(projectId === historyProject ? actorIds.flatMap(id => {
@@ -192,7 +199,7 @@ async function main(): Promise<void> {
       return name ? [[id, name] as const] : [];
     }) : []);
   const host = await startQaServer(config, { createPool: () => pool, migrate, historyAuthorNames, ...(researchCatalog ? { researchCatalog } : {}),
-    ...(researchMedia ? { researchMedia } : {}) });
+    ...(researchMedia ? { researchMedia } : {}), ...presentationSeed?.infrastructure });
   if (!host.authoringLaunchCode) throw new Error("the host did not issue an authoring launch code");
   const auth = new ProjectAuthorizationService(pool);
   const fixtureNames: Record<string, string> = historyProject ?
@@ -286,6 +293,7 @@ async function main(): Promise<void> {
   process.stdout.write(`FIDELITY_APP_READY ${JSON.stringify({
     origin: `http://127.0.0.1:${config.port}`,
     launchCode: host.authoringLaunchCode,
+    ...(presentationSeed ? { presentationDocument: presentationSeed.document } : {}),
   })}\n`);
 }
 
