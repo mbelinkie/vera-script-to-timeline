@@ -71,6 +71,11 @@ export default {
       },
       root => {
         if (edits) { decorateUndo(root, edits); menu.decorate(); }
+        if (saved.headerContext?.role === "viewer" && saved.commentAccount?.active && selected(ctx) === "role-viewer") {
+          const button = root.querySelector("[data-cmt-view-btn]");
+          button?.removeAttribute("data-z11-unwired");
+          button?.setAttribute("data-z11-tab", "comments");
+        }
         decorateSortRows(root, saved, sorting, ctx.compact.matches ? "1024x768" : "1280x800");
         const marker = restoreMarker ?? (!sorting ? "data-otosort" : null);
         const button = marker && root.children[0]?.querySelectorAll("[" + marker + "]")[0];
@@ -92,7 +97,19 @@ export default {
     }
     // Hidden Stash/Comments already awaited the count-only pre-read above.
     // Keep the existing full quote catalog path only while Library is visible.
-    if (!libraryVisible) return;
+    if (!libraryVisible) {
+      let active = row2Counts(saved, null, saved.libraryBadgeCounts).comments;
+      const changed = () => {
+        const counts = row2Counts(saved, null, saved.libraryBadgeCounts);
+        if (counts.comments === active) return;
+        active = counts.comments;
+        rememberFocus();
+        row.update(counts);
+      };
+      ctx.frame.addEventListener("vera-comments-changed", changed);
+      ctx.defer(() => ctx.frame.removeEventListener("vera-comments-changed", changed));
+      return;
+    }
     // The Library count needs the quote catalog too: the same authorized read
     // Z42 makes. Until it settles (or if it fails) the visible-path count is left out.
     let proof = "";

@@ -101,7 +101,10 @@ def verified(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
 
 
 @pytest.fixture
-def case(verified: dict[str, Any], tmp_path: Path) -> dict[str, Any]:
+def case(
+    verified: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, Any]:
+    monkeypatch.setenv("HOME", str(tmp_path))
     output = tmp_path / "checked-output"
     output.mkdir()
     (output / "v2-attestation.json").write_bytes(
@@ -163,7 +166,7 @@ def test_attested_synthetic_build_compares_without_resolve(
     case: dict[str, Any],
 ) -> None:
     first = _run(case)
-    assert first["inboundReview"] == {"cards": [], "offline": []}
+    assert first["inboundReview"] == {"cards": [], "offline": [], "canReconcile": False}
     outbound = first["outboundReviewInput"]
     assert outbound["resolveChangedRows"] == []
     assert outbound["offlineSourceIds"] == ["missing-source"]
@@ -346,3 +349,76 @@ def test_invalid_cli_args_or_missing_inputs_exit_two(
     with pytest.raises(SystemExit) as error:
         cli.main(["--example", "--script", str(case["script"])])
     assert error.value.code == 2
+
+
+def test_reconcile_to_new_script(case: dict[str, Any], tmp_path: Path) -> None:
+    observation = copy.deepcopy(case["observation"])
+    row = observation["rows"][0]
+    item = row["items"][0]
+    item.update(
+        status=["trimmed"], changes={"durationFrames": {"before": 100, "after": 90}}
+    )
+    observation["differenceCount"] = 1
+    case["observation_path"].write_text(json.dumps(observation))
+    target = tmp_path / "next.json"
+    kwargs = dict(
+        baseline_output=case["output"],
+        observation=case["observation_path"],
+        script=case["script"],
+        dependencies=case["dependencies"],
+        bridge=_bridge(case),
+        inbound=True,
+        answers={row["rowId"]: "Keep current script"},
+        reconciled_script=target,
+    )
+    result = cli.compare_offline(**kwargs)
+    assert result["inboundReview"]["canReconcile"]
+    assert target.read_bytes() == case["script"].read_bytes()
+    with pytest.raises(FileExistsError):
+        cli.compare_offline(**kwargs)
+
+
+def test_only_a_saved_reconciliation_replaces_previous_defers(
+    case: dict[str, Any], tmp_path: Path
+) -> None:
+    observation = copy.deepcopy(case["observation"])
+    row = observation["rows"][0]
+    item = row["items"][0]
+    item.update(
+        status=["trimmed"], changes={"durationFrames": {"before": 100, "after": 90}}
+    )
+    observation["differenceCount"] = 1
+    case["observation_path"].write_text(json.dumps(observation))
+    target = tmp_path / "first.json"
+    kwargs = dict(
+        baseline_output=case["output"],
+        observation=case["observation_path"],
+        script=case["script"],
+        dependencies=case["dependencies"],
+        bridge=_bridge(case),
+        inbound=True,
+    )
+    preview = cli.compare_offline(**kwargs, answers={row["rowId"]: "Defer"})
+    assert not preview["inboundReview"]["cards"][0]["carriedOver"]
+    assert not _run(case)["inboundReview"]["cards"][0]["carriedOver"]
+    cli.compare_offline(
+        **kwargs, answers={row["rowId"]: "Defer"}, reconciled_script=target
+    )
+    assert target.read_bytes() == case["script"].read_bytes()
+
+    case["observation_path"].write_text(json.dumps(case["observation"]))
+    assert not _run(case)["inboundReview"]["cards"]
+    item["changes"]["durationFrames"]["after"] = 80
+    case["observation_path"].write_text(json.dumps(observation))
+    card = _run(case)["inboundReview"]["cards"][0]
+    assert card["badge"] == "Deferred last review"
+    assert card["decision"] == "Undecided"
+
+    keep = {row["rowId"]: "Keep current script"}
+    with pytest.raises(FileExistsError):
+        cli.compare_offline(**kwargs, answers=keep, reconciled_script=target)
+    assert _run(case)["inboundReview"]["cards"][0]["carriedOver"]
+    cli.compare_offline(
+        **kwargs, answers=keep, reconciled_script=tmp_path / "next.json"
+    )
+    assert not _run(case)["inboundReview"]["cards"][0]["carriedOver"]

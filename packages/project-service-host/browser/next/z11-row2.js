@@ -7,7 +7,7 @@ import { row2Bindings, row2OmittedBadges, row2State, row2Tab } from "./z11-row2-
 
 const templates = new Map([
   ["default", editor], ["role-producer", producer], ["role-viewer", viewer],
-  ["stash", stash], ["comments", comments],
+  ["stash", stash], ["comments", comments], ["viewer-comments", viewer],
 ]);
 const tabMarkers = { "data-foot-btn": "library", "data-stash-btn": "stash", "data-cmt-view-btn": "comments" };
 
@@ -26,9 +26,10 @@ export function renderRow2(document, viewport, state, counts) {
   for (const button of root.querySelectorAll("button")) {
     const tab = Object.keys(tabMarkers).find((marker) => button.hasAttribute(marker));
     // Viewer panels follow the real role only (row2Selected), so a Viewer's tabs wait.
-    if (tab && tabMarkers[tab] !== open && selected !== "role-viewer") button.setAttribute("data-z11-tab", tabMarkers[tab]);
+    if (tab && tabMarkers[tab] !== open && selected !== "role-viewer" && (selected !== "viewer-comments" || tabMarkers[tab] === "library")) button.setAttribute("data-z11-tab", tabMarkers[tab]);
     else if (!button.hasAttribute("data-r32hist-btn")) button.setAttribute("data-z11-unwired", "");
   }
+  if (selected === "viewer-comments") root.setAttribute("data-z11-viewer-comments", "");
   return root;
 }
 

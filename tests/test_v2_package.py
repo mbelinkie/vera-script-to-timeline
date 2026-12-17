@@ -15,6 +15,7 @@ from typing import Any
 import opentimelineio as otio  # type: ignore[import-untyped]
 import pytest
 from issue177_package_fixture import (
+    PackageCase,
     _append_report_event,
     _refresh_document_closure,
     _stable_id,
@@ -3369,3 +3370,49 @@ def test_presenter_crop_survives_manifest_and_delivery_projection() -> None:
             manifest, "timeline-manifest-v2", "timeline manifest v2"
         )
     assert not workflow_v2._picture_supported("placeholder", treatment, "still")
+
+
+def _trimmed_narration_case(tmp_path: Path, start: int, end: int) -> PackageCase:
+    case = make_package_case(tmp_path, scenario="still-credit")
+    manifest = json.loads(case.manifest_path.read_text())
+    report = json.loads(case.report_path.read_text())
+    event = next(e for e in manifest["events"] if e["kind"] == "narration")
+    event["sourceRange"] = {"startFrame": start, "endFrame": end}
+    event["recordRange"]["endFrame"] = 84
+    result = next(r for r in report["eventResults"] if r["eventId"] == event["eventId"])
+    result["recordRange"] = event["recordRange"]
+    report["manifest"]["contentHash"] = _compiler_hash(manifest)
+    case.manifest_path.write_bytes(canonical_json_bytes(manifest))
+    case.report_path.write_bytes(canonical_json_bytes(report))
+
+    return case
+
+
+@pytest.mark.parametrize(
+    "start,end,message",
+    [
+        (13, 97, "exceeds its verified audio asset"),
+        (12, 95, "duration differs from record"),
+    ],
+)
+def test_invalid_narration_trim_rejected(
+    tmp_path: Path, start: int, end: int, message: str
+) -> None:
+    case = _trimmed_narration_case(tmp_path, start, end)
+    with pytest.raises(V2PackageError, match=message):
+        case.build()
+
+
+def test_narration_head_trim_survives_otio_build(tmp_path: Path) -> None:
+    case = _trimmed_narration_case(tmp_path, 12, 96)
+    built = case.build()
+    root = case.project_root / BUILD_DIRECTORY / built.build_id
+    timeline = otio.adapters.read_from_file(str(root / OTIO_FILENAME))
+    clip = next(
+        c
+        for c in timeline.find_clips()
+        if c.metadata["vera"]["event_kind"] == "narration"
+    )
+    assert clip.source_range.start_time.to_frames() == 12
+    assert clip.source_range.duration.to_frames() == 84
+    verify_v2_package(case.project_root)

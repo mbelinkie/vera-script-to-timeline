@@ -753,6 +753,70 @@ async function writeTimedEvents(writer, seed, research, people, clock, rowsByKey
   return made;
 }
 
+// Two real immutable checkpoints, with the actual synthetic members as authors.
+export async function seedHistoryCheckpoints(session, projectId, people, fetchRequest = fetch) {
+  const project = "/authoring/projects/" + projectId;
+  const base = session.origin + "/v1/projects/" + projectId + "/checkpoints";
+  const head = await session.request(project + "/document");
+  invariant(head.revision >= 2, "History checkpoint seed needs two saved predecessors");
+  const post = async (actor, suffix, body) => {
+    const response = await fetchRequest(base + suffix, { method: "POST",
+      headers: { Authorization: actor.bearer, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    invariant(response.status === 201, "checkpoint seed POST failed (" + response.status + ")");
+    return await response.json();
+  };
+  const ids = [seedId("history-checkpoint-a", projectId), seedId("history-checkpoint-b", projectId)].sort().reverse();
+  const create = async (actor, index, name) => {
+    const sourceRevision = head.revision - index - 1;
+    const source = await session.request(project + "/history/" + sourceRevision);
+    const checkpointId = ids[index];
+    const created = await post(actor, "", { checkpointId, name, sourceRevision,
+      clientMutationId: seedId("history-checkpoint-create", projectId, checkpointId) });
+    invariant(created.checkpointId === checkpointId && created.projectId === projectId &&
+      created.sourceRevision === sourceRevision && created.sourceDigest === source.digest &&
+      source.attribution.digest === source.digest && created.duplicateDelivery === false &&
+      JSON.stringify(created.document) === JSON.stringify(source.document) &&
+      created.documentId === head.document.id && created.createdBy === actor.actorId &&
+      created.name === name && created.approval === null, "invalid checkpoint creation receipt");
+    return created;
+  };
+  // Create the pending cut last so it sorts first by timestamp or by ID on a tie.
+  const approved = await create(people.dana, 1, "Approved review cut");
+  const pending = await create(people.jonah, 0, "Cut for Dana");
+  // The canonical people are Editors. Dana must actually be Producer to approve;
+  // temporarily grant this synthetic account the role and restore the inventory.
+  const memberPath = project + "/members/" + people.dana.actorId;
+  const roster = await session.request(project + "/members");
+  invariant(roster.members.find(member => member.actorId === people.dana.actorId)?.role === MEMBER_ROLE,
+    "unexpected Dana fixture role");
+  await session.request(memberPath, "PATCH", { role: "producer" });
+  try {
+    const receipt = await post(people.dana, "/" + approved.checkpointId + "/approve", {
+      clientMutationId: seedId("history-checkpoint-approve", projectId, approved.checkpointId),
+    });
+    invariant(receipt.projectId === projectId && receipt.checkpointId === approved.checkpointId &&
+      receipt.approvedBy === people.dana.actorId && receipt.duplicateDelivery === false, "invalid approval receipt");
+  } finally {
+    await session.request(memberPath, "PATCH", { role: MEMBER_ROLE });
+  }
+  const restoredRoster = await session.request(project + "/members");
+  invariant(restoredRoster.members.find(member => member.actorId === people.dana.actorId)?.role === MEMBER_ROLE,
+    "Dana fixture role was not restored");
+  const list = await session.request(project + "/checkpoints?limit=20");
+  invariant(list.projectId === projectId && list.nextBeforeCheckpointId === null && list.checkpoints.length === 2,
+    "expected two saved checkpoints");
+  for (const [index, row] of list.checkpoints.entries()) {
+    const original = [pending, approved][index];
+    invariant(row.checkpointId === original.checkpointId && row.sourceDigest === original.sourceDigest &&
+      row.sourceRevision === original.sourceRevision && row.createdBy === original.createdBy &&
+      (index === 0 ? row.approval === null : row.approval?.approvedBy === people.dana.actorId), "checkpoint readback mismatch");
+  }
+  const after = await session.request(project + "/document");
+  invariant(JSON.stringify(after) === JSON.stringify(head), "checkpoint seed changed saved head");
+  return list.checkpoints.map(({ checkpointId, sourceRevision, sourceDigest, createdBy, approval }) =>
+    ({ checkpointId, sourceRevision, sourceDigest, createdBy, approval }));
+}
+
 export async function startHost(env = {}) {
   // The people's bearers come back through a private 0600 file, never through stdout.
   const secrets = env.VERA_FIDELITY_PEOPLE ? await mkdtemp(path.join(os.tmpdir(), "vera-df03-people-")) : null;
@@ -900,7 +964,8 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
     }
     host = argv.includes("--start-host")
       ? await startHost({ VERA_FIDELITY_PEOPLE: Object.keys(seed.people.members).join(","),
-        ...(timedRun ? { VERA_FIDELITY_CLOCK: "1" } : {}), ...(wantViewer ? { VERA_FIDELITY_VIEWER: "1" } : {}), ...mediaEnv,
+        ...(timedRun ? { VERA_FIDELITY_CLOCK: "1", VERA_FIDELITY_HISTORY_PROJECT: projectId,
+          VERA_FIDELITY_HISTORY_NAMES: JSON.stringify({ ...seed.people.members, owner: seed.people.signedIn.name }) } : {}), ...(wantViewer ? { VERA_FIDELITY_VIEWER: "1" } : {}), ...mediaEnv,
         ...(researchUrl ? { VERA_RESEARCH_URL: researchUrl, VERA_RESEARCH_BEARER: researchBearer("alex") } : {}) })
       : null;
     const origin = host?.origin ?? option(argv, "--origin");
@@ -963,7 +1028,9 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
       if (clock) await clock("now");
       if (variant === "quote-gazette") await placeGazetteVariant(writer, library);
     }
+    const historyCheckpoints = timed ? await seedHistoryCheckpoints(session, projectId, host.people) : null;
     const report = {
+      ...(historyCheckpoints ? { historyCheckpoints } : {}),
       origin, projectId, revision: writer.revision, commands: writer.commands,
       ...(variant === "default" ? {} : { quoteVariant: variant }),
       rows: Object.fromEntries(script.created.map((entry) => [entry.key, entry.rowId])),

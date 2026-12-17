@@ -2,6 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import region, { mountZ62 } from "../../packages/project-service-host/browser/next/97-z62-history.region.js";
+import { authorColor, localShortTime } from "../../packages/project-service-host/browser/next/author-presentation.js";
+import { presenceModel } from "../../packages/project-service-host/browser/next/z10-presence.js";
 import { mountHistory, renderHistory } from "../../packages/project-service-host/browser/next/z62-history.js";
 
 const projectId = "12345678-1234-1234-1234-123456789abc";
@@ -16,7 +18,7 @@ const unavailable = { status: "unavailable", revisions: [], reason: "private dia
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { resolve, promise }; };
 
 class Element {
-  constructor(tag, document) { this.document = document; this.tag = tag; this.attrs = {}; this.children = []; this.events = []; this.activations = 0; }
+  constructor(tag, document) { this.document = document; this.tag = tag; this.attrs = {}; this.style = {}; this.children = []; this.events = []; this.activations = 0; }
   setAttribute(key, value) { this.attrs[key] = String(value); }
   getAttribute(key) { return this.attrs[key] ?? null; }
   hasAttribute(key) { return Object.hasOwn(this.attrs, key); }
@@ -78,6 +80,28 @@ test("the region is gated before lazy import; only the exact History selection o
   assert.equal(mountZ62(f.ctx, () => assert.fail("no saved project")), undefined);
 });
 
+test("history presentation uses names, local short times and saved change summaries", () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const f = fixture();
+    const result = { ...available, revisions: [
+      { ...available.revisions[0], actorDisplayName: "Mira" },
+      { ...available.revisions[1], actorDisplayName: "Dana", changeSummary: "Updated script title" },
+    ] };
+    const root = renderHistory(f.ctx.document, viewport, saved, result);
+    const time = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+      .format(new Date(result.revisions[0].createdAt));
+    assert.ok(root.textContent.includes("Current: revision 4 · Mira · " + time));
+    assert.match(root.textContent, /Revision 3 · Dana · \d{2}:\d{2}/);
+    assert.match(root.textContent, /Updated script title/);
+    assert.doesNotMatch(root.textContent, /saved-actor|other-actor|2026-12-01T/);
+    const bars = root.querySelectorAll("[data-z62-revision]").map(node => node.style.borderLeftColor);
+    assert.notEqual(bars[0], bars[1]);
+    assert.equal(bars[0], authorColor("saved-actor"));
+    const presence = presenceModel({ actorId: "self", roster: [{ actorId: "saved-actor" }], presence: [] }, new Map());
+    assert.equal(bars[0], presence.color);
+  }
+});
+
 test("both variants bind only real saved revisions and inert checkpoint controls", () => {
   for (const viewport of ["1280x800", "1024x768"]) {
     const f = fixture();
@@ -93,9 +117,9 @@ test("both variants bind only real saved revisions and inert checkpoint controls
       assert.equal(root.querySelectorAll("form").length, 0);
       if (result === available) assert.match(root.textContent, /<Real checkpoint>/);
       if (result === available) {
-        assert.match(root.textContent, /Revision 4 · saved-actor · 2026-12-01T00:00:00Z/);
+        assert.match(root.textContent, /Revision 4 · Unknown author · \d{2}:\d{2}/);
         assert.match(root.textContent, /Restored from revision 2/);
-        assert.match(root.textContent, /other-actor/);
+        assert.doesNotMatch(root.textContent, /saved-actor|other-actor|real-actor|2026-12-01T/);
       } else if (result === unavailable) {
         assert.match(root.textContent, /History unavailable in this session/);
         assert.doesNotMatch(root.textContent, /private diagnostic|saved-actor/);
@@ -251,7 +275,7 @@ function writerFixture(f) {
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
 const activate = (node, event = "click") => node.events.find(([name]) => name === event)[1]();
-const newer = revision => ({ ...available, revisions: [{ ...available.revisions[0], revision, actorId: "new-actor-" + revision }] });
+const newer = revision => ({ ...available, revisions: [{ ...available.revisions[0], revision, actorId: "new-actor-" + revision, actorDisplayName: "Test Author " + revision }] });
 const openWith = (f, read) => mountZ62(f.ctx, async () => ({ mountHistory: (...args) => mountHistory(...args, read) }));
 
 test("acknowledged saves preserve visible History and script focus; superseded reads cannot publish", async () => {
@@ -274,7 +298,7 @@ test("acknowledged saves preserve visible History and script focus; superseded r
   f.root().scrollTop = 123;
   change({ save: "saving", document: { ...saved.head.document, title: "Optimistic edit" } });
   assert.equal(f.root().attrs["data-z62-history"], "stale");
-  assert.match(f.root().textContent, /Last verified: Revision 4/);
+  assert.match(f.root().textContent, /Last verified: revision 4/);
   assert.match(f.root().textContent, /Waiting for an acknowledged script save/);
   assert.equal(f.root().querySelector("[data-r32cp-save]").attrs.disabled, "");
   assert.equal(f.root().querySelector("[data-r32cp-compare]").attrs.disabled, "");
@@ -297,11 +321,11 @@ test("acknowledged saves preserve visible History and script focus; superseded r
   reads[2].held.resolve(newer(6));
   await settle();
   assert.equal(f.root().attrs["data-z62-history"], "available");
-  assert.match(f.root().textContent, /Current: Revision 6/);
+  assert.match(f.root().textContent, /Current: revision 6 · Test Author 6/);
   assert.equal(f.root().querySelector("[data-r32cp-save]").attrs.disabled, undefined);
   reads[1].held.resolve(newer(5));
   await settle();
-  assert.doesNotMatch(f.root().textContent, /new-actor-5/);
+  assert.doesNotMatch(f.root().textContent, /Test Author 5/);
   assert.equal(f.root().scrollTop, 123);
   assert.equal(f.ctx.document.activeElement, script);
   change({ save: "saved" });
@@ -323,7 +347,7 @@ test("a cancelled initial read restarts even at the same acknowledged head; deni
   await settle();
   reads[0].held.resolve(newer(99));
   await ready;
-  assert.doesNotMatch(f.root().textContent, /new-actor-99/);
+  assert.doesNotMatch(f.root().textContent, /Test Author 99/);
   change({ revision: 5, digest: "sha256:" + "c".repeat(64), save: "saved" });
   assert.equal(f.root().attrs["data-z62-history"], "stale");
   reads[2].held.resolve(unavailable);
@@ -352,8 +376,8 @@ test("invalid settled head drops protected rows; closing during refresh ignores 
   await openWith(f, async () => newer(5));
   held.resolve(newer(99));
   await settle();
-  assert.match(f.root().textContent, /new-actor-5/);
-  assert.doesNotMatch(f.root().textContent, /new-actor-99/);
+  assert.match(f.root().textContent, /Test Author 5/);
+  assert.doesNotMatch(f.root().textContent, /Test Author 99/);
   assert.equal(f.ctx.frame.querySelectorAll("[data-z62-history]").length, 1);
   f.dispose();
 });
@@ -643,4 +667,33 @@ test("paging is aborted while a writer saves; late results cannot replace the ac
   assert.equal(f.ctx.document.activeElement, script);
   assert.equal(next.revisions[0].revision, 125);
   f.dispose();
+});
+
+test("local short clock, long and unsafe names, checkpoint approval and stable repeat author", () => {
+  assert.equal(localShortTime("2026-12-16T05:05:00Z", "America/New_York"), "00:05");
+  assert.equal(localShortTime("2026-12-16T16:20:00Z", "America/New_York"), "11:20");
+  assert.equal(localShortTime("2026-12-16T16:20:00Z", "Asia/Tokyo"), "01:20");
+  const longName = "A".repeat(100);
+  const f = fixture();
+  const result = { ...available, revisions: [
+    { ...available.revisions[0], actorDisplayName: longName },
+    { ...available.revisions[1], actorDisplayName: "person@example.com" },
+    { ...available.revisions[0], revision: 2, actorDisplayName: "Mira" },
+  ], checkpoints: [
+    { ...available.checkpoints[0], createdByDisplayName: "Jonah", approval: null },
+    { ...available.checkpoints[0], checkpointId: "second", createdByDisplayName: "Dana",
+      approval: { approvedBy: "opaque-dana", approvedAt: "2026-12-01T00:00:00Z" }, approvedByDisplayName: "Dana" },
+  ] };
+  const root = renderHistory(f.ctx.document, "1280x800", saved, result);
+  assert.match(root.textContent, new RegExp(longName));
+  assert.match(root.textContent, /Unknown author/);
+  assert.doesNotMatch(root.textContent, /person@example.com|opaque-dana|2026-12-01T/);
+  assert.match(root.textContent, /Approved by Dana/);
+  assert.match(root.textContent, /Not approved/);
+  const bars = root.querySelectorAll("[data-z62-revision]").map(node => node.style.borderLeftColor);
+  assert.equal(bars[0], bars[2]);
+  assert.notEqual(bars[0], bars[1]);
+  assert.equal(root.querySelectorAll('[data-z62-approved="true"]').length, 1);
+  const empty = renderHistory(f.ctx.document, "1280x800", saved, { ...available, checkpoints: [] });
+  assert.equal(empty.querySelector("[data-z62-checkpoint-empty]").textContent, "No named checkpoints.");
 });

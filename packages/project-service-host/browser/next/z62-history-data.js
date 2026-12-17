@@ -7,6 +7,14 @@ const revisionNumber = value => Number.isSafeInteger(value) && value >= 0;
 const matches = (pattern, value) => typeof value === "string" && pattern.test(value);
 const nonempty = value => typeof value === "string" && value.trim().length > 0;
 
+// Presentation values never replace the immutable actor/receipt fields.
+const presentationText = (value, max) => typeof value === "string" && value.trim() &&
+  value.length <= max && !/[\p{Cc}\p{Cf}]/u.test(value) ? value.trim() : undefined;
+const displayName = (value, actor) => {
+  const name = presentationText(value, 100);
+  return name && name !== actor && !/@|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/iu.test(name) ? name : undefined;
+};
+
 export function currentProjectId(saved) {
   const projectId = saved?.project?.projectId;
   const head = saved?.head;
@@ -58,7 +66,11 @@ export function projectHistoryPage(body, saved, beforeRevision = null) {
         origin.sourceDigest !== item.digest)) {
       return unavailable("Invalid restore attribution");
     }
+    const actorDisplayName = displayName(item.actorDisplayName, item.actorId);
+    const changeSummary = presentationText(item.changeSummary, 160);
     revisions.push({
+      ...(actorDisplayName ? { actorDisplayName } : {}),
+      ...(changeSummary ? { changeSummary } : {}),
       revision: item.revision, actorId: item.actorId, createdAt: item.createdAt,
       digest: item.digest, expectedRevision: item.expectedRevision, clientMutationId: item.clientMutationId,
       restoreOrigin: origin === null ? null : {
@@ -116,7 +128,11 @@ export function projectCheckpointPage(body, saved, revisions = [], beforeCheckpo
       }
     }
     seen.add(item.checkpointId);
+    const createdByDisplayName = displayName(item.createdByDisplayName, item.createdBy);
+    const approvedByDisplayName = item.approval && displayName(item.approvedByDisplayName, item.approval.approvedBy);
     checkpoints.push({
+      ...(createdByDisplayName ? { createdByDisplayName } : {}),
+      ...(approvedByDisplayName ? { approvedByDisplayName } : {}),
       projectId, checkpointId: item.checkpointId, documentId: item.documentId,
       name: item.name, sourceRevision: item.sourceRevision, sourceDigest: item.sourceDigest,
       createdBy: item.createdBy, createdAt: item.createdAt,

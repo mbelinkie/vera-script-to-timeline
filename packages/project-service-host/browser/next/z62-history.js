@@ -1,13 +1,15 @@
 import { instantiate } from "./z62-history.generated.js";
 import { instantiate as checkpointLabel } from "./z62-checkpoint-label.generated.js";
 import { instantiate as checkpointControls } from "./z62-checkpoint-controls.generated.js";
+import { authorColor, displayAuthor, localShortTime } from "./author-presentation.js";
 import { acknowledgedHistoryBasis, readHistory, readHistoryContinuation } from "./z62-history-data.js";
 import { comparisonBasis, savedBasis, compareSaved, createCheckpointSession, createRestoreSession } from "./z62-history-actions.js";
 
 const sessions = new WeakMap();
 
 const unavailable = { status: "unavailable", revisions: [], checkpoints: [] };
-const attribution = row => "Revision " + row.revision + " · " + row.actorId + " · " + row.createdAt;
+const attribution = (row, current = false) => (current ? "revision " : "Revision ") + row.revision +
+  " · " + displayAuthor(row.actorDisplayName, row.actorId) + " · " + localShortTime(row.createdAt);
 
 export function renderHistory(document, viewport, saved, result, view = {}) {
   const available = result.status === "available";
@@ -16,7 +18,7 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
     "0:id": "r32-history", "0:aria-label": "History", "0:data-r32hist": "1",
     "0.0.0.0:text": "History", "0.0.1:data-r32hist-close": "1", "0.0.1.0:text": "Close",
     "0.1:data-r32head": "1",
-    "0.1.0.0:text": (view.updating && available ? "Last verified: " : "Current: ") + (head ? attribution(head) : "revision " + saved.head.revision),
+    "0.1.0.0:text": (view.updating && available ? "Last verified: " : "Current: ") + (head ? attribution(head, true) : "revision " + saved.head.revision),
     "0.3.0:text": "Checkpoints", "0.4:data-r32cp": "",
     "0.4.3.0:data-r32cp-compare": "", "0.4.3.0.0:text": "Compare with now",
     "0.4.3.1:data-r32cp-restore": "", "0.4.3.1.0:text": "Restore…",
@@ -39,7 +41,9 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
   };
   const root = part("0", true);
   root.setAttribute("data-z62-history", view.updating ? (available ? "stale" : "loading") : result.status);
-  root.append(part("0.0"), part("0.1"));
+  const currentLine = part("0.1");
+  currentLine.setAttribute("title", values["0.1.0.0:text"]);
+  root.append(part("0.0"), currentLine);
   if (view.updating) root.append(status(view.waiting
     ? "Waiting for an acknowledged script save." : "Loading saved History…"));
   // The generator refuses forms and their CSS. The locked checkpoint card
@@ -63,18 +67,23 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
   if (view.error) root.append(status(view.error));
   root.append(part("0.3"));
   const checkpoints = available ? result.checkpoints ?? [] : [];
-  if (available && !checkpoints.length) root.append(status("No named checkpoints."));
+  if (available && !checkpoints.length) {
+    const empty = status("No named checkpoints.");
+    empty.setAttribute("data-z62-checkpoint-empty", "");
+    root.append(empty);
+  }
   for (const row of checkpoints) {
     const card = part("0.4", false, {
       ...values,
       "0.4:data-r32cp": row.checkpointId,
       "0.4.0.0.0:text": row.name,
-      "0.4.1.0.0:text": "Revision " + row.sourceRevision + " · " + row.createdBy + " · " + row.createdAt,
+      "0.4.1.0.0:text": "Revision " + row.sourceRevision + " · " + displayAuthor(row.createdByDisplayName, row.createdBy) + " · " + localShortTime(row.createdAt),
       "0.4.2.0.0:text": row.approval
-        ? "Approved by " + row.approval.approvedBy + " · " + row.approval.approvedAt : "Not approved",
+        ? "Approved by " + displayAuthor(row.approvedByDisplayName, row.approval.approvedBy) : "Not approved",
       "0.4.3.0:data-r32cp-compare": row.checkpointId,
       "0.4.3.1:data-r32cp-restore": row.checkpointId,
     });
+    card.setAttribute("data-z62-approved", String(!!row.approval));
     root.append(card);
   }
   if (view.comparison) {
@@ -130,9 +139,11 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
     const item = part("0.7.0", false, {
       "0.7.0.0.0.0:text": attribution(row),
       "0.7.0.1.0.0:text": row.restoreOrigin
-        ? "Restored from revision " + row.restoreOrigin.sourceRevision : "Saved revision",
+        ? "Restored from revision " + row.restoreOrigin.sourceRevision : row.changeSummary || "Saved revision",
     });
     item.setAttribute("data-z62-revision", String(row.revision));
+    item.style.borderLeftColor = authorColor(row.actorId);
+    item.querySelector('[data-df-node="0.7.0.0"]').setAttribute("title", attribution(row));
     list.append(item);
   }
   root.append(list);

@@ -14,7 +14,21 @@ const historyPath = url => /\/authoring\/projects\/[^/]+\/(?:history|checkpoints
 const hash = /^sha256:[0-9a-f]{64}$/u;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const isRevision = n => Number.isSafeInteger(n) && n >= 0;
-const attributed = r => "Revision " + r.revision + " · " + r.actorId + " · " + r.createdAt;
+// Browser seed contexts use America/New_York. Independently construct the
+// clock from the response instant, not the product's formatting helper.
+const clock = instant => new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(instant));
+const name = (value, id) => typeof value === "string" && value.trim() && value.length <= 100 &&
+  value.trim() !== id && !/[@\p{Cc}\p{Cf}]|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/iu.test(value)
+  ? value.trim() : "Unknown author";
+const attributed = r => "Revision " + r.revision + " · " + name(r.actorDisplayName, r.actorId) + " · " + clock(r.createdAt);
+const expectedBar = actorId => {
+  let hash = 2166136261;
+  for (let i = 0; i < actorId.length; i++) hash = Math.imul(hash ^ actorId.charCodeAt(i), 16777619);
+  return ["rgb(196, 155, 80)", "rgb(169, 139, 208)", "rgb(111, 155, 209)"][(hash >>> 0) % 3];
+};
+const summary = row => typeof row.changeSummary === "string" && row.changeSummary.trim() &&
+  row.changeSummary.length <= 160 && !/[\p{Cc}\p{Cf}]/u.test(row.changeSummary) ? row.changeSummary.trim() : "Saved revision";
 
 // Independent oracle from the real HTTP response, never the product reader or
 // renderer. Reject partial/malformed receipts without inventing sample records.
@@ -51,8 +65,8 @@ export async function historyOracle(responses, url, saved) {
             !isRevision(restore.sourceRevision) || restore.sourceRevision >= row.revision ||
             restore.sourceDigest !== row.digest) return unavailable("Invalid restore attribution");
       }
-      rows.push({ revision: String(row.revision), text: attributed(row),
-        detail: row.restoreOrigin ? "Restored from revision " + row.restoreOrigin.sourceRevision : "Saved revision" });
+      rows.push({ revision: String(row.revision), text: attributed(row), bar: expectedBar(row.actorId),
+        detail: row.restoreOrigin ? "Restored from revision " + row.restoreOrigin.sourceRevision : summary(row) });
       expectedRevision--;
     }
     if (body.nextBeforeRevision !== null && (body.revisions.length !== 20 ||
@@ -68,10 +82,10 @@ export async function historyOracle(responses, url, saved) {
 }
 
 // Separate independent checkpoint oracle: summaries have page-level project identity.
-export async function checkpointOracle(responses, url, saved) {
+export async function checkpointOracle(responses, url, saved, seededReceipts) {
   const matches = responses.filter(res => new URL(res.url).pathname.endsWith("/checkpoints"));
   assert.ok(matches.length >= 1 && matches.length <= 5, "one actual checkpoint response per bounded page");
-  const rows = [];
+  const rows = [], receipts = [];
   let cursor = null;
   let previous = null;
   const seen = new Set();
@@ -98,9 +112,17 @@ export async function checkpointOracle(responses, url, saved) {
       assert.equal(row.documentId, saved.document.id);
       assert.ok(isRevision(row.sourceRevision) && row.sourceRevision <= saved.revision);
       assert.match(row.sourceDigest, hash);
+      assert.ok(typeof row.createdBy === "string" && row.createdBy.trim());
+      assert.ok(Number.isFinite(Date.parse(row.createdAt)));
+      if (row.approval !== null) {
+        assert.ok(typeof row.approval?.approvedBy === "string" && row.approval.approvedBy.trim());
+        assert.ok(Number.isFinite(Date.parse(row.approval.approvedAt)));
+      }
+      const { checkpointId, sourceRevision, sourceDigest, createdBy, approval } = row;
+      receipts.push({ checkpointId, sourceRevision, sourceDigest, createdBy, approval });
       rows.push({ id: row.checkpointId, name: row.name,
-        attribution: "Revision " + row.sourceRevision + " · " + row.createdBy + " · " + row.createdAt,
-        approval: row.approval ? "Approved by " + row.approval.approvedBy + " · " + row.approval.approvedAt : "Not approved" });
+        attribution: "Revision " + row.sourceRevision + " · " + name(row.createdByDisplayName, row.createdBy) + " · " + clock(row.createdAt),
+        approval: row.approval ? "Approved by " + name(row.approvedByDisplayName, row.approval.approvedBy) : "Not approved" });
     }
     if (body.nextBeforeCheckpointId !== null) {
       assert.equal(body.checkpoints.length, 20);
@@ -110,7 +132,19 @@ export async function checkpointOracle(responses, url, saved) {
     if (cursor === null) assert.equal(index, matches.length - 1);
   }
   assert.ok(cursor === null || matches.length === 5, "all bounded checkpoint continuation pages were read");
+  if (seededReceipts !== undefined) assert.deepEqual(receipts, seededReceipts, "actual checkpoint list matches immutable seed receipts");
   return { rows, nextBeforeCheckpointId: cursor };
+}
+
+export function verifySeedCheckpoints(rows) {
+  assert.equal(rows.length, 2, "two real checkpoint receipts in the canonical seed");
+  assert.equal(rows[0].name, "Cut for Dana");
+  assert.equal(rows[0].approval, "Not approved");
+  assert.match(rows[0].attribution, /^Revision \d+ · Jonah Reyes · \d{2}:\d{2}$/u);
+  assert.equal(rows[1].name, "Approved review cut");
+  assert.equal(rows[1].approval, "Approved by Dana Pell");
+  assert.match(rows[1].attribution, /^Revision \d+ · Dana Pell · \d{2}:\d{2}$/u);
+  assert.notEqual(rows[0].id, rows[1].id);
 }
 
 async function ready(next, frame, saved) {
@@ -142,11 +176,12 @@ async function verify(next, viewport, saved, expected, writable) {
   assert.equal(await root.locator("[data-r32revs]").count(), 1);
   assert.deepEqual(await root.locator("[data-z62-revision]").evaluateAll(rows => rows.map(row => ({
     revision: row.getAttribute("data-z62-revision"),
+    bar: row.ownerDocument.defaultView.getComputedStyle(row).borderLeftColor,
     text: row.querySelector('[data-df-node="0.7.0.0.0"]').textContent,
     detail: row.querySelector('[data-df-node="0.7.0.1.0"]').textContent,
   }))), expected.rows);
   assert.equal(await root.locator("[data-r32head]").textContent(),
-    "Current: " + (expected.rows[0]?.text ?? "revision " + saved.revision));
+    "Current: " + (expected.rows[0]?.text.replace(/^Revision /u, "revision ") ?? "revision " + saved.revision));
   const statuses = [];
   if (expected.status === "available" && !expected.checkpoints.length) statuses.push("No named checkpoints.");
   if (expected.status === "unavailable") statuses.push("History unavailable in this session.");
@@ -546,9 +581,17 @@ export default {
       assert.deepEqual(requests.slice(start).filter(req => historyPath(req.url)),
         actualResponses.map(res => ({ method: "GET", url: res.url })), "only the real ordered History reads");
       const expected = await historyOracle(actualResponses, historyURL, saved);
-      const checkpoints = expected.status === "available" ? await checkpointOracle(actualResponses, checkpointURL, saved) : { rows: [] };
+      const checkpoints = expected.status === "available" ? await checkpointOracle(actualResponses, checkpointURL, saved, ctx.report.historyCheckpoints) : { rows: [] };
       expected.checkpoints = checkpoints.rows;
       expected.nextBeforeCheckpointId = checkpoints.nextBeforeCheckpointId;
+      if (expected.status === "available") {
+        assert.equal(ctx.report.historyCheckpoints?.length, 2, "seed creation receipts");
+        verifySeedCheckpoints(expected.checkpoints);
+        assert.ok(expected.rows.some(row => row.detail !== "Saved revision"), "real revision summaries");
+        assert.ok(expected.rows.some(row => row.text.includes(" · Alex Rivera · ")), "real owner attribution");
+        assert.ok(expected.rows.some(row => / · (Mira Okafor|Jonah Reyes|Dana Pell|Wren Alvarez) · /u.test(row.text)),
+          "real collaborator attribution");
+      }
       console.log("Z62 real history evidence:", JSON.stringify({ viewport, status: expected.status,
         reason: expected.reason ?? null, revisions: expected.rows.length }));
       const writable = await next.evaluate(async () => (await import("/next/app.js")).currentEdits()?.writable === true);

@@ -1,4 +1,4 @@
-/* global structuredClone, URLSearchParams, setImmediate, Response */
+/* global structuredClone, URLSearchParams, setImmediate, Response, Event, EventTarget */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { activeCommentCount, libraryCount, row2Bindings, row2Counts, row2OmittedBadges, row2Selected, row2State, row2States, row2Tab, savedStashCount, sidebarPanel, tabAddress, historyAddress } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
@@ -262,12 +262,20 @@ test("Z11 panel selection cannot override the real role or select a hidden panel
       assert.equal(row2Selected(role, value), library, `${role}: ${value}`);
     }
     for (const panel of ["stash", "comments"]) {
-      assert.equal(row2Selected(role, panel), ["producer", "editor"].includes(role) ? panel : library);
+      const expected = ["producer", "editor"].includes(role) ? panel : role === "viewer" && panel === "comments" ? "viewer-comments" : library;
+      assert.equal(row2Selected(role, panel), expected);
     }
   }
 });
 
-test("Z11 Stash and Comments pre-read only the count route; the actual Viewer keeps Library visible", async () => {
+test("Z11 a Viewer can open Comments but never the Stash", () => {
+  assert.equal(row2Selected("viewer", "comments"), "viewer-comments");
+  assert.equal(row2Tab(row2Selected("viewer", "comments")), "comments");
+  assert.equal(row2Selected("viewer", "stash"), "role-viewer");
+  assert.equal(row2Selected("producer", "viewer-comments"), "role-producer");
+});
+
+test("Z11 Stash and Comments pre-read only the count route; Viewer defaults to Library but can open Comments", async () => {
   const makeSaved = (role = "producer") => ({
     project: { projectId: "00000000-0000-4000-8000-000000000005" },
     head: { document: { ...base, projectId: "00000000-0000-4000-8000-000000000005" } },
@@ -295,7 +303,14 @@ test("Z11 Stash and Comments pre-read only the count route; the actual Viewer ke
     assert.deepEqual(row2Counts(savedProject, null, savedProject.libraryBadgeCounts).library, { quotes: 0, clips: 0 });
   }
 
-  for (const [role, state] of [["producer", null], ["viewer", "stash"], ["viewer", "comments"]]) {
+  const viewer = makeSaved("viewer");
+  const viewerPaths = [];
+  await row2Region.read({savedProject:viewer,params:new URLSearchParams("panel=comments")},async path=>{
+    viewerPaths.push(path); return Response.json({quotes:1,clips:2});
+  });
+  assert.deepEqual(viewerPaths,["/authoring/research/00000000-0000-4000-8000-000000000005/library-counts"]);
+  assert.deepEqual(viewer.libraryBadgeCounts,{quotes:1,clips:2});
+  for (const [role, state] of [["producer", null], ["viewer", "stash"], ["viewer", null]]) {
     const savedProject = makeSaved(role);
     const paths = [];
     await row2Region.read({ savedProject, params: new URLSearchParams(state ? `panel=${state}` : "") }, async path => {
@@ -328,8 +343,9 @@ test("Z11 hidden mount consumes the count projection without fetching quotes and
     head: { document: { ...base, projectId: "00000000-0000-4000-8000-000000000005" } },
     headerContext: { role: "producer" }, libraryBadgeCounts: { quotes: 0, clips: 0 },
   };
+  const frame = new EventTarget();
   let restoreLocked = false;
-  const result = row2Region.mount({ savedProject, document, compact, edits: { state: () => ({ restoreLocked }) }, params: new URLSearchParams("panel=stash"),
+  const result = row2Region.mount({ savedProject, document, compact, frame, edits: { state: () => ({ restoreLocked }) }, params: new URLSearchParams("panel=stash"),
     requireSlot: () => host, defer: fn => cleanup.push(fn) });
   assert.equal(result, undefined, "the hidden count was already awaited by the ordered pre-read");
   assert.equal(fetches.length, 0);
@@ -355,7 +371,12 @@ test("Z11 hidden mount consumes the count projection without fetching quotes and
   restoreLocked = false;
   clickHistory();
   assert.deepEqual(destinations, [destinations[0], destinations[0]], "closing the float allows reopening");
+  savedProject.commentPanelView = { groups: [{ key: "active", count: 1, items: [] }] };
+  frame.dispatchEvent(new Event("vera-comments-changed"));
+  assert.match(marker(host.children[0], "data-cmt-view-btn").attrs["aria-label"], /1 active/);
+  assert.equal(content(marker(host.children[0], "data-fpcount")), "0");
   for (const dispose of cleanup) dispose();
+  frame.dispatchEvent(new Event("vera-comments-changed"));
   assert.equal(host.children.length, 0);
   assert.equal(clickListeners.size, 0);
 });
