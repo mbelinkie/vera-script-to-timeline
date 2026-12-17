@@ -330,16 +330,43 @@ export default {
       // Drag a different quote to the exact visible row gap. Pointer input, not a direct POST.
       const source = next.locator(card(q2.itemId) + " [data-q30excerpt]");
       const band = next.locator('[data-rowband="' + row.id + '"]');
-      await band.scrollIntoViewIfNeeded();
       await source.scrollIntoViewIfNeeded();
+      // The edited narration band can be taller than the script viewport.
+      // Scrolling the whole band into view does not guarantee its bottom
+      // edge is visible. Center the exact drop edge before starting the
+      // ordinary (non-scrolling) drag, outside the autoscroll zone.
+      const target = await band.evaluate(async element => {
+        const scroller = element.closest("#next-page-scroller");
+        const bounds = scroller.getBoundingClientRect();
+        const top = bounds.top + scroller.clientTop, bottom = top + scroller.clientHeight;
+        scroller.scrollTop += element.getBoundingClientRect().bottom - (top + bottom) / 2;
+        await new Promise(resolve => globalThis.requestAnimationFrame(() => globalThis.requestAnimationFrame(resolve)));
+        const rect = element.getBoundingClientRect();
+        const x = rect.left + 12, y = rect.bottom - 2;
+        const under = globalThis.document.elementFromPoint(x, y);
+        return { x, y, edge: rect.bottom, top, bottom, visible: scroller.contains(under),
+          overProse: !!under?.closest("[data-prose]") };
+      });
+      assert.ok(target.edge > target.top + 48 && target.edge < target.bottom - 48 && target.visible && !target.overProse,
+        "ordinary drag requires an exposed row gap away from scroll edges: " + JSON.stringify(target));
       const from = await source.boundingBox(), to = await band.boundingBox();
       assert.ok(from && to);
       await savedAction(next, head, async () => {
         await next.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
         await next.mouse.down();
         try {
-          await next.mouse.move(to.x + 12, to.y + to.height - 2, { steps: 15 });
-          await next.locator("[data-z54-gap]").waitFor();
+          // Cross into the script at the target's central y, so this test
+          // cannot accidentally exercise edge autoscroll en route.
+          await next.mouse.move(from.x + from.width / 2, target.y);
+          await next.mouse.move(target.x, target.y, { steps: 15 });
+          await next.waitForFunction(id => {
+            const row = [...globalThis.document.querySelectorAll("[data-rowband]")].find(n => n.getAttribute("data-rowband") === id);
+            const gap = globalThis.document.querySelector("[data-z54-gap]");
+            return !!gap && Math.abs(parseFloat(gap.style.top) - row.getBoundingClientRect().bottom) <= 1;
+          }, row.id);
+        } catch (error) {
+          await next.keyboard.press("Escape");
+          throw error;
         } finally { await next.mouse.up(); }
       });
       const gap = await head();
