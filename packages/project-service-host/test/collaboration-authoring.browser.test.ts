@@ -840,9 +840,17 @@ it.each(["stale version", "wrong actor", "denied access"] as const)(
       const actorId = h.actors.editor!.principalId;
       const serverSockets = actorSockets(h, "editor");
       const editor = await trackedPage(await actorContext(browser, h, "editor"));
+      const observer = await trackedPage(await actorContext(browser, h, "viewer"));
       const { page } = editor;
-      await page.goto(`${h.origin}/next/?project=${h.projectId}`);
+      const url = `${h.origin}/next/?project=${h.projectId}`;
+      await page.goto(url);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await observer.page.goto(url);
+      await observer.page.locator('#next-frame[data-state="ready"]').waitFor();
+      const chip = observer.page.locator("[data-r32pres]");
+      // A raw upgrade is not proof that the old binding is established.
+      await expect.poll(() => chip.getAttribute("aria-label", { timeout: 3000 }))
+        .toBe("Member " + actorId.slice(0, 8) + " is present");
       await expect.poll(() => serverSockets.size).toBe(1);
       await page.bringToFront();
       const accessPath = `/authoring/projects/${h.projectId}/access`;
@@ -879,6 +887,7 @@ it.each(["stale version", "wrong actor", "denied access"] as const)(
       expect(authoritative.status).toBe(200);
       expect(await authoritative.json()).toMatchObject({ actorId, role: "viewer", membershipVersion: 2 });
       await expect.poll(() => serverSockets.size).toBe(0);
+      await expect.poll(() => chip.count()).toBe(0);
       await page.evaluate(async () => {
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
         window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
@@ -892,6 +901,7 @@ it.each(["stale version", "wrong actor", "denied access"] as const)(
       expect(editor.sockets.size).toBe(0);
       expect(await page.locator("[data-r32pres]").count()).toBe(0);
       expect(editor.errors).toEqual([]);
+      expect(observer.errors).toEqual([]);
     } finally {
       await browser.close();
       await h.stop();
