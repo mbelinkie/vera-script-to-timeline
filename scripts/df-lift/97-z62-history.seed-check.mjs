@@ -149,10 +149,8 @@ async function verify(next, viewport, saved, expected, writable) {
     "Current: " + (expected.rows[0]?.text ?? "revision " + saved.revision));
   const statuses = [];
   if (expected.status === "available" && !expected.checkpoints.length) statuses.push("No named checkpoints.");
-  if (expected.nextBeforeCheckpointId) statuses.push("More checkpoints are available.");
   if (expected.status === "unavailable") statuses.push("History unavailable in this session.");
   else if (!expected.rows.length) statuses.push("No saved revisions.");
-  if (expected.nextBeforeRevision != null) statuses.push("More revisions are available.");
   assert.deepEqual(await root.locator('[role="status"]').allTextContents(), statuses);
   assert.deepEqual(await root.locator("[data-r32cp]").evaluateAll(cards => cards.map(card => ({
     id: card.getAttribute("data-r32cp"),
@@ -166,11 +164,15 @@ async function verify(next, viewport, saved, expected, writable) {
     assert.equal(await root.locator(control).count(), 1, control);
   }
   assert.equal(await root.locator("form, a[href], [contenteditable]").count(), 0);
-  assert.equal(await root.locator("button, input").count(), 3 + 2 * expected.checkpoints.length);
+  assert.equal(await root.locator('[data-z62-more="checkpoints"]').count(), expected.nextBeforeCheckpointId ? 1 : 0);
+  assert.equal(await root.locator('[data-z62-more="revisions"]').count(), expected.nextBeforeRevision != null ? 1 : 0);
+  assert.equal(await root.locator("button, input").count(), 3 + 2 * expected.checkpoints.length +
+    Number(!!expected.nextBeforeCheckpointId) + Number(expected.nextBeforeRevision != null));
   for (const control of await root.locator("button, input").all()) {
     const close = await control.getAttribute("data-r32hist-close") !== null;
     const compare = await control.getAttribute("data-r32cp-compare") !== null;
-    const enabled = close || (expected.status === "available" && (compare || writable));
+    const more = await control.getAttribute("data-z62-more") !== null;
+    const enabled = close || (expected.status === "available" && (compare || more || writable));
     assert.equal(await control.isEnabled(), enabled);
     if (!enabled) {
       assert.equal(await control.getAttribute("aria-disabled"), "true");
@@ -231,7 +233,9 @@ async function exerciseHistory({ next, page, origin, frame, viewport, evidence }
     projectId: id, title, clientRequestId: randomUUID(), document: initial,
   });
   const original = await fixtureRequest(page, projectPath + "/document");
-  const target = origin + "/next/?project=" + id + "&float=history";
+  const base = origin + "/next/?project=" + id + "&panel=comments#history-proof";
+  const target = new URL(base);
+  target.searchParams.set("float", "history");
   const editor = await next.context().newPage();
   const writes = [];
   editor.on("request", req => {
@@ -241,7 +245,11 @@ async function exerciseHistory({ next, page, origin, frame, viewport, evidence }
   });
   try {
     await editor.setViewportSize(VIEWPORTS[viewport]);
-    await editor.goto(target);
+    await editor.goto(base);
+    await ready(editor, frame, original);
+    const historyButton = editor.locator("button[data-r32hist-btn]");
+    await historyButton.click();
+    await editor.waitForURL(target.href);
     await ready(editor, frame, original);
     const root = editor.locator(selector);
     assert.equal(await root.locator("[data-r32cp-save]").isEnabled(), true, "real enrolled writer can name a checkpoint");
@@ -309,7 +317,7 @@ async function exerciseHistory({ next, page, origin, frame, viewport, evidence }
     await editor.waitForFunction(async revision => (await import("/next/app.js")).currentProject().head.revision === revision,
       later.revision, { timeout: 15_000 });
     await editor.locator(selector + '[data-z62-history="available"] [data-z62-revision="' + later.revision + '"]').waitFor();
-    assert.equal(editor.url(), target);
+    assert.equal(editor.url(), target.href);
     await card.locator("[data-r32cp-compare]").click();
     await comparison.getByText("Before: Original", { exact: true }).waitFor();
     await comparison.getByText("After: Original later", { exact: true }).waitFor();
@@ -386,12 +394,84 @@ async function exerciseHistory({ next, page, origin, frame, viewport, evidence }
     await root.locator("[data-r32hist-close]").click();
     assert.equal(await prose.textContent(), "Original");
     assert.deepEqual(await editor.evaluate(async () => (await import("/next/app.js")).currentEdits().undo), []);
-    await editor.goto(target);
+    assert.equal(editor.url(), base);
+    await historyButton.click();
+    await editor.waitForURL(target.href);
     await ready(editor, frame, restored);
     console.log("Z62 real disposable checkpoint/compare/restore/reopen:", JSON.stringify({
       viewport, originalRevision: original.revision, laterRevision: later.revision, concurrentRevision: concurrent.revision, restoredRevision: restored.revision,
       originalDigest: original.digest, restoredDigest: restored.digest, restoreOrigin: provenance.attribution.restoreOrigin,
     }));
+  } finally { await editor.close(); }
+}
+
+// Populate a disposable project through the actual authoring API; exercise
+// only the real mounted controls for continuation, without intercepting reads.
+async function exerciseOlderHistory({ next, page, origin, frame, viewport }) {
+  const initial = disposableHistoryDocument();
+  const id = initial.projectId, projectPath = "/authoring/projects/" + id;
+  await fixtureRequest(page, "/authoring/projects", "POST", {
+    projectId: id, title: initial.title, clientRequestId: randomUUID(), document: initial,
+  });
+  const draft = structuredClone(initial), checkpoints = [];
+  for (let revision = 0; revision < 125; revision++) {
+    if (revision > 0) {
+      draft.activeDraft.blocks[0].title = "History fixture " + revision;
+      draft.activeDraft.blocks[0].version++;
+      const receipt = await fixtureRequest(page, projectPath + "/document", "PUT", {
+        expectedRevision: revision - 1, clientMutationId: randomUUID(), document: draft,
+      });
+      assert.equal(receipt.revision, revision);
+    }
+    const checkpointId = randomUUID();
+    const checkpoint = await fixtureRequest(page, projectPath + "/checkpoints", "POST", {
+      checkpointId, clientMutationId: randomUUID(), name: "Fixture " + revision, sourceRevision: revision,
+    });
+    assert.equal(checkpoint.checkpointId, checkpointId);
+    checkpoints.push(checkpoint);
+  }
+  checkpoints.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) ||
+    (a.checkpointId < b.checkpointId ? 1 : -1));
+  const saved = await fixtureRequest(page, projectPath + "/document");
+  const editor = await next.context().newPage();
+  try {
+    await editor.setViewportSize(VIEWPORTS[viewport]);
+    await editor.goto(origin + "/next/?project=" + id + "&float=history");
+    await ready(editor, frame, saved);
+    const root = editor.locator(selector);
+    await editor.locator(selector + '[data-z62-history="available"]').waitFor();
+    const revisionRows = root.locator("[data-z62-revision]");
+    const checkpointRows = root.locator("[data-r32cp]");
+    const revisions = Array.from({ length: 125 }, (_, index) => String(124 - index));
+    const ids = checkpoints.map(row => row.checkpointId);
+    const checkRows = async (revisionCount, checkpointCount) => {
+      assert.deepEqual(await revisionRows.evaluateAll(rows => rows.map(row => row.getAttribute("data-z62-revision"))),
+        revisions.slice(0, revisionCount));
+      assert.deepEqual(await checkpointRows.evaluateAll(rows => rows.map(row => row.getAttribute("data-r32cp"))),
+        ids.slice(0, checkpointCount));
+    };
+    await checkRows(100, 100);
+    const more = kind => root.getByRole("button", { name: "Load more " + kind, exact: true });
+    for (const [kind, rows, marker] of [
+      ["revisions", revisionRows, "data-z62-revision"],
+      ["checkpoints", checkpointRows, "data-r32cp"],
+    ]) {
+      for (const count of [120, 125]) {
+        await more(kind).click();
+        const last = (kind === "revisions" ? revisions : ids)[count - 1];
+        await root.locator("[" + marker + '="' + last + '"]').waitFor({ state: "attached" });
+        assert.equal(await rows.count(), count);
+        await checkRows(kind === "revisions" ? count : 125, kind === "checkpoints" ? count : 100);
+        if (count === 120) {
+          assert.equal(await more(kind).evaluate(el => el === el.ownerDocument.activeElement), true);
+        }
+      }
+      assert.equal(await more(kind).count(), 0);
+    }
+    await checkRows(125, 125);
+    assert.equal(await root.locator("[data-r32hist-close]").evaluate(el => el === el.ownerDocument.activeElement), true);
+    assert.deepEqual(await fixtureRequest(page, projectPath + "/document"), saved, "paging is read-only");
+    console.log("Z62 real older History evidence:", JSON.stringify({ viewport, revisions: 125, checkpoints: 125 }));
   } finally { await editor.close(); }
 }
 
@@ -477,6 +557,7 @@ export default {
         assert.ok(!region.app.unreachable, "real saved history is reachable");
         assert.ok(expected.rows.length, "populated Harbor Lights has saved revisions");
         await exerciseHistory(ctx);
+        await exerciseOlderHistory(ctx);
       }
     } finally {
       const start = requests.length;
