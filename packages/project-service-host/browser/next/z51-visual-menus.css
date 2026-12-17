@@ -46,10 +46,11 @@
 /* The ordinary menu hint's first baseline is 1px low (#1591). Give its
    first line 2px more leading and recover that space above the block:
    subsequent wrapped lines and the menu height keep their original positions.
-   The selected-word Footage shortcut is not an ordinary hint. */
-[data-menu-pop][data-df-lift="z51-menu"]:not([data-z51-selection-menu]) [data-df-lift="z51-menu-item-meta"] [data-df-node="0.0.1"] {
+   Exclude selection actions even during the initial height measurement,
+   before show() sets data-z51-selection-menu. */
+[data-menu-pop][data-df-lift="z51-menu"]:not([data-z51-selection-menu]):not(:has([data-z51-action^="select:"])) [data-df-lift="z51-menu-item-meta"] [data-df-node="0.0.1"] {
   margin-top: -2px;
 }
-[data-menu-pop][data-df-lift="z51-menu"]:not([data-z51-selection-menu]) [data-df-lift="z51-menu-item-meta"] [data-df-node="0.0.1"]::first-line {
+[data-menu-pop][data-df-lift="z51-menu"]:not([data-z51-selection-menu]):not(:has([data-z51-action^="select:"])) [data-df-lift="z51-menu-item-meta"] [data-df-node="0.0.1"]::first-line {
   line-height: calc(1.35em + 2px);
 }
