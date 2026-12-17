@@ -54,15 +54,15 @@ export async function readRuntimePace(get, projectId) {
     const v = await response.json();
     if (v?.projectId !== projectId || !Number.isSafeInteger(v.settingsRevision) || v.settingsRevision < 0 ||
         (v.settingsRevision === 0 ? v.digest !== null || v.settings !== null :
-          !/^sha256:[0-9a-f]{64}$/u.test(v.digest ?? "") || !object(v.settings))) return null;
+          typeof v.digest !== "string" || !/^sha256:[0-9a-f]{64}$/u.test(v.digest) || !object(v.settings))) return null;
     const pace = v.effective?.narrationPace;
     if (!object(pace) || !validWpm(pace.manualWordsPerMinute)) return null;
     const measured = pace.measured;
     if (measured !== undefined && (!object(measured) ||
-        typeof measured.sampleMediaReferenceId !== "string" || !measured.sampleMediaReferenceId ||
+        typeof measured.sampleMediaReferenceId !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(measured.sampleMediaReferenceId) ||
         !positive(measured.spokenWords) || !positive(measured.durationMs) ||
         !validWpm(measured.wordsPerMinute) ||
-        measured.wordsPerMinute !== Math.round(measured.spokenWords * 60000 / measured.durationMs))) return null;
+        measured.wordsPerMinute !== Math.round(measured.spokenWords / (measured.durationMs / 60000)))) return null;
     if (pace.source === "manual") return { source: "manual", wpm: pace.manualWordsPerMinute };
     if (pace.source === "measured" && measured) return { source: "measured", wpm: measured.wordsPerMinute };
   } catch { /* Optional authorized read: no estimate on failure. */ }
@@ -71,14 +71,15 @@ export async function readRuntimePace(get, projectId) {
 
 function visualSeconds(visual) {
   const timing = visual.visualOnlyTiming;
-  if (!timing || timing.matchAudioDuration || visual.payload?.pictureKind === "unresolved_visual") return null;
+  if (!timing || !visual.payload || timing.matchAudioDuration || visual.payload.pictureKind === "unresolved_visual") return null;
   if (timing.placementDuration) {
     const { numerator, denominator } = timing.placementDuration;
     return positive(numerator) && positive(denominator) ? numerator / denominator : null;
   }
   if (timing.selectedSourceRange) {
     const pin = visual.researchClip, binding = visual.frameBinding;
-    if (!visual.payload || !pin || !binding) return null;
+    if (!pin || !binding || !Number.isSafeInteger(pin.loggedSelection?.exportStartMs) ||
+        !Number.isSafeInteger(pin.loggedSelection?.exportEndMs) || pin.loggedSelection.exportStartMs < 0) return null;
     return selectedSeconds(selectedRange(visual.payload, pin, binding, timing.selectedSourceRange), pin, binding);
   }
   return positive(timing.durationOverrideMs) ? timing.durationOverrideMs / 1000 : null;

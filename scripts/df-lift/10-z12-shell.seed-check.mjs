@@ -23,9 +23,17 @@ async function assertRegions(next, saved, viewport, projectId) {
   const transitions = (saved.document.rowTransitions ?? []).filter((item) => item.state === "active").length;
   assert.equal(await footer.locator("#next-picture-count").innerText(),
     pictures + " picture change" + (pictures === 1 ? "" : "s") + " · " + transitions + " transition" + (transitions === 1 ? "" : "s"));
-  assert.equal(await footer.locator("[data-r34rt-main]").innerText(), "Runtime not estimated · no narration pace set");
-  assert.equal(await footer.locator("[data-r34rt-sub]").innerText(),
-    count.toLocaleString("en-US") + " spoken words · no pace set");
+  // The shared fixture keeps all three repeated harbor clips inside their logged
+  // 4.8s ranges, not the prototype's three distinct out-of-bounds trims. Its
+  // wordless still also has a saved 4s hold (see seed-design-inventory.mjs and
+  // toWordlessPlacementV2). 24 + 22 + 3*4.8 + 4 = 64.4s, not the design's 58s.
+  const main = rows.length ? "Est. 21:51" : "Est. 0:00";
+  const sub = count.toLocaleString("en-US") + " spoken words · 150 wpm manual" +
+    (rows.length ? " · 1:04 visual-only" : "");
+  assert.equal(await footer.locator("[data-r34rt-main]").innerText(), main);
+  assert.equal(await footer.locator("[data-r34rt-sub]").innerText(), sub);
+  assert.equal(await footer.locator("button[data-r34rt]").getAttribute("aria-label"),
+    main + ". " + sub + ". Opens Project settings, Narration pace.");
   assert.equal(await footer.locator("button").count(), 1);
   assert.equal(await scroller.locator("#next-script-change").getAttribute("data-change"), projectId);
   assert.equal(await scroller.locator("#next-script-change").getAttribute("aria-label"), saved.document.title + " — Draft");
@@ -74,9 +82,6 @@ export default {
   },
   async afterLoad({ next, saved, viewport, projectId, requests, url }) {
     await assertRegions(next, saved, viewport, projectId);
-    const count = saved.document.activeDraft.blocks
-      .filter((block) => block.type === "narration" && block.state === "active" && block.plainDirection !== true)
-      .flatMap((block) => block.tokens).filter((token) => token.spoken !== false).length;
     const footer = next.locator("#next-footer");
     // Pinned independently of the formula: r36 shows 52 because it stores s11 as three
     // main-level cards, while the seed saves s11 as a cutaway with a return.
@@ -88,8 +93,6 @@ export default {
       return style.display === "none" ? null : style.content;
     });
     assert.equal(await note(), null, "no note until hover or focus");
-    assert.equal(await runtime.getAttribute("aria-label"),
-      "Runtime not estimated · no narration pace set. " + count.toLocaleString("en-US") + " spoken words · no pace set. Opens Project settings, Narration pace.");
     await runtime.hover();
     assert.equal(await note(), '"Not available yet"', "hover says the control is not available yet");
     await runtime.click();
@@ -136,7 +139,7 @@ export default {
 
   async empty({ next, emptySaved, viewport, emptyId }) {
     await assertRegions(next, emptySaved, viewport, emptyId);
-    assert.equal(await next.locator("[data-r34rt-sub]").innerText(), "0 spoken words · no pace set");
+    assert.equal(await next.locator("[data-r34rt-sub]").innerText(), "0 spoken words · 150 wpm manual");
     assert.equal(await next.locator("#next-picture-count").innerText(), "0 picture changes · 0 transitions");
   },
   async denied({ denied }) {

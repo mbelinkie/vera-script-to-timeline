@@ -69,13 +69,10 @@ export default {
       const { main, sub, aria } = runtimeText(latest, ctx.savedProject.runtimePace);
       const button = mounted.footer.querySelector("[data-r34rt]");
       const update = (selector, value) => {
-        const node = button.querySelector(selector);
-        if (node.textContent !== value) {
-          // Lifted templates retain their nested text styling.
-          const walker = ctx.document.createTreeWalker(node, 4);
-          const text = walker.nextNode();
-          if (text) text.nodeValue = value;
-        }
+        // Update only the inner span of each lifted text binding; keep the button,
+        // focus, and surrounding status zone intact.
+        const node = button.querySelector(selector).firstElementChild;
+        if (node.textContent !== value) node.textContent = value;
       };
       update("[data-r34rt-main]", main);
       update("[data-r34rt-sub]", sub);
