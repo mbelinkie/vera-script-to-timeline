@@ -80,6 +80,23 @@ export function quoteTargetRects(prose, row, snapshot) {
   return lines.map(r => ({ ...r, width: r.right - r.left, height: r.bottom - r.top }));
 }
 
+// Keep the confirmation explicit about the exact saved destination, without
+// exposing prototype labels, internal UUIDs, or a guessed sentence index.
+export function quoteDestinationText(row, snapshot) {
+  const words = row.tokens.filter(t => t.spoken !== false);
+  const excerpt = tokens => tokens.map(t => t.value).join(" ");
+  if (snapshot.kind === "insert") {
+    if (!words.length) return "in the new blank row";
+    if (snapshot.beforeTokenId === null) return "at the end of “" + excerpt(words.slice(0, 3)) + "…”";
+    const i = words.findIndex(t => t.id === snapshot.beforeTokenId);
+    return "before “" + excerpt(words.slice(i, i + 3)) + "…”";
+  }
+  const a = words.findIndex(t => t.id === snapshot.startTokenId), b = words.findIndex(t => t.id === snapshot.endTokenId);
+  const selected = words.slice(a, b + 1);
+  const preview = selected.length <= 6 ? excerpt(selected) : excerpt(selected.slice(0, 3)) + " … " + excerpt(selected.slice(-2));
+  return "on “" + preview + "” (" + selected.length + (selected.length === 1 ? " word)" : " words)");
+}
+
 export function quoteDialogPosition(card, sidebar, frame, height) {
   const width = Math.max(240, Math.min(340, sidebar.width - 16));
   const top = Math.max(frame.top, sidebar.top) + 8, bottom = Math.min(frame.bottom, sidebar.bottom) - 8;
@@ -141,9 +158,7 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
       top: top - p.top <= p.bottom - bottom ? p.top - tag.offsetHeight - 2 : p.bottom + 4 });
   }
   const native = () => {
-    const sel = document.getSelection(), selected = readSelection(root, sel, { caret: true });
-    if (!selected) return null;
-    return { ...selected, rects: [...sel.getRangeAt(0).getClientRects()] };
+    return readSelection(root, document.getSelection(), { caret: true });
   };
   function close(restore = true) {
     const old = active, d = drag;
@@ -198,8 +213,9 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
     const destination = element(document, "div", "data-z54-destination");
     const title = valid ? attach ? "Attach quote · narration unchanged" : "Insert quote" : "No place chosen in the script";
     const picture = info.picture === "available" ? "its picture" : "a Need to Find background";
-    const sub = valid ? attach ? "Adds " + picture + " and a quote box on the selected words." :
-      "Adds the quote as spoken words in quotation marks, with " + picture + " and a quote box on those words." :
+    const where = valid ? quoteDestinationText(model().activeDraft.blocks.find(b => b.id === valid.rowId), valid) : "";
+    const sub = valid ? attach ? "Adds " + picture + " and a quote box " + where + "." :
+      "Adds the quote " + where + " as spoken words in quotation marks, with " + picture + " and a quote box on those words." :
       hit ? "The caret is inside a sentence or the selection is not available. Click just before a sentence (or at the end of the row) to insert, or select words to attach." :
         "Click a sentence boundary in the script to insert, or select words to attach, then choose Place in script… again.";
     destination.append(element(document, "strong", "data-q30destlabel", title), element(document, "span", null, sub));

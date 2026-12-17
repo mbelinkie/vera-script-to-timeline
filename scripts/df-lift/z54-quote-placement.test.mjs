@@ -94,7 +94,7 @@ test("prepared gap placement must split the exact captured adjacency in its orig
   }
 });
 
-import { mountQuotePlacement, quoteGapAt, quoteDialogPosition, quoteTargetRects } from "../../packages/project-service-host/browser/next/z54-quote-placement.js";
+import { mountQuotePlacement, quoteGapAt, quoteDialogPosition, quoteTargetRects, quoteDestinationText } from "../../packages/project-service-host/browser/next/z54-quote-placement.js";
 
 function domFixture() {
   const rect = { left: 20, top: 80, right: 300, bottom: 100, width: 280, height: 20 };
@@ -193,9 +193,10 @@ test("native caret confirms once, holds blur, then releases the overlay and focu
 });
 
 test("native range attachment, cancel and latest invalid caret never reuse old valid target", async () => {
-  const f=domFixture(); f.choose(0,11); await f.click(f.button);
+  const f=domFixture(); f.choose(1,10); await f.click(f.button);
   assert.equal(f.doc.body.querySelector("[data-q30go]").textContent,"Attach quote");
-  assert.ok(f.doc.body.querySelector("[data-z54-range]"));
+  assert.equal(f.doc.body.querySelector("[data-z54-range]").style.width, "116px");
+  assert.match(f.doc.body.querySelector("[data-z54-destination]").children[1].textContent, /on “First line.” \(2 words\)/u);
   await f.click(f.doc.body.querySelector("[data-q30cancel]"));
   assert.equal(f.writes.length,0); assert.equal(f.holds,0);
   f.choose(2); await f.click(f.button);
@@ -248,4 +249,10 @@ test("cue geometry follows exact committed whole words and normalized sentence b
     { left: 140, right: 140, top: 80, bottom: 100, width: 0, height: 20 },
   ]);
   f.controller.dispose();
+});
+
+test("confirmation describes the exact committed destination without internal identifiers", () => {
+  assert.equal(quoteDestinationText(row, captureQuoteTarget(model, at(11))), "before “Next line!…”");
+  assert.equal(quoteDestinationText(row, captureQuoteTarget(model, at(22))), "at the end of “First line. Next…”");
+  assert.equal(quoteDestinationText(row, captureQuoteTarget(model, at(1, 10))), "on “First line.” (2 words)");
 });
