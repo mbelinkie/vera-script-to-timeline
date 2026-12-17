@@ -124,15 +124,24 @@ export function mountAnnotations(root, saved, size) {
       const ordinals = primaryOrdinals(row, saved.head.document);
       const slots = new Map((row.primaryVisualSequence?.slots ?? []).map(slot => [slot.id, slot]));
       for (const bracket of brackets) {
+        const slot = slots.get(bracket.slotId);
         // r36 draws no caps for Visual Undefined (isBroll): it has no number.
-        if (slots.get(bracket.slotId)?.payload?.kind === "undefined") continue;
+        if (slot?.payload?.kind === "undefined") continue;
         const ordinal = ordinals.get(bracket.slotId);
-        const isClip = slots.get(bracket.slotId)?.payload?.pictureKind === "clip";
+        const isClip = slot?.payload?.pictureKind === "clip";
         for (const [edge, token, index] of [["start", bracket.startTokenId, 0], ["end", bracket.lastTokenId, 1]]) {
           const anchor = anchors.get(token) ?? byId.get(token);
           if (!anchor || ordinal === undefined) throw new Error("Z22 unresolved cap identity");
           const label = capLabel(names.get(row.id), ordinal, edge, values.get(token));
           const node = cap(document, variants[index + (isClip ? 2 : 0)], size, bracket, ordinal, edge, label);
+          // r36 suppresses the opening glyph for derived in-word starts.
+          // The saved contract has exact structural boundaries but no derived
+          // start provenance. Viewer-only display fallback for primary clip
+          // cutaways: retain the inert shell, true anchor and accessible label.
+          // This is presentation policy, not an inferred timing estimate.
+          if (saved.headerContext?.role === "viewer" && edge === "start" &&
+              slot?.kind === "content" && slot.relation?.kind === "cutaway" &&
+              slot.payload?.kind === "visual" && isClip) node.dataset.z22Glyph = "";
           if (edge === "start" && joined.has(bracket.slotId)) node.dataset.z22Join = "";
           if (edge === "start") anchor.before(node);
           else if (trailingGap(anchor)) trailingGap(anchor).after(node);

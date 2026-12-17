@@ -22,6 +22,7 @@ export type ResearchQuoteRecord = ResearchQuoteChoice & {
   italicSpan: ReturnType<typeof researchQuoteCitation>["italicSpan"];
   citationOverridden?: true;
   sourceKind?: ResearchLibrarySource["kind"];
+  sourceSubtype?: "book" | "interview";
 };
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
@@ -73,8 +74,10 @@ export function describeResearchQuote(
 ): ResearchQuoteRecord {
   const { details, ...choice } = quote;
   const { title, credit } = source.bibliography;
+  const subtype = source.kind === "offline" ? source.details.subtype : undefined;
   return {
     ...choice, ...researchQuoteCitation(source, details), sourceKind: source.kind,
+    ...(subtype === "book" || subtype === "interview" ? { sourceSubtype: subtype } : {}),
     ...(title === undefined ? {} : { sourceTitle: title.value }),
     ...(credit === undefined ? {} : { credit: credit.value }),
     ...(details.citationOverride === undefined ? {} : { citationOverridden: true }),
@@ -83,7 +86,7 @@ export function describeResearchQuote(
 
 export function publicResearchQuote(quote: ResearchQuoteRecord) {
   const { itemId, researchProjectId, sourceId, itemVersion, text, displayText, speakerName,
-    speakerTitle, sourceTitle, citationText, createdAt, logger, topics, credit } = quote;
+    speakerTitle, sourceTitle, citationText, createdAt, logger, topics, credit, italicSpan, sourceKind, sourceSubtype } = quote;
   return { itemId, researchProjectId, sourceId, itemVersion, text, displayText, speakerName,
-    speakerTitle, sourceTitle, citationText, createdAt, logger, topics, credit };
+    speakerTitle, sourceTitle, citationText, createdAt, logger, topics, credit, italicSpan, sourceKind, sourceSubtype };
 }
