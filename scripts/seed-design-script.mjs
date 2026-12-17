@@ -780,8 +780,9 @@ export async function seedHistoryCheckpoints(session, projectId, people, fetchRe
       created.name === name && created.approval === null, "invalid checkpoint creation receipt");
     return created;
   };
-  const pending = await create(people.jonah, 0, "Cut for Dana");
+  // Create the pending cut last so it sorts first by timestamp or by ID on a tie.
   const approved = await create(people.dana, 1, "Approved review cut");
+  const pending = await create(people.jonah, 0, "Cut for Dana");
   // The canonical people are Editors. Dana must actually be Producer to approve;
   // temporarily grant this synthetic account the role and restore the inventory.
   const memberPath = project + "/members/" + people.dana.actorId;

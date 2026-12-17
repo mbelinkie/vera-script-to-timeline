@@ -1,6 +1,7 @@
+/* global structuredClone, URLSearchParams, setImmediate, Response, Event, EventTarget */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeCommentCount, libraryCount, row2Bindings, row2Counts, row2OmittedBadges, row2Selected, row2State, row2States, row2Tab, savedStashCount, sidebarPanel, tabAddress } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
+import { activeCommentCount, libraryCount, row2Bindings, row2Counts, row2OmittedBadges, row2Selected, row2State, row2States, row2Tab, savedStashCount, sidebarPanel, tabAddress, historyAddress } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
 import { mountRow2, renderRow2 } from "../../packages/project-service-host/browser/next/z11-row2.js";
 import row2Region from "../../packages/project-service-host/browser/next/20-z11-row2.region.js";
 
@@ -126,6 +127,16 @@ test("Z11 a tab opens the same project with that tab's state", () => {
   assert.deepEqual(row2States.map(row2Tab), ["library", "library", "library", "stash", "comments"]);
 });
 
+test("Z11 History replaces the exclusive float, preserves the full address and does not reload an open History", () => {
+  const base = "https://local.example/next/?project=p&panel=stash&stash-view=script&other=1";
+  for (const float of ["", "&float=music", "&float=lower-third", "&float=unknown&float=music"]) {
+    assert.equal(historyAddress(base + float + "#row"), base + "&float=history#row");
+  }
+  const open = base + "&float=history#row";
+  assert.equal(historyAddress(open), open);
+  assert.throws(() => tabAddress(open, "history"), /sidebar tab/);
+});
+
 test("Z11 every generated slot is explicitly bound in all five states and both sizes", async () => {
   for (const state of row2States) {
     const template = await import("../../packages/project-service-host/browser/next/z11-row2-" + state + ".generated.js");
@@ -159,7 +170,8 @@ test("Z11 every generated slot is explicitly bound in all five states and both s
       for (const button of root.querySelectorAll("button")) {
         assert.equal(button.attrs.type, "button");
         assert.equal(button.attrs.tabindex, undefined, "every control is reachable by keyboard");
-        assert.ok(Object.hasOwn(button.attrs, "data-z11-tab") !== Object.hasOwn(button.attrs, "data-z11-unwired"));
+        assert.equal(["data-z11-tab", "data-z11-unwired", "data-r32hist-btn"].filter(key => Object.hasOwn(button.attrs, key)).length, 1);
+        if (button.attrs["data-r32hist-btn"]) assert.equal(button.attrs["aria-controls"], "r32-history");
         // Only r36's own disabled Undo carries aria-disabled.
         assert.equal(button.attrs["aria-disabled"], button.attrs["data-undo"] ? "true" : undefined);
       }
@@ -194,8 +206,11 @@ test("Z11 mount re-renders on breakpoint and count changes, opens tabs and relea
     removeEventListener(type, fn) { assert.equal(type, "click"); clicks.delete(fn); },
   };
   const opened = [];
-  const click = (node) => { for (const fn of clicks) fn({ target: { closest: () => node.attrs["data-z11-tab"] !== undefined ? node : null } }); };
-  const row = mountRow2(host, "comments", unknown, media, (tab) => opened.push(tab));
+  const click = (node) => { for (const fn of clicks) fn({ target: { closest: selector => {
+    const key = /^button\[([^\]]+)\]$/.exec(selector)?.[1];
+    return key && node.hasAttribute(key) ? node : null;
+  } } }); };
+  const row = mountRow2(host, "comments", unknown, media, (tab) => opened.push(tab), () => opened.push("history"));
   const first = host.children[0];
   assert.equal(first.attrs["data-df-variant"], viewports[0]);
   assert.equal(content(marker(first, "data-cmt-view-btn")), "Comments—");
@@ -215,21 +230,41 @@ test("Z11 mount re-renders on breakpoint and count changes, opens tabs and relea
   click(marker(host.children[0], "data-cmt-view-btn"));
   click(marker(host.children[0], "data-r32hist-btn"));
   click(marker(host.children[0], "data-foot-btn"));
-  assert.deepEqual(opened, ["stash", "library"], "only the other tabs open; unwired controls do nothing");
+  assert.deepEqual(opened, ["stash", "history", "library"], "History and other tabs open; unwired controls do nothing");
+  click(marker(first, "data-r32hist-btn"));
+  assert.deepEqual(opened, ["stash", "history", "library"], "detached History does not navigate");
   row.stop();
+  for (const state of row2States) {
+    const mounted = mountRow2(host, state, known, media, () => assert.fail("History is not a tab"), () => opened.push(state));
+    click(marker(host.children[0], "data-r32hist-btn"));
+    mounted.stop();
+  }
+  assert.deepEqual(opened.slice(3), row2States);
   assert.equal(host.children.length, 0);
   assert.equal(listeners.size, 0);
   assert.equal(clicks.size, 0);
 });
 
-test("Z11 reads only the real panel query, never role or obsolete preview values", () => {
+test("Z11 reads only real panel addresses, not role queries or invalid panel values", () => {
   for (const [query, panel] of [
     ["", "library"], ["panel=stash", "stash"], ["panel=comments", "comments"],
     ["panel=library", "library"], ["panel=role-producer", "library"],
     ["panel=role-viewer", "library"], ["panel=bogus", "library"],
-    ["z11-state=stash", "library"], ["z11-state=role-producer&panel=comments", "comments"],
+    ["role=producer", "library"], ["role=viewer&panel=comments", "comments"],
+    ["role=administrator&panel=stash", "stash"], ["panel=administrator", "library"],
   ]) assert.equal(sidebarPanel(new URLSearchParams(query)), panel, query);
   assert.equal(sidebarPanel(undefined), "library");
+  const href = "https://local.example/next/?project=p&role=producer#row";
+  for (const tab of ["stash", "comments", "library"]) {
+    const address = new URL(tabAddress(href, tab));
+    assert.equal(address.searchParams.get("project"), "p");
+    assert.equal(address.hash, "#row");
+    const requested = sidebarPanel(address.searchParams);
+    assert.equal(requested, tab);
+    assert.equal(row2Selected("viewer", requested), tab === "comments" ? "viewer-comments" : "role-viewer",
+      "URL cannot promote the actual Viewer beyond Comments");
+    assert.equal(row2Selected("editor", requested), tab === "library" ? "default" : tab);
+  }
 });
 
 test("Z11 panel selection cannot override the real role or select a hidden panel without an editing role", () => {
@@ -300,9 +335,9 @@ test("Z11 Stash and Comments pre-read only the count route; Viewer defaults to L
 });
 
 test("Z11 hidden mount consumes the count projection without fetching quotes and preserves Undo", () => {
-  const fetches = [], cleanup = [], clickListeners = new Set();
+  const fetches = [], cleanup = [], clickListeners = new Set(), destinations = [];
   const view = {
-    location: { href: "http://127.0.0.1:4000/next/?project=00000000-0000-4000-8000-000000000005&panel=stash", assign() {} },
+    location: { href: "http://127.0.0.1:4000/next/?project=00000000-0000-4000-8000-000000000005&panel=stash&float=music#row", assign(href) { destinations.push(href); this.href = href; } },
     localStorage: { getItem: () => "" },
     fetch: async path => { fetches.push(path); throw new Error("hidden Library must not fetch the quote catalog"); },
   };
@@ -321,7 +356,8 @@ test("Z11 hidden mount consumes the count projection without fetching quotes and
     headerContext: { role: "producer" }, libraryBadgeCounts: { quotes: 0, clips: 0 },
   };
   const frame = new EventTarget();
-  const result = row2Region.mount({ savedProject, document, compact, frame, params: new URLSearchParams("panel=stash"),
+  let restoreLocked = false;
+  const result = row2Region.mount({ savedProject, document, compact, frame, edits: { state: () => ({ restoreLocked }) }, params: new URLSearchParams("panel=stash"),
     requireSlot: () => host, defer: fn => cleanup.push(fn) });
   assert.equal(result, undefined, "the hidden count was already awaited by the ordered pre-read");
   assert.equal(fetches.length, 0);
@@ -332,6 +368,21 @@ test("Z11 hidden mount consumes the count projection without fetching quotes and
   // DF-56: a Producer's Sort rows is wired, not marked unwired.
   assert.equal(marker(root, "data-otosort").attrs["data-z56-sort"], "");
   assert.equal(marker(root, "data-otosort").attrs["data-z11-unwired"], undefined);
+  const history = marker(root, "data-r32hist-btn");
+  const clickHistory = () => { for (const fn of clickListeners) fn({ target: {
+    closest: selector => selector === "button[data-r32hist-btn]" ? history : null,
+  } }); };
+  clickHistory();
+  assert.deepEqual(destinations, ["http://127.0.0.1:4000/next/?project=00000000-0000-4000-8000-000000000005&panel=stash&float=history#row"]);
+  clickHistory();
+  assert.equal(destinations.length, 1, "already open History does not navigate");
+  view.location.href = destinations[0].replace("&float=history", "");
+  restoreLocked = true;
+  clickHistory();
+  assert.equal(destinations.length, 1, "an unresolved restore cannot navigate");
+  restoreLocked = false;
+  clickHistory();
+  assert.deepEqual(destinations, [destinations[0], destinations[0]], "closing the float allows reopening");
   savedProject.commentPanelView = { groups: [{ key: "active", count: 1, items: [] }] };
   frame.dispatchEvent(new Event("vera-comments-changed"));
   assert.match(marker(host.children[0], "data-cmt-view-btn").attrs["aria-label"], /1 active/);
@@ -340,4 +391,106 @@ test("Z11 hidden mount consumes the count projection without fetching quotes and
   frame.dispatchEvent(new Event("vera-comments-changed"));
   assert.equal(host.children.length, 0);
   assert.equal(clickListeners.size, 0);
+});
+
+test("Z11 Viewer capture enrolls only its exact state and verifies real account receipts", async () => {
+  const { needsViewer, withViewerSession } = await import("./measure-seed.mjs");
+  const { resolveState, withMeasurementState } = await import("./measure-region.mjs");
+  const { stateHook } = await import("./z11-row2.measure-state.mjs");
+  const { VIEWPORTS } = await import("../visual-fidelity.mjs");
+  const id = "s03.dfz-z11-header-row2.role-viewer";
+  const selector = '[data-df-lift="z11-row2-role-viewer"]';
+  const region = { id, state: "s03.role-viewer", design: { selector: "[data-topline2]" },
+    app: { state: "next-project", selector } };
+  assert.equal(needsViewer(region), true);
+  for (const wrong of [
+    { ...region, id: "s03.header-row2.role-viewer" },
+    { ...region, id: "s03.dfz-z11-header-row2.other.role-viewer" },
+    { ...region, id: "s03.dfz-z11-header-row2.role-producer" },
+    { ...region, state: "s03.default" },
+    { ...region, state: undefined },
+  ]) assert.equal(needsViewer(wrong), false);
+  assert.equal(needsViewer({ ...region, id: "s03.dfz-z35-return.role-viewer" }), true);
+  assert.equal(needsViewer({ ...region, id: "s03.dfz-z21-prose.role-viewer" }), true);
+  for (const role of [undefined, "producer", "editor"]) assert.equal(resolveState(region, [stateHook], { role }), null);
+  for (const wrong of [
+    { ...region, state: "s03.default" },
+    { ...region, app: { ...region.app, selector: "#wrong" } },
+    { ...region, app: { ...region.app, state: "new-project" } },
+    { ...region, design: { selector: "#wrong" } },
+  ]) assert.equal(resolveState(wrong, [stateHook], { role: "viewer" }), null);
+
+  const origin = "http://127.0.0.1:41234", projectId = "fixture-project";
+  const viewer = { origin: "http://127.0.0.1:41235", actorId: "fixture-viewer", storageState: { cookies: [] } };
+  const head = { revision: 119 };
+  const fixture = { origin, projectId, saved: head, viewer };
+  const good = { project: { projectId }, head, headerContext: { mode: "account", role: "viewer" } };
+  let receipt = good, closed = 0, opened = 0;
+  const browser = { newContext: async ({ storageState }) => {
+    assert.equal(storageState, viewer.storageState);
+    opened++;
+    return { close: async () => closed++, newPage: async () => ({
+      goto: async url => assert.equal(url, viewer.origin + "/next/?project=" + projectId),
+      locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? projectId : "119" }),
+      evaluate: async () => receipt,
+      close: async () => closed++,
+    }) };
+  } };
+  const never = () => assert.fail("must not reach Viewer capture");
+  for (const invalid of [undefined, { ...viewer, origin }, { ...viewer, storageState: undefined }, { ...viewer, actorId: undefined }]) {
+    await assert.rejects(withViewerSession(browser, { ...fixture, viewer: invalid }, never), /separate seeded Viewer/);
+  }
+  assert.equal(opened, 0);
+  for (const wrong of [
+    { ...good, headerContext: { mode: "local", role: "viewer" } },
+    { ...good, headerContext: { mode: "account", role: "producer" } },
+    { ...good, head: { revision: 120 } },
+    { ...good, project: { projectId: "wrong" } },
+  ]) {
+    receipt = wrong;
+    await assert.rejects(withViewerSession(browser, fixture, never));
+  }
+  assert.equal(closed, 8);
+  receipt = good;
+  await withViewerSession(browser, fixture, async session => {
+    assert.equal(session.origin, viewer.origin);
+    const plan = resolveState(region, [stateHook], session);
+    assert.deepEqual(plan.query, {});
+    for (const viewport of Object.keys(VIEWPORTS)) {
+      const valid = { mode: "account", role: "viewer", template: "z11-row2-role-viewer", variant: viewport,
+        size: VIEWPORTS[viewport], panel: null, panelCount: 1, libraryPressed: "true" };
+      const measure = async (after = {}, before = {}) => {
+        let state = { ...valid, ...before };
+        const page = {
+          evaluate: async () => ({ mode: state.mode, role: state.role }),
+          viewportSize: () => state.size,
+          url: () => viewer.origin + "/next/?project=" + projectId + (state.panel ? "&panel=" + state.panel : ""),
+          locator(target) {
+            if (target === "#next-side-panel > [data-fpanel]") return { count: async () => state.panelCount };
+            assert.equal(target, selector);
+            return { count: async () => 1,
+              getAttribute: async key => key === "data-df-lift" ? state.template : state.variant,
+              locator(marker) {
+                assert.ok(["[data-foot-btn]", "[data-stash-btn]", "[data-cmt-view-btn]"].includes(marker));
+                return { count: async () => 1,
+                  getAttribute: async () => marker === "[data-foot-btn]" ? state.libraryPressed : "false" };
+              },
+            };
+          },
+        };
+        return withMeasurementState(plan, { page, viewport }, () => {
+          state = { ...valid, ...after };
+          return "captured";
+        });
+      };
+      assert.equal(await measure(), "captured");
+      for (const wrong of [{ role: "producer" }, { mode: "local" }, { template: "z11-row2-role-producer" },
+        { variant: "wrong" }, { size: { width: 1, height: 1 } }, { panel: "stash" }, { panelCount: 0 },
+        { libraryPressed: "false" }]) {
+        await assert.rejects(measure(wrong), /wrong seeded state/);
+        await assert.rejects(measure({}, wrong), /wrong seeded state/);
+      }
+    }
+  });
+  assert.equal(closed, 10);
 });

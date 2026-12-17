@@ -12,7 +12,7 @@ import { createRequire } from "node:module";
 import { promisify } from "node:util";
 
 import { PGlite } from "@electric-sql/pglite";
-import { applyRowEditV2, createResearchClipOccurrenceV2, projectPrimarySequenceV2, snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
+import { applyRowEditV2, createResearchClipOccurrenceV2, evaluateYouTubePresentation, projectPrimarySequenceV2, snapshotResearchCandidateV2 } from "@vera/contracts/authoring-v2";
 import { matchingResearchCutTranscript, ResearchReadError, type ResearchAudioChoice, type ResearchAudioRole } from "@vera/contracts/research-clip-client";
 import { resolveMediaRequirementsV2, sourceDurationV2 } from "@vera/contracts/compiler-core-v2";
 import type { SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
@@ -40,7 +40,7 @@ import { startQaServer, type QaHostInfrastructure, type QaRunningServer } from "
 import { unusedLoopbackPort } from "./loopback-port.js";
 import { prepareTransitionFixture, transitionEvidenceFixture } from "./transition-evidence-fixture.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
-import type { CaptureRaster, PresentationPins } from "../src/youtube-presentation-projection.js";
+import type { CaptureRaster, PresentationPins, YouTubePresentationProjection } from "../src/youtube-presentation-projection.js";
 import { makeResearchBindingProofMedia, writeLoggedClipAudioWorker } from "./research-binding-proof-media.js";
 import { pasteParagraphBlocks } from "../browser/narration-editor.js";
 
@@ -2560,6 +2560,7 @@ describe("browser authoring over the local project service", () => {
       const wordIn = panel.getByRole("button", { name: "Transcript in bracket" });
       const wordOut = panel.getByRole("button", { name: "Transcript out bracket" });
       await wordIn.press("ArrowRight");
+      await wordIn.press("Enter");
       await expect.poll(async () => (await loadOwners()).root?.visualOnlyTiming.selectedSourceRange)
         .toEqual({ startFrame: 3, durationFrames: 2 });
       await page.getByRole("button", { name: "Undo Trim footage" }).click();
@@ -2613,6 +2614,335 @@ describe("browser authoring over the local project service", () => {
     }
   }, 180_000);
 
+  it("#1518 shares exact reversible trim consequences between mounted Footage and editor", async () => {
+    const origin = `http://127.0.0.1:${config.port}`;
+    const page = await context.newPage();
+    const originalCatalog = researchClips;
+    const clip = { ...loggedClip, selection: { ...loggedClip.selection,
+      exportStartMs: 500, exportEndMs: 834, transcriptStartMs: 542, transcriptEndMs: 792 } };
+    researchClips = [clip];
+    try {
+      const projectId = await createProject(page, origin, "Reversible presentation trim");
+      const rowId = randomUUID(), payloadId = randomUUID();
+      const candidate = { rowId, payloadId, orderKey: "clip-1", candidate: clip };
+      const root = createResearchClipOccurrenceV2(candidate);
+      const selection = root.researchClip!.loggedSelection;
+      const transcriptVersionId = randomUUID();
+      const clock = { schemaVersion: 1 as const, transcriptVersionId, trackId: selection.trackId,
+        trackVersion: selection.transcriptVersion, trackContentSha256: "a".repeat(64), alignmentFingerprint: "b".repeat(64),
+        alignmentAudioSha256: `sha256:${"c".repeat(64)}`, firstFrame: { numerator: 12004, denominator: 24000 },
+        frameDuration: { numerator: 1001, denominator: 24000 }, frameCount: 8 };
+      const mediaRoot = await realpath(await mkdtemp(join(directory, "presentation-trim-")));
+      const media = await makeResearchBindingProofMedia(mediaRoot, root.researchClip!, rowId, payloadId, clock,
+        { numerator: 0, denominator: 1 });
+      const exportRoot = join(mediaRoot, "exports");
+      await mkdir(exportRoot);
+      await cp(media.folder, join(exportRoot, clip.id), { recursive: true });
+      researchMedia = { projectId, mediaRoot, exportRoot, python: media.python, cwd: REPOSITORY_ROOT };
+      transcriptWorkspace = { schemaVersion: 1, catalogState: "active_verified", transcriptVersionId,
+        projectId: clip.projectId, catalogVideoId: clip.catalogVideoId, youtubeVideoId: clip.video.youtubeVideoId,
+        english: { track: { id: selection.trackId, version: selection.transcriptVersion, videoId: clip.video.youtubeVideoId,
+          contentSha256: clock.trackContentSha256, alignment: { fingerprint: clock.alignmentFingerprint,
+            audio: { hash: clock.alignmentAudioSha256, sampleRate: 16000, durationSamples: 16000 } } },
+        segments: [{ id: selection.firstSegmentId, trackId: selection.trackId, startMs: 542, endMs: 650, text: "Alpha brief beta" },
+          { id: selection.lastSegmentId, trackId: selection.trackId, startMs: 650, endMs: 792, text: "Gamma delta final" }],
+        tokens: [["Alpha", 550, 566], ["brief", 566, 581], ["beta", 587, 619], ["gamma", 630, 661],
+          ["delta", 667, 698], ["final", 714, 740]].map(([text, startMs, endMs], index) => ({ id: randomUUID(),
+          segmentId: index < 3 ? selection.firstSegmentId : selection.lastSegmentId, text, startMs, endMs, alignmentStatus: "acoustic" })) } };
+      const { PNG } = createRequire(import.meta.url)("pngjs") as {
+        PNG: { new(options: { width: number; height: number }): { data: Buffer }; sync: { write(png: { data: Buffer }): Buffer } };
+      };
+      const image = new PNG({ width: 128, height: 288 }); image.data.fill(255);
+      const png = PNG.sync.write(image);
+      const hash = "sha256:" + createHash("sha256").update(png).digest("hex");
+      const pins = { capture: { captureId: randomUUID(), revisionId: randomUUID(), rasterDigest: hash },
+        template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash } };
+      presentationFixture = { projectId, rowId, payloadId, pins, raster: { pin: pins.capture, png } };
+      await restartHostAndDatabase();
+      const sibling = createResearchClipOccurrenceV2({ rowId: randomUUID(), payloadId: randomUUID(), orderKey: "clip-2",
+        candidate: clip });
+      const doc = documentFixture(projectId).document;
+      doc.activeDraft.blocks = [root, sibling];
+      await saveDocumentFixture(page, projectId, doc);
+      const path = `/authoring/projects/${projectId}/document`;
+      const read = async () => (await appRequest(page, path)).body as SavedDocument;
+      const row = (head: SavedDocument) => {
+        const found = head.document.activeDraft.blocks.find(block => block.id === rowId);
+        if (found?.type !== "visual_only") throw new Error("Missing saved occurrence");
+        return found;
+      };
+      const basis = (head: SavedDocument) => ({ timelineProjectId: projectId, expectedRevision: head.revision,
+        expectedDigest: head.digest, expectedRowEditRevision: head.document.rowEditRevision ?? 0 });
+      for (const id of [rowId, sibling.id]) {
+        const result = await appRequest(page, "/authoring/research-media", "POST", { ...basis(await read()), clipRowId: id, action: "bind" });
+        expect(result.status, JSON.stringify(result.body)).toBe(200);
+      }
+      const boundHead = await read();
+      expect(row(boundHead).frameBinding).toEqual(media.binding);
+      row(boundHead).payload.audioPolicy = "full";
+      await saveDocumentFixture(page, projectId, boundHead.document);
+      const project = async (head: SavedDocument) => {
+        const response = await appRequest(page, "/authoring/research-media", "POST", { ...basis(head), rowId, payloadId, action: "presentation" });
+        expect(response.status, JSON.stringify(response.body)).toBe(200);
+        return response.body as YouTubePresentationProjection;
+      };
+      const edit = async (change: import("@vera/contracts/authoring-v2").YouTubePresentationCommandV2["edit"]) => {
+        const head = await read();
+        const response = await appRequest(page, "/authoring/youtube-presentation", "POST", { ...basis(head), clientMutationId: randomUUID(),
+          command: { kind: "edit_youtube_presentation", rowId, payloadId, expectedRowVersion: row(head).version,
+            expectedSequenceVersion: null, expectedSlotVersion: null, edit: change } });
+        expect(response.status, JSON.stringify(response.body)).toBe(200);
+      };
+      const projection = await project(await read());
+      expect(projection.timing.status).toBe("word");
+      if (projection.timing.status !== "word") throw new Error("Exact word clock required");
+      const anchor = (ordinal: number) => {
+        const hold = projection.timing.status === "word" ? projection.timing.sourceBasis.holds[ordinal]! : undefined;
+        if (!hold) throw new Error("Missing matched word");
+        return { ref: hold.ref, text: hold.text, ordinal };
+      };
+      const early = randomUUID(), late = randomUUID(), group = randomUUID(), box = randomUUID();
+      await edit({ kind: "set_enabled", enabled: true });
+      await edit({ kind: "set_authored", frames: [
+        { id: early, first: anchor(0), last: anchor(1), crop: { x: 0, y: 0, width: 640 }, outgoing: "ease" },
+        { id: late, first: anchor(5), last: anchor(5), crop: { x: 0, y: 300, width: 640 }, outgoing: "cut" }],
+      groups: [{ id: group, on: anchor(2), off: anchor(3), fadeInSeconds: .1, fadeOutSeconds: .1,
+        boxes: [{ id: box, x: 50, y: 100, width: 80, height: 40 }, { id: randomUUID(), x: 200, y: 300, width: 80, height: 40 }] }] });
+      const authored = row(await read()).payload.youtubePresentation;
+      const savedSibling = (await read()).document.activeDraft.blocks.find(block => block.id === sibling.id);
+      const card = page.locator(`[data-z31-footage][data-z31-row="${rowId}"]`);
+      const panel = page.locator("[data-next-occurrence-footage]");
+      const preview = panel.locator("[data-youtube-trim-preview]");
+      const notice = panel.locator("[data-youtube-trim-notice]");
+      const toggle = panel.getByRole("checkbox", { name: "Present on YouTube page" });
+      const editor = page.getByRole("dialog", { name: "YouTube presentation editor" });
+      const sampleMoveAndFade = async (head: SavedDocument) => {
+        const { resolution } = await project(head);
+        if (resolution?.status !== "ready") throw new Error("Expected a resolved presentation");
+        // 25 ms after fade-out starts, inside the gap between the two camera holds.
+        return evaluateYouTubePresentation(resolution.input, .655);
+      };
+      const open = async () => {
+        await card.click();
+        await expect.poll(() => toggle.isChecked()).toBe(true);
+        await panel.getByRole("button", { name: "Trim", exact: true }).click();
+        await expect.poll(() => panel.locator("[data-occurrence-out]").isEnabled()).toBe(true);
+      };
+      const assertSaved = async (startFrame: number, endFrame: number, enabled = true) => {
+        await expect.poll(async () => {
+          const current = row(await read());
+          return { range: current.visualOnlyTiming.selectedSourceRange, enabled: current.payload.youtubePresentation?.enabled };
+        }).toEqual({ range: { startFrame, durationFrames: endFrame - startFrame }, enabled });
+        const head = await read();
+        expect(row(head).payload.youtubePresentation).toEqual({ ...authored, enabled });
+        expect(head.document.activeDraft.blocks.find(block => block.id === sibling.id)).toEqual(savedSibling);
+        return head;
+      };
+      const propose = async (edge: "in" | "out", frame: number) => {
+        const input = panel.locator(`[data-occurrence-${edge}]`);
+        await expect.poll(() => input.isEnabled()).toBe(true);
+        await input.evaluate((element, value) => {
+          element.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+          (element as HTMLInputElement).value = String(value);
+          element.dispatchEvent(new Event("input", { bubbles: true }));
+        }, frame);
+        return input;
+      };
+      const commit = (input: Locator) => input.dispatchEvent("change");
+      for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }, { width: 1024, height: 540 }]) {
+        await page.setViewportSize(viewport);
+        await page.goto(`${origin}/next/?project=${projectId}`);
+        await open();
+        const initial = await assertSaved(0, 8);
+        // Frame 1 is still before the first authored hold. Presentation is on,
+        // but moving through this leading gap changes no item status.
+        const unchanged = await propose("in", 1);
+        expect(await preview.isHidden()).toBe(true);
+        await commit(unchanged);
+        const unchangedHead = await assertSaved(1, 8);
+        expect(await notice.isHidden()).toBe(true);
+        const bracket = panel.getByRole("button", { name: "Transcript in bracket" });
+        await expect.poll(() => bracket.isEnabled()).toBe(true);
+        await bracket.press("End");
+        expect(await preview.getAttribute("data-warning")).not.toBeNull();
+        expect(await read()).toEqual(unchangedHead);
+        await bracket.press("Escape");
+        expect(await preview.isHidden()).toBe(true);
+        expect(await read()).toEqual(unchangedHead);
+        await bracket.press("End");
+        await bracket.press("Enter");
+        await expect.poll(() => notice.isVisible()).toBe(true);
+        expect(row(await read()).visualOnlyTiming.selectedSourceRange?.startFrame).toBeGreaterThan(1);
+        await notice.getByRole("button", { name: "Undo trim" }).click();
+        await assertSaved(1, 8);
+        await commit(await propose("in", 0));
+        const beforeShortening = await assertSaved(0, 8);
+        expect(await notice.isHidden()).toBe(true);
+        const neutral = await propose("out", 7);
+        expect(await preview.isVisible()).toBe(true);
+        expect(await preview.getAttribute("data-warning")).toBeNull();
+        await commit(neutral);
+        await assertSaved(0, 7);
+        await expect.poll(() => notice.isVisible()).toBe(true);
+        expect(await notice.getAttribute("data-warning")).toBeNull();
+        // The ordinary media descriptor may arrive before the independent
+        // presentation read after Undo. Do not let the rail start a gesture
+        // against that gap, or it silently loses the pre-save consequences.
+        let releaseProjection: () => void = () => undefined;
+        const heldProjection = new Promise<void>(resolve => { releaseProjection = resolve; });
+        let projectionRequested = false;
+        await page.route("**/authoring/research-media", async route => {
+          const request = route.request().postDataJSON() as { action?: string; expectedRevision?: number } | null;
+          if (request?.action === "presentation" && request.expectedRevision === beforeShortening.revision + 2) {
+            projectionRequested = true;
+            await heldProjection;
+          }
+          await route.continue();
+        });
+        let restored: SavedDocument;
+        try {
+          await notice.getByRole("button", { name: "Undo trim" }).click();
+          restored = await assertSaved(0, 8);
+          await expect.poll(() => projectionRequested).toBe(true);
+          await expect.poll(() => panel.locator("[data-occurrence-play]").isEnabled()).toBe(true);
+          expect(await panel.locator("[data-occurrence-out]").isDisabled()).toBe(true);
+          expect(await preview.isHidden()).toBe(true);
+        } finally {
+          releaseProjection();
+          // Drain the route handler before unregistering it or navigating;
+          // otherwise the released continuation can race route teardown.
+          await page.unrouteAll({ behavior: "wait" });
+        }
+        expect(row(restored).payload.youtubePresentation).toEqual(row(initial).payload.youtubePresentation);
+        const out = await propose("out", 1);
+        expect(await preview.textContent()).toContain("All presentation items excluded");
+        expect(await preview.getAttribute("data-warning")).not.toBeNull();
+        expect(await read()).toEqual(restored);
+        await out.dispatchEvent("pointercancel");
+        expect(await preview.isHidden()).toBe(true);
+        expect(await read()).toEqual(restored);
+        await commit(await propose("out", 1));
+        await assertSaved(0, 1);
+        await expect.poll(() => notice.isVisible()).toBe(true);
+        expect(await notice.getAttribute("data-all-excluded")).not.toBeNull();
+        await notice.locator("summary").click();
+        expect(await notice.locator("li").count()).toBe(4);
+        expect(await notice.textContent()).toContain("restore them automatically");
+        await notice.getByRole("button", { name: "Open editor" }).click();
+        const lane = editor.locator(`[data-item-id="${early}"]`);
+        await expect.poll(() => lane.isEnabled()).toBe(true);
+        expect(await lane.getAttribute("data-trim-status")).toBe("inactive");
+        await lane.click();
+        expect(await editor.getByRole("region", { name: "Presentation inspector" }).textContent()).toContain("Outside the current trim");
+        expect(await editor.locator(`.yt-viewport__outline[data-overlay-id="${early}"]`).evaluate(el => getComputedStyle(el).borderTopStyle)).toBe("dotted");
+        await editor.locator(`[data-item-id="${group}"]`).click();
+        expect(await editor.locator(`.yt-viewport__outline[data-overlay-id="${box}"]`).getAttribute("data-trim-status")).toBe("inactive");
+        await editor.getByRole("button", { name: "Done" }).click();
+        await notice.getByRole("button", { name: "Undo trim" }).click();
+        await assertSaved(0, 8);
+        await expect.poll(() => notice.isHidden()).toBe(true);
+        // In the same real control, repeatedly trim through a gap/fade and extend.
+        await commit(await propose("out", 4));
+        await assertSaved(0, 4);
+        await expect.poll(() => notice.isVisible()).toBe(true);
+        await commit(await propose("in", 2));
+        const shortened = await assertSaved(2, 4);
+        const shortenedSample = await sampleMoveAndFade(shortened);
+        expect(shortenedSample.crop.y).toBe(0);
+        expect(shortenedSample.groups[0]).toMatchObject({ id: group, status: "clipped" });
+        expect(shortenedSample.groups[0]!.opacity).toBeCloseTo(.43 * .75);
+        await expect.poll(() => notice.isVisible()).toBe(true);
+        await commit(await propose("out", 8));
+        await assertSaved(2, 8);
+        await expect.poll(() => notice.isVisible()).toBe(true);
+        expect(await notice.getAttribute("data-warning")).toBeNull();
+        await notice.getByRole("button", { name: "Undo trim" }).click();
+        await assertSaved(2, 4);
+        await panel.getByRole("button", { name: "Reset to logged range" }).click();
+        const extended = await assertSaved(0, 8);
+        await expect.poll(() => notice.isVisible()).toBe(true);
+        await notice.getByRole("button", { name: "Open editor" }).click();
+        await expect.poll(() => lane.isEnabled()).toBe(true);
+        expect(await lane.getAttribute("data-trim-status")).toBe("active");
+        expect(await editor.locator(`[data-item-id="${late}"]`).getAttribute("data-trim-status")).toBe("active");
+        const extendedSample = await sampleMoveAndFade(extended);
+        const progress = (.655 - .587) / (.714 - .587);
+        expect(extendedSample.crop.y).toBeCloseTo(300 * progress ** 2 * (3 - 2 * progress));
+        expect(extendedSample.groups[0]!.opacity).toBeCloseTo(shortenedSample.groups[0]!.opacity, 8);
+        await editor.getByRole("button", { name: "Done" }).click();
+        await notice.getByRole("button", { name: "Dismiss" }).click();
+        expect(await notice.isHidden()).toBe(true);
+      }
+      // Off/on keeps authored IDs; disabled trims carry no consequences.
+      await expect.poll(() => toggle.isEnabled()).toBe(true);
+      await toggle.uncheck();
+      await assertSaved(0, 8, false);
+      const quiet = await propose("out", 1);
+      expect(await preview.isHidden()).toBe(true);
+      await commit(quiet);
+      await assertSaved(0, 1, false);
+      expect(await notice.isHidden()).toBe(true);
+      await expect.poll(() => toggle.isEnabled()).toBe(true);
+      let releaseEnable: () => void = () => undefined;
+      const heldEnable = new Promise<void>(resolve => { releaseEnable = resolve; });
+      let enableRequested = false;
+      await page.route("**/authoring/youtube-presentation", async route => {
+        enableRequested = true;
+        await heldEnable;
+        await route.continue();
+      });
+      try {
+        await toggle.check();
+        await expect.poll(() => enableRequested).toBe(true);
+        expect(await toggle.isChecked()).toBe(true);
+        expect(await toggle.isDisabled()).toBe(true);
+        expect(await panel.getByRole("button", { name: "Edit presentation" }).isDisabled()).toBe(true);
+        await assertSaved(0, 1, false);
+      } finally {
+        releaseEnable();
+        await page.unrouteAll({ behavior: "wait" });
+      }
+      await assertSaved(0, 1);
+      expect(await notice.isHidden()).toBe(true);
+      await panel.getByRole("button", { name: "Reset to logged range" }).click();
+      const head = await assertSaved(0, 8);
+      await expect.poll(() => notice.isVisible()).toBe(true);
+      await notice.getByRole("button", { name: "Dismiss" }).click();
+      // An actual stale host request cannot propose a different saved document.
+      const stale = await appRequest(page, "/authoring/research-trim", "POST", { ...basis(head), expectedRevision: head.revision - 1,
+        command: { kind: "trim_research_clip", clipRowId: rowId, edge: "range", startFrame: 0, endFrame: 1 } });
+      expect(stale.status).toBe(409);
+      await page.route("**/authoring/research-trim", route => route.fulfill({ status: 403, contentType: "application/json", body: '{}' }));
+      await commit(await propose("out", 1));
+      await expect.poll(() => panel.locator("[data-occurrence-feedback]").textContent()).toContain("Trim not applied");
+      expect(await read()).toEqual(head);
+      expect(await notice.isHidden()).toBe(true);
+      await page.unroute("**/authoring/research-trim");
+      await page.reload();
+      await open();
+      const reloaded = await assertSaved(0, 8);
+      expect(await notice.isHidden()).toBe(true);
+      // Leave a real proposal uncommitted, close its owner, and switch to the
+      // sibling. Neither the proposal nor a late projection can cross owners.
+      await propose("out", 1);
+      expect(await preview.isVisible()).toBe(true);
+      await panel.getByRole("button", { name: "Close occurrence footage" }).click();
+      await expect.poll(() => panel.count()).toBe(0);
+      const siblingCard = page.locator(`[data-z31-footage][data-z31-row="${sibling.id}"]`);
+      await siblingCard.click();
+      await expect.poll(() => siblingCard.getAttribute("aria-expanded")).toBe("true");
+      expect(await notice.isHidden()).toBe(true);
+      expect(await preview.isHidden()).toBe(true);
+      expect(await read()).toEqual(reloaded);
+    } finally {
+      presentationFixture = undefined;
+      researchClips = originalCatalog;
+      transcriptWorkspace = undefined;
+      researchMedia = undefined;
+      await restartHostAndDatabase();
+      await page.close();
+    }
+  }, 240_000);
   it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
     "#1517 mounted authorized highlights at $width x $height", async (size) => {
       const origin = `http://127.0.0.1:${config.port}`;
@@ -2966,7 +3296,15 @@ describe("browser authoring over the local project service", () => {
         const box = await corner.boundingBox(), frameBox = await outline.boundingBox();
         if (!box || !frameBox) throw new Error("Missing selected camera corner");
         const x = box.x + box.width / 2, y = box.y + box.height / 2;
-        expect(await corner.evaluate((el, pt) => document.elementFromPoint(pt.x, pt.y) === el, { x, y })).toBe(true);
+        const hit = await corner.evaluate((el, pt) => {
+          const describe = (node: Element | null) => node && ({ tag: node.tagName, className: node.getAttribute("class"),
+            rect: node.getBoundingClientRect().toJSON() as unknown, scrollTop: node.scrollTop });
+          const actual = document.elementFromPoint(pt.x, pt.y);
+          return { matches: actual === el, actual: describe(actual), handle: describe(el),
+            canvas: describe(el.closest(".yt-viewport__canvas")), upper: describe(el.closest(".yt-editor__upper")),
+            shell: describe(el.closest(".yt-editor")) };
+        }, { x, y });
+        expect(hit.matches, JSON.stringify(hit)).toBe(true);
         await change(async () => {
           await page.mouse.move(x, y);
           await page.mouse.down();

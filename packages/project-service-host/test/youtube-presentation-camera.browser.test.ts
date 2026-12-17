@@ -16,10 +16,15 @@ declare global {
   }
 }
 
-async function mount(page: Page) {
+async function mount(page: Page, constrained = false) {
   const { head, row, card } = fixture();
   const raster = captureFixture();
-  row.payload.youtubePresentation = { ...state(), capture: raster.pin };
+  const initial = state();
+  if (constrained) {
+    initial.frames = [{ ...initial.frames[0]!, crop: { x: 0, y: 0, width: 1280 } }];
+    initial.groups = [];
+  }
+  row.payload.youtubePresentation = { ...initial, capture: raster.pin };
   const fullEvidence: PresentationEvidence = { ...evidence, timing: {
     status: "word", sourceTrackRole: "english_only", sourceBasis: full,
   } };
@@ -41,7 +46,7 @@ async function mount(page: Page) {
     if (path === "/") await route.fulfill({ contentType: "text/html", body:
       '<!doctype html><meta charset="utf-8">' +
       [...assets.keys()].filter(path => path.endsWith(".css")).map(path => '<link rel="stylesheet" href="' + path + '">').join("") +
-      '<main id="next-page-scroller" style="position:fixed;inset:0"></main><script type="module" src="/entry.js"></script>' });
+      `<main id="next-page-scroller" style="position:fixed;${constrained ? "top:120px;left:40px;width:620px;height:510px" : "inset:0"}"></main><script type="module" src="/entry.js"></script>` });
     else if (path === "/entry.js") await route.fulfill({ contentType: "text/javascript", body:
       'import { mountYouTubePresentationEditor } from "' + base + 'youtube-presentation-editor.js"; window.mountCameraEditor = mountYouTubePresentationEditor;' });
     else if (assets.has(path)) await route.fulfill({ contentType: path.endsWith(".css") ? "text/css" : "text/javascript", body: assets.get(path)! });
@@ -128,3 +133,36 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
     } finally { await browser.close(); }
   });
 }
+
+// The editor is bounded by the script workspace, not the entire browser.
+// Check the actual four corner hit targets after Fit all in a compact workspace.
+it("keeps a full-page-width camera frame editable when the timeline crowds a bounded workspace", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+    const { calls, row } = await mount(page, true);
+    const frame = row.payload.youtubePresentation!.frames[0]!;
+    await page.getByLabel("Camera lane", { exact: true }).locator(`[data-item-id="${frame.id}"]`).click();
+    await page.getByRole("button", { name: "Fit all frames" }).click();
+    for (const role of ["nw", "ne", "sw", "se"]) {
+      const corner = page.locator(`[data-overlay-id="${frame.id}"][data-hit-role="${role}"]`);
+      await expect.poll(() => corner.evaluate(node => {
+        const r = node.getBoundingClientRect();
+        return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === node;
+      })).toBe(true);
+    }
+    const corner = page.locator(`[data-overlay-id="${frame.id}"][data-hit-role="se"]`);
+    const outline = page.locator(`[data-overlay-id="${frame.id}"][data-hit-role="body"]`);
+    const handle = (await corner.boundingBox())!, original = (await outline.boundingBox())!;
+    const x = handle.x + handle.width / 2, y = handle.y + handle.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x - original.width / 4, y - original.height / 4, { steps: 4 });
+    await expect.poll(async () => (await outline.boundingBox())?.width ?? Infinity).toBeLessThan(original.width);
+    expect(calls).toHaveLength(0);
+    await page.mouse.up();
+    await expect.poll(() => calls.length).toBe(1);
+    await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
+    expect(row.payload.youtubePresentation!.frames[0]!.crop.width).toBeLessThan(frame.crop.width);
+  } finally { await browser.close(); }
+});

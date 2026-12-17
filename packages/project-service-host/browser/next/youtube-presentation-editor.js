@@ -51,22 +51,20 @@ export function createPresentationEditorController({ projection, current, publis
       const edges = { startWordId: words[timing.start].id, endWordId: timing.end === null ? null : words[timing.end].id };
       const existing = timeline.highlights.find(item => item.id === group.id);
       if (existing) return [{ ...existing, edges }];
-      // A legal legacy same-word fade has zero support. Give it a selectable
-      // marker across that word's logged span, never change its authored timing.
-      if (timing.start !== timing.end) return [];
-      const word = words[timing.start];
-      return [{ id: group.id, label: (labelFor(ready?.groups, group.id)?.label ?? "Highlight") + " (same-word)",
-        startSeconds: word.startSeconds, endSeconds: word.endSeconds, edges }];
+      return []; // The host projection supplies the zero-duration marker when present.
     });
     return edgeTimeline = { ...timeline, words, highlights };
   };
   const snapshot = () => {
     const displayedFrames = edgeGesture?.frames ?? cameraDraft ?? saved?.frames ?? [];
     const layout = base() && saved && timeline && ready ? cameraLayout({ ...saved, frames: displayedFrames }, base()) : null;
-    const holds = layout?.holds.map(h => ({
-      id: h.id, label: labelFor(ready?.frames, h.id)?.label,
-      startSeconds: timeline.words[h.start].startSeconds, endSeconds: timeline.words[h.end].endSeconds,
-    })) ?? timeline?.holds;
+    const holds = layout?.holds.map(h => {
+      const label = labelFor(ready?.frames, h.id);
+      const startSeconds = timeline.words[h.start].startSeconds, endSeconds = timeline.words[h.end].endSeconds;
+      const status = edgeGesture?.frames ? (!overlaps({ startSeconds, endSeconds }, timeline.use) ? "inactive" :
+        startSeconds < timeline.use.startSeconds || endSeconds > timeline.use.endSeconds ? "clipped" : "active") : label?.status;
+      return { id: h.id, label: label?.label, startSeconds, endSeconds, status };
+    }) ?? timeline?.holds;
     const pair = selection?.kind === "transition" && layout?.pairs.find(p => p.from === selection.from && p.to === selection.to);
     const edgeControls = [];
     const ordered = layout?.holds.slice().sort((a,b) => a.start-b.start) ?? [];
@@ -85,11 +83,12 @@ export function createPresentationEditorController({ projection, current, publis
     const frames = (imageSrc ? displayedFrames : []).map(frame => {
       const label = labelFor(ready?.frames, frame.id);
       const hold = holds?.find(h => h.id === frame.id);
-      return { id: frame.id, rect: cropRect(frame.crop), label: label?.label, inactive: !hold || !overlaps(hold, timeline.use) };
+      const status = hold?.status ?? label?.status;
+      return { id: frame.id, rect: cropRect(frame.crop), label: label?.label, inactive: status === undefined ? undefined : status === "inactive", trimStatus: status };
     });
     const highlights = (imageSrc ? saved?.groups ?? [] : []).flatMap(group => {
       const label = labelFor(ready?.groups, group.id);
-      return group.boxes.map(box => ({ id: box.id, rect: box, label: label?.label, inactive: !label || label.status === "inactive" }));
+      return group.boxes.map(box => ({ id: box.id, rect: box, label: label?.label, inactive: label ? label.status === "inactive" : undefined, trimStatus: label?.status }));
     });
     const item = selection?.kind === "camera" ? displayedFrames.find(frame => frame.id === selection.id)
       : selection?.kind === "highlight" ? saved.groups.find(group => group.id === selection.id) : null;
@@ -97,8 +96,7 @@ export function createPresentationEditorController({ projection, current, publis
       ? labelFor(selection.kind === "camera" ? ready?.frames : ready?.groups, selection.id) : null;
     if (selection?.kind === "camera" && selectedLabel && edgeGesture?.frames) {
       const hold = holds.find(h => h.id === selection.id);
-      selectedLabel = { ...selectedLabel, status: !overlaps(hold, timeline.use) ? "inactive" :
-        hold.startSeconds < timeline.use.startSeconds || hold.endSeconds > timeline.use.endSeconds ? "clipped" : "active" };
+      selectedLabel = { ...selectedLabel, status: hold.status };
     }
     return {
       selection, item, pending, transition, edgeControls, preferredWidth: width, busy: !!transaction, locked, message,
@@ -415,6 +413,15 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       make("h3", "yt-editor__heading", details, (state.selection.kind === "camera" ? "Camera frame" : "Highlight") +
         (state.selectedLabel ? " " + state.selectedLabel.label : ""));
       make("p", "", details, state.selectedLabel?.status ?? "Timing needs review");
+      if (state.selectedLabel?.status === "inactive") {
+        const laneItem = state.timeline?.[state.selection.kind === "camera" ? "holds" : "highlights"]
+          ?.find(value => value.id === state.selection.id);
+        make("p", "yt-editor__hint", details, laneItem && laneItem.startSeconds === laneItem.endSeconds
+          ? "This highlight has no duration. Its boxes are kept; change its On or Off timing to give it a visible interval."
+          : "Outside the current trim. Your work is kept and returns automatically when you extend the trim to include it.");
+      } else if (state.selectedLabel?.status === "clipped") {
+        make("p", "yt-editor__hint", details, "Shortened by the current trim. Extend the trim to restore the original timing automatically.");
+      }
       if (state.selection.kind === "camera") {
         make("p", "", details, 'Hold: “' + item.first.text + '” – “' + item.last.text + '”');
         make("p", "", details, "Outgoing: " + item.outgoing);

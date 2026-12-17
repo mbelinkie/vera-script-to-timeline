@@ -539,7 +539,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (!response.ok || !result.ok || result.document?.projectId !== projectId ||
               result.document.id !== document.id || same(document, result.document)) return refuse("Trim was not applied.");
           commit({ document, label: "Trim footage", focus }, result.document);
-          return { ok: await acknowledged() };
+          const undoToken = undoEpoch;
+          return await acknowledged() ? { ok: true, undoToken, head: headNow() } : { ok: false };
         } catch { return refuse("Trim was not applied."); }
       });
     },

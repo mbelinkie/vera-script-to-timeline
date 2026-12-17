@@ -63,6 +63,8 @@ export type YouTubePresentationProjection = {
   canEnable: boolean;
   canDisable: boolean;
   durationSeconds: number | null;
+  /** Exact saved occurrence range on the verified decoded frame clock. */
+  trimRange: { min: number; max: number; start: number; end: number; mediaReferenceId: string } | null;
 };
 
 export function projectYouTubePresentation(head: PresentationHead, rowId: string, payloadId: string,
@@ -90,17 +92,20 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
   let staticPreview: ReturnType<typeof evaluateYouTubePresentation> | null = null;
   if (timing.status === "word" && footage && use && resolution?.status === "ready") {
     const { input, frames, groups } = resolution;
-    const label = (items: typeof frames, id: string) => items.find(item => item.id === id)!.label;
+    const laneLabel = (items: typeof frames, id: string) => {
+      const { label, status } = items.find(item => item.id === id)!;
+      return { label, status };
+    };
     timeline = validateTimeline({
       footage, use,
       words: timing.sourceBasis.holds.map(h => ({ id: h.ref.tokenId, text: h.text, ...span(h.loggedHold) })),
-      holds: input.frames.map(f => ({ id: f.id, label: label(frames, f.id), ...f.hold })),
+      holds: input.frames.map(f => ({ id: f.id, ...laneLabel(frames, f.id), ...f.hold })),
       highlights: input.groups.flatMap(g => {
         // Display only the support within the full cut; keep authored refs in saved state.
         const startSeconds = Math.max(footage.startSeconds, g.onSeconds);
         const endSeconds = Math.min(footage.endSeconds, g.offSeconds === undefined ? Infinity :
           g.offSeconds === g.onSeconds ? g.onSeconds : g.offSeconds + (g.fadeOutSeconds ?? DEFAULT_FADE_SECONDS));
-        return endSeconds > startSeconds ? [{ id: g.id, label: label(groups, g.id), startSeconds, endSeconds }] : [];
+        return endSeconds >= startSeconds ? [{ id: g.id, ...laneLabel(groups, g.id), startSeconds, endSeconds }] : [];
       }),
     });
     if (timeline) {
@@ -111,6 +116,13 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
       }
     }
   }
+  const binding = owner.frameBinding;
+  const range = owner.selectedSourceRange;
+  const trimRange = binding && range && timing.status === "word" && timeline ? {
+    min: binding.loggedStartFrame, max: binding.loggedEndFrame,
+    start: range.startFrame, end: range.startFrame + range.durationFrames,
+    mediaReferenceId: binding.mediaReferenceId,
+  } : null;
   const capture = validCandidate ? verifiedCapture(pins?.capture, raster) : null;
   return {
     identity: { projectId: head.document.projectId, documentId: head.document.id, revision: head.revision,
@@ -119,7 +131,7 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
       sequenceVersion: owner.sequence?.version ?? null, slotVersion: owner.slot?.version ?? null,
       researchProjectId: owner.researchClip.researchProjectId, clipId: owner.researchClip.clipId,
       clipVersion: owner.researchClip.clipVersion },
-    saved, timing, resolution, timeline, cameraSamples, staticPreview,
+    saved, timing, resolution, timeline, cameraSamples, staticPreview, trimRange,
     pageWidth: PAGE_WIDTH, pageHeight: PAGE_HEIGHT, capture,
     captureStatus: capture ? "ready" as const : pins ? "unavailable" as const : "selection_unavailable" as const,
     canEnable: !saved?.enabled && owner.payload.pictureKind === "clip" && !!owner.frameBinding &&

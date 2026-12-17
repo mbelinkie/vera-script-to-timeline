@@ -9,11 +9,15 @@ const contained = (inner, outer) => span(inner) &&
 export const overlaps = (a, b) =>
   a.startSeconds < b.endSeconds && a.endSeconds > b.startSeconds;
 
-function validItems(items, footage, isWord = false) {
+function validItems(items, footage, isWord = false, allowEmpty = false) {
   if (!Array.isArray(items)) return false;
   const ids = new Set();
   for (const item of items) {
-    if (!contained(item, footage) || !id(item.id) || ids.has(item.id) ||
+    const empty = allowEmpty && item?.status === "inactive" &&
+      finite(item.startSeconds) && item.startSeconds === item.endSeconds &&
+      item.startSeconds >= footage.startSeconds && item.endSeconds <= footage.endSeconds;
+    if ((!contained(item, footage) && !empty) || !id(item.id) || ids.has(item.id) ||
+        (!isWord && item.status !== undefined && !["active", "clipped", "inactive"].includes(item.status)) ||
         (isWord ? !id(item.text) : item.label !== undefined && !id(item.label))) return false;
     ids.add(item.id);
   }
@@ -25,7 +29,14 @@ export function validateTimeline(input) {
   const { footage, use, words, holds, highlights = [] } = input ?? {};
   if (!span(footage) || footage.startSeconds < 0 || !contained(use, footage) ||
       !validItems(words, footage, true) || !validItems(holds, footage) ||
-      !validItems(highlights, footage)) return null;
+      !validItems(highlights, footage, false, true)) return null;
+  // The resolver may report clipped even when the displayed finite span
+  // is wholly inside use (e.g. fade support extends beyond the logged cut).
+  // But an inactive nonempty span cannot overlap use, and vice versa.
+  for (const item of [...holds, ...highlights]) {
+    if (item.status !== undefined &&
+        (item.status === "inactive") === (span(item) && overlaps(item, use))) return null;
+  }
   let previousEnd = footage.startSeconds;
   for (const word of words) {
     if (word.startSeconds < previousEnd ||
@@ -211,23 +222,25 @@ export function edgePosition(model, geometry, target) {
   return word ? timeToX(geometry, word.onsetSeconds) : null;
 }
 
-// Clip retained lane spans for display only. Pack overlaps into separate rows
-// without changing the original IDs or spans (touching intervals share a row).
-export function layoutLane(items, use, includeRetained = false) {
+// The resolver knows real support (including through-end and fades beyond the
+// logged cut). Standalone consumers without status use their finite spans.
+// Keep excluded entries at their original location.
+export function layoutLane(items, use) {
   const ends = [];
-  return items.flatMap(item => {
-    if (overlaps(item, use)) return [{ item, startSeconds: Math.max(item.startSeconds, use.startSeconds),
-      endSeconds: Math.min(item.endSeconds, use.endSeconds) }];
-    // Authored highlights can be revised back into the use range even after a
-    // trim or edge edit makes them inactive. Only the editing timeline opts in.
-    return includeRetained && item.edges ? [{ item, startSeconds: item.startSeconds,
-      endSeconds: item.endSeconds, retained: true }] : [];
-  })
-    .sort((a, b) => a.startSeconds - b.startSeconds || a.endSeconds - b.endSeconds)
+  return items.map(item => {
+    const status = item.status ?? (!overlaps(item, use) ? "inactive" :
+      item.startSeconds < use.startSeconds || item.endSeconds > use.endSeconds ? "clipped" : "active");
+    const inactive = status === "inactive";
+    return { item, status,
+      startSeconds: inactive ? item.startSeconds : Math.max(item.startSeconds, use.startSeconds),
+      endSeconds: inactive ? item.endSeconds : Math.min(item.endSeconds, use.endSeconds) };
+  }).sort((a, b) => a.startSeconds - b.startSeconds || a.endSeconds - b.endSeconds)
     .map(span => {
-      let row = ends.findIndex(end => end <= span.startSeconds);
+      // A zero-support highlight gets a point marker, not an invented interval.
+      let row = ends.findIndex(end => end.time < span.startSeconds ||
+        (end.time === span.startSeconds && !end.point));
       if (row === -1) row = ends.length;
-      ends[row] = span.endSeconds;
+      ends[row] = { time: span.endSeconds, point: span.startSeconds === span.endSeconds };
       return { ...span, row };
     });
 }
