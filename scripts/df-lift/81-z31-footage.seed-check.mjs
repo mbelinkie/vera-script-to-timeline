@@ -1,6 +1,7 @@
-/* global document, URLSearchParams */
+/* global document */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { URL, URLSearchParams } from "node:url";
 import { measureRegions } from "./seed-measure.mjs";
 import { assertUnique, unreachableReason, withMeasurementState } from "./measure-region.mjs";
 import { measureReference, recordNextRequests } from "./measure-seed.mjs";
