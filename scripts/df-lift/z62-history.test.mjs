@@ -23,7 +23,7 @@ test("History selection does not mount the existing dark panel", () => {
   });
 });
 
-import { acknowledgedHistoryBasis, projectHistoryPage, projectCheckpointPage, readHistory } from "../../packages/project-service-host/browser/next/z62-history-data.js";
+import { acknowledgedHistoryBasis, projectHistoryPage, projectCheckpointPage, readHistory, readHistoryContinuation } from "../../packages/project-service-host/browser/next/z62-history-data.js";
 
 const projectId = "12345678-1234-1234-1234-123456789abc";
 const actorId = "abcdefab-abcd-abcd-abcd-abcdefabcdef";
@@ -293,4 +293,90 @@ test("checkpoint order follows time before UUID, including a tie across a page b
   assertUnavailable((await read({ ...first, nextBeforeCheckpointId: ordered[0].checkpointId }, second)).actual);
   assertUnavailable((await read(first, { ...second, projectId: checkpointId })).actual);
   assertUnavailable(projectCheckpointPage({ ...second, checkpoints: [cp(1, newest), cp(1, older)] }, saved()));
+});
+
+test("manual pages complete both capped lists independently, one request each", async () => {
+  const head = saved("local", 124);
+  const revisions = Array.from({ length: 125 }, (_, i) => row(124 - i));
+  const checkpoints = Array.from({ length: 125 }, (_, i) => ({
+    ...checkpoint(), checkpointId: "12345678-1234-1234-1234-" + (125 - i).toString(16).padStart(12, "0"),
+    sourceRevision: 0, sourceDigest: hash("b"),
+  }));
+  const pages = (rows, key, cursor, identity) => Array.from({ length: 7 }, (_, i) => ({
+    projectId, [key]: rows.slice(i * 20, (i + 1) * 20),
+    [cursor]: i === 6 ? null : identity(rows[(i + 1) * 20 - 1]),
+  }));
+  const rp = pages(revisions, "revisions", "nextBeforeRevision", r => r.revision);
+  const cp = pages(checkpoints, "checkpoints", "nextBeforeCheckpointId", r => r.checkpointId);
+  const f = fake(...[...rp.slice(0, 5), ...cp.slice(0, 5), cp[5], rp[5], cp[6], rp[6]].map(b => response(200, b)));
+  let actual = await readHistory(head, f.request, headers("local"), signal());
+  assert.equal(actual.revisions.length, 100);
+  assert.equal(actual.checkpoints.length, 100);
+  assert.equal(f.calls.length, 10);
+  for (const [kind, count, other] of [
+    ["checkpoints", 120, "revisions"], ["revisions", 120, "checkpoints"],
+    ["checkpoints", 125, "revisions"], ["revisions", 125, "checkpoints"],
+  ]) {
+    const previous = actual;
+    const calls = f.calls.length;
+    actual = await readHistoryContinuation(head, actual, kind, f.request, headers("local"), signal());
+    assert.equal(actual.status, "available");
+    assert.equal(actual[kind].length, count);
+    assert.equal(actual[other], previous[other]);
+    assert.equal(f.calls.length, calls + 1);
+    assert.match(f.calls.at(-1).path, kind === "revisions" ? /history\?limit=20&beforeRevision=/ : /checkpoints\?limit=20&beforeCheckpointId=/);
+  }
+  assert.deepEqual(actual.revisions, revisions);
+  assert.deepEqual(actual.checkpoints, checkpoints.map(r => ({ ...r, projectId })));
+  assert.equal(actual.nextBeforeRevision, null);
+  assert.equal(actual.nextBeforeCheckpointId, null);
+  for (const kind of ["revisions", "checkpoints"]) assertUnavailable(await readHistoryContinuation(head, actual, kind, f.request, headers("local"), signal()));
+  assert.equal(f.calls.length, 14);
+});
+
+test("manual continuation fails atomically for gaps, early terminal, digest mismatch, repeated identity, denial and stale JSON", async () => {
+  const head = saved("local", 25);
+  const cp = { ...checkpoint(), projectId, sourceRevision: 1, sourceDigest: hash("c") };
+  const prior = { status: "available", revisions: Array.from({ length: 20 }, (_, i) => row(25-i)),
+    checkpoints: [cp], nextBeforeRevision: 6, nextBeforeCheckpointId: cp.checkpointId };
+  const valid = { projectId, revisions: Array.from({ length: 6 }, (_, i) => row(5-i, i === 4 ? hash("c") : hash("b"))), nextBeforeRevision: null };
+  for (const bad of [
+    { ...valid, revisions: valid.revisions.slice(0, 5) },
+    { ...valid, revisions: valid.revisions.slice(1) },
+    { ...valid, revisions: [row(6), ...valid.revisions.slice(1)] },
+    { ...valid, revisions: valid.revisions.map(r => ({ ...r, digest: hash("b") })) },
+    { ...valid, projectId: checkpointId }, { ...valid, revisions: [] },
+    { ...valid, nextBeforeRevision: 6 },
+  ]) {
+    const f = fake(response(200, bad));
+    assertUnavailable(await readHistoryContinuation(head, prior, "revisions", f.request, headers("local"), signal()));
+  }
+  for (const bad of [
+    { projectId, checkpoints: [{ ...cp, createdAt: "2026-11-01T00:00:00Z" }], nextBeforeCheckpointId: null },
+    { projectId, checkpoints: [], nextBeforeCheckpointId: null },
+    { projectId: checkpointId, checkpoints: [cp], nextBeforeCheckpointId: null },
+  ]) {
+    const f = fake(response(200, bad));
+    assertUnavailable(await readHistoryContinuation(head, prior, "checkpoints", f.request, headers("local"), signal()));
+  }
+  for (const failed of [response(403, {}), response(500, {}), new Error("network")]) {
+    const f = fake(failed);
+    assertUnavailable(await readHistoryContinuation(head, prior, "revisions", f.request, headers("local"), signal()));
+  }
+  const f = fake(response(200, valid));
+  assertUnavailable(await readHistoryContinuation(head, prior, "revisions", f.request, {}, signal()));
+  assert.equal(f.calls.length, 0);
+  assert.equal((await readHistoryContinuation(head, prior, "revisions", f.request, headers("local"), signal())).revisions.length, 26);
+  assert.equal(prior.revisions.length, 20);
+  let release, entered;
+  const ready = new Promise(r => { entered = r; });
+  const delayed = new Promise(r => { release = r; });
+  let current = true;
+  const pending = readHistoryContinuation(head, prior, "revisions", async () => ({
+    ok: true, json: () => { entered(); return delayed; },
+  }), headers("local"), signal(), () => current);
+  await ready;
+  current = false;
+  release(valid);
+  assertUnavailable(await pending);
 });

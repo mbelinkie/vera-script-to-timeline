@@ -193,6 +193,40 @@ export async function readHistory(saved, request, headers, signal, current = () 
   }
 }
 
+// One explicit continuation, using only the last verified cursor and basis.
+export async function readHistoryContinuation(saved, result, kind, request, headers, signal, current = () => true) {
+  const active = () => current() && !signal.aborted;
+  const get = historyTransport(saved, request, headers, signal, current);
+  if (!get || !active() || result?.status !== "available") return unavailable("History session unavailable");
+  try {
+    if (kind === "revisions") {
+      const cursor = result.nextBeforeRevision;
+      if (!revisionNumber(cursor) || cursor === 0 || result.revisions.at(-1)?.revision !== cursor) return unavailable("Invalid history cursor");
+      const page = projectHistoryPage(await get("/history?limit=" + pageSize + "&beforeRevision=" + cursor), saved, cursor);
+      if (page.status !== "available") return page;
+      if (page.nextBeforeRevision === null && page.revisions.at(-1)?.revision !== 0) return unavailable("Incomplete history continuation");
+      const known = new Map(page.revisions.map(row => [row.revision, row.digest]));
+      if (result.checkpoints.some(row => known.has(row.sourceRevision) && known.get(row.sourceRevision) !== row.sourceDigest)) {
+        return unavailable("Checkpoint does not match saved revision");
+      }
+      if (!active()) return unavailable("Session changed");
+      return { ...result, revisions: [...result.revisions, ...page.revisions], nextBeforeRevision: page.nextBeforeRevision };
+    }
+    if (kind === "checkpoints") {
+      const cursor = result.nextBeforeCheckpointId;
+      if (!matches(id, cursor) || result.checkpoints.at(-1)?.checkpointId !== cursor) return unavailable("Invalid checkpoint cursor");
+      const page = projectCheckpointPage(await get("/checkpoints?limit=" + pageSize + "&beforeCheckpointId=" + cursor),
+        saved, result.revisions, cursor, result.checkpoints);
+      if (page.status !== "available") return page;
+      if (!active()) return unavailable("Session changed");
+      return { ...result, checkpoints: [...result.checkpoints, ...page.checkpoints], nextBeforeCheckpointId: page.nextBeforeCheckpointId };
+    }
+    return unavailable("Invalid history continuation");
+  } catch {
+    return unavailable("History continuation failed");
+  }
+}
+
 // Detail and create receipts must identify the exact immutable source; the
 // summary's project identity comes from its enclosing page.
 export function matchesCheckpointDetail(saved, row, detail) {

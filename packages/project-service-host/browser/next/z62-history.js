@@ -1,7 +1,7 @@
 import { instantiate } from "./z62-history.generated.js";
 import { instantiate as checkpointLabel } from "./z62-checkpoint-label.generated.js";
 import { instantiate as checkpointControls } from "./z62-checkpoint-controls.generated.js";
-import { acknowledgedHistoryBasis, readHistory } from "./z62-history-data.js";
+import { acknowledgedHistoryBasis, readHistory, readHistoryContinuation } from "./z62-history-data.js";
 import { comparisonBasis, savedBasis, compareSaved, createCheckpointSession, createRestoreSession } from "./z62-history-actions.js";
 
 const sessions = new WeakMap();
@@ -29,6 +29,13 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
     node.setAttribute("role", "status");
     node.textContent = message;
     return node;
+  };
+  const more = (kind, label) => {
+    const button = document.createElement("button");
+    button.setAttribute("type", "button");
+    button.setAttribute("data-z62-more", kind);
+    button.textContent = view.paging === kind ? "Loading " + label + "…" : "Load more " + label;
+    return button;
   };
   const root = part("0", true);
   root.setAttribute("data-z62-history", view.updating ? (available ? "stale" : "loading") : result.status);
@@ -114,7 +121,7 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
     }
     root.append(panel);
   }
-  if (available && result.nextBeforeCheckpointId) root.append(status("More checkpoints are available."));
+  if (available && result.nextBeforeCheckpointId != null) root.append(more("checkpoints", "checkpoints"));
   root.append(part("0.6"));
   const list = part("0.7", true);
   if (!available && !view.updating) root.append(status("History unavailable in this session."));
@@ -129,16 +136,24 @@ export function renderHistory(document, viewport, saved, result, view = {}) {
     list.append(item);
   }
   root.append(list);
-  if (available && result.nextBeforeRevision != null) root.append(status("More revisions are available."));
+  if (available && result.nextBeforeRevision != null) root.append(more("revisions", "revisions"));
+  if (view.pageFailed && !view.updating) {
+    root.append(status("Older History could not be verified. Reload saved History to try again."));
+    const retry = more("reload", "History");
+    retry.textContent = "Reload saved History";
+    root.append(retry);
+  }
+  const nameInput = root.querySelector("input");
   for (const control of root.querySelectorAll("button, input")) {
-    if (control === root.querySelector("[data-r32hist-close]") && !view.restorePending) continue;
-    const isName = control === root.querySelector("input");
-    const isSave = control === root.querySelector("[data-r32cp-save]");
-    const isCompare = Array.from(root.querySelectorAll("[data-r32cp-compare]")).includes(control);
-    const isRestore = Array.from(root.querySelectorAll("[data-r32cp-restore]")).includes(control);
-    const isConfirm = control === root.querySelector("[data-z62-restore-confirm]");
-    const isCancel = control === root.querySelector("[data-z62-restore-cancel]");
-    const enabled = isConfirm && view.restorePending ? !view.restoreBusy && view.canRetryRestore : available && (isConfirm ? !view.restoreBusy && view.canRestore :
+    if (control.hasAttribute("data-r32hist-close") && !view.restorePending) continue;
+    const isName = control === nameInput;
+    const isSave = control.hasAttribute("data-r32cp-save");
+    const isCompare = control.hasAttribute("data-r32cp-compare");
+    const isRestore = control.hasAttribute("data-r32cp-restore");
+    const isConfirm = control.hasAttribute("data-z62-restore-confirm");
+    const isCancel = control.hasAttribute("data-z62-restore-cancel");
+    const pagingControl = control.getAttribute("data-z62-more");
+    const enabled = pagingControl ? (pagingControl === "reload" ? view.canReload : view.canPage) : isConfirm && view.restorePending ? !view.restoreBusy && view.canRetryRestore : available && (isConfirm ? !view.restoreBusy && view.canRestore :
       isCancel ? !view.restoreBusy : isRestore ? view.canRestore && !view.restorePending : isName ? view.canCreate && !view.busy && !view.pending :
       isSave ? view.canCreate && !view.busy : isCompare && view.canCompare);
     if (enabled) {
@@ -167,11 +182,13 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
   const state = () => ctx.edits?.state();
   const request = (path, options) => ctx.document.defaultView.fetch(path, options);
   let basis = mounted, activeBasis = null, resultBasis = null, pendingRead = null, basisEpoch = 0;
-  let hadWriter = false, waiting = false, needsRefresh = true;
+  let hadWriter = false, waiting = false, needsRefresh = true, pendingPage = null, pageFailed = false;
   const clear = () => { anchor?.remove(); anchor = undefined; };
   const cancelRead = () => {
     if (pendingRead) { pendingRead.abort(); needsRefresh = true; }
     pendingRead = null;
+    pendingPage?.controller.abort();
+    pendingPage = null;
   };
   ctx.defer(() => { cancelRead(); clear(); });
   const exact = (saved, epoch) => {
@@ -183,6 +200,8 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     const saved = activeBasis, epoch = basisEpoch;
     if (!saved || !exact(saved, epoch)) return false;
     cancelRead();
+    const retryingPage = pageFailed;
+    pageFailed = false;
     const pending = new AbortController();
     pendingRead = pending;
     const signal = AbortSignal.any([controller.signal, pending.signal]);
@@ -195,6 +214,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     if (!selected()) return false;
     pendingRead = null;
     result = next ?? unavailable;
+    pageFailed = retryingPage && result.status !== "available";
     resultBasis = saved;
     needsRefresh = false;
     render();
@@ -223,7 +243,25 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
       // not a stale saved view. Drop protected rows rather than reuse them.
       result = unavailable;
       resultBasis = null;
+      pageFailed = false;
     }
+    render();
+  }
+  async function loadMore(kind, saved, epoch) {
+    if (!exact(saved, epoch) || pendingRead || pendingPage || resultBasis !== saved ||
+        result.status !== "available" || restore.snapshot().pending || session.snapshot().busy) return;
+    const prior = result;
+    const pending = { kind, controller: new AbortController() };
+    pendingPage = pending;
+    const signal = AbortSignal.any([controller.signal, pending.controller.signal]);
+    const selected = () => pendingPage === pending && result === prior && !signal.aborted && exact(saved, epoch);
+    render();
+    const next = await readHistoryContinuation(saved, prior, kind, request, saved.requestHeaders, signal, selected);
+    if (!current()) { clear(); return; }
+    if (!selected()) return;
+    pendingPage = null;
+    result = next;
+    pageFailed = next.status !== "available";
     render();
   }
   const close = () => {
@@ -243,7 +281,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     // Retain the exact control and selection across a responsive redraw.
     const controls = oldRoot ? Array.from(oldRoot.querySelectorAll("button, input")) : [];
     const focusIndex = controls.indexOf(focused);
-    const focusKey = focusIndex >= 0 ? ["data-r32hist-close", "data-r32cp-save", "data-r32cp-compare", "data-r32cp-restore", "data-z62-restore-confirm", "data-z62-restore-cancel", "id"]
+    const focusKey = focusIndex >= 0 ? ["data-r32hist-close", "data-r32cp-save", "data-r32cp-compare", "data-r32cp-restore", "data-z62-restore-confirm", "data-z62-restore-cancel", "data-z62-more", "id"]
       .find(attr => focused.getAttribute?.(attr) != null) : null;
     const focusValue = focusKey && focused.getAttribute(focusKey);
     const selection = focusIndex >= 0 ? [focused.selectionStart, focused.selectionEnd] : [];
@@ -252,7 +290,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     if (!current()) return;
     const saved = activeBasis ?? basis, epoch = basisEpoch;
     const actionCurrent = () => exact(saved, epoch);
-    const available = () => actionCurrent() && !pendingRead && resultBasis === saved && result.status === "available";
+    const available = () => actionCurrent() && !pendingRead && !pendingPage && resultBasis === saved && result.status === "available";
     const mutation = session.snapshot();
     const restoreState = restore.snapshot();
     const canCreate = available() && !restoreState.pending && !!savedBasis(saved, state());
@@ -262,11 +300,21 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     if (!canCompare) { compareEpoch++; comparison = undefined; }
     const root = renderHistory(ctx.document, ctx.viewport(), resultBasis ?? basis, result, {
       updating: waiting || !!pendingRead, waiting, canRetryRestore: actionCurrent(),
+      paging: pendingPage?.kind, pageFailed, canPage: available() && !restoreState.pending && !mutation.busy,
+      canReload: actionCurrent() && !pendingRead && !pendingPage && !restoreState.pending && !mutation.busy,
       ...mutation, name: mutation.pending?.body.name ?? name, canCreate, canCompare, comparison, canRestore, restoreSelection,
       restorePending: restoreState.pending, restoreBusy: restoreState.busy, restoreError: restoreState.error,
     });
     const attached = () => root === anchor?.querySelector("[data-z62-history]");
     const canAct = () => attached() && available();
+    for (const control of root.querySelectorAll("[data-z62-more]")) {
+      control.addEventListener("click", () => {
+        if (!attached() || control.hasAttribute("disabled") || !actionCurrent()) return;
+        const kind = control.getAttribute("data-z62-more");
+        if (kind === "reload") { if (pageFailed) void refresh(); }
+        else void loadMore(kind, saved, epoch);
+      });
+    }
     const input = root.querySelector("input");
     const save = root.querySelector("[data-r32cp-save]");
     const submit = async () => {
@@ -338,9 +386,9 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
       let target = focusIndex < 0 ? root : (focusKey
         ? next.find(control => control.getAttribute?.(focusKey) === focusValue) : next[focusIndex]);
       let range = selection;
-      const busy = mutation.busy || restoreState.busy;
+      const busy = mutation.busy || restoreState.busy || !!pendingPage;
       if (busy && target?.hasAttribute?.("disabled") &&
-          ["id", "data-r32cp-save", "data-z62-restore-confirm"].includes(focusKey)) {
+          ["id", "data-r32cp-save", "data-z62-restore-confirm", "data-z62-more"].includes(focusKey)) {
         returnFocus = { key: focusKey, value: focusValue, selection };
       } else if (!busy && returnFocus) {
         if (focused === oldRoot || focusKey === "data-r32hist-close") {
