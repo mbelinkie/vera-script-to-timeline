@@ -138,13 +138,15 @@ it("proves attributed history and checkpoint invariants through the public API",
     expect(revisions.map((r) => r.restoreOrigin)).toEqual([null, null, null]);
     for (const r of revisions) assertIso(r.createdAt);
     const oldDetails = [await detail(2), await detail(1), await detail(0)];
-    expect(oldDetails.map((r) => r.attribution)).toEqual(revisions);
+    expect(revisions).toEqual(oldDetails.map((r, i) => ({
+      ...r.attribution, changeSummary: i === 2 ? "Created script" : "Updated script title",
+    })));
     expect(oldDetails).toEqual([
       { projectId: initial.projectId, revision: 2, digest: second.digest,
-        document: { ...initial.document, title: "Producer revision" }, attribution: revisions[0] },
+        document: { ...initial.document, title: "Producer revision" }, attribution: oldDetails[0]!.attribution },
       source,
       { projectId: initial.projectId, revision: 0, digest: createdProject.documentDigest,
-        document: initial.document, attribution: revisions[2] },
+        document: initial.document, attribution: genesis.attribution },
     ]);
     expect(await detail(2, "editor")).toEqual(oldDetails[0]);
     expect(await detail(1, "owner")).toEqual(source);
@@ -243,7 +245,9 @@ it("proves attributed history and checkpoint invariants through the public API",
     }
     const restored = await restoreAs("editor", h.editor.principalId, 2);
     const afterRestore = await history();
-    expect(afterRestore.revisions).toEqual([restored.restored.attribution, ...revisions]);
+    expect(afterRestore.revisions).toEqual([
+      { ...restored.restored.attribution, changeSummary: "Restored from revision 1" }, ...revisions,
+    ]);
     for (const before of oldDetails) expect(await detail(before.revision)).toEqual(before);
     const afterHead = await head();
     expect(await send(path + "/restore", "POST", "editor", 409, {
@@ -303,7 +307,8 @@ it("proves attributed history and checkpoint invariants through the public API",
     const ownerRestore = await restoreAs("owner", h.owner.principalId, 4);
     const finalHistory = await history();
     expect(finalHistory.revisions).toEqual([
-      ownerRestore.restored.attribution, laterDetail.attribution, ...afterRestore.revisions,
+      { ...ownerRestore.restored.attribution, changeSummary: "Restored from revision 1" },
+      { ...laterDetail.attribution, changeSummary: "Updated script title" }, ...afterRestore.revisions,
     ]);
     expect(finalHistory.nextBeforeRevision).toBeNull();
     for (const before of [...oldDetails, restored.restored, laterDetail]) {
