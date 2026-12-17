@@ -323,7 +323,7 @@ describe("mounted presentation parent controller", () => {
 
   function editableSetup() {
     const { head, row, card } = fixture();
-    const raster = captureFixture();
+    const raster = captureFixture(pins().capture);
     row.payload.youtubePresentation = { ...state(), capture: raster.pin };
     const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, raster)!;
     let fresh = projection, live = true, id = 991000;
