@@ -1,3 +1,4 @@
+import { authorColor } from "./author-presentation.js";
 import { instantiate } from "./z10-presence.generated.js";
 import { readScriptPresenceAccess } from "./read-project.js";
 
@@ -21,8 +22,9 @@ export function presenceModel(snapshot, rows) {
       messages.push(name + " selected " + (card < 0 ? "" : "visual " + (card + 1) + " in ") + "row " + row.number);
     }
   }
-  return { initials: peers.keys().next().value.slice(0, 2).toUpperCase(),
-    additionalPeers: peers.size - 1, label: messages.join(" · ") };
+  const first = peers.keys().next().value;
+  return { initials: first.slice(0, 2).toUpperCase(), additionalPeers: peers.size - 1,
+    label: messages.join(" · "), color: authorColor(first) };
 }
 
 export function createPresenceStatus(host) {
@@ -111,6 +113,8 @@ export function createPresenceStatus(host) {
       count?.remove();
       count = undefined;
     }
+    if (model.color) avatar.style.backgroundColor = model.color;
+    else avatar.style.removeProperty("background-color");
     measure();
   }
   return { update, clear };

@@ -85,6 +85,59 @@ test("rows are named as r36 names them in the Sorting list", () => {
 
 // A fixed-width measure: every character is 1 unit, so the arithmetic is visible.
 const measure = text => text.length;
+test("footage uses the saved English transcript before logged selection, preserving tile identity", () => {
+  const clip = footageRow("saved-clip", "Unique saved clip has a different ending.");
+  clip.researchClip.loggedSelection.text = "Older logged selection.";
+  const fallback = footageRow("fallback", "Fallback saved words.");
+  fallback.researchClip.englishText = " ";
+  // Payload identity alone cannot identify a frame across distinct rows.
+  fallback.payload.payloadId = clip.payload.payloadId;
+  const source = doc([section("s", "Actual section"), clip, fallback]);
+  const before = structuredClone(source);
+  const [first, second] = sortingView(source).sections[0].rows;
+  for (const [row, saved, transcript] of [[first, clip, clip.researchClip.englishText],
+    [second, fallback, fallback.researchClip.loggedSelection.text]]) {
+    assert.equal(row.id, saved.id);
+    assert.deepEqual(row.words, transcript.split(" ").map(t => ({ t, b: false })));
+    assert.equal(rowName(row), "Footage · “" + transcript + "”");
+    const [tile] = sortTiles(row.beats);
+    assert.equal(tile.column, 3);
+    assert.equal(tile.beat.rowId, saved.id);
+    assert.equal(tile.beat.payloadId, saved.payload.payloadId);
+    assert.equal(tile.beat.undefinedVisual, false);
+    assert.equal(rowExcerpt(row, { width: 200, measure }).once.map(w => w.t).join(""), "“" + transcript + "”");
+  }
+  assert.deepEqual(source, before);
+});
+
+test("later phrase from a stashed alternative reserves space without replacing saved visuals", () => {
+  const opening = "One two three four five";
+  const ending = "six seven eight nine ten";
+  const active = narration("r", opening + " unique actual saved middle words " + ending);
+  const alternative = narration("stashed", opening + " different middle " + ending);
+  const unresolved = { kind: "content", id: "unknown", relation: { kind: "base" },
+    boundaryBefore: { kind: "row_start" }, payload: { kind: "undefined", payloadId: "p-unknown", description: "Find a view" } };
+  const image = still("actual", { kind: "base" }, at(active, 5));
+  active.primaryVisualSequence.slots = [unresolved, image];
+  const source = doc([section("s", "S"), active]);
+  source.stash = [{ rows: [alternative] }];
+  const before = structuredClone(source);
+  const [row] = sortingView(source).sections[0].rows;
+  assert.equal(row.later, "unique actual saved middle words");
+  assert.equal(rowName(row), opening + " … " + ending + " · later “" + row.later + "”");
+  const tiles = sortTiles(row.beats);
+  assert.deepEqual(tiles.map(t => [t.column, t.beat.rowId, t.beat.payloadId, t.beat.undefinedVisual]),
+    [[1, "r", "p-unknown", true], [3, "r", "p-actual", false]]);
+  const reserve = laterReserve(row.later, measure);
+  assert.ok(reserve > 0);
+  assert.equal(rowExcerpt(row, { width: 200, measure, reserve }).once.map(w => w.t).join(""), active.text);
+  const narrow = rowExcerpt(row, { width: 100, measure, reserve });
+  assert.equal(narrow.once, undefined);
+  assert.equal(narrow.close.map(w => w.t).join("").endsWith("ten"), true);
+  assert.equal(rowExcerpt(row, { width: 100, measure }).once.map(w => w.t).join(""), active.text);
+  assert.deepEqual(source, before);
+});
+
 test("the excerpt shows the whole row when it fits", () => {
   const words = [{ t: "aa", b: false }, { t: "bb", b: true }];
   assert.deepEqual(rowExcerpt({ words, kind: "words" }, { width: 20, measure }),

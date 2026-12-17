@@ -1,6 +1,6 @@
-import { setImmediate } from "node:timers";
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setImmediate } from "node:timers";
 import { createEdits, mountUndoKeys, mountWritingInput, writingIntent, replayText, inputRange } from "../../packages/project-service-host/browser/next/z50-typing.js";
 
 function writingGate() {
@@ -400,13 +400,13 @@ function setup() {
   let saved = { text: "before" }, settling = Promise.resolve(), refuse = false;
   globalThis.CSS ??= { escape: value => value };
   const prose = { isContentEditable: true, closest: () => prose };
-  const trigger = { closest: () => null, focus() { document.activeElement = trigger; } };
+  const trigger = { closest: () => null, focus(options) { this.focusOptions = options; document.activeElement = trigger; } };
   const document = { activeElement: prose, querySelector: selector => selector === "#trigger" ? trigger : null };
   const draws = [];
   const edits = createEdits({ document, status: {}, remount: async (head, restore) => {
     draws.push(head);
     document.activeElement = null;
-    restore();
+    await restore();
   } });
   edits.attach({
     read: () => ({ document: saved, writable: true, undo: [1], redo: [1] }),
@@ -417,7 +417,8 @@ function setup() {
     },
     settled: () => settling,
     visual: async () => { saved = { text: "visual" }; return { ok: true }; },
-    undo: async () => { saved = { text: "before" }; return { ok: true }; },
+    undo: async () => { saved = { text: "before" }; return { ok: true, focus: { selector: "#trigger" } }; },
+    undoAction: async () => { saved = { text: "before" }; return { ok: true, focus: { selector: "#trigger" } }; },
   });
   return { edits, document, prose, trigger, draws,
     delay() { const gate = deferred(); settling = gate.promise; return gate.resolve; },
@@ -509,12 +510,97 @@ test("explicit Undo or refused typing redraw despite a hold; stale disposal cann
   assert.deepEqual(s.draws, [{ text: "before" }, { text: "before" }]);
 });
 
+
+test("trim receipt survives redraw only for exact acknowledged occurrence and history", async () => {
+  const digestAt = n => "sha256:" + n.toString(16).padStart(64, "0");
+  const card = { kind: "visual_only", rowId: "r", placementId: "r", payloadId: "p" };
+  const pin = { researchProjectId: "research", clipId: "clip", clipVersion: 2 };
+  const model = { id: "d", projectId: "project", rowEditRevision: 0, activeDraft: { blocks: [
+    { type: "visual_only", id: "r", version: 1, researchClip: pin, payload: { payloadId: "p" } }
+  ] } };
+  let state = { document: model, revision: 1, digest: digestAt(1), undoEpoch: 10, undo: [],
+    writable: true, save: "saved" };
+  const draws = [];
+  const edits = createEdits({ document: {}, status: {}, remount: async () => draws.push(edits.footage?.trimReceipt) });
+  let refused = false, undoCalled;
+  const writer = {
+    read: () => state, settled: async () => {},
+    trim: async () => {
+      if (refused) return { ok: false };
+      const revision = state.revision + 1;
+      state = { ...state, document: { ...state.document, rowEditRevision: revision - 1 }, revision,
+        digest: digestAt(revision), undoEpoch: state.undoEpoch + 1, undo: [{ label: "Trim footage" }] };
+      edits.changed();
+      return { ok: true, undoToken: state.undoEpoch, head: { document: state.document, revision, digest: state.digest } };
+    },
+    undoAction: async token => {
+      undoCalled = token; state = { ...state, undoEpoch: state.undoEpoch + 1, undo: [] }; edits.changed();
+      return { ok: true };
+    }
+  };
+  const before = () => ({ saved: { enabled: true }, identity: {
+    projectId: "project", documentId: "d", revision: state.revision, digest: state.digest,
+    rowEditRevision: state.document.rowEditRevision, rowId: "r", placementId: "r", payloadId: "p",
+    rowVersion: 1, sequenceVersion: null, slotVersion: null, ...pin
+  } });
+  const command = { kind: "trim_research_clip", clipRowId: "r", edge: "range", startFrame: 1, endFrame: 2 };
+  edits.attach(writer);
+  await edits.openFootage(card, true);
+  const projection = before();
+  assert.equal(await edits.trimFootage(state, command, null, projection), true);
+  const receipt = edits.footage.trimReceipt;
+  assert.equal(draws.at(-1), receipt);
+  assert.equal(receipt.before, projection);
+  assert.equal(receipt.undoToken, state.undoEpoch);
+  refused = true;
+  assert.equal(await edits.trimFootage(state, command, null, before()), false);
+  assert.equal(edits.footage.trimReceipt, receipt);
+  refused = false;
+  await edits.trimFootage(state, command, null, before());
+  const latest = edits.footage.trimReceipt;
+  assert.notEqual(latest.undoToken, receipt.undoToken);
+  assert.equal((await edits.undoTrim(receipt)).ok, false);
+  assert.equal(undoCalled, undefined);
+  assert.equal((await edits.undoTrim(latest)).ok, true);
+  assert.equal(undoCalled, latest.undoToken);
+  assert.equal(edits.footage.trimReceipt, null);
+  await edits.trimFootage(state, command, null, { ...before(), identity: { ...before().identity, payloadId: "other" } });
+  assert.equal(edits.footage.trimReceipt, null);
+  await edits.trimFootage(state, command, null, before());
+  assert.ok(edits.footage.trimReceipt);
+  // The head can stay identical while history is invalidated (e.g. conflict
+  // recovery). Matching the saved document alone must not revive the receipt.
+  const sameHeadReceipt = edits.footage.trimReceipt;
+  state = { ...state, undoEpoch: state.undoEpoch + 1 };
+  edits.changed();
+  assert.equal(edits.footage.trimReceipt, null);
+  assert.equal((await edits.undoTrim(sameHeadReceipt)).ok, false);
+  await edits.trimFootage(state, { ...command, clipRowId: "sibling" }, null, before());
+  assert.equal(edits.footage.trimReceipt, null);
+  await edits.trimFootage(state, command, null, before());
+  assert.ok(edits.footage.trimReceipt);
+  edits.attach(writer);
+  assert.equal(edits.footage.trimReceipt, null);
+  });
+
+test("toast Undo redraw focuses its restored control without scrolling; keyboard Undo keeps navigation", async () => {
+  const s = setup();
+  await s.edits.undoAction(7);
+  assert.equal(s.document.activeElement, s.trigger);
+  assert.deepEqual(s.trigger.focusOptions, { preventScroll: true });
+  await s.edits.undo("keyboard");
+  assert.equal(s.document.activeElement, s.trigger);
+  assert.equal(s.trigger.focusOptions, undefined);
+});
+
 test("Undo key reaches history from the controller's own hidden input but not from other fields", () => {
   const handlers = {};
   const doc = { addEventListener: (name, fn) => { handlers[name] = fn; }, removeEventListener() {}, activeElement: null };
   const calls = [];
-  const sink = { closest: () => ({}) };
-  const other = { closest: () => ({}) };
+  const field = selector => selector === ".yt-editor" ? null : {};
+  const sink = { closest: field };
+  const other = { closest: field };
+  const editor = { closest: () => ({}) };
   const edits = { writable: true, writingTarget: target => target === sink ? {} : null,
     undo: from => calls.push(["undo", from]), redo: () => calls.push(["redo"]) };
   mountUndoKeys(doc, edits);
@@ -523,5 +609,7 @@ test("Undo key reaches history from the controller's own hidden input but not fr
   assert.equal(press(sink), true);
   assert.equal(press(sink, { shiftKey: true }), true);
   assert.equal(press(other), false);
+  // The YouTube presentation editor keeps its own Undo/Redo.
+  assert.equal(press(editor), false);
   assert.deepEqual(calls, [["undo", "keyboard"], ["redo"]]);
 });

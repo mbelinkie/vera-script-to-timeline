@@ -23,7 +23,7 @@ test("History selection does not mount the existing dark panel", () => {
   });
 });
 
-import { projectHistoryPage, projectCheckpointPage, readHistory } from "../../packages/project-service-host/browser/next/z62-history-data.js";
+import { acknowledgedHistoryBasis, projectHistoryPage, projectCheckpointPage, readHistory, readHistoryContinuation } from "../../packages/project-service-host/browser/next/z62-history-data.js";
 
 const projectId = "12345678-1234-1234-1234-123456789abc";
 const actorId = "abcdefab-abcd-abcd-abcd-abcdefabcdef";
@@ -60,8 +60,28 @@ const signal = () => new AbortController().signal;
 const assertUnavailable = result => {
   assert.equal(result.status, "unavailable");
   assert.deepEqual(result.revisions, []);
+  assert.deepEqual(result.checkpoints, []);
   assert.ok(result.reason);
 };
+
+test("acknowledged basis advances immutably only for a valid settled same-document writer", () => {
+  const initial = saved(), next = { ...initial.head, revision: 3, digest: hash("c"), save: "saved" };
+  assert.equal(acknowledgedHistoryBasis(initial, undefined), initial);
+  assert.equal(acknowledgedHistoryBasis(initial, { ...initial.head, save: "saved" }), initial);
+  const advanced = acknowledgedHistoryBasis(initial, next);
+  assert.equal(advanced.head.revision, 3);
+  assert.equal(advanced.head.digest, hash("c"));
+  assert.equal(initial.head.revision, 2);
+  assert.ok(Object.isFrozen(advanced) && Object.isFrozen(advanced.head));
+  for (const patch of [
+    { save: "saving" }, { save: "failed" }, { save: "conflict" }, { save: "uncertain" },
+    { document: { ...next.document, projectId: checkpointId } },
+    { document: { ...next.document, id: actorId } }, { revision: 1 },
+    { revision: 2 }, { revision: 3.5 }, { digest: "invalid" },
+  ]) assert.equal(acknowledgedHistoryBasis(initial, { ...next, ...patch }), null);
+  assert.equal(acknowledgedHistoryBasis(advanced, { ...initial.head, save: "saved" }), null);
+  assert.equal(acknowledgedHistoryBasis(advanced, { ...next, digest: hash("d") }), null);
+});
 
 test("projects actual revision DTO including restored attribution, without invented checkpoint names", () => {
   const body = page();
@@ -72,6 +92,24 @@ test("projects actual revision DTO including restored attribution, without inven
     { status: "available", revisions: [], nextBeforeRevision: null });
   const full = { projectId, revisions: Array.from({ length: 20 }, (_, i) => row(25 - i)), nextBeforeRevision: 6 };
   assert.equal(projectHistoryPage(full, saved("local", 25)).nextBeforeRevision, 6);
+});
+
+test("optional presentation fields preserve verified attribution without exposing invalid names", () => {
+  const body = page();
+  Object.assign(body.revisions[0], { actorDisplayName: "Mira", changeSummary: "Restored from revision 0" });
+  Object.assign(body.revisions[1], { actorDisplayName: actorId, changeSummary: "x".repeat(161) });
+  Object.assign(body.revisions[2], { actorDisplayName: "fake@example.test", changeSummary: "Created script" });
+  const projected = projectHistoryPage(body, saved());
+  assert.equal(projected.status, "available");
+  assert.equal(projected.revisions[0].actorDisplayName, "Mira");
+  assert.equal(projected.revisions[0].changeSummary, "Restored from revision 0");
+  assert.equal(projected.revisions[0].actorId, actorId);
+  assert.equal(projected.revisions[1].actorDisplayName, undefined);
+  assert.equal(projected.revisions[1].changeSummary, undefined);
+  assert.equal(projected.revisions[2].actorDisplayName, undefined);
+  assert.equal(projected.revisions[2].changeSummary, "Created script");
+  body.revisions[0].digest = hash("d");
+  assertUnavailable(projectHistoryPage(body, saved()));
 });
 
 test("invalid or inconsistent receipt, attribution or cursor never publishes partial rows", () => {
@@ -137,6 +175,18 @@ test("checkpoint projection retains exact saved identity, attribution and approv
     const body = checkpointPage(); change(body);
     assertUnavailable(projectCheckpointPage(body, saved(), history.revisions));
   }
+});
+
+test("checkpoint presentation is optional and separate from approval identity", () => {
+  const body = checkpointPage();
+  Object.assign(body.checkpoints[0], { createdByDisplayName: "Mira", approvedByDisplayName: "Dana" });
+  const projected = projectCheckpointPage(body, saved(), projectHistoryPage(page(), saved()).revisions);
+  assert.equal(projected.status, "available");
+  assert.equal(projected.checkpoints[0].createdByDisplayName, "Mira");
+  assert.equal(projected.checkpoints[0].approvedByDisplayName, "Dana");
+  assert.deepEqual(projected.checkpoints[0].approval, body.checkpoints[0].approval);
+  body.checkpoints[0].approval = null;
+  assert.equal(projectCheckpointPage(body, saved()).checkpoints[0].approvedByDisplayName, undefined);
 });
 
 test("local and account reuse verified headers for exactly the two saved lists", async () => {
@@ -240,4 +290,123 @@ test("bounds the initial listing and keeps the exact continuation cursor", async
   assert.equal(actual.revisions.length, 100);
   assert.equal(actual.nextBeforeRevision, 21);
   assert.equal(f.calls.length, 6);
+});
+
+test("checkpoint order follows time before UUID, including a tie across a page boundary", async () => {
+  const cp = (n, createdAt) => ({ ...checkpoint(), checkpointId: "12345678-1234-4234-8234-" +
+    n.toString(16).padStart(12, "0"), createdAt });
+  const newest = "2026-12-03T00:00:00.000Z", tied = "2026-12-02T00:00:00.000Z", older = "2026-12-01T00:00:00.000Z";
+  const ordered = [cp(1, newest), ...Array.from({ length: 20 }, (_, i) => cp(30 - i, tied)), cp(99, older)];
+  const cursor = ordered[19].checkpointId;
+  const first = { projectId, checkpoints: ordered.slice(0, 20), nextBeforeCheckpointId: cursor };
+  const second = { projectId, checkpoints: ordered.slice(20), nextBeforeCheckpointId: null };
+  const read = async (a, b) => {
+    const f = fake(...[page(), a, b].map(body => response(200, body)));
+    const actual = await readHistory(saved(), f.request, headers("local"), signal());
+    return { actual, calls: f.calls };
+  };
+  const { actual, calls } = await read(first, second);
+  assert.equal(actual.status, "available");
+  assert.deepEqual(actual.checkpoints, ordered.map(row => ({ ...row, projectId })));
+  assert.equal(actual.nextBeforeCheckpointId, null);
+  assert.ok(calls[2].path.endsWith("beforeCheckpointId=" + cursor));
+  assertUnavailable(projectCheckpointPage(second, saved(), [], cursor));
+  const projected = projectCheckpointPage(first, saved(), page().revisions);
+  assertUnavailable(projectCheckpointPage(second, saved(), [], ordered[18].checkpointId, projected.checkpoints));
+  for (const checkpoints of [
+    [cp(100, newest)], [cp(100, tied)], [{ ...ordered[0], createdAt: older }],
+    [{ ...ordered[20], createdAt: "bad date" }], [], [...second.checkpoints].reverse(),
+  ]) {
+    assertUnavailable((await read(first, { ...second, checkpoints })).actual);
+  }
+  assertUnavailable((await read({ ...first, checkpoints: [...first.checkpoints].reverse() }, second)).actual);
+  assertUnavailable((await read({ ...first, nextBeforeCheckpointId: ordered[0].checkpointId }, second)).actual);
+  assertUnavailable((await read(first, { ...second, projectId: checkpointId })).actual);
+  assertUnavailable(projectCheckpointPage({ ...second, checkpoints: [cp(1, newest), cp(1, older)] }, saved()));
+});
+
+test("manual pages complete both capped lists independently, one request each", async () => {
+  const head = saved("local", 124);
+  const revisions = Array.from({ length: 125 }, (_, i) => row(124 - i));
+  const checkpoints = Array.from({ length: 125 }, (_, i) => ({
+    ...checkpoint(), checkpointId: "12345678-1234-1234-1234-" + (125 - i).toString(16).padStart(12, "0"),
+    sourceRevision: 0, sourceDigest: hash("b"),
+  }));
+  const pages = (rows, key, cursor, identity) => Array.from({ length: 7 }, (_, i) => ({
+    projectId, [key]: rows.slice(i * 20, (i + 1) * 20),
+    [cursor]: i === 6 ? null : identity(rows[(i + 1) * 20 - 1]),
+  }));
+  const rp = pages(revisions, "revisions", "nextBeforeRevision", r => r.revision);
+  const cp = pages(checkpoints, "checkpoints", "nextBeforeCheckpointId", r => r.checkpointId);
+  const f = fake(...[...rp.slice(0, 5), ...cp.slice(0, 5), cp[5], rp[5], cp[6], rp[6]].map(b => response(200, b)));
+  let actual = await readHistory(head, f.request, headers("local"), signal());
+  assert.equal(actual.revisions.length, 100);
+  assert.equal(actual.checkpoints.length, 100);
+  assert.equal(f.calls.length, 10);
+  for (const [kind, count, other] of [
+    ["checkpoints", 120, "revisions"], ["revisions", 120, "checkpoints"],
+    ["checkpoints", 125, "revisions"], ["revisions", 125, "checkpoints"],
+  ]) {
+    const previous = actual;
+    const calls = f.calls.length;
+    actual = await readHistoryContinuation(head, actual, kind, f.request, headers("local"), signal());
+    assert.equal(actual.status, "available");
+    assert.equal(actual[kind].length, count);
+    assert.equal(actual[other], previous[other]);
+    assert.equal(f.calls.length, calls + 1);
+    assert.match(f.calls.at(-1).path, kind === "revisions" ? /history\?limit=20&beforeRevision=/ : /checkpoints\?limit=20&beforeCheckpointId=/);
+  }
+  assert.deepEqual(actual.revisions, revisions);
+  assert.deepEqual(actual.checkpoints, checkpoints.map(r => ({ ...r, projectId })));
+  assert.equal(actual.nextBeforeRevision, null);
+  assert.equal(actual.nextBeforeCheckpointId, null);
+  for (const kind of ["revisions", "checkpoints"]) assertUnavailable(await readHistoryContinuation(head, actual, kind, f.request, headers("local"), signal()));
+  assert.equal(f.calls.length, 14);
+});
+
+test("manual continuation fails atomically for gaps, early terminal, digest mismatch, repeated identity, denial and stale JSON", async () => {
+  const head = saved("local", 25);
+  const cp = { ...checkpoint(), projectId, sourceRevision: 1, sourceDigest: hash("c") };
+  const prior = { status: "available", revisions: Array.from({ length: 20 }, (_, i) => row(25-i)),
+    checkpoints: [cp], nextBeforeRevision: 6, nextBeforeCheckpointId: cp.checkpointId };
+  const valid = { projectId, revisions: Array.from({ length: 6 }, (_, i) => row(5-i, i === 4 ? hash("c") : hash("b"))), nextBeforeRevision: null };
+  for (const bad of [
+    { ...valid, revisions: valid.revisions.slice(0, 5) },
+    { ...valid, revisions: valid.revisions.slice(1) },
+    { ...valid, revisions: [row(6), ...valid.revisions.slice(1)] },
+    { ...valid, revisions: valid.revisions.map(r => ({ ...r, digest: hash("b") })) },
+    { ...valid, projectId: checkpointId }, { ...valid, revisions: [] },
+    { ...valid, nextBeforeRevision: 6 },
+  ]) {
+    const f = fake(response(200, bad));
+    assertUnavailable(await readHistoryContinuation(head, prior, "revisions", f.request, headers("local"), signal()));
+  }
+  for (const bad of [
+    { projectId, checkpoints: [{ ...cp, createdAt: "2026-11-01T00:00:00Z" }], nextBeforeCheckpointId: null },
+    { projectId, checkpoints: [], nextBeforeCheckpointId: null },
+    { projectId: checkpointId, checkpoints: [cp], nextBeforeCheckpointId: null },
+  ]) {
+    const f = fake(response(200, bad));
+    assertUnavailable(await readHistoryContinuation(head, prior, "checkpoints", f.request, headers("local"), signal()));
+  }
+  for (const failed of [response(403, {}), response(500, {}), new Error("network")]) {
+    const f = fake(failed);
+    assertUnavailable(await readHistoryContinuation(head, prior, "revisions", f.request, headers("local"), signal()));
+  }
+  const f = fake(response(200, valid));
+  assertUnavailable(await readHistoryContinuation(head, prior, "revisions", f.request, {}, signal()));
+  assert.equal(f.calls.length, 0);
+  assert.equal((await readHistoryContinuation(head, prior, "revisions", f.request, headers("local"), signal())).revisions.length, 26);
+  assert.equal(prior.revisions.length, 20);
+  let release, entered;
+  const ready = new Promise(r => { entered = r; });
+  const delayed = new Promise(r => { release = r; });
+  let current = true;
+  const pending = readHistoryContinuation(head, prior, "revisions", async () => ({
+    ok: true, json: () => { entered(); return delayed; },
+  }), headers("local"), signal(), () => current);
+  await ready;
+  current = false;
+  release(valid);
+  assertUnavailable(await pending);
 });

@@ -2446,7 +2446,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "[data-df-lift=\"z11-row2-role-viewer\"]"
       },
-      "note": "Full locked second header row including panel tabs; read-only draft. Seeded /next/ launcher not yet supported by unchanged gate."
+      "note": "Full second header row including panel tabs, captured with a seeded Viewer account. Pending at both viewports; see the #1706 measurements on #1591."
     },
     {
       "id": "s03.dfz-z11-header-row2.stash",
