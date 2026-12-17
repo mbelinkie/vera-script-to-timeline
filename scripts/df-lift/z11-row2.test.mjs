@@ -245,14 +245,26 @@ test("Z11 mount re-renders on breakpoint and count changes, opens tabs and relea
   assert.equal(clicks.size, 0);
 });
 
-test("Z11 reads only the real panel query, never role or obsolete preview values", () => {
+test("Z11 reads only real panel addresses, not role queries or invalid panel values", () => {
   for (const [query, panel] of [
     ["", "library"], ["panel=stash", "stash"], ["panel=comments", "comments"],
     ["panel=library", "library"], ["panel=role-producer", "library"],
     ["panel=role-viewer", "library"], ["panel=bogus", "library"],
-    ["z11-state=stash", "library"], ["z11-state=role-producer&panel=comments", "comments"],
+    ["role=producer", "library"], ["role=viewer&panel=comments", "comments"],
+    ["role=administrator&panel=stash", "stash"], ["panel=administrator", "library"],
   ]) assert.equal(sidebarPanel(new URLSearchParams(query)), panel, query);
   assert.equal(sidebarPanel(undefined), "library");
+  const href = "https://local.example/next/?project=p&role=producer#row";
+  for (const tab of ["stash", "comments", "library"]) {
+    const address = new URL(tabAddress(href, tab));
+    assert.equal(address.searchParams.get("project"), "p");
+    assert.equal(address.hash, "#row");
+    const requested = sidebarPanel(address.searchParams);
+    assert.equal(requested, tab);
+    assert.equal(row2Selected("viewer", requested), tab === "comments" ? "viewer-comments" : "role-viewer",
+      "URL cannot promote the actual Viewer beyond Comments");
+    assert.equal(row2Selected("editor", requested), tab === "library" ? "default" : tab);
+  }
 });
 
 test("Z11 panel selection cannot override the real role or select a hidden panel without an editing role", () => {
@@ -379,4 +391,106 @@ test("Z11 hidden mount consumes the count projection without fetching quotes and
   frame.dispatchEvent(new Event("vera-comments-changed"));
   assert.equal(host.children.length, 0);
   assert.equal(clickListeners.size, 0);
+});
+
+test("Z11 Viewer capture enrolls only its exact state and verifies real account receipts", async () => {
+  const { needsViewer, withViewerSession } = await import("./measure-seed.mjs");
+  const { resolveState, withMeasurementState } = await import("./measure-region.mjs");
+  const { stateHook } = await import("./z11-row2.measure-state.mjs");
+  const { VIEWPORTS } = await import("../visual-fidelity.mjs");
+  const id = "s03.dfz-z11-header-row2.role-viewer";
+  const selector = '[data-df-lift="z11-row2-role-viewer"]';
+  const region = { id, state: "s03.role-viewer", design: { selector: "[data-topline2]" },
+    app: { state: "next-project", selector } };
+  assert.equal(needsViewer(region), true);
+  for (const wrong of [
+    { ...region, id: "s03.header-row2.role-viewer" },
+    { ...region, id: "s03.dfz-z11-header-row2.other.role-viewer" },
+    { ...region, id: "s03.dfz-z11-header-row2.role-producer" },
+    { ...region, state: "s03.default" },
+    { ...region, state: undefined },
+  ]) assert.equal(needsViewer(wrong), false);
+  assert.equal(needsViewer({ ...region, id: "s03.dfz-z35-return.role-viewer" }), true);
+  assert.equal(needsViewer({ ...region, id: "s03.dfz-z21-prose.role-viewer" }), true);
+  for (const role of [undefined, "producer", "editor"]) assert.equal(resolveState(region, [stateHook], { role }), null);
+  for (const wrong of [
+    { ...region, state: "s03.default" },
+    { ...region, app: { ...region.app, selector: "#wrong" } },
+    { ...region, app: { ...region.app, state: "new-project" } },
+    { ...region, design: { selector: "#wrong" } },
+  ]) assert.equal(resolveState(wrong, [stateHook], { role: "viewer" }), null);
+
+  const origin = "http://127.0.0.1:41234", projectId = "fixture-project";
+  const viewer = { origin: "http://127.0.0.1:41235", actorId: "fixture-viewer", storageState: { cookies: [] } };
+  const head = { revision: 119 };
+  const fixture = { origin, projectId, saved: head, viewer };
+  const good = { project: { projectId }, head, headerContext: { mode: "account", role: "viewer" } };
+  let receipt = good, closed = 0, opened = 0;
+  const browser = { newContext: async ({ storageState }) => {
+    assert.equal(storageState, viewer.storageState);
+    opened++;
+    return { close: async () => closed++, newPage: async () => ({
+      goto: async url => assert.equal(url, viewer.origin + "/next/?project=" + projectId),
+      locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? projectId : "119" }),
+      evaluate: async () => receipt,
+      close: async () => closed++,
+    }) };
+  } };
+  const never = () => assert.fail("must not reach Viewer capture");
+  for (const invalid of [undefined, { ...viewer, origin }, { ...viewer, storageState: undefined }, { ...viewer, actorId: undefined }]) {
+    await assert.rejects(withViewerSession(browser, { ...fixture, viewer: invalid }, never), /separate seeded Viewer/);
+  }
+  assert.equal(opened, 0);
+  for (const wrong of [
+    { ...good, headerContext: { mode: "local", role: "viewer" } },
+    { ...good, headerContext: { mode: "account", role: "producer" } },
+    { ...good, head: { revision: 120 } },
+    { ...good, project: { projectId: "wrong" } },
+  ]) {
+    receipt = wrong;
+    await assert.rejects(withViewerSession(browser, fixture, never));
+  }
+  assert.equal(closed, 8);
+  receipt = good;
+  await withViewerSession(browser, fixture, async session => {
+    assert.equal(session.origin, viewer.origin);
+    const plan = resolveState(region, [stateHook], session);
+    assert.deepEqual(plan.query, {});
+    for (const viewport of Object.keys(VIEWPORTS)) {
+      const valid = { mode: "account", role: "viewer", template: "z11-row2-role-viewer", variant: viewport,
+        size: VIEWPORTS[viewport], panel: null, panelCount: 1, libraryPressed: "true" };
+      const measure = async (after = {}, before = {}) => {
+        let state = { ...valid, ...before };
+        const page = {
+          evaluate: async () => ({ mode: state.mode, role: state.role }),
+          viewportSize: () => state.size,
+          url: () => viewer.origin + "/next/?project=" + projectId + (state.panel ? "&panel=" + state.panel : ""),
+          locator(target) {
+            if (target === "#next-side-panel > [data-fpanel]") return { count: async () => state.panelCount };
+            assert.equal(target, selector);
+            return { count: async () => 1,
+              getAttribute: async key => key === "data-df-lift" ? state.template : state.variant,
+              locator(marker) {
+                assert.ok(["[data-foot-btn]", "[data-stash-btn]", "[data-cmt-view-btn]"].includes(marker));
+                return { count: async () => 1,
+                  getAttribute: async () => marker === "[data-foot-btn]" ? state.libraryPressed : "false" };
+              },
+            };
+          },
+        };
+        return withMeasurementState(plan, { page, viewport }, () => {
+          state = { ...valid, ...after };
+          return "captured";
+        });
+      };
+      assert.equal(await measure(), "captured");
+      for (const wrong of [{ role: "producer" }, { mode: "local" }, { template: "z11-row2-role-producer" },
+        { variant: "wrong" }, { size: { width: 1, height: 1 } }, { panel: "stash" }, { panelCount: 0 },
+        { libraryPressed: "false" }]) {
+        await assert.rejects(measure(wrong), /wrong seeded state/);
+        await assert.rejects(measure({}, wrong), /wrong seeded state/);
+      }
+    }
+  });
+  assert.equal(closed, 10);
 });

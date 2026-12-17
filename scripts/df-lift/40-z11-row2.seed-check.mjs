@@ -1,10 +1,10 @@
-/* global document, getComputedStyle, URL */
+/* global document, getComputedStyle, URL, fetch, AbortController */
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 import { screenshotRegion } from "../visual-fidelity-capture.mjs";
-import { measureReference } from "./measure-seed.mjs";
+import { assertReceipt, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
 import { withMeasurementState } from "./measure-region.mjs";
 import { stateHook } from "./z11-row2.measure-state.mjs";
 
@@ -18,27 +18,48 @@ const note = (button) => button.evaluate((element) => {
   return { display: after.display, content: after.content };
 });
 
-async function assertRow2(page, state, viewport) {
+async function assertRow2(page, state, viewport, viewerCounts = null) {
   const row = page.locator(row2Selector);
   await row.waitFor();
   assert.equal(await row.count(), 1);
   assert.equal(await row.getAttribute("data-df-variant"), viewport);
   const role = await page.evaluate(async () => (await import("/next/app.js")).currentProject()?.headerContext?.role);
-  assert.equal(role, "producer", "real enrolled Producer");
+  assert.equal(role, state === "role-viewer" ? "viewer" : "producer", "real enrolled role");
   assert.equal(await row.getAttribute("data-df-lift"), "z11-row2-" + (state === "default" ? "role-producer" : state));
-  // Real counts: the saved Stash outline and the Library's quote and footage catalogs.
-  assert.equal(await row.locator("[data-stash-btn] span").last().innerText(), "8");
-  assert.match(await row.locator("[data-stash-btn]").getAttribute("aria-label"), /^Stash, 8 items\. /);
-  assert.equal(await row.locator("[data-fpcount]").innerText(), "14");
-  assert.match(await row.locator("[data-foot-btn]").getAttribute("aria-label"), /^Library, 4 quotes and 10 clips\. /);
-  // A local enrollment has no comment read, and contributions have no read route.
-  for (const marker of ["[data-cxpend]", "[data-cmt-view-btn] span"]) {
-    assert.equal(await row.locator(marker).last().innerText(), "—");
+  // The Viewer inventory comes from its own authorized receipt/catalog, not the Producer fixture totals.
+  if (state === "role-viewer") assert.ok(viewerCounts, "Viewer must supply its authorized counts");
+  const counts = viewerCounts ?? { stash: 8, library: { quotes: 4, clips: 10 }, comments: null };
+  const stash = counts.stash;
+  assert.equal(await row.locator("[data-stash-btn] span").last().innerText(), stash === null ? "—" : String(stash));
+  const stashLabel = stash === null ? "Stash, count unavailable." : "Stash, " + stash + (stash === 1 ? " item." : " items.");
+  assert.ok((await row.locator("[data-stash-btn]").getAttribute("aria-label")).startsWith(stashLabel + " "));
+  const badge = row.locator("[data-fpcount]");
+  const library = counts.library;
+  if (library === null) {
+    assert.equal(await badge.count(), 0);
+    assert.match(await row.locator("[data-foot-btn]").getAttribute("aria-label"), /^Library, count unavailable\. /);
+  } else {
+    const total = library.quotes + library.clips;
+    assert.equal(await badge.innerText(), String(total));
+    const label = total === 0 ? "Library, empty." : "Library, " + library.quotes + " quotes and " + library.clips + " clips.";
+    assert.ok((await row.locator("[data-foot-btn]").getAttribute("aria-label")).startsWith(label + " "));
   }
+  assert.equal(await row.locator("[data-cxpend]").innerText(), "—");
+  assert.equal(await row.locator("[data-cmt-view-btn] span").last().innerText(),
+    counts.comments === null ? "—" : String(counts.comments));
+  const commentsLabel = counts.comments === null ? "Comments, count unavailable." : "Comments, " + counts.comments + " active.";
+  assert.ok((await row.locator("[data-cmt-view-btn]").getAttribute("aria-label")).startsWith(commentsLabel + " "));
+  // Main lets a Viewer with an active comment account open Comments; its other tabs stay inert.
+  // That capability lives on the region receipt, not currentProject(), so read the live button:
+  // it is either fully wired to Comments or fully unwired, never anything else.
+  const viewerComments = state === "role-viewer" &&
+    await row.locator("[data-cmt-view-btn]").getAttribute("data-z11-tab") === "comments";
+  if (viewerComments) assert.equal(await row.locator("[data-cmt-view-btn][data-z11-unwired]").count(), 0);
   for (const [marker, tab] of Object.entries(tabs)) {
     const button = row.locator("[" + marker + "]");
     assert.equal(await button.getAttribute("aria-pressed"), String(tab === openTab(state)));
-    assert.equal(await button.getAttribute("data-z11-tab"), tab === openTab(state) ? null : tab);
+    const wired = state === "role-viewer" ? viewerComments && tab === "comments" : tab !== openTab(state);
+    assert.equal(await button.getAttribute("data-z11-tab"), wired ? tab : null);
   }
   assert.equal(await row.locator("[data-undo]").count(), state === "role-viewer" ? 0 : 1);
   assert.equal(await row.locator("[data-otosort]").count(), state === "role-viewer" ? 0 : 1);
@@ -112,6 +133,102 @@ async function assertTabs(page, url, frame) {
   }
 }
 
+async function assertViewerReceipt(page, { projectId, saved }) {
+  const receipt = await assertReceipt(page, projectId, saved);
+  assert.equal(receipt.headerContext?.role, "viewer");
+  assert.equal(receipt.headerContext?.mode, "account");
+  assert.equal(await page.locator("#next-side-panel > [data-fpanel]").count(), 1);
+  assert.equal(await page.locator("#next-side-panel > [data-cmt-stash], #next-side-panel[data-z45-comments-panel]").count(), 0);
+}
+
+async function viewerCounts(page) {
+  return page.evaluate(async () => {
+    const { currentProject } = await import("/next/app.js");
+    const { authorizedQuoteCatalog } = await import("/next/z42-catalog.js");
+    const { row2Counts } = await import("/next/z11-row2-data.js");
+    const receipt = currentProject();
+    const controller = new AbortController();
+    const quotes = await authorizedQuoteCatalog(receipt, (url, options) => fetch(url, options), "", controller.signal, () => currentProject() === receipt);
+    return row2Counts(receipt, quotes);
+  });
+}
+
+async function checkViewer({ browser, viewer, origin, projectId, saved, readSaved, inputs, server, staged, evidence }) {
+  const region = inputs.regions.regions.find(item => item.id === "s03.dfz-z11-header-row2.role-viewer");
+  assert.ok(region && ["pending", "locked"].includes(region.status));
+  await withViewerSession(browser, { viewer, origin, projectId, saved }, async session => {
+    const page = await session.context.newPage();
+    const traffic = recordNextRequests(page, session.origin);
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    const address = new URL("/next/", session.origin);
+    address.searchParams.set("project", projectId);
+    const plan = stateHook.plan(region, { role: session.role });
+    assert.ok(plan);
+    assert.deepEqual(plan.query, {});
+    const verifyTraffic = () => {
+      assert.ok(traffic.requests.every(req => req.method === "GET" && new URL(req.url).origin === session.origin));
+      assert.deepEqual(errors, []);
+    };
+    const verify = async (viewport, counts) => {
+      await assertViewerReceipt(page, { projectId, saved });
+      assert.equal(counts.stash, 8, "same saved Stash as Producer");
+      const before = traffic.requests.length;
+      await assertRow2(page, "role-viewer", viewport, counts);
+      assert.equal(traffic.requests.length, before, "inert Viewer controls make no requests");
+      await assertViewerReceipt(page, { projectId, saved });
+      verifyTraffic();
+    };
+    try {
+      for (const [viewport, { width, height }] of Object.entries(VIEWPORTS)) {
+        await page.setViewportSize({ width, height });
+        await page.goto(address.href);
+        await assertViewerReceipt(page, { projectId, saved });
+        await traffic.settled();
+        const counts = await viewerCounts(page);
+        await verify(viewport, counts);
+        await page.reload();
+        await assertViewerReceipt(page, { projectId, saved });
+        await traffic.settled();
+        assert.deepEqual(await viewerCounts(page), counts, "Viewer count projection survives reload");
+        await verify(viewport, counts);
+        await assertKeyboardNote(page);
+        const beforeResize = traffic.requests.filter(req => req.url.includes("/authoring/")).length;
+        const other = Object.keys(VIEWPORTS).find(name => name !== viewport);
+        for (const size of [other, viewport]) {
+          const { width, height } = VIEWPORTS[size];
+          await page.setViewportSize({ width, height });
+          await page.locator(row2Selector + '[data-df-variant="' + size + '"]').waitFor();
+          await verify(size, counts);
+        }
+        assert.equal(traffic.requests.filter(req => req.url.includes("/authoring/")).length, beforeResize);
+        const result = await withMeasurementState(plan, { page, viewport }, () => measureReference({
+          browser, server, inputs, staged, page, region, viewport, fixture: plan.label,
+        }));
+        await page.evaluate(() => document.fonts.ready);
+        const first = await screenshotRegion(page, region.app.selector);
+        await page.waitForTimeout(250);
+        assert.ok(first.equals(await screenshotRegion(page, region.app.selector)), "seeded Viewer row settles");
+        await assertViewerReceipt(page, { projectId, saved });
+        verifyTraffic();
+        assert.deepEqual(await readSaved(), saved);
+        await writeFile(path.join(evidence, region.id + "-" + viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
+        console.log("Seeded Z11 regional measurement:", JSON.stringify(result));
+        // Forged editing-role/panel addresses cannot mount a different Viewer sidebar.
+        // (panel=comments is the Viewer's real Comments address on main, so it is not forged.)
+        for (const query of ["panel=stash", "role=producer&panel=stash"]) {
+          await page.goto(address.href + "&" + query);
+          await assertViewerReceipt(page, { projectId, saved });
+          await traffic.settled();
+          assert.deepEqual(await viewerCounts(page), counts);
+          await verify(viewport, counts);
+        }
+      }
+    } finally { await page.close(); }
+  });
+  assert.deepEqual(await readSaved(), saved, "Viewer never changes the saved head");
+}
+
 export default {
   id: "z11-row2",
   async afterLoad({ next, viewport, url }) {
@@ -119,10 +236,10 @@ export default {
     await assertKeyboardNote(next);
     assert.equal(next.url(), url);
   },
-  async afterAllViewports({ next, inputs, url, requests, saved, origin, browser, server, staged, evidence, frame }) {
+  async afterAllViewports({ next, inputs, url, requests, saved, origin, browser, server, staged, evidence, frame, viewer, projectId, readSaved }) {
     // Use the same real enrolled Producer and saved receipt. Default and
     // role-producer are both the normal Library landing; no role override.
-    // Viewer chrome needs a real viewer session; the seeded one is a producer.
+    // Viewer chrome is verified separately against its own account and traffic recorder.
     for (const state of row2States.filter((name) => name !== "role-viewer")) {
       const rowRegion = inputs.regions.regions.find((item) =>
         item.id === "s03.dfz-z11-header-row2." + state);
@@ -167,24 +284,36 @@ export default {
         console.log("Seeded Z11 regional measurement:", JSON.stringify(result));
       }
     }
-    for (const query of ["panel=administrator", "panel=role-viewer", "z11-state=stash", "z11-state=role-viewer", "z11-state=role-producer", "role=viewer"]) {
+    for (const [query, state, panelSelector] of [
+      ["panel=administrator", "default", "#next-side-panel > [data-fpanel]"],
+      ["panel=role-viewer", "default", "#next-side-panel > [data-fpanel]"],
+      ["panel=role-producer", "default", "#next-side-panel > [data-fpanel]"],
+      ["role=viewer", "default", "#next-side-panel > [data-fpanel]"],
+      ["role=viewer&panel=comments", "comments", "#next-side-panel[data-z45-comments-panel]"],
+      ["role=administrator&panel=stash", "stash", "#next-side-panel > [data-cmt-stash]"],
+    ]) {
       await next.goto(url + "&" + query);
       await next.locator(frame + '[data-state="ready"]').waitFor();
-      await assertRow2(next, "default", Object.keys(VIEWPORTS).at(-1));
+      await assertRow2(next, state, Object.keys(VIEWPORTS).at(-1));
+      assert.equal(await next.locator(panelSelector).count(), 1, query);
+      assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
     }
     assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
     await assertTabs(next, url, frame);
     assert.ok(requests.every((req) => req.method === "GET" && new URL(req.url).origin === origin));
+    await checkViewer({ browser, viewer, origin, projectId, saved, readSaved, inputs, server, staged, evidence });
   },
 
   async denied({ denied }) {
     assert.equal(await denied.locator("[data-topline2]").count(), 0);
   },
   async deniedVariants({ denied, url, frame, assertDenied }) {
-    for (const query of ["panel=stash", "panel=comments", "panel=role-producer", "panel=role-viewer", "z11-state=role-producer"]) {
+    for (const query of ["panel=stash", "panel=comments", "panel=role-producer", "panel=role-viewer",
+      "role=producer", "role=producer&panel=stash", "role=producer&panel=comments"]) {
       await denied.goto(url + "&" + query);
       await denied.locator(frame + '[data-state="error"]').waitFor();
       await assertDenied(denied);
+      assert.equal(await denied.locator(row2Selector).count(), 0, query);
     }
   },
 };
