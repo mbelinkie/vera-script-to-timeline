@@ -130,38 +130,7 @@ export function createEdits({ document, status, remount }) {
   };
   let restoreTyping;
   // Session-only selection survives the writer’s region remount.
-  let footage = null, presentationMount = null, presentationOperation = null, presentationDirty = false;
-  const sameCard = (a, b) => !!a && !!b && ["kind", "rowId", "placementId", "payloadId"].every(key => a[key] === b[key]);
-  const mountedPresentation = () => presentationMount?.selection === footage && footage?.editor
-    ? presentationMount : null;
-  async function flushPresentation() {
-    if (!presentationDirty || presentationOperation) return;
-    const owner = writer;
-    await owner.settled();
-    if (owner === writer && presentationDirty && !presentationOperation && !mountedPresentation())
-      return redraw();
-  }
-  // Keep the actual editor (and its viewport/timeline navigation) mounted for
-  // its own trusted saves. The underlying script redraw is owed on close.
-  async function ownPresentation(mount, action, desired) {
-    if (presentationOperation || !mount || mountedPresentation() !== mount || !mount.begin())
-      return { ok: false, message: "Finish the current presentation change first." };
-    const owner = writer;
-    const operation = { mount };
-    presentationOperation = operation;
-    let result, retained = false;
-    try {
-      try { result = await action(owner); }
-      catch { result = { ok: false, message: "Presentation change could not be confirmed." }; }
-      if (owner !== writer) return result;
-      if ((result.ok && result.changed !== false) || result.partial) presentationDirty = true;
-      if (mountedPresentation() === mount) retained = await mount.finish(result, desired);
-      return result;
-    } finally {
-      if (presentationOperation === operation) presentationOperation = null;
-      if (owner === writer && presentationDirty && (!retained || mountedPresentation() !== mount)) await redraw();
-    }
-  }
+  let footage = null;
   let pendingBlur = null;
   const blurHolds = new Set();
   // One writing handoff belongs to one source row, writer and operation.
@@ -242,8 +211,7 @@ export function createEdits({ document, status, remount }) {
     }
   };
   const activeRow = () => editableProse(document.activeElement)?.getAttribute("data-prose");
-  const redraw = (focus) => {
-    presentationDirty = false;
+  const redraw = (focus, focusOptions) => {
     pendingBlur = null;
     blurHolds.clear();
     restoreTyping = undefined;
@@ -271,10 +239,10 @@ export function createEdits({ document, status, remount }) {
           const prose = document.querySelector(`[data-prose="${CSS.escape(focus.rowId)}"]`);
           if (prose?.isContentEditable) {
             if (handoff) handoff.target = prose;
-            prose.focus(); placeCaret(prose, focus.offset); return;
+            prose.focus(focusOptions); placeCaret(prose, focus.offset); return;
           }
         }
-        if (focus?.selector) document.querySelector(focus.selector)?.focus();
+        if (focus?.selector) document.querySelector(focus.selector)?.focus(focusOptions);
       });
       handoff?.sink?.remove();
       if (handoff) handoff.sink = null;
@@ -356,24 +324,7 @@ export function createEdits({ document, status, remount }) {
     releaseRestore(token) { return writer?.releaseRestore(token) ?? false; },
     completeRestore(token) { return writer?.completeRestore(token) ?? false; },
     get footage() { return footage; },
-    closeFootage() {
-      footage = null;
-      void flushPresentation();
-    },
-    registerPresentation(selection, lifecycle) {
-      const mount = { selection, ...lifecycle };
-      presentationMount = mount;
-      return () => {
-        if (presentationMount !== mount) return;
-        presentationMount = null;
-        return flushPresentation();
-      };
-    },
-    authoredPresentation(card, projection, authored, label, focus, desired) {
-      const mount = mountedPresentation();
-      if (!mount || !sameCard(card, mount.selection.card)) return Promise.resolve({ ok: false });
-      return ownPresentation(mount, owner => owner.setAuthoredPresentation(card, projection, authored, label, focus), desired);
-    },
+    closeFootage() { footage = null; },
     async openFootage(card, trim = false) {
       if (!writer || !edits.writable) return;
       footage = { card, trim, editor: false };
@@ -385,6 +336,24 @@ export function createEdits({ document, status, remount }) {
       const result = await writer.togglePresentation(card, projection, enabled, focus);
       if (result.ok) await redraw();
       return result;
+    },
+    async setAuthoredPresentation(card, projection, frames, groups, label, focus) {
+      const owner = writer;
+      if (!owner) return { ok: false };
+      const result = await owner.setAuthoredPresentation(card, projection, frames, groups, label, focus);
+      // The mounted editor owns the refresh and must not be remounted during
+      // its transaction. A replacement writer cannot adopt this response.
+      return owner === writer ? result : { ok: false, message: "The script changed. Reopen this footage." };
+    },
+    presentationHistoryAvailable(card, direction) {
+      return !!writer?.presentationHistoryAvailable(card, direction);
+    },
+    async presentationHistory(card, projection, direction) {
+      const owner = writer;
+      if (!owner || (direction !== "undo" && direction !== "redo")) return { ok: false };
+      receiptSequence += 1;
+      const result = await owner.presentationHistory(card, projection, direction, owner.read().undoEpoch);
+      return owner === writer ? result : { ok: false, message: "The script changed. Reopen this footage." };
     },
     async bindFootage(basis, owner, focus) {
       const result = await writer.bindFootage(basis, owner, focus);
@@ -488,13 +457,17 @@ export function createEdits({ document, status, remount }) {
       await actionReceipt(owner, sequence, result, label + " completed.");
       return result;
     },
+    /** DF-53: one released gesture, then restore the saved view on success or refusal. */
+    async drag(intent, { undoFocus = null, after = null } = {}) {
+      if (!writer) return { ok: false };
+      const result = await writer.drag(intent, undoFocus);
+      await redraw(result.ok ? after : null);
+      return result;
+    },
     /** `steps` from the recent-actions menu undoes every action through that one. */
     undo: (from, steps = 1) => serialHistory(async () => {
-      if (!writer || writer.read().undo.length < steps || presentationOperation) return;
+      if (!writer || writer.read().undo.length < steps) return;
       receiptSequence += 1;
-      const mount = mountedPresentation();
-      if (mount && writer.presentationHistoryFor?.(mount.selection.card, "undo", steps))
-        return ownPresentation(mount, owner => owner.undo(steps, mount.selection.card));
       return runWriting(from === "keyboard" ? activeRow() : null, async owner => {
         const result = await owner.undo(steps);
         if ((result.ok || result.partial) && writer === owner) {
@@ -511,14 +484,12 @@ export function createEdits({ document, status, remount }) {
       });
     }),
     async undoAction(token) {
-      if (!writer || presentationOperation) return { ok: false };
+      if (!writer) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
-      const mount = mountedPresentation();
-      const owned = mount && owner.presentationHistoryFor?.(mount.selection.card, "undo");
-      const result = owned ? await ownPresentation(mount, current => current.undoAction(token))
-        : await owner.undoAction(token);
+      const result = await owner.undoAction(token);
       if (owner !== writer) return result;
-      if (result.ok && !owned) await redraw(result.focus);
+      // Toast Undo restores the action target without pulling the page back to it.
+      if (result.ok) await redraw(result.focus, { preventScroll: true });
       await owner.settled();
       if (owner === writer && sequence === receiptSequence) {
         const state = owner.read();
@@ -529,11 +500,8 @@ export function createEdits({ document, status, remount }) {
       return result;
     },
     redo: () => serialHistory(async () => {
-      if (!writer || !writer.read().redo.length || presentationOperation) return;
+      if (!writer || !writer.read().redo.length) return;
       receiptSequence += 1;
-      const mount = mountedPresentation();
-      if (mount && writer.presentationHistoryFor?.(mount.selection.card, "redo"))
-        return ownPresentation(mount, owner => owner.redo(mount.selection.card));
       return runWriting(activeRow(), async owner => {
         const result = await owner.redo();
         if ((result.ok || result.partial) && writer === owner) await redraw(result.focus);
@@ -710,6 +678,7 @@ export function mountUndoKeys(document, edits) {
   const keydown = (event) => {
     if (!edits.writable || !(event.metaKey || event.ctrlKey) || event.altKey || !/^[zZyY]$/u.test(event.key)) return;
     const target = event.target;
+    if (target?.closest?.(".yt-editor")) return;
     const field = target?.closest?.("input, textarea, select") || (target?.isContentEditable && !editableProse(target));
     // The hidden input that holds typing during a remount is the controller's own, not another field.
     if (field && !edits.writingTarget(target)) return;

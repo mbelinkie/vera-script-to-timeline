@@ -251,7 +251,7 @@ export default {
         assert.notEqual(await next.locator("#next-script-panel").evaluate(node => getComputedStyle(node).display), "none");
         // Direct entry preserves the selected sidebar and ignores two rapid activations.
         const script = new globalThis.URL(url);
-        script.searchParams.set("z11-state", "stash");
+        script.searchParams.set("panel", "stash");
         const direct = new globalThis.URL(script);
         direct.searchParams.set("z56-state", "sorting");
         await next.goto(direct.href);
@@ -306,11 +306,31 @@ const waitOrder = (page, ids) => page.waitForFunction(expected => {
 const waitEnabled = (page, marker) => page.locator('#next-sort-toolbar [' + marker + '][aria-disabled="false"]').waitFor();
 const waitClean = page => page.locator('#next-sort-toolbar [data-oundo][aria-disabled="true"]').waitFor();
 
+// Six same-section rows with valid, independent entity IDs; never assume the
+// shared fidelity seed has enough consecutive rows for the anchor regression.
+function appendAnchorRows(document) {
+  const heading = { type: "section", id: randomUUID(), orderKey: "sorting-anchor-section", title: "Keyboard range fixture", version: 1 };
+  const rows = Array.from({ length: 6 }, (_, i) => {
+    const text = "Range row " + (i + 1);
+    return { type: "narration", id: randomUUID(), orderKey: "sorting-anchor-" + i, text, version: 1,
+      tokens: [...text.matchAll(/\S+/gu)].map(match => ({ id: randomUUID(), value: match[0],
+        startOffset: match.index, endOffset: match.index + match[0].length })),
+      primaryVisualSequence: { id: randomUUID(), version: 1, slots: [{
+        id: randomUUID(), version: 1, kind: "content", relation: { kind: "base" },
+        boundaryBefore: { kind: "row_start" }, payload: { kind: "on_camera", presenterChoiceId: null },
+        playoutPolicy: "match_structural_interval",
+      }] }, overlayEvents: [], timingPolicy: "narration_spine", state: "active", notes: [] };
+  });
+  document.activeDraft.blocks.push(heading, ...rows);
+  return rows.map(row => row.id);
+}
+
 async function assertRealActions({ next, page, origin, saved, frame }) {
   for (const [viewport, size] of Object.entries(VIEWPORTS)) {
     const copyId = randomUUID();
     const copy = JSON.parse(JSON.stringify(saved.document).replaceAll(saved.document.projectId, copyId));
     copy.id = randomUUID();
+    const anchorRows = appendAnchorRows(copy);
     const path = "/authoring/projects/" + copyId;
     await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
       clientRequestId: randomUUID(), document: copy });
@@ -348,6 +368,40 @@ async function assertRealActions({ next, page, origin, saved, frame }) {
       await ready(trialPage, frame);
       await waitOrder(trialPage, expected);
       const list = trialPage.locator(body);
+      const selectedIds = () => list.locator("[data-orow]").evaluateAll(rows => rows
+        .filter(row => row.querySelector("[data-ogutter]")?.getAttribute("aria-pressed") === "true")
+        .map(row => row.getAttribute("data-orow")));
+      const focusedId = () => trialPage.evaluate(() => document.activeElement?.getAttribute("data-orow"));
+      await list.locator(rowSelector(anchorRows[1])).focus();
+      await trialPage.keyboard.press("Space");
+      assert.deepEqual(await selectedIds(), [anchorRows[1]]);
+      for (let i = 0; i < 3; i++) await trialPage.keyboard.press("ArrowDown");
+      assert.equal(await focusedId(), anchorRows[4]);
+      assert.deepEqual(await selectedIds(), [anchorRows[1]]);
+      await trialPage.keyboard.press("Shift+ArrowDown");
+      assert.deepEqual(await selectedIds(), anchorRows.slice(4));
+      assert.equal(await focusedId(), anchorRows[5]);
+      assert.match(await trialPage.locator("[data-oseltext]").innerText(), /2 rows selected/u);
+      await trialPage.keyboard.press("Shift+ArrowUp");
+      assert.deepEqual(await selectedIds(), [anchorRows[4]]);
+      await trialPage.keyboard.press("Escape");
+      assert.deepEqual(await selectedIds(), []);
+      // Plain arrows followed by a real text click must not leave an old
+      // range origin behind, even when there was no selected run.
+      await list.locator(rowSelector(anchorRows[1])).focus();
+      await trialPage.keyboard.press("ArrowDown");
+      assert.equal(await focusedId(), anchorRows[2]);
+      await list.locator(rowSelector(anchorRows[4])).locator("[data-otext]").click();
+      assert.equal(await focusedId(), anchorRows[4]);
+      await trialPage.keyboard.press("Shift+ArrowDown");
+      assert.deepEqual(await selectedIds(), anchorRows.slice(4));
+      await trialPage.keyboard.press("Shift+ArrowUp");
+      assert.deepEqual(await selectedIds(), [anchorRows[4]]);
+      await trialPage.keyboard.press("Escape");
+      assert.deepEqual(await selectedIds(), []);
+      assert.deepEqual(actions, [], "keyboard selection never previews or saves");
+      await unchanged();
+
       const first = list.locator(rowSelector(moved[0]));
       const second = list.locator(rowSelector(moved[1]));
       await first.focus();
@@ -417,6 +471,60 @@ async function assertRealActions({ next, page, origin, saved, frame }) {
       await assertScript(trialPage, script, frame, committed);
       await trialPage.reload();
       await assertScript(trialPage, script, frame, committed);
+
+      // Another authorized synthetic writer advances the exact saved head
+      // after the modal is already open. The actual replay must refuse, with
+      // the reason and safe choices remaining on that same native dialog.
+      await trialPage.locator("[data-otosort]").click();
+      await ready(trialPage, frame);
+      await waitOrder(trialPage, projected);
+      const staleRows = anchorRows.slice(0, 2);
+      await list.locator(rowSelector(staleRows[0])).focus();
+      await trialPage.keyboard.press("Space");
+      await trialPage.keyboard.press("Shift+ArrowDown");
+      await waitEnabled(trialPage, "data-omoveto");
+      await trialPage.locator("[data-omoveto]").click();
+      await trialPage.locator(`[data-z56-destination][data-section-id="${destination.id}"][data-before-row-id="${before}"]`).click();
+      const staleProjection = projected.filter(id => !staleRows.includes(id));
+      staleProjection.splice(staleProjection.indexOf(before), 0, ...staleRows);
+      await waitOrder(trialPage, staleProjection);
+      await waitEnabled(trialPage, "data-oundo");
+      await trialPage.locator("[data-oback]").click();
+      const modal = trialPage.locator("[data-z56-dialog]");
+      await modal.waitFor();
+      const opened = await modal.elementHandle();
+      const changed = { ...committed.document, title: "Synthetic second writer advanced the head" };
+      await fixture(page, path + "/document", "PUT", {
+        expectedRevision: committed.revision, clientMutationId: randomUUID(), document: changed,
+      });
+      const newer = await fixture(page, path + "/document");
+      assert.equal(newer.revision, committed.revision + 1);
+      assert.equal(newer.document.title, changed.title);
+      const beforeWrites = writes().length;
+      const refusal = trialPage.waitForResponse(response => response.url() === origin + path + "/sorting-trial" &&
+        response.request().method() === "POST" && response.request().postDataJSON().action === "accept");
+      await modal.locator("[data-oaccept]").click();
+      const response = await refusal;
+      assert.equal(response.status(), 409);
+      const reason = (await response.json()).diagnostics[0].message;
+      assert.equal(reason, "The saved script changed. Discard this trial and reload before sorting again.");
+      await trialPage.waitForFunction(text =>
+        document.querySelector("[data-z56-dialog] [role=status]")?.textContent === text, reason);
+      assert.equal(await modal.evaluate((node, previous) => node === previous && node.open, opened), true);
+      assert.equal(await modal.locator("[data-oaccept]").count(), 0);
+      assert.equal(await modal.locator("[data-odiscardall]").innerText(), "Abandon and reload");
+      assert.equal(await modal.locator("[data-odiscardall]").isEnabled(), true);
+      assert.equal(await modal.locator("[data-oreturn]").isEnabled(), true);
+      assert.equal(await trialPage.evaluate(() => document.activeElement?.hasAttribute("data-oreturn")), true);
+      assert.match(trialPage.url(), /z56-state=sorting/u);
+      await waitOrder(trialPage, staleProjection);
+      assert.equal(writes().length, beforeWrites, "refused replay never reaches PUT");
+      assert.deepEqual(await fixture(page, path + "/document"), newer);
+      await opened.dispose();
+      const abandon = trialPage.waitForEvent("dialog").then(dialog => dialog.accept());
+      await Promise.all([abandon, modal.locator("[data-odiscardall]").click()]);
+      await assertScript(trialPage, script, frame, newer);
+      assert.equal(writes().length, beforeWrites);
     } finally {
       await trialPage.close({ runBeforeUnload: false });
     }

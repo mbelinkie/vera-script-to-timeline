@@ -14,6 +14,50 @@ function reviewInput(id: string, resolveChangedRows: string[] = []): OutboundCom
   };
 }
 
+it("freezes a new row and its music bed as one atomic change, or leaves it clear or blocked", () => {
+  const row = { id: "r1", type: "narration", text: "Original" };
+  const added = { id: "rNew", type: "narration", text: "New" };
+  const input: OutboundComparison = {
+    baselineDocument: { activeDraft: { blocks: [row] } },
+    currentDocument: { activeDraft: { blocks: [row, added] } },
+    baselineManifest: { events: [] },
+    currentManifest: { events: [{
+      eventId: "new-bed", kind: "music", trackId: "A2",
+      recordRange: { startFrame: 10, endFrame: 20 },
+      sourceRange: { startFrame: 0, endFrame: 10 },
+      provenance: { blockId: "rNew", sourceId: "music-source", deliveredSourceHash: "music-hash" },
+      music: { startRowId: "rNew", endRowId: "rNew", gainDb: -12, requestedEndFrame: 20 },
+    }] },
+    resolveChangedRows: [], offlineSourceIds: [],
+  };
+  const review = buildOutboundReview(input, context);
+  const id = review.cards[0]!.id;
+  expect(review.cards).toEqual([{
+    id, rows: ["rNew"], kinds: ["music", "rows-added"], disposition: "selected", blockedReason: null,
+  }]);
+  expect(review.counts).toEqual({ selected: 1, skipped: 0, blocked: 0 });
+  expect(review.plan!.changes).toEqual([{
+    disposition: "selected",
+    change: { id, order: 0, kind: "structural", blocked: null, edits: [{ rowId: "rNew", kinds: "music,rows-added" }] },
+  }]);
+  expect(outboundCounts(review.plan!)).toEqual(review.counts);
+  expect(Object.isFrozen(review.plan!.changes[0]!.change.edits[0])).toBe(true);
+  expect(buildOutboundReview(input, context, [id])).toEqual(review);
+  const cleared = buildOutboundReview(input, context, "clear");
+  expect(cleared).toEqual({
+    cards: [{ ...review.cards[0]!, disposition: "skipped" }],
+    counts: { selected: 0, skipped: 1, blocked: 0 }, plan: null,
+  });
+  const offline = { ...input, offlineSourceIds: ["music-source"] };
+  const blocked = buildOutboundReview(offline, context);
+  expect(blocked).toEqual({
+    cards: [{ ...review.cards[0]!, disposition: "blocked", blockedReason: "Media for this change is offline." }],
+    counts: { selected: 0, skipped: 0, blocked: 1 }, plan: null,
+  });
+  expect(buildOutboundReview(offline, context, "clear")).toEqual(blocked);
+  expect(() => buildOutboundReview(offline, context, [id])).toThrow(/blocked/);
+});
+
 it("C17a gives Resolve priority and cannot create a plan", () => {
   const input = reviewInput("C17a", ["r15"]);
   const review = buildOutboundReview(input, context);

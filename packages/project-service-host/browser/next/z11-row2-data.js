@@ -1,14 +1,5 @@
-// Row-two design preview only. Never use this state as an authorization role.
-export const row2States = Object.freeze(["default", "role-producer", "role-viewer", "stash", "comments"]);
-export function row2State(value) {
-  return row2States.includes(value) ? value : "default";
-}
-
-// Viewer chrome follows only the real role; the preview switch can't select it.
-export function row2Selected(role, requested) {
-  if (role === "viewer") return "role-viewer";
-  return requested === "role-viewer" ? "default" : row2State(requested);
-}
+import { row2Tab } from "./sidebar-navigation.js";
+export { row2States, row2State, row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 
 // The locked stCount counts saved rows individually (including group members),
 // notes, clip cards and clips attached to notes. The current product additionally
@@ -23,11 +14,6 @@ export function savedStashCount(document) {
   return outline.length + outline.filter((entry) =>
     entry.kind === "note" && byId.get(entry.rowId)?.attachedFootage?.clip).length +
     (document.stashResearchItems ?? []).length;
-}
-
-// Which sidebar tab each state has open. Viewer chrome opens the Library.
-export function row2Tab(state) {
-  return state === "stash" || state === "comments" ? state : "library";
 }
 
 // The locked r36 Library count is quotes plus logged clips, from the same
@@ -67,21 +53,13 @@ export function row2Counts(savedProject, quotes = null, hiddenLibraryCounts = un
   };
 }
 
-// The address that opens a sidebar tab: the same project, that tab's state.
-export function tabAddress(href, tab) {
-  const url = new URL(href);
-  if (tab === "library") url.searchParams.delete("z11-state");
-  else url.searchParams.set("z11-state", tab);
-  return url.href;
-}
-
 const plural = (count, one, many = one + "s") => count + " " + (count === 1 ? one : many);
 
 // Paths come from the settled r36 slot inventory, identical at both sizes.
 // Viewer has fewer controls, so its History, Contributions and tab paths differ.
 // Labels are r36's own wording (fpBtnAria, stashBtnAria, cmViewBtnAria, cxBtnAria).
 export function row2Bindings(state, counts) {
-  const viewer = state === "role-viewer";
+  const viewer = state === "role-viewer" || state === "viewer-comments";
   const tab = row2Tab(state);
   const history = viewer ? "0.1" : "0.3";
   const contributions = viewer ? "0.2" : "0.4";

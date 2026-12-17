@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
+import { captureFixture as encodeCaptureFixture } from "./youtube-presentation-capture-fixture.js";
 import { createResearchClipOccurrenceV2 } from "@vera/contracts/authoring-v2";
 import { presentationTimeBase, type ResearchPresentationTiming } from "@vera/contracts/research-presentation-timing";
 import type { ResearchWordEvidence } from "@vera/contracts/research-clip-client";
@@ -57,16 +56,4 @@ export function fixture() {
   return { head, row, card };
 }
 
-export function captureFixture() {
-  // Actual encoded synthetic image, only in the test; the product does not
-  // create a fallback or accept browser-supplied capture bytes.
-  const { PNG } = createRequire(import.meta.url)("pngjs") as {
-    PNG: { new(options: { width: number; height: number }): { data: Buffer };
-      sync: { write(png: { data: Buffer }): Buffer } };
-  };
-  const image = new PNG({ width: 1280, height: 2880 });
-  image.data.fill(255);
-  const png = PNG.sync.write(image);
-  const pin = { ...pins().capture, rasterDigest: "sha256:" + createHash("sha256").update(png).digest("hex") };
-  return { pin, png };
-}
+export function captureFixture() { return encodeCaptureFixture(pins().capture); }

@@ -11,6 +11,8 @@ export interface YoutubeTimelineCallbacks {
   onAdd(intent: { kind: TimelineKind; wordId: string }): void;
   onSelect(selection: TimelineSelection): void;
   onHoldEdge?(sample: HoldEdgeIntent): void;
+  /** Null wordId on the end edge explicitly requests through-end. */
+  onHighlightEdge?(intent: { id: string; edge: "start" | "end"; wordId: string | null }): void;
 }
 export interface YoutubeTimelineController {
   /** Replace the controlled snapshot; never mutates the supplied data. */

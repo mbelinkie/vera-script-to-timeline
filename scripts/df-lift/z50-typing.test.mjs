@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setImmediate } from "node:timers";
 import { createEdits, mountUndoKeys, mountWritingInput, writingIntent, replayText, inputRange } from "../../packages/project-service-host/browser/next/z50-typing.js";
 
 function writingGate() {
@@ -350,9 +351,16 @@ function splitRoutePage({ publishRequest = false, typeError = null, sendSplit = 
 test("rapid-writing seed observes the actual held route and drains it before removal", async () => {
   const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
   const s = splitRoutePage();
-  assert.equal(await typeDuringHeldSplit(s.page), true);
+  const caret = { rowId: "row", offset: 4 };
+  const install = s.page.route;
+  s.page.route = async (...args) => { await install(...args); s.calls.push("route"); };
+  s.page.waitForFunction = async (_check, target) => {
+    assert.deepEqual(target, caret);
+    s.calls.push("caret");
+  };
+  assert.equal(await typeDuringHeldSplit(s.page, { caret }), true);
   await s.finished();
-  assert.deepEqual(s.calls, ["Tab", "q", "continue", "unroute"]);
+  assert.deepEqual(s.calls, ["route", "caret", "Tab", "q", "continue", "unroute"]);
 });
 
 test("rapid-writing seed releases and drains the held route even when typing fails", async () => {
@@ -368,7 +376,7 @@ test("rapid-writing seed releases and drains the held route even when typing fai
 test("rapid-writing seed times out without typing when no structural POST arrives", async () => {
   const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
   const s = splitRoutePage({ sendSplit: false });
-  await assert.rejects(typeDuringHeldSplit(s.page, 5), /split_row POST was not intercepted/);
+  await assert.rejects(typeDuringHeldSplit(s.page, { timeoutMs: 5 }), /split_row POST was not intercepted/);
   await s.finished();
   assert.deepEqual(s.calls, ["Tab", "unroute"]);
 });
@@ -392,13 +400,13 @@ function setup() {
   let saved = { text: "before" }, settling = Promise.resolve(), refuse = false;
   globalThis.CSS ??= { escape: value => value };
   const prose = { isContentEditable: true, closest: () => prose };
-  const trigger = { closest: () => null, focus() { document.activeElement = trigger; } };
+  const trigger = { closest: () => null, focus(options) { this.focusOptions = options; document.activeElement = trigger; } };
   const document = { activeElement: prose, querySelector: selector => selector === "#trigger" ? trigger : null };
   const draws = [];
   const edits = createEdits({ document, status: {}, remount: async (head, restore) => {
     draws.push(head);
     document.activeElement = null;
-    restore();
+    await restore();
   } });
   edits.attach({
     read: () => ({ document: saved, writable: true, undo: [1], redo: [1] }),
@@ -409,7 +417,8 @@ function setup() {
     },
     settled: () => settling,
     visual: async () => { saved = { text: "visual" }; return { ok: true }; },
-    undo: async () => { saved = { text: "before" }; return { ok: true }; },
+    undo: async () => { saved = { text: "before" }; return { ok: true, focus: { selector: "#trigger" } }; },
+    undoAction: async () => { saved = { text: "before" }; return { ok: true, focus: { selector: "#trigger" } }; },
   });
   return { edits, document, prose, trigger, draws,
     delay() { const gate = deferred(); settling = gate.promise; return gate.resolve; },
@@ -501,71 +510,24 @@ test("explicit Undo or refused typing redraw despite a hold; stale disposal cann
   assert.deepEqual(s.draws, [{ text: "before" }, { text: "before" }]);
 });
 
-test("mounted presentation owns one pending change and matching Undo/Redo; closing flushes the script once", async () => {
-  const document = { querySelector: () => null }, draws = [];
-  let head = { revision: 1 }, gate = deferred(), busy = false, finished = [];
-  const card = { kind: "visual_only", rowId: "r", placementId: "r", payloadId: "p" };
-  const edits = createEdits({ document, status: {}, remount: async value => { draws.push(value); } });
-  const writer = {
-    read: () => ({ document: head, writable: true, save: "saved", undo: [1], redo: [1] }),
-    settled: async () => {},
-    async setAuthoredPresentation() { await gate.promise; head = { revision: 2 }; return { ok: true, changed: true, document: head }; },
-    presentationHistoryFor: (owner, direction) => owner === card && ["undo", "redo"].includes(direction),
-    async undo() { head = { revision: 3 }; return { ok: true, document: head }; },
-    async redo() { head = { revision: 4 }; return { ok: true, document: head }; },
-  };
-  edits.attach(writer);
-  await edits.openFootage(card);
-  const selection = edits.footage;
-  selection.editor = true;
-  const release = edits.registerPresentation(selection, {
-    begin() { assert.equal(busy, false); busy = true; return true; },
-    async finish(result, desired) { assert.equal(busy, true); busy = false; finished.push([result.document, desired]); return true; },
-  });
-  const desired = { kind: "camera", id: "frame" };
-  const pending = edits.authoredPresentation(card, {}, {}, "Add camera", null, desired);
-  assert.equal(busy, true);
-  assert.equal((await edits.authoredPresentation(card, {}, {}, "Duplicate")).ok, false);
-  await edits.undo("keyboard");
-  gate.resolve();
-  assert.equal((await pending).ok, true);
-  await edits.undo("keyboard");
-  await edits.redo();
-  assert.deepEqual(finished, [[{ revision: 2 }, desired], [{ revision: 3 }, undefined], [{ revision: 4 }, undefined]]);
-  assert.deepEqual(draws, [{ revision: 1 }]);
-  selection.editor = false;
-  await release();
-  assert.deepEqual(draws, [{ revision: 1 }, { revision: 4 }]);
-});
-
-test("closing a pending presentation never refreshes or reopens its disposed mount", async () => {
-  const gate = deferred(), draws = [];
-  const card = { kind: "visual_only", rowId: "r", placementId: "r", payloadId: "p" };
-  let head = { revision: 1 }, finishes = 0;
-  const edits = createEdits({ document: {}, status: {}, remount: async value => { draws.push(value); } });
-  edits.attach({
-    read: () => ({ document: head, writable: true, save: "saved" }), settled: async () => {},
-    async setAuthoredPresentation() { await gate.promise; head = { revision: 2 }; return { ok: true, document: head }; },
-  });
-  await edits.openFootage(card);
-  edits.footage.editor = true;
-  const release = edits.registerPresentation(edits.footage, { begin: () => true, finish: () => { finishes++; return true; } });
-  const pending = edits.authoredPresentation(card, {}, {}, "Add");
-  edits.footage.editor = false;
-  release();
-  gate.resolve();
-  await pending;
-  assert.equal(finishes, 0);
-  assert.equal(edits.footage.editor, false);
-  assert.deepEqual(draws, [{ revision: 1 }, { revision: 2 }]);
+test("toast Undo redraw focuses its restored control without scrolling; keyboard Undo keeps navigation", async () => {
+  const s = setup();
+  await s.edits.undoAction(7);
+  assert.equal(s.document.activeElement, s.trigger);
+  assert.deepEqual(s.trigger.focusOptions, { preventScroll: true });
+  await s.edits.undo("keyboard");
+  assert.equal(s.document.activeElement, s.trigger);
+  assert.equal(s.trigger.focusOptions, undefined);
 });
 
 test("Undo key reaches history from the controller's own hidden input but not from other fields", () => {
   const handlers = {};
   const doc = { addEventListener: (name, fn) => { handlers[name] = fn; }, removeEventListener() {}, activeElement: null };
   const calls = [];
-  const sink = { closest: () => ({}) };
-  const other = { closest: () => ({}) };
+  const field = selector => selector === ".yt-editor" ? null : {};
+  const sink = { closest: field };
+  const other = { closest: field };
+  const editor = { closest: () => ({}) };
   const edits = { writable: true, writingTarget: target => target === sink ? {} : null,
     undo: from => calls.push(["undo", from]), redo: () => calls.push(["redo"]) };
   mountUndoKeys(doc, edits);
@@ -574,5 +536,7 @@ test("Undo key reaches history from the controller's own hidden input but not fr
   assert.equal(press(sink), true);
   assert.equal(press(sink, { shiftKey: true }), true);
   assert.equal(press(other), false);
+  // The YouTube presentation editor keeps its own Undo/Redo.
+  assert.equal(press(editor), false);
   assert.deepEqual(calls, [["undo", "keyboard"], ["redo"]]);
 });

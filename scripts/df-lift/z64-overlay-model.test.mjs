@@ -153,7 +153,8 @@ function mountedToast(t) {
       if (this.parent) this.parent.children = this.parent.children.filter(n => n !== this);
       this.parent = null;
     },
-    focus() {
+    focus(options) {
+      this.focusOptions = options;
       if (!this.isConnected || this.disabled || this.hidden || this === document.activeElement) return;
       const previous = document.activeElement;
       document.activeElement = this;
@@ -217,10 +218,12 @@ test("mounted Escape and X restore the latest preceding control, without stealin
   assert.ok(event.prevented && event.stopped);
   assert.equal(f.frame.children.length, 0);
   assert.equal(f.document.activeElement, f.other, "Escape restores the latest outside control");
+  assert.deepEqual(f.other.focusOptions, { preventScroll: true });
   root = f.show("ordinary");
   closeButton(root).focus();
   f.fire(closeButton(root), "click"); // native keyboard activation also dispatches click
   assert.equal(f.document.activeElement, f.other);
+  assert.deepEqual(f.other.focusOptions, { preventScroll: true });
   assert.equal(f.frame.children.length, 0);
   root = f.show();
   f.prior.focus();
@@ -255,12 +258,31 @@ test("mounted dismissal resolves a fresh fallback when prior focus is gone or un
   f.document.body.append(fresh);
   f.fire(closeButton(root), "keydown", { key: "Escape" });
   assert.equal(f.document.activeElement, fresh);
+  assert.deepEqual(fresh.focusOptions, { preventScroll: true });
   f.other.focus();
   root = f.show();
   closeButton(root).focus();
   f.other.hidden = true;
   f.fire(closeButton(root), "click");
   assert.equal(f.document.activeElement, fresh, "failed focus attempt falls back");
+  assert.deepEqual(f.other.focusOptions, { preventScroll: true });
+  assert.deepEqual(fresh.focusOptions, { preventScroll: true });
+});
+
+test("mounted keyboard dismissal with no prior control resolves a live fallback", t => {
+  const f = mountedToast(t);
+  f.mount();
+  assert.equal(f.document.activeElement, f.document.body);
+  const root = f.show("ordinary");
+  assert.equal(f.document.activeElement, f.document.body, "receipt does not autofocus");
+  const close = closeButton(root);
+  close.focus();
+  assert.equal(f.document.activeElement, close);
+  const event = f.fire(close, "keydown", { key: "Escape" });
+  assert.ok(event.prevented && event.stopped);
+  assert.equal(f.frame.children.length, 0);
+  assert.equal(f.document.activeElement, f.fallback);
+  assert.deepEqual(f.undone, []);
 });
 
 test("mounted pointer and focus events independently hold the active clock", t => {
@@ -326,6 +348,7 @@ test("mounted stale nodes and callbacks cannot dismiss replacements or dispatch 
   assert.deepEqual(f.undone, [7]);
   assert.equal(f.frame.children.length, 0);
   assert.equal(f.document.activeElement, f.prior);
+  assert.deepEqual(f.prior.focusOptions, { preventScroll: true });
   cleanup2();
 });
 
@@ -344,6 +367,7 @@ test("mounted invalidated focused Undo moves to X and cannot invoke a stale toke
   f.update({ undoEpoch: 8 });
   assert.equal(undoButton(root), null);
   assert.equal(f.document.activeElement, closeButton(root));
+  assert.deepEqual(closeButton(root).focusOptions, { preventScroll: true });
   assert.equal(f.jobs.length, 1, "focus hold survives removal of Undo");
   // Isolate the detached-target guard even if the current token becomes valid again.
   f.update({ undoEpoch: 7 }, false);

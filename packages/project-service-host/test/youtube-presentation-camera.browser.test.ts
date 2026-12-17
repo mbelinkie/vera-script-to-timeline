@@ -2,17 +2,17 @@ import { readFile } from "node:fs/promises";
 import { chromium, type Page } from "playwright";
 import { expect, it } from "vitest";
 import type { mountYouTubePresentationEditor } from "../browser/next/youtube-presentation-editor.js";
-import type { YouTubePresentationProjection, PresentationEvidence } from "../src/youtube-presentation-projection.js";
+import type { PresentationEvidence } from "../src/youtube-presentation-projection.js";
 import { projectYouTubePresentation } from "../src/youtube-presentation-projection.js";
 import { anchor, captureFixture, evidence, fixture, full, state } from "./youtube-presentation-fixture.js";
 
 type Mount = typeof mountYouTubePresentationEditor;
-type Commit = Parameters<Mount>[0]["commit"];
+type Commit = NonNullable<Parameters<Mount>[0]["commit"]>;
 declare global {
   interface Window {
     mountCameraEditor: Mount;
     cameraEditor: ReturnType<Mount>;
-    saveCamera: (...args: Parameters<Commit>) => Promise<YouTubePresentationProjection>;
+    saveCamera: (...args: Parameters<Commit>) => ReturnType<Commit>;
   }
 }
 
@@ -29,6 +29,7 @@ async function mount(page: Page) {
   const base = "/packages/project-service-host/browser/next/";
   for (const name of [
     "youtube-presentation-editor.js", "youtube-presentation-editor.css", "youtube-presentation-model.js",
+    "youtube-highlight-editor-model.js", "youtube-highlight-box.js", "youtube-highlight-timing.js",
     "youtube-camera-editor-model.js", "youtube-camera-holds.js", "youtube-camera-crop.js",
     "youtube-timeline.js", "youtube-timeline-model.js", "youtube-timeline.css",
     "youtube-viewport.js", "youtube-viewport-model.js", "youtube-viewport.css",
@@ -46,16 +47,16 @@ async function mount(page: Page) {
     else if (assets.has(path)) await route.fulfill({ contentType: path.endsWith(".css") ? "text/css" : "text/javascript", body: assets.get(path)! });
     else await route.abort();
   });
-  // The actual mounted parent uses the normal begin/refresh commit port; the
+  // The actual mounted parent uses the shared asynchronous commit port; the
   // fixture acknowledges immutable authored candidates through real projection.
   // Authorization and trusted persistence themselves have separate service tests.
   await page.exposeFunction("saveCamera", (...args: Parameters<Commit>) => {
-    const [basis, authored] = args;
+    const [basis, frames, groups] = args;
     expect(basis.identity).toEqual(project().identity);
     calls.push(args);
-    row.payload.youtubePresentation = { ...row.payload.youtubePresentation!, ...authored };
-    head.revision++;
-    return project();
+    row.payload.youtubePresentation = { ...row.payload.youtubePresentation!, frames, groups };
+    row.version++; head.revision++; head.document.rowEditRevision = (head.document.rowEditRevision ?? 0) + 1;
+    return { ok: true, projection: project() };
   });
   await page.goto("https://camera-editor.test/");
   await page.waitForFunction(() => typeof window.mountCameraEditor === "function");
@@ -64,10 +65,7 @@ async function mount(page: Page) {
       frame: document.querySelector<HTMLElement>("#next-page-scroller")!,
       card: { title: "Synthetic repeated words" }, projection, current: () => true,
       onDone: () => window.cameraEditor(),
-      commit: (basis, authored, label, desired) => {
-        if (!window.cameraEditor.begin()) throw new Error("Commit was not claimed");
-        void window.saveCamera(basis, authored, label, desired).then(next => window.cameraEditor.refresh(next, desired));
-      },
+      commit: (...args) => window.saveCamera(...args),
     });
   }, project());
   return { calls, row };
@@ -103,6 +101,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
       expect(calls).toHaveLength(3);
       await lane.locator(`[data-item-id="${a.id}"]`).click();
       const edge = lane.getByRole("button", { name: "Frame A end edge" });
+      await edge.scrollIntoViewIfNeeded();
       const box = await edge.boundingBox();
       const word = await page.locator(`[data-word-id="${anchor(2).ref.tokenId}"]`).boundingBox();
       if (!box || !word) throw new Error("Missing full source edge or word");
