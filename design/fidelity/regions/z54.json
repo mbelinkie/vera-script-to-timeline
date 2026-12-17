@@ -14,10 +14,29 @@
         "1280x800",
         "1024x768"
       ],
-      "state": "s03.quote-caret",
       "design": {
         "selector": "[data-q30dlg]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
         "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 \u00d7 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Caret before sentence 2"
+            }
+          },
           {
             "action": "click",
             "target": {
@@ -46,10 +65,29 @@
         "1280x800",
         "1024x768"
       ],
-      "state": "s03.quote-caret",
       "design": {
         "selector": "[data-q30tag]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
         "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 \u00d7 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Caret before sentence 2"
+            }
+          },
           {
             "action": "click",
             "target": {
@@ -78,10 +116,29 @@
         "1280x800",
         "1024x768"
       ],
-      "state": "s03.quote-select",
       "design": {
         "selector": "[data-q30dlg]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
         "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 \u00d7 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Select sentence 1"
+            }
+          },
           {
             "action": "click",
             "target": {
@@ -110,10 +167,29 @@
         "1280x800",
         "1024x768"
       ],
-      "state": "s03.quote-select",
       "design": {
         "selector": "[data-q30tag]",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
         "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 \u00d7 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "Select sentence 1"
+            }
+          },
           {
             "action": "click",
             "target": {

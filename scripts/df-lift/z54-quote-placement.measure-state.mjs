@@ -5,8 +5,8 @@ const card = '[data-z42-card][data-z42-text="The west gauge is reporting values 
 export const stateHook = {
   matches: region => region.id.startsWith("s03.dfz-z54-"),
   plan(region) {
-    const kind = region.state === "s03.quote-caret" ? "insert" :
-      region.state === "s03.quote-select" ? "attach" : null;
+    const kind = region.id.endsWith(".quote-caret") ? "insert" :
+      region.id.endsWith(".quote-select") ? "attach" : null;
     if (!kind) return null;
     return {
       query: {}, label: "native saved quote " + kind,
