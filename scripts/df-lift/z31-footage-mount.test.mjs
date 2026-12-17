@@ -219,3 +219,80 @@ test("authorized receipt marker matrix excludes narrated threads at every count"
     }
   }
 });
+
+test("exact saved receipt projects supported anchors independently of repeated Research pins", async () => {
+  const { saved } = fixture();
+  const [a, b] = saved.activeDraft.blocks;
+  const pin = { researchProjectId: "research", clipId: "repeat", clipVersion: 1 };
+  a.primaryVisualSequence.slots[0].payload.researchClip = pin;
+  a.unattachedVisuals = [{ slotId: "waiting", payload: { ...p("p-wait"), researchClip: pin } }];
+  a.overlayEvents = [{ id: "overlay", payload: { ...p("p-overlay"), researchClip: pin } }];
+  b.researchClip = pin;
+  b.additionalVisuals = [{ payload: p("p-extra"), researchClip: pin }];
+  saved.activeDraft.blocks.push({ id: "c", type: "visual_only", payload: p("p-c"), researchClip: pin });
+  saved.activeDraft.blocks.push({ id: "d", type: "visual_only", payload: p("p-d") });
+  const head = { projectId: "project", revision: 4, document: saved };
+  const thread = (id, blockId, cardId, status = "attached", resolved = false) => ({
+    id, resolved, attachment: { status, anchor: { kind: "card", blockId, cardId }, tokens: [] },
+  });
+  const raw = { projectId: "project", documentRevision: 4, commentRevision: 7, threads: [
+    thread("primary", "a", "slot"),
+    thread("wait-one", "a", "waiting"), thread("wait-two", "a", "waiting"),
+    thread("main-one", "b", "p-b"), thread("main-two", "b", "p-b"), thread("main-three", "b", "p-b"),
+    thread("extra", "b", "p-extra"),
+    thread("local-source", "d", "p-d"),
+    thread("wrong-primary-payload", "a", "p-a"), thread("wrong-wait-payload", "a", "p-wait"),
+    thread("overlay-event", "a", "overlay"), thread("overlay-payload", "a", "p-overlay"),
+    thread("wrong-main-placement", "b", "b"), thread("wrong-row", "c", "slot"),
+    thread("stale", "a", "waiting", "stale"), thread("resolved", "a", "slot", "attached", true),
+    { id: "block", resolved: false, attachment: { status: "attached", anchor: { kind: "block", blockId: "a" }, tokens: [] } },
+  ] };
+  const expected = new Map([
+    [JSON.stringify(["a", "slot"]), 1], [JSON.stringify(["a", "waiting"]), 2],
+    [JSON.stringify(["b", "b"]), 3], [JSON.stringify(["b", "p-extra"]), 1],
+    [JSON.stringify(["d", "d"]), 1],
+  ]);
+  const ctx = { savedProject: { head, headerContext: { role: "producer", mode: "account" } } };
+  const read = async reply => region.read(ctx, async () => ({ ok: true, json: async () => reply }), new Map());
+  await read(raw);
+  assert.deepEqual(ctx.savedProject.footageCommentCounts, {
+    projectId: "project", documentRevision: 4, counts: expected,
+  });
+  const projected = footageOccurrences(saved, ctx.savedProject.footageCommentCounts.counts);
+  const anchors = new Map([["slot", "slot"], ["waiting", "waiting"], ["b", "p-b"],
+    ["p-extra", "p-extra"], ["c", "p-c"], ["d", "p-d"]]);
+  for (const card of projected) {
+    const anchor = anchors.get(card.placementId);
+    // Same three-argument call used by legacy paint. A pin alone grants no bonus.
+    assert.equal(card.commentCount, anchor ? cardCommentCount(raw, card.rowId, anchor) : 0, card.placementId);
+    if (anchor) {
+      assert.equal(cardCommentCount(raw, card.rowId, anchor, false), card.commentCount);
+      assert.equal(cardCommentCount(raw, card.rowId, anchor, true), card.commentCount + 1);
+    }
+  }
+  assert.equal(projected.find(c => c.placementId === "c").commentCount, 0);
+  assert.equal(projected.find(c => c.placementId === "overlay").commentCount, 0);
+  assert.equal(cardCommentCount({ threads: [raw.threads[0], raw.threads[0]] }, "a", "slot", true), 2);
+
+  // Re-prime before each bad receipt, so failures cannot retain a previous map.
+  for (const bad of [null, { ...raw, projectId: "other" }, { ...raw, documentRevision: 3 },
+    { ...raw, commentRevision: -1 }, { ...raw, threads: [raw.threads[0], raw.threads[0]] },
+    { ...raw, threads: [{ ...raw.threads[0], resolved: "false" }] },
+    { ...raw, threads: [thread("bad", "a", "")] }]) {
+    await read(raw);
+    await read(bad);
+    assert.equal(ctx.savedProject.footageCommentCounts, null);
+  }
+  for (const get of [async () => ({ ok: false }), async () => { throw Error("offline"); },
+    async () => ({ ok: true, json: async () => { throw Error("invalid JSON"); } })]) {
+    await read(raw);
+    await region.read(ctx, get, new Map());
+    assert.equal(ctx.savedProject.footageCommentCounts, null);
+  }
+  await read(raw);
+  ctx.savedProject.headerContext.mode = "local";
+  let localReads = 0;
+  await region.read(ctx, () => { localReads++; }, new Map());
+  assert.equal(localReads, 0);
+  assert.equal(ctx.savedProject.footageCommentCounts, null);
+});
