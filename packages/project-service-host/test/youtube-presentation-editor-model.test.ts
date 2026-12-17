@@ -1,5 +1,4 @@
-import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
+import { captureFixture } from "./youtube-presentation-capture-fixture.js";
 import { describe, expect, it, vi } from "vitest";
 import { createResearchClipOccurrenceV2, validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { presentationTimeBase, type ResearchPresentationTiming } from "@vera/contracts/research-presentation-timing";
@@ -157,23 +156,10 @@ describe("YouTube presentation editor placement projection", () => {
   });
 });
 
-function captureFixture() {
-  // Actual encoded synthetic image, only in the test; the product does not
-  // create a fallback or accept browser-supplied capture bytes.
-  const { PNG } = createRequire(import.meta.url)("pngjs") as {
-    PNG: { new(options: { width: number; height: number }): { data: Buffer };
-      sync: { write(png: { data: Buffer }): Buffer } };
-  };
-  const image = new PNG({ width: 1280, height: 2880 });
-  image.data.fill(255);
-  const png = PNG.sync.write(image);
-  const pin = { ...pins().capture, rasterDigest: "sha256:" + createHash("sha256").update(png).digest("hex") };
-  return { pin, png };
-}
 
 describe("guarded presentation read and immutable capture", () => {
   it("only supplies bytes matching the exact capture revision and digest", () => {
-    const raster = captureFixture();
+    const raster = captureFixture(pins().capture);
     expect(verifiedCapture(raster.pin, raster)).toMatchObject({ width: 1280, height: 2880, mimeType: "image/png" });
     expect(verifiedCapture({ ...raster.pin, revisionId: researchId(123) }, raster)).toBeNull();
     expect(verifiedCapture({ ...raster.pin, rasterDigest: hash }, raster)).toBeNull();
@@ -207,7 +193,7 @@ describe("guarded presentation read and immutable capture", () => {
     expect(await (await post()).json()).toMatchObject({ captureStatus: "selection_unavailable",
       canEnable: false, canDisable: false, timing: { status: "unavailable" } });
     // Retained authored state is still disableable on an unresolved cut.
-    const raster = captureFixture();
+    const raster = captureFixture(pins().capture);
     row.payload.youtubePresentation = { ...pins(), capture: raster.pin, enabled: true, frames: [], groups: [] };
     expect(await (await post()).json()).toMatchObject({ captureStatus: "unavailable", canDisable: true });
     const readCapture = vi.fn(() => Promise.resolve(raster));
@@ -231,7 +217,7 @@ describe("guarded presentation read and immutable capture", () => {
 describe("mounted presentation parent controller", () => {
   function setup(ready = true, empty = false) {
     const { head, row, card } = fixture();
-    const raster = captureFixture();
+    const raster = captureFixture(pins().capture);
     row.payload.youtubePresentation = { ...state(), capture: raster.pin,
       ...(empty ? { frames: [], groups: [] } : {}) };
     const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence,
@@ -337,7 +323,7 @@ describe("mounted presentation parent controller", () => {
 
   function editableSetup() {
     const { head, row, card } = fixture();
-    const raster = captureFixture();
+    const raster = captureFixture(pins().capture);
     row.payload.youtubePresentation = { ...state(), capture: raster.pin };
     const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, raster)!;
     let fresh = projection, live = true, id = 991000;

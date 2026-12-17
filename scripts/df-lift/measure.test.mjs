@@ -82,9 +82,9 @@ test("all current manifest states resolve through discovered region owners", asy
       continue;
     }
     assert.ok(plan, r.id);
-    // Only the saved Comments list and the Z31 K1/K2 cards (whose `❝ N` marker reads saved
+    // Only the saved Comments list, discussions and the Z31 K1/K2 cards (whose `❝ N` marker reads saved
     // card threads, #1146) opt into the synthetic account.
-    const signedIn = r.id === "s03.dfz-z45-comments.comments" || /^s03\.dfz-z31-k[12]\.default$/u.test(r.id);
+    const signedIn = r.id.startsWith("s03.dfz-z58-discussion.") || r.id === "s03.dfz-z45-comments.comments" || /^s03\.dfz-z31-k[12]\.default$/u.test(r.id);
     assert.equal(plan.signedIn, signedIn ? true : undefined, r.id);
     assert.deepEqual(Object.keys(plan).filter(key => !["query", "label", "verify", "setup", "restore", "signedIn", "seedVariant", "prepare"].includes(key)), [], r.id);
     assert.equal(plan.seedVariant, r.id.startsWith("s03.dfz-z42-") &&
@@ -155,6 +155,10 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(typeof plan.setup, "function", r.id);
       assert.equal(typeof plan.restore, "function", r.id);
       assert.match(plan.label, /synthetic pending/u, r.id);
+    } else if (r.id.startsWith("s03.dfz-z58-discussion.")) {
+      assert.deepEqual(plan.query, { panel: "comments" }, r.id);
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.equal(typeof plan.restore, "function", r.id);
     } else if (r.id.startsWith("s03.dfz-z55-player.")) {
       // DF-55: the player is opened by activating the real Library clip title (detail in z55-library-trim.test.mjs).
       assert.equal(typeof plan.setup, "function", r.id);
@@ -190,7 +194,7 @@ test("all current manifest states resolve through discovered region owners", asy
     if (plan.verify) {
       const page = { evaluate: async () => r.id.startsWith("s03.dfz-z11-header-row2.") ? "producer" : { head: { document: { rowAudioSpans: [] } } },
         locator: () => ({ count: async () => 1, getAttribute: async () => "wrong", allTextContents: async () => ["wrong"],
-          evaluate: async () => ({ card: null }), waitFor: async () => {} }) };
+          evaluate: async () => ({ card: null }), waitFor: async () => {}, locator: () => ({ innerText: async () => "wrong" }) }) };
       await assert.rejects(plan.verify({ page, viewport: sizes[0] }), r.id.startsWith("s03.dfz-z32-")
         ? /expected saved occurrence/ : /wrong seeded state/);
     }
