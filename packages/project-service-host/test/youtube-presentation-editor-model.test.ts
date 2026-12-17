@@ -387,8 +387,9 @@ describe("mounted presentation parent controller", () => {
     row.payload.youtubePresentation = { ...state(), capture: raster.pin };
     const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, raster)!;
     let fresh = projection, live = true, id = 991000;
-    const commit = vi.fn((before: typeof projection, frames: YouTubePresentationV2["frames"], groups: YouTubePresentationV2["groups"], _label?: string): Promise<{ ok: true; projection: typeof projection } | { ok: false; message: string }> => {
+    const commit = vi.fn((before: typeof projection, frames: YouTubePresentationV2["frames"], groups: YouTubePresentationV2["groups"], label: string): Promise<{ ok: true; projection: typeof projection } | { ok: false; message: string }> => {
       expect(before).toBe(fresh);
+      expect(label).toBeTruthy();
       row.payload.youtubePresentation = { ...before.saved!, frames, groups };
       row.version++; head.revision++; head.document.rowEditRevision = (head.document.rowEditRevision ?? 0) + 1;
       fresh = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, raster)!;
@@ -463,7 +464,7 @@ describe("mounted presentation parent controller", () => {
     const a = projection.saved!.frames[0]!, b = projection.saved!.frames[1]!;
     controller.capture("blob:synthetic");
     controller.timelineCallbacks.onSelect({ kind: "camera", id: a.id });
-    const edge = controller.timelineCallbacks.onHoldEdge!;
+    const edge = (sample: Parameters<NonNullable<typeof controller.timelineCallbacks.onHoldEdge>>[0]) => controller.timelineCallbacks.onHoldEdge!(sample);
     const sample = { phase: "start" as const, pointerId: 7, id: a.id, edge: "end" as const, position: 1 };
     edge(sample);
     edge({ ...sample, phase: "move", position: 999 });
@@ -529,7 +530,7 @@ describe("mounted presentation parent controller", () => {
 
   it("adds only an eligible camera word and retains its evaluated crop and existing groups", async () => {
     const { controller, projection, commit, intent } = editableSetup();
-    const add = controller.timelineCallbacks.onAdd;
+    const add = (sample: Parameters<typeof controller.timelineCallbacks.onAdd>[0]) => controller.timelineCallbacks.onAdd(sample);
     for (const i of [0, 1, 3]) add({ kind: "camera", wordId: anchor(i).ref.tokenId });
     expect(commit).not.toHaveBeenCalled();
     add({ kind: "camera", wordId: anchor(2).ref.tokenId });
