@@ -410,3 +410,85 @@ test("manual continuation fails atomically for gaps, early terminal, digest mism
   release(valid);
   assertUnavailable(await pending);
 });
+
+const historyResult = (head, count, cpCount = 0, cpHead = 125) => {
+  const revisions = Array.from({ length: Math.min(count, head + 1) }, (_, i) => row(head - i));
+  const checkpoints = Array.from({ length: cpCount }, (_, i) => ({
+    ...checkpoint(), projectId, checkpointId: "12345678-1234-1234-1234-" + (cpHead - i).toString(16).padStart(12, "0"),
+    sourceRevision: 0, sourceDigest: hash("b"),
+  }));
+  return { status: "available", revisions, checkpoints,
+    nextBeforeRevision: revisions.at(-1).revision || null,
+    nextBeforeCheckpointId: checkpoints.at(-1)?.checkpointId ?? null };
+};
+
+test("merge verified prefixes retains independent tails, cursors and fresh metadata", async () => {
+  const { mergeVerifiedHistory } = await import("../../packages/project-service-host/browser/next/z62-history-data.js");
+  const prior = historyResult(124, 120, 125);
+  prior.nextBeforeCheckpointId = null;
+  const fresh = historyResult(125, 100, 100, 126);
+  fresh.checkpoints[1].createdByDisplayName = "Fresh name";
+  fresh.checkpoints[1].approval = { approvedBy: actorId, approvedAt: "2026-12-02T00:00:00Z" };
+  const merged = mergeVerifiedHistory(fresh, prior);
+  assert.equal(merged.status, "available");
+  assert.deepEqual(merged.revisions, historyResult(125, 121).revisions);
+  assert.equal(merged.nextBeforeRevision, 5);
+  assert.equal(merged.checkpoints.length, 126);
+  assert.equal(merged.nextBeforeCheckpointId, null);
+  assert.equal(merged.checkpoints[1], fresh.checkpoints[1]);
+  assert.equal(prior.revisions.length, 120);
+  assert.equal(fresh.checkpoints.length, 100);
+  const onlyRevisions = mergeVerifiedHistory(fresh, historyResult(124, 120, 100));
+  assert.equal(onlyRevisions.checkpoints.length, 100);
+  assert.equal(onlyRevisions.nextBeforeCheckpointId, fresh.nextBeforeCheckpointId);
+  const exhausted = { ...fresh, checkpoints: [], nextBeforeCheckpointId: null };
+  assert.deepEqual(mergeVerifiedHistory(exhausted, prior).checkpoints, []);
+});
+
+test("merge rejects changed immutable overlap and cross-list digest mismatch; gaps require a bridge", async () => {
+  const { mergeVerifiedHistory } = await import("../../packages/project-service-host/browser/next/z62-history-data.js");
+  const prior = historyResult(124, 120, 120);
+  const fresh = historyResult(125, 100, 100, 126);
+  for (const patch of [{ digest: hash("c") }, { actorId: "wrong" }, { clientMutationId: "wrong" }]) {
+    const revisions = fresh.revisions.map((r, i) => i === 1 ? { ...r, ...patch } : r);
+    assertUnavailable(mergeVerifiedHistory({ ...fresh, revisions }, prior));
+  }
+  const checkpoints = fresh.checkpoints.map((r, i) => i === 1 ? { ...r, name: "Changed immutable name" } : r);
+  assertUnavailable(mergeVerifiedHistory({ ...fresh, checkpoints }, prior));
+  const badTail = { ...prior, checkpoints: prior.checkpoints.map((r, i) =>
+    i === 119 ? { ...r, sourceRevision: 5, sourceDigest: hash("c") } : r) };
+  assertUnavailable(mergeVerifiedHistory(fresh, badTail));
+  assert.deepEqual(mergeVerifiedHistory(historyResult(300, 100, 100, 300), prior),
+    { status: "bridge", kinds: ["revisions", "checkpoints"] });
+  assertUnavailable(mergeVerifiedHistory({ status: "unavailable", reason: "Denied", revisions: [], checkpoints: [] }, prior));
+});
+
+test("disjoint refresh bridges only with validated fresh cursors and a bounded request budget", async () => {
+  const { refreshVerifiedHistory } = await import("../../packages/project-service-host/browser/next/z62-history-data.js");
+  const prior = historyResult(124, 120);
+  const fresh = historyResult(245, 100);
+  const pages = [146, 126].map(cursor => ({
+    projectId, revisions: Array.from({length: 20}, (_, i) => row(cursor - 1 - i)), nextBeforeRevision: cursor - 20,
+  }));
+  const f = fake(...pages.map(p => response(200, p)));
+  const merged = await refreshVerifiedHistory(saved("local", 245), fresh, prior, f.request, headers("local"), signal(), () => true);
+  assert.deepEqual(merged.revisions, historyResult(245, 241).revisions);
+  assert.equal(merged.nextBeforeRevision, 5);
+  assert.deepEqual(f.calls.map(c => c.path.split("&")[1]), ["beforeRevision=146", "beforeRevision=126"]);
+  for (const failure of [response(403, {}), response(200, { ...pages[0], nextBeforeRevision: 100 })]) {
+    const bad = fake(failure);
+    assertUnavailable(await refreshVerifiedHistory(saved("local", 245), fresh, prior, bad.request, headers("local"), signal(), () => true));
+    assert.equal(bad.calls.length, 1);
+  }
+  const distant = historyResult(500, 100);
+  const more = fake(...Array.from({length: 5}, (_, i) => response(200, {
+    projectId, revisions: Array.from({length: 20}, (_, j) => row(400 - i * 20 - j)),
+    nextBeforeRevision: 381 - i * 20,
+  })));
+  assertUnavailable(await refreshVerifiedHistory(saved("local", 500), distant, prior, more.request, headers("local"), signal(), () => true));
+  assert.equal(more.calls.length, 5);
+  let active = true;
+  const stale = fake({ ok: true, json: async () => { active = false; return pages[0]; } });
+  assertUnavailable(await refreshVerifiedHistory(saved("local", 245), fresh, prior, stale.request, headers("local"), signal(), () => active));
+  assert.equal(stale.calls.length, 1);
+});

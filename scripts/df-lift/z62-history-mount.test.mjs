@@ -700,3 +700,140 @@ test("local short clock, long and unsafe names, checkpoint approval and stable r
   const empty = renderHistory(f.ctx.document, "1280x800", saved, { ...available, checkpoints: [] });
   assert.equal(empty.querySelector("[data-z62-checkpoint-empty]").textContent, "No named checkpoints.");
 });
+
+test("acknowledged save retains the loaded older revision page", async () => {
+  const f = fixture(), change = writerFixture(f);
+  const hash = "sha256:" + "b".repeat(64);
+  const rows = head => Array.from({ length: head + 1 }, (_, i) => ({
+    revision: head - i, expectedRevision: head - i === 0 ? null : head - i - 1,
+    actorId: "actor", clientMutationId: "mutation-" + (head - i), digest: hash,
+    createdAt: "2026-12-01T00:00:00Z", restoreOrigin: null,
+  }));
+  change({ revision: 124, digest: hash });
+  const prefix = head => ({ status: "available", revisions: rows(head).slice(0, 100),
+    checkpoints: [], nextBeforeRevision: head - 99, nextBeforeCheckpointId: null });
+  f.ctx.document.defaultView.fetch = async path => {
+    assert.match(path, /history\?limit=20&beforeRevision=25$/);
+    return { ok: true, status: 200, json: async () => ({
+      projectId, revisions: rows(24).slice(0, 20), nextBeforeRevision: 5,
+    }) };
+  };
+  await openWith(f, async receipt => prefix(receipt.head.revision));
+  const revisions = () => f.root().querySelectorAll("[data-z62-revision]").map(n => Number(n.getAttribute("data-z62-revision")));
+  assert.deepEqual(revisions(), rows(124).slice(0, 100).map(r => r.revision));
+  activate(f.root().querySelector('[data-z62-more="revisions"]'));
+  await settle();
+  assert.deepEqual(revisions(), rows(124).slice(0, 120).map(r => r.revision));
+  change({ revision: 125, digest: hash });
+  await settle();
+  assert.deepEqual(revisions(), rows(125).slice(0, 121).map(r => r.revision),
+    "save must retain the previously loaded tail");
+  f.dispose();
+});
+
+test("script remount transfers the draft and desired scroll once, never across a different token or receipt", async () => {
+  for (const kind of ["same", "different-token", "different-proof", "different-actor", "different-membership", "full-dispose", "regressing"]) {
+    const f = fixture(), change = writerFixture(f);
+    const hash = saved.head.digest;
+    change({ revision: 124, digest: hash });
+    const prefix = head => ({ status: "available", revisions: Array.from({length: 100}, (_, i) => ({
+      revision: head-i, expectedRevision: head-i-1, digest: hash, actorId: "actor",
+      clientMutationId: "mutation-" + (head-i), createdAt: "2026-12-01T00:00:00Z", restoreOrigin: null,
+    })), checkpoints: [], nextBeforeRevision: head-99, nextBeforeCheckpointId: null });
+    f.ctx.document.defaultView.fetch = async path => {
+      assert.match(path, /history\?limit=20&beforeRevision=25$/);
+      return { ok: true, json: async () => ({ projectId, revisions: prefix(24).revisions.slice(0,20), nextBeforeRevision: 5 }) };
+    };
+    await openWith(f, async receipt => prefix(receipt.head.revision));
+    activate(f.root().querySelector('[data-z62-more="revisions"]'));
+    await settle();
+    assert.equal(f.root().querySelectorAll("[data-z62-revision]").length, 120);
+    const input = f.root().querySelector("input");
+    input.value = "  unsent name  ";
+    activate(input, "input");
+    f.root().scrollTop = 123;
+    const token = {};
+    f.ctx.scriptRemountToken = kind === "full-dispose" ? null : token;
+    f.dispose();
+    f.ctx.scriptRemountToken = kind === "different-token" ? {} : token;
+    f.ctx.savedProject = { ...f.ctx.savedProject, head: { ...saved.head, revision: kind === "regressing" ? 123 : 124 },
+      ...(kind === "different-proof" ? { requestHeaders: { ...headers } } : {}),
+      ...(kind === "different-actor" ? { actorId: "other-actor" } : {}),
+      ...(kind === "different-membership" ? { membershipVersion: 2 } : {}) };
+    if (kind === "regressing") change({ revision: 123 });
+    const held = deferred();
+    const ready = openWith(f, () => held.promise);
+    await Promise.resolve();
+    assert.equal(f.root().attrs["data-z62-history"], "loading");
+    assert.equal(f.root().querySelectorAll("[data-z62-revision]").length, 0, "handoff is not fresh authorization");
+    assert.equal(f.root().querySelector("input").value, kind === "same" ? "  unsent name  " : "", kind);
+    f.root().scrollTop = 0; // short loading placeholder clamps the scroll
+    held.resolve(prefix(f.ctx.savedProject.head.revision));
+    await ready;
+    if (kind === "same") assert.equal(f.root().scrollTop, 123);
+    else assert.notEqual(f.root().scrollTop, 123);
+    assert.equal(f.root().querySelectorAll("[data-z62-revision]").length, kind === "same" ? 120 : 100, kind);
+    f.ctx.scriptRemountToken = null;
+    f.dispose();
+  }
+});
+
+test("same-head checkpoint refresh and script-only remount retain both verified tails; denial drops them", async () => {
+  const f = fixture(), change = writerFixture(f), data = pagingFixture(f);
+  f.ctx.savedProject = { ...f.ctx.savedProject, headerContext: { mode: "local", role: "editor" } };
+  change({ revision: 124 });
+  const get = f.ctx.document.defaultView.fetch;
+  f.ctx.document.defaultView.fetch = async (path, options) => {
+    if (options.method !== "POST") return get(path, options);
+    assert.ok(path.endsWith("/checkpoints"));
+    const body = JSON.parse(options.body);
+    const checkpoint = { ...body, documentId: projectId, sourceDigest: saved.head.digest,
+      createdAt: "2026-12-02T00:00:00Z", createdBy: "actor", approval: null };
+    data.checkpoints.unshift(checkpoint);
+    return { ok: true, json: async () => ({ ...checkpoint, projectId, document: saved.head.document, duplicateDelivery: false }) };
+  };
+  const more = kind => f.root().querySelector('[data-z62-more="' + kind + '"]');
+  const revisions = () => f.root().querySelectorAll("[data-z62-revision]").map(n => Number(n.getAttribute("data-z62-revision")));
+  const checkpoints = () => f.root().querySelectorAll("[data-r32cp]").map(n => n.getAttribute("data-r32cp"));
+  await mountZ62(f.ctx);
+  for (const kind of ["revisions", "checkpoints"]) { activate(more(kind)); await settle(); }
+  assert.equal(revisions().length, 120);
+  assert.equal(checkpoints().length, 120);
+  const input = f.root().querySelector("input");
+  input.value = "Fresh checkpoint";
+  activate(input, "input");
+  const before = f.requests.length;
+  activate(f.root().querySelector("[data-r32cp-save]"));
+  await settle();
+  assert.equal(f.requests.length - before, 10, "normal overlapping refresh must not bridge");
+  assert.equal(f.root().querySelector("input").value, "");
+  assert.deepEqual(checkpoints(), data.checkpoints.slice(0, 121).map(r => r.checkpointId));
+  assert.deepEqual(revisions(), data.revisions.slice(0, 120).map(r => r.revision));
+  // A real region-owner teardown and replacement, using the same receipt scope.
+  f.ctx.scriptRemountToken = {};
+  f.dispose();
+  f.ctx.savedProject = { ...f.ctx.savedProject, head: { ...f.ctx.savedProject.head } };
+  await mountZ62(f.ctx);
+  f.ctx.scriptRemountToken = null;
+  assert.deepEqual(checkpoints(), data.checkpoints.slice(0, 121).map(r => r.checkpointId));
+  assert.deepEqual(revisions(), data.revisions.slice(0, 120).map(r => r.revision));
+  for (const kind of ["revisions", "checkpoints"]) { activate(more(kind)); await settle(); }
+  assert.deepEqual(checkpoints(), data.checkpoints.map(r => r.checkpointId));
+  assert.deepEqual(revisions(), data.revisions.map(r => r.revision));
+  assert.equal(more("revisions"), null);
+  assert.equal(more("checkpoints"), null);
+  data.intercept(() => ({ ok: false, status: 403 }));
+  f.ctx.scriptRemountToken = {};
+  f.dispose();
+  await mountZ62(f.ctx);
+  f.ctx.scriptRemountToken = null;
+  assert.equal(f.root().attrs["data-z62-history"], "unavailable");
+  assert.deepEqual(revisions(), []);
+  assert.deepEqual(checkpoints(), []);
+  data.intercept(null);
+  activate(more("reload"));
+  await settle();
+  assert.equal(revisions().length, 100, "failed refresh must not resurrect a prior tail");
+  assert.equal(checkpoints().length, 100);
+  f.dispose();
+});
