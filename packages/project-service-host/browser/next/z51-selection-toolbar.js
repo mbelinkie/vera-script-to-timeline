@@ -49,8 +49,8 @@ function narrationText(fragment) {
 
 // Read native ranges in UTF-16; no token DOM indexing or substring searching.
 // The actual saved token boundaries are resolved separately, including repeats.
-export function readSelection(root, selection) {
-  if (!selection?.rangeCount || selection.isCollapsed) return null;
+export function readSelection(root, selection, { caret = false } = {}) {
+  if (!selection?.rangeCount || (!caret && selection.isCollapsed)) return null;
   const range = selection.getRangeAt(0);
   const a = proseOf(range.startContainer), b = proseOf(range.endContainer);
   const within = node => node && root.contains(node);
@@ -126,12 +126,12 @@ export function snapSelection(prose, selection, words) {
 }
 
 export function mountSelectionToolbar({ root, scroller, viewport, model, viewer, writable,
-  capture, onAdd, onSelection, onLeave, menuOpen = () => false }) {
+  capture, onAdd, onSelection, onLeave, menuOpen = () => false, placementOwns = () => false }) {
   const document = root.ownerDocument;
   let bar, current, generation = 0, composing = false, disposed = false;
   const close = () => { generation++; bar?.remove(); bar = undefined; current = undefined; };
   const refresh = async (snap = true) => {
-    if (disposed || composing || menuOpen()) return;
+    if (disposed || composing || menuOpen() || placementOwns()) return;
     const selected = readSelection(root, document.getSelection());
     close();
     const ticket = generation;
@@ -139,7 +139,7 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
     onSelection?.();
     // Resolve optimistic prose only through the writer's already queued edit.
     const snapshot = writable && !viewer && selected.target ? await capture(selected.target) : null;
-    if (disposed || generation !== ticket || composing || menuOpen()) return;
+    if (disposed || generation !== ticket || composing || menuOpen() || placementOwns()) return;
     const live = readSelection(root, document.getSelection());
     if (!live || JSON.stringify(live.target) !== JSON.stringify(selected.target) || live.bad !== selected.bad) return;
     const blocks = model().activeDraft.blocks;
@@ -188,7 +188,7 @@ export function mountSelectionToolbar({ root, scroller, viewport, model, viewer,
     if (document.getSelection()?.isCollapsed && !inside(document.activeElement) && !menuOpen()) close();
   };
   const keydown = event => {
-    if (composing || event.isComposing || menuOpen()) return;
+    if (composing || event.isComposing || menuOpen() || placementOwns()) return;
     if (event.key === "Escape" && bar) {
       const prose = current?.prose;
       close();

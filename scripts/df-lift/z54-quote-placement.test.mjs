@@ -75,3 +75,139 @@ test("prepared insertion must carry the exact quote provenance immediately befor
   assert.equal(matchesQuoteDestination(model,placement,{...prepared,tokens:prepared.tokens.map(t=>
     t.id===inserted.id?{...t,researchQuoteProvenance:{...inserted.researchQuoteProvenance,useId:id(99)}}:t)},event),false);
 });
+
+import { mountQuotePlacement, quoteGapAt, quoteDialogPosition } from "../../packages/project-service-host/browser/next/z54-quote-placement.js";
+
+function domFixture() {
+  const rect = { left: 20, top: 80, right: 300, bottom: 100, width: 280, height: 20 };
+  const listeners = new Map(), viewListeners = new Map();
+  let selection = null, current = true, writable = true, currentModel = model, captured = [], writes = [], holds = 0, closed = 0;
+  const doc = {
+    activeElement: null, getSelection: () => selection,
+    addEventListener(k, fn) { listeners.set(k, fn); },
+    removeEventListener(k, fn) { if (listeners.get(k) === fn) listeners.delete(k); },
+    defaultView: {
+      addEventListener(k, fn) { viewListeners.set(k, fn); },
+      removeEventListener(k) { viewListeners.delete(k); },
+    },
+    createElement(tag) { return new Node(tag); },
+    getElementById: () => null,
+    createRange() {
+      let end = 0;
+      return { selectNodeContents() {}, setEnd(_node, offset) { end = offset; }, cloneContents: () => fragment(row.text.slice(0, end)) };
+    },
+    elementFromPoint: () => null,
+  };
+  const fragment = text => ({ textContent: text, querySelectorAll: () => [] });
+  class Node {
+    constructor(tag) { this.tag = tag; this.nodeType = 1; this.attrs = {}; this.style = {}; this.children = []; this.listeners = new Map(); this.ownerDocument = doc; }
+    get isConnected() { return this === doc.body || !!this.parentElement?.isConnected; }
+    get offsetHeight() { return 100; }
+    setAttribute(k,v) { this.attrs[k] = v; }
+    getAttribute(k) { return this.attrs[k] ?? null; }
+    removeAttribute(k) { delete this.attrs[k]; }
+    append(...nodes) { for (const n of nodes) { n.parentElement = this; this.children.push(n); } }
+    remove() { if (this.parentElement) this.parentElement.children = this.parentElement.children.filter(n => n !== this); this.parentElement = null; }
+    contains(n) { return n === this || this.children.some(c => c.contains(n)); }
+    matches(s) { return s.startsWith("[") ? Object.hasOwn(this.attrs, s.slice(1,-1)) : this.tag === s; }
+    closest(s) { return s.split(/, */u).some(part => this.matches(part)) ? this : this.parentElement?.closest(s); }
+    querySelectorAll(s) { return this.children.flatMap(n => [...(n.matches(s) ? [n] : []), ...n.querySelectorAll(s)]); }
+    querySelector(s) { return this.querySelectorAll(s)[0]; }
+    addEventListener(k, fn) { this.listeners.set(k, fn); }
+    focus(options) { doc.activeElement = this; this.focusOptions = options; }
+    getBoundingClientRect() { return rect; }
+    cloneNode() { return fragment(row.text); }
+    setPointerCapture() {}
+    releasePointerCapture() {}
+  }
+  doc.body = new Node("body");
+  const root = new Node("main"), band = new Node("div"), prose = new Node("p"), cardRoot = new Node("article"), button = new Node("button");
+  band.setAttribute("data-rowband", row.id); prose.setAttribute("data-prose", row.id);
+  cardRoot.setAttribute("data-z42-card", id(7)); button.setAttribute("data-q30place", "");
+  doc.body.append(root, cardRoot); root.append(band); band.append(prose); cardRoot.append(button);
+  const card = { projectId: id(6), itemId: id(7), sourceId: id(8), itemVersion: 1, text: "Preview", speaker: "Speaker" };
+  const edits = {
+    get writable() { return writable; },
+    state: () => ({ document: currentModel }),
+    captureQuoteTarget(target) { captured.push(target); return Promise.resolve(captureQuoteTarget(currentModel,target)); },
+    holdBlurRefresh() { holds++; return () => { holds--; }; },
+    async placeQuote(card, snapshot, opts) { writes.push({ card, snapshot, opts, current: opts.current() }); return { ok: true }; },
+  };
+  const controller = mountQuotePlacement({root,frame:doc.body,edits,closeOthers:()=>{closed++;}});
+  controller.bind(cardRoot,button,card,"missing",()=>current);
+  const fire = (node, type, props = {}) => {
+    const event = { target: node, button: 0, pointerId: 1, clientX: 40, clientY: 10,
+      preventDefault(){},stopPropagation(){},stopImmediatePropagation(){},...props };
+    (node === doc ? listeners : node.listeners).get(type)?.(event);
+  };
+  function choose(start,end=start) {
+    const range = { startContainer: prose, endContainer: prose, startOffset:start,endOffset:end,
+      getBoundingClientRect: () => rect, getClientRects: () => [rect] };
+    selection = { rangeCount:1,isCollapsed:start===end,getRangeAt:()=>range };
+    prose.focus(); fire(doc,"selectionchange");
+  }
+  const tick = async () => { await Promise.resolve(); await Promise.resolve(); };
+  const click = async node => { fire(node,"click"); await tick(); };
+  return { doc, root, prose, cardRoot, button, controller, fire, choose, click, tick, captured, writes,
+    get holds(){return holds;}, get closed(){return closed;}, stale(){current=false;}, readOnly(){writable=false;},
+    change(){currentModel=structuredClone(model);currentModel.activeDraft.blocks[0].version++;},
+    get listeners(){return listeners.size+viewListeners.size;} };
+}
+
+test("native caret confirms once, holds blur, then releases the overlay and focus", async () => {
+  const f=domFixture(); f.choose(12);
+  await f.click(f.button);
+  const dialog=f.doc.body.querySelector("[data-q30dlg]"), go=dialog.querySelector("[data-q30go]");
+  assert.equal(go.textContent,"Insert quote");
+  assert.equal(f.doc.activeElement,go); assert.equal(f.holds,1); assert.equal(f.closed,1);
+  assert.ok(f.doc.body.querySelector("[data-z54-caret]"));
+  f.fire(go,"click"); f.fire(go,"click"); await f.tick();
+  assert.equal(f.writes.length,1); assert.equal(f.writes[0].snapshot.beforeTokenId,id(12)); assert.equal(f.writes[0].current,true);
+  assert.equal(f.holds,0); assert.equal(f.doc.activeElement,f.button); assert.equal(f.controller.owns(),false);
+  f.controller.dispose(); assert.equal(f.listeners,0);
+});
+
+test("native range attachment, cancel and latest invalid caret never reuse old valid target", async () => {
+  const f=domFixture(); f.choose(0,11); await f.click(f.button);
+  assert.equal(f.doc.body.querySelector("[data-q30go]").textContent,"Attach quote");
+  assert.ok(f.doc.body.querySelector("[data-z54-range]"));
+  await f.click(f.doc.body.querySelector("[data-q30cancel]"));
+  assert.equal(f.writes.length,0); assert.equal(f.holds,0);
+  f.choose(2); await f.click(f.button);
+  assert.equal(f.doc.body.querySelector("[data-q30go]"),undefined);
+  assert.equal(f.doc.body.querySelector("[data-q30cancel]").textContent,"Close");
+  f.fire(f.doc,"keydown",{key:"Escape"}); assert.equal(f.holds,0);
+  f.controller.dispose();
+});
+
+test("stale role, card and row invalidate the exact confirmation; disposal cancels pending capture", async () => {
+  for (const change of ["stale","readOnly","change"]) {
+    const f=domFixture(); f.choose(12); await f.click(f.button);
+    const go=f.doc.body.querySelector("[data-q30go]"); f[change](); await f.click(go);
+    assert.equal(f.writes.length,0); assert.equal(f.holds,0); f.controller.dispose();
+  }
+  const f=domFixture(); f.choose(12); f.fire(f.button,"click"); f.controller.dispose(); await f.tick();
+  assert.equal(f.doc.body.querySelector("[data-q30dlg]"),undefined); assert.equal(f.holds,0);
+});
+
+test("drag requires a matching preview and release; pointercancel and unmatched drop do not write", async () => {
+  for (const end of ["pointercancel","unmatched","pointerup"]) {
+    const f=domFixture();
+    f.fire(f.cardRoot,"pointerdown");
+    f.fire(f.cardRoot,"pointermove",{clientY:100});
+    assert.ok(f.doc.body.querySelector("[data-z54-gap]"));
+    f.fire(f.cardRoot,end==="unmatched"?"pointerup":end,{clientY:end==="unmatched"?10:100});
+    await f.tick();
+    assert.equal(f.writes.length,end==="pointerup"?1:0);
+    if (end==="pointerup") assert.equal(f.writes[0].snapshot.destination.afterRowId,row.id);
+    assert.equal(f.holds,0); assert.equal(f.doc.body.querySelector("[data-z54-gap]"),undefined);
+    f.controller.dispose();
+  }
+});
+
+test("dialog positions below the card when possible, beside when constrained", () => {
+  assert.deepEqual(quoteDialogPosition({top:100,bottom:150},{top:0,bottom:700,left:900,right:1250,width:350},{top:0,bottom:800,left:0},100),
+    {width:334,left:908,top:158});
+  assert.equal(quoteDialogPosition({top:90,bottom:190},{top:0,bottom:250,left:700,right:1000,width:300},{top:0,bottom:250,left:0},150).left,408);
+  const f=domFixture(); assert.equal(quoteGapAt(f.root,model.activeDraft.blocks,40,100).target.destination.afterRowId,row.id); f.controller.dispose();
+});
