@@ -817,7 +817,8 @@ it.each(["ordinary", "one 503", "one CSS 503"] as const)("reconnects /next/ pres
       expect(await editor.page.locator("[data-topline1]").getAttribute("data-df-lift")).toBe("z10-header-authoring-viewer");
       expect(await editor.page.evaluate(async () => {
         const modulePath = "/next/app.js";
-        return (await import(modulePath)).currentProject().headerContext.role;
+        const app = await import(modulePath) as { currentProject(): { headerContext: { role: string } } };
+        return app.currentProject().headerContext.role;
       })).toBe("viewer");
     };
     await assertViewer();
@@ -919,7 +920,8 @@ it("refreshes /next/ presence and Producer-only settings authority on promotion 
     expect(await panel.getByRole("button", { name: "Save", exact: true }).isDisabled()).toBe(true);
     expect(await page.evaluate(async () => {
       const modulePath = "/next/app.js";
-      return (await import(modulePath)).currentProject().headerContext;
+      const app = await import(modulePath) as { currentProject(): { headerContext: { role: string; memberCount: number | null } } };
+      return app.currentProject().headerContext;
     })).toMatchObject({ role: "viewer", memberCount: null });
     expect(editor.opened()).toBe(3);
     expect(editor.sockets.size).toBe(1);
@@ -1022,7 +1024,8 @@ it.each(["stale version", "wrong actor", "denied access"] as const)(
       expect(await page.locator("[data-topline1] [data-chip]").getAttribute("aria-label")).toBe("Your role: Editor");
       expect(await page.evaluate(async () => {
         const modulePath = "/next/app.js";
-        return (await import(modulePath)).currentProject().headerContext.role;
+        const app = await import(modulePath) as { currentProject(): { headerContext: { role: string } } };
+        return app.currentProject().headerContext.role;
       })).toBe("editor");
       expect(editor.tickets()).toBe(1);
       expect(editor.opened()).toBe(1);
@@ -1096,7 +1099,8 @@ it.each(["access", "role CSS"] as const)("cancels a deferred /next/ presence ref
     expect(await page.locator("[data-topline1] [data-sync]").textContent()).toBe("Saved");
     expect(await page.evaluate(async () => {
       const modulePath = "/next/app.js";
-      return (await import(modulePath)).currentProject().headerContext.role;
+      const app = await import(modulePath) as { currentProject(): { headerContext: { role: string } } };
+      return app.currentProject().headerContext.role;
     })).toBe("editor");
     expect(ticketBodies).toEqual([{ actorId, membershipVersion: 1 }, { actorId, membershipVersion: 3 }]);
     expect(editor.opened()).toBe(2);
