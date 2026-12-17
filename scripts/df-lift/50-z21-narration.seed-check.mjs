@@ -293,13 +293,13 @@ async function assertProseGeometry(next, region, state, viewport) {
   assert.deepEqual(selection.range, { start: selection.start, end: selection.end });
   assert.equal(selection.caret, selection.end);
   assert.ok(observed.lines.length > 1, "representative prose wraps naturally");
-  if (state !== "default") assert.equal(observed.wrap, "auto");
+  if (state !== "default") assert.equal(observed.wrap, "auto", "authoring greedy wrap");
   if (state === "text-small") {
     const [width, height] = viewport === "1280x800" ? [502, 157] : [387, 183];
-    assert.ok(Math.abs(observed.width - width) <= 2, JSON.stringify(observed));
-    assert.ok(Math.abs(observed.height - height) <= 2, JSON.stringify(observed));
-    assert.ok(Math.abs(observed.font - 14.5) < 0.1, JSON.stringify(observed));
-    assert.ok(Math.abs(parseFloat(observed.outline) - 3) <= 0.5, JSON.stringify(observed));
+    assert.ok(Math.abs(observed.width - width) <= 2, "small prose width: " + JSON.stringify(observed));
+    assert.ok(Math.abs(observed.height - height) <= 2, "small prose height: " + JSON.stringify(observed));
+    assert.ok(Math.abs(observed.font - 14.5) < 0.1, "small prose font: " + JSON.stringify(observed));
+    assert.ok(Math.abs(parseFloat(observed.outline) - 3) <= 0.5, "small prose focus: " + JSON.stringify(observed));
   }
 }
 
@@ -366,10 +366,46 @@ async function assertAuthoringStartCaps(next) {
     assert.equal(cap.glyph, JSON.stringify("⟦" + cap.ordinal));
     assert.equal(cap.text, "", "glyph never enters saved text");
     for (const font of cap.font) assert.match(font, /monospace/iu);
-    assert.deepEqual(cap.color, Array(2).fill("rgb(36, 79, 105)"));
+    assert.deepEqual(cap.color, Array(2).fill("rgb(36, 79, 105)"), "authoring start blue");
     assert.deepEqual(cap.cursor, Array(2).fill(cap.drag ? "ew-resize" : "default"));
     assert.deepEqual(cap.pointer, Array(2).fill(cap.drag ? "auto" : "none"));
   }
+}
+
+// Remove actual local declarations from the mounted stylesheet, exercise the
+// same positive assertions, and restore their exact CSSOM representation before
+// taking any evidence. No source files, saved documents or fixtures are changed.
+async function assertStyleMutation(next, kind, check, failure) {
+  const changed = await next.evaluate(kind => {
+    const mutations = {
+      marker: ["data-z22-cap", "data-z22-slot", "role", ["color"]],
+      wrap: ["z21-prose-thumbs-off", "z21-prose-text-small", "role", ["text-wrap-style"]],
+      small: ["z21-prose-text-small", "data-prose", "role", ["inline-size", "font-size"]],
+      focus: ["z21-prose-text-small", "data-prose", ":focus", ["outline-width"]],
+    };
+    const [a, b, c, properties] = mutations[kind];
+    return document.adoptedStyleSheets.flatMap((sheet, sheetIndex) =>
+      [...sheet.cssRules].flatMap((rule, ruleIndex) => {
+        const selector = rule.selectorText ?? "";
+        if (![a, b, c].every(value => selector.includes(value)) ||
+            !properties.some(property => rule.style.getPropertyValue(property))) return [];
+        const original = rule.style.cssText;
+        for (const property of properties) rule.style.removeProperty(property);
+        return [{ sheetIndex, ruleIndex, original }];
+      }));
+  }, kind);
+  try {
+    assert.ok(changed.length > 0, "mutation found actual local declarations: " + kind);
+    await assert.rejects(check, error => error.code === "ERR_ASSERTION" && failure.test(error.message));
+    console.log("Z21 style negative control rejected:", kind);
+  } finally {
+    assert.ok(await next.evaluate(changed => changed.every(({ sheetIndex, ruleIndex, original }) => {
+      const style = document.adoptedStyleSheets[sheetIndex].cssRules[ruleIndex].style;
+      style.cssText = original;
+      return style.cssText === original;
+    }), changed), "style mutation restored exactly: " + kind);
+  }
+  await check();
 }
 
 // Exercise the actual account rather than simulating role in the producer page.
@@ -492,6 +528,16 @@ export default {
         await assertProseGeometry(next, prose, state, viewport);
         const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
         assert.deepEqual(receipt.head, saved);
+      }
+      if (state === "default") {
+        await assertStyleMutation(next, "marker", () => assertAuthoringStartCaps(next), /authoring start blue/u);
+      } else {
+        const check = () => assertProseGeometry(next, prose, state, viewport);
+        await assertStyleMutation(next, "wrap", check, /authoring greedy wrap/u);
+        if (state === "text-small") {
+          await assertStyleMutation(next, "small", check, /small prose (width|height|font)/u);
+          await assertStyleMutation(next, "focus", check, /small prose focus/u);
+        }
       }
       assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));
       assert.ok(await next.locator(prose.app.selector).isVisible(), "saved prose renders");

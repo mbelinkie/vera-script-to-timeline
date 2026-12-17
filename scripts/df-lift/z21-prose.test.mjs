@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
-import { URLSearchParams } from "node:url";
+import { URL, URLSearchParams } from "node:url";
 
 test("Z21 generated captures contain repeatable normal, on-camera and direction text at both sizes", async () => {
   const base = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
