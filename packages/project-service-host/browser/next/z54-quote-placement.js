@@ -206,9 +206,13 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
     const dialog = info.dialog = element(document, "div", "data-q30dlg");
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("aria-modal", "false");
-    dialog.setAttribute("aria-label", "Place in script");
+    // claimOverlay gives this document exactly one placement dialog at a time.
+    dialog.setAttribute("aria-labelledby", "q30dlg-h");
+    dialog.setAttribute("aria-describedby", "q30dlg-d");
     const header = element(document, "div", "data-z54-header");
-    header.append(element(document, "strong", null, "Place in script"),
+    const heading = element(document, "span", null, "Place in script");
+    heading.setAttribute("id", "q30dlg-h");
+    header.append(heading,
       element(document, "span", null, "“" + info.card.text + "” · " + (info.card.speaker || info.card.citation)));
     const destination = element(document, "div", "data-z54-destination");
     const title = valid ? attach ? "Attach quote · narration unchanged" : "Insert quote" : "No place chosen in the script";
@@ -218,7 +222,8 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
       "Adds the quote " + where + " as spoken words in quotation marks, with " + picture + " and a quote box on those words." :
       hit ? "The caret is inside a sentence or the selection is not available. Click just before a sentence (or at the end of the row) to insert, or select words to attach." :
         "Click a sentence boundary in the script to insert, or select words to attach, then choose Place in script… again.";
-    destination.append(element(document, "strong", "data-q30destlabel", title), element(document, "span", null, sub));
+    destination.setAttribute("id", "q30dlg-d");
+    destination.append(element(document, "span", "data-q30destlabel", title), element(document, "span", null, sub));
     const actions = element(document, "div", "data-z54-actions");
     const cancel = info.cancel = element(document, "button", "data-q30cancel", valid ? "Cancel" : "Close");
     cancel.type = "button"; cancel.addEventListener("click", () => close(true)); actions.append(cancel);
