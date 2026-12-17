@@ -293,9 +293,13 @@ async function replyLoop(fault?: "failed" | "rejected") {
       await resolved.waitFor();
       expect(await resolved.locator("[data-cmt-status]").innerText()).toBe("Resolved");
       expect(await lines(resolved.locator("[data-cmt-msgs]"))).toEqual(["Settled note", "Resolved."]);
-      expect(await resolved.locator("[data-cmt-resolve]").innerText()).toBe("Reopen");
-      expect(await resolved.locator("[data-cmt-resolve]").evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
-      if (process.env.Z58_SHOTS) {
+      const reopen = resolved.locator("[data-cmt-resolve]");
+      expect(await reopen.innerText()).toBe("Reopen");
+      // A receipt without a verified readback blocks status changes across discussions.
+      expect(await reopen.getAttribute("aria-disabled")).toBe(fault ? "true" : "false");
+      const expectedFocus = fault ? resolved.locator("[data-cmt-composer]") : reopen;
+      expect(await expectedFocus.evaluate(element => element === element.ownerDocument.activeElement)).toBe(true);
+      if (process.env.Z58_SHOTS && !fault) {
         for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
           await page.setViewportSize(size);
           await expect.poll(() => panel.locator("[data-z58-discussion]").getAttribute("data-df-variant")).toBe(size.width + "x" + size.height);
