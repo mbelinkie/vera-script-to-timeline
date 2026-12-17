@@ -381,6 +381,7 @@ async function assertStyleMutation(next, kind, check, failure) {
       marker: ["data-z22-cap", "data-z22-slot", "role", ["color"]],
       wrap: ["z21-prose-thumbs-off", "z21-prose-text-small", "role", ["text-wrap-style"]],
       small: ["z21-prose-text-small", "data-prose", "role", ["inline-size", "font-size"]],
+      compact: ["z21-prose-text-small", "1024x768", "role", ["letter-spacing"]],
       focus: ["z21-prose-text-small", "data-prose", ":focus", ["outline-width"]],
     };
     const [a, b, c, properties] = mutations[kind];
@@ -537,6 +538,9 @@ export default {
         if (state === "text-small") {
           await assertStyleMutation(next, "small", check, /small prose (width|height|font)/u);
           await assertStyleMutation(next, "focus", check, /small prose focus/u);
+          if (viewport === "1024x768") {
+            await assertStyleMutation(next, "compact", check, /small prose height/u);
+          }
         }
       }
       assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));

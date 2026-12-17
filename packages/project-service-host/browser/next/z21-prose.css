@@ -18,3 +18,12 @@
 [data-prose][role="textbox"][data-df-lift="z21-prose-text-small"] [data-df-node^="0."]:not([data-df-family]) {
   font-size: 18.125px;
 }
+
+/* At the compact measure, preserved inter-word spacing and inline visual
+   controls take more room than the reference's collapsed prose. Use modest
+   optical tracking (0.4px on screen) rather than reducing the type size,
+   dropping spaces, changing anchored words or pinning paragraph height. */
+[data-prose][role="textbox"][data-df-lift="z21-prose-text-small"][data-df-variant="1024x768"],
+[data-prose][role="textbox"][data-df-lift="z21-prose-text-small"][data-df-variant="1024x768"] [data-df-node^="0."]:not([data-df-family]) {
+  letter-spacing: -0.5px;
+}
