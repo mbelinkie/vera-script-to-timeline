@@ -63,6 +63,9 @@
 .yt-viewport__handle[data-kind="frame"][data-state="selected"] { --yt-overlay: #f5c451; }
 .yt-viewport__outline { z-index: 1; border: 2px solid var(--yt-overlay); }
 .yt-viewport__outline[data-state="inactive"] { border-style: dashed; }
+/* Trim status survives selection (including selected inactive boxes). */
+.yt-viewport__outline[data-trim-status="clipped"] { border-style: dashed; }
+.yt-viewport__outline[data-trim-status="inactive"] { border-style: dotted; }
 .yt-viewport__outline[data-state="selected"] { z-index: 2; cursor: move; }
 .yt-viewport__badge {
   z-index: 3;

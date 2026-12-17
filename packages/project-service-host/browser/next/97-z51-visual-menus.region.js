@@ -22,7 +22,11 @@ export default {
       commentable: () => ctx.savedProject.commentAccount?.active === true && !!ctx.savedProject.openComment,
       onComment: anchor => ctx.savedProject.openComment?.(anchor),
       onSelection: () => menus?.close(), menuOpen: () => menus?.isSelectionOpen(),
-      onLeave: () => ctx.edits?.leave(null) });
+      onLeave: () => ctx.edits?.leave(null), placementOwns: () => ctx.slots.get("quotePlacement")?.owns() });
+    if (writable && !viewer) {
+      ctx.slots.set("closeForQuotePlacement", () => { toolbar.close(); menus?.close(); });
+      ctx.defer(() => ctx.slots.delete("closeForQuotePlacement"));
+    }
     ctx.defer(toolbar.dispose);
     if (menus) ctx.defer(menus);
     ctx.onResize(() => { toolbar.close(); if (menus?.isSelectionOpen()) menus.close(); });

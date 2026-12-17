@@ -1,4 +1,4 @@
-/* global setImmediate */
+/* global setImmediate, Response, AbortController, Headers, URLSearchParams, Blob, setTimeout, clearTimeout, URL */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdir, readFile } from "node:fs/promises";
@@ -451,4 +451,29 @@ test("interview attribution uses a comma and retains the complete stored citatio
   assert.equal(node.querySelector("[data-q30cite]").textContent, card.citation);
   const unsafe = renderQuoteCard(dom, "1280x800", card, { picture: "available", pictureUrl: "https://example.com/image" });
   assert.equal(unsafe.querySelector("[data-q30cardpic]").style.backgroundImage, undefined);
+});
+
+test("only the authorized writable placement affordance is bound, including used cards", async () => {
+  for (const [writable, role, expected] of [[true, "owner", true], [true, "viewer", false], [false, "owner", false]]) {
+    const f = fixture(), bound = [];
+    f.ctx.savedProject = { ...saved, headerContext: { role } };
+    f.ctx.edits = { writable };
+    f.ctx.slots.set("quotePlacement", { bind: (...args) => bound.push(args) });
+    await mountLibraryQuotes(f.ctx, async () => catalog);
+    assert.equal(bound.length, expected ? cards.length : 0);
+    for (const node of f.list.querySelectorAll("[data-z42-card]")) {
+      for (const button of node.querySelectorAll("button")) {
+        const enabled = expected && button.getAttribute("data-q30place") !== null;
+        assert.equal(button.getAttribute("aria-disabled"), enabled ? null : "true");
+        assert.equal(button.getAttribute("data-z42-unwired"), enabled ? null : "");
+      }
+    }
+    if (expected) {
+      assert.equal(bound[0][2], cards[0]);
+      assert.equal(bound[0][4](), true);
+      f.ctx.edits.writable = false;
+      assert.equal(bound[0][4](), false);
+    }
+    f.dispose();
+  }
 });
