@@ -137,8 +137,17 @@ async function offscreenDrag({ next, page, origin, seed, size, quote, mode }) {
       .sort((a, b) => a.rect.top - b.rect.top);
     const target = candidates[0];
     if (!target) return null;
+    // Start away from any existing row gap, so the new gap at the same
+    // stationary client point is distinguishable from the initial preview.
+    const edges = [...el.querySelectorAll("[data-rowband]")].flatMap(n => {
+      const rect = n.getBoundingClientRect(); return [rect.top, rect.bottom];
+    });
+    const center = Array.from({ length: Math.max(0, Math.floor(bottom - top - 128)) }, (_, i) => top + 64 + i)
+      .sort((a, b) => Math.abs(a - (top + bottom) / 2) - Math.abs(b - (top + bottom) / 2))
+      .find(y => edges.every(edge => Math.abs(y - edge) >= 16) &&
+        target.rect.bottom - y - 2 <= el.scrollHeight - el.clientHeight - el.scrollTop);
     return { id: target.id, x: target.rect.left + 12, top, bottom, scrollTop: el.scrollTop,
-      targetTop: target.rect.top, targetBottom: target.rect.bottom };
+      targetTop: target.rect.top, targetBottom: target.rect.bottom, center };
   }, blocks(prior).filter(row => row.type === "narration" && row.state === "active").map(row => row.id));
   assert.ok(initial, mode + " requires a row initially entirely below the script viewport");
   assert.ok(initial.targetTop >= initial.bottom);
@@ -147,22 +156,46 @@ async function offscreenDrag({ next, page, origin, seed, size, quote, mode }) {
     await next.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
     await next.mouse.down();
     try {
-      const center = initial.top + (initial.bottom - initial.top) * 0.55;
+      const center = mode === "wheel" ? initial.center : (initial.top + initial.bottom) / 2;
+      assert.ok(Number.isFinite(center), "wheel requires a reachable stationary point away from existing gaps");
       await next.mouse.move(initial.x, mode === "edge" ? initial.bottom - 8 : center, { steps: 15 });
       assert.equal(await next.locator("[data-z54-dragging]").count(), 1);
-      if (mode === "wheel") await next.mouse.wheel(0, Math.ceil(initial.targetBottom - center));
-      await next.waitForFunction(({ id, scrollTop }) => {
+      // Capture the actual visible cue before scrolling, not merely the
+      // presence of a ghost. Wheel must land on the new gap without another
+      // pointermove. Edge scrolling is checked before moving to the target.
+      const beforeCue = await next.locator("[data-z54-gap], [data-z54-caret], [data-z54-range], [data-z54-ghost]").evaluateAll(nodes =>
+        nodes.map(n => [n.getAttributeNames().find(a => a.startsWith("data-z54-")), n.style.top, n.style.left, n.textContent]));
+      if (mode === "wheel") await next.mouse.wheel(0, Math.ceil(initial.targetBottom - center - 2));
+      await next.waitForFunction(({ id, scrollTop, mode, center }) => {
         const el = document.getElementById("next-page-scroller");
         const target = [...el.querySelectorAll("[data-rowband]")].find(n => n.getAttribute("data-rowband") === id);
         const viewport = el.getBoundingClientRect(), rect = target.getBoundingClientRect();
         const top = viewport.top + el.clientTop, bottom = top + el.clientHeight;
-        return el.scrollTop > scrollTop && rect.bottom > top + 32 && rect.bottom < bottom - 32;
-      }, initial, { timeout: 15_000 });
+        if (!(el.scrollTop > scrollTop && rect.bottom > top + 48 && rect.bottom < bottom - 48)) return false;
+        if (mode === "wheel") {
+          const gap = document.querySelector("[data-z54-gap]");
+          return Math.abs(rect.bottom - center) < 15 && !!gap &&
+            Math.abs(parseFloat(gap.style.top) - rect.bottom) <= 1;
+        }
+        return true;
+      }, { ...initial, mode, center }, { timeout: 15_000 });
       assert.equal(await next.locator("[data-z54-dragging]").count(), 1, mode + " must not cancel active drag");
-      const to = await band.boundingBox();
-      assert.ok(to);
-      await next.mouse.move(to.x + 12, to.y + to.height - 2);
-      await next.locator("[data-z54-gap]").waitFor();
+      if (mode === "wheel") {
+        const afterCue = await next.locator("[data-z54-gap], [data-z54-caret], [data-z54-range], [data-z54-ghost]").evaluateAll(nodes =>
+          nodes.map(n => [n.getAttributeNames().find(a => a.startsWith("data-z54-")), n.style.top, n.style.left, n.textContent]));
+        assert.notDeepEqual(afterCue, beforeCue, "wheel changes the displayed destination without pointer movement");
+      } else {
+        // Leave the edge zone first, then measure the now stationary band.
+        await next.mouse.move(initial.x, center);
+        const to = await band.boundingBox();
+        assert.ok(to);
+        await next.mouse.move(to.x + 12, to.y + to.height - 2);
+        await next.waitForFunction(id => {
+          const target = [...document.querySelectorAll("[data-rowband]")].find(n => n.getAttribute("data-rowband") === id);
+          const gap = document.querySelector("[data-z54-gap]");
+          return !!gap && Math.abs(parseFloat(gap.style.top) - target.getBoundingClientRect().bottom) <= 1;
+        }, initial.id);
+      }
     } finally { await next.mouse.up(); }
   });
   const saved = await head();

@@ -150,6 +150,8 @@ function domFixture() {
     defaultView: {
       addEventListener(k, fn) { viewListeners.set(k, fn); },
       removeEventListener(k) { viewListeners.delete(k); },
+      requestAnimationFrame(fn) { frames.set(++frameId, fn); return frameId; },
+      cancelAnimationFrame(id) { frames.delete(id); },
     },
     createElement(tag) { return new Node(tag); },
     getElementById: id => id === "next-page-scroller" ? scroller : null,
@@ -185,8 +187,8 @@ function domFixture() {
     focus(options) { doc.activeElement = this; this.focusOptions = options; }
     getBoundingClientRect() { return rect; }
     cloneNode() { return fragment(row.text); }
-    setPointerCapture() {}
-    releasePointerCapture() {}
+    setPointerCapture(id) { this.capturedPointer = id; }
+    releasePointerCapture(id) { assert.equal(this.capturedPointer, id); this.capturedPointer = null; }
   }
   doc.body = new Node("body");
   const scroller = new Node("div"), root = new Node("main"), band = new Node("div"), prose = new Node("p"), cardRoot = new Node("article"), button = new Node("button");
@@ -194,7 +196,16 @@ function domFixture() {
   cardRoot.setAttribute("data-z42-card", id(7)); button.setAttribute("data-q30place", "");
   scroller.id = "next-page-scroller";
   scroller.getBoundingClientRect = () => viewport;
-  Object.assign(scroller, { clientWidth: viewport.width, clientHeight: viewport.height, scrollHeight: 600, scrollTop: 50, clientTop: 0, clientLeft: 0 });
+  Object.assign(scroller, { clientWidth: viewport.width, clientHeight: viewport.height, scrollHeight: 600, clientTop: 0, clientLeft: 0 });
+  let scrollTop = 50;
+  Object.defineProperty(scroller, "scrollTop", {
+    get: () => scrollTop,
+    set(value) {
+      const next = Math.max(0, Math.min(value, scroller.scrollHeight - scroller.clientHeight));
+      rect.top -= next - scrollTop; rect.bottom -= next - scrollTop;
+      scrollTop = next;
+    },
+  });
   doc.body.append(scroller, cardRoot); scroller.append(root); root.append(band); band.append(prose); cardRoot.append(button);
   const card = { projectId: id(6), itemId: id(7), sourceId: id(8), itemVersion: 1, text: "Preview", speaker: "Speaker" };
   const edits = {
@@ -222,6 +233,12 @@ function domFixture() {
   const click = async node => { fire(node,"click"); await tick(); };
   return { doc, root, prose, band, scroller, cardRoot, button, controller, fire, choose, click, tick, captured, writes,
     moveBand(top) { Object.assign(rect, { top, bottom: top + rect.height }); },
+    caretAt(offset) {
+      doc.elementFromPoint = () => prose;
+      doc.caretRangeFromPoint = () => ({ startContainer: prose, endContainer: prose,
+        startOffset: offset, endOffset: offset, getBoundingClientRect: () => rect });
+    },
+    get queuedFrames() { return [...frames.values()]; },
     stepFrame() { const pending = [...frames]; for (const [id, fn] of pending) if (frames.delete(id)) fn(16); },
     get pendingFrames(){return frames.size;},
     get holds(){return holds;}, get closed(){return closed;}, stale(){current=false;}, readOnly(){writable=false;},
@@ -355,11 +372,11 @@ test("script scroll during drag updates stationary pointer to exact new gap", as
   f.fire(f.cardRoot, "pointermove", { clientY: 100 });
   assert.ok(f.doc.body.querySelector("[data-z54-gap]"));
   assert.equal(quoteGapAt(f.root, model.activeDraft.blocks, 40, 100).target.destination.afterRowId, row.id);
-  f.moveBand(100);
   f.scroller.scrollTop -= 20;
   f.fire(f.doc, "scroll", { target: f.scroller });
   assert.equal(f.controller.owns(), true, "script scroll must preserve active drag");
   assert.equal(f.holds, 1);
+  assert.equal(f.cardRoot.capturedPointer, 1);
   assert.ok(f.doc.body.querySelector("[data-z54-gap]"));
   f.fire(f.cardRoot, "pointerup", { clientY: 100 });
   await f.tick();
@@ -367,6 +384,168 @@ test("script scroll during drag updates stationary pointer to exact new gap", as
   assert.deepEqual(f.writes[0].snapshot.destination, { sectionId: null, afterRowId: null, beforeRowId: row.id });
   assert.equal(f.holds, 0);
   f.controller.dispose();
+});
+
+
+const dragMove = (f, clientY, clientX = 40) => {
+  f.fire(f.cardRoot, "pointerdown");
+  f.fire(f.cardRoot, "pointermove", { clientX, clientY });
+};
+const scriptScroll = f => f.fire(f.doc, "scroll", { target: f.scroller });
+const assertCleanDrag = f => {
+  assert.equal(f.controller.owns(), false);
+  assert.equal(f.holds, 0);
+  assert.equal(f.pendingFrames, 0);
+  assert.equal(f.cardRoot.capturedPointer, null);
+  for (const attr of ["data-z54-gap", "data-z54-ghost", "data-z54-caret", "data-z54-range", "data-z54-tag", "data-z54-dragging"])
+    assert.equal(f.doc.body.querySelector("[" + attr + "]"), undefined, attr);
+};
+
+test("scroll clears invalid previews and can recover without a pointermove", async () => {
+  const f = domFixture();
+  dragMove(f, 100);
+  f.scroller.scrollTop += 70; scriptScroll(f);
+  assert.equal(f.doc.body.querySelector("[data-z54-gap]"), undefined);
+  assert.match(f.doc.body.querySelector("[data-z54-ghost]").children[0].textContent, /Choose/u);
+  assert.equal(f.controller.owns(), true);
+  f.scroller.scrollTop -= 90; scriptScroll(f);
+  assert.ok(f.doc.body.querySelector("[data-z54-gap]"));
+  assert.equal(f.doc.body.querySelector("[data-z54-gap]").style.top, "100px");
+  f.fire(f.cardRoot, "pointerup", { clientY: 100 }); await f.tick();
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.writes[0].snapshot.destination.beforeRowId, row.id);
+  assertCleanDrag(f);
+  f.controller.dispose();
+});
+
+test("clipped gaps, pointer outside script and obscuring chrome cannot be drop destinations", async () => {
+  for (const [top, y, x, obscured] of [[-10, 19, 40, false], [222, 215, 40, false], [80, 100, 321, false], [80, 100, 40, true]]) {
+    const f = domFixture(); f.moveBand(top);
+    if (obscured) f.doc.elementFromPoint = () => f.cardRoot;
+    dragMove(f, y, x);
+    assert.equal(f.doc.body.querySelector("[data-z54-gap]"), undefined);
+    assert.equal(f.controller.owns(), true);
+    f.fire(f.cardRoot, "pointerup", { clientY: y, clientX: x });
+    await f.tick(); assert.equal(f.writes.length, 0); assertCleanDrag(f); f.controller.dispose();
+  }
+});
+
+test("a newly valid or changed gap before scroll delivery cannot be dropped unpreviewed", async () => {
+  for (const initiallyValid of [true, false]) {
+    const f = domFixture(); if (!initiallyValid) f.moveBand(140);
+    dragMove(f, 100);
+    assert.equal(!!f.doc.body.querySelector("[data-z54-gap]"), initiallyValid);
+    f.moveBand(100); // layout changed but its scroll event has not arrived
+    f.fire(f.cardRoot, "pointerup", { clientY: 100 });
+    await f.tick(); assert.equal(f.writes.length, 0); assertCleanDrag(f); f.controller.dispose();
+  }
+});
+
+test("caret preview refresh uses the latest exact token boundary, invalid interiors and stale versions fail closed", async () => {
+  for (const mode of ["updated", "invalid", "stale"]) {
+    const f = domFixture(); f.caretAt(12); dragMove(f, 90, 140);
+    assert.ok(f.doc.body.querySelector("[data-z54-caret]"));
+    if (mode === "stale") f.change();
+    else {
+      f.caretAt(mode === "updated" ? 22 : 15);
+      f.scroller.scrollTop += 5; scriptScroll(f);
+      assert.equal(!!f.doc.body.querySelector("[data-z54-caret]"), mode === "updated");
+      assert.equal(f.doc.body.querySelector("[data-z54-gap]"), undefined, "invalid interiors must not fall back to a gap");
+    }
+    f.fire(f.cardRoot, "pointerup", { clientX: 140, clientY: 90 });
+    await f.tick();
+    assert.equal(f.writes.length, mode === "updated" ? 1 : 0);
+    if (mode === "updated") assert.equal(f.writes[0].snapshot.beforeTokenId, null);
+    assertCleanDrag(f); f.controller.dispose();
+  }
+});
+
+test("selected words clipped above the viewport cannot be dropped even within hit padding", async () => {
+  const f = domFixture(); f.choose(1, 10); await f.tick();
+  dragMove(f, 90); await f.tick();
+  f.fire(f.cardRoot, "pointermove", { clientY: 90, clientX: 50 });
+  assert.ok(f.doc.body.querySelector("[data-z54-range]"));
+  f.moveBand(-1); scriptScroll(f);
+  f.fire(f.cardRoot, "pointermove", { clientY: 20, clientX: 50 });
+  assert.equal(f.doc.body.querySelector("[data-z54-range]"), undefined);
+  f.fire(f.cardRoot, "pointerup", { clientY: 20, clientX: 50 });
+  await f.tick(); assert.equal(f.writes.length, 0); assertCleanDrag(f); f.controller.dispose();
+});
+
+test("edge frames scroll in both directions, refresh preview, clamp at bounds and stop outside", async () => {
+  const f = domFixture(); f.moveBand(229);
+  dragMove(f, 215);
+  assert.equal(f.doc.body.querySelector("[data-z54-gap]"), undefined);
+  assert.equal(f.pendingFrames, 1);
+  f.stepFrame();
+  assert.ok(f.scroller.scrollTop > 50 && f.scroller.scrollTop <= 68);
+  assert.ok(f.doc.body.querySelector("[data-z54-gap]"), "frame alone paints the newly visible gap");
+  assert.equal(f.pendingFrames, 1);
+  scriptScroll(f); scriptScroll(f);
+  assert.equal(f.pendingFrames, 1, "scroll events cannot stack edge loops");
+  f.fire(f.cardRoot, "pointermove", { clientY: 100 });
+  assert.equal(f.pendingFrames, 0);
+  f.fire(f.cardRoot, "pointermove", { clientY: 25 });
+  const before = f.scroller.scrollTop;
+  f.stepFrame(); assert.ok(f.scroller.scrollTop < before);
+  f.scroller.scrollTop = 2; f.stepFrame();
+  assert.equal(f.scroller.scrollTop, 0); assert.equal(f.pendingFrames, 0);
+  f.fire(f.cardRoot, "pointermove", { clientY: 215 });
+  f.scroller.scrollTop = 398; f.stepFrame();
+  assert.equal(f.scroller.scrollTop, 400); assert.equal(f.pendingFrames, 0);
+  f.scroller.scrollTop = 200; scriptScroll(f);
+  assert.equal(f.pendingFrames, 1);
+  f.fire(f.cardRoot, "pointermove", { clientY: 215, clientX: 321 });
+  assert.equal(f.pendingFrames, 0);
+  f.stepFrame(); assert.equal(f.scroller.scrollTop, 200);
+  f.fire(f.cardRoot, "pointercancel"); assertCleanDrag(f); f.controller.dispose();
+});
+
+test("successful edge drop cancels its frame before releasing capture", async () => {
+  const f = domFixture(); f.moveBand(229);
+  dragMove(f, 215); f.stepFrame();
+  assert.ok(f.doc.body.querySelector("[data-z54-gap]"));
+  assert.equal(f.pendingFrames, 1);
+  const late = f.queuedFrames[0], scroll = f.scroller.scrollTop;
+  f.fire(f.cardRoot, "pointerup", { clientY: 215 }); await f.tick();
+  assert.equal(f.writes.length, 1);
+  assert.equal(f.writes[0].snapshot.destination.beforeRowId, row.id);
+  assertCleanDrag(f); late(); assert.equal(f.scroller.scrollTop, scroll);
+  assertCleanDrag(f); f.controller.dispose();
+});
+
+test("cancel, blur, unrelated scroll, stale current and disposal release capture, cues, frame and lease", async () => {
+  const cases = [
+    f => f.fire(f.cardRoot, "pointercancel"),
+    f => f.fire(f.cardRoot, "lostpointercapture"),
+    f => f.fire(f.doc, "keydown", { key: "Escape" }),
+    f => f.fire(f.doc.defaultView, "blur"),
+    f => f.fire(f.doc, "scroll", { target: { id: "next-side-panel" } }),
+    f => { f.stale(); scriptScroll(f); },
+    f => { f.readOnly(); f.stepFrame(); },
+    f => { f.scroller.remove(); f.stepFrame(); },
+    f => f.controller.dispose(),
+  ];
+  for (const cancel of cases) {
+    const f = domFixture(); dragMove(f, 215);
+    assert.equal(f.pendingFrames, 1);
+    // Unrelated pointer cancellation must not steal the active pointer.
+    f.fire(f.cardRoot, "pointercancel", { pointerId: 2 });
+    assert.equal(f.controller.owns(), true);
+    const late = f.queuedFrames[0], scroll = f.scroller.scrollTop;
+    cancel(f); await f.tick(); assertCleanDrag(f);
+    late(); f.stepFrame(); assert.equal(f.scroller.scrollTop, scroll);
+    assertCleanDrag(f); assert.equal(f.writes.length, 0); f.controller.dispose();
+  }
+});
+
+test("nonmoving gesture and active dialog still cancel on script scroll", async () => {
+  const f = domFixture();
+  f.fire(f.cardRoot, "pointerdown"); scriptScroll(f); assertCleanDrag(f);
+  f.choose(12); await f.click(f.button);
+  assert.ok(f.doc.body.querySelector("[data-q30dlg]"));
+  scriptScroll(f); assert.equal(f.doc.body.querySelector("[data-q30dlg]"), undefined);
+  assert.equal(f.holds, 0); assert.equal(f.writes.length, 0); f.controller.dispose();
 });
 
 test("dialog positions below the card when possible, beside when constrained", () => {
