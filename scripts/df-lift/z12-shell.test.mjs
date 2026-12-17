@@ -103,6 +103,26 @@ test("runtime uses precise timed visual-only rows, excludes incomplete rows, and
   assert.equal(footer.querySelector("[data-r34rt]").attrs["aria-label"],runtimeText(data,pace).aria);
 });
 
+test("legacy blank narration with a placed still is untimed, not a four-second hold or an empty row", () => {
+  const pace = { source: "manual", wpm: 150 };
+  const still = slot("base", { payload: { kind: "visual", pictureKind: "image" } });
+  const blank = (slots, extra = {}) => narration([], { primaryVisualSequence: { slots }, ...extra });
+  const empty = blank([slot("base", { payload: { kind: "on_camera", presenterChoiceId: null } })]);
+  const cutaway = blank([slot("cutaway", { payload: still.payload })]);
+  const doc = { activeDraft: { blocks: [
+    narration(Array.from({ length: 3117 }, () => ({}))),
+    visualOnly({ payload: still.payload, visualOnlyTiming: { placementDuration: { numerator: 302, denominator: 5 } } }),
+    blank([still]), empty, cutaway,
+    blank([], { unattachedVisuals: [still], overlayEvents: [still] }),
+    blank([still], { state: "excluded" }),
+  ] } };
+  assert.deepEqual(runtimeText(doc, pace), {
+    main: "Est. 21:47 · excludes 1 untimed row",
+    sub: "3,117 spoken words · 150 wpm manual · 1:00 visual-only",
+    aria: "Est. 21:47 · excludes 1 untimed row. 3,117 spoken words · 150 wpm manual · 1:00 visual-only. Opens Project settings, Narration pace.",
+  });
+});
+
 // r36 trBounds(): a cut between each pair of main-level pictures in a row, one
 // between consecutive rows, plus the start and the end of the cut.
 test("picture changes follow r36's boundaries over the saved rows", () => {

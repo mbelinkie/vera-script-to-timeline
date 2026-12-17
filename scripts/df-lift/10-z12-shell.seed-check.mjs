@@ -24,12 +24,21 @@ async function assertRegions(next, saved, viewport, projectId) {
   assert.equal(await footer.locator("#next-picture-count").innerText(),
     pictures + " picture change" + (pictures === 1 ? "" : "s") + " · " + transitions + " transition" + (transitions === 1 ? "" : "s"));
   // The shared fixture keeps all three repeated harbor clips inside their logged
-  // 4.8s ranges, not the prototype's three distinct out-of-bounds trims. Its
-  // wordless still also has a saved 4s hold (see seed-design-inventory.mjs and
-  // toWordlessPlacementV2). 24 + 22 + 3*4.8 + 4 = 64.4s, not the design's 58s.
-  const main = rows.length ? "Est. 21:51" : "Est. 0:00";
+  // 4.8s ranges, not the prototype's distinct out-of-bounds trims. The five
+  // timed clips total 24 + 22 + 3*4.8 = 60.4s. The Harbor door still (c2)
+  // is placed on a legacy blank narration row by writePlacementLayer, NOT
+  // converted to a visual_only block with an authored four-second hold.
+  if (rows.length) {
+    assert.equal(count, 3117);
+    assert.equal(rows.filter(row => row.type === "visual_only" && row.payload.pictureKind === "clip").length, 5);
+    const wordlessStills = rows.filter(row => row.type === "narration" && row.tokens.length === 0 &&
+      row.primaryVisualSequence?.slots.some(slot => slot.kind === "content" &&
+        slot.relation.kind === "base" && slot.payload.pictureKind === "image"));
+    assert.equal(wordlessStills.length, 1, "the seed still is on blank narration, without a timed hold");
+  }
+  const main = rows.length ? "Est. 21:47 · excludes 1 untimed row" : "Est. 0:00";
   const sub = count.toLocaleString("en-US") + " spoken words · 150 wpm manual" +
-    (rows.length ? " · 1:04 visual-only" : "");
+    (rows.length ? " · 1:00 visual-only" : "");
   assert.equal(await footer.locator("[data-r34rt-main]").innerText(), main);
   assert.equal(await footer.locator("[data-r34rt-sub]").innerText(), sub);
   assert.equal(await footer.locator("button[data-r34rt]").getAttribute("aria-label"),

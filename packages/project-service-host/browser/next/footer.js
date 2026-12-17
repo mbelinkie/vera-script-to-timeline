@@ -89,7 +89,17 @@ export function runtimeText(document, pace) {
   const words = spokenWordCount(document);
   let seconds = 0, untimed = 0;
   for (const row of cutRows(document)) {
-    if (row.type !== "visual_only") continue;
+    if (row.type !== "visual_only") {
+      // Older wordless rows can still be saved as empty narration with a placed
+      // main picture (D146). They carry no visual-only hold; do not invent one
+      // or silently drop the row. Empty On Camera defaults and waiting/overlay
+      // pictures do not count as placed main pictures.
+      if ((row.plainDirection === true || !row.tokens.some(token => token.spoken !== false)) &&
+          (row.primaryVisualSequence?.slots ?? []).some(slot => slot.kind === "content" &&
+            slot.relation?.kind !== "cutaway" && (slot.payload?.kind === "visual" ||
+              (slot.payload?.kind === "on_camera" && slot.payload.presenterChoiceId != null)))) untimed++;
+      continue;
+    }
     const durations = [row, ...(row.additionalVisuals ?? [])].map(visualSeconds);
     if (durations.some(n => !Number.isFinite(n) || n <= 0)) untimed++;
     else seconds += durations.reduce((a, b) => a + b, 0);
