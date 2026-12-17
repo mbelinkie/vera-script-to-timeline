@@ -1,5 +1,7 @@
 import { instantiate } from "./dfz-footer.generated.js";
 
+import { selectedRange, selectedSeconds } from "./z31-footage-model.js";
+
 const nf = (n) => n.toLocaleString("en-US");
 const plural = (n, word) => n + " " + word + (n === 1 ? "" : "s");
 
@@ -41,12 +43,71 @@ export function transitionCount(document) {
   return (document.rowTransitions ?? []).filter((item) => item.state === "active").length;
 }
 
-// The saved project has no narration pace, so r36's no-pace runtime wording
-// applies. Its visual-only total needs the timeline frame rate, which the
-// document does not carry, so it is left out rather than guessed.
-export function footerBindings(document) {
-  const main = "Runtime not estimated · no narration pace set";
-  const sub = nf(spokenWordCount(document)) + " spoken words · no pace set";
+const positive = n => Number.isSafeInteger(n) && n > 0;
+const validWpm = n => positive(n) && n >= 60 && n <= 260;
+const object = v => v !== null && typeof v === "object" && !Array.isArray(v);
+
+export async function readRuntimePace(get, projectId) {
+  try {
+    const response = await get(`/authoring/projects/${projectId}/settings`);
+    if (!response.ok) return null;
+    const v = await response.json();
+    if (v?.projectId !== projectId || !Number.isSafeInteger(v.settingsRevision) || v.settingsRevision < 0 ||
+        (v.settingsRevision === 0 ? v.digest !== null || v.settings !== null :
+          !/^sha256:[0-9a-f]{64}$/u.test(v.digest ?? "") || !object(v.settings))) return null;
+    const pace = v.effective?.narrationPace;
+    if (!object(pace) || !validWpm(pace.manualWordsPerMinute)) return null;
+    const measured = pace.measured;
+    if (measured !== undefined && (!object(measured) ||
+        typeof measured.sampleMediaReferenceId !== "string" || !measured.sampleMediaReferenceId ||
+        !positive(measured.spokenWords) || !positive(measured.durationMs) ||
+        !validWpm(measured.wordsPerMinute) ||
+        measured.wordsPerMinute !== Math.round(measured.spokenWords * 60000 / measured.durationMs))) return null;
+    if (pace.source === "manual") return { source: "manual", wpm: pace.manualWordsPerMinute };
+    if (pace.source === "measured" && measured) return { source: "measured", wpm: measured.wordsPerMinute };
+  } catch { /* Optional authorized read: no estimate on failure. */ }
+  return null;
+}
+
+function visualSeconds(visual) {
+  const timing = visual.visualOnlyTiming;
+  if (!timing || timing.matchAudioDuration || visual.payload?.pictureKind === "unresolved_visual") return null;
+  if (timing.placementDuration) {
+    const { numerator, denominator } = timing.placementDuration;
+    return positive(numerator) && positive(denominator) ? numerator / denominator : null;
+  }
+  if (timing.selectedSourceRange) {
+    const pin = visual.researchClip, binding = visual.frameBinding;
+    if (!visual.payload || !pin || !binding) return null;
+    return selectedSeconds(selectedRange(visual.payload, pin, binding, timing.selectedSourceRange), pin, binding);
+  }
+  return positive(timing.durationOverrideMs) ? timing.durationOverrideMs / 1000 : null;
+}
+
+export function runtimeText(document, pace) {
+  const words = spokenWordCount(document);
+  let seconds = 0, untimed = 0;
+  for (const row of cutRows(document)) {
+    if (row.type !== "visual_only") continue;
+    const durations = [row, ...(row.additionalVisuals ?? [])].map(visualSeconds);
+    if (durations.some(n => !Number.isFinite(n) || n <= 0)) untimed++;
+    else seconds += durations.reduce((a, b) => a + b, 0);
+  }
+  const fmt = n => {
+    const s = Math.round(n);
+    return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+  };
+  const usable = validWpm(pace?.wpm) && ["manual", "measured"].includes(pace.source);
+  const main = usable ? "Est. " + fmt(words * 60 / pace.wpm + seconds) +
+    (untimed ? " · excludes " + plural(untimed, "untimed row") : "") :
+    "Runtime not estimated · no narration pace set";
+  const sub = nf(words) + " spoken words · " + (usable ? pace.wpm + " wpm " + pace.source : "no pace set") +
+    (seconds ? " · " + fmt(seconds) + " visual-only" : "");
+  return { main, sub, aria: main + ". " + sub + ". Opens Project settings, Narration pace." };
+}
+
+export function footerBindings(document, pace) {
+  const { main, sub, aria } = runtimeText(document, pace);
   return {
     "0:data-product-footer": "1",
     "0.0:data-zone": "1",
@@ -62,7 +123,7 @@ export function footerBindings(document) {
     "0.3.1:data-r34rt": "1",
     // r36's label. The button looks and reads as designed; until Project settings
     // exist in /next/ it does nothing and says "Not available yet" on hover or focus.
-    "0.3.1:aria-label": main + ". " + sub + ". Opens Project settings, Narration pace.",
+    "0.3.1:aria-label": aria,
     "0.3.1:title": "",
     "0.3.1.0:data-r34rt-main": "1",
     "0.3.1.0.0.0:text": main,
@@ -73,7 +134,7 @@ export function footerBindings(document) {
 }
 
 export function createFooter(document, viewport, savedProject) {
-  const footer = instantiate(document, viewport, footerBindings(savedProject.head.document));
+  const footer = instantiate(document, viewport, footerBindings(savedProject.head.document, savedProject.runtimePace));
   footer.id = "next-footer";
   footer.querySelector("[data-r34rt]").setAttribute("data-next-unwired", "");
   return footer;

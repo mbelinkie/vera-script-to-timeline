@@ -11,7 +11,7 @@ const clipKey = pin => identity(pin?.researchProjectId) && identity(pin?.clipId)
 
 // Source frame rate and media descriptors are not in the authorized saved
 // receipt. Never translate frames into seconds using a project/default fps.
-function selectedRange(payload, pin, binding, range) {
+export function selectedRange(payload, pin, binding, range) {
   const end = range?.startFrame + range?.durationFrames;
   if (payload.pictureKind !== "clip" || payload.source?.kind !== "media_reference" ||
       !identity(payload.source.mediaReferenceId) ||
@@ -27,7 +27,7 @@ function selectedRange(payload, pin, binding, range) {
 
 // The receipt's own rate: the logged frames against the logged milliseconds of this
 // clip version (never a project or default fps). Null when either is missing.
-function selectedSeconds(selected, pin, binding) {
+export function selectedSeconds(selected, pin, binding) {
   const ms = pin?.loggedSelection?.exportEndMs - pin?.loggedSelection?.exportStartMs;
   const frames = binding?.loggedEndFrame - binding?.loggedStartFrame;
   if (!selected || !binding || !(ms > 0) || !(frames > 0)) return null;
