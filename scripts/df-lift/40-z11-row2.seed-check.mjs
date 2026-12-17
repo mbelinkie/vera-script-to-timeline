@@ -50,8 +50,11 @@ async function assertRow2(page, state, viewport, viewerCounts = null) {
   const commentsLabel = counts.comments === null ? "Comments, count unavailable." : "Comments, " + counts.comments + " active.";
   assert.ok((await row.locator("[data-cmt-view-btn]").getAttribute("aria-label")).startsWith(commentsLabel + " "));
   // Main lets a Viewer with an active comment account open Comments; its other tabs stay inert.
-  const viewerComments = state === "role-viewer" && await page.evaluate(async () =>
-    Boolean((await import("/next/app.js")).currentProject()?.commentAccount?.active));
+  // That capability lives on the region receipt, not currentProject(), so read the live button:
+  // it is either fully wired to Comments or fully unwired, never anything else.
+  const viewerComments = state === "role-viewer" &&
+    await row.locator("[data-cmt-view-btn]").getAttribute("data-z11-tab") === "comments";
+  if (viewerComments) assert.equal(await row.locator("[data-cmt-view-btn][data-z11-unwired]").count(), 0);
   for (const [marker, tab] of Object.entries(tabs)) {
     const button = row.locator("[" + marker + "]");
     assert.equal(await button.getAttribute("aria-pressed"), String(tab === openTab(state)));
