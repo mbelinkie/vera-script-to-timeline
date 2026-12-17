@@ -96,6 +96,7 @@ export function mountLibraryPlayer(ctx) {
       if (!state.model || pending || gesture) return;
       expanded = !expanded;
       controls.hidden = !expanded;
+      panel.classList.toggle("z55-trimming", expanded);
       trim.textContent = expanded ? "Hide trim" : "Trim";
       trim.setAttribute("aria-expanded", String(expanded));
       clamp(); seek(expanded ? position : state.model.committed().start);
@@ -129,6 +130,8 @@ export function mountLibraryPlayer(ctx) {
     let description, position = 0, presented = null, expanded = canTrim, pending = false, gesture, geometry, customWidth = false;
     const buttons = [play, trim, setIn, setOut, clearOut, inHandle, outHandle];
     trim.hidden = !canTrim; controls.hidden = !canTrim;
+    // A class, not :has(), keeps the expanded height cheap for style recalculation.
+    panel.classList.toggle("z55-trimming", canTrim);
     trim.setAttribute("aria-expanded", String(expanded));
     function available(on) {
       for (const b of buttons) {

@@ -26,8 +26,8 @@
 /* Expanded trim gives the source transcript a stable viewport even for short
    captions. The inline frame/footer max-height still wins on smaller screens;
    retain natural row heights and allow the panel to scroll when necessary. */
-.z55-player:has(.z55-controls:not([hidden])) { display: flex; flex-direction: column; height: 675px; }
-.z55-player:has(.z55-controls:not([hidden])) > * { flex-shrink: 0; }
+.z55-player.z55-trimming { display: flex; flex-direction: column; height: 675px; }
+.z55-player.z55-trimming > * { flex-shrink: 0; }
 .z55-controls { display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid #2a2f38;
   flex: 1 0 auto; }
 .z55-controls > * { flex-shrink: 0; }
@@ -42,5 +42,5 @@
 .z55-player .z55-resize { position: absolute; bottom: 3px; right: 3px; padding: 0; width: 17px; height: 17px; border: 0; background: transparent; color: #8b929e; cursor: nwse-resize; touch-action: none; }
 @media (max-width: 1024px) {
   .z55-player { gap: 6px; padding: 10px 12px; }
-  .z55-player:has(.z55-controls:not([hidden])) { height: 655px; }
+  .z55-player.z55-trimming { height: 655px; }
 }
