@@ -417,7 +417,7 @@ it("resolves and reopens through a lazy owner lease, preserves a draft, and relo
         url:h.origin, httpOnly:true, sameSite:"Strict"}]);
       const writes: {path:string; payload:unknown; leased:boolean}[] = [];
       page.on("request", request => {
-        if (request.method() === "POST") writes.push({path:new URL(request.url()).pathname,
+        if (request.method() === "POST" && !isPresenceTicket(request, h, "owner")) writes.push({path:new URL(request.url()).pathname,
           payload:request.postDataJSON(), leased:!!request.headers()["x-vera-write-session"]});
       });
       await page.goto(address);
@@ -469,7 +469,7 @@ it("resolves and reopens through a lazy owner lease, preserves a draft, and relo
       await viewer.context().addCookies([{name:"qa_account",value:h.cookies.viewer!.slice(11),
         url:h.origin,httpOnly:true,sameSite:"Strict"}]);
       const viewerWrites: string[] = [];
-      viewer.on("request", request => { if(request.method() !== "GET") viewerWrites.push(new URL(request.url()).pathname); });
+      viewer.on("request", request => { if(request.method() !== "GET" && !isPresenceTicket(request, h, "viewer")) viewerWrites.push(new URL(request.url()).pathname); });
       await viewer.goto(address);
       await viewer.locator('#next-frame[data-state="ready"]').waitFor();
       expect(viewerWrites).toEqual([]);

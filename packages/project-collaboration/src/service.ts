@@ -12,7 +12,6 @@ import {
 } from "@vera/project-authorization";
 import {
   checkedDocument,
-  assertPageWrites,
   ProjectDocumentError,
   ProjectDocumentInputError,
   requireUuid,
@@ -428,11 +427,19 @@ export class ProjectCollaborationService {
     if (!changed) return false;
     // Refuse protected Page changes before logging or broadcasting the client update.
     // The transaction/serial error path discards the mutated room cache.
-    try { assertPageWrites(previousDocument, readRoot(room.doc).document); }
+    let cueChange: boolean;
+    try { cueChange = await this.documents.assertLivePageWrites(db, projectId, previousDocument, readRoot(room.doc).document); }
     catch { throw new CollaborationError("update_refused"); }
     await this.log(db, projectId, room, actor, "client", update, clients);
     room.lastActor = actor;
     room.materialization = "pending";
+    // A cue delta advances its pin once. Persist each accepted delta so a
+    // delayed batch cannot collapse multiple distinct pin advances into one
+    // unverifiable saved transition (or lose the exact Undo basis).
+    if (cueChange) {
+      await this.materialize(db, projectId, room);
+      if (this.statusOf(projectId, room).materialization !== "current") throw new CollaborationError("update_refused");
+    }
     return true;
   }
 

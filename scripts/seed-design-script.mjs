@@ -28,7 +28,7 @@ import { fileURLToPath } from "node:url";
 import { ResearchStandin } from "./design-research-standin.mjs";
 import { footageStandins, makeCutPackage, makeStandins, musicStandins } from "./design-seed-standins.mjs";
 import { inventory, inventoryMarkdown, MEMBER_ROLE, sourceVideos } from "./seed-design-inventory.mjs";
-import { ResearchApi, researchBearer, seedResearch } from "./seed-design-research.mjs";
+import { ResearchApi, researchBearer, seedResearch, QUOTE_VARIANTS } from "./seed-design-research.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SEED_FILE = path.join(ROOT, "design/fidelity/seed/harbor-lights.json");
@@ -812,6 +812,26 @@ function option(argv, name) {
   return index >= 0 ? argv[index + 1] : undefined;
 }
 
+// Use the normal authorized placement endpoint; no fabricated provenance or DOM.
+export async function placeGazetteVariant(writer, library) {
+  for (const key of ["Q-0031", "Q-0032"]) {
+    const quote = library.quotes[key];
+    invariant(quote, "Missing saved Gazette quote " + key);
+    const last = writer.document.activeDraft.blocks.at(-1);
+    invariant(last && last.type !== "section", "Gazette variant needs a populated final section");
+    const result = await writer.research("research-quote-insert", {
+      researchProjectId: library.projectId, quoteId: quote.id, quoteVersion: quote.version,
+      placement: { kind: "gap", destination: writer.gapAfter(last.id) },
+    });
+    invariant(result.ok, "Gazette quote placement refused");
+  }
+}
+
+export function quoteSeedProjectId(designId, run, variant = "default") {
+  invariant(QUOTE_VARIANTS.includes(variant), "Unknown quote seed variant");
+  return seedId("project", designId, run, ...(variant === "default" ? [] : [variant]));
+}
+
 // Never reuse the producer context or export the raw fixture cookie.
 export async function accountStorage(browser, account) {
   const context = await browser.newContext();
@@ -826,6 +846,10 @@ export async function accountStorage(browser, account) {
 export async function main(argv, { afterSeed, viewer: wantViewer = false } = {}) {
   const seed = JSON.parse(await readFile(SEED_FILE, "utf8"));
   const useStandin = argv.includes("--research-standin");
+  const variant = option(argv, "--quote-variant") ?? "default";
+  invariant(QUOTE_VARIANTS.includes(variant), "Unknown quote seed variant");
+  invariant(variant === "default" || (useStandin && argv.includes("--start-host") && argv.includes("--timed")),
+    "Quote variants require an isolated timed stand-in host");
   let researchUrl = option(argv, "--research-url");
   invariant(!(useStandin && researchUrl), "Give --research-url or --research-standin, not both.");
   const mediaDirectory = option(argv, "--media");
@@ -842,7 +866,7 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
   const timedRun = argv.includes("--timed");
   invariant(!timedRun || (argv.includes("--start-host") && (researchUrl || useStandin)),
     "--timed needs --start-host and Research (the test host's fixture clock).");
-  const projectId = seedId("project", seed.design.id, option(argv, "--run") ?? "default");
+  const projectId = quoteSeedProjectId(seed.design.id, option(argv, "--run") ?? "default", variant);
   // Labelled stand-in footage and music (DF-82 replaces them with the Producer's files).
   const standinOption = option(argv, "--standins");
   const standinDirectory = standinOption ? path.resolve(standinOption) : null;
@@ -860,8 +884,8 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
   let host = null;
   let browser = null;
   try {
-    research = useStandin
-      ? await new ResearchStandin({ audioDirectory: standinDirectory && path.join(standinDirectory, "music") }).listen() : null;
+    const standin = useStandin ? new ResearchStandin({ audioDirectory: standinDirectory && path.join(standinDirectory, "music") }) : null;
+    research = standin ? await standin.listen() : null;
     if (research) researchUrl = research.url;
     // The research-media worker's project media root and Research export root (test host only).
     // The worker refuses cache paths through symlinks (macOS /var and /tmp are links).
@@ -903,7 +927,7 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
     let library = null;
     let placements = null;
     if (researchUrl) {
-      library = await seedResearch(new ResearchApi(researchUrl), seed, mediaDirectory);
+      library = await seedResearch(new ResearchApi(researchUrl), seed, mediaDirectory, { standin, variant });
       const heldVisual = (key, visual) => Boolean(timed?.heldVisuals.has(`${key}:${String(visual.id).split("-").pop()}`));
       placements = await writePlacementLayer(writer, seed, script, library, heldVisual);
       placements.graphics = await writeGraphicLayer(writer, seed, placements.rows);
@@ -937,9 +961,11 @@ export async function main(argv, { afterSeed, viewer: wantViewer = false } = {})
       }
       if (host?.people) placements.comments = await writePeopleAndComments(writer, seed, host.people, placements.rows, clock);
       if (clock) await clock("now");
+      if (variant === "quote-gazette") await placeGazetteVariant(writer, library);
     }
     const report = {
       origin, projectId, revision: writer.revision, commands: writer.commands,
+      ...(variant === "default" ? {} : { quoteVariant: variant }),
       rows: Object.fromEntries(script.created.map((entry) => [entry.key, entry.rowId])),
       deleted: script.deleted.map((entry) => entry.key),
       ...(library ? { research: library, placed: placements.placed, allRows: placements.rows } : {}),
