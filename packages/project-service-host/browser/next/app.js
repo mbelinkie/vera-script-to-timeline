@@ -26,6 +26,7 @@ let pictures;
 // The verified read's request headers, for regions that call the host (Report a problem).
 let requestHeaders;
 let actorId;
+let membershipVersion;
 let commentAccount;
 let sessionGet;
 let openingComment = false;
@@ -36,6 +37,11 @@ let scriptWriter;
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 
+function regionReceipt(project) {
+  return { ...project, pictures, requestHeaders, actorId, membershipVersion,
+    appearanceSettings, countdownSettings, sortTrial, commentAccount, openComment };
+}
+
 async function remount(scriptDocument, restore) {
   if (!savedProject) return;
   const scroller = document.getElementById("next-page-scroller");
@@ -44,7 +50,7 @@ async function remount(scriptDocument, restore) {
   const project = { ...savedProject, head: { ...savedProject.head, document: scriptDocument,
     revision: state.revision, digest: state.digest } };
   try {
-    await runtime.remount({ ...project, pictures, requestHeaders, actorId, appearanceSettings, countdownSettings, sortTrial, commentAccount, openComment });
+    await runtime.remount(regionReceipt(project));
     savedProject = project;
   } catch {
     failProject();
@@ -83,7 +89,7 @@ function openComment(anchor) {
         await runtime.loadStateStyles(next);
         if (!commentAccount.active) throw Error("Access changed");
         savedProject = next;
-        await runtime.mount({...next, pictures, requestHeaders, actorId, appearanceSettings, commentAccount, openComment});
+        await runtime.mount(regionReceipt(next));
       } catch (error) {
         // Restore an ordinary authorized read rather than leaving a half-mounted page.
         location.reload();
@@ -118,12 +124,13 @@ async function start() {
     const sessionRead = readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
     sessionRead.catch(() => {});
     await styles;
-    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion, accountAccess } = await sessionRead;
+    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess } = await sessionRead;
     sessionGet = get;
     await runtime.readRegions(project, get);
     pictures = createCardPictures({ headers: pictureHeaders });
     requestHeaders = { ...pictureHeaders };
     actorId = verifiedActor;
+    membershipVersion = verifiedMembershipVersion;
     commentAccount = createCommentAccountCapability({mode: project.headerContext?.mode, projectId, access: accountAccess, headers: pictureHeaders});
     addEventListener("pagehide", () => commentAccount?.dispose(), {once: true});
     // Only an enrolled local Editor or Producer writes here; account sessions
@@ -159,7 +166,7 @@ async function start() {
       }
     });
     await runtime.loadStateStyles(project);
-    const settled = runtime.mount({ ...project, pictures, requestHeaders, actorId, membershipVersion, appearanceSettings, countdownSettings, sortTrial, commentAccount, openComment });
+    const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
@@ -190,6 +197,7 @@ function failProject() {
   pictures = undefined;
   requestHeaders = undefined;
   actorId = undefined;
+  membershipVersion = undefined;
   commentAccount?.dispose();
   commentAccount = undefined;
   sessionGet = undefined;

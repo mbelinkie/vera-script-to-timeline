@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { mkdir } from "node:fs/promises";
-import { chromium, type Page, type Request } from "playwright";
+import { chromium, type Page, type Request, type Response } from "playwright";
 import { expect, it } from "vitest";
 import { ProjectCommentService } from "@vera/project-documents";
 import type { CommentAnchorV2 } from "@vera/contracts/authoring-v2";
@@ -564,9 +564,17 @@ it("creates selected-word discussions as owner and Viewer, reopens the exact act
         if (pathname === path+"/comments/operations") operations.push({payload:request.postDataJSON(),leased:!!request.headers()["x-vera-write-session"]});
         else otherWrites.push(pathname);
       });
-      await page.goto(address);
+      const isTicket = (response: Response) =>
+        response.ok() && new URL(response.url()).pathname === path + "/collaboration-ticket";
+      await Promise.all([page.waitForResponse(isTicket), page.goto(address)]);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
-      await open(page,token,who==="viewer");
+      // Capture opens one connection. Remounting from Library to Comments
+      // must also reconnect the page's presence subscription.
+      let tickets = 0;
+      await Promise.all([
+        page.waitForResponse(response => isTicket(response) && ++tickets === 2, { timeout: 10_000 }),
+        open(page,token,who==="viewer"),
+      ]);
       expect(operations).toHaveLength(index);
       expect(await page.locator("[data-cmt-panel]").getAttribute("data-cmt-panel")).toBe("new");
       expect(await page.locator("[data-cmt-echo]").innerText()).toBe("“"+token.value+"”");

@@ -319,8 +319,24 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         } finally { await anonymous.close(); }
         assert.deepEqual(await readSaved(), saved, "next never changes the saved document");
         if (loadedChecks.some(check=>check.id==="z58-discussion")) {
-          await accountDiscussionSeed({browser,account,projectId,viewports:VIEWPORTS});
-          assert.deepEqual(await readSaved(),saved,"account discussion actions never change the saved document");
+          await accountDiscussionSeed({ browser, account, projectId, viewports: VIEWPORTS,
+            async orphanSeedThread({ anchor, quotedText }) {
+              assert.deepEqual(await readSaved(), saved, "account discussion actions never change the saved document");
+              // After all measurements, make an independent fixture edit so the
+              // signed-in journey can open a genuinely stale saved discussion.
+              assert.equal(anchor.kind, "text");
+              const row = saved.document.activeDraft.blocks.find(block => block.id === anchor.blockId);
+              const startOffset = row.tokens.find(token => token.id === anchor.startTokenId).startOffset;
+              const endOffset = row.tokens.find(token => token.id === anchor.endTokenId).endOffset;
+              assert.equal(row.text.slice(startOffset, endOffset), quotedText);
+              const edited = await fixtureRequest(page, "/authoring/command", "POST", { document: saved.document,
+                command: { kind: "edit_narration_text", rowId: row.id, startOffset, endOffset,
+                  insertedText: "A chair faced the window,", editId: randomUUID() } });
+              assert.equal(edited.ok, true);
+              await fixtureRequest(page, "/authoring/projects/" + projectId + "/document", "PUT",
+                { expectedRevision: saved.revision, clientMutationId: randomUUID(), document: edited.document });
+            },
+          });
         }
       } finally { await context.close(); }
     } finally { await browser.close(); await server.close(); }

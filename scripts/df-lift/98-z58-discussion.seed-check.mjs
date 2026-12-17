@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { URL } from "node:url";
+import { seedId } from "../seed-design-script.mjs";
 import { selectText } from "./select-text.mjs";
 
 export function unusedWord(saved, threads) {
@@ -35,9 +37,23 @@ export async function readSeedComments(path, request = globalThis.fetch) {
   return response.json();
 }
 
+async function openSavedDiscussion(page, thread, context, group) {
+  assert.ok(thread, "expected seeded discussion");
+  if (group) await page.locator(`[data-cmt-grp="${group}"]`).click();
+  const item = page.locator(`[data-cmt-item="${thread.id}"]`);
+  assert.equal(await item.getAttribute("data-z45-unwired"), null);
+  await item.click();
+  const panel = page.locator(`[data-cmt-panel="${thread.id}"]`);
+  await panel.locator("[data-cmt-echo]").getByText(context).waitFor();
+  for (const message of thread.messages) {
+    await panel.locator("[data-cmt-msgs]").getByText(message.body, { exact: true }).waitFor();
+  }
+  return panel;
+}
+
 // The account journeys run once all reference measurements are finished:
 // comment writes must not alter another owner's seeded badge/count fixture.
-export async function accountDiscussionSeed({browser,account,projectId,viewports}) {
+export async function accountDiscussionSeed({browser,account,projectId,viewports,orphanSeedThread}) {
   const context = await browser.newContext({storageState:account.storageState});
   try {
     const page = await context.newPage();
@@ -59,9 +75,13 @@ export async function accountDiscussionSeed({browser,account,projectId,viewports
       const count = writes.length;
       const button = await selectWord(page,row,token);
       assert.equal(await button.getAttribute("data-z51-unwired"),null);
-      await button.click();
       const draft = page.locator('[data-cmt-panel="new"]');
+      await button.click();
       await draft.waitFor();
+      await page.locator("[data-gear]").click();
+      const settings = page.locator("#highlight-appearance-dialog");
+      assert.equal(await settings.getByRole("heading", { name: "Wall of Text countdown" }).count(), 1);
+      await settings.getByRole("button", { name: "Close", exact: true }).click();
       assert.equal(writes.length,count,"selection opens a draft without posting");
       assert.equal(await draft.locator("[data-cmt-echo]").innerText(),"“"+token.value+"”");
       const note = "Synthetic selected words "+viewport;
@@ -108,6 +128,29 @@ export async function accountDiscussionSeed({browser,account,projectId,viewports
       await page.locator(`[data-cmt-item="${thread.id}"]`).click();
       assert.equal(await page.locator("[data-cmt-resolve]").innerText(),"Resolve");
       assert.deepEqual(await page.evaluate(async()=> (await import("/next/app.js")).currentProject().head),saved);
+      await page.locator("[data-cmt-close]").click();
+      const card = await openSavedDiscussion(page, before.threads.find(t => t.id === seedId("comment-thread", "d2")), "Harbor caretaker");
+      await card.locator("[data-cmt-close]").click();
+      const gap = await openSavedDiscussion(page, before.threads.find(t => t.id === seedId("comment-thread", "d3")), "Start of");
+      await gap.locator("[data-cmt-close]").click();
+    }
+    const orphanId = seedId("comment-thread", "d6");
+    const original = (await read()).threads.find(t => t.id === orphanId);
+    assert.equal(original?.attachment.status, "attached");
+    await orphanSeedThread(original.attachment);
+    for (const size of Object.values(viewports)) {
+      await page.setViewportSize(size);
+      await page.goto(address+"&panel=comments");
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      const before = await read();
+      const orphan = before.threads.find(t => t.id === orphanId);
+      assert.equal(orphan?.attachment.status, "stale");
+      assert.equal(orphan.attachment.quotedText, original.attachment.quotedText);
+      const panel = await openSavedDiscussion(page, orphan, "“"+original.attachment.quotedText+"”", "orph");
+      await panel.locator("[data-cmt-status]").getByText("Orphaned", { exact: true }).waitFor();
+      await panel.locator("[data-cmt-loc]").getByText(/selected words were edited/).waitFor();
+      await panel.locator("[data-cmt-close]").click();
+      assert.deepEqual(await read(), before, "opening the orphan leaves saved comments unchanged");
     }
   } finally {await context.close();}
 }
