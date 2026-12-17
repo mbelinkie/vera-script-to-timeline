@@ -301,8 +301,11 @@ async function structural(next, page, copyId, row, original) {
   // The ▾ menu lists this session's actions, newest first; a pick undoes through it.
   const caret = next.locator("#next-z11-row2 [data-undomenu]");
   assert.equal(await caret.getAttribute("data-z11-unwired"), null);
+  const priorCaret = await caret.elementHandle();
+  assert.equal(await focusedRow(next), row.id);
   await caret.click();
   assert.equal(await caret.getAttribute("aria-expanded"), "true");
+  assert.equal(await caret.evaluate(el => el.ownerDocument.activeElement === el), true);
   const menu = next.locator("#next-z11-row2 [data-undolist][role=menu]");
   assert.equal(await menu.getAttribute("aria-label"), "Recent actions, newest first");
   const entries = ["Undo through — newest first", "1Remove paragraph break", "2Edit narration",
@@ -310,7 +313,14 @@ async function structural(next, page, copyId, row, original) {
   assert.deepEqual(await menu.evaluate(list => [...list.children].map(item => item.textContent)), entries);
   assert.deepEqual(await menu.locator("[role=menuitem]").evaluateAll(items => items.map(item => item.getAttribute("data-z50-steps"))),
     ["1", "2", "3", "4", "5", "6"]);
+  assert.equal(await priorCaret.evaluate(el => el.isConnected), true);
+  await next.keyboard.press("ArrowDown");
+  assert.equal(await menu.locator("[role=menuitem]").first().evaluate(el => el.ownerDocument.activeElement === el), true);
   await next.keyboard.press("Escape");
+  // Closing releases the dirty-narration blur refresh. Verify focus on the
+  // replacement trigger, not just the briefly focused old DOM node.
+  await next.waitForFunction(el => !el.isConnected && document.activeElement?.hasAttribute("data-undomenu"), priorCaret);
+  await priorCaret.dispose();
   assert.equal(await menu.count(), 0);
   assert.equal(await caret.evaluate(el => el.ownerDocument.activeElement === el), true);
   await caret.click();
