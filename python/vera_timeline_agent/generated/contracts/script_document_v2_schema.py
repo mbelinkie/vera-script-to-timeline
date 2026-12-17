@@ -440,6 +440,19 @@ class QuoteBoxV2(TypedDict):
     backgroundPayloadId: EntityId
 
 
+class ResolveClipV2(TypedDict):
+    trackKind: Literal["audio", "video"]
+    trackIndex: int
+    offset: int
+    durationFrames: int
+    sourceStartFrame: NotRequired[int]
+    sourceEndFrame: NotRequired[int]
+    name: NotRequired[str]
+    mediaId: str
+    dormant: NotRequired[bool]
+    framing: NotRequired[str | dict[str, float | bool]]
+
+
 class PlacementDuration(TypedDict):
     numerator: PositiveSafeInteger
     denominator: PositiveSafeInteger
@@ -820,6 +833,13 @@ type SupportingItemPlacement = (
 )
 
 
+class ResolveCutV2(TypedDict):
+    narrationFrames: NotRequired[int]
+    narrationSourceStartFrame: NotRequired[int]
+    clips: list[ResolveClipV2]
+    fulfilsRequest: NotRequired[bool]
+
+
 class StashOriginV2(TypedDict):
     kind: Literal["note", "clip", "row"]
     parentRowId: EntityId | None
@@ -1094,6 +1114,7 @@ class RowAudioSpanIntentV2(TypedDict):
 
 
 class VisualOnlyBlockV2(TypedDict):
+    resolveCut: NotRequired[ResolveCutV2]
     type: Literal["visual_only"]
     id: EntityId
     orderKey: str
@@ -1113,6 +1134,7 @@ class AttachedFootageV2(TypedDict):
 
 
 class NarrationBlockV2(TypedDict):
+    resolveCut: NotRequired[ResolveCutV2]
     type: Literal["narration"]
     id: EntityId
     orderKey: str

@@ -163,6 +163,10 @@ test("all current manifest states resolve through discovered region owners", asy
       // DF-55: the player is opened by activating the real Library clip title (detail in z55-library-trim.test.mjs).
       assert.equal(typeof plan.setup, "function", r.id);
       assert.equal(typeof plan.restore, "function", r.id);
+    } else if (r.id === "s03.dfz-z53-card.cancelled") {
+      // DF-53: a real drag is started and cancelled with Escape (detail in z53-fidelity.test.mjs).
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.deepEqual(plan.query, {}, r.id);
     } else if (r.id.startsWith("s03.dfz-z10.presence.")) {
       assert.equal(typeof plan.setup, "function");
       assert.equal(typeof plan.restore, "function");
@@ -664,6 +668,19 @@ test("Viewer fixture routes only opted-in exact states and authenticates the sav
   assert.deepEqual(cookieEvents, [[{ name: "qa_account", value: "synthetic", url: viewer.origin,
     httpOnly: true, sameSite: "Strict" }], "closed"]);
 
+});
+
+test("held-pointer preview and cancel use real mouse and keyboard, not page scripts", async () => {
+  const { runStep } = await import("../visual-fidelity-capture.mjs");
+  const calls = [];
+  const locator = { nth: () => locator, scrollIntoViewIfNeeded: async () => calls.push("scroll"),
+    boundingBox: async () => ({ x: 10, y: 20, width: 100, height: 80 }) };
+  const page = { locator: selector => { assert.equal(selector, "#card"); return locator; },
+    mouse: { move: async (...args) => calls.push(["move", ...args]), down: async () => calls.push("down"), up: async () => calls.push("up") },
+    keyboard: { press: async key => calls.push(key) } };
+  assert.equal(await runStep(page, { action: "pointer-preview", target: { selector: "#card" }, x: .1, y: .5, dx: 24, dy: 24 }, "design", "1280x800"), "done");
+  assert.equal(await runStep(page, { action: "pointer-cancel" }, "design", "1280x800"), "done");
+  assert.deepEqual(calls, ["scroll", ["move", 20, 60], "down", ["move", 44, 84, { steps: 4 }], "Escape", "up"]);
 });
 
 test("Z11 plans prove exact tuple, actual receipt role, selected panel and both viewport dimensions", async () => {
