@@ -1,4 +1,4 @@
-/* global document, URL, structuredClone */
+/* global document, URL, structuredClone, setTimeout, clearTimeout */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
@@ -224,6 +224,54 @@ export async function fetchRestoreForLostResponse(route, origin) {
   return { status: real.status(), receipt: await real.json() };
 }
 
+// As in the Z50 held-split probe, observe interception itself and finish
+// continuing each intercepted route before removing its handler.
+export async function withHeldHistorySave(editor, documentURL, trigger, inspect, timeoutMs = 10_000) {
+  const held = Promise.withResolvers();
+  const observed = Promise.withResolvers();
+  const handled = new WeakSet();
+  const handlers = [];
+  let timeout, probeFailure;
+  const results = [];
+  const holdSave = route => {
+    if (handled.has(route)) return;
+    handled.add(route);
+    const task = (async () => {
+      if (route.request().method() === "PUT") {
+        observed.resolve();
+        await held.promise;
+      }
+      await route.continue();
+    })();
+    // Record any failure immediately, then surface it in the awaited cleanup
+    // rather than leaking an asynchronous rejection from Playwright's callback.
+    handlers.push(task.then(() => ({ status: "fulfilled" }), reason => ({ status: "rejected", reason })));
+    return handlers.at(-1);
+  };
+  await editor.route(documentURL, holdSave);
+  try {
+    await trigger();
+    await Promise.race([observed.promise, new Promise((_, reject) => {
+      timeout = setTimeout(() => reject(new Error("Z62 document PUT was not intercepted")), timeoutMs);
+    })]);
+    await inspect();
+  } catch (reason) {
+    probeFailure = { reason };
+  } finally {
+    clearTimeout(timeout);
+    held.resolve();
+    // A readback can arrive while the PUT is being continued.
+    while (results.length < handlers.length) {
+      results.push(...await Promise.all(handlers.slice(results.length)));
+    }
+    await editor.unroute(documentURL, holdSave);
+  }
+  const failed = results.find(result => result.status === "rejected");
+  if (probeFailure && failed) throw new AggregateError([probeFailure.reason, failed.reason], "Z62 held-save probe and continuation failed");
+  if (probeFailure) throw probeFailure.reason;
+  if (failed) throw failed.reason;
+}
+
 async function exerciseHistory({ next, page, origin, frame, viewport, evidence }) {
   const initial = disposableHistoryDocument();
   const { projectId: id, title } = initial;
@@ -276,25 +324,13 @@ async function exerciseHistory({ next, page, origin, frame, viewport, evidence }
       (await import("/next/z50-typing.js")).placeCaret(el, 8);
     });
     const documentURL = origin + projectPath + "/document";
-    const held = Promise.withResolvers();
-    const holdSave = async route => {
-      if (route.request().method() === "PUT") await held.promise;
-      await route.continue();
-    };
-    await editor.route(documentURL, holdSave);
-    try {
-      const sent = editor.waitForRequest(req => req.url() === documentURL && req.method() === "PUT", { timeout: 10_000 });
-      await editor.keyboard.insertText(" later");
-      await sent;
+    await withHeldHistorySave(editor, documentURL, () => editor.keyboard.insertText(" later"), async () => {
       await editor.locator(selector + '[data-z62-history="stale"]').waitFor();
       assert.equal(await root.locator("[data-r32cp-save]").isEnabled(), false);
       assert.equal(await card.locator("[data-r32cp-compare]").isEnabled(), false);
       assert.equal(await prose.evaluate(el => document.activeElement === el), true, "History retains the typing focus while saving");
       assert.deepEqual(await fixtureRequest(page, projectPath + "/document"), original, "the held PUT has not committed");
-    } finally {
-      held.resolve();
-      await editor.unroute(documentURL, holdSave);
-    }
+    });
     await editor.evaluate(async () => { globalThis.z62TestEdits = (await import("/next/app.js")).currentEdits; });
     await editor.waitForFunction(rowId => {
       const state = globalThis.z62TestEdits();

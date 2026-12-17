@@ -1,4 +1,4 @@
-/* global URL */
+/* global URL, setImmediate */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
@@ -6,7 +6,7 @@ import { loadFidelityInputs, VIEWPORTS } from "../visual-fidelity.mjs";
 import { discoverStateHooks, resolveState, selectPairs } from "./measure-region.mjs";
 import { loadSeedChecks } from "./seed-dispatch.mjs";
 import { historyRegionId, historySelector, darkSelectors } from "./z62-history.measure-state.mjs";
-import { checkpointOracle, historyOracle, fetchRestoreForLostResponse } from "./97-z62-history.seed-check.mjs";
+import { checkpointOracle, historyOracle, fetchRestoreForLostResponse, withHeldHistorySave } from "./97-z62-history.seed-check.mjs";
 
 test("Z62 owns the complete locked History region and the exact selected measure plan", async () => {
   const inputs = await loadFidelityInputs();
@@ -193,4 +193,79 @@ test("independent checkpoint oracle validates time then UUID across exclusive pa
   await assert.rejects(oracle({ ...first, checkpoints: [...first.checkpoints].reverse() }, last));
   await assert.rejects(oracle({ ...first, nextBeforeCheckpointId: ordered[0].checkpointId }, last));
   await assert.rejects(oracle(first, { ...last, projectId: "foreign" }));
+});
+
+// Model the CI route takeover and duplicate delivery without Chromium timing.
+function heldSavePage({ duplicate = false, publishRequest = true, continueError = null } = {}) {
+  let handler, pending, requestSeen, handled = false, failure;
+  const calls = [];
+  const documentURL = "http://localhost:12345/authoring/projects/p/document";
+  const request = { url: () => documentURL, method: () => "PUT" };
+  const route = { request: () => request, continue: async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    if (handled) throw new Error("route.continue: Route is already handled!");
+    if (continueError) throw continueError;
+    handled = true;
+    calls.push("continue");
+  } };
+  const editor = {
+    route: async (url, fn) => { assert.equal(url, documentURL); handler = fn; },
+    waitForRequest: () => new Promise((resolve, reject) => {
+      if (publishRequest) requestSeen = resolve;
+      else setImmediate(() => reject(new Error("request event not published while held")));
+    }),
+    unroute: async (url, fn) => {
+      assert.equal(url, documentURL);
+      assert.equal(fn, handler);
+      calls.push("unroute");
+      if (pending && !handled) handled = true;
+    },
+  };
+  return {
+    editor, documentURL, calls,
+    trigger: async () => {
+      calls.push("type");
+      const tasks = [handler(route)];
+      if (duplicate) tasks.push(handler(route));
+      pending = Promise.all(tasks).catch(error => { failure = error; });
+      requestSeen?.(request);
+    },
+    inspect: async () => {
+      assert.equal(handled, false, "the actual save remains held during assertions");
+      calls.push("inspect");
+    },
+    finished: async () => { await pending; return failure; },
+  };
+}
+
+test("held History save drains its continuation before removing the route", async () => {
+  const s = heldSavePage();
+  await withHeldHistorySave(s.editor, s.documentURL, s.trigger, s.inspect);
+  assert.equal(await s.finished(), undefined);
+  assert.deepEqual(s.calls, ["type", "inspect", "continue", "unroute"]);
+});
+
+test("held History save observes interception without a separate request event and handles duplicates once", async () => {
+  const s = heldSavePage({ publishRequest: false, duplicate: true });
+  await withHeldHistorySave(s.editor, s.documentURL, s.trigger, s.inspect);
+  assert.equal(await s.finished(), undefined);
+  assert.deepEqual(s.calls, ["type", "inspect", "continue", "unroute"]);
+});
+
+test("held History save releases and drains even when a held-state assertion fails", async () => {
+  const s = heldSavePage();
+  const error = new Error("stale state assertion failed");
+  await assert.rejects(withHeldHistorySave(s.editor, s.documentURL, s.trigger, async () => {
+    await s.inspect();
+    throw error;
+  }), error);
+  assert.equal(await s.finished(), undefined);
+  assert.deepEqual(s.calls, ["type", "inspect", "continue", "unroute"]);
+});
+
+test("held History save surfaces a continuation failure", async () => {
+  const error = new Error("continuation failed");
+  const s = heldSavePage({ continueError: error });
+  await assert.rejects(withHeldHistorySave(s.editor, s.documentURL, s.trigger, s.inspect), error);
+  assert.ok(s.calls.includes("unroute"));
 });
