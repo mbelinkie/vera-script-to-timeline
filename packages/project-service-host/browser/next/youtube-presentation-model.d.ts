@@ -28,3 +28,7 @@ export function matchesPresentationProjection(head: Head, card: Card, projection
 export function toggleBody(projectId: string, head: Head, card: Card, projection: YouTubePresentationProjection | null,
   enabled: boolean, clientMutationId: string): Omit<ReadBody, "rowId" | "payloadId" | "action"> &
   { clientMutationId: string; command: YouTubePresentationCommandV2 } | null;
+
+export function setAuthoredBody(projectId: string, head: Head, card: Card, projection: YouTubePresentationProjection | null,
+  frames: YouTubePresentationV2["frames"], groups: YouTubePresentationV2["groups"], clientMutationId: string):
+  Omit<ReadBody, "rowId" | "payloadId" | "action"> & { clientMutationId: string; command: YouTubePresentationCommandV2 } | null;

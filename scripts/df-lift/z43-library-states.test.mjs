@@ -138,8 +138,8 @@ test("ordered Library region reads share one catalog and respect actual sidebar 
   assert.equal(Object.hasOwn(result, "libraryStatus"), false);
   assert.ok(!calls.some(([path]) => path.includes("/quotes")), "no status read without its owner");
   // Hidden tabs (#1394): an editor on Stash or Comments does not request the full catalog;
-  // Z11's count-only read supplies the badge. A viewer has no such tabs, so the Library is
-  // what is showing and it reads the catalog once, in order.
+  // Z11's count-only read supplies the badge. Viewer ignores Stash but can open Comments,
+  // so only the actual visible Library reads the full catalog.
   for (const selected of ["stash", "comments"]) {
     ({ result, calls } = await read(empty, { selected, role: "editor" }));
     assert.deepEqual(calls.map(([path]) => path).filter(path => path.includes("/research/")), [],
@@ -148,8 +148,12 @@ test("ordered Library region reads share one catalog and respect actual sidebar 
     assert.equal(Object.hasOwn(result, "libraryStatus"), false);
     ({ result, calls } = await read(empty, { selected, role: "viewer" }));
     assert.deepEqual(calls.map(([path]) => path).filter(path => path.includes("/research/")),
-      [research, research + "/" + r + "/clips", research + "/" + r + "/quotes"]);
-    assert.equal(result.libraryStatus, "empty");
+      selected === "stash" ? [research, research + "/" + r + "/clips", research + "/" + r + "/quotes"] : []);
+    if (selected === "stash") assert.equal(result.libraryStatus, "empty");
+    else {
+      assert.equal(Object.hasOwn(result, "libraryFootage"), false);
+      assert.equal(Object.hasOwn(result, "libraryStatus"), false);
+    }
   }
   // A visible Library (default tab) still reads the full catalog once, in order.
   ({ result, calls } = await read(empty, { selected: null }));

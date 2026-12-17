@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import {
-  buildOutboundReviewCards,
+  buildOutboundReviewCards, flagNewerScriptRows,
   type OutboundReviewInput,
 } from "../src/outbound-review-cards.js";
 
@@ -81,6 +81,45 @@ describe("outbound review — complete saved #137 examples", () => {
     ["CR-O", combined],
   ] as const;
   const root = new URL("../../../tests/data/review_scenarios/", import.meta.url);
+  it("O03 offers Update row only for a new edit since opening", () => {
+    const input = fixture("O03");
+    const opened = structuredClone(input);
+    const latest = JSON.parse(readFileSync(new URL("O03/latest-script.json", root), "utf8")) as OutboundReviewInput["currentDocument"];
+    expect(buildOutboundReviewCards(input, latest)).toEqual({
+      cards: [{
+        ...card(["r15"], "row-edited"), newerRows: ["r15"],
+        badge: "Newer script version available", action: "Update row",
+      }],
+      counts: { selected: 1, skipped: 0, blocked: 0 },
+    });
+    expect(buildOutboundReviewCards(input, opened.currentDocument)).toEqual(buildOutboundReviewCards(input));
+    expect(input).toEqual(opened);
+    expect(() => buildOutboundReviewCards(input, { ...latest, id: "different" })).toThrow(/another project/);
+  });
+
+  it("refreshes an already selected review without resetting skips or block reasons", () => {
+    const cards = [
+      { id: "a", rows: ["r1"], disposition: "skipped" },
+      { id: "b", rows: ["r2"], disposition: "blocked", blockedReason: "offline" },
+    ];
+    const opened = doc("r1", "r2");
+    const latest = structuredClone(opened);
+    latest.activeDraft.blocks[0]!.text = "New wording";
+    const marked = flagNewerScriptRows(cards, opened, latest);
+    expect(marked[0]).toMatchObject({ ...cards[0], action: "Update row", newerRows: ["r1"] });
+    expect(marked[1]).toEqual(cards[1]);
+    expect(flagNewerScriptRows(marked, latest, latest)).toEqual(cards);
+    expect(marked[0]?.badge).toBe("Newer script version available");
+    expect(cards[0]).not.toHaveProperty("action");
+  });
+
+  it("keeps the badge on the affected music owner across a multi-card review", () => {
+    const input = fixture("O09");
+    const latest = { ...input.currentDocument, rowAudioSpans: [{ startRowId: "r19", endRowId: "r22" }] };
+    const { cards } = buildOutboundReviewCards(input, latest);
+    expect(cards.filter(c => c.badge).map(c => c.newerRows)).toEqual([["r19"]]);
+  });
+
   it("covers every live outbound fixture exactly once", () => {
     const index = JSON.parse(readFileSync(new URL("index.json", root), "utf8")) as { live: string[] };
     expect(examples.map(([id]) => id)).toEqual(
@@ -114,6 +153,23 @@ describe("outbound review structural and row-local cards", () => {
     expect(buildOutboundReviewCards(synthetic(["r1"], ["r1"]))).toEqual({
       cards: [], counts: { selected: 0, skipped: 0, blocked: 0 },
     });
+  });
+
+  it("reads reconciled clips without source ranges and keeps music separate", () => {
+    const voice = { ...event("voice", "r1", 0), kind: "narration", sourceRange: null };
+    const clip = {
+      ...event("cut", "r1", 0), kind: "resolve_clip", sourceRange: null,
+      resolveClip: { mediaId: "still", offset: 0, framing: { ZoomX: 1 } },
+    };
+    const bed = { ...clip, eventId: "bed", trackRole: "music", resolveClip: { mediaId: "song", offset: 1 } };
+    const compare = (picture = clip, music = bed) => buildOutboundReviewCards(
+      synthetic(["r1"], ["r1"], [voice, clip, bed], [voice, picture, music]),
+    ).cards;
+    expect(compare()).toEqual([]);
+    expect(compare({ ...clip, resolveClip: { ...clip.resolveClip, framing: { ZoomX: 2 } } }))
+      .toEqual([card(["r1"], "row-edited")]);
+    expect(compare(clip, { ...bed, resolveClip: { ...bed.resolveClip, offset: 3 } }))
+      .toEqual([card(["r1"], "music")]);
   });
 
   it("ignores absolute ripple and event ordering but detects a relative clip move", () => {
@@ -158,7 +214,83 @@ function bed(startFrame: number, endFrame: number, requestedEndFrame = endFrame)
   };
 }
 
+function newBed(id: string, owner: string, endRowId: string, start: number, end: number) {
+  const original = bed(start, end);
+  return {
+    ...original,
+    eventId: id,
+    provenance: { ...original.provenance, blockId: owner, sourceId: "music-source" },
+    music: { ...original.music, startRowId: owner, endRowId },
+  };
+}
+
 describe("outbound music, markers and presentation", () => {
+  it("groups a new row and its newly added music bed into one selected card", () => {
+    const baseline = [event("a", "r1", 0), event("b", "r2", 10)];
+    const current = [
+      baseline[0]!, event("n", "rNew", 10), event("b", "r2", 20),
+      newBed("new-bed", "rNew", "r2", 10, 30),
+    ];
+    const input = synthetic(["r1", "r2"], ["r1", "rNew", "r2"], baseline, current);
+    const original = structuredClone(input);
+    const expected = {
+      cards: [card(["rNew"], "music", "rows-added")],
+      counts: { selected: 1, skipped: 0, blocked: 0 },
+    };
+    expect(buildOutboundReviewCards(input)).toEqual(expected);
+    expect(input).toEqual(original);
+    expect(buildOutboundReviewCards(input)).toEqual(expected);
+  });
+
+  it("keeps adjacent new rows and multiple beds in one card", () => {
+    const baseline = [event("a", "r1", 0)];
+    const current = [
+      ...baseline, event("b", "new1", 10), event("c", "new2", 20),
+      newBed("bed-a", "new1", "new2", 10, 30),
+      newBed("bed-b", "new2", "new2", 20, 30),
+      newBed("bed-c", "new1", "new1", 10, 20),
+    ];
+    expect(buildOutboundReviewCards(synthetic(["r1"], ["r1", "new1", "new2"], baseline, current)))
+      .toEqual({
+        cards: [card(["new1", "new2"], "music", "rows-added")],
+        counts: { selected: 1, skipped: 0, blocked: 0 },
+      });
+  });
+
+  it("keeps an existing bed moved to a new row on its baseline owner", () => {
+    const baseline = [event("a", "r1", 0), event("b", "r2", 10), bed(0, 20)];
+    const current = [
+      baseline[0]!, event("n", "rNew", 10), event("b", "r2", 20),
+      newBed("bed", "rNew", "r2", 10, 30),
+    ];
+    expect(buildOutboundReviewCards(synthetic(["r1", "r2"], ["r1", "rNew", "r2"], baseline, current)))
+      .toEqual({
+        cards: [card(["r1"], "music"), card(["rNew"], "rows-added")],
+        counts: { selected: 2, skipped: 0, blocked: 0 },
+      });
+  });
+
+  it("rejects a music owner absent from both snapshots", () => {
+    const baseline = [event("a", "r1", 0)];
+    expect(() => buildOutboundReviewCards(synthetic(["r1"], ["r1"], baseline, [
+      ...baseline, newBed("orphan-bed", "missing", "r1", 0, 10),
+    ]))).toThrow("Music review owner is absent from both snapshots: missing");
+  });
+
+  it("keeps separated additions separate and does not require a nonmusic event on the owner", () => {
+    const baseline = [event("a", "r1", 0)];
+    const current = [
+      event("a", "r1", 10),
+      newBed("bed-a", "new1", "new2", 0, 30),
+      newBed("bed-b", "new2", "new2", 20, 30),
+    ];
+    expect(buildOutboundReviewCards(synthetic(["r1"], ["new1", "r1", "new2"], baseline, current)))
+      .toEqual({
+        cards: [card(["new1"], "music", "rows-added"), card(["new2"], "music", "rows-added")],
+        counts: { selected: 2, skipped: 0, blocked: 0 },
+      });
+  });
+
   it("ignores a filled bed's ripple but detects explicit duration and local offset changes", () => {
     const rows = ["r1", "r2"];
     const baseline = [event("a", "r1", 10), event("b", "r2", 30), bed(12, 40)];

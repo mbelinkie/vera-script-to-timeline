@@ -104,7 +104,20 @@ function clipRequest(seed, entry) {
 }
 
 /** Create the Research project, its members, and the Library: 10 clips, 4 quotes, 26 stills. */
-export async function seedResearch(api, seed, mediaDirectory) {
+export const QUOTE_VARIANTS = Object.freeze(["default", "quote-gazette", "library-unavailable"]);
+export function quotePictureFixtures(seed) {
+  const sources = new Map();
+  for (const quote of seed.library.quotes) {
+    if (!quote.img) continue;
+    const file = quote.img === "q30art" ? "quotes/q30art.png" : "footage/" + quote.img + ".png";
+    if (sources.has(quote.art) && sources.get(quote.art) !== file) throw Error("Conflicting quote picture fixtures");
+    sources.set(quote.art, file);
+  }
+  return sources;
+}
+
+export async function seedResearch(api, seed, mediaDirectory, { standin, variant = "default" } = {}) {
+  if (!QUOTE_VARIANTS.includes(variant) || (variant !== "default" && !standin)) throw Error("Invalid isolated quote seed variant");
   for (const [key, person] of Object.entries(PEOPLE)) {
     await api.call(key, "/api/session/register", { body: { displayName: person.name, handle: person.handle } });
   }
@@ -138,10 +151,20 @@ export async function seedResearch(api, seed, mediaDirectory) {
       sources[quote.art] = await api.call(person, `${base}/sources`, { body: { ...source, idempotencyKey: `df03:${quote.art}` } });
     }
     const content = { text: quote.text, ...(quote.who ? { speaker: quote.who } : {}),
-      ...(quote.role ? { speakerTitle: quote.role } : {}), ...(quote.loc ? { location: quote.loc } : {}) };
+      ...(quote.role ? { speakerTitle: quote.role } : {}), ...(quote.loc ? { location: quote.loc } : {}),
+      // r36 q30CiteParts puts the interview type and date after the empty italic span.
+      ...(quote.cite === "interview" && quote.author && quote.date
+        ? { citationOverride: quote.author + ". Personal interview. " + quote.date + "." } : {}) };
     const item = await api.call(person, `${base}/items`, { body: {
       kind: "quote", sourceId: sources[quote.art].id, idempotencyKey: `df03:${quote.id}`, content } });
     quotes[quote.id] = { id: item.id, version: item.version, sourceId: sources[quote.art].id };
+  }
+
+  // Extracted images are fixtures only; never attach them to external Research.
+  // Keep the same catalog items and source identities.
+  if (standin) for (const [key, file] of quotePictureFixtures(seed)) {
+    standin.keepQuotePicture(project.id, sources[key].id,
+      await readFile(path.join(mediaDirectory, file)), variant === "library-unavailable");
   }
 
   const stills = {};
