@@ -197,7 +197,7 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
     }
     if (plan.verify) {
-      const page = { evaluate: async () => r.id.startsWith("s03.dfz-z11-header-row2.") ? "producer" : { head: { document: { rowAudioSpans: [] } } },
+      const page = { evaluate: async () => r.id.startsWith("s03.dfz-z11-header-row2.") ? { role: "producer", mode: "local" } : { head: { document: { rowAudioSpans: [] } } },
         locator: () => ({ count: async () => 1, getAttribute: async () => "wrong", textContent: async () => "wrong", allTextContents: async () => ["wrong"],
           evaluate: async () => ({ card: null }), waitFor: async () => {}, locator: () => ({ innerText: async () => "wrong" }) }) };
       await assert.rejects(plan.verify({ page, viewport: sizes[0] }), r.id.startsWith("s03.dfz-z32-")
@@ -693,9 +693,9 @@ test("Z11 plans prove exact tuple, actual receipt role, selected panel and both 
   const { regions } = await loadFidelityInputs();
   const prefix = "s03.dfz-z11-header-row2.";
   const regionFor = state => regions.regions.find(r => r.id === prefix + state);
-  const fakePage = ({ role = "producer", state = "role-producer", viewport = sizes[0],
+  const fakePage = ({ role = "producer", mode = role === "viewer" ? "account" : "local", state = "role-producer", viewport = sizes[0],
     query = "", selected = "library", width = VIEWPORTS[viewport].width, count = 1, mounted = selected } = {}) => ({
-    evaluate: async () => role,
+    evaluate: async () => ({ role, mode }),
     viewportSize: () => ({ width, height: VIEWPORTS[viewport].height }),
     url: () => "http://localhost/next/?project=seed" + query,
     locator: selector => ({

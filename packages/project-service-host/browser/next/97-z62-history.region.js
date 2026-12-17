@@ -10,14 +10,10 @@ export function mountZ62(ctx, load = () => import("./z62-history.js")) {
   }
   owners.add(frame);
   const controller = new AbortController();
-  const current = () => {
-    const state = ctx.edits?.state();
-    return !controller.signal.aborted && ctx.savedProject === saved &&
-      ctx.params.get("project") === saved.project.projectId && requestedFloat(ctx.params) === "history" &&
-      (!state || (state.revision === saved.head.revision && state.digest === saved.head.digest &&
-        state.document?.projectId === saved.project.projectId &&
-        state.document?.id === saved.head.document?.id));
-  };
+  // Ownership is the mounted receipt, not the writer's evolving saved head.
+  // The lazy panel independently pins each read and action to an acknowledged basis.
+  const current = () => !controller.signal.aborted && ctx.savedProject === saved &&
+    ctx.params.get("project") === saved.project.projectId && requestedFloat(ctx.params) === "history";
   // The runtime takes cleanup and resize registrations only during this call,
   // so claim both now and hand the lazy module a view that fills them later.
   const cleanups = [];

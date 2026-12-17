@@ -277,19 +277,22 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
       wordNodes.set(word.id, node);
     }
     for (const [kind, lane, items] of [["camera", camera, state.holds], ["highlight", highlights, state.highlights]]) {
-      const packed = layoutLane(items, state.use, kind === "highlight" && !!callbacks.onHighlightEdge);
+      const packed = layoutLane(items, state.use);
       const count = Math.max(1, ...packed.map(item => item.row + 1));
       lane.style.height = px(count * 28);
       lane.dataset.kind = kind;
       if (!packed.length) {
-        lane.append(make("span", "empty", `No ${kind === "camera" ? "camera frames" : "highlights"} in use range`));
+        lane.append(make("span", "empty", `No ${kind === "camera" ? "camera frames" : "highlights"}`));
       }
-      for (const { item, startSeconds, endSeconds, row, retained } of packed) {
+      for (const { item, status, startSeconds, endSeconds, row } of packed) {
         const node = button("item", item.label ?? kindLabel(kind));
         node.dataset.itemId = item.id;
-        node.title = (item.label ?? kindLabel(kind)) + (retained ? " · Outside use range" : "");
-        node.classList.toggle("is-retained", !!retained);
+        node.dataset.trimStatus = status;
+        node.title = (item.label ?? kindLabel(kind)) + (status === "active" ? "" :
+          status === "inactive" ? " · Inactive" : " · Shortened by trim");
+        node.classList.toggle("is-retained", kind === "highlight" && !!item.edges && status === "inactive");
         node.setAttribute("aria-label", node.title);
+        if (startSeconds === endSeconds) node.classList.add("is-point");
         node.style.top = px(row * 28);
         place(node, startSeconds, endSeconds);
         lane.append(node);
@@ -429,8 +432,7 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
       const node = event.target.closest("button[data-item-id]");
       const items = kind === "camera" ? state?.holds : state?.highlights;
       if (node && lane.contains(node) && state?.editable &&
-          items.some(item => item.id === node.dataset.itemId && ((kind === "highlight" && item.edges && callbacks.onHighlightEdge) ||
-            (item.startSeconds < state.use.endSeconds && item.endSeconds > state.use.startSeconds)))) {
+          items.some(item => item.id === node.dataset.itemId)) {
         closeMenu();
         clearMode();
         callbacks.onSelect({ kind, id: node.dataset.itemId });
