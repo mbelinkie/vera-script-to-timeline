@@ -67,18 +67,10 @@ export const stateHook = {
     const kind = kinds[region.state] ?? "all";
     const template = "z40-library-controls-" + (kind === "all" ? "default" : kind);
     const loaded = async page => {
-      // Z42's authorized quote read settles after the frame is ready. On a
-      // loaded CI runner the read can settle "unavailable" once, which drops
-      // "4 quotes" from the count line; reload and read again (up to twice).
-      const list = page.locator('#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])');
-      if (!list.waitFor) return;
-      for (let attempt = 0; ; attempt += 1) {
-        await list.waitFor({ state: "attached", timeout: 30_000 });
-        if (attempt >= 2 || typeof list.getAttribute !== "function" || typeof page.reload !== "function" ||
-          await list.getAttribute("data-z42-state") === "available") return;
-        await page.reload();
-        await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
-      }
+      // The product now retries transient catalog failures before settling.
+      // Never reload here: verify runs after the Show kind has been selected.
+      await page.locator('#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])')
+        .waitFor({ state: "attached", timeout: 30_000 });
     };
     const verify = async args => {
       await loaded(args.page);

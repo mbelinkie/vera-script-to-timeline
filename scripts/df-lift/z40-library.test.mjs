@@ -6,16 +6,23 @@ import * as quotes from "../../packages/project-service-host/browser/next/z40-li
 import * as footage from "../../packages/project-service-host/browser/next/z40-library-footage-list.generated.js";
 import { renderLibraryControls, renderLibraryHeader, renderLibraryList } from "../../packages/project-service-host/browser/next/z40-library-controls.js";
 import { controlTemplates, mountLibrary, shouldMountLibrary } from "../../packages/project-service-host/browser/next/z40-library.js";
+import { mountLibraryQuotes } from "../../packages/project-service-host/browser/next/z42-quotes.js";
 import { stateHook } from "./z40-library.measure-state.mjs";
 
 const walk = node => node.children ? [node, ...node.children.flatMap(walk)] : [];
 const content = node => node.text ?? node.children.map(content).join("");
-const matches = (node, selector) => selector.startsWith("[")
-  ? Object.hasOwn(node.attrs, selector.slice(1, -1)) : node.tag === selector;
+const matches = (node, selector) => {
+  if (!selector.startsWith("[")) return node.tag === selector;
+  const [key, value] = selector.slice(1, -1).split("=");
+  return Object.hasOwn(node.attrs, key) && (value === undefined || node.attrs[key] === value.slice(1, -1));
+};
 const document = {
   createTextNode: text => ({ text }),
   createElementNS: (_, tag) => ({
-    tag, attrs: {}, children: [],
+    tag, attrs: {}, children: [], listeners: new Map(),
+    addEventListener(key, fn) { this.listeners.set(key, fn); },
+    focus() {},
+    closest(selector) { return selector.split(", ").includes(this.tag) ? this : null; },
     setAttribute(key, value) { this.attrs[key] = value; },
     getAttribute(key) { return this.attrs[key] ?? null; },
     hasAttribute(key) { return Object.hasOwn(this.attrs, key); },
@@ -191,7 +198,7 @@ test("Z40 counts only authorized listed footage and distinguishes unreadable fro
   for (const state of ["loading", "unavailable"]) {
     quoteList.setAttribute("data-z42-state", state);
     apply();
-    assert.equal(count(), "1 clips · 1 used in the script. Click a clip to preview it.");
+    assert.equal(count(), state === "loading" ? "1 clips · 1 used in the script. Click a clip to preview it." : "Library count unavailable");
     assert.equal(quoteList.hasAttribute("data-z40-hidden"), true);
   }
   quoteList.setAttribute("data-z42-state", "available");
@@ -328,17 +335,185 @@ test("only proven Library-wide empty hides filter chrome and both retained slots
   }
 });
 
-test("Z40 filter capture reloads once when the quote read settles unavailable", async () => {
-  const plan = stateHook.plan({ id: "s03.dfz-z40-filters.quote-select", state: "s03.quote-select",
-    app: { selector: "#next-side-panel [data-df-lift=\"z40-library-controls\"]" } });
-  const states = ["unavailable", "available"], steps = [];
-  const page = {
-    locator: selector => ({
-      waitFor: async () => steps.push("wait " + (selector.includes("next-frame") ? "frame" : "quotes")),
-      getAttribute: async () => states.shift(),
-    }),
-    reload: async () => steps.push("reload"),
-  };
-  await assert.rejects(plan.verify({ page }));
-  assert.deepEqual(steps, ["wait quotes", "reload", "wait frame", "wait quotes"]);
+test("Z40 filter capture waits for product settlement without reloading or resetting Show", async () => {
+  const selector = "#next-side-panel [data-fp-count]";
+  const settled = '#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])';
+  const plan = stateHook.plan({ id: "s03.dfz-z40-filters.library-quotes", state: "s03.library-quotes",
+    app: { selector } });
+  for (const state of ["available", "unavailable"]) {
+    let kind = "all", variant = "1280x800";
+    const steps = [];
+    const page = {
+      locator: target => ({
+        async waitFor(options) {
+          assert.equal(target, settled);
+          assert.deepEqual(options, { state: "attached", timeout: 30_000 });
+          steps.push("settled " + state);
+        },
+        async click() {
+          kind = target.includes('="quotes"') ? "quotes" : "all";
+          steps.push("select " + kind);
+        },
+        async count() { assert.equal(target, selector); return 1; },
+        async getAttribute(key) {
+          if (key === "data-z42-state") return state;
+          assert.equal(target, selector);
+          return key === "data-df-lift" ? "z40-library-controls-" + kind : variant;
+        },
+      }),
+      async reload() { assert.fail("capture must not reload after product settlement"); },
+    };
+    await plan.setup({ page });
+    await plan.verify({ page, viewport: "1280x800" });
+    assert.equal(kind, "quotes");
+    variant = "1024x768";
+    await assert.rejects(plan.verify({ page, viewport: "1280x800" }), /wrong seeded state\/template or viewport/u);
+    await plan.restore({ page });
+    assert.deepEqual(steps, ["settled " + state, "select quotes", "settled " + state,
+      "settled " + state, "select all"]);
+  }
+});
+
+// Real authorized reader and mounted Z40/Z42 owners; only transport and DOM
+// are substituted. Deliver observer notifications at explicit checkpoints.
+function mountedCatalog(statuses) {
+  const id = n => n.toString(16).padStart(8, "0") + "-1111-4111-8111-111111111111";
+  const timeline = id(1), research = id(2), first = id(3), second = id(4), source = id(5);
+  const base = "/authoring/research/" + timeline + "/projects";
+  const page = base + "/" + research + "/quotes?offset=0";
+  const quote = { researchProjectId: research, itemId: first, sourceId: source, itemVersion: 1,
+    text: "saved words", sourceTitle: "Source", speakerName: "Speaker" };
+  const panel = document.createElementNS("", "aside"), slots = new Map([["sidePanel", panel]]);
+  const cleanup = [], resizes = [], calls = [];
+  let apply, viewport = "1280x800", releaseFirst;
+  const firstPage = new Promise(resolve => { releaseFirst = resolve; });
+  const savedProject = { project: { projectId: timeline }, head: { projectId: timeline,
+    document: { projectId: timeline, activeDraft: { blocks: [] }, stash: [] } },
+    headerContext: { mode: "local", role: "producer" },
+    libraryFootage: { status: "available", cards: [
+      { clipId: "actual", title: "Harbor", transcript: "", loggedAt: null, scriptCount: 1 },
+    ] }, libraryStatus: "empty" };
+  const ctx = { document: { ...document, defaultView: {
+    MutationObserver: class {
+      constructor(callback) { apply = callback; }
+      observe() {}
+      disconnect() {}
+    },
+    localStorage: { getItem: () => "a".repeat(64) },
+    async fetch(path, options) {
+      calls.push(path);
+      assert.equal(options.method, "GET");
+      if (path === "/authoring/account") return { ok: false, status: 404, json: async () => ({ mode: "local" }) };
+      assert.equal(options.headers["X-VERA-Session"], "a".repeat(64));
+      if (path === base) return { ok: true, json: async () => ({ projects: [{ id: research }] }) };
+      if (path === page) {
+        const status = statuses.shift();
+        releaseFirst();
+        if (status === 200) return { ok: true, json: async () => ({ quotes: [quote, { ...quote, itemId: second }], nextOffset: null }) };
+        assert.ok(status, "unexpected extra attempt");
+        return { ok: false, status };
+      }
+      assert.match(path, /\/thumbnail\?version=1$/u);
+      return { status: 503 };
+    },
+  } }, slots, savedProject, params: new URLSearchParams({ project: timeline }),
+    viewport: () => viewport, requireSlot: name => slots.get(name),
+    defer: fn => cleanup.push(fn), onResize: fn => resizes.push(fn) };
+  function mount() {
+    mountLibrary(ctx);
+    const clip = document.createElementNS("", "article");
+    clip.setAttribute("data-z41-card", "actual");
+    slots.get("libraryFootage").append(clip);
+    const list = slots.get("libraryQuotes");
+    let settle;
+    const settled = new Promise(resolve => { settle = resolve; });
+    const setAttribute = list.setAttribute;
+    list.setAttribute = function(key, value) {
+      setAttribute.call(this, key, value);
+      if (key === "data-z42-state" && value !== "loading") settle(value);
+    };
+    const pending = mountLibraryQuotes(ctx);
+    apply();
+    return { list, pending, settled };
+  }
+  return { mount, calls, firstPage, page, base, ids: [first, second], panel,
+    update: () => apply(), count: () => panel.querySelector("[data-fp-count]").textContent,
+    resize() { viewport = "1024x768"; resizes.forEach(fn => fn()); },
+    select(kind) {
+      const target = panel.querySelector('[data-q30kind="' + kind + '"]');
+      let owner = target;
+      while (owner && !owner.listeners.has("click")) owner = owner.parentElement;
+      assert.ok(owner, "controls listener");
+      owner.listeners.get("click")({ target });
+    },
+    dispose() { cleanup.splice(0).reverse().forEach(fn => fn()); resizes.length = 0; } };
+}
+
+const clipCount = "1 clips · 1 used in the script. Click a clip to preview it.";
+
+test("Z40 real catalog recovery stays loading and publishes the full count without reload", async () => {
+  const f = mountedCatalog([503, 200]);
+  const { list, pending } = f.mount();
+  await f.firstPage;
+  f.update();
+  assert.equal(list.getAttribute("data-z42-state"), "loading");
+  assert.equal(f.count(), clipCount);
+  assert.deepEqual(list.querySelectorAll("[data-z42-card]"), []);
+  await pending;
+  f.update();
+  assert.equal(list.getAttribute("data-z42-state"), "available");
+  const nodes = list.querySelectorAll("[data-z42-card]");
+  assert.deepEqual(nodes.map(n => n.getAttribute("data-z42-card")), f.ids);
+  assert.equal(f.count(), "2 quotes · " + clipCount);
+  const attempt = ["/authoring/account", f.base, f.page];
+  assert.deepEqual(f.calls.slice(0, 6), [...attempt, ...attempt]);
+  assert.equal(f.calls.length, 8, "optional picture failures do not restart the catalog");
+  f.resize();
+  assert.equal(f.count(), "2 quotes · " + clipCount);
+  assert.deepEqual(list.querySelectorAll("[data-z42-card]"), nodes);
+  assert.equal(f.calls.length, 8);
+  f.dispose();
+});
+
+test("Z40 real catalog terminal failure is explicit, preserving footage and filter semantics", async () => {
+  for (const [statuses, attempts] of [[[503, 503], 2], [[401], 1], [[403], 1]]) {
+    const f = mountedCatalog(statuses);
+    const { list, pending } = f.mount();
+    await pending;
+    f.update();
+    assert.equal(list.getAttribute("data-z42-state"), "unavailable");
+    assert.deepEqual(list.querySelectorAll("[data-z42-card]"), []);
+    assert.equal(f.count(), "Library count unavailable");
+    assert.equal(f.panel.querySelector("[data-fp-count]").parentElement.hasAttribute("data-z40-hidden"), false);
+    f.select("quotes");
+    assert.equal(f.count(), "Quotes unavailable");
+    f.select("footage");
+    assert.equal(f.count(), clipCount);
+    f.select("all");
+    f.resize();
+    assert.equal(f.count(), "Library count unavailable");
+    assert.deepEqual(f.calls, Array.from({ length: attempts }, () => ["/authoring/account", f.base, f.page]).flat());
+    f.dispose();
+  }
+});
+
+test("Z40 redraw aborts stale recovery and the new nonblocking owner publishes its own count", { timeout: 5000 }, async () => {
+  const f = mountedCatalog([503, 200]);
+  const old = f.mount();
+  await f.firstPage;
+  f.dispose();
+  await old.pending;
+  assert.deepEqual(old.list.querySelectorAll("[data-z42-card]"), []);
+  assert.equal(old.list.getAttribute("data-z42-state"), null);
+  assert.deepEqual(f.calls, ["/authoring/account", f.base, f.page]);
+  const next = f.mount();
+  assert.equal(next.pending, undefined, "script redraw remains nonblocking");
+  assert.notEqual(next.list, old.list);
+  assert.equal(await next.settled, "available");
+  f.update();
+  assert.equal(f.count(), "2 quotes · " + clipCount);
+  assert.deepEqual(next.list.querySelectorAll("[data-z42-card]").map(n => n.getAttribute("data-z42-card")), f.ids);
+  assert.deepEqual(old.list.querySelectorAll("[data-z42-card]"), []);
+  assert.equal(f.calls.length, 8);
+  f.dispose();
 });
