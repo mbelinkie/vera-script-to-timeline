@@ -285,6 +285,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     controller.abort();
     cancelRead();
     clear();
+    void ctx.edits?.drainBlur?.();
   };
   function render() {
     const oldRoot = anchor?.querySelector("[data-z62-history]");

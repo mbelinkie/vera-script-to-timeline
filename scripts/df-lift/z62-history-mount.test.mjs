@@ -245,6 +245,8 @@ test("actual lazy owner wires the saved receipt to the two read-only GETs, and c
 
 test("close removes only the selected History float without a reload or another read", async () => {
   const f = fixture();
+  let drains = 0;
+  f.ctx.edits = { state: () => undefined, drainBlur: () => { assert.equal(f.root(), null); drains++; } };
   await mountZ62(f.ctx, async () => ({ mountHistory: (...args) => mountHistory(...args, async () => available) }));
   f.ctx.document.defaultView.location.href += "&panel=stash&stash-view=script#row";
   f.ctx.params.set("panel", "stash");
@@ -252,6 +254,7 @@ test("close removes only the selected History float without a reload or another 
   const close = f.root().querySelector("[data-r32hist-close]");
   close.events.find(([name]) => name === "click")[1]();
   assert.equal(f.root(), null);
+  assert.equal(drains, 1);
   assert.equal(f.ctx.params.has("float"), false);
   assert.equal(f.ctx.document.defaultView.location.href, "http://localhost/next/?project=" + projectId + "&panel=stash&stash-view=script#row");
   assert.equal(f.ctx.params.get("panel"), "stash");
