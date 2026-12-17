@@ -1,3 +1,5 @@
+import { catalogResponse, retryLibraryRead } from "./library-read-retry.js";
+
 // The catalog, not a saved placement or design fixture, authorizes each card.
 const validId = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);
 const key = value => value.toLowerCase();
@@ -130,20 +132,21 @@ export function loggedDate(iso) {
   return at && Number.isFinite(at.getTime()) ? at.getUTCDate() + " " + MONTHS[at.getUTCMonth()] + " " + at.getUTCFullYear() : null;
 }
 
-export async function readFootageCatalog(get, timelineId, document) {
-  if (!validId(timelineId) || document?.projectId !== timelineId) return unavailable();
+export async function readFootageCatalog(get, timelineId, document, current = () => true) {
+  if (!validId(timelineId) || document?.projectId !== timelineId || !current()) return unavailable();
   const base = "/authoring/research/" + timelineId + "/projects";
-  try {
+  return retryLibraryRead(async () => {
     const uses = savedLibraryUses(document);
-    const response = await get(base);
+    const response = await catalogResponse(get, base, current);
     if (!response.ok) return unavailable();
     const { projects } = await response.json();
+    if (!current()) return unavailable();
     const projectId = selectLibraryProject(projects, uses.filter(u => u.surface === "script").map(u => u.projectId));
     if (!projectId) return unavailable();
-    const clipsResponse = await get(base + "/" + projectId + "/clips");
+    const clipsResponse = await catalogResponse(get, base + "/" + projectId + "/clips", current);
     if (!clipsResponse.ok) return unavailable();
     const { clips } = await clipsResponse.json();
     const cards = footageCatalogCards(projectId, clips, uses);
-    return cards === null ? unavailable() : { status: "available", projectId, cards };
-  } catch { return unavailable(); }
+    return cards === null || !current() ? unavailable() : { status: "available", projectId, cards };
+  }, unavailable, current);
 }

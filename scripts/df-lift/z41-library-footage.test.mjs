@@ -112,6 +112,64 @@ test("catalog reader denies stale/ambiguous/malformed access without fallback", 
   assert.equal((await readFootageCatalog(async () => response({projects:[{id:b}]}),t,doc)).cards,null);
 });
 
+const catalogBase = `/authoring/research/${t}/projects`;
+const clipsPath = `${catalogBase}/${a}/clips`;
+
+test("footage transient projects or clips failure restarts complete authorized read", async () => {
+  for (const faultPath of [catalogBase, clipsPath]) {
+    for (const fault of [() => Response.json({}, { status: 503 }), () => { throw new TypeError("network"); },
+      () => { throw new DOMException("timeout", "TimeoutError"); }]) {
+      const paths = [];
+      let failed = false;
+      const result = await readFootageCatalog(async path => {
+        paths.push(path);
+        if (path === faultPath && !failed) { failed = true; return fault(); }
+        return path === catalogBase ? response({ projects: [{ id: a }] }) : response({ clips: [clip] });
+      }, t, doc);
+      assert.deepEqual(paths, faultPath === catalogBase ? [catalogBase, catalogBase, clipsPath] :
+        [catalogBase, clipsPath, catalogBase, clipsPath]);
+      assert.deepEqual(result, { status: "available", projectId: a, cards: footageCatalogCards(a, [clip], savedLibraryUses(doc)) });
+    }
+  }
+});
+
+test("footage retries cap and refusal/malformed/foreign data never produce a partial catalog", async () => {
+  for (const [fault, expected] of [
+    [() => Response.json({}, { status: 503 }), [catalogBase, clipsPath, catalogBase, clipsPath]],
+    [() => Response.json({}, { status: 401 }), [catalogBase, clipsPath]],
+    [() => Response.json({}, { status: 403 }), [catalogBase, clipsPath]],
+    [() => new Response("bad JSON"), [catalogBase, clipsPath]],
+    [() => response({ clips: [clip, { ...clip, id: d, projectId: b }] }), [catalogBase, clipsPath]],
+    [() => response({ clips: [clip, clip] }), [catalogBase, clipsPath]],
+  ]) {
+    const paths = [];
+    const result = await readFootageCatalog(async path => {
+      paths.push(path);
+      if (paths.length > 4) return Response.json({}, { status: 403 });
+      return path === catalogBase ? response({ projects: [{ id: a }] }) : fault();
+    }, t, doc);
+    assert.deepEqual(paths, expected);
+    assert.deepEqual(result, { status: "unavailable", projectId: null, cards: null });
+  }
+});
+
+test("footage stale ownership during backoff or in flight prevents retry or publication", async () => {
+  for (const inFlight of [false, true]) {
+    const paths = [];
+    let live = true;
+    const result = await readFootageCatalog(async path => {
+      paths.push(path);
+      if (path === catalogBase) return response({ projects: [{ id: a }] });
+      if (inFlight) { live = false; return response({ clips: [clip] }); }
+      setImmediate(() => { live = false; });
+      return Response.json({}, { status: 503 });
+    }, t, doc, () => live);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(paths, [catalogBase, clipsPath]);
+    assert.deepEqual(result, { status: "unavailable", projectId: null, cards: null });
+  }
+});
+
 test("core reader and app expose only core options, not region imports or projections", async () => {
   const base = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
   for (const file of ["read-project.js", "read-project.d.ts", "app.js"]) {
