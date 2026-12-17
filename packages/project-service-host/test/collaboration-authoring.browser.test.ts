@@ -844,7 +844,9 @@ it.each(["stale version", "wrong actor", "denied access"] as const)(
       await page.goto(`${h.origin}/next/?project=${h.projectId}`);
       await page.locator('#next-frame[data-state="ready"]').waitFor();
       await expect.poll(() => serverSockets.size).toBe(1);
-      const path = `**/authoring/projects/${h.projectId}/access`;
+      await page.bringToFront();
+      const accessPath = `/authoring/projects/${h.projectId}/access`;
+      const path = `**${accessPath}`;
       let refreshes = 0;
       let accountRefreshes = 0;
       page.on("request", request => {
@@ -852,18 +854,30 @@ it.each(["stale version", "wrong actor", "denied access"] as const)(
       });
       await page.route(path, async route => {
         refreshes += 1;
-        const response = await route.fetch();
-        const member = await response.json() as Record<string, unknown>;
+        // Only the browser's refresh receives the forged receipt. Do not replay
+        // the intercepted request via Playwright's API client or inherit its
+        // response headers (including the original body's content length).
         if (invalid === "denied access") await route.fulfill({ status: 403, json: {} });
-        else await route.fulfill({ response, json: { ...member,
-          ...(invalid === "stale version" ? { membershipVersion: 1 } : { actorId: h.actors.viewer!.principalId }),
+        else await route.fulfill({ status: 200, json: {
+          role: "viewer",
+          actorId: invalid === "wrong actor" ? h.actors.viewer!.principalId : actorId,
+          membershipVersion: invalid === "stale version" ? 1 : 2,
         } });
       });
-      const refreshed = page.waitForResponse(path);
+      // Wait for a completed browser request, with a bounded diagnostic if
+      // the route never runs or the response body is not delivered.
+      const refreshed = page.waitForEvent("requestfinished", {
+        predicate: request => request.url() === h.origin + accessPath && request.method() === "GET",
+        timeout: 15_000,
+      });
       expect((await h.request(`/authoring/projects/${h.projectId}/members/${actorId}`, "owner", {
         method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: "viewer" }),
       })).status).toBe(200);
-      expect(await (await refreshed).finished()).toBeNull();
+      const delivered = await (await refreshed).response();
+      expect(delivered?.status()).toBe(invalid === "denied access" ? 403 : 200);
+      const authoritative = await h.request(accessPath, "editor");
+      expect(authoritative.status).toBe(200);
+      expect(await authoritative.json()).toMatchObject({ actorId, role: "viewer", membershipVersion: 2 });
       await expect.poll(() => serverSockets.size).toBe(0);
       await page.evaluate(async () => {
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
