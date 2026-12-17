@@ -3,6 +3,16 @@
 export const MIN_SCALE = .15;
 export const MAX_SCALE = 4;
 export const REACH = 80;
+
+// Selection and visibility are local UI concerns, not evaluator status.
+export function overlayAppearance(overlay, selected, hideInactive) {
+  const trimStatus = overlay.trimStatus ?? (overlay.inactive === true ? "inactive" : overlay.inactive === false ? "active" : "unknown");
+  return {
+    state: selected ? "selected" : trimStatus === "active" || trimStatus === "clipped" ? "active" : "inactive",
+    trimStatus,
+    visible: !hideInactive || selected || trimStatus === "active" || trimStatus === "clipped",
+  };
+}
 const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
 const finite = (...values) => values.every(Number.isFinite);
 const validPoint = p => !!p && finite(p.x, p.y);
