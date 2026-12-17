@@ -151,6 +151,10 @@ test("all current manifest states resolve through discovered region owners", asy
       // DF-55: the player is opened by activating the real Library clip title (detail in z55-library-trim.test.mjs).
       assert.equal(typeof plan.setup, "function", r.id);
       assert.equal(typeof plan.restore, "function", r.id);
+    } else if (r.id === "s03.dfz-z53-card.cancelled") {
+      // DF-53: a real drag is started and cancelled with Escape (detail in z53-fidelity.test.mjs).
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.deepEqual(plan.query, {}, r.id);
     } else if (r.id.startsWith("s03.dfz-z10.presence.")) {
       assert.equal(typeof plan.setup, "function");
       assert.equal(typeof plan.restore, "function");
