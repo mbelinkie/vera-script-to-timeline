@@ -94,7 +94,7 @@ test("prepared gap placement must split the exact captured adjacency in its orig
   }
 });
 
-import { mountQuotePlacement, quoteGapAt, quoteDialogPosition } from "../../packages/project-service-host/browser/next/z54-quote-placement.js";
+import { mountQuotePlacement, quoteGapAt, quoteDialogPosition, quoteTargetRects } from "../../packages/project-service-host/browser/next/z54-quote-placement.js";
 
 function domFixture() {
   const rect = { left: 20, top: 80, right: 300, bottom: 100, width: 280, height: 20 };
@@ -110,9 +110,15 @@ function domFixture() {
     },
     createElement(tag) { return new Node(tag); },
     getElementById: () => null,
+    createTreeWalker(prose) {
+      let node = { length: row.text.length, parentElement: prose };
+      return { nextNode() { const next = node; node = null; return next; } };
+    },
     createRange() {
-      let end = 0;
-      return { selectNodeContents() {}, setEnd(_node, offset) { end = offset; }, cloneContents: () => fragment(row.text.slice(0, end)) };
+      let start = 0, end = 0;
+      return { selectNodeContents() {}, setStart(_node, offset) { start = offset; }, setEnd(_node, offset) { end = offset; },
+        cloneContents: () => fragment(row.text.slice(0, end)),
+        getClientRects: () => [{ ...rect, left: rect.left + start * 10, right: rect.left + end * 10, width: (end - start) * 10 }] };
     },
     elementFromPoint: () => null,
   };
@@ -121,6 +127,7 @@ function domFixture() {
     constructor(tag) { this.tag = tag; this.nodeType = 1; this.attrs = {}; this.style = {}; this.children = []; this.listeners = new Map(); this.ownerDocument = doc; }
     get isConnected() { return this === doc.body || !!this.parentElement?.isConnected; }
     get offsetHeight() { return 100; }
+    get offsetWidth() { return 220; }
     setAttribute(k,v) { this.attrs[k] = v; }
     getAttribute(k) { return this.attrs[k] ?? null; }
     removeAttribute(k) { delete this.attrs[k]; }
@@ -228,4 +235,17 @@ test("dialog positions below the card when possible, beside when constrained", (
     {width:334,left:908,top:158});
   assert.equal(quoteDialogPosition({top:90,bottom:190},{top:0,bottom:250,left:700,right:1000,width:300},{top:0,bottom:250,left:0},150).left,408);
   const f=domFixture(); assert.equal(quoteGapAt(f.root,model.activeDraft.blocks,40,100).target.destination.afterRowId,row.id); f.controller.dispose();
+});
+
+test("cue geometry follows exact committed whole words and normalized sentence boundary", () => {
+  const f = domFixture();
+  const selected = captureQuoteTarget(model, at(1, 10));
+  assert.deepEqual(quoteTargetRects(f.prose, row, selected), [
+    { left: 20, right: 130, top: 80, bottom: 100, width: 110, height: 20 },
+  ]);
+  const before = captureQuoteTarget(model, at(11));
+  assert.deepEqual(quoteTargetRects(f.prose, row, before), [
+    { left: 140, right: 140, top: 80, bottom: 100, width: 0, height: 20 },
+  ]);
+  f.controller.dispose();
 });

@@ -33,6 +33,53 @@ export function quoteGapAt(root, blocks, x, y) {
   return best;
 }
 
+// Measure the actual spoken tokens, not a partial native mouse selection.
+export function quoteTargetRects(prose, row, snapshot) {
+  const document = prose.ownerDocument;
+  const walker = document.createTreeWalker(prose, 4);
+  const nodes = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.length && !node.parentElement.closest("[data-cap]")) nodes.push(node);
+  }
+  const point = (offset, end) => {
+    for (const node of nodes) {
+      if (offset < node.length || offset === node.length && (end || node === nodes.at(-1))) return [node, offset];
+      offset -= node.length;
+    }
+    return null;
+  };
+  const measure = (start, end) => {
+    const a = point(start, false), b = point(end, true);
+    if (!a || !b) return [];
+    const range = document.createRange();
+    range.setStart(...a); range.setEnd(...b);
+    return Array.from(range.getClientRects()).filter(r => r.height > 0);
+  };
+  const words = row.tokens.filter(t => t.spoken !== false);
+  if (snapshot.kind === "insert") {
+    const word = words.find(t => t.id === snapshot.beforeTokenId);
+    const last = words.at(-1);
+    const rects = word ? measure(word.startOffset, word.endOffset) : last ? measure(last.startOffset, last.endOffset) : [];
+    const r = word ? rects[0] : rects.at(-1);
+    if (!r) return [];
+    const x = word ? r.left : r.right;
+    return [{ left: x, right: x, top: r.top, bottom: r.bottom, width: 0, height: r.height }];
+  }
+  const first = words.findIndex(t => t.id === snapshot.startTokenId), last = words.findIndex(t => t.id === snapshot.endTokenId);
+  if (first < 0 || last < first) return [];
+  const lines = [];
+  for (const word of words.slice(first, last + 1)) {
+    for (const r of measure(word.startOffset, word.endOffset)) {
+      const line = lines.find(l => Math.abs(l.top - r.top) < 3);
+      if (line) {
+        line.left = Math.min(line.left, r.left); line.right = Math.max(line.right, r.right);
+        line.top = Math.min(line.top, r.top); line.bottom = Math.max(line.bottom, r.bottom);
+      } else lines.push({ left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+    }
+  }
+  return lines.map(r => ({ ...r, width: r.right - r.left, height: r.bottom - r.top }));
+}
+
 export function quoteDialogPosition(card, sidebar, frame, height) {
   const width = Math.max(240, Math.min(340, sidebar.width - 16));
   const top = Math.max(frame.top, sidebar.top) + 8, bottom = Math.min(frame.bottom, sidebar.bottom) - 8;
@@ -63,7 +110,6 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
   function cue(hit, snapshot) {
     clearCues();
     if (!hit || !snapshot) return;
-    const r = hit.rect;
     const add = (attr, rect, label) => {
       const node = element(document, "div", attr, label);
       node.setAttribute("aria-hidden", "true");
@@ -71,21 +117,28 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
       document.body.append(node); cues.push(node);
       return node;
     };
-    if (snapshot.kind === "gap") { add("data-z54-gap", r); return; }
+    if (snapshot.kind === "gap") { add("data-z54-gap", hit.rect); return; }
     const prose = hit.prose;
-    if (!prose?.isConnected) return;
+    const row = model().activeDraft.blocks.find(b => b.id === snapshot.rowId);
+    if (!prose?.isConnected || !row) return;
     const p = prose.getBoundingClientRect();
+    const rects = quoteTargetRects(prose, row, snapshot);
+    const r = rects[0];
+    if (!r && snapshot.kind === "selected_words") return;
     if (snapshot.kind === "selected_words") {
-      for (const line of hit.rects ?? [r]) add("data-z54-range", { left: line.left - 3, top: line.top - 2, width: line.width + 6, height: line.height + 4 });
+      for (const line of rects) add("data-z54-range", { left: line.left - 3, top: line.top - 2, width: line.width + 6, height: line.height + 4 });
     } else {
-      const x = r.height ? r.left : p.left + 2, y = r.height ? r.top : p.top + 4, h = r.height || 20;
+      const x = r?.left ?? p.left + 2, y = r?.top ?? p.top + 4, h = r?.height ?? 20;
       add("data-z54-caret", { left: x - 1.5, top: y - 3, width: 3, height: h + 6 });
     }
     const label = snapshot.kind === "selected_words" ? "Attach quote · narration unchanged" :
       snapshot.beforeTokenId === null ? "Insert quote · at the end" :
-      "Insert quote · before “" + snapshot.text.slice(snapshot.selection.start).trimStart().split(/\s+/u).slice(0, 2).join(" ") + "…”";
-    const tag = add("data-z54-tag", { left: Math.max(p.left, Math.min(r.left, p.right - 190)), top: p.top - 20 }, label);
-    if (r.top - p.top > p.bottom - r.bottom) tag.style.top = (p.bottom + 4) + "px";
+      "Insert quote · before “" + snapshot.text.slice(row.tokens.find(t => t.id === snapshot.beforeTokenId).startOffset).trimStart().split(/\s+/u).slice(0, 2).join(" ") + "…”";
+    const tag = add("data-z54-tag", { left: 0, top: 0 }, label);
+    tag.style.maxWidth = Math.max(120, p.width) + "px";
+    const top = r?.top ?? p.top, bottom = rects.at(-1)?.bottom ?? p.bottom;
+    pos(tag, { left: Math.max(p.left, Math.min((r?.left ?? p.left) - (snapshot.kind === "insert" ? 10 : 3), p.right - tag.offsetWidth)),
+      top: top - p.top <= p.bottom - bottom ? p.top - tag.offsetHeight - 2 : p.bottom + 4 });
   }
   const native = () => {
     const sel = document.getSelection(), selected = readSelection(root, sel, { caret: true });
@@ -167,8 +220,12 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
     (info.go ?? cancel).focus({ preventScroll: true });
   }
   function hitAt(x, y, d) {
-    if (d.selected?.target && d.selected.target.selection.start !== d.selected.target.selection.end &&
-        (d.selected.rects ?? [d.selected.rect]).some(r => containsPoint(r, x, y, 3))) return d.selected;
+    const selected = d.selected;
+    if (selected?.snapshot?.kind === "selected_words" && selected.prose?.isConnected &&
+        resolveQuoteTarget(model(), selected.snapshot)) {
+      const row = model().activeDraft.blocks.find(b => b.id === selected.snapshot.rowId);
+      if (quoteTargetRects(selected.prose, row, selected.snapshot).some(r => containsPoint(r, x, y, 3))) return selected;
+    }
     const prose = document.elementFromPoint(x, y)?.closest("[data-prose]");
     if (prose && root.contains(prose)) {
       const point = document.caretPositionFromPoint?.(x, y);
