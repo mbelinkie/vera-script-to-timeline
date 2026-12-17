@@ -335,6 +335,7 @@
     "scripts/df-lift/z10-account.test.mjs",
     "scripts/df-lift/z10-gate.test.mjs",
     "scripts/df-lift/z10-guards.test.mjs",
+    "scripts/df-lift/z10-header-failed-color.test.mjs",
     "scripts/df-lift/z10-header.test.mjs",
     "scripts/df-lift/z10-report.test.mjs",
     "scripts/df-lift/z10-row1-tips.test.mjs",

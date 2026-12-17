@@ -78,10 +78,11 @@ const mixedFiles = {
   },
 };
 
-// lift.test.mjs dynamically imports these three mixed files. Skip only their
+// lift.test.mjs dynamically imports these mixed files. Skip only their
 // real Chromium cases; the fake-DOM and value tests stay in the lift invocation.
 const liftBrowserCases = {
   "z10-account.test.mjs": ["live account menu: keyboard, resize, outside dismissal and fake signout"],
+  "z10-header-failed-color.test.mjs": ["Z10 failed dot is red in the enrolled synthetic capture at both sizes, with inert retry"],
   "z10-report.test.mjs": [
     "live header accepts keyboard input throughout a held script redraw",
     "the header's bug button opens the panel, sends to the endpoint and shows each state",
