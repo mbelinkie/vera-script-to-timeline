@@ -2,16 +2,16 @@
 // Lifted shapes from the locked design, bound only to the saved project.
 import * as few from "./z68-extras-few.generated.js";
 import * as empty from "./z68-extras-empty.generated.js";
-import { row2Selected } from "./z11-row2-data.js";
+import { row2Selected, sidebarPanel, tabAddress } from "./z11-row2-data.js";
 import { projectZ68, extrasBreakdown, extrasCountLine } from "./z68-extras-model.js";
 
 // The address keeps the view: Stash tab plus `stash-view=script`.
-export const z68View = params => params.get("z11-state") === "stash" && params.get("stash-view") === "script" ? "script" : null;
+export const z68View = params => sidebarPanel(params) === "stash" && params.get("stash-view") === "script" ? "script" : null;
 
 export function z68Template(savedProject, params) {
   const role = savedProject?.headerContext?.role;
   if (!savedProject?.head?.document || !["producer", "editor"].includes(role) ||
-      row2Selected(role, params.get("z11-state")) !== "stash" || z68View(params) !== "script") return null;
+      row2Selected(role, sidebarPanel(params)) !== "stash" || z68View(params) !== "script") return null;
   const model = projectZ68(savedProject.head.document);
   if (!model) return null;
   return model.extras.length ? few : empty;
@@ -20,8 +20,7 @@ export function z68Template(savedProject, params) {
 // The address that shows a Stash view. Notes and All are the Stash panel as built
 // today (DF-44); only From the script is this view.
 export function viewAddress(href, view) {
-  const url = new URL(href);
-  url.searchParams.set("z11-state", "stash");
+  const url = new URL(tabAddress(href, "stash"));
   if (view === "script") url.searchParams.set("stash-view", "script");
   else url.searchParams.delete("stash-view");
   return url.href;
