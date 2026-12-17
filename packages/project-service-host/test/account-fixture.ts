@@ -8,7 +8,7 @@ import { applyProjectAuthorizationMigration, ProjectAuthorizationService, type S
 import { applyProjectBuildsMigration } from "@vera/project-builds";
 import { applyProjectCommentsMigration, applyProjectDocumentsMigration, applyProjectHistoryMigration,
   applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, ProjectDocumentService,
-  type ResearchAuthorizedReadPort } from "@vera/project-documents";
+  type ResearchAuthorizedReadPort, type HistoryAuthorNames } from "@vera/project-documents";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import type { PrincipalRef } from "@vera/contracts";
 import type { ScriptDocumentV2 } from "@vera/contracts/v2";
@@ -30,7 +30,8 @@ interface QaAuthoringFixture {
 /** Synthetic credentials never accepted outside this disposable harness. */
 export async function accountFixture(unconfigured = false, collaborationMaterializeDelayMs?: number,
   researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture,
-  problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string) {
+  problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string,
+  historyAuthorNames?: HistoryAuthorNames) {
   const db = new PGlite(); await db.waitReady;
   let previous = Promise.resolve();
   const pool: QaPgPool = { connect: async () => {
@@ -94,6 +95,7 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       ...(problemReports && { problemReports }),
       ...(pageAuthoring && { pageAuthoring }),
       ...(countdownRoot && { countdownRoot }),
+      ...(historyAuthorNames && { historyAuthorNames }),
       // The fixture owns the disposable DB; stopping a host must not destroy it.
       createPool: () => ({ ...pool, close: () => Promise.resolve() }), migrate: async () => {
       if (!migrate) return [];
