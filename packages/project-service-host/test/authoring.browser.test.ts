@@ -1,6 +1,5 @@
 import { captureFixture } from "./youtube-presentation-capture-fixture.js";
 import { pins as presentationPins } from "./youtube-presentation-fixture.js";
-import type { YouTubePresentationProjection } from "../src/youtube-presentation-projection.js";
 import { execFile as execFileCallback } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
