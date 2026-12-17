@@ -70,7 +70,7 @@ async function drainHeldRoutes(next, pattern, handler, handlers) {
   if (failed) throw failed.reason;
 }
 
-export async function typeDuringHeldSplit(next, timeoutMs = 30_000) {
+export async function typeDuringHeldSplit(next, { caret, timeoutMs = 30_000 } = {}) {
   let release, observe, timeout;
   const held = new Promise(resolve => { release = resolve; });
   const observed = new Promise(resolve => { observe = resolve; });
@@ -95,6 +95,17 @@ export async function typeDuringHeldSplit(next, timeoutMs = 30_000) {
   };
   await next.route(pattern, delaySplit);
   try {
+    // Installing the route yields to the previous Undo's remount. Resolve the
+    // live editable row afterwards, with no await between focus and selection.
+    if (caret) await next.waitForFunction(async ({ rowId, offset }) => {
+      const { placeCaret } = await import("/next/z50-typing.js");
+      const prose = document.querySelector(`[data-prose="${rowId}"]`);
+      if (!prose?.isContentEditable) return false;
+      prose.focus();
+      placeCaret(prose, offset);
+      const selection = document.getSelection();
+      return document.activeElement === prose && selection?.isCollapsed && prose.contains(selection.anchorNode);
+    }, caret, { timeout: timeoutMs });
     await next.keyboard.press("Tab");
     await Promise.race([observed, new Promise((_, reject) => {
       timeout = setTimeout(() => reject(new Error("Z50 split_row POST was not intercepted after Tab")), timeoutMs);
@@ -117,8 +128,7 @@ async function rapidWriting(next, page, copyId, row, original) {
   const at = row.tokens[2].startOffset;
   const index = rowIds(original).indexOf(row.id);
   const suffix = row.text.slice(at);
-  await caretAt(next, row.id, at);
-  const intercepted = await typeDuringHeldSplit(next);
+  const intercepted = await typeDuringHeldSplit(next, { caret: { rowId: row.id, offset: at } });
   await next.waitForFunction(({ index, suffix, length }) => {
     const state = globalThis.z50Edits();
     const rows = state.document.activeDraft.blocks;

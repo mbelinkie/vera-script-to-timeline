@@ -4,6 +4,9 @@ import { test } from "node:test";
 import { loadFidelityInputs } from "../visual-fidelity.mjs";
 import { familyMembers, familyOutputs } from "./regenerate.mjs";
 
+import { quoteTemplates } from "../../packages/project-service-host/browser/next/z42-quotes.js";
+import region from "../../packages/project-service-host/browser/next/99-z42-quotes.region.js";
+
 const directory = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
 const recipe = JSON.parse(await readFile(new URL("regions/z42.lift.json", import.meta.url), "utf8"));
 const pending = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z42.json", import.meta.url), "utf8"));
@@ -116,3 +119,11 @@ for (const [name, , , pictured, used] of cases) {
     }
   });
 }
+
+test("Z42 preloads all eight renderer family members and preserves both-viewport trees", () => {
+  assert.deepEqual(new Set(quoteTemplates.map(m => m.name)), new Set(cases.map(([name]) => "z42-quote-" + name)));
+  assert.deepEqual(region.styleStates({ savedProject: {} }), quoteTemplates);
+  assert.deepEqual(region.styleStates({}), []);
+  assert.ok(region.styles.includes("z42-quotes.css"));
+  for (const m of quoteTemplates) assert.deepEqual(m.variants["1280x800"].tree, m.variants["1024x768"].tree);
+});
