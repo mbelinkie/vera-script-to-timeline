@@ -1,3 +1,4 @@
+/* global structuredClone, URLSearchParams, setImmediate, Response */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { activeCommentCount, libraryCount, row2Bindings, row2Counts, row2OmittedBadges, row2Selected, row2State, row2States, row2Tab, savedStashCount, sidebarPanel, tabAddress, historyAddress } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
