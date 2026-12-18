@@ -366,6 +366,15 @@ test("DF-53 selected and waiting Library copies send only exact authorized ident
     assert.equal(calls[0].headers["X-VERA-Session"], "a".repeat(64));
     assert.equal(calls.length, 2);
     const inserted = w.read().document;
+    if (kind === "unattached") {
+      const waiting = inserted.activeDraft.blocks[1].unattachedVisuals;
+      assert.deepEqual(waiting, [{ slotId: dragId(120), payload: { ...dragPicture(121),
+        researchClip: { researchProjectId: f.item.projectId, clipId: f.item.clipId, clipVersion: 6 } } }]);
+      assert.deepEqual(inserted.activeDraft.blocks[1].primaryVisualSequence, f.b.primaryVisualSequence);
+      assert.equal(calls[1].method, "PUT");
+      assert.equal(calls[1].body.expectedRevision, 4);
+      assert.deepEqual(calls[1].body.document, inserted);
+    }
     assert.deepEqual(w.read().undo, [{ label: "Add footage" }]);
     assert.deepEqual(f.catalog().cards, [f.item]);
     await w.undo(); await w.settled();
@@ -374,6 +383,19 @@ test("DF-53 selected and waiting Library copies send only exact authorized ident
     assert.deepEqual(w.read().document, inserted);
     assert.equal(calls.filter(c => c.method === "POST").length, 1);
   }
+});
+test("DF-53 a single word without a committed selection cannot insert or save footage", async () => {
+  const f = dragFixture();
+  const { w, calls } = dragWriter(f, () => assert.fail("unexpected Research insert"));
+  const target = { rowId: f.b.id, text: f.b.text, rowVersion: f.b.version,
+    sequenceVersion: f.b.primaryVisualSequence.version, selected: false, selection: { start: 6, end: 11 } };
+  assert.equal(captureWordDrop(f.document, target), null);
+  assert.equal((await w.drag({ ...f.copy, target: captureWordDrop(f.document, target) })).ok, false);
+  await w.settled();
+  assert.deepEqual(calls, []);
+  assert.deepEqual(w.read().document, f.document);
+  assert.deepEqual(w.read().undo, []);
+  assert.equal(w.read().revision, 4);
 });
 test("DF-53 denied, stale, unchanged and wrong-document host responses cannot save or add Undo", async () => {
   const f = dragFixture();
