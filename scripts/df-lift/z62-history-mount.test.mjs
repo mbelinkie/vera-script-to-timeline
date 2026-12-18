@@ -732,7 +732,8 @@ test("acknowledged save retains the loaded older revision page", async () => {
 });
 
 test("script remount transfers the draft and desired scroll once, never across a different token or receipt", async () => {
-  for (const kind of ["same", "different-token", "different-proof", "different-actor", "different-membership", "full-dispose", "regressing"]) {
+  for (const kind of ["same", "same-saving", "saving-other-token", "saving-other-proof", "different-token", "different-proof", "different-actor", "different-membership", "full-dispose", "regressing"]) {
+    const saving = kind.includes("saving"), retain = kind === "same" || kind === "same-saving";
     const f = fixture(), change = writerFixture(f);
     const hash = saved.head.digest;
     change({ revision: 124, digest: hash });
@@ -753,26 +754,39 @@ test("script remount transfers the draft and desired scroll once, never across a
     activate(input, "input");
     f.root().scrollTop = 123;
     const token = {};
+    const optimistic = { ...saved.head.document, title: "Optimistic structural edit" };
+    if (saving) change({ save: "saving", document: optimistic });
     f.ctx.scriptRemountToken = kind === "full-dispose" ? null : token;
     f.dispose();
-    f.ctx.scriptRemountToken = kind === "different-token" ? {} : token;
-    f.ctx.savedProject = { ...f.ctx.savedProject, head: { ...saved.head, revision: kind === "regressing" ? 123 : 124 },
-      ...(kind === "different-proof" ? { requestHeaders: { ...headers } } : {}),
+    f.ctx.scriptRemountToken = ["different-token", "saving-other-token"].includes(kind) ? {} : token;
+    f.ctx.savedProject = { ...f.ctx.savedProject, head: { ...saved.head, revision: kind === "regressing" ? 123 : 124, ...(saving ? { document: optimistic } : {}) },
+      ...(["different-proof", "saving-other-proof"].includes(kind) ? { requestHeaders: { ...headers } } : {}),
       ...(kind === "different-actor" ? { actorId: "other-actor" } : {}),
       ...(kind === "different-membership" ? { membershipVersion: 2 } : {}) };
     if (kind === "regressing") change({ revision: 123 });
     const held = deferred();
-    const ready = openWith(f, () => held.promise);
+    let reads = 0;
+    const ready = openWith(f, () => { reads++; return held.promise; });
     await Promise.resolve();
+    if (saving) {
+      await ready;
+      assert.equal(reads, 0, "optimistic remount cannot authorize a read");
+      assert.equal(f.root().querySelector("input").attrs.disabled, "");
+      assert.equal(f.root().querySelector("input").value, retain ? "  unsent name  " : "", kind);
+      assert.equal(f.root().querySelectorAll("[data-z62-revision]").length, 0);
+      change({ save: "saved", revision: 125 });
+      assert.equal(reads, 1);
+    }
     assert.equal(f.root().attrs["data-z62-history"], "loading");
     assert.equal(f.root().querySelectorAll("[data-z62-revision]").length, 0, "handoff is not fresh authorization");
-    assert.equal(f.root().querySelector("input").value, kind === "same" ? "  unsent name  " : "", kind);
+    assert.equal(f.root().querySelector("input").value, retain ? "  unsent name  " : "", kind);
     f.root().scrollTop = 0; // short loading placeholder clamps the scroll
-    held.resolve(prefix(f.ctx.savedProject.head.revision));
+    held.resolve(prefix(saving ? 125 : f.ctx.savedProject.head.revision));
     await ready;
-    if (kind === "same") assert.equal(f.root().scrollTop, 123);
+    await settle();
+    if (retain) assert.equal(f.root().scrollTop, 123);
     else assert.notEqual(f.root().scrollTop, 123);
-    assert.equal(f.root().querySelectorAll("[data-z62-revision]").length, kind === "same" ? 120 : 100, kind);
+    assert.equal(f.root().querySelectorAll("[data-z62-revision]").length, retain ? (saving ? 121 : 120) : 100, kind);
     f.ctx.scriptRemountToken = null;
     f.dispose();
   }
@@ -823,6 +837,7 @@ test("same-head checkpoint refresh and script-only remount retain both verified 
   assert.equal(more("revisions"), null);
   assert.equal(more("checkpoints"), null);
   data.intercept(() => ({ ok: false, status: 403 }));
+  f.root().scrollTop = 123;
   f.ctx.scriptRemountToken = {};
   f.dispose();
   await mountZ62(f.ctx);
@@ -831,8 +846,10 @@ test("same-head checkpoint refresh and script-only remount retain both verified 
   assert.deepEqual(revisions(), []);
   assert.deepEqual(checkpoints(), []);
   data.intercept(null);
+  f.root().scrollTop = 45;
   activate(more("reload"));
   await settle();
+  assert.equal(f.root().scrollTop, 45, "failed refresh ends the carried scroll intent");
   assert.equal(revisions().length, 100, "failed refresh must not resurrect a prior tail");
   assert.equal(checkpoints().length, 100);
   f.dispose();

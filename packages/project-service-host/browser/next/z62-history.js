@@ -15,6 +15,14 @@ function sameRemountScope(previous, next) {
     !!acknowledgedHistoryBasis(previous, { ...next.head, save: "saved" });
 }
 
+// A structural edit can remount with an optimistic document while its save
+// is still pending. This predicate scopes private UI handoff only; sync and
+// refresh still require a real acknowledged writer and fresh authorized read.
+function remountWriterMatches(basis, writer) {
+  const scope = writer?.save === "saving" ? { ...writer, save: "saved" } : writer;
+  return !!acknowledgedHistoryBasis(basis, scope);
+}
+
 const unavailable = { status: "unavailable", revisions: [], checkpoints: [] };
 const attribution = (row, current = false) => (current ? "revision " : "Revision ") + row.revision +
   " · " + displayAuthor(row.actorDisplayName, row.actorId) + " · " + localShortTime(row.createdAt);
@@ -207,7 +215,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
   entry.handoff = undefined; // One use, even when the receipt fails validation.
   if (handoff && ctx.scriptRemountToken && handoff.token === ctx.scriptRemountToken &&
       current() && sameRemountScope(handoff.basis, mounted) &&
-      (!handoff.hadWriter || !!state()) && acknowledgedHistoryBasis(mounted, state())) {
+      (!handoff.hadWriter || !!state()) && remountWriterMatches(mounted, state())) {
     name = handoff.name;
     desiredScroll = handoff.scrollTop;
     carriedResult = handoff.result;
@@ -227,7 +235,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     const writer = state();
     if (token && ctx.savedProject === mounted && ctx.params.get("float") === "history" &&
         ctx.params.get("project") === mounted.project.projectId &&
-        (!hadWriter || writer) && acknowledgedHistoryBasis(basis, writer)) {
+        (!hadWriter || writer) && remountWriterMatches(basis, writer)) {
       entry.handoff = { token, basis, name, hadWriter,
         scrollTop: desiredScroll ?? anchor?.querySelector("[data-z62-history]")?.scrollTop,
         result: result.status === "available" ? result : carriedResult };
@@ -264,6 +272,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     pendingRead = null;
     result = next ?? unavailable;
     carriedResult = undefined;
+    if (result.status !== "available") desiredScroll = undefined;
     pageFailed = (retryingPage || prior?.status === "available") && result.status !== "available";
     resultBasis = saved;
     needsRefresh = false;
