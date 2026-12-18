@@ -2900,16 +2900,29 @@ describe("browser authoring over the local project service", () => {
       try {
         await expect.poll(() => priorPanel.evaluate(el => el.isConnected)).toBe(false);
       } finally { await priorPanel.dispose(); }
+      // A disabled presentation allows ordinary trim before the independent
+      // presentation projection returns. Wait for the replacement's exact
+      // presentation state before beginning the split synthetic gesture.
+      await expect.poll(() => toggle.isEnabled()).toBe(true);
+      expect(await toggle.isChecked()).toBe(false);
       const quiet = await propose("out", 1);
       expect(await quiet.inputValue()).toBe("1");
       expect(await preview.isHidden()).toBe(true);
-      await commit(quiet);
+      const [quietRequest] = await Promise.all([
+        page.waitForRequest(request => request.url().endsWith("/authoring/research-trim") && request.method() === "POST"),
+        commit(quiet),
+      ]);
+      expect(quietRequest.postDataJSON()).toMatchObject({
+        expectedRevision: disabled.revision,
+        command: { kind: "trim_research_clip", clipRowId: rowId, edge: "range", startFrame: 0, endFrame: 1 },
+      });
       await assertSaved(0, 1, false);
       expect(await notice.isHidden()).toBe(true);
       await expect.poll(() => toggle.isEnabled()).toBe(true);
       let releaseEnable: () => void = () => undefined;
       const heldEnable = new Promise<void>(resolve => { releaseEnable = resolve; });
       let enableRequested = false;
+      const disabledPanel = await panel.elementHandle();
       await page.route("**/authoring/youtube-presentation", async route => {
         enableRequested = true;
         await heldEnable;
@@ -2927,6 +2940,11 @@ describe("browser authoring over the local project service", () => {
         await page.unrouteAll({ behavior: "wait" });
       }
       await assertSaved(0, 1);
+      try {
+        await expect.poll(() => disabledPanel.evaluate(el => el.isConnected)).toBe(false);
+      } finally { await disabledPanel.dispose(); }
+      await expect.poll(() => toggle.isEnabled()).toBe(true);
+      expect(await toggle.isChecked()).toBe(true);
       expect(await notice.isHidden()).toBe(true);
       await panel.getByRole("button", { name: "Reset to logged range" }).click();
       const head = await assertSaved(0, 8);
