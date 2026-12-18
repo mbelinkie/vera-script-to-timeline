@@ -14,6 +14,7 @@ NAME = os.environ["VERA_1509_PROJECT"]
 if not re.fullmatch(r"VERA-1509-throwaway-[A-Za-z0-9-]+", NAME):
     raise ValueError("Use a new VERA-1509-throwaway-* project name")
 OUTPUT = ROOT / NAME
+COUNTER_FRAMES = (0, 60, 252)
 CLOCK = "time + MediaIn1.GlobalIn + 30"
 VERSION = [21, 2, 1, 7]
 
@@ -139,7 +140,8 @@ def get_timeline(project, dpr):
 def import_comp(project, dpr):
     timeline = get_timeline(project, dpr)
     (item,) = timeline.GetItemListInTrack("video", 1)
-    require(item.AddFusionComp(), "Rejected probe operation: item.AddFusionComp()")
+    require(item.GetFusionCompCount() == 0, "Expected a fresh timeline item")
+    require(item.AddFusionComp(), "Could not create the temporary source comp")
     seed_comp = OUTPUT / f"source-node-{dpr}.comp"
     require(
         item.ExportFusionComp(str(seed_comp), 1),
@@ -164,23 +166,28 @@ def import_comp(project, dpr):
         item.ImportFusionComp(str(canonical)),
         "Rejected probe operation: item.ImportFusionComp(str(canonical))",
     )
-    require(
-        item.GetFusionCompCount() == 1,
-        "Rejected probe operation: item.GetFusionCompCount() == 1",
-    )
-    comp = item.GetFusionCompByIndex(1)
+    name, comp = find_probe_comp(item)
+    item.LoadFusionCompByName(name)
     return sorted(tool.Name for tool in comp.GetToolList(False).values())
+
+
+def find_probe_comp(item):
+    matches = []
+    for name in item.GetFusionCompNameList():
+        comp = item.GetFusionCompByName(name)
+        if comp and any(
+            tool.Name == "SourceClock" for tool in comp.GetToolList(False).values()
+        ):
+            matches.append((name, comp))
+    require(len(matches) == 1, "Expected exactly one imported source-clock comp")
+    return matches[0]
 
 
 def read_timeline(project, dpr):
     timeline = get_timeline(project, dpr)
     (v,) = timeline.GetItemListInTrack("video", 1)
     (a,) = timeline.GetItemListInTrack("audio", 1)
-    require(
-        v.GetFusionCompCount() == 1,
-        "Rejected probe operation: v.GetFusionCompCount() == 1",
-    )
-    comp = v.GetFusionCompByIndex(1)
+    _, comp = find_probe_comp(v)
     report = {
         "timeline": timeline.GetName(),
         "frame_rate": timeline.GetSetting("timelineFrameRate"),
@@ -229,10 +236,35 @@ def capture(project, stage):
                     timeline.GetCurrentTimecode(),
                 ),
             )
-            time.sleep(0.5)
             dest = folder / f"{frame:03}.png"
-            require(project.ExportCurrentFrameAsStill(str(dest)), str(dest))
+            capture_stable_still(project, dest)
+            if frame in COUNTER_FRAMES:
+                reference = ROOT / "stills" / "after" / f"dpr{dpr}" / dest.name
+                require(
+                    digest(dest) == digest(reference),
+                    f"{stage} DPR {dpr} elapsed {frame}: expected source {frame + 30}"
+                    f" in the verified reference still; output differed",
+                )
         print(stage, dpr, len(FRAMES), "stills", flush=True)
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).digest()
+
+
+def capture_stable_still(project, dest):
+    candidate = dest.with_name(dest.stem + "-candidate.png")
+    previous = None
+    for _ in range(4):
+        time.sleep(0.5)
+        require(project.ExportCurrentFrameAsStill(str(candidate)), str(candidate))
+        current = digest(candidate)
+        if current == previous:
+            candidate.rename(dest)
+            return
+        previous = current
+        candidate.unlink()
+    raise RuntimeError(f"Resolve did not produce two matching exports for {dest}")
 
 
 def preflight():
@@ -248,13 +280,16 @@ def preflight():
             require(
                 (ROOT / f"text-stills-dpr{dpr}" / file).is_file(), f"Missing {file}"
             )
+        for frame in COUNTER_FRAMES:
+            reference = ROOT / "stills" / "after" / f"dpr{dpr}" / f"{frame:03}.png"
+            require(reference.is_file(), f"Missing verified counter still: {reference}")
     OUTPUT.mkdir()
 
 
 def source_clock(project, dpr):
     timeline = get_timeline(project, dpr)
     (item,) = timeline.GetItemListInTrack("video", 1)
-    comp = item.GetFusionCompByIndex(1)
+    _, comp = find_probe_comp(item)
     tools = {tool.Name: tool for tool in comp.GetToolList(False).values()}
     expression = tools["SourceClock"].SourceTime.GetExpression()
     require(expression == CLOCK, f"DPR {dpr} lost its verified source clock")
@@ -272,10 +307,7 @@ def match_stills():
             name = relative / f"{frame:03}.png"
             first = OUTPUT / "stills" / "before" / name
             second = OUTPUT / "stills" / "after" / name
-            if (
-                hashlib.sha256(first.read_bytes()).digest()
-                != hashlib.sha256(second.read_bytes()).digest()
-            ):
+            if digest(first) != digest(second):
                 differences.append(str(name))
     return differences
 
