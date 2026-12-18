@@ -2876,6 +2876,8 @@ describe("browser authoring over the local project service", () => {
       await expect.poll(() => toggle.isEnabled()).toBe(true);
       await toggle.uncheck();
       await assertSaved(0, 8, false);
+      // The saved head can arrive before the Footage panel remounts.
+      await expect.poll(() => toggle.isEnabled()).toBe(true);
       const quiet = await propose("out", 1);
       expect(await preview.isHidden()).toBe(true);
       await commit(quiet);
