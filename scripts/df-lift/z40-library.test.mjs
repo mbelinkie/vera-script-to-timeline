@@ -272,8 +272,8 @@ test("Z40 measurement hook resolves all six whole-sidebar states", async () => {
 });
 
 function kindPage(viewport, fault) {
-  let kind = "all";
-  const clicks = [];
+  let kind = "all", reloads = 0;
+  const clicks = [], steps = [];
   const page = {
     evaluate: async () => ({
       head: { version: fault === "head" && kind !== "all" ? 2 : 1 },
@@ -282,9 +282,13 @@ function kindPage(viewport, fault) {
     }),
     locator: selector => ({
       count: async () => 1,
-      waitFor: async options => assert.equal(options.state, "attached"),
+      waitFor: async options => {
+        if (selector.includes("next-frame")) assert.equal(options.timeout, 30_000);
+        else assert.equal(options.state, "attached");
+      },
       getAttribute: async name => {
         if (name === "data-z42-state") return fault === "unavailable" ||
+          (fault === "transient" && (reloads === 0 || kind !== "all")) ||
           (fault === "selected-unavailable" && kind !== "all") ? "unavailable" : "available";
         if (name === "data-df-variant") return viewport;
         if (name === "data-df-lift") return selector.includes("data-df-family")
@@ -302,14 +306,19 @@ function kindPage(viewport, fault) {
         const match = /^#next-side-panel \[data-q30kind="(all|quotes|footage)"\]$/u.exec(selector);
         assert.ok(match, selector);
         clicks.push(match[1]);
+        steps.push("click " + match[1]);
         if (fault === "restore" && match[1] === "all") return;
         kind = match[1];
         if (fault === "click" && kind !== "all") throw new Error("click interrupted");
       },
     }),
-    reload: async () => assert.fail("whole-sidebar kind must not reload"),
+    reload: async () => {
+      assert.equal(kind, "all", "must not reload a selected kind");
+      reloads += 1;
+      steps.push("reload");
+    },
   };
-  return { page, clicks, selected: () => kind };
+  return { page, clicks, steps, reloads: () => reloads, selected: () => kind };
 }
 
 const wholeKindPlan = kind => stateHook.plan({
@@ -320,14 +329,29 @@ const wholeKindPlan = kind => stateHook.plan({
 test("Z40 whole-sidebar kind capture verifies real card visibility and restores All at both sizes", async () => {
   for (const viewport of ["1280x800", "1024x768"]) {
     for (const kind of ["quotes", "footage"]) {
-      const { page, clicks, selected } = kindPage(viewport);
+      const { page, clicks, selected, reloads } = kindPage(viewport);
       await withMeasurementState(wholeKindPlan(kind), { page, viewport }, async () => {
         assert.equal(selected(), kind);
       });
       assert.deepEqual(clicks, [kind, "all"]);
       assert.equal(selected(), "all");
+      assert.equal(reloads(), 0);
     }
   }
+});
+
+test("Z40 whole-sidebar kind retries a transient quote read before selection, never during verify", async () => {
+  const { page, steps, reloads, selected } = kindPage("1280x800", "transient");
+  const plan = wholeKindPlan("quotes"), args = { page, viewport: "1280x800" };
+  await plan.setup(args);
+  assert.deepEqual(steps, ["reload", "click quotes"]);
+  assert.equal(reloads(), 1);
+  assert.equal(selected(), "quotes");
+  await assert.rejects(plan.verify(args), /settle available/);
+  assert.equal(reloads(), 1);
+  await plan.restore(args);
+  assert.deepEqual(steps, ["reload", "click quotes", "click all"]);
+  assert.equal(selected(), "all");
 });
 
 test("Z40 whole-sidebar kind refuses unavailable, wrong selection, wrong visibility or changed receipt and restores after failure", async () => {
@@ -337,11 +361,12 @@ test("Z40 whole-sidebar kind refuses unavailable, wrong selection, wrong visibil
     ["wrong-kind", /wrong selected Library kind/], ["visible", /wrong visible footage/],
     ["head", /changed saved head or catalog/], ["click", /click interrupted/],
   ]) {
-    const { page, clicks, selected } = kindPage(viewport, fault);
+    const { page, clicks, selected, reloads } = kindPage(viewport, fault);
     await assert.rejects(withMeasurementState(wholeKindPlan("quotes"), { page, viewport },
       async () => assert.fail("must not capture wrong state")), message);
     assert.deepEqual(clicks, fault === "unavailable" ? [] : ["quotes", "all"]);
     assert.equal(selected(), "all");
+    assert.equal(reloads(), fault === "unavailable" ? 2 : 0);
   }
   const { page, clicks } = kindPage(viewport);
   await assert.rejects(withMeasurementState(wholeKindPlan("footage"), { page, viewport }, async () => {

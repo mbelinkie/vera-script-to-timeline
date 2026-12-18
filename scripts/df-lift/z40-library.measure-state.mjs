@@ -18,9 +18,23 @@ const header = '#next-side-panel > [data-df-lift="z40-library-header"]';
 const shell = "#next-side-panel [data-fpanel]";
 const kindButton = kind => '#next-side-panel [data-q30kind="' + kind + '"]';
 
-// Do not reload here: a reload after selecting a kind resets Show to All.
-// #1755 moves transient retries into the real app reader; exhaustion must
-// never be accepted as evidence of a selected populated catalog.
+// Z42's authorized quote read can settle unavailable on a loaded CI runner.
+// Retry at most twice while setting up a whole-sidebar state, before a kind
+// click. Keep the existing filter-only capture retry until #1755 lands.
+async function settleQuotes(page) {
+  const list = page.locator('#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])');
+  if (!list.waitFor) return;
+  for (let attempt = 0; ; attempt += 1) {
+    await list.waitFor({ state: "attached", timeout: 30_000 });
+    if (attempt >= 2 || typeof list.getAttribute !== "function" || typeof page.reload !== "function" ||
+      await list.getAttribute("data-z42-state") === "available") return;
+    await page.reload();
+    await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
+  }
+}
+
+// Strict evidence check: a reload after selecting a kind resets Show to All.
+// Exhaustion must never be accepted as evidence of a populated catalog.
 async function availableQuotes(page) {
   const list = page.locator('#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])');
   await list.waitFor({ state: "attached", timeout: 30_000 });
@@ -99,6 +113,7 @@ function wholeKind(region, kind) {
     query: {},
     label: "live seeded Library, Show " + kind + " (whole sidebar)",
     async setup(args) {
+      await settleQuotes(args.page);
       before = await libraryEvidence(args, region, "all");
       attempted = true;
       await args.page.locator(kindButton(kind)).click();
@@ -134,6 +149,7 @@ function wholeCatalog(region, variant) {
       }
       await page.goto(url);
       await ready(page);
+      if (variant !== "empty") await settleQuotes(page);
       if (variant !== "noClips") {
         await page.locator(shell + ' > [data-z43-status="' + variant + '"]').waitFor({ timeout: 30_000 });
       }
@@ -229,22 +245,8 @@ export const stateHook = {
     if (!filterStates.has(region.state)) return null;
     const kind = kinds[region.state] ?? "all";
     const template = "z40-library-controls-" + (kind === "all" ? "default" : kind);
-    const loaded = async page => {
-      // Z42's authorized quote read settles after the frame is ready. On a
-      // loaded CI runner the read can settle "unavailable" once, which drops
-      // "4 quotes" from the count line; reload and read again (up to twice).
-      const list = page.locator('#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])');
-      if (!list.waitFor) return;
-      for (let attempt = 0; ; attempt += 1) {
-        await list.waitFor({ state: "attached", timeout: 30_000 });
-        if (attempt >= 2 || typeof list.getAttribute !== "function" || typeof page.reload !== "function" ||
-          await list.getAttribute("data-z42-state") === "available") return;
-        await page.reload();
-        await page.locator('#next-frame[data-state="ready"]').waitFor({ timeout: 30_000 });
-      }
-    };
     const verify = async args => {
-      await loaded(args.page);
+      await settleQuotes(args.page);
       await verifyTemplate({ ...args, selector: region.app.selector, template });
     };
     if (kind === "all") return { query: {}, label: "seeded Library filters, Show all", verify };
@@ -253,7 +255,7 @@ export const stateHook = {
       query: {},
       label: "seeded Library filters, Show " + kind,
       async setup({ page }) {
-        await loaded(page);
+        await settleQuotes(page);
         await page.locator('#next-side-panel [data-q30kind="' + kind + '"]').click();
       },
       verify,
