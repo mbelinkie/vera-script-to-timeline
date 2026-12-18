@@ -355,6 +355,30 @@ test("disposed region ignores late responses and resize; remount with a differen
   assert.equal(h.slot.nodes.length, 0);
 });
 
+test("a script remount never waits for a newly pinned picture", async () => {
+  const saved = pictureSample(), pending = new Map();
+  const pictures = { loadClipPicture: url => url === path + "4"
+    ? new Promise(resolve => pending.set(url, resolve)) : Promise.resolve(null) };
+  saved.pictures = pictures;
+  const h = mountContext(saved);
+  await region.mount(h.ctx);
+  h.dispose();
+  const next = pictureSample();
+  next.project = saved.project;
+  next.pictures = pictures;
+  next.head.document.stash[0].rows[2].attachedFootage.clip.researchClip.clipVersion = 4;
+  h.ctx.savedProject = next;
+  assert.equal(region.mount(h.ctx), undefined, "remount is not gated on picture settlement");
+  const root = h.slot.nodes[0];
+  assert.ok(root.one("[data-footthumb]").hasAttribute("data-z44-nothumb"));
+  assert.equal(pending.size, 1);
+  pending.get(path + "4")(picture);
+  await Promise.resolve();
+  assert.equal(h.slot.nodes[0], root);
+  assert.equal(root.one("[data-footthumb]").style.backgroundImage, 'url("' + picture + '")');
+  h.dispose();
+});
+
 test("region makes no picture reads for denied/non-Stash/empty/invalid receipts or absent capability", async () => {
   const invalid = pictureSample();
   const rows = invalid.head.document.stash[0].rows;

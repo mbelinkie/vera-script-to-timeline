@@ -5,6 +5,7 @@ import { paintZ44Picture, renderZ44Shell, z44Template } from "./z44-stash.js";
 // Stash's From the script view is DF-68's region (98-z68-extras.region.js).
 const selected = ctx => ctx.params.get("stash-view") === "script" ? null :
   z44Template(ctx.savedProject, sidebarPanel(ctx.params));
+const mounted = new WeakSet();
 
 export default {
   id: "z44-stash",
@@ -17,6 +18,8 @@ export default {
   mount(ctx) {
     const template = selected(ctx);
     if (!template) return;
+    const firstMount = !mounted.has(ctx);
+    mounted.add(ctx);
     const saved = ctx.savedProject;
     const pictures = new Map();
     let root, viewport, disposed = false;
@@ -45,7 +48,7 @@ export default {
         reads.get(path).push(row.id);
       }
     }
-    return Promise.allSettled([...reads].map(async ([path, rowIds]) => {
+    const settled = Promise.allSettled([...reads].map(async ([path, rowIds]) => {
       const picture = await saved.pictures.loadClipPicture(path);
       if (disposed || !picture) return;
       for (const rowId of rowIds) {
@@ -53,5 +56,8 @@ export default {
         paintZ44Picture(ctx.document, viewport, root, rowId, picture);
       }
     }));
+    // Initial readiness includes pictures, but script redraws must not hold the
+    // editing queue or focus restoration while a new pin's picture is pending.
+    if (firstMount) return settled;
   },
 };
