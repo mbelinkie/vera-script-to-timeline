@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import type { mountYouTubePresentationEditor } from "../browser/next/youtube-presentation-editor.js";
 import type { PresentationEvidence } from "../src/youtube-presentation-projection.js";
 import { projectYouTubePresentation } from "../src/youtube-presentation-projection.js";
-import { anchor, captureFixture, evidence, fixture, full, state } from "./youtube-presentation-fixture.js";
+import { anchor, captureFixture, evidence, fixture, full, state, trimmedEvidence } from "./youtube-presentation-fixture.js";
 
 type Mount = typeof mountYouTubePresentationEditor;
 type Commit = NonNullable<Parameters<Mount>[0]["commit"]>;
@@ -16,7 +16,7 @@ declare global {
   }
 }
 
-async function mount(page: Page, size: "full" | "bounded" | "short" = "full") {
+async function mount(page: Page, size: "full" | "bounded" | "short" = "full", trim?: { start: number; end: number; extendFirst?: boolean }) {
   const { head, row, card } = fixture();
   const raster = captureFixture();
   const initial = state();
@@ -24,8 +24,12 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full") {
     initial.frames = [{ ...initial.frames[0]!, crop: { x: 0, y: 0, width: 1280 } }];
     initial.groups = [];
   }
+  if (trim) {
+    row.visualOnlyTiming.selectedSourceRange = { startFrame: trim.start, durationFrames: trim.end - trim.start };
+    if (trim.extendFirst) initial.frames[0]!.last = anchor(2);
+  }
   row.payload.youtubePresentation = { ...initial, capture: raster.pin };
-  const fullEvidence: PresentationEvidence = size === "short" ? evidence : { ...evidence, timing: {
+  const fullEvidence: PresentationEvidence = trim ? trimmedEvidence(trim.start, trim.end) : size === "short" ? evidence : { ...evidence, timing: {
     status: "word", sourceTrackRole: "english_only", sourceBasis: full,
   } };
   const project = () => projectYouTubePresentation(head, card.rowId, card.payloadId, fullEvidence, undefined, raster)!;
@@ -191,5 +195,65 @@ it("keeps retained camera and highlight items clickable below the pinned words i
     expect(calls).toHaveLength(0);
     await editor.getByRole("button", { name: "Done", exact: true }).click();
     expect(await editor.count()).toBe(0);
+  } finally { await browser.close(); }
+});
+
+// The source gap is 3.7–4.5 seconds. Trim can clip either or both ends,
+// without changing the authored pair or silently inventing a touching cut.
+for (const trim of [{ start: 60, end: 96 }, { start: 0, end: 60 }, { start: 60, end: 66 }]) {
+  it(`keeps the intersecting transition selectable with trim ${trim.start}–${trim.end}`, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+      const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+      const { calls, row } = await mount(page, "full", trim);
+      const [a, b] = row.payload.youtubePresentation!.frames;
+      const lane = page.getByLabel("Camera lane", { exact: true });
+      const pair = lane.locator(`[data-from="${a!.id}"][data-to="${b!.id}"]`);
+      expect(await pair.count()).toBe(1);
+      await pair.click();
+      expect(await pair.getAttribute("aria-pressed")).toBe("true");
+      expect(await pair.getAttribute("data-type")).toBe("ease");
+      const details = page.getByLabel("Presentation inspector");
+      await details.getByRole("button", { name: "Cut", exact: true }).click();
+      await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
+      expect(calls).toHaveLength(1);
+      expect(await pair.getAttribute("data-type")).toBe("cut");
+      expect(row.payload.youtubePresentation!.frames).toEqual([{ ...a, outgoing: "cut" }, b]);
+    } finally { await browser.close(); }
+  });
+}
+
+it("snaps a clipped camera start to the actual source word and preserves the authored edge on click or return", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+    const { calls, row } = await mount(page, "full", { start: 24, end: 96, extendFirst: true });
+    const a = row.payload.youtubePresentation!.frames[0]!;
+    const lane = page.getByLabel("Camera lane", { exact: true });
+    const hold = lane.locator(`[data-item-id="${a.id}"]`);
+    expect(await hold.getAttribute("data-trim-status")).toBe("clipped");
+    await hold.click();
+    const edge = lane.getByRole("button", { name: "Frame A start edge" });
+    await edge.scrollIntoViewIfNeeded();
+    const box = (await edge.boundingBox())!;
+    const word = (await page.locator(`[data-word-id="${anchor(2).ref.tokenId}"]`).boundingBox())!;
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.click(x, y);
+    expect(calls).toHaveLength(0);
+    expect(row.payload.youtubePresentation!.frames[0]).toEqual(a);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(word.x, y);
+    await page.mouse.move(x, y);
+    await page.mouse.up();
+    expect(calls).toHaveLength(0);
+    expect(row.payload.youtubePresentation!.frames[0]).toEqual(a);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(word.x, y);
+    expect(calls).toHaveLength(0);
+    await page.mouse.up();
+    await expect.poll(() => calls.length).toBe(1);
+    expect(row.payload.youtubePresentation!.frames[0]).toEqual({ ...a, first: anchor(2) });
   } finally { await browser.close(); }
 });

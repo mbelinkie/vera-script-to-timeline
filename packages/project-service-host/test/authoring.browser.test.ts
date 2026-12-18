@@ -3328,6 +3328,15 @@ describe("browser authoring over the local project service", () => {
         expect(await details.getByRole("button", { name: "Linear", exact: true }).isDisabled()).toBe(true);
         await change(() => details.getByRole("button", { name: "Frame A end earlier" }).click());
         expect(await pair.getAttribute("data-type")).toBe("linear");
+        const linear = await saved();
+        await change(() => details.getByRole("button", { name: "Cut", exact: true }).click());
+        expect(await pair.getAttribute("data-type")).toBe("cut");
+        expect(await saved()).toEqual({ ...linear, frames: linear.frames.map(frame =>
+          frame.id === a.id ? { ...frame, outgoing: "cut" } : frame) });
+        await change(() => editor.getByRole("button", { name: "Undo", exact: true }).click());
+        expect(await saved()).toEqual(linear);
+        expect(await pair.getAttribute("data-type")).toBe("linear");
+        expect(await pair.getAttribute("aria-pressed")).toBe("true");
         for (const id of [a.id, b.id]) {
           await lane.locator(`[data-item-id="${id}"]`).click();
           await change(() => details.getByRole("button", { name: "Delete camera frame" }).click());

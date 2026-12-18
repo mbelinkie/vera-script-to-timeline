@@ -343,10 +343,12 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
       }
       for (const pair of state.pairs) {
         const from = state.holds.find(h => h.id === pair.from), to = state.holds.find(h => h.id === pair.to);
-        if (from.endSeconds <= state.use.startSeconds || to.startSeconds >= state.use.endSeconds) continue;
+        // The authored gap, not the visibility of either neighboring hold,
+        // determines whether this directed connector intersects the trim.
         const start = Math.max(from.endSeconds, state.use.startSeconds);
         const end = Math.min(to.startSeconds, state.use.endSeconds);
-        if (end < start) continue;
+        if (end < start || (end === start && (pair.canMove ||
+            start <= state.use.startSeconds || start >= state.use.endSeconds))) continue;
         const type = pair.canMove ? pair.effective : "touching";
         const node = button("connector");
         const ns = "http://www.w3.org/2000/svg";
@@ -571,8 +573,11 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     const d = cameraDrag;
     if (!d) return;
     if (event) d.clientX = event.clientX;
-    const x = d.clientX - track.getBoundingClientRect().left + d.offset;
-    const position = nearestWordEdge(state?.words ?? [], geometry, x, d.edge);
+    const pointerX = d.clientX - track.getBoundingClientRect().left;
+    // Returning to the grab point (or just clicking) must retain the
+    // original authored edge, even when its handle is clipped by trim.
+    const position = Math.abs(pointerX - d.originX) <= 2 ? d.authoredPosition
+      : nearestWordEdge(state?.words ?? [], geometry, pointerX + d.offset, d.edge);
     if (position === null) return;
     if (phase === "end" || phase === "cancel") {
       cameraDrag = null;
@@ -588,10 +593,15 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
     if (!node || !camera.contains(node) || !state?.editable || cameraDrag || edgeDrag || drag !== null || event.button !== 0) return;
     const hold = state.holds.find(h => h.id === node.dataset.holdId);
     if (!hold || state.selected?.kind !== "camera" || state.selected.id !== hold.id) return;
-    const edge = node.dataset.edge, x = timeToX(geometry, hold[edge + "Seconds"]);
+    const edge = node.dataset.edge;
+    const authoredPosition = nearestWordEdge(state.words, geometry, timeToX(geometry, hold[edge + "Seconds"]), edge);
+    if (authoredPosition === null) return;
+    const originX = event.clientX - track.getBoundingClientRect().left;
+    // Anchor the drag to the displayed handle, not the hidden authored edge.
+    const handleX = parseFloat(node.style.left);
     event.preventDefault(); focus(camera); closeMenu(); clearMode();
     cameraDrag = { id: hold.id, edge, pointerId: event.pointerId, clientX: event.clientX,
-      offset: x - (event.clientX - track.getBoundingClientRect().left) };
+      originX, authoredPosition, offset: handleX - originX };
     camera.setPointerCapture(event.pointerId);
     cameraSample("start", event);
   });

@@ -23,6 +23,10 @@ export const evidence: PresentationEvidence = { timing, footage: {
   startSeconds: full.playerRange.start.numerator / full.playerRange.start.denominator,
   endSeconds: full.playerRange.end.numerator / full.playerRange.end.denominator,
 } };
+export function trimmedEvidence(startFrame: number, endFrame: number): PresentationEvidence {
+  return { ...evidence, timing: { status: "word", sourceTrackRole: "english_only",
+    sourceBasis: presentationTimeBase(wordEvidence, offset, { startFrame, durationFrames: endFrame - startFrame }) } };
+}
 export const anchor = (index: number) => {
   const hold = full.holds[index]!;
   return { ref: hold.ref, text: hold.text, ordinal: index };
