@@ -73,6 +73,14 @@ function narratedOwners(row, document) {
   ];
 }
 
+// Match the saved comment attachment contract, not the media-frame selector.
+// Narrated content and waiting cards use slot identity; overlays are unsupported.
+export function footageCommentAnchorId({ kind, placementId, payloadId }) {
+  if (kind === "visual_only") return payloadId;
+  if (kind === "primary" || kind === "unattached") return placementId;
+  return null;
+}
+
 // The saved script surface only. Attached hidden owners, Stash and audio are
 // never card sources. Each placement owns its own range, even for one pin.
 export function footageOccurrences(document, commentCounts = new Map()) {
@@ -92,7 +100,8 @@ export function footageOccurrences(document, commentCounts = new Map()) {
     const title = text(payload.displayName) || text(pin?.video?.title) ||
       text(payload.source?.description) || "Footage";
     const transcript = text(pin?.englishText) || text(pin?.loggedSelection?.text) || title;
-    const comments = commentCounts.get(key);
+    const comments = footageCommentAnchorId({ kind, placementId: id, payloadId: payload.payloadId })
+      ? commentCounts.get(key) : 0;
     cards.push({
       key, rowId: row.id, rowType: row.type, rowName: names.get(row.id) ?? null, placementId: id, payloadId: payload.payloadId,
       kind, cue, ordinal, cutaway, title, transcript, selected, clipKey: clipKey(pin),

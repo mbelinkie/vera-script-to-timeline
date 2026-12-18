@@ -5,6 +5,12 @@ from __future__ import annotations
 
 from typing import Literal, NotRequired, TypedDict
 
+
+class HighlightAppearance(TypedDict):
+    dimPercent: int
+    featherPageUnits: int
+
+
 type EntityId = str
 
 
@@ -104,6 +110,17 @@ class SettingsStillFramingProfileV2(TypedDict):
     tight: SettingsStillCropV2
 
 
+class WallOfTextCountdownV2(TypedDict):
+    assetId: EntityId
+    contentHash: ContentHash
+    folderName: str
+    projectRelativeLocator: str
+    frameCount: PositiveSafeInteger
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
+    thumbnailFrame: NotRequired[PositiveSafeInteger]
+
+
 class PresenterStillReference(TypedDict):
     mediaReferenceId: EntityId
     artifactId: EntityId
@@ -129,4 +146,7 @@ class AuthoringProjectSettingsV2(TypedDict):
     narratorVoice: NotRequired[SettingsNarratorVoiceV2]
     videoFormat: NotRequired[SettingsVideoFormatV2]
     imageBackground: NotRequired[SettingsImageBackgroundV2]
+    quoteTemplateProjectRevisionId: NotRequired[str]
     framingProfile: NotRequired[SettingsStillFramingProfileV2]
+    highlightAppearance: NotRequired[HighlightAppearance]
+    wallOfTextCountdown: NotRequired[WallOfTextCountdownV2]

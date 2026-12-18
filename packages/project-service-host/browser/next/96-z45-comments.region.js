@@ -1,12 +1,19 @@
-import { row2Selected } from "./z11-row2-data.js";
+import { row2Tab, row2Selected, sidebarPanel } from "./z11-row2-data.js";
 import { renderComments } from "./z45-comments.js";
 
 export default {
   id: "z45-comments",
   styleOrder: 145,
   styles: ["z45-comments-header.generated.css", "z45-comments-list.generated.css", "z45-comments.css"],
+  async read(ctx, get, scope) {
+    const { readCommentPanel } = await import("./z45-comments-model.js");
+    const saved = ctx.savedProject;
+    const showing = row2Tab(row2Selected(saved.headerContext?.role, sidebarPanel(ctx.params))) === "comments";
+    // Row 2 always needs the authoritative active count, but hidden panels retain no snippets.
+    saved.commentPanelView = await readCommentPanel(get, saved.head, saved.headerContext?.mode, scope, showing);
+  },
   mount(ctx) {
-    if (row2Selected(ctx.savedProject.headerContext?.role, ctx.params.get("z11-state")) !== "comments") return;
+    if (row2Tab(row2Selected(ctx.savedProject.headerContext?.role, sidebarPanel(ctx.params))) !== "comments") return;
     let owned, panel, originalLabel;
     // Orphaned and Resolved start collapsed (r36 `cmGrp`); opening one is view state only.
     const expanded = new Set();
@@ -67,7 +74,8 @@ export default {
       clear();
       panel = ctx.requireSlot("sidePanel");
       originalLabel = panel.getAttribute("aria-label");
-      owned = renderComments(ctx.document, ctx.viewport(), ctx.savedProject.commentPanelView, expanded);
+      owned = renderComments(ctx.document, ctx.viewport(), ctx.savedProject.commentPanelView, expanded,
+        ctx.savedProject.commentDiscussions?.openable);
       for (const node of owned) {
         node.addEventListener("click", click);
         node.addEventListener("focusin", focusin);
@@ -79,6 +87,10 @@ export default {
     };
     render();
     ctx.defer(clear);
+    // Z58 posts a reply and reads the saved comments again: list them anew.
+    const changed = () => render();
+    ctx.frame.addEventListener("vera-comments-changed", changed);
+    ctx.defer(() => ctx.frame.removeEventListener("vera-comments-changed", changed));
     ctx.onResize(() => {
       const active = ctx.document.activeElement;
       const lost = !active || active === ctx.document.body || owned?.some(node => node.contains(active));

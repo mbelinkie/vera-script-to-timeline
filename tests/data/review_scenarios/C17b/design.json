@@ -1,0 +1,1 @@
+{"inbound":{"blocked":false,"blockedReason":null,"choices":["Accept Resolve","Keep current script","Defer"],"rows":["r15"],"state":"both_conflict"},"note":"C17's picker is inbound-only (Producer decision).","story":"Script and Resolve both move Graphic 1's end, differently (incompatible)"}

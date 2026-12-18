@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import shutil
 import signal
 import subprocess
 import sys
@@ -62,12 +63,32 @@ def _trailer(clock: Json) -> bytes:
     )
 
 
-def _cut(folder: Path, *, clock: bool) -> str:
+def _cut(folder: Path, *, clock: bool, offset: Json | None = None) -> str:
     """Write a package whose video bytes carry the clock commitment when requested."""
     folder.mkdir(parents=True)
     video = f"{CLIP_ID}.mp4"
     srt = f"{CLIP_ID}.en.srt"
-    body = b"synthetic inspected fixture" + (_trailer(CLOCK) if clock else b"")
+    offset_box = b""
+    if offset is not None:
+        assert clock
+        claims = {
+            "audioStartOffset": offset,
+            "clipId": CLIP_ID,
+            "clipVersion": SNAPSHOT["clipVersion"],
+            "exportStartMs": SNAPSHOT["loggedSelection"]["exportStartMs"],
+            "exportEndMs": SNAPSHOT["loggedSelection"]["exportEndMs"],
+            "projectId": SNAPSHOT["researchProjectId"],
+            "transcriptClockSha256": _trailer(CLOCK)[-32:].hex(),
+        }
+        offset_box = bytes.fromhex("0000003875756964c30e9fa558be458a9873487a4c1824c6")
+        offset_box += hashlib.sha256(
+            json.dumps(claims, sort_keys=True, separators=(",", ":")).encode()
+        ).digest()
+    body = (
+        b"synthetic inspected fixture"
+        + offset_box
+        + (_trailer(CLOCK) if clock else b"")
+    )
     (folder / video).write_bytes(body)
     (folder / srt).write_bytes(b"1\n00:00:00,500 --> 00:00:00,900\nCaption\n")
     digest = hashlib.sha256(body).hexdigest()
@@ -86,6 +107,8 @@ def _cut(folder: Path, *, clock: bool) -> str:
     if clock:
         record["transcriptVersionId"] = CLOCK["transcriptVersionId"]
         record["transcriptClock"] = {**CLOCK, "mediaSha256": digest}
+    if offset is not None:
+        record["audioStartOffset"] = offset
     (folder / f"{CLIP_ID}.json").write_text(json.dumps(record))
     return digest
 
@@ -117,9 +140,10 @@ def _run(
     capsys: pytest.CaptureFixture[str],
     root: Path,
     *extra: Path,
+    request: Json = REQUEST,
 ) -> tuple[int, str]:
     monkeypatch.setattr(sys, "argv", ["worker", str(root), *map(str, extra)])
-    line = json.dumps(REQUEST).encode() + b"\n"
+    line = json.dumps(request).encode() + b"\n"
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(line)))
     previous = signal.getsignal(signal.SIGTERM)
     assert previous is not None
@@ -152,6 +176,54 @@ def test_reads_only_the_exact_version_copy_and_returns_binding_with_verified_clo
     assert result["transcriptClock"]["firstFrame"] == CLOCK["firstFrame"]
     assert result["transcriptClock"]["frameDuration"] == CLOCK["frameDuration"]
     # Nothing is copied, exported, prepared or rewritten.
+    assert _tree(root) == before
+
+
+@pytest.mark.parametrize("case", ["positive", "negative", "missing", "tampered"])
+def test_describe_returns_only_committed_offset_without_changing_plain_resolve(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+) -> None:
+    root = tmp_path / "media"
+    parent = root / "Research Clips" / CLIP_ID / "3"
+    offset = (
+        None
+        if case == "missing"
+        else {"numerator": -1 if case == "negative" else 1, "denominator": 5}
+    )
+    digest = _cut(parent / "placeholder", clock=True, offset=offset)
+    cut = parent / digest
+    (parent / "placeholder").rename(cut)
+    if case == "tampered":
+        manifest = cut / f"{CLIP_ID}.json"
+        record = json.loads(manifest.read_text())
+        record["audioStartOffset"] = {"numerator": 2, "denominator": 5}
+        manifest.write_text(json.dumps(record))
+    monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
+    before = _tree(root)
+    request = {
+        "action": "resolve",
+        "pin": SNAPSHOT,
+        "rowId": CLIP_ID,
+        "payloadId": CLIP_ID,
+        "materialize": False,
+    }
+    code, out = _run(monkeypatch, capsys, root, request=request)
+    assert code == 0
+    plain = json.loads(out)
+    assert set(plain) == {"binding", "descriptor", "sourceFrameMap"}
+    code, out = _run(
+        monkeypatch, capsys, root, request={**request, "includeTranscriptClock": True}
+    )
+    assert code == 0
+    result = json.loads(out)
+    assert result.pop("transcriptClock") == {**CLOCK, "mediaSha256": digest}
+    assert result.pop("audioStartOffset") == (
+        offset if case in {"positive", "negative"} else None
+    )
+    assert result == plain
     assert _tree(root) == before
 
 
@@ -318,3 +390,191 @@ def test_a_clock_that_disagrees_with_the_decoded_cadence_or_frame_count_is_rejec
             committed_clock=wrong,
         )
         assert result["transcriptClock"] is None
+
+
+@pytest.mark.parametrize("location", ["cache", "revisioned", "legacy"])
+def test_frame_reads_verified_cut_without_materializing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    location: str,
+) -> None:
+    root, exports = tmp_path / "media", tmp_path / "exports"
+    root.mkdir()
+    exports.mkdir()
+    parent = root / "Research Clips" / CLIP_ID / "3"
+    cut = (
+        parent / "placeholder"
+        if location == "cache"
+        else exports / (f"{CLIP_ID}-v3" if location == "revisioned" else CLIP_ID)
+    )
+    digest = _cut(cut, clock=False)
+    if location == "cache":
+        cut.rename(parent / digest)
+        cut = parent / digest
+    if location == "legacy":
+        manifest = cut / f"{CLIP_ID}.json"
+        record = json.loads(manifest.read_text())
+        del record["clipVersion"]
+        manifest.write_text(json.dumps(record))
+    monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
+    before = _tree(tmp_path)
+    common = {"pin": SNAPSHOT, "rowId": CLIP_ID, "payloadId": CLIP_ID}
+    code, out = _run(
+        monkeypatch,
+        capsys,
+        root,
+        exports,
+        request={**common, "action": "resolve", "materialize": False},
+    )
+    assert code == 0
+    binding = json.loads(out)["binding"]
+    frame = {
+        **common,
+        "action": "frame",
+        "binding": binding,
+        "startFrame": 0,
+        "endFrame": 1,
+        "materialize": True,
+    }
+    decoded: list[Path] = []
+
+    def extract(args: list[str], **kwargs: object) -> None:
+        assert kwargs == {"check": True, "timeout": 90}
+        assert args[0] == "ffmpeg"
+        assert args[args.index("-vf") + 1] == r"select=eq(n\,0)"
+        staged = Path(args[args.index("-i") + 1])
+        assert staged != cut / f"{CLIP_ID}.mp4"
+        assert staged.read_bytes() == (cut / f"{CLIP_ID}.mp4").read_bytes()
+        decoded.append(staged)
+
+    monkeypatch.setattr(subprocess, "run", extract)
+    assert _run(monkeypatch, capsys, root, exports, request=frame) == (0, "")
+    assert len(decoded) == 1 and not decoded[0].exists()
+    wrong = {**frame, "binding": {**binding, "clipVersion": 2}}
+    assert _run(monkeypatch, capsys, root, exports, request=wrong) == (4, "")
+    assert _run(
+        monkeypatch,
+        capsys,
+        root,
+        exports,
+        request={**frame, "startFrame": 8, "endFrame": 9},
+    ) == (4, "")
+    if location != "cache":
+        assert _run(
+            monkeypatch,
+            capsys,
+            root,
+            exports,
+            request={**frame, "action": "preview"},
+        ) == (3, "")
+        assert _run(monkeypatch, capsys, root, exports) == (3, "")
+    assert len(decoded) == 1
+    assert _tree(tmp_path) == before
+
+
+def test_frame_refuses_a_changed_private_copy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    root, exports = tmp_path / "media", tmp_path / "exports"
+    root.mkdir()
+    exports.mkdir()
+    digest = _cut(exports / f"{CLIP_ID}-v3", clock=False)
+    monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
+    common = {"pin": SNAPSHOT, "rowId": CLIP_ID, "payloadId": CLIP_ID}
+    code, out = _run(
+        monkeypatch,
+        capsys,
+        root,
+        exports,
+        request={**common, "action": "resolve", "materialize": False},
+    )
+    assert code == 0
+    before = _tree(tmp_path)
+
+    def changed_copy(_source: Path, destination: Path) -> Path:
+        destination.write_bytes(b"changed private copy")
+        return destination
+
+    def unexpected(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Unverified private copy reached FFmpeg")
+
+    monkeypatch.setattr(shutil, "copyfile", changed_copy)
+    monkeypatch.setattr(subprocess, "run", unexpected)
+    assert _run(
+        monkeypatch,
+        capsys,
+        root,
+        exports,
+        request={
+            **common,
+            "action": "frame",
+            "binding": json.loads(out)["binding"],
+            "startFrame": 0,
+            "endFrame": 1,
+        },
+    ) == (4, "")
+    assert _tree(tmp_path) == before
+
+
+@pytest.mark.parametrize(
+    "defect", ["missing", "version", "unversioned", "identity", "hash"]
+)
+def test_frame_refuses_unverified_export_without_fallback_or_writes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    defect: str,
+) -> None:
+    root, exports = tmp_path / "media", tmp_path / "exports"
+    root.mkdir()
+    exports.mkdir()
+    cut = exports / f"{CLIP_ID}-v3"
+    digest = _cut(cut, clock=False)
+    monkeypatch.setattr(binder, "inspect_media", lambda *_a, **_k: _media(digest))
+    common = {"pin": SNAPSHOT, "rowId": CLIP_ID, "payloadId": CLIP_ID}
+    code, out = _run(
+        monkeypatch,
+        capsys,
+        root,
+        exports,
+        request={**common, "action": "resolve", "materialize": False},
+    )
+    assert code == 0
+    frame = {
+        **common,
+        "action": "frame",
+        "binding": json.loads(out)["binding"],
+        "startFrame": 0,
+        "endFrame": 1,
+    }
+    manifest = cut / f"{CLIP_ID}.json"
+    record = json.loads(manifest.read_text())
+    if defect == "missing":
+        cut.rename(exports / f"{CLIP_ID}-v2")
+    elif defect == "hash":
+        (cut / f"{CLIP_ID}.mp4").write_bytes(b"corrupted")
+    else:
+        if defect == "version":
+            record["clipVersion"] = 2
+        elif defect == "unversioned":
+            del record["clipVersion"]
+        else:
+            record["projectId"] = "other"
+        manifest.write_text(json.dumps(record))
+    if defect != "missing":
+        # An invalid revisioned package must not silently select another package.
+        _cut(exports / CLIP_ID, clock=False)
+    before = _tree(tmp_path)
+
+    def unexpected(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("Unverified media reached FFmpeg")
+
+    monkeypatch.setattr(subprocess, "run", unexpected)
+    assert _run(monkeypatch, capsys, root, exports, request=frame) == (
+        3 if defect == "missing" else 4,
+        "",
+    )
+    assert _tree(tmp_path) == before

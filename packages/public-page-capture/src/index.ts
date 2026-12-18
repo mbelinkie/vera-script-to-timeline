@@ -18,3 +18,5 @@ export * from "./supplied-picture.js";
 export * from "./direct-image.js";
 export { pillowDirectImageInspector, type DirectImageInspector } from "./direct-image-inspection.js";
 export { ProjectDirectImageStore } from "./direct-image-store.js";
+
+export * from "./authoring-capture.js";

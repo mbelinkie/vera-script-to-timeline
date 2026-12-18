@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chromium } from "playwright";
 import { expect, it } from "vitest";
 import { ProjectCommentService } from "@vera/project-documents";
-import { accountFixture } from "./account-fixture.js";
+import { accountFixture, isPresenceTicket } from "./account-fixture.js";
 
 it("renders persisted authorized Viewer text highlights at both sizes without writes", async () => {
   const h = await accountFixture();
@@ -31,7 +31,7 @@ it("renders persisted authorized Viewer text highlights at both sizes without wr
       const requests: { method: string; url: string }[] = [];
       const errors: string[] = [];
       const comments: number[] = [];
-      page.on("request", request => requests.push({ method: request.method(), url: request.url() }));
+      page.on("request", request => { if (!isPresenceTicket(request, h, "viewer")) requests.push({ method: request.method(), url: request.url() }); });
       page.on("pageerror", error => errors.push(error.message));
       page.on("response", response => {
         if (response.url() === h.origin + commentPath) comments.push(response.status());
@@ -47,8 +47,18 @@ it("renders persisted authorized Viewer text highlights at both sizes without wr
         await highlight.first().waitFor();
         await expect.poll(() => highlight.first().getAttribute("data-df-variant")).toBe(variant);
         expect(await prose.textContent()).toBe(row.text);
-        expect(await prose.locator("[data-w]").evaluateAll(nodes => nodes.map(node =>
-          [node.getAttribute("data-w"), node.textContent]))).toEqual(row.tokens.map(token => [token.id, token.value]));
+        expect(await prose.evaluate((paragraph, tokens) => {
+          const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+          let start = 0;
+          let node = walker.nextNode();
+          return tokens.map(token => {
+            while (node && start + (node.textContent ?? "").length <= token.startOffset) {
+              start += (node.textContent ?? "").length;
+              node = walker.nextNode();
+            }
+            return node?.textContent?.slice(token.startOffset - start, token.endOffset - start);
+          });
+        }, row.tokens)).toEqual(row.tokens.map(token => token.value));
         expect((await highlight.allTextContents()).join("")).toBe(row.text.slice(first.startOffset, last.endOffset));
         expect(await highlight.evaluateAll(nodes => nodes.every(node =>
           getComputedStyle(node).backgroundColor !== "rgba(0, 0, 0, 0)" &&

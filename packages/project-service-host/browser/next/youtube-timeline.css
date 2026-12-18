@@ -1,0 +1,241 @@
+/* Standalone surface: #1513 loads this external sheet with the module. */
+.youtube-timeline {
+  --ytl-line: #41444c;
+  --ytl-text: #e8e9ed;
+  --ytl-muted: #a5a8b2;
+  --ytl-gold: #f0c56c;
+  position: relative;
+  min-width: 0;
+  background: #202228;
+  color: var(--ytl-text);
+  border: 1px solid var(--ytl-line);
+  border-radius: 6px;
+  font: 500 13.5px/1.4 Inter, system-ui, sans-serif;
+}
+.youtube-timeline *, .youtube-timeline *::before, .youtube-timeline *::after { box-sizing: border-box; }
+.youtube-timeline [hidden] { display: none !important; }
+.youtube-timeline button {
+  font: inherit;
+  color: inherit;
+  background: #32353d;
+  border: 1px solid var(--ytl-line);
+  border-radius: 4px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.youtube-timeline button:disabled { cursor: default; opacity: .55; }
+.youtube-timeline button:enabled:hover { background: #444851; }
+.youtube-timeline :focus-visible { outline: 2px solid var(--ytl-gold); outline-offset: -2px; }
+.youtube-timeline__toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px;
+  border-bottom: 1px solid var(--ytl-line);
+}
+.youtube-timeline__time { font-variant-numeric: tabular-nums; white-space: nowrap; margin-right: auto; }
+.youtube-timeline__source { color: var(--ytl-muted); font-size: 11px; }
+.youtube-timeline__control[aria-pressed="true"] { color: var(--ytl-gold); border-color: var(--ytl-gold); }
+.youtube-timeline__choice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  color: var(--ytl-gold);
+  background: #403521;
+  border-bottom: 1px solid #8f753c;
+}
+.youtube-timeline__status { color: var(--ytl-muted); padding: 8px; }
+.youtube-timeline__scroll { min-width: 0; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
+.youtube-timeline__track { position: relative; user-select: none; }
+.youtube-timeline__scrub {
+  height: 24px;
+  cursor: ew-resize;
+  touch-action: pan-y;
+  background: repeating-linear-gradient(90deg, transparent 0 15px, #777b8544 15px 16px) bottom / 100% 5px no-repeat;
+  border-bottom: 1px solid var(--ytl-line);
+}
+.youtube-timeline__scrub[aria-disabled="true"] { cursor: default; }
+.youtube-timeline__words, .youtube-timeline__lane { position: relative; border-bottom: 1px solid var(--ytl-line); }
+.youtube-timeline__words { height: 36px; }
+.youtube-timeline button.youtube-timeline__word, .youtube-timeline__probe {
+  display: inline-block;
+  position: absolute;
+  height: 31px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  font: 500 13.5px/1.4 Inter, system-ui, sans-serif;
+  white-space: pre;
+  text-align: left;
+}
+.youtube-timeline__word { top: 2px; }
+.youtube-timeline button.youtube-timeline__word[aria-current="true"] { background: #4d566a; }
+.youtube-timeline button.youtube-timeline__word:enabled:hover { background: #444851; }
+.youtube-timeline button.youtube-timeline__word.is-eligible { text-decoration: underline; text-underline-offset: 4px; color: var(--ytl-gold); }
+.youtube-timeline button.youtube-timeline__word.is-excluded { text-decoration: line-through; color: var(--ytl-muted); }
+.youtube-timeline__probe { visibility: hidden; pointer-events: none; width: max-content; left: 0; top: 0; }
+.youtube-timeline__lane-label {
+  position: sticky;
+  left: 0;
+  width: max-content;
+  padding: 0 4px;
+  background: #202228;
+  font-size: 11px;
+  color: var(--ytl-muted);
+  line-height: 16px;
+}
+.youtube-timeline button.youtube-timeline__item {
+  position: absolute;
+  height: 22px;
+  min-width: 0;
+  padding: 1px 4px;
+  border: 1px solid #748cac;
+  background: #354964;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 11px;
+}
+.youtube-timeline__lane[data-kind="highlight"] button.youtube-timeline__item { background: #564324; border-color: #ac8a4a; }
+.youtube-timeline button.youtube-timeline__item[data-trim-status="inactive"] {
+  color: var(--ytl-muted);
+  background: #292c32;
+  border: 1px dotted var(--ytl-muted);
+}
+.youtube-timeline button.youtube-timeline__item[data-trim-status="clipped"] { border-style: dashed; }
+.youtube-timeline button.youtube-timeline__item.is-point { min-width: 12px; transform: translateX(-50%); }
+.youtube-timeline__item[aria-pressed="true"] { outline: 2px solid var(--ytl-gold); outline-offset: -2px; }
+.youtube-timeline__empty { position: absolute; left: 8px; top: 5px; color: var(--ytl-muted); font-size: 11px; white-space: nowrap; }
+.youtube-timeline__excluded {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: repeating-linear-gradient(135deg, #13151a33 0 4px, #13151a55 4px 8px);
+  pointer-events: none;
+}
+.youtube-timeline__trim, .youtube-timeline__header-trim { position: absolute; top: 0; bottom: 0; border-left: 1px dashed var(--ytl-muted); font-size: 10px; pointer-events: none; }
+.youtube-timeline__trim.is-out, .youtube-timeline__header-trim.is-out { transform: translateX(-100%); border-left: 0; border-right: 1px dashed var(--ytl-muted); }
+.youtube-timeline__playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  transform: translateX(-.5px);
+  background: var(--ytl-gold);
+  pointer-events: none;
+}
+.youtube-timeline__playhead::before {
+  content: "";
+  position: absolute;
+  left: -3px;
+  top: 0;
+  width: 7px;
+  height: 7px;
+  background: var(--ytl-gold);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+.youtube-timeline__menu {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  gap: 4px;
+  max-width: 100%;
+  width: max-content;
+  padding: 6px;
+  border: 1px solid var(--ytl-line);
+  background: #292c33;
+  border-radius: 5px;
+  box-shadow: 0 4px 12px #0006;
+}
+.youtube-timeline__menu button { text-align: left; }
+.youtube-timeline__menu-reason { max-width: 220px; font-size: 11px; color: var(--ytl-muted); }
+
+/* One scroll coordinate system for words and all lanes. The clock/word strip
+   remains pinned above vertically scrolling rows. */
+.youtube-timeline__pinned {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: #202228;
+}
+.youtube-timeline__header-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--ytl-gold);
+  pointer-events: none;
+}
+.youtube-timeline__header-playhead::before {
+  content: "";
+  position: absolute;
+  left: -3px;
+  width: 7px;
+  height: 7px;
+  background: var(--ytl-gold);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+.youtube-timeline__menu { z-index: 3; }
+.youtube-timeline button.youtube-timeline__edge {
+  position: absolute;
+  z-index: 1;
+  width: 15px;
+  height: 14px;
+  padding: 0;
+  line-height: 10px;
+  font-size: 14px;
+  font-weight: bold;
+  transform: translateX(-50%);
+  border: 1px solid #f0c56c;
+  background: #302719;
+  color: #f0c56c;
+  touch-action: none;
+  cursor: ew-resize;
+}
+.youtube-timeline button[aria-disabled="true"] { opacity: .55; cursor: default; }
+.youtube-timeline button.youtube-timeline__edge:focus-visible { z-index: 2; outline-offset: 0; }
+
+.youtube-timeline__scroll { scroll-padding-top: 60px; }
+.youtube-timeline__header-trim { z-index: 1; }
+
+.youtube-timeline__lane[data-kind="highlight"] button.youtube-timeline__item.is-retained {
+  background: #39352e;
+  border-style: dashed;
+  color: var(--ytl-muted);
+}
+
+.youtube-timeline button.youtube-timeline__camera-edge {
+  position: absolute;
+  min-width: 24px;
+  height: 24px;
+  transform: translateX(-50%);
+  padding: 0 3px;
+  color: var(--ytl-gold);
+  cursor: ew-resize;
+  touch-action: none;
+}
+.youtube-timeline button.youtube-timeline__connector {
+  position: absolute;
+  top: 76px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0;
+  transform: translateX(-50%);
+  border-color: #748cac;
+  color: #c5d9f5;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.youtube-timeline__connector svg { display: block; width: calc(100% - 8px); height: 100%; }
+.youtube-timeline__connector path { fill: none; stroke: currentColor; stroke-width: 2; }
+.youtube-timeline__connector[data-type="cut"] path { stroke-dasharray: 4 3; }
+.youtube-timeline__connector::after {
+  content: ""; position: absolute; top: 2px; right: 2px;
+  border-left: 6px solid currentColor; border-top: 4px solid transparent; border-bottom: 4px solid transparent;
+}
+.youtube-timeline__connector[data-type="touching"] { border-color: var(--ytl-gold); }
+.youtube-timeline__connector[aria-pressed="true"] { outline: 2px solid var(--ytl-gold); outline-offset: -2px; }

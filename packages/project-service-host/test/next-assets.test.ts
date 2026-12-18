@@ -21,6 +21,7 @@ it("serves the independent shell, module, CSS and the bundled Inter faces withou
   expect(shell?.headers.get("content-type")).toBe("text/html; charset=utf-8");
   expect(shell?.headers.get("content-security-policy")).toContain("default-src 'none'; script-src 'self'");
   expect(shell?.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+  expect(shell?.headers.get("content-security-policy")).toContain("media-src blob:;");
   expect(shell?.headers.get("x-content-type-options")).toBe("nosniff");
   expect(shell?.headers.get("cross-origin-resource-policy")).toBe("same-origin");
   expect(shell?.headers.get("referrer-policy")).toBe("no-referrer");
@@ -28,11 +29,20 @@ it("serves the independent shell, module, CSS and the bundled Inter faces withou
   expect(html).toContain('src="./app.js"');
   expect(html).toContain('id="next-frame"');
   expect(html).toContain('href="./foundation-frame.generated.css"');
-  for (const [path, mime] of [["app.js", "text/javascript"], ["read-project.js", "text/javascript"], ["font.css", "text/css"], ["foundation-frame.generated.css", "text/css"]]) {
+  expect(html).toContain('href="./frame.css"');
+  for (const [path, mime] of [["app.js", "text/javascript"], ["read-project.js", "text/javascript"], ["font.css", "text/css"],
+    ["foundation-frame.generated.css", "text/css"], ["frame.css", "text/css"]]) {
     const response = await get("/next/" + path);
     expect(response?.status).toBe(200);
     expect(response?.headers.get("content-type")).toBe(mime + "; charset=utf-8");
   }
+  for (const [path, mime] of [["youtube-viewport.js", "text/javascript"],
+    ["youtube-viewport-model.js", "text/javascript"], ["youtube-viewport.css", "text/css"]]) {
+    const response = await get("/next/" + path);
+    expect(response?.status).toBe(200);
+    expect(response?.headers.get("content-type")).toBe(mime + "; charset=utf-8");
+  }
+  expect((await get("/next/youtube-viewport.d.ts"))?.status).toBe(404);
   const redirect = await get("/next?project=synthetic");
   expect(redirect?.status).toBe(308);
   expect(redirect?.headers.get("location")).toBe("/next/?project=synthetic");
@@ -43,6 +53,21 @@ it("serves the independent shell, module, CSS and the bundled Inter faces withou
   expect(font?.status).toBe(200);
   expect(font?.headers.get("content-type")).toBe("font/ttf");
   expect(upstream).not.toHaveBeenCalled();
+});
+
+it("serves the DF-53 planner and its existing shared pure helpers through same-origin asset routes", async () => {
+  const path = "/next/z53-card-drag-model.js";
+  const response = await get(path);
+  expect(response?.status).toBe(200);
+  const source = await response?.text();
+  for (const helper of ["../visual-only-actions.js", "../visual-selection.js"]) {
+    expect(source).toContain('from "' + helper + '"');
+    const url = new URL(helper, origin + path);
+    const asset = await get(url.pathname);
+    expect(asset?.status).toBe(200);
+    expect(asset?.headers.get("content-type")).toBe("text/javascript; charset=utf-8");
+    expect(asset?.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+  }
 });
 
 it("refuses missing, nonpublic, encoded, nested and non-GET assets", async () => {

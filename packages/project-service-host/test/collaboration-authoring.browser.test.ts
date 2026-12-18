@@ -604,3 +604,392 @@ it("keeps toolbar Retry available after a refused reconnect with a blank project
     await h.stop();
   }
 }, 60_000);
+
+it("shows verified Script activity on /next/ and shares selections without editing", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch();
+  try {
+    const viewer = await trackedPage(await actorContext(browser, h, "viewer"));
+    const { page } = viewer;
+    await page.goto(`${h.origin}/next/?project=${h.projectId}`);
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    const chip = page.locator("[data-r32pres]");
+    await expect.poll(() => viewer.sockets.size).toBe(1);
+    expect(await chip.count()).toBe(0);
+    const editor = await actorPage(browser, h, "editor");
+    const name = "Member " + h.actors.editor!.principalId.slice(0, 8);
+    const label = () => chip.getAttribute("aria-label", { timeout: 3000 });
+    await expect.poll(label).toBe(name + " is present");
+    await narration(editor.page).click();
+    await expect.poll(label).toBe(name + " is editing row 1");
+    await insertAt(editor.page, 0, "Accepted edit. ");
+    await expect.poll(label).toBe(name + " edited row 1 · just now");
+    await page.setViewportSize({ width: 1024, height: 768 });
+    // Resizing replaces the header. Focus the chip in the new layout.
+    await chip.and(page.locator('[data-df-variant="1024x768"] [tabindex="0"]')).focus();
+    const tip = chip.getByRole("tooltip", { includeHidden: true });
+    expect(await tip.textContent()).toBe(await label());
+    await page.keyboard.press("Escape");
+    expect(await tip.count()).toBe(0);
+    expect(await chip.evaluate(node => node === document.activeElement)).toBe(true);
+    await page.locator("[data-rowband]").first().click();
+    await peer(editor.page, h.actors.viewer!.principalId, "selected");
+    await editor.context.close();
+    await expect.poll(() => chip.count()).toBe(0);
+    expect(viewer.opened()).toBe(1);
+    expect(viewer.errors).toEqual([]);
+  } finally {
+    await browser.close();
+    await h.stop();
+  }
+}, 90_000);
+
+it("shows three peers in /next/ presence and shrinks the additional count as they leave", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch();
+  try {
+    await h.auth.changeMembership(h.projectId, h.actors.owner!, h.actors.outsider!.principalId, "viewer");
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const url = `${h.origin}/next/?project=${h.projectId}`;
+    const open = async (who: string) => {
+      const context = await actorContext(browser, h, who);
+      const tab = await trackedPage(context);
+      await tab.page.goto(url);
+      await tab.page.locator('#next-frame[data-state="ready"]').waitFor();
+      await expect.poll(() => tab.sockets.size).toBe(1);
+      return { ...tab, context };
+    };
+    const viewer = await open("viewer");
+    const { page } = viewer;
+    const chip = page.locator("[data-r32pres]");
+    const more = chip.locator("[data-presence-more]");
+    const avatar = chip.locator('[data-df-node="0.0.0"]');
+    const label = () => chip.getAttribute("aria-label", { timeout: 3000 });
+    const name = (who: string) => "Member " + h.actors[who]!.principalId.slice(0, 8);
+    const peers = new Map<string, Awaited<ReturnType<typeof open>>>();
+    async function expectPeers() {
+      const expected = [...peers.keys()].map(who => name(who) + " is present").sort();
+      await expect.poll(async () => (await label())?.split(" · ").sort()).toEqual(expected);
+      const first = (await label())!.split(" · ")[0]!;
+      expect(await avatar.textContent()).toBe(first.slice(7, 9).toUpperCase());
+      expect(await chip.count()).toBe(1);
+      if (peers.size > 1) {
+        expect(await more.count()).toBe(1);
+        expect(await more.textContent()).toBe("+" + (peers.size - 1));
+        expect(await more.getAttribute("aria-hidden")).toBe("true");
+        expect(await more.getAttribute("tabindex")).toBeNull();
+      } else expect(await more.count()).toBe(0);
+    }
+    expect(await chip.count()).toBe(0);
+    for (const who of ["owner", "editor", "outsider"]) {
+      peers.set(who, await open(who));
+      await expectPeers();
+    }
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await page.locator('[data-r32pres][tabindex="0"]').focus();
+    const tip = chip.getByRole("tooltip", { includeHidden: true });
+    expect(await tip.textContent()).toBe(await label());
+    await page.keyboard.press("Escape");
+    expect(await tip.count()).toBe(0);
+
+    // Remove the peer whose avatar is displayed first, not an arbitrary peer.
+    const first = (await label())!.split(" · ")[0]!;
+    const firstWho = [...peers.keys()].find(who => first === name(who) + " is present")!;
+    for (const who of [firstWho, ...[...peers.keys()].filter(who => who !== firstWho)]) {
+      const tab = peers.get(who)!;
+      expect(tab.errors).toEqual([]);
+      await tab.context.close();
+      peers.delete(who);
+      if (peers.size) await expectPeers();
+      else await expect.poll(() => chip.count()).toBe(0);
+    }
+    expect(await more.count()).toBe(0);
+    expect(await tip.count()).toBe(0);
+    expect(viewer.opened()).toBe(1);
+    expect(viewer.errors).toEqual([]);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+  } finally {
+    await browser.close();
+    await h.stop();
+  }
+}, 90_000);
+
+it("shows exact /next/ presence labels for a selected row and visual", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch();
+  try {
+    const projectId = await addProject(h, "Synthetic selection labels", true);
+    await h.auth.changeMembership(projectId, h.actors.owner!, h.actors.viewer!.principalId, "viewer");
+    const before = await h.documents.getDocument(projectId, h.actors.owner!);
+    const url = `${h.origin}/next/?project=${projectId}`;
+    const observer = await trackedPage(await actorContext(browser, h, "viewer"));
+    const sender = await trackedPage(await actorContext(browser, h, "editor"));
+    await observer.page.goto(url);
+    await observer.page.locator('#next-frame[data-state="ready"]').waitFor();
+    await sender.page.goto(url);
+    await sender.page.locator('#next-frame[data-state="ready"]').waitFor();
+    const chip = observer.page.locator("[data-r32pres]");
+    const label = () => chip.getAttribute("aria-label", { timeout: 3000 });
+    const name = "Member " + h.actors.editor!.principalId.slice(0, 8);
+    await expect.poll(label).toBe(name + " is present");
+    await sender.page.bringToFront();
+    const rows = sender.page.locator("#next-page-scroller [data-rowband]");
+    expect(await rows.count()).toBe(2);
+    await rows.first().locator("[data-leftcell]").click();
+    await expect.poll(label).toBe(name + " selected row 1");
+    const second = rows.nth(1);
+    await second.locator("[data-leftcell]").click();
+    await expect.poll(label).toBe(name + " selected row 2");
+    const visual = second.locator("[data-next-card-slot]");
+    expect(await visual.count()).toBe(1);
+    await visual.click();
+    await expect.poll(label).toBe(name + " selected visual 1 in row 2");
+    await second.locator("[data-leftcell]").click();
+    await expect.poll(label).toBe(name + " selected row 2");
+    expect(sender.errors).toEqual([]);
+    expect(observer.errors).toEqual([]);
+    expect(await h.documents.getDocument(projectId, h.actors.owner!)).toEqual(before);
+  } finally {
+    await browser.close();
+    await h.stop();
+  }
+}, 90_000);
+
+it("reconnects /next/ presence after a role change that retains Script access", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch();
+  try {
+    const actorId = h.actors.editor!.principalId;
+    const serverSockets = actorSockets(h, "editor");
+    const editor = await trackedPage(await actorContext(browser, h, "editor"));
+    const observer = await trackedPage(await actorContext(browser, h, "viewer"));
+    const ticketBodies: unknown[] = [];
+    editor.page.on("request", request => {
+      if (request.url().endsWith("/collaboration-ticket")) ticketBodies.push(request.postDataJSON());
+    });
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const url = `${h.origin}/next/?project=${h.projectId}`;
+    await editor.page.goto(url);
+    await editor.page.locator('#next-frame[data-state="ready"]').waitFor();
+    await observer.page.goto(url);
+    await observer.page.locator('#next-frame[data-state="ready"]').waitFor();
+    const chip = observer.page.locator("[data-r32pres]");
+    const name = "Member " + actorId.slice(0, 8);
+    const label = () => chip.getAttribute("aria-label", { timeout: 3000 });
+    await expect.poll(label).toBe(name + " is present");
+    await expect.poll(() => serverSockets.size).toBe(1);
+    const oldSocket = [...serverSockets][0]!;
+    expect(ticketBodies).toEqual([{ actorId, membershipVersion: 1 }]);
+    let navigations = 0;
+    editor.page.on("framenavigated", frame => { if (frame === editor.page.mainFrame()) navigations += 1; });
+
+    expect((await h.request(`/authoring/projects/${h.projectId}/members/${actorId}`, "owner", {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: "viewer" }),
+    })).status).toBe(200);
+    const access = await h.request(`/authoring/projects/${h.projectId}/access`, "editor");
+    expect(access.status).toBe(200);
+    expect(await access.json()).toMatchObject({ actorId, role: "viewer", membershipVersion: 2 });
+    await expect.poll(() => serverSockets.has(oldSocket)).toBe(false);
+    // This is the reported regression: the old binding ends, but a fresh ticket
+    // for the still-authorized member must be requested without a navigation.
+    await expect.poll(() => ticketBodies).toEqual([
+      { actorId, membershipVersion: 1 }, { actorId, membershipVersion: 2 },
+    ]);
+    await expect.poll(() => serverSockets.size).toBe(1);
+    await expect.poll(label).toBe(name + " is present");
+    await editor.page.bringToFront();
+    await editor.page.locator("[data-rowband] [data-leftcell]").first().click();
+    await expect.poll(label).toBe(name + " selected row 1");
+    expect(navigations).toBe(0);
+    expect(editor.opened()).toBe(2);
+    expect(editor.sockets.size).toBe(1);
+
+    // Real revocation is terminal, including across a persisted page resume.
+    let refreshes = 0;
+    editor.page.on("request", request => {
+      if (request.url().endsWith("/authoring/account") || request.url().endsWith("/access")) refreshes += 1;
+    });
+    expect((await h.request(`/authoring/projects/${h.projectId}/members/${actorId}`, "owner", {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: null }),
+    })).status).toBe(200);
+    await expect.poll(() => serverSockets.size).toBe(0);
+    await expect.poll(() => editor.sockets.size).toBe(0);
+    await expect.poll(() => chip.count()).toBe(0);
+    await editor.page.evaluate(async () => {
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    expect(await editor.page.locator("[data-r32pres]").count()).toBe(0);
+    expect(refreshes).toBe(0);
+    expect(ticketBodies).toEqual([{ actorId, membershipVersion: 1 }, { actorId, membershipVersion: 2 }]);
+    expect(editor.opened()).toBe(2);
+    expect(navigations).toBe(0);
+    expect(editor.errors).toEqual([]);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+  } finally {
+    await browser.close();
+    await h.stop();
+  }
+}, 90_000);
+
+it.each(["stale version", "wrong actor", "denied access"] as const)(
+  "does not restart /next/ presence with a %s receipt", async invalid => {
+    const h = await accountFixture();
+    const browser = await chromium.launch();
+    try {
+      const actorId = h.actors.editor!.principalId;
+      const serverSockets = actorSockets(h, "editor");
+      const editor = await trackedPage(await actorContext(browser, h, "editor"));
+      const observer = await trackedPage(await actorContext(browser, h, "viewer"));
+      const { page } = editor;
+      const url = `${h.origin}/next/?project=${h.projectId}`;
+      await page.goto(url);
+      await page.locator('#next-frame[data-state="ready"]').waitFor();
+      await observer.page.goto(url);
+      await observer.page.locator('#next-frame[data-state="ready"]').waitFor();
+      const chip = observer.page.locator("[data-r32pres]");
+      // A raw upgrade is not proof that the old binding is established.
+      await expect.poll(() => chip.getAttribute("aria-label", { timeout: 3000 }))
+        .toBe("Member " + actorId.slice(0, 8) + " is present");
+      await expect.poll(() => serverSockets.size).toBe(1);
+      await page.bringToFront();
+      const accessPath = `/authoring/projects/${h.projectId}/access`;
+      const path = `**${accessPath}`;
+      let refreshes = 0;
+      let accountRefreshes = 0;
+      page.on("request", request => {
+        if (request.url().endsWith("/authoring/account")) accountRefreshes += 1;
+      });
+      if (invalid === "denied access") {
+        // A non-OK fetch is rejected by the access adapter at headers, without
+        // reading its body. Observe the real refresh signal being cancelled
+        // when the mount stops, rather than requiring that body to finish.
+        await page.evaluate(accessPath => {
+          const originalFetch = window.fetch.bind(window);
+          window.fetch = (input, init) => {
+            if (input === accessPath) init?.signal?.addEventListener("abort", () => {
+              document.documentElement.dataset.deniedRefreshStopped = "true";
+            }, { once: true });
+            return originalFetch(input, init);
+          };
+        }, accessPath);
+      }
+      await page.route(path, async route => {
+        refreshes += 1;
+        // Only the browser's refresh receives the forged receipt. Do not replay
+        // the intercepted request via Playwright's API client or inherit its
+        // response headers (including the original body's content length).
+        if (invalid === "denied access") await route.fulfill({ status: 403, json: {} });
+        else await route.fulfill({ status: 200, json: {
+          role: "viewer",
+          actorId: invalid === "wrong actor" ? h.actors.viewer!.principalId : actorId,
+          membershipVersion: invalid === "stale version" ? 1 : 2,
+        } });
+      });
+      // A 200 receipt must finish its body. For a 403, headers plus prompt
+      // cancellation of the actual refresh prove delivery and fail-closed
+      // handling even if Chromium reports the unread body as aborted.
+      const refreshed = invalid === "denied access"
+        ? page.waitForResponse(response => response.url() === h.origin + accessPath &&
+          response.request().method() === "GET", { timeout: 15_000 })
+        : page.waitForEvent("requestfinished", {
+          predicate: request => request.url() === h.origin + accessPath && request.method() === "GET",
+          timeout: 15_000,
+        }).then(request => request.response());
+      expect((await h.request(`/authoring/projects/${h.projectId}/members/${actorId}`, "owner", {
+        method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: "viewer" }),
+      })).status).toBe(200);
+      const delivered = await refreshed;
+      expect(delivered?.status()).toBe(invalid === "denied access" ? 403 : 200);
+      if (invalid === "denied access") {
+        await expect.poll(() => page.locator("html").getAttribute("data-denied-refresh-stopped"),
+          { timeout: 3000 }).toBe("true");
+      }
+      const authoritative = await h.request(accessPath, "editor");
+      expect(authoritative.status).toBe(200);
+      expect(await authoritative.json()).toMatchObject({ actorId, role: "viewer", membershipVersion: 2 });
+      await expect.poll(() => serverSockets.size).toBe(0);
+      await expect.poll(() => chip.count()).toBe(0);
+      await page.evaluate(async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+        window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      });
+      expect(refreshes).toBe(1);
+      expect(accountRefreshes).toBe(1);
+      expect(editor.tickets()).toBe(1);
+      expect(editor.opened()).toBe(1);
+      expect(editor.sockets.size).toBe(0);
+      expect(await page.locator("[data-r32pres]").count()).toBe(0);
+      expect(editor.errors).toEqual([]);
+      expect(observer.errors).toEqual([]);
+    } finally {
+      await browser.close();
+      await h.stop();
+    }
+  }, 90_000);
+
+it("cancels a deferred /next/ presence refresh on pagehide and resumes with only the current epoch", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch();
+  const held = gate();
+  const released = gate();
+  const settled = gate();
+  try {
+    const actorId = h.actors.editor!.principalId;
+    const serverSockets = actorSockets(h, "editor");
+    const editor = await trackedPage(await actorContext(browser, h, "editor"));
+    const { page } = editor;
+    const ticketBodies: unknown[] = [];
+    page.on("request", request => {
+      if (request.url().endsWith("/collaboration-ticket")) ticketBodies.push(request.postDataJSON());
+    });
+    await page.goto(`${h.origin}/next/?project=${h.projectId}`);
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await expect.poll(() => serverSockets.size).toBe(1);
+    const path = `**/authoring/projects/${h.projectId}/access`;
+    let refreshes = 0;
+    await page.route(path, async route => {
+      if (++refreshes !== 1) { await route.continue(); return; }
+      const response = await route.fetch(); // Capture the superseded version 2 receipt.
+      held.release();
+      try {
+        await released.promise;
+        await route.fulfill({ response });
+      } catch { /* The browser has already cancelled this request. */ }
+      finally { settled.release(); }
+    });
+    const firstRefresh = page.waitForRequest(path);
+    const change = (role: "viewer" | "editor") => h.request(`/authoring/projects/${h.projectId}/members/${actorId}`, "owner", {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role }),
+    });
+    expect((await change("viewer")).status).toBe(200);
+    const request = await firstRefresh;
+    await held.promise;
+    const cancelled = page.waitForEvent("requestfailed", candidate => candidate === request);
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
+    await cancelled;
+    await expect.poll(() => serverSockets.size).toBe(0);
+    expect(editor.tickets()).toBe(1);
+    expect((await change("editor")).status).toBe(200);
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+    await expect.poll(() => ticketBodies).toEqual([{ actorId, membershipVersion: 1 }, { actorId, membershipVersion: 3 }]);
+    await expect.poll(() => serverSockets.size).toBe(1);
+    released.release();
+    await settled.promise;
+    await page.evaluate(async () => {
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+    expect(refreshes).toBe(2);
+    expect(ticketBodies).toEqual([{ actorId, membershipVersion: 1 }, { actorId, membershipVersion: 3 }]);
+    expect(editor.opened()).toBe(2);
+    expect(editor.sockets.size).toBe(1);
+    expect(editor.errors).toEqual([]);
+  } finally {
+    released.release();
+    await browser.close();
+    await h.stop();
+  }
+}, 90_000);

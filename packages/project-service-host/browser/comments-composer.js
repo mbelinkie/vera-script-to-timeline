@@ -4,6 +4,16 @@ export function commentSelectionActions({ canComment, canEdit }, editorActions =
   return [...(canComment ? ["Add comment"] : []), ...(canEdit ? editorActions : [])];
 }
 
+export function sameCommentAnchor(a, b) {
+  return !!a && !!b && Object.keys(a).length === Object.keys(b).length &&
+    Object.keys(a).every(key => a[key] === b[key]);
+}
+
+export function activeDiscussionFor(view, anchor) {
+  return view?.threads.find(thread => !thread.resolved && thread.attachment.status === "attached" &&
+    sameCommentAnchor(thread.attachment.anchor, anchor)) ?? null;
+}
+
 export function createCommentComposer({ client, selection, directory, makeId = () => crypto.randomUUID(), onChange = () => {}, onAccepted = () => {} }) {
   let context = { projectId: null, canComment: false, canEdit: false, view: null };
   let draft = null, pending = null, status = "idle", epoch = 0, controller = null;
@@ -15,7 +25,11 @@ export function createCommentComposer({ client, selection, directory, makeId = (
   const choices = () => (directory(context.projectId) ?? []).filter(item =>
     item.active !== false && typeof item.actorId === "string" && item.actorId &&
     typeof item.label === "string" && item.label.trim()).map(({ actorId, label }) => ({ actorId, label }));
+  const editable = () => ["editing", "confirm", "rejected"].includes(status);
+  const duplicate = () => draft?.kind === "create" && !pending && allowed("create") && editable()
+    ? activeDiscussionFor(context.view, draft.selected?.anchor) : null;
   const snapshot = () => copy({ draft, status, view: context.view, choices: context.canComment ? choices() : [],
+    duplicateThreadId: duplicate()?.id ?? null,
     canSubmit: !!draft && !!allowed(draft.kind) && !["sending", "retry", "refreshing", "refresh-required", "unauthorized"].includes(status) });
   const notify = () => onChange(snapshot());
   // quiet: a bare liveSequence advance must not re-render and drop focus.
@@ -51,14 +65,28 @@ export function createCommentComposer({ client, selection, directory, makeId = (
     if (draft || !allowed(intent.kind) || !["create", "reply", "resolve", "reopen", "reattach"].includes(intent.kind)) return false;
     if (intent.kind !== "create" && !context.view.threads.some(t => t.id === intent.threadId)) return false;
     const selected = ["create", "reattach"].includes(intent.kind) ? capture() : null;
-    if (intent.kind === "create" && (!selected || (intent.anchor && !sameAnchor(intent.anchor, selected.anchor)))) return false;
+    if (intent.kind === "create" && (!selected || (intent.anchor && !sameCommentAnchor(intent.anchor, selected.anchor)))) return false;
     draft = { kind: intent.kind, threadId: intent.kind === "create" ? makeId() : intent.threadId,
       ...(["create", "reply"].includes(intent.kind) ? { messageId: makeId(), body: intent.body ?? "", mentionActorIds: [] } : {}),
       ...(intent.kind === "create" ? { selected } : {}) };
     status = "editing"; notify(); return true;
   }
-  function sameAnchor(a, b) {
-    return Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => a[key] === b[key]);
+  // The host coordinates the two retained controllers in one synchronous turn.
+  // Keep a destination's own message ID, and never silently drop a mention
+  // that has since become unavailable (the reply's normal validation handles it).
+  function receiveReplyDraft(threadId, source) {
+    if (!allowed("reply") || pending || !(status === "idle" || editable()) ||
+        source?.kind !== "create" || source.selected?.projectId !== context.projectId ||
+        source.selected.documentRevision !== context.view.documentRevision ||
+        (context.liveSequence !== undefined && source.selected.liveSequence !== context.liveSequence) ||
+        activeDiscussionFor(context.view, source.selected.anchor)?.id !== threadId ||
+        typeof source.body !== "string" || !source.body.trim() ||
+        !Array.isArray(source.mentionActorIds) || source.mentionActorIds.length > 25 ||
+        (draft && (draft.kind !== "reply" || draft.threadId !== threadId ||
+          draft.body.trim() || draft.mentionActorIds.length))) return false;
+    draft = { kind: "reply", threadId, messageId: draft?.messageId ?? makeId(),
+      body: source.body, mentionActorIds: [...source.mentionActorIds] };
+    status = "editing"; notify(); return true;
   }
   function edit(body) {
     if (!draft || !("body" in draft) || pending || !["editing", "confirm", "rejected"].includes(status)) return false;
@@ -154,6 +182,9 @@ export function createCommentComposer({ client, selection, directory, makeId = (
   }
   async function submit() {
     if (!draft || pending || !allowed(draft.kind) || !["editing", "confirm", "rejected"].includes(status)) return;
+    // A peer may have opened this exact discussion after this draft began.
+    // Check the same current view used for the CAS, without altering exact retry.
+    if (duplicate()) { status = "confirm"; notify(); return; }
     const op = operation();
     if (!op) { status = "rejected"; notify(); return; }
     await deliver({ expectedCommentRevision: context.view.commentRevision, clientMutationId: makeId(), operation: op });
@@ -166,10 +197,10 @@ export function createCommentComposer({ client, selection, directory, makeId = (
     if (draft?.kind !== "create" || pending || !allowed("create") || !["editing", "confirm", "rejected"].includes(status)) return false;
     const selected = capture();
     if (!selected) return false;
-    if (!draft.selected || !sameAnchor(draft.selected.anchor, selected.anchor) || status !== "editing") status = "confirm";
+    if (!draft.selected || !sameCommentAnchor(draft.selected.anchor, selected.anchor) || status !== "editing") status = "confirm";
     draft.selected = selected; notify(); return true;
   }
-  return { snapshot, setContext, begin, edit, mention, chooseReattachment, recapture, cancel, submit, retry };
+  return { snapshot, setContext, begin, edit, mention, chooseReattachment, recapture, cancel, submit, retry, receiveReplyDraft };
 }
 
 // Dedicated, optional mount for the C74-A port / existing discussion action slot.
@@ -178,8 +209,45 @@ export function mountCommentComposer({ root, ...options }) {
   const node = (tag, text) => { const el = doc.createElement(tag); if (text !== undefined) el.textContent = text; return el; };
   const button = (text, action) => { const el = node("button", text); el.type = "button"; el.onclick = action; return el; };
   let bodyLabel, input, messageId;
+  const focusRole = el => {
+    if (el.getAttribute("role")) return el.getAttribute("role");
+    if (el.tagName === "BUTTON") return "button";
+    if (el.tagName === "TEXTAREA") return "textbox";
+    if (el.tagName === "INPUT") return el.type === "checkbox" ? "checkbox" : "textbox";
+    return null;
+  };
+  const focusName = el => {
+    const labelledBy = el.getAttribute("aria-labelledby")?.split(/\s+/)
+      .map(id => doc.getElementById(id)?.textContent ?? "").join(" ");
+    const labels = [...(el.labels ?? [])].map(label => label.textContent ?? "").join(" ");
+    return (el.getAttribute("aria-label") || labelledBy || labels ||
+      el.closest("label")?.textContent || el.textContent || "").replace(/\s+/g, " ").trim();
+  };
+  function focusSnapshot(active) {
+    if (!active || !root.contains(active)) return null;
+    if (active.dataset.commentMentionActor) return { kind: "mention", actorId: active.dataset.commentMentionActor };
+    const role = focusRole(active), name = focusName(active);
+    return role && name ? { kind: "semantic", role, name, tag: active.tagName,
+      type: active.getAttribute("type") } : null;
+  }
+  function restoreFocus(snapshot, previous) {
+    if (!snapshot || (previous?.isConnected && root.contains(previous))) return;
+    let target = null;
+    if (snapshot.kind === "mention") {
+      target = [...root.querySelectorAll('input[type="checkbox"][data-comment-mention-actor]')]
+        .find(el => el.dataset.commentMentionActor === snapshot.actorId) ?? null;
+    } else {
+      const candidates = [...root.querySelectorAll("button,input,textarea,select,summary,a[href],[tabindex]")];
+      const matches = candidates.filter(el => focusRole(el) === snapshot.role && focusName(el) === snapshot.name &&
+        el.tagName === snapshot.tag && el.getAttribute("type") === snapshot.type);
+      if (matches.length === 1) target = matches[0];
+    }
+    if (target && !target.disabled && target.isConnected) target.focus({ preventScroll: true });
+  }
   function render(state) {
-    const { draft, status, choices, canSubmit } = state;
+    const { draft, status, choices, canSubmit, duplicateThreadId } = state;
+    const active = doc.activeElement;
+    const focus = focusSnapshot(active);
     if (messageId !== draft?.messageId) {
       bodyLabel?.remove();
       bodyLabel = input = undefined;
@@ -193,7 +261,8 @@ export function mountCommentComposer({ root, ...options }) {
       options.onChange?.(state);
       return;
     }
-    const feedback = node("p", ({
+    const offerTransfer = canSubmit && duplicateThreadId && status !== "editing";
+    const feedback = node("p", offerTransfer ? "A discussion is already open for this target. Move your draft to a reply." : ({
       retry: "Delivery uncertain. Retry the same submission.", confirm: "Comments refreshed. Review and confirm again.",
       unauthorized: "Comment action no longer permitted. Draft retained.", rejected: "Check the comment or select its target again.",
       "refresh-required": "Comments unavailable. Retry refresh.", sending: "Posting…", refreshing: "Refreshing comments…",
@@ -215,6 +284,7 @@ export function mountCommentComposer({ root, ...options }) {
       for (const item of [...choices, ...unavailable.map(actorId => ({ actorId, label: "Unavailable mention" }))]) {
         const choice = node("label", item.label);
         const check = node("input"); check.type = "checkbox"; check.checked = draft.mentionActorIds.includes(item.actorId);
+        check.dataset.commentMentionActor = item.actorId;
         check.disabled = !canSubmit; check.onchange = () => { if (!composer.mention(item.actorId, check.checked)) check.checked = !check.checked; };
         choice.prepend(check); root.append(choice);
       }
@@ -231,7 +301,10 @@ export function mountCommentComposer({ root, ...options }) {
     if (draft?.kind === "create" && canSubmit && status !== "editing") {
       root.append(selectionButton(options.recaptureLabel ?? "Use current selection", composer.recapture));
     }
-    if (canSubmit) {
+    if (offerTransfer && options.onMoveDraft) {
+      root.append(button("Move draft to reply", () => options.onMoveDraft(duplicateThreadId)));
+    }
+    if (canSubmit && !offerTransfer) {
       const submit = button(status === "confirm" ? "Confirm submission" : draft.kind === "reattach" ? "Attach discussion here" :
         ({ create: "Post", reply: "Post reply", resolve: "Resolve", reopen: "Reopen" })[draft.kind], () => composer.submit());
       if (["create", "reattach"].includes(draft.kind)) submit.disabled = !draft.selected;
@@ -241,6 +314,7 @@ export function mountCommentComposer({ root, ...options }) {
     if (draft && !["sending", "retry", "refreshing"].includes(status)) root.append(button("Cancel", () => {
       if (composer.cancel()) options.onCancel?.();
     }));
+    restoreFocus(focus, active);
     options.onChange?.(state);
   }
   const composer = createCommentComposer({ ...options, onChange: render });

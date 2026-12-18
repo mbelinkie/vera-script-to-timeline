@@ -1,0 +1,358 @@
+{
+  "schemaVersion": 1,
+  "regions": [
+    {
+      "kind": "region",
+      "status": "locked",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "id": "s03.dfz-z57-row-menu.open",
+      "design": {
+        "selector": "[data-cmt-rm], [data-frame=\"1\"]:not(:has([data-cmt-rm]))",
+        "window": {
+          "width": 1600,
+          "height": 1000
+        },
+        "setup": [
+          {
+            "action": "click",
+            "target": {
+              "role": "button",
+              "name": "1024 \u00d7 768",
+              "nth": 0
+            },
+            "viewport": "1024x768"
+          },
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-rowmenu=\"nrq30\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Enter"
+          }
+        ]
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "#next-page-scroller [data-cmt-rm]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "#z20-script [data-rowmenu=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
+            }
+          },
+          {
+            "action": "press",
+            "key": "Enter"
+          }
+        ]
+      },
+      "note": "The first row's \u22ef open: Stash (wired to stash_rows), audio, Delete row and Select range; focus on Stash as r36 puts it."
+    },
+    {
+      "id": "s03.dfz-z57-stash.saved-row-menu",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-smenu=\"nrq30\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-smenu]"
+      },
+      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document. Source replays Stash of nrq30 rather than relying on s19 in the contribution state. The named state waits on the frame before replaying the real controls.",
+      "state": "s03.z57-stash-saved-row-menu"
+    },
+    {
+      "id": "s03.dfz-z57-stash.note-menu",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-smenu=\"sn1\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-smenu]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-cmt-stash] [data-more=\"e7b456bd-c0d9-5c72-bb0b-a31ee2a56d1d\"]",
+              "nth": 0
+            }
+          },
+          {
+            "action": "press",
+            "key": "Enter"
+          }
+        ]
+      },
+      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document.",
+      "state": "s03.z57-stash-note-menu"
+    },
+    {
+      "id": "s03.dfz-z57-stash.note-with-footage-menu",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-smenu=\"sn2\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-smenu]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-cmt-stash] [data-more=\"94b44a74-c86f-5be3-8a5a-0dcaaea581c0\"]",
+              "nth": 0
+            }
+          },
+          {
+            "action": "press",
+            "key": "Enter"
+          }
+        ]
+      },
+      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document.",
+      "state": "s03.z57-stash-note-with-footage-menu"
+    },
+    {
+      "id": "s03.dfz-z57-stash.clip-menu",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-smenu=\"sc1\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-smenu]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-cmt-stash] [data-sitem][data-kind=\"clip\"] [data-more]",
+              "nth": 0
+            }
+          },
+          {
+            "action": "press",
+            "key": "Enter"
+          }
+        ]
+      },
+      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document.",
+      "state": "s03.z57-stash-clip-menu"
+    },
+    {
+      "id": "s03.dfz-z57-stash.saved-row-chooser",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-place]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-place]"
+      },
+      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document. Source replays Stash of nrq30 rather than relying on s19 in the contribution state. The named state waits on the frame before replaying the real controls.",
+      "state": "s03.z57-stash-saved-row-chooser"
+    },
+    {
+      "id": "s03.dfz-z57-stash.copy-chooser",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-place]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-place]"
+      },
+      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document. Source replays Stash of nrq30 rather than relying on s19 in the contribution state. The named state waits on the frame before replaying the real controls.",
+      "state": "s03.z57-stash-copy-chooser"
+    },
+    {
+      "id": "s03.dfz-z57-stash.note-with-descendants-chooser",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-place]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-place]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-cmt-stash] [data-more=\"94b44a74-c86f-5be3-8a5a-0dcaaea581c0\"]",
+              "nth": 0
+            }
+          },
+          {
+            "action": "press",
+            "key": "Enter"
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-smenu] [data-sact=\"place\"]"
+            }
+          }
+        ]
+      },
+      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document.",
+      "state": "s03.z57-stash-note-with-descendants-chooser"
+    },
+    {
+      "id": "s03.dfz-z57-stash.clip-chooser",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r29",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-place]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-place]",
+        "setup": [
+          {
+            "action": "focus",
+            "target": {
+              "selector": "[data-cmt-stash] [data-sitem][data-kind=\"clip\"] [data-more]",
+              "nth": 0
+            }
+          },
+          {
+            "action": "press",
+            "key": "Enter"
+          },
+          {
+            "action": "click",
+            "target": {
+              "selector": "[data-smenu] [data-sact=\"place\"]"
+            }
+          }
+        ]
+      },
+      "note": "Pending actual both-size evidence; r36 item menu or placement chooser; source and destination values come from the authorized saved document.",
+      "state": "s03.z57-stash-clip-chooser"
+    },
+    {
+      "id": "s03.dfz-z57-stash.saved-row-provenance",
+      "kind": "region",
+      "status": "pending",
+      "authority": "s03-r36",
+      "reference": {
+        "design": "s03-r36",
+        "entry": "default"
+      },
+      "viewports": [
+        "1280x800",
+        "1024x768"
+      ],
+      "design": {
+        "selector": "[data-r32from=\"nrq30\"]"
+      },
+      "app": {
+        "state": "next-project",
+        "title": "Harbor Lights Explainer",
+        "selector": "[data-r32from]"
+      },
+      "note": "Pending actual both-size evidence; Candidate only: r32From is recorded when a removed row carried a real section title. Verify actual heading/side panel state during lift, not assumed.",
+      "state": "s03.z57-stash-saved-row-provenance"
+    }
+  ]
+}

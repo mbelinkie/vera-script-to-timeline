@@ -1,9 +1,14 @@
+import { row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
+import { createCommentAccountCapability } from "./comment-account-capability.js";
+import { createCountdownSettings } from "./countdown-settings.js";
+import { createAppearanceSettings } from "./highlight-appearance-settings.js";
 import { createCardPictures } from "./card-pictures.js";
-import { readProject } from "./read-project.js";
+import { readProjectSession } from "./read-project.js";
 import { regions } from "./regions-index.js";
 import { createRegionRuntime, loadStyles } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
-import { createEdits } from "./z50-typing.js";
+import { createEdits, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
+import { createSortingTrial } from "./sorting-trial.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
@@ -12,25 +17,94 @@ const params = new URLSearchParams(location.search);
 // DF-50: a writable local session types and undoes through one edit controller;
 // every region still renders from the saved project, redrawn after edits.
 const edits = createEdits({ document, status, remount });
+mountWritingInput(document, edits);
+// Page-owned so a region remount between two presses cannot swallow the second Undo.
+mountUndoKeys(document, edits);
 const runtime = createRegionRuntime({ document, frame, status, compact, params, edits }, regions);
 let savedProject;
 let pictures;
+// The verified read's request headers, for regions that call the host (Report a problem).
+let requestHeaders;
+let actorId;
+let membershipVersion;
+let commentAccount;
+let sessionGet;
+let openingComment = false;
+let appearanceSettings;
+let countdownSettings;
+let sortTrial;
+let scriptWriter;
 export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 
+function regionReceipt(project) {
+  return { ...project, pictures, requestHeaders, actorId, membershipVersion,
+    appearanceSettings, countdownSettings, sortTrial, commentAccount, openComment };
+}
+
 async function remount(scriptDocument, restore) {
+  if (!savedProject) return;
   const scroller = document.getElementById("next-page-scroller");
   const scrollTop = scroller?.scrollTop ?? 0;
   const state = edits.state();
   const project = { ...savedProject, head: { ...savedProject.head, document: scriptDocument,
     revision: state.revision, digest: state.digest } };
-  runtime.dispose();
-  await runtime.loadStateStyles(project);
-  savedProject = project;
-  await runtime.mount({ ...project, pictures });
+  try {
+    await runtime.remount(regionReceipt(project));
+    savedProject = project;
+  } catch {
+    failProject();
+    return;
+  }
   const next = document.getElementById("next-page-scroller");
   if (next) next.scrollTop = scrollTop;
-  restore();
+  // Someone working in an open dialog (writing a problem report) keeps their place: the
+  // script's focus target (after an undo or a structural edit) never pulls focus out of it.
+  if (!document.activeElement?.closest?.('[role="dialog"], #next-z10-header')) await restore();
+}
+
+// Only the tab address enters browser history. Capture, proof and draft never do.
+function openComment(anchor) {
+  if (openingComment || !commentAccount?.active || !savedProject) return false;
+  openingComment = true;
+  const project = savedProject;
+  void (async () => {
+    try {
+      const capture = await commentAccount.capture(project.head, anchor);
+      if (!capture || project !== savedProject || !commentAccount.active) throw Error("Stale selection");
+      status.textContent = "";
+      status.setAttribute("role", "status");
+      if (row2Tab(row2Selected(project.headerContext?.role, sidebarPanel(params))) === "comments") {
+        if (!project.commentDiscussions) throw Error("Comments unavailable");
+        frame.dispatchEvent(new CustomEvent("vera-open-comment", {detail:capture}));
+        return;
+      }
+      const scrollTop = document.getElementById("next-page-scroller")?.scrollTop ?? 0;
+      const next = {project:project.project, head:project.head, headerContext:project.headerContext};
+      runtime.dispose();
+      params.set("panel", "comments");
+      try {
+        await runtime.readRegions(next, sessionGet);
+        if (!next.commentDiscussions) throw Error("Comments unavailable");
+        await runtime.loadStateStyles(next);
+        if (!commentAccount.active) throw Error("Access changed");
+        savedProject = next;
+        await runtime.mount(regionReceipt(next));
+      } catch (error) {
+        // Restore an ordinary authorized read rather than leaving a half-mounted page.
+        location.reload();
+        return;
+      }
+      history.replaceState(null, "", tabAddress(location.href, "comments"));
+      const scroller = document.getElementById("next-page-scroller");
+      if (scroller) scroller.scrollTop = scrollTop;
+      frame.dispatchEvent(new CustomEvent("vera-open-comment", {detail:capture}));
+    } catch {
+      status.textContent = "Couldn’t capture these words. Reload the project and select them again.";
+      status.setAttribute("role", "alert");
+    } finally { openingComment = false; }
+  })();
+  return true;
 }
 
 async function start() {
@@ -40,26 +114,59 @@ async function start() {
     status.textContent = "Loading project…";
   }
   try {
-    await loadStyles(document, runtime.prepare());
-    if (projectId === null) return;
+    // The region CSS and the project session are independent requests: start both,
+    // and let nothing read or mount until the CSS has settled (a failure still fails closed).
+    const styles = loadStyles(document, runtime.prepare());
+    styles.catch(() => {});
+    if (projectId === null) { await styles; return; }
     let proof = "";
     try { proof = localStorage.getItem("vera.authoring.sessionProof") ?? ""; } catch { /* Account mode does not need local storage. */ }
-    // The Comments panel projection reuses the one /comments read; row 2 counts its active group.
-    const { pictureHeaders, ...project } = await readProject(projectId, proof, fetch, { includeHeaderContext: true, includeCommentContext: true, includePictureHeaders: true, includeCommentPanel: true, includeLibraryFootage: regions.some(region => region.id === "z40-library"), includeLibraryStatus: regions.some(region => region.id === "z43-library-states") });
+    const sessionRead = readProjectSession(projectId, proof, fetch, { includeHeaderContext: true, includePictureHeaders: true });
+    sessionRead.catch(() => {});
+    await styles;
+    const { savedProject: { pictureHeaders, ...project }, get, actorId: verifiedActor, membershipVersion: verifiedMembershipVersion, accountAccess } = await sessionRead;
+    sessionGet = get;
+    await runtime.readRegions(project, get);
     pictures = createCardPictures({ headers: pictureHeaders });
+    requestHeaders = { ...pictureHeaders };
+    actorId = verifiedActor;
+    membershipVersion = verifiedMembershipVersion;
+    commentAccount = createCommentAccountCapability({mode: project.headerContext?.mode, projectId, access: accountAccess, headers: pictureHeaders});
+    addEventListener("pagehide", () => commentAccount?.dispose(), {once: true});
     // Only an enrolled local Editor or Producer writes here; account sessions
-    // write through live collaboration, which /next/ does not join yet.
+    // use live collaboration for presence only on this saved snapshot.
     const context = project.headerContext;
+    if (context?.role) {
+      const options = { projectId, headers: requestHeaders, role: context.role };
+      appearanceSettings = createAppearanceSettings(options);
+      countdownSettings = createCountdownSettings(options);
+    }
     if (context?.mode === "local" && ["editor", "producer"].includes(context.role)) {
-      edits.attach(createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
+      const writer = scriptWriter = createScriptWriter({ projectId, head: project.head, headers: pictureHeaders,
+        libraryCatalog: () => (savedProject ?? project).libraryFootage,
         onChange: state => {
           frame.dataset.revision = String(state.revision);
           frame.dataset.save = state.save;
           edits.changed();
-        } }));
+        } });
+      if (params.get("z56-state") === "sorting") {
+        sortTrial = createSortingTrial({ projectId, head: project.head, context, headers: pictureHeaders, writer,
+          onAccepted: head => { savedProject = { ...savedProject, head }; } });
+        if (sortTrial) edits.attach(writer);
+      } else edits.attach(writer);
+      addEventListener("pagehide", event => { if (!event.persisted) writer.dispose(); });
     }
+    // Guard the provisional trial as well as ordinary unsaved typing, even
+    // while optional region reads are still settling.
+    addEventListener("beforeunload", event => {
+      const writing = edits.state(), trial = sortTrial?.read();
+      if ((writing && (writing.save !== "saved" || edits.hasRetainedInput())) || trial?.pending || trial?.busy) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    });
     await runtime.loadStateStyles(project);
-    const settled = runtime.mount({ ...project, pictures });
+    const settled = runtime.mount(regionReceipt(project));
     savedProject = project;
     frame.dataset.projectId = project.project.projectId;
     frame.dataset.revision = String(project.head.revision);
@@ -67,16 +174,37 @@ async function start() {
     status.textContent = "";
     frame.dataset.state = "ready";
     // Keep unsaved typing from being lost to a reload or a closed tab.
-    addEventListener("beforeunload", event => { if (edits.state() && edits.state().save !== "saved") event.preventDefault(); });
+    addEventListener("beforeunload", event => {
+      const state = edits.state();
+      if (state && (state.save !== "saved" || (state.restoreLocked && !state.restoreVerified))) event.preventDefault();
+    });
   } catch {
-    try { runtime.dispose(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }
-    pictures?.dispose();
-    pictures = undefined;
-    savedProject = undefined;
-    delete frame.dataset.projectId;
-    delete frame.dataset.revision;
-    frame.dataset.state = "error";
-    status.textContent = "Could not load the project. Open it in an authorized browser.";
+    failProject();
   }
+}
+
+function failProject() {
+  // A real teardown, not a remount: regions also release what outlives remounts.
+  scriptWriter?.dispose();
+  try { runtime.close(); } catch { /* Continue clearing the saved receipt even if cleanup fails. */ }
+  sortTrial?.dispose();
+  sortTrial = undefined;
+  appearanceSettings?.dispose();
+  appearanceSettings = undefined;
+  countdownSettings?.dispose();
+  countdownSettings = undefined;
+  pictures?.dispose();
+  pictures = undefined;
+  requestHeaders = undefined;
+  actorId = undefined;
+  membershipVersion = undefined;
+  commentAccount?.dispose();
+  commentAccount = undefined;
+  sessionGet = undefined;
+  savedProject = undefined;
+  delete frame.dataset.projectId;
+  delete frame.dataset.revision;
+  frame.dataset.state = "error";
+  status.textContent = "Could not load the project. Open it in an authorized browser.";
 }
 void start();

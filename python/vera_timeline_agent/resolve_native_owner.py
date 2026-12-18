@@ -184,6 +184,32 @@ def _local_resolve_connection() -> Any:
     return scriptapp("Resolve")
 
 
+def require_idle_render_queue(current: Any) -> None:
+    """Refuse project changes if current rendering or queue state is uncertain."""
+    if current.IsRenderingInProgress() is not False:
+        raise ValueError("Resolve is rendering or render state is unknown")
+    jobs = current.GetRenderJobList()
+    if not isinstance(jobs, (list, tuple)):
+        raise ValueError("render job inventory unavailable")
+    for job in jobs:
+        if (
+            not isinstance(job, dict)
+            or not isinstance(job.get("JobId"), str)
+            or not job["JobId"]
+        ):
+            raise ValueError("render job identity unavailable")
+        status = current.GetRenderJobStatus(job["JobId"])
+        if (
+            not isinstance(status, dict)
+            or status.get("JobStatus") not in _TERMINAL_RENDER_STATES
+        ):
+            raise ValueError("a render job is pending, active or unknown")
+
+    # Recheck the live render state after reading the queue.
+    if current.IsRenderingInProgress() is not False:
+        raise ValueError("Resolve changed to rendering during preflight")
+
+
 def preflight_independent_disposable(target_name: str) -> None:
     """Read-only live safety check for a *new* independent v2 test target.
 
@@ -211,8 +237,6 @@ def preflight_independent_disposable(target_name: str) -> None:
         current_uid = current.GetUniqueId()
         if not isinstance(current_uid, str) or not current_uid:
             raise ValueError("current project UID unavailable")
-        if current.IsRenderingInProgress() is not False:
-            raise ValueError("Resolve is rendering or render state is unknown")
         if current.GetName() == target_name:
             raise ValueError("new target is already selected")
         available = manager.GetProjectListInCurrentFolder()
@@ -222,26 +246,7 @@ def preflight_independent_disposable(target_name: str) -> None:
             raise ValueError("project inventory unavailable")
         if target_name in available:
             raise ValueError("new target already exists")
-        jobs = current.GetRenderJobList()
-        if not isinstance(jobs, (list, tuple)):
-            raise ValueError("render job inventory unavailable")
-        for job in jobs:
-            if (
-                not isinstance(job, dict)
-                or not isinstance(job.get("JobId"), str)
-                or not job["JobId"]
-            ):
-                raise ValueError("render job identity unavailable")
-            status = current.GetRenderJobStatus(job["JobId"])
-            if (
-                not isinstance(status, dict)
-                or status.get("JobStatus") not in _TERMINAL_RENDER_STATES
-            ):
-                raise ValueError("a render job is pending, active or unknown")
-
-        # Recheck the dynamic render state after reading historical journals.
-        if current.IsRenderingInProgress() is not False:
-            raise ValueError("Resolve changed to rendering during preflight")
+        require_idle_render_queue(current)
         selected = manager.GetCurrentProject()
         if selected is None or selected.GetUniqueId() != current_uid:
             raise ValueError("current project changed during preflight")

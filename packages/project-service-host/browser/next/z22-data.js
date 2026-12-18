@@ -28,6 +28,25 @@ function validAnchor(anchor) {
   return anchor?.kind === "between_blocks" && isId(anchor.afterBlockId) && isId(anchor.beforeBlockId);
 }
 
+// Both comment owners share a single response within the runtime's temporary read scope.
+const commentReply = Symbol("comment reply");
+export function readCommentReply(get, head, mode, scope) {
+  if (mode !== "account") return Promise.resolve(null);
+  if (!scope.has(commentReply)) {
+    scope.set(commentReply, (async () => {
+      try {
+        const response = await get(`/authoring/projects/${head.projectId}/comments`);
+        return response.ok ? await response.json() : null;
+      } catch { return null; }
+    })());
+  }
+  return scope.get(commentReply);
+}
+
+export async function readCommentEvidence(get, head, mode, scope) {
+  return matchingCommentView(await readCommentReply(get, head, mode, scope), head);
+}
+
 /** Only accept the display evidence from the exact frozen saved revision.
  * Keep message bodies, history and any replay/private evidence out of /next/. */
 export function matchingCommentView(view, head) {

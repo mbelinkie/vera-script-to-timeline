@@ -6,7 +6,7 @@ import { test } from "node:test";
 import * as few from "../../packages/project-service-host/browser/next/z68-extras-few.generated.js";
 import * as empty from "../../packages/project-service-host/browser/next/z68-extras-empty.generated.js";
 import { projectZ68, extrasBreakdown, extrasCountLine, OPEN } from "../../packages/project-service-host/browser/next/z68-extras-model.js";
-import { renderZ68, z68Template, z68View } from "../../packages/project-service-host/browser/next/z68-extras.js";
+import { renderZ68, viewAddress, z68Template, z68View } from "../../packages/project-service-host/browser/next/z68-extras.js";
 
 class Element {
   constructor(tag, text = "") { this.tag = tag; this.text = text; this.nodes = []; this.attrs = {}; this.listeners = {}; }
@@ -183,13 +183,32 @@ test("nothing from the script: TL1107's empty view", () => {
 
 test("only Producers and Editors on the Stash tab with the From the script view get it", () => {
   const params = query => new URLSearchParams(query);
-  assert.equal(z68View(params("z11-state=stash&stash-view=script")), "script");
-  assert.equal(z68View(params("z11-state=stash")), null);
-  assert.equal(z68Template(sample(), params("z11-state=stash&stash-view=script")), few);
-  assert.equal(z68Template(blank("producer"), params("z11-state=stash&stash-view=script")), empty);
-  assert.equal(z68Template(blank("viewer"), params("z11-state=stash&stash-view=script")), null);
+  assert.equal(z68View(params("panel=stash&stash-view=script")), "script");
+  assert.equal(z68View(params("panel=stash")), null);
+  assert.equal(z68Template(sample(), params("panel=stash&stash-view=script")), few);
+  assert.equal(z68Template(blank("producer"), params("panel=stash&stash-view=script")), empty);
+  assert.equal(z68Template(blank("viewer"), params("panel=stash&stash-view=script")), null);
   assert.equal(z68Template(sample(), params("stash-view=script")), null);
-  assert.equal(z68Template(sample(), params("z11-state=stash")), null);
+  assert.equal(z68Template(sample(), params("panel=stash")), null);
+});
+
+test("Extras uses the real Stash address and preserves project, sorting and fragment", () => {
+  const original = "https://local.example/next/?project=p&panel=comments&z56-state=sorting#row";
+  const stash = original.replace("panel=comments", "panel=stash");
+  const script = stash.replace("#row", "&stash-view=script#row");
+  assert.equal(viewAddress(original, "script"), script);
+  assert.equal(viewAddress(script, "notes"), stash);
+  assert.equal(viewAddress(script, "all"), stash);
+  for (const panel of ["library", "comments", "role-producer", "role-viewer", "administrator"]) {
+    const query = new URLSearchParams("panel=" + panel + "&stash-view=script&role=producer");
+    assert.equal(z68View(query), null, panel);
+    assert.equal(z68Template(sample(), query), null, panel);
+  }
+  const scriptParams = new URL(script).searchParams;
+  assert.equal(z68View(scriptParams), "script");
+  assert.equal(z68Template(sample(), scriptParams), few);
+  scriptParams.set("role", "producer");
+  assert.equal(z68Template(blank("viewer"), scriptParams), null, "address cannot grant editing authority");
 });
 
 test("Restore, ⋯ and text size are not wired yet; the picker and the filter are", () => {
@@ -244,4 +263,70 @@ test("a row stashed from the top of its section goes back before the next row", 
     ["t4", "Its place in the script is gone", "Restore in Sorting…"],
   ]);
   assert.equal(items[0].restoreAria, "Restore: Before “Nobody on board looks up.”");
+});
+
+test("isolated TL1107 few fixture projects real saved rows, group and nested note without changing inputs", async () => {
+  const { z68FixtureDocument } = await import("./z68-extras-fixture.mjs");
+  const document = z68FixtureDocument();
+  const before = structuredClone(document);
+  const separate = z68FixtureDocument();
+  assert.notEqual(document.projectId, separate.projectId);
+  assert.notEqual(document.id, separate.id);
+  const model = projectZ68(document);
+  assert.deepEqual(model.counts, { notes: 2, script: 5, all: 6 });
+  assert.deepEqual(model.blocks.map(block => [block.title, block.items.length]), [
+    ["Why the Signal Changes", 2], ["Following the Evidence", 1], ["Closing the Loop", 1], ["Deleted section", 1],
+  ]);
+  assert.deepEqual(model.extras.map(item => item.badge), ["VISUAL ROW", "ROW", "ROW", "2 ROWS", "ROW"]);
+  assert.match(model.blocks[1].items[0].where, /Under note/);
+  assert.equal(model.blocks[0].items[0].text, "Ferry wake · wide · 0:06");
+  assert.equal(model.blocks[3].items[0].restore, "Restore in Sorting…");
+  const params = new URLSearchParams("panel=stash&stash-view=script");
+  for (const role of ["producer", "editor", "viewer", "researcher", undefined]) {
+    const saved = { headerContext: { role }, head: { document } };
+    assert.equal(z68Template(saved, params), ["producer", "editor"].includes(role) ? few : null);
+  }
+  const saved = { headerContext: { role: "producer" }, head: { document } };
+  for (const viewport of sizes) {
+    const root = renderZ68(dom, viewport, saved, { section: "not-a-section" });
+    assert.equal(root.one("[data-xsec]").value, "all");
+    assert.equal(root.querySelectorAll("[data-sitem]").length, 5);
+    for (const item of root.querySelectorAll("[data-xrestore]")) {
+      assert.ok(item.hasAttribute("data-z68-unwired"));
+      assert.ok(item.fire("click").defaultPrevented);
+    }
+    assert.equal(root.querySelectorAll("[data-by]").length, 0);
+  }
+  assert.deepEqual(document, before);
+  const invalid = structuredClone(saved);
+  invalid.head.document.stash[1].rows[0].id = invalid.head.document.stash[0].rows[0].id;
+  assert.equal(z68Template(invalid, params), null);
+});
+
+test("isolated fixture provisioning requires a matching creation and saved head receipt", async () => {
+  const { provisionZ68Fixture } = await import("./z68-extras-fixture.mjs");
+  const baseProjectId = "00000000-0000-4000-8000-000000000001";
+  const digest = `sha256:${"a".repeat(64)}`;
+  const fake = (alter = value => value) => {
+    const calls = [];
+    let document;
+    return { calls, async evaluate(_fn, request) {
+      calls.push(request);
+      if (request.method === "POST") {
+        document = request.body.document;
+        assert.notEqual(document.projectId, baseProjectId);
+        assert.equal(request.body.projectId, document.projectId);
+        return { status: 201, body: { project: { projectId: document.projectId }, documentRevision: 0, documentDigest: digest, duplicateDelivery: false } };
+      }
+      assert.equal(request.pathname, `/authoring/projects/${document.projectId}/document`);
+      return alter({ status: 200, body: { projectId: document.projectId, revision: 0, digest, document: structuredClone(document) } });
+    } };
+  };
+  const page = fake();
+  const result = await provisionZ68Fixture(page, { baseProjectId });
+  assert.equal(result.saved.document.projectId, result.projectId);
+  assert.equal(page.calls.length, 2);
+  await assert.rejects(provisionZ68Fixture(fake(response => ({ ...response, status: 403 })), { baseProjectId }));
+  await assert.rejects(provisionZ68Fixture(fake(response => ({ ...response, body: { ...response.body, digest: "wrong" } })), { baseProjectId }));
+  await assert.rejects(provisionZ68Fixture(fake(response => ({ ...response, body: { ...response.body, document: { ...response.body.document, stash: [] } } })), { baseProjectId }));
 });

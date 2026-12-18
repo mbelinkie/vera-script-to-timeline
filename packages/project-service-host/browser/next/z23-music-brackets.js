@@ -1,3 +1,4 @@
+import { wordElement } from "./narration-region.js";
 import { z20Blocks } from "./z20-model.js";
 import { bedDuration, rowLabel, savedMusicBrackets, spineGeometry } from "./z23-music-model.js";
 import * as spineTemplate from "./z23-spine.generated.js";
@@ -6,6 +7,7 @@ import * as tickEnd from "./z23-tick-end.generated.js";
 import * as faceTemplate from "./z23-face.generated.js";
 import * as capStart from "./z23-cap-start.generated.js";
 import * as capEnd from "./z23-cap-end.generated.js";
+import { cssZoom } from "./z34-connectors.js";
 
 // r36 bedPass: each covered row's left cell holds the bed's spine (and the start
 // and end ticks), the first row holds its face, and caps sit at the first and last
@@ -41,10 +43,11 @@ export function mountMusicBrackets(root, saved, size) {
   const names = new Map(z20Blocks(savedDocument).map(block => [block.id, { name: block.name, text: texts.get(block.id) }]));
   const tokens = new Map((savedDocument.activeDraft?.blocks ?? []).flatMap(row =>
     (row?.tokens ?? []).map(token => [token.id, token.value])));
-  const owned = [], placed = [];
+  const owned = [], placed = [], undo = [];
   const dispose = () => {
     observer?.disconnect();
     while (owned.length) owned.pop().remove();
+    while (undo.length) undo.pop()();
     placed.length = 0;
   };
   let observer = null;
@@ -63,10 +66,10 @@ export function mountMusicBrackets(root, saved, size) {
   };
   const word = (rowId, tokenId) => {
     const prose = [...leftOf(rowId).children].find(child => child.getAttribute("data-prose") === rowId);
-    const found = prose ? [...prose.querySelectorAll("[data-w]")].filter(node => node.dataset.w === tokenId) : [];
-    if (found.length !== 1) throw new Error("Z23 missing saved word: " + tokenId);
+    const found = wordElement(prose, tokenId, undo);
+    if (!found) throw new Error("Z23 missing saved word: " + tokenId);
     // Keep annotation wrappers and caps (Z22) next to their own word; the bed's caps go outside them.
-    return found[0].parentElement?.hasAttribute("data-z22-highlight") ? found[0].parentElement : found[0];
+    return found.parentElement?.hasAttribute("data-z22-highlight") ? found.parentElement : found;
   };
   try {
     const lanes = new Map();
@@ -122,7 +125,10 @@ export function mountMusicBrackets(root, saved, size) {
   const measure = () => {
     for (const { parts, startCap, endCap } of placed) {
       const rect = node => node.getBoundingClientRect();
-      const geometry = spineGeometry(parts.map(part => rect(part.left)), startCap && rect(startCap), endCap && rect(endCap));
+      const cells = parts.map(part => rect(part.left));
+      // Text small zooms the script: boxes are screen pixels, styles are CSS pixels.
+      const scale = cssZoom(parts[0].left, cells[0]) || 1;
+      const geometry = spineGeometry(cells, startCap && rect(startCap), endCap && rect(endCap), scale);
       parts.forEach(({ spine, start, end, lane }, i) => {
         const { top, endY } = geometry[i];
         for (const node of [spine, start, end]) {

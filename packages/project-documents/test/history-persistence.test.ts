@@ -175,9 +175,11 @@ it("retains attributed history, approved pinned checkpoint and restored head acr
       expect(detail).toMatchObject({ projectId: project.projectId, revision });
       revisions.push(detail);
     }
-    expect(pages.flatMap((page) => page.revisions)).toEqual(
-      revisions.map((detail) => detail.attribution).reverse(),
-    );
+    const listed = pages.flatMap((page) => page.revisions);
+    expect(listed.map(({ changeSummary, ...attribution }) => {
+      expect(changeSummary).toEqual(expect.any(String));
+      return attribution;
+    })).toEqual(revisions.map((detail) => detail.attribution).reverse());
     return {
       access, pages, revisions,
       checkpoint: await request<CheckpointView>(checkpointPath),

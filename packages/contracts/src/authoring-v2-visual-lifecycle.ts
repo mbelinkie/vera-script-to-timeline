@@ -236,6 +236,10 @@ export function changeVisualTypeV2(row: NarrationBlockV2, slotId: string, to: Vi
     return refusal("ON_CAMERA_NOT_A_VISUAL", "On Camera fills the words no visual covers, so it has no type to change. Add a visual on those words instead.", slotId);
   }
   const current = (waiting?.payload ?? slot!.payload);
+  if (current.kind === "visual" && current.youtubePresentation) {
+    return refusal("YOUTUBE_PRESENTATION_REVIEW_REQUIRED",
+      "Move or explicitly delete this saved presentation placement before changing its picture type.", slotId);
+  }
 
   if (to.type === "on_camera") {
     // On Camera is not stored as a visual: choosing it means nothing covers these words any more.

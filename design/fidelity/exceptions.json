@@ -243,6 +243,5163 @@
           }
         ]
       }
+    },
+    {
+      "id": "z45-comments-close-subpixel-1280",
+      "region": "s03.dfz-z45-comments.header",
+      "viewport": "1280x800",
+      "difference": "The ✕ close button's four rounded corners blend 1–2 colour levels differently, 32 px, with 0 structure differences.",
+      "reason": "r36's review page puts its frame at y = 440.9375, so the design's title row sits on a fractional row; /next/ is on whole pixels. PR #1377, named exception comments-close-subpixel.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1156#issuecomment-7573108897"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 286,
+            "y": 0,
+            "width": 7,
+            "height": 6
+          },
+          {
+            "x": 305,
+            "y": 0,
+            "width": 6,
+            "height": 6
+          },
+          {
+            "x": 286,
+            "y": 18,
+            "width": 6,
+            "height": 7
+          },
+          {
+            "x": 306,
+            "y": 18,
+            "width": 5,
+            "height": 7
+          }
+        ]
+      }
+    },
+    {
+      "id": "z45-comments-close-subpixel-1024",
+      "region": "s03.dfz-z45-comments.header",
+      "viewport": "1024x768",
+      "difference": "The ✕ close button's four rounded corners blend 1–2 colour levels differently, 32 px, with 0 structure differences.",
+      "reason": "r36's review page puts its frame at y = 440.9375, so the design's title row sits on a fractional row; /next/ is on whole pixels. PR #1377, named exception comments-close-subpixel.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1156#issuecomment-7573108897"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 246,
+            "y": 0,
+            "width": 7,
+            "height": 6
+          },
+          {
+            "x": 265,
+            "y": 0,
+            "width": 6,
+            "height": 6
+          },
+          {
+            "x": 246,
+            "y": 18,
+            "width": 6,
+            "height": 7
+          },
+          {
+            "x": 266,
+            "y": 18,
+            "width": 5,
+            "height": 7
+          }
+        ]
+      }
+    },
+    {
+      "id": "z44-controls-frame-offset-1280",
+      "region": "s03.dfz-z44-stash.controls",
+      "viewport": "1280x800",
+      "difference": "Text and edge antialiasing across the control strip, 2776 px, with 0 structure differences: r36's frame sits at y = 440.94 in its review page, so the design crop carries a 0.94 px vertical offset.",
+      "reason": "The design harness places the frame on a fractional row; /next/ is on whole pixels. PR #1381, named exception stash-frame-offset.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1155#issuecomment-7573108505"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 18,
+            "width": 100,
+            "height": 13
+          },
+          {
+            "x": 104,
+            "y": 22,
+            "width": 91,
+            "height": 22
+          },
+          {
+            "x": 10,
+            "y": 31,
+            "width": 26,
+            "height": 12
+          },
+          {
+            "x": 37,
+            "y": 32,
+            "width": 28,
+            "height": 12
+          },
+          {
+            "x": 0,
+            "y": 44,
+            "width": 100,
+            "height": 18
+          },
+          {
+            "x": 104,
+            "y": 44,
+            "width": 91,
+            "height": 9
+          },
+          {
+            "x": 130,
+            "y": 55,
+            "width": 56,
+            "height": 19
+          },
+          {
+            "x": 0,
+            "y": 67,
+            "width": 4,
+            "height": 5
+          },
+          {
+            "x": 9,
+            "y": 67,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 0,
+            "y": 78,
+            "width": 311,
+            "height": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "z44-ending-frame-offset-1280",
+      "region": "s03.dfz-z44-stash.ending",
+      "viewport": "1280x800",
+      "difference": "Text and edge antialiasing in the Ending ideas section, 3612 px, with 0 structure differences: the design crop carries r36's 0.94 px frame offset.",
+      "reason": "The design harness places the frame on a fractional row; /next/ is on whole pixels. PR #1381, named exception stash-frame-offset.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1155#issuecomment-7573108505"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 17,
+            "y": 12,
+            "width": 45,
+            "height": 11
+          },
+          {
+            "x": 65,
+            "y": 12,
+            "width": 35,
+            "height": 11
+          },
+          {
+            "x": 275,
+            "y": 12,
+            "width": 9,
+            "height": 11
+          },
+          {
+            "x": 4,
+            "y": 14,
+            "width": 8,
+            "height": 10
+          },
+          {
+            "x": 293,
+            "y": 15,
+            "width": 14,
+            "height": 5
+          },
+          {
+            "x": 0,
+            "y": 68,
+            "width": 311,
+            "height": 11
+          }
+        ]
+      }
+    },
+    {
+      "id": "z44-controls-frame-offset-1024",
+      "region": "s03.dfz-z44-stash.controls",
+      "viewport": "1024x768",
+      "difference": "Text and edge antialiasing across the control strip, 2686 px, with 0 structure differences: r36's frame sits at y = 440.94 in its review page, so the design crop carries a 0.94 px vertical offset.",
+      "reason": "The design harness places the frame on a fractional row; /next/ is on whole pixels. PR #1381, named exception stash-frame-offset.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1155#issuecomment-7573108505"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 18,
+            "width": 100,
+            "height": 13
+          },
+          {
+            "x": 104,
+            "y": 22,
+            "width": 91,
+            "height": 22
+          },
+          {
+            "x": 10,
+            "y": 31,
+            "width": 26,
+            "height": 12
+          },
+          {
+            "x": 37,
+            "y": 32,
+            "width": 28,
+            "height": 12
+          },
+          {
+            "x": 0,
+            "y": 44,
+            "width": 100,
+            "height": 13
+          },
+          {
+            "x": 104,
+            "y": 44,
+            "width": 91,
+            "height": 9
+          },
+          {
+            "x": 130,
+            "y": 55,
+            "width": 56,
+            "height": 19
+          },
+          {
+            "x": 0,
+            "y": 78,
+            "width": 271,
+            "height": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "z44-ending-frame-offset-pointer-note-1024",
+      "region": "s03.dfz-z44-stash.ending",
+      "viewport": "1024x768",
+      "difference": "20816 px with 0 structure differences: the pointer rests on the section heading (as the design capture leaves it), so the app also shows its \"Not available yet\" note, which r36 does not; plus the 0.94 px frame-offset antialiasing. The two overlap into one rectangle.",
+      "reason": "The heading is not wired yet, so it says Not available yet on hover (ticket rule); the design harness places the frame on a fractional row. PR #1381, named exceptions ending-pointer-note and stash-frame-offset.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1155#issuecomment-7573108505"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 5,
+            "width": 271,
+            "height": 91
+          }
+        ]
+      }
+    },
+    {
+      "id": "z22-open-cap-inert-mark",
+      "region": "s03.dfz-z22-open-cap.default",
+      "difference": "The bracket is an inert <span> with the default cursor and its glyph as generated content; r36 draws a <button> (cursor ew-resize) with a child text span. Structure: tag, style.cursor and the element count (design 2, app 1).",
+      "reason": "Read-only /next/ keeps the prose text equal to the saved text with no button inside it (DF-21). PR #1367, named difference 1.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "element count",
+          "tag",
+          "style.cursor"
+        ]
+      }
+    },
+    {
+      "id": "z22-close-cap-inert-mark",
+      "region": "s03.dfz-z22-close-cap.default",
+      "difference": "The bracket is an inert <span> with the default cursor and its glyph as generated content; r36 draws a <button> (cursor ew-resize) with a child text span. Structure: tag, style.cursor and the element count (design 2, app 1).",
+      "reason": "Read-only /next/ keeps the prose text equal to the saved text with no button inside it (DF-21). PR #1367, named difference 1.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "element count",
+          "tag",
+          "style.cursor"
+        ]
+      }
+    },
+    {
+      "id": "z22-close-cap-first-row-open-visible-1280",
+      "region": "s03.dfz-z22-close-cap.default",
+      "viewport": "1280x800",
+      "difference": "The 1⟧ glyph's antialiasing, 52 px: the same glyph at a different sub-pixel position.",
+      "reason": "The saved clip starts exactly on its word, so /next/ draws the first row's ⟦1 where r36's sample draws an empty estimated bracket; the row's 1⟧ lands at another sub-pixel. PR #1367, named difference 2.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 12,
+            "y": 0,
+            "width": 6,
+            "height": 13
+          }
+        ]
+      }
+    },
+    {
+      "id": "z22-close-cap-first-row-open-visible-1024",
+      "region": "s03.dfz-z22-close-cap.default",
+      "viewport": "1024x768",
+      "difference": "The 1⟧ glyph's antialiasing, 82 px: the same glyph at a different sub-pixel position (the visible ⟦1 rewraps the row at 1024).",
+      "reason": "The saved clip starts exactly on its word, so /next/ draws the first row's ⟦1 where r36's sample draws an empty estimated bracket; the row's 1⟧ lands at another sub-pixel. PR #1367, named difference 2.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 3,
+            "y": 1,
+            "width": 4,
+            "height": 10
+          },
+          {
+            "x": 8,
+            "y": 1,
+            "width": 1,
+            "height": 9
+          },
+          {
+            "x": 10,
+            "y": 9,
+            "width": 1,
+            "height": 2
+          },
+          {
+            "x": 12,
+            "y": 0,
+            "width": 6,
+            "height": 13
+          }
+        ]
+      }
+    },
+    {
+      "id": "z31-size-fpr1.default-1024x768",
+      "region": "s03.dfz-z31-fpr1.default",
+      "viewport": "1024x768",
+      "difference": "At 226 px wide, the design is 140 px high and the app is 233 px high.",
+      "reason": "Differences 3 and 4 in #1370. The full logged transcript takes more lines than the per-use excerpt.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [226, 140], "app": [226, 233] }
+    },
+    {
+      "id": "z31-size-fpr2.default-1024x768",
+      "region": "s03.dfz-z31-fpr2.default",
+      "viewport": "1024x768",
+      "difference": "At 226 px wide, the design is 163 px high and the app is 233 px high.",
+      "reason": "Differences 3 and 4 in #1370. The full logged transcript takes more lines than the per-use excerpt.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [226, 163], "app": [226, 233] }
+    },
+    {
+      "id": "z31-size-fpr3.default-1024x768",
+      "region": "s03.dfz-z31-fpr3.default",
+      "viewport": "1024x768",
+      "difference": "At 226 px wide, the design is 163 px high and the app is 233 px high.",
+      "reason": "Differences 3 and 4 in #1370. The full logged transcript takes more lines than the per-use excerpt.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [226, 163], "app": [226, 233] }
+    },
+    {
+      "id": "z31-size-nrq30.default-1024x768",
+      "region": "s03.dfz-z31-nrq30.default",
+      "viewport": "1024x768",
+      "difference": "At 204 px wide, the design is 143 px high and the app is 126 px high.",
+      "reason": "Difference 1 in #1370. The saved title wraps to one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [204, 143], "app": [204, 126] }
+    },
+    {
+      "id": "z31-size-fpr1.default-1280x800",
+      "region": "s03.dfz-z31-fpr1.default",
+      "viewport": "1280x800",
+      "difference": "At 297 px wide, the design is 132 px high and the app is 248 px high.",
+      "reason": "Differences 3 and 4 in #1370. The full logged transcript takes more lines than the per-use excerpt.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [297, 132], "app": [297, 248] }
+    },
+    {
+      "id": "z31-size-fpr2.default-1280x800",
+      "region": "s03.dfz-z31-fpr2.default",
+      "viewport": "1280x800",
+      "difference": "At 297 px wide, the design is 155 px high and the app is 248 px high.",
+      "reason": "Differences 3 and 4 in #1370. The full logged transcript takes more lines than the per-use excerpt.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [297, 155], "app": [297, 248] }
+    },
+    {
+      "id": "z31-size-fpr3.default-1280x800",
+      "region": "s03.dfz-z31-fpr3.default",
+      "viewport": "1280x800",
+      "difference": "At 297 px wide, the design is 155 px high and the app is 248 px high.",
+      "reason": "Differences 3 and 4 in #1370. The full logged transcript takes more lines than the per-use excerpt.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "size": { "design": [297, 155], "app": [297, 248] }
+    },
+    {
+      "id": "z31-footage-title-real-1280",
+      "region": "s03.dfz-z31-nrq30.default",
+      "viewport": "1280x800",
+      "difference": "The narrated card's headline: r36 \"Channel light · wake reaches the piling\", app \"channel-light-dusk_0809.mov\" (two lines either way). 1,365 px in the headline, plus the headline's text and width and the card's aria-label (which names the headline). 3 structure differences.",
+      "reason": "r36's per-use title is sample data; the saved placement's title is the clip's displayName. PR #1370, named exception 1 (footage-title-real).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 128,
+            "y": 37,
+            "width": 83,
+            "height": 14
+          },
+          {
+            "x": 213,
+            "y": 37,
+            "width": 31,
+            "height": 12
+          },
+          {
+            "x": 128,
+            "y": 53,
+            "width": 102,
+            "height": 14
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div aria.aria-label",
+          "div>div:1>div:1>span:0>span:0 text",
+          "div>div:1>div:1>span:0>span:0 box.width"
+        ]
+      }
+    },
+    {
+      "id": "z31-footage-picture-real-1280",
+      "region": "s03.dfz-z31-nrq30.default",
+      "viewport": "1280x800",
+      "difference": "The picture: r36's sample image (a blob: URL) against the seeded stand-in frame (a data: PNG). 6,329 px in the picture, plus its background-image. 1 structure difference.",
+      "reason": "The card shows the seeded clip's own frame read through /authoring/research-media, not the design's sample image. PR #1370, named exception 2 (footage-picture-real).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 11,
+            "y": 34,
+            "width": 111,
+            "height": 63
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1>span:0 style.background-image"
+        ]
+      }
+    },
+    {
+      "id": "z31-footage-excerpt-real-1280",
+      "region": "s03.dfz-z31-nrq30.default",
+      "viewport": "1280x800",
+      "difference": "The picture's aria-label: r36 quotes the trimmed excerpt (\"…and the second one, held, while she comes through…\"), the app the clip's whole logged transcript (\"And the second one, held, while she comes throu…\"). 1 structure difference, no pixels.",
+      "reason": "The saved receipt holds only the logged transcript (englishText), with no per-word timings to cut it to the trimmed range. PR #1370, named exception 3 (footage-excerpt-real).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7573112690"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1>span:0 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z31-k1-saved-marker-1280x800",
+      "region": "s03.dfz-z31-k1.default",
+      "viewport": "1280x800",
+      "difference": "The exact saved script marker is ❝ 1, not the design’s combined Timeline and Research ❝ 2; measured marker glyph and associated label/width/neighbor position only.",
+      "reason": "#1662 and delegated decision on #1146 approve truthful saved counts; bounds from Linux CI run 49732931329.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 101,
+            "y": 10,
+            "width": 14,
+            "height": 18
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:1 aria.aria-label",
+          "div>div:0>button:1 box.width",
+          "div>div:0>button:1>span:0 text",
+          "div>div:0>button:1>span:0 box.width",
+          "div>div:0>span:2 box.width",
+          "div>div:0>span:2 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z31-k1-verified-thumbnail-1280x800",
+      "region": "s03.dfz-z31-k1.default",
+      "viewport": "1280x800",
+      "difference": "Measured thumbnail-only pixel differences; the saved first frame is authoritative.",
+      "reason": "#1662 and delegated #1146 real-data approval; bounds from Linux CI run 49732931329.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 11,
+            "y": 36,
+            "width": 109,
+            "height": 61
+          }
+        ]
+      }
+    },
+    {
+      "id": "z31-k1-saved-excerpt-aria-1280x800",
+      "region": "s03.dfz-z31-k1.default",
+      "viewport": "1280x800",
+      "difference": "Card and thumbnail ARIA use the truthful saved transcript rather than the design-only longer excerpt.",
+      "reason": "Delegated #1146 approval explicitly covers these two labels; no visual or other structure waiver.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div aria.aria-label",
+          "div>div:1>span:0 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z31-k2-verified-thumbnail-1280x800",
+      "region": "s03.dfz-z31-k2.default",
+      "viewport": "1280x800",
+      "difference": "Measured thumbnail-only pixel differences; the saved first frame is authoritative.",
+      "reason": "#1662 and delegated #1146 real-data approval; bounds from Linux CI run 49732931329.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 13,
+            "y": 36,
+            "width": 106,
+            "height": 1
+          },
+          {
+            "x": 13,
+            "y": 94,
+            "width": 1,
+            "height": 1
+          }
+        ],
+        "limit": {
+          "changedPixels": 107,
+          "maxChannelDelta": 3
+        }
+      }
+    },
+    {
+      "id": "z31-k2-saved-excerpt-aria-1280x800",
+      "region": "s03.dfz-z31-k2.default",
+      "viewport": "1280x800",
+      "difference": "Card and thumbnail ARIA use the truthful saved transcript rather than the design-only longer excerpt.",
+      "reason": "Delegated #1146 approval explicitly covers these two labels; no visual or other structure waiver.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div aria.aria-label",
+          "div>div:1>span:0 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z31-k1-saved-marker-1024x768",
+      "region": "s03.dfz-z31-k1.default",
+      "viewport": "1024x768",
+      "difference": "The exact saved script marker is ❝ 1, not the design’s combined Timeline and Research ❝ 2; measured marker glyph and associated label/width/neighbor position only.",
+      "reason": "#1662 and delegated decision on #1146 approve truthful saved counts; bounds from Linux CI run 49732931329.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 93,
+            "y": 10,
+            "width": 22,
+            "height": 18
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:1 aria.aria-label",
+          "div>div:0>button:1 box.width",
+          "div>div:0>button:1>span:0 text",
+          "div>div:0>button:1>span:0 box.width",
+          "div>div:0>span:2 box.width",
+          "div>div:0>span:2 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z31-k1-verified-thumbnail-1024x768",
+      "region": "s03.dfz-z31-k1.default",
+      "viewport": "1024x768",
+      "difference": "Measured thumbnail-only pixel differences; the saved first frame is authoritative.",
+      "reason": "#1662 and delegated #1146 real-data approval; bounds from Linux CI run 49732931329.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 11,
+            "y": 36,
+            "width": 45,
+            "height": 25
+          }
+        ]
+      }
+    },
+    {
+      "id": "z31-k1-saved-excerpt-aria-1024x768",
+      "region": "s03.dfz-z31-k1.default",
+      "viewport": "1024x768",
+      "difference": "Card and thumbnail ARIA use the truthful saved transcript rather than the design-only longer excerpt.",
+      "reason": "Delegated #1146 approval explicitly covers these two labels; no visual or other structure waiver.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div aria.aria-label",
+          "div>div:1>span:0 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z31-k2-verified-thumbnail-1024x768",
+      "region": "s03.dfz-z31-k2.default",
+      "viewport": "1024x768",
+      "difference": "Measured thumbnail-only pixel differences; the saved first frame is authoritative.",
+      "reason": "#1662 and delegated #1146 real-data approval; bounds from Linux CI run 49732931329.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 13,
+            "y": 36,
+            "width": 42,
+            "height": 23
+          }
+        ],
+        "limit": {
+          "changedPixels": 61,
+          "maxChannelDelta": 3
+        }
+      }
+    },
+    {
+      "id": "z31-k2-saved-excerpt-aria-1024x768",
+      "region": "s03.dfz-z31-k2.default",
+      "viewport": "1024x768",
+      "difference": "Card and thumbnail ARIA use the truthful saved transcript rather than the design-only longer excerpt.",
+      "reason": "Delegated #1146 approval explicitly covers these two labels; no visual or other structure waiver.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7722070871"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div aria.aria-label",
+          "div>div:1>span:0 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z31-k1-page-phase-text-1280x800",
+      "region": "s03.dfz-z31-k1.default",
+      "viewport": "1280x800",
+      "difference": "748 differing pixels in one text band; exact one-pixel vertical shift gives zero differences in Linux CI run 49732931329.",
+      "reason": "#1662 authorizes named page-phase text-band exceptions; #1576 owns the gate fix. No corner, edge, duration or structure waiver.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7725850848"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 129,
+            "y": 203,
+            "width": 140,
+            "height": 13
+          }
+        ]
+      }
+    },
+    {
+      "id": "z31-k1-page-phase-text-1024x768",
+      "region": "s03.dfz-z31-k1.default",
+      "viewport": "1024x768",
+      "difference": "Eight measured text bands in Linux CI run 49732931329; each independently matches exactly after a one-pixel vertical shift.",
+      "reason": "#1662 authorizes named page-phase text-band exceptions; #1576 owns the gate fix. No corner, edge, duration or structure waiver.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7725850848"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 12,
+            "y": 72,
+            "width": 181,
+            "height": 16
+          },
+          {
+            "x": 11,
+            "y": 95,
+            "width": 170,
+            "height": 15
+          },
+          {
+            "x": 12,
+            "y": 118,
+            "width": 180,
+            "height": 16
+          },
+          {
+            "x": 12,
+            "y": 141,
+            "width": 178,
+            "height": 16
+          },
+          {
+            "x": 12,
+            "y": 188,
+            "width": 187,
+            "height": 13
+          },
+          {
+            "x": 11,
+            "y": 211,
+            "width": 154,
+            "height": 13
+          },
+          {
+            "x": 11,
+            "y": 234,
+            "width": 155,
+            "height": 15
+          },
+          {
+            "x": 12,
+            "y": 257,
+            "width": 169,
+            "height": 16
+          }
+        ]
+      }
+    },
+    {
+      "id": "z31-k2-page-phase-text-1024x768",
+      "region": "s03.dfz-z31-k2.default",
+      "viewport": "1024x768",
+      "difference": "Two measured text bands in Linux CI run 49732931329; each independently matches exactly after a one-pixel vertical shift.",
+      "reason": "#1662 authorizes named page-phase text-band exceptions; #1576 owns the gate fix. No corner, edge, duration or structure waiver.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7725850848"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 11,
+            "y": 95,
+            "width": 182,
+            "height": 13
+          },
+          {
+            "x": 12,
+            "y": 211,
+            "width": 143,
+            "height": 16
+          }
+        ]
+      }
+    },
+    {
+      "id": "z33-graphic-card-subpixel-1280",
+      "region": "s03.dfz-z33-graphic.default",
+      "viewport": "1280x800",
+      "difference": "Glyph antialiasing of the 2 badge, the ⋯ dots and the LOWER THIRD template text, 521 px, with 0 structure differences.",
+      "reason": "The graphic card lands on a different sub-pixel row from the design; its fractional position depends on the rows above it, which belong to other regions. PR #1371, named exception graphic-card-subpixel.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1148#issuecomment-7573107770"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 18,
+            "y": 12,
+            "width": 8,
+            "height": 12
+          },
+          {
+            "x": 267,
+            "y": 17,
+            "width": 14,
+            "height": 5
+          },
+          {
+            "x": 22,
+            "y": 60,
+            "width": 47,
+            "height": 13
+          },
+          {
+            "x": 70,
+            "y": 60,
+            "width": 41,
+            "height": 12
+          }
+        ]
+      }
+    },
+    {
+      "id": "z33-graphic-card-subpixel-1024",
+      "region": "s03.dfz-z33-graphic.default",
+      "viewport": "1024x768",
+      "difference": "Glyph antialiasing of the GRAPHIC pill text, 277 px, with 0 structure differences.",
+      "reason": "The graphic card lands on a different sub-pixel row from the design; its fractional position depends on the rows above it, which belong to other regions. PR #1371, named exception graphic-card-subpixel.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1148#issuecomment-7573107770"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 44,
+            "y": 12,
+            "width": 53,
+            "height": 11
+          }
+        ]
+      }
+    },
+    {
+      "id": "z33-row-band-hover-tint-1280",
+      "region": "s03.dfz-z33-graphic.default",
+      "viewport": "1280x800",
+      "difference": "The four rounded corners, 78 px, at most 3 levels per channel: the row band behind them.",
+      "reason": "r36 tints the row band #fdfdfc while its row is hovered or a card in it has focus (bandStyle, hovRow); /next/ leaves the band white. That is the row frame's rule (DF-20, #1141). PR #1371, named exception row-band-hover-tint.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1148#issuecomment-7573107770"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 9,
+            "height": 8
+          },
+          {
+            "x": 288,
+            "y": 0,
+            "width": 9,
+            "height": 8
+          },
+          {
+            "x": 0,
+            "y": 97,
+            "width": 9,
+            "height": 8
+          },
+          {
+            "x": 288,
+            "y": 98,
+            "width": 9,
+            "height": 7
+          }
+        ]
+      }
+    },
+    {
+      "id": "z33-row-band-hover-tint-1024",
+      "region": "s03.dfz-z33-graphic.default",
+      "viewport": "1024x768",
+      "difference": "The four rounded corners: the row band behind them, 9 by 8 px at each corner as measured at the top left.",
+      "reason": "r36 tints the row band #fdfdfc while its row is hovered or a card in it has focus (bandStyle, hovRow); /next/ leaves the band white. That is the row frame's rule (DF-20, #1141). PR #1371, named exception row-band-hover-tint.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1148#issuecomment-7573107770"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 9,
+            "height": 8
+          },
+          {
+            "x": 217,
+            "y": 0,
+            "width": 9,
+            "height": 8
+          },
+          {
+            "x": 0,
+            "y": 84,
+            "width": 9,
+            "height": 8
+          },
+          {
+            "x": 217,
+            "y": 84,
+            "width": 9,
+            "height": 8
+          }
+        ]
+      }
+    },
+    {
+      "id": "z33-overlay-lane-mark-1024",
+      "region": "s03.dfz-z33-graphic.default",
+      "viewport": "1024x768",
+      "difference": "The overlay lane mark on the card's left edge, 58 px.",
+      "reason": "The overlay lane mark (connectors, z34) crosses the card's left border at a slightly different height. PR #1371, named exception overlay-lane-mark.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1148#issuecomment-7573107770"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 19,
+            "width": 11,
+            "height": 13
+          }
+        ]
+      }
+    },
+    {
+      "id": "z41-size-footage-multiple-labels.default-1024x768",
+      "region": "s03.dfz-z41-footage-multiple-labels.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 190 px high and the app is 175 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 190], "app": [271, 175] }
+    },
+    {
+      "id": "z41-size-footage-unlabeled-plain.default-1024x768",
+      "region": "s03.dfz-z41-footage-unlabeled-plain.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 247 px high and the app is 232 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 247], "app": [271, 232] }
+    },
+    {
+      "id": "z41-size-footage-unlabeled.default-1024x768",
+      "region": "s03.dfz-z41-footage-unlabeled.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 181 px high and the app is 166 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 181], "app": [271, 166] }
+    },
+    {
+      "id": "z41-size-footage-unused.default-1024x768",
+      "region": "s03.dfz-z41-footage-unused.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 207 px high and the app is 192 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 207], "app": [271, 192] }
+    },
+    {
+      "id": "z41-size-footage-unused.library-footage-1024x768",
+      "region": "s03.dfz-z41-footage-unused.library-footage",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 207 px high and the app is 192 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 207], "app": [271, 192] }
+    },
+    {
+      "id": "z41-size-footage-used-multiple.default-1024x768",
+      "region": "s03.dfz-z41-footage-used-multiple.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 231 px high and the app is 216 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 231], "app": [271, 216] }
+    },
+    {
+      "id": "z41-size-footage-used-multiple.library-footage-1024x768",
+      "region": "s03.dfz-z41-footage-used-multiple.library-footage",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 231 px high and the app is 216 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 231], "app": [271, 216] }
+    },
+    {
+      "id": "z41-size-footage-used-single-plain.default-1024x768",
+      "region": "s03.dfz-z41-footage-used-single-plain.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 231 px high and the app is 216 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 231], "app": [271, 216] }
+    },
+    {
+      "id": "z41-size-footage-used-single.default-1024x768",
+      "region": "s03.dfz-z41-footage-used-single.default",
+      "viewport": "1024x768",
+      "difference": "At 271 px wide, the design is 231 px high and the app is 216 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [271, 231], "app": [271, 216] }
+    },
+    {
+      "id": "z41-size-footage-multiple-labels.default-1280x800",
+      "region": "s03.dfz-z41-footage-multiple-labels.default",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 190 px high and the app is 175 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 190], "app": [311, 175] }
+    },
+    {
+      "id": "z41-size-footage-unlabeled-plain.default-1280x800",
+      "region": "s03.dfz-z41-footage-unlabeled-plain.default",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 214 px high and the app is 199 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 214], "app": [311, 199] }
+    },
+    {
+      "id": "z41-size-footage-unlabeled.default-1280x800",
+      "region": "s03.dfz-z41-footage-unlabeled.default",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 164 px high and the app is 149 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 164], "app": [311, 149] }
+    },
+    {
+      "id": "z41-size-footage-unused.default-1280x800",
+      "region": "s03.dfz-z41-footage-unused.default",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 174 px high and the app is 159 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 174], "app": [311, 159] }
+    },
+    {
+      "id": "z41-size-footage-unused.library-footage-1280x800",
+      "region": "s03.dfz-z41-footage-unused.library-footage",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 174 px high and the app is 159 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 174], "app": [311, 159] }
+    },
+    {
+      "id": "z41-size-footage-used-single-plain.default-1280x800",
+      "region": "s03.dfz-z41-footage-used-single-plain.default",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 189 px high and the app is 174 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 189], "app": [311, 174] }
+    },
+    {
+      "id": "z41-size-footage-used-single.default-1280x800",
+      "region": "s03.dfz-z41-footage-used-single.default",
+      "viewport": "1280x800",
+      "difference": "At 311 px wide, the design is 172 px high and the app is 157 px high.",
+      "reason": "E2 in #1413. The meta line without a logger name takes one fewer line.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "size": { "design": [311, 172], "app": [311, 157] }
+    },
+    {
+      "id": "z41-e1-no-picture-multiple-labels.default",
+      "region": "s03.dfz-z41-footage-multiple-labels.default",
+      "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
+      "reason": "E1, PR #1413: Authoring has no picture route for a logged clip that is not placed in the script.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 style.background-color",
+          "div>div:0>button:0 style.background-image",
+          "div>div:0>button:0 style.border-bottom-color",
+          "div>div:0>button:0 style.border-bottom-style",
+          "div>div:0>button:0 style.border-bottom-width",
+          "div>div:0>button:0 style.border-left-color",
+          "div>div:0>button:0 style.border-left-style",
+          "div>div:0>button:0 style.border-left-width",
+          "div>div:0>button:0 style.border-right-color",
+          "div>div:0>button:0 style.border-right-style",
+          "div>div:0>button:0 style.border-right-width",
+          "div>div:0>button:0 style.border-top-color",
+          "div>div:0>button:0 style.border-top-style",
+          "div>div:0>button:0 style.border-top-width"
+        ]
+      }
+    },
+    {
+      "id": "z41-e2-meta-line-multiple-labels.default",
+      "region": "s03.dfz-z41-footage-multiple-labels.default",
+      "difference": "The meta line: r36 reads '<duration> · <logger name> · logged <date>'; the app reads '<duration> · logged <date>'. The same line carries E3's date and E4's duration.",
+      "reason": "E2, PR #1413: the catalog has only the logger's Research user id, not their name. The shorter line does not wrap, so the card is 15 px shorter.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>span:1>span:0 box.width",
+          "div>div:0>div:1>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e4-logged-range-multiple-labels.default",
+      "region": "s03.dfz-z41-footage-multiple-labels.default",
+      "difference": "The transcript trim highlight and preview wording: r36 marks 'your latest trim' with word timings; the app's mark is empty and the aria label says 'at its logged range'.",
+      "reason": "E4, PR #1413: the catalog has no remembered trim and no word timings.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>span:1>span:0 box.height",
+          "div>span:1>span:0 box.width",
+          "div>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e5-label-colour-multiple-labels.default",
+      "region": "s03.dfz-z41-footage-multiple-labels.default",
+      "difference": "Label chip colours: the app colours labels from R13_HUES in the order labels were first logged, which does not reproduce r36's sample assignment.",
+      "reason": "E5, PR #1413: Research labels have no colour. The Producer accepted the first-logged-order rule.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>div:2>span:0>span:0 style.background-color",
+          "div>div:0>div:1>div:2>span:1>span:0 style.background-color"
+        ]
+      }
+    },
+    {
+      "id": "z41-e1-no-picture-unlabeled-plain.default",
+      "region": "s03.dfz-z41-footage-unlabeled-plain.default",
+      "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
+      "reason": "E1, PR #1413: Authoring has no picture route for a logged clip that is not placed in the script.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 style.background-color",
+          "div>div:0>button:0 style.background-image",
+          "div>div:0>button:0 style.border-bottom-color",
+          "div>div:0>button:0 style.border-bottom-style",
+          "div>div:0>button:0 style.border-bottom-width",
+          "div>div:0>button:0 style.border-left-color",
+          "div>div:0>button:0 style.border-left-style",
+          "div>div:0>button:0 style.border-left-width",
+          "div>div:0>button:0 style.border-right-color",
+          "div>div:0>button:0 style.border-right-style",
+          "div>div:0>button:0 style.border-right-width",
+          "div>div:0>button:0 style.border-top-color",
+          "div>div:0>button:0 style.border-top-style",
+          "div>div:0>button:0 style.border-top-width",
+          "div>div:0>button:0 style.box-shadow"
+        ]
+      }
+    },
+    {
+      "id": "z41-e2-meta-line-unlabeled-plain.default",
+      "region": "s03.dfz-z41-footage-unlabeled-plain.default",
+      "difference": "The meta line: r36 reads '<duration> · <logger name> · logged <date>'; the app reads '<duration> · logged <date>'. The same line carries E3's date and E4's duration.",
+      "reason": "E2, PR #1413: the catalog has only the logger's Research user id, not their name. The shorter line does not wrap, so the card is 15 px shorter.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>span:1>span:0 box.width",
+          "div>div:0>div:1>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e4-logged-range-unlabeled-plain.default",
+      "region": "s03.dfz-z41-footage-unlabeled-plain.default",
+      "difference": "The transcript trim highlight and preview wording: r36 marks 'your latest trim' with word timings; the app's mark is empty and the aria label says 'at its logged range'.",
+      "reason": "E4, PR #1413: the catalog has no remembered trim and no word timings.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>span:1>mark:1 box.y",
+          "div>span:1>mark:1>span:0 box.y",
+          "div>span:1>span:2 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z41-e1-no-picture-unlabeled.default",
+      "region": "s03.dfz-z41-footage-unlabeled.default",
+      "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
+      "reason": "E1, PR #1413: Authoring has no picture route for a logged clip that is not placed in the script.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 style.background-color",
+          "div>div:0>button:0 style.background-image",
+          "div>div:0>button:0 style.border-bottom-color",
+          "div>div:0>button:0 style.border-bottom-style",
+          "div>div:0>button:0 style.border-bottom-width",
+          "div>div:0>button:0 style.border-left-color",
+          "div>div:0>button:0 style.border-left-style",
+          "div>div:0>button:0 style.border-left-width",
+          "div>div:0>button:0 style.border-right-color",
+          "div>div:0>button:0 style.border-right-style",
+          "div>div:0>button:0 style.border-right-width",
+          "div>div:0>button:0 style.border-top-color",
+          "div>div:0>button:0 style.border-top-style",
+          "div>div:0>button:0 style.border-top-width"
+        ]
+      }
+    },
+    {
+      "id": "z41-e2-meta-line-unlabeled.default",
+      "region": "s03.dfz-z41-footage-unlabeled.default",
+      "difference": "The meta line: r36 reads '<duration> · <logger name> · logged <date>'; the app reads '<duration> · logged <date>'. The same line carries E3's date and E4's duration.",
+      "reason": "E2, PR #1413: the catalog has only the logger's Research user id, not their name. The shorter line does not wrap, so the card is 15 px shorter.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>span:1>span:0 box.width",
+          "div>div:0>div:1>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e4-logged-range-unlabeled.default",
+      "region": "s03.dfz-z41-footage-unlabeled.default",
+      "difference": "The transcript trim highlight and preview wording: r36 marks 'your latest trim' with word timings; the app's mark is empty and the aria label says 'at its logged range'.",
+      "reason": "E4, PR #1413: the catalog has no remembered trim and no word timings.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>span:1>mark:1 box.height",
+          "div>span:1>mark:1 box.width",
+          "div>span:1>mark:1 box.x",
+          "div>span:1>mark:1 box.y",
+          "div>span:1>mark:1>span:0 box.height",
+          "div>span:1>mark:1>span:0 box.width",
+          "div>span:1>mark:1>span:0 box.x",
+          "div>span:1>mark:1>span:0 box.y",
+          "div>span:1>mark:1>span:0 text",
+          "div>span:1>span:0 box.height",
+          "div>span:1>span:0 box.width",
+          "div>span:1>span:0 text",
+          "div>span:1>span:2 box.height",
+          "div>span:1>span:2 box.width",
+          "div>span:1>span:2 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e1-no-picture-unused.default",
+      "region": "s03.dfz-z41-footage-unused.default",
+      "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
+      "reason": "E1, PR #1413: Authoring has no picture route for a logged clip that is not placed in the script.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 style.background-color",
+          "div>div:0>button:0 style.background-image",
+          "div>div:0>button:0 style.border-bottom-color",
+          "div>div:0>button:0 style.border-bottom-style",
+          "div>div:0>button:0 style.border-bottom-width",
+          "div>div:0>button:0 style.border-left-color",
+          "div>div:0>button:0 style.border-left-style",
+          "div>div:0>button:0 style.border-left-width",
+          "div>div:0>button:0 style.border-right-color",
+          "div>div:0>button:0 style.border-right-style",
+          "div>div:0>button:0 style.border-right-width",
+          "div>div:0>button:0 style.border-top-color",
+          "div>div:0>button:0 style.border-top-style",
+          "div>div:0>button:0 style.border-top-width"
+        ]
+      }
+    },
+    {
+      "id": "z41-e2-meta-line-unused.default",
+      "region": "s03.dfz-z41-footage-unused.default",
+      "difference": "The meta line: r36 reads '<duration> · <logger name> · logged <date>'; the app reads '<duration> · logged <date>'. The same line carries E3's date and E4's duration.",
+      "reason": "E2, PR #1413: the catalog has only the logger's Research user id, not their name. The shorter line does not wrap, so the card is 15 px shorter.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>span:1>span:0 box.width",
+          "div>div:0>div:1>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e4-logged-range-unused.default",
+      "region": "s03.dfz-z41-footage-unused.default",
+      "difference": "The transcript trim highlight and preview wording: r36 marks 'your latest trim' with word timings; the app's mark is empty and the aria label says 'at its logged range'.",
+      "reason": "E4, PR #1413: the catalog has no remembered trim and no word timings.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>span:1>mark:1 box.height",
+          "div>span:1>mark:1 box.width",
+          "div>span:1>mark:1 box.x",
+          "div>span:1>mark:1 box.y",
+          "div>span:1>mark:1>span:0 box.height",
+          "div>span:1>mark:1>span:0 text",
+          "div>span:1>span:0 box.height",
+          "div>span:1>span:0 box.width",
+          "div>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e5-label-colour-unused.default",
+      "region": "s03.dfz-z41-footage-unused.default",
+      "difference": "Label chip colours: the app colours labels from R13_HUES in the order labels were first logged, which does not reproduce r36's sample assignment.",
+      "reason": "E5, PR #1413: Research labels have no colour. The Producer accepted the first-logged-order rule.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>div:2>span:0>span:0 style.background-color"
+        ]
+      }
+    },
+    {
+      "id": "z41-e1-no-picture-unused.library-footage",
+      "region": "s03.dfz-z41-footage-unused.library-footage",
+      "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
+      "reason": "E1, PR #1413: Authoring has no picture route for a logged clip that is not placed in the script.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 style.background-color",
+          "div>div:0>button:0 style.background-image",
+          "div>div:0>button:0 style.border-bottom-color",
+          "div>div:0>button:0 style.border-bottom-style",
+          "div>div:0>button:0 style.border-bottom-width",
+          "div>div:0>button:0 style.border-left-color",
+          "div>div:0>button:0 style.border-left-style",
+          "div>div:0>button:0 style.border-left-width",
+          "div>div:0>button:0 style.border-right-color",
+          "div>div:0>button:0 style.border-right-style",
+          "div>div:0>button:0 style.border-right-width",
+          "div>div:0>button:0 style.border-top-color",
+          "div>div:0>button:0 style.border-top-style",
+          "div>div:0>button:0 style.border-top-width"
+        ]
+      }
+    },
+    {
+      "id": "z41-e2-meta-line-unused.library-footage",
+      "region": "s03.dfz-z41-footage-unused.library-footage",
+      "difference": "The meta line: r36 reads '<duration> · <logger name> · logged <date>'; the app reads '<duration> · logged <date>'. The same line carries E3's date and E4's duration.",
+      "reason": "E2, PR #1413: the catalog has only the logger's Research user id, not their name. The shorter line does not wrap, so the card is 15 px shorter.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>span:1>span:0 box.width",
+          "div>div:0>div:1>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e4-logged-range-unused.library-footage",
+      "region": "s03.dfz-z41-footage-unused.library-footage",
+      "difference": "The transcript trim highlight and preview wording: r36 marks 'your latest trim' with word timings; the app's mark is empty and the aria label says 'at its logged range'.",
+      "reason": "E4, PR #1413: the catalog has no remembered trim and no word timings.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>span:1>mark:1 box.height",
+          "div>span:1>mark:1 box.width",
+          "div>span:1>mark:1 box.x",
+          "div>span:1>mark:1 box.y",
+          "div>span:1>mark:1>span:0 box.height",
+          "div>span:1>mark:1>span:0 text",
+          "div>span:1>span:0 box.height",
+          "div>span:1>span:0 box.width",
+          "div>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e5-label-colour-unused.library-footage",
+      "region": "s03.dfz-z41-footage-unused.library-footage",
+      "difference": "Label chip colours: the app colours labels from R13_HUES in the order labels were first logged, which does not reproduce r36's sample assignment.",
+      "reason": "E5, PR #1413: Research labels have no colour. The Producer accepted the first-logged-order rule.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>div:2>span:0>span:0 style.background-color"
+        ]
+      }
+    },
+    {
+      "id": "z41-e1-no-picture-used-multiple.default",
+      "region": "s03.dfz-z41-footage-used-multiple.default",
+      "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
+      "reason": "E1, PR #1413: Authoring has no picture route for a logged clip that is not placed in the script.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 style.background-color",
+          "div>div:0>button:0 style.background-image",
+          "div>div:0>button:0 style.border-bottom-color",
+          "div>div:0>button:0 style.border-bottom-style",
+          "div>div:0>button:0 style.border-bottom-width",
+          "div>div:0>button:0 style.border-left-color",
+          "div>div:0>button:0 style.border-left-style",
+          "div>div:0>button:0 style.border-left-width",
+          "div>div:0>button:0 style.border-right-color",
+          "div>div:0>button:0 style.border-right-style",
+          "div>div:0>button:0 style.border-right-width",
+          "div>div:0>button:0 style.border-top-color",
+          "div>div:0>button:0 style.border-top-style",
+          "div>div:0>button:0 style.border-top-width"
+        ]
+      }
+    },
+    {
+      "id": "z41-e2-meta-line-used-multiple.default",
+      "region": "s03.dfz-z41-footage-used-multiple.default",
+      "difference": "The meta line: r36 reads '<duration> · <logger name> · logged <date>'; the app reads '<duration> · logged <date>'. The same line carries E3's date and E4's duration.",
+      "reason": "E2, PR #1413: the catalog has only the logger's Research user id, not their name. The shorter line does not wrap, so the card is 15 px shorter.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>span:1>span:0 box.width",
+          "div>div:0>div:1>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e4-logged-range-used-multiple.default",
+      "region": "s03.dfz-z41-footage-used-multiple.default",
+      "difference": "The transcript trim highlight and preview wording: r36 marks 'your latest trim' with word timings; the app's mark is empty and the aria label says 'at its logged range'.",
+      "reason": "E4, PR #1413: the catalog has no remembered trim and no word timings.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 aria.aria-label",
+          "div>div:0>div:1>button:0 aria.aria-label",
+          "div>span:1>mark:1 box.height",
+          "div>span:1>mark:1 box.width",
+          "div>span:1>mark:1 box.x",
+          "div>span:1>mark:1 box.y",
+          "div>span:1>mark:1>span:0 box.height",
+          "div>span:1>mark:1>span:0 box.width",
+          "div>span:1>mark:1>span:0 box.x",
+          "div>span:1>mark:1>span:0 box.y",
+          "div>span:1>mark:1>span:0 text",
+          "div>span:1>span:0 box.height",
+          "div>span:1>span:0 box.width",
+          "div>span:1>span:0 text",
+          "div>span:1>span:2 box.width",
+          "div>span:1>span:2 box.x",
+          "div>span:1>span:2 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e1-no-picture-used-multiple.library-footage",
+      "region": "s03.dfz-z41-footage-used-multiple.library-footage",
+      "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
+      "reason": "E1, PR #1413: Authoring has no picture route for a logged clip that is not placed in the script.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 style.background-color",
+          "div>div:0>button:0 style.background-image",
+          "div>div:0>button:0 style.border-bottom-color",
+          "div>div:0>button:0 style.border-bottom-style",
+          "div>div:0>button:0 style.border-bottom-width",
+          "div>div:0>button:0 style.border-left-color",
+          "div>div:0>button:0 style.border-left-style",
+          "div>div:0>button:0 style.border-left-width",
+          "div>div:0>button:0 style.border-right-color",
+          "div>div:0>button:0 style.border-right-style",
+          "div>div:0>button:0 style.border-right-width",
+          "div>div:0>button:0 style.border-top-color",
+          "div>div:0>button:0 style.border-top-style",
+          "div>div:0>button:0 style.border-top-width"
+        ]
+      }
+    },
+    {
+      "id": "z41-e2-meta-line-used-multiple.library-footage",
+      "region": "s03.dfz-z41-footage-used-multiple.library-footage",
+      "difference": "The meta line: r36 reads '<duration> · <logger name> · logged <date>'; the app reads '<duration> · logged <date>'. The same line carries E3's date and E4's duration.",
+      "reason": "E2, PR #1413: the catalog has only the logger's Research user id, not their name. The shorter line does not wrap, so the card is 15 px shorter.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>span:1>span:0 box.width",
+          "div>div:0>div:1>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e4-logged-range-used-multiple.library-footage",
+      "region": "s03.dfz-z41-footage-used-multiple.library-footage",
+      "difference": "The transcript trim highlight and preview wording: r36 marks 'your latest trim' with word timings; the app's mark is empty and the aria label says 'at its logged range'.",
+      "reason": "E4, PR #1413: the catalog has no remembered trim and no word timings.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 aria.aria-label",
+          "div>div:0>div:1>button:0 aria.aria-label",
+          "div>span:1>mark:1 box.height",
+          "div>span:1>mark:1 box.width",
+          "div>span:1>mark:1 box.x",
+          "div>span:1>mark:1 box.y",
+          "div>span:1>mark:1>span:0 box.height",
+          "div>span:1>mark:1>span:0 box.width",
+          "div>span:1>mark:1>span:0 box.x",
+          "div>span:1>mark:1>span:0 box.y",
+          "div>span:1>mark:1>span:0 text",
+          "div>span:1>span:0 box.height",
+          "div>span:1>span:0 box.width",
+          "div>span:1>span:0 text",
+          "div>span:1>span:2 box.width",
+          "div>span:1>span:2 box.x",
+          "div>span:1>span:2 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e1-no-picture-used-single-plain.default",
+      "region": "s03.dfz-z41-footage-used-single-plain.default",
+      "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
+      "reason": "E1, PR #1413: Authoring has no picture route for a logged clip that is not placed in the script.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 style.background-color",
+          "div>div:0>button:0 style.background-image",
+          "div>div:0>button:0 style.border-bottom-color",
+          "div>div:0>button:0 style.border-bottom-style",
+          "div>div:0>button:0 style.border-bottom-width",
+          "div>div:0>button:0 style.border-left-color",
+          "div>div:0>button:0 style.border-left-style",
+          "div>div:0>button:0 style.border-left-width",
+          "div>div:0>button:0 style.border-right-color",
+          "div>div:0>button:0 style.border-right-style",
+          "div>div:0>button:0 style.border-right-width",
+          "div>div:0>button:0 style.border-top-color",
+          "div>div:0>button:0 style.border-top-style",
+          "div>div:0>button:0 style.border-top-width",
+          "div>div:0>button:0 style.box-shadow"
+        ]
+      }
+    },
+    {
+      "id": "z41-e2-meta-line-used-single-plain.default",
+      "region": "s03.dfz-z41-footage-used-single-plain.default",
+      "difference": "The meta line: r36 reads '<duration> · <logger name> · logged <date>'; the app reads '<duration> · logged <date>'. The same line carries E3's date and E4's duration.",
+      "reason": "E2, PR #1413: the catalog has only the logger's Research user id, not their name. The shorter line does not wrap, so the card is 15 px shorter.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>span:1>span:0 box.width",
+          "div>div:0>div:1>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e4-logged-range-used-single-plain.default",
+      "region": "s03.dfz-z41-footage-used-single-plain.default",
+      "difference": "The transcript trim highlight and preview wording: r36 marks 'your latest trim' with word timings; the app's mark is empty and the aria label says 'at its logged range'.",
+      "reason": "E4, PR #1413: the catalog has no remembered trim and no word timings.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>span:1>mark:1 box.y",
+          "div>span:1>mark:1>span:0 box.y",
+          "div>span:1>span:2 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z41-e5-label-colour-used-single-plain.default",
+      "region": "s03.dfz-z41-footage-used-single-plain.default",
+      "difference": "Label chip colours: the app colours labels from R13_HUES in the order labels were first logged, which does not reproduce r36's sample assignment.",
+      "reason": "E5, PR #1413: Research labels have no colour. The Producer accepted the first-logged-order rule.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>div:2>span:0>span:0 style.background-color"
+        ]
+      }
+    },
+    {
+      "id": "z41-e1-no-picture-used-single.default",
+      "region": "s03.dfz-z41-footage-used-single.default",
+      "difference": "The thumbnail: r36's photo against r36's own no-picture r12Thumb (grey, dashed border).",
+      "reason": "E1, PR #1413: Authoring has no picture route for a logged clip that is not placed in the script.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:0 style.background-color",
+          "div>div:0>button:0 style.background-image",
+          "div>div:0>button:0 style.border-bottom-color",
+          "div>div:0>button:0 style.border-bottom-style",
+          "div>div:0>button:0 style.border-bottom-width",
+          "div>div:0>button:0 style.border-left-color",
+          "div>div:0>button:0 style.border-left-style",
+          "div>div:0>button:0 style.border-left-width",
+          "div>div:0>button:0 style.border-right-color",
+          "div>div:0>button:0 style.border-right-style",
+          "div>div:0>button:0 style.border-right-width",
+          "div>div:0>button:0 style.border-top-color",
+          "div>div:0>button:0 style.border-top-style",
+          "div>div:0>button:0 style.border-top-width"
+        ]
+      }
+    },
+    {
+      "id": "z41-e2-meta-line-used-single.default",
+      "region": "s03.dfz-z41-footage-used-single.default",
+      "difference": "The meta line: r36 reads '<duration> · <logger name> · logged <date>'; the app reads '<duration> · logged <date>'. The same line carries E3's date and E4's duration.",
+      "reason": "E2, PR #1413: the catalog has only the logger's Research user id, not their name. The shorter line does not wrap, so the card is 15 px shorter.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>span:1>span:0 box.width",
+          "div>div:0>div:1>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e4-logged-range-used-single.default",
+      "region": "s03.dfz-z41-footage-used-single.default",
+      "difference": "The transcript trim highlight and preview wording: r36 marks 'your latest trim' with word timings; the app's mark is empty and the aria label says 'at its logged range'.",
+      "reason": "E4, PR #1413: the catalog has no remembered trim and no word timings.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>span:1>mark:1 box.height",
+          "div>span:1>mark:1 box.width",
+          "div>span:1>mark:1 box.x",
+          "div>span:1>mark:1 box.y",
+          "div>span:1>mark:1>span:0 box.height",
+          "div>span:1>mark:1>span:0 text",
+          "div>span:1>span:0 box.height",
+          "div>span:1>span:0 box.width",
+          "div>span:1>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z41-e5-label-colour-used-single.default",
+      "region": "s03.dfz-z41-footage-used-single.default",
+      "difference": "Label chip colours: the app colours labels from R13_HUES in the order labels were first logged, which does not reproduce r36's sample assignment.",
+      "reason": "E5, PR #1413: Research labels have no colour. The Producer accepted the first-logged-order rule.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>div:1>div:2>span:0>span:0 style.background-color"
+        ]
+      }
+    },
+    {
+      "id": "z41-e6-subpixel-rows-footer-used-multiple-1280",
+      "region": "s03.dfz-z41-footer-used-multiple.default",
+      "viewport": "1280x800",
+      "difference": "Text and background rows 1 px apart on alternating lines, 1630 px, with 0 structure differences.",
+      "reason": "E6, PR #1413: the design frame's fractional placement rounds whole rows differently (the same cause as DF-40's E2). The fix belongs to the gate.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 11,
+            "y": 5,
+            "width": 31,
+            "height": 13
+          },
+          {
+            "x": 43,
+            "y": 5,
+            "width": 43,
+            "height": 13
+          },
+          {
+            "x": 0,
+            "y": 19,
+            "width": 299,
+            "height": 5
+          }
+        ]
+      }
+    },
+    {
+      "id": "z41-e6-subpixel-rows-footer-used-multiple-1024",
+      "region": "s03.dfz-z41-footer-used-multiple.default",
+      "viewport": "1024x768",
+      "difference": "Text and background rows 1 px apart on alternating lines, 1036 px, with 0 structure differences.",
+      "reason": "E6, PR #1413: the design frame's fractional placement rounds whole rows differently (the same cause as DF-40's E2). The fix belongs to the gate.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 19,
+            "width": 259,
+            "height": 5
+          }
+        ]
+      }
+    },
+    {
+      "id": "z41-e6-subpixel-rows-transcript-used-single-plain-1280",
+      "region": "s03.dfz-z41-transcript-used-single-plain.default",
+      "viewport": "1280x800",
+      "difference": "Text and background rows 1 px apart on alternating lines, 1469 px, with 0 structure differences.",
+      "reason": "E6, PR #1413: the design frame's fractional placement rounds whole rows differently (the same cause as DF-40's E2). The fix belongs to the gate.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 18,
+            "width": 22,
+            "height": 13
+          },
+          {
+            "x": 48,
+            "y": 18,
+            "width": 29,
+            "height": 13
+          },
+          {
+            "x": 97,
+            "y": 18,
+            "width": 22,
+            "height": 13
+          },
+          {
+            "x": 137,
+            "y": 18,
+            "width": 20,
+            "height": 13
+          },
+          {
+            "x": 158,
+            "y": 18,
+            "width": 32,
+            "height": 13
+          },
+          {
+            "x": 191,
+            "y": 18,
+            "width": 23,
+            "height": 13
+          },
+          {
+            "x": 250,
+            "y": 18,
+            "width": 37,
+            "height": 13
+          },
+          {
+            "x": 215,
+            "y": 19,
+            "width": 33,
+            "height": 12
+          },
+          {
+            "x": 23,
+            "y": 20,
+            "width": 24,
+            "height": 11
+          },
+          {
+            "x": 78,
+            "y": 20,
+            "width": 18,
+            "height": 11
+          },
+          {
+            "x": 121,
+            "y": 20,
+            "width": 15,
+            "height": 11
+          }
+        ]
+      }
+    },
+    {
+      "id": "z41-e6-subpixel-rows-transcript-unlabeled-plain-1280",
+      "region": "s03.dfz-z41-transcript-unlabeled-plain.default",
+      "viewport": "1280x800",
+      "difference": "Text and background rows 1 px apart on alternating lines, 5633 px, with 0 structure differences.",
+      "reason": "E6, PR #1413: the design frame's fractional placement rounds whole rows differently (the same cause as DF-40's E2). The fix belongs to the gate.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 18,
+            "width": 16,
+            "height": 13
+          },
+          {
+            "x": 17,
+            "y": 18,
+            "width": 35,
+            "height": 15
+          },
+          {
+            "x": 71,
+            "y": 18,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 77,
+            "y": 18,
+            "width": 24,
+            "height": 13
+          },
+          {
+            "x": 119,
+            "y": 18,
+            "width": 30,
+            "height": 13
+          },
+          {
+            "x": 150,
+            "y": 18,
+            "width": 25,
+            "height": 12
+          },
+          {
+            "x": 186,
+            "y": 18,
+            "width": 52,
+            "height": 13
+          },
+          {
+            "x": 239,
+            "y": 18,
+            "width": 23,
+            "height": 13
+          },
+          {
+            "x": 263,
+            "y": 18,
+            "width": 19,
+            "height": 13
+          },
+          {
+            "x": 54,
+            "y": 20,
+            "width": 15,
+            "height": 11
+          },
+          {
+            "x": 103,
+            "y": 20,
+            "width": 15,
+            "height": 11
+          },
+          {
+            "x": 176,
+            "y": 20,
+            "width": 8,
+            "height": 11
+          },
+          {
+            "x": 71,
+            "y": 27,
+            "width": 4,
+            "height": 3
+          },
+          {
+            "x": 0,
+            "y": 35,
+            "width": 50,
+            "height": 13
+          },
+          {
+            "x": 52,
+            "y": 35,
+            "width": 10,
+            "height": 13
+          },
+          {
+            "x": 64,
+            "y": 35,
+            "width": 20,
+            "height": 13
+          },
+          {
+            "x": 86,
+            "y": 35,
+            "width": 38,
+            "height": 15
+          },
+          {
+            "x": 126,
+            "y": 35,
+            "width": 38,
+            "height": 13
+          },
+          {
+            "x": 166,
+            "y": 35,
+            "width": 19,
+            "height": 13
+          },
+          {
+            "x": 187,
+            "y": 35,
+            "width": 33,
+            "height": 15
+          },
+          {
+            "x": 222,
+            "y": 35,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 228,
+            "y": 35,
+            "width": 49,
+            "height": 15
+          },
+          {
+            "x": 222,
+            "y": 44,
+            "width": 4,
+            "height": 3
+          },
+          {
+            "x": 0,
+            "y": 68,
+            "width": 48,
+            "height": 13
+          },
+          {
+            "x": 49,
+            "y": 68,
+            "width": 20,
+            "height": 13
+          },
+          {
+            "x": 113,
+            "y": 68,
+            "width": 48,
+            "height": 13
+          },
+          {
+            "x": 163,
+            "y": 68,
+            "width": 38,
+            "height": 15
+          },
+          {
+            "x": 203,
+            "y": 68,
+            "width": 39,
+            "height": 15
+          },
+          {
+            "x": 243,
+            "y": 68,
+            "width": 22,
+            "height": 13
+          },
+          {
+            "x": 70,
+            "y": 70,
+            "width": 41,
+            "height": 12
+          },
+          {
+            "x": 0,
+            "y": 85,
+            "width": 61,
+            "height": 15
+          },
+          {
+            "x": 63,
+            "y": 85,
+            "width": 33,
+            "height": 13
+          },
+          {
+            "x": 98,
+            "y": 85,
+            "width": 49,
+            "height": 15
+          },
+          {
+            "x": 148,
+            "y": 85,
+            "width": 18,
+            "height": 13
+          },
+          {
+            "x": 167,
+            "y": 85,
+            "width": 19,
+            "height": 13
+          },
+          {
+            "x": 220,
+            "y": 85,
+            "width": 51,
+            "height": 15
+          },
+          {
+            "x": 188,
+            "y": 87,
+            "width": 31,
+            "height": 11
+          }
+        ]
+      }
+    },
+    {
+      "id": "z41-e6-subpixel-rows-transcript-unlabeled-plain-1024",
+      "region": "s03.dfz-z41-transcript-unlabeled-plain.default",
+      "viewport": "1024x768",
+      "difference": "Text and background rows 1 px apart on alternating lines, 2252 px, with 0 structure differences.",
+      "reason": "E6, PR #1413: the design frame's fractional placement rounds whole rows differently (the same cause as DF-40's E2). The fix belongs to the gate.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1152#issuecomment-7585821994"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 18,
+            "width": 30,
+            "height": 13
+          },
+          {
+            "x": 32,
+            "y": 18,
+            "width": 16,
+            "height": 13
+          },
+          {
+            "x": 50,
+            "y": 18,
+            "width": 35,
+            "height": 15
+          },
+          {
+            "x": 104,
+            "y": 18,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 110,
+            "y": 18,
+            "width": 24,
+            "height": 13
+          },
+          {
+            "x": 152,
+            "y": 18,
+            "width": 30,
+            "height": 13
+          },
+          {
+            "x": 183,
+            "y": 18,
+            "width": 25,
+            "height": 12
+          },
+          {
+            "x": 87,
+            "y": 20,
+            "width": 15,
+            "height": 11
+          },
+          {
+            "x": 136,
+            "y": 20,
+            "width": 15,
+            "height": 11
+          },
+          {
+            "x": 209,
+            "y": 20,
+            "width": 8,
+            "height": 11
+          },
+          {
+            "x": 104,
+            "y": 27,
+            "width": 4,
+            "height": 3
+          },
+          {
+            "x": 9,
+            "y": 68,
+            "width": 31,
+            "height": 13
+          },
+          {
+            "x": 41,
+            "y": 68,
+            "width": 35,
+            "height": 14
+          },
+          {
+            "x": 78,
+            "y": 68,
+            "width": 22,
+            "height": 13
+          },
+          {
+            "x": 102,
+            "y": 68,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 108,
+            "y": 68,
+            "width": 31,
+            "height": 13
+          },
+          {
+            "x": 171,
+            "y": 68,
+            "width": 49,
+            "height": 13
+          },
+          {
+            "x": 221,
+            "y": 68,
+            "width": 20,
+            "height": 13
+          },
+          {
+            "x": 0,
+            "y": 70,
+            "width": 7,
+            "height": 11
+          },
+          {
+            "x": 140,
+            "y": 70,
+            "width": 29,
+            "height": 11
+          },
+          {
+            "x": 102,
+            "y": 77,
+            "width": 4,
+            "height": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-cap-inert-mark-open-1280",
+      "region": "s03.dfz-z34-overlay-open.default",
+      "viewport": "1280x800",
+      "difference": "The overlay cap │2 is an inert <span> whose glyph is generated content, where r36 draws a <button> with the glyph as its text: the cap's tag and its label's text only.",
+      "reason": "PR #1383, named difference 1 (overlay-cap-inert-mark): the read-only prose keeps its saved text, the same decision as DF-22's brackets (#1143).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button tag",
+          "button>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-open-1280",
+      "region": "s03.dfz-z34-overlay-open.default",
+      "viewport": "1280x800",
+      "difference": "The cap's glyph in CI's Chromium 153, 87 px: the cap 0.07 px wider and its label box 1 px taller and 1 px higher. Chromium 158 draws them identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 3,
+            "y": 0,
+            "width": 4,
+            "height": 14
+          },
+          {
+            "x": 8,
+            "y": 0,
+            "width": 10,
+            "height": 12
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button box.width",
+          "button>span:0 box.height",
+          "button>span:0 box.width",
+          "button>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-cap-inert-mark-close-1280",
+      "region": "s03.dfz-z34-overlay-close.default",
+      "viewport": "1280x800",
+      "difference": "The overlay cap 2│ is an inert <span> whose glyph is generated content, where r36 draws a <button> with the glyph as its text: the cap's tag and its label's text only.",
+      "reason": "PR #1383, named difference 1 (overlay-cap-inert-mark): the read-only prose keeps its saved text, the same decision as DF-22's brackets (#1143).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button tag",
+          "button>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-close-subpixel-close-1280",
+      "region": "s03.dfz-z34-overlay-close.default",
+      "viewport": "1280x800",
+      "difference": "The close cap's glyph antialiasing, 40 px: the glyph sits 0.02 px further left.",
+      "reason": "PR #1383, named difference 2 (overlay-close-subpixel): DF-21's per-word sub-pixel shift (#1142).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 1,
+            "y": 0,
+            "width": 9,
+            "height": 12
+          }
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-close-1280",
+      "region": "s03.dfz-z34-overlay-close.default",
+      "viewport": "1280x800",
+      "difference": "The cap's glyph in CI's Chromium 153, 65 px: the cap 0.07 px wider and its label box 1 px taller and 1 px higher. Chromium 158 draws them identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 11,
+            "y": 0,
+            "width": 5,
+            "height": 14
+          },
+          {
+            "x": 0,
+            "y": 1,
+            "width": 10,
+            "height": 11
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button box.width",
+          "button>span:0 box.height",
+          "button>span:0 box.width",
+          "button>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-cap-inert-mark-open-thumbs-off-1280",
+      "region": "s03.dfz-z34-overlay-open.thumbs-off",
+      "viewport": "1280x800",
+      "difference": "The overlay cap │2 is an inert <span> whose glyph is generated content, where r36 draws a <button> with the glyph as its text: the cap's tag and its label's text only.",
+      "reason": "PR #1383, named difference 1 (overlay-cap-inert-mark): the read-only prose keeps its saved text, the same decision as DF-22's brackets (#1143).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button tag",
+          "button>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-open-thumbs-off-1280",
+      "region": "s03.dfz-z34-overlay-open.thumbs-off",
+      "viewport": "1280x800",
+      "difference": "The cap's glyph in CI's Chromium 153, 87 px: the cap 0.07 px wider and its label box 1 px taller and 1 px higher. Chromium 158 draws them identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 3,
+            "y": 0,
+            "width": 4,
+            "height": 14
+          },
+          {
+            "x": 8,
+            "y": 0,
+            "width": 10,
+            "height": 12
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button box.width",
+          "button>span:0 box.height",
+          "button>span:0 box.width",
+          "button>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-cap-inert-mark-close-thumbs-off-1280",
+      "region": "s03.dfz-z34-overlay-close.thumbs-off",
+      "viewport": "1280x800",
+      "difference": "The overlay cap 2│ is an inert <span> whose glyph is generated content, where r36 draws a <button> with the glyph as its text: the cap's tag and its label's text only.",
+      "reason": "PR #1383, named difference 1 (overlay-cap-inert-mark): the read-only prose keeps its saved text, the same decision as DF-22's brackets (#1143).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button tag",
+          "button>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-close-subpixel-close-thumbs-off-1280",
+      "region": "s03.dfz-z34-overlay-close.thumbs-off",
+      "viewport": "1280x800",
+      "difference": "The close cap's glyph antialiasing, 40 px: the glyph sits 0.02 px further left.",
+      "reason": "PR #1383, named difference 2 (overlay-close-subpixel): DF-21's per-word sub-pixel shift (#1142).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 1,
+            "y": 0,
+            "width": 9,
+            "height": 12
+          }
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-close-thumbs-off-1280",
+      "region": "s03.dfz-z34-overlay-close.thumbs-off",
+      "viewport": "1280x800",
+      "difference": "The cap's glyph in CI's Chromium 153, 65 px: the cap 0.07 px wider and its label box 1 px taller and 1 px higher. Chromium 158 draws them identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 11,
+            "y": 0,
+            "width": 5,
+            "height": 14
+          },
+          {
+            "x": 0,
+            "y": 1,
+            "width": 10,
+            "height": 11
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button box.width",
+          "button>span:0 box.height",
+          "button>span:0 box.width",
+          "button>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z34-lane-pin-subpixel-pin-primary-1280",
+      "region": "s03.dfz-z34-lane-primary.default",
+      "viewport": "1280x800",
+      "difference": "The c3 primary still pin's digit lands one pixel row higher, with its corners' antialiasing, 41 px. Position and size are identical.",
+      "reason": "PR #1383, named difference 4 (lane-pin-subpixel): the c3 row's top falls on a different sub-pixel, set by the rows above (the same cause as DF-33's graphic-card-subpixel).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 4,
+            "height": 3
+          },
+          {
+            "x": 5,
+            "y": 0,
+            "width": 11,
+            "height": 16
+          },
+          {
+            "x": 0,
+            "y": 13,
+            "width": 4,
+            "height": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-pin-primary-1280",
+      "region": "s03.dfz-z34-lane-primary.default",
+      "viewport": "1280x800",
+      "difference": "The c3 primary still pin's digit in CI's Chromium 153, 5 px: 5.42 vs 5.41 px wide, x 5.28 vs 5.30. Chromium 158 draws it identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 6,
+            "y": 4,
+            "width": 5,
+            "height": 5
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "span>span:0 box.width",
+          "span>span:0 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z34-lane-pin-subpixel-pin-overlay-1280",
+      "region": "s03.dfz-z34-lane-overlay.default",
+      "viewport": "1280x800",
+      "difference": "The c3 graphic overlay pin's digit lands one pixel row higher, with its corners' antialiasing, 54 px. Position and size are identical.",
+      "reason": "PR #1383, named difference 4 (lane-pin-subpixel): the c3 row's top falls on a different sub-pixel, set by the rows above (the same cause as DF-33's graphic-card-subpixel).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 5,
+            "y": 0,
+            "width": 11,
+            "height": 16
+          },
+          {
+            "x": 0,
+            "y": 12,
+            "width": 4,
+            "height": 4
+          }
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-pin-overlay-1280",
+      "region": "s03.dfz-z34-lane-overlay.default",
+      "viewport": "1280x800",
+      "difference": "The c3 graphic overlay pin's digit in CI's Chromium 153, 1 px: 5.42 vs 5.41 px wide, x 5.28 vs 5.30. Chromium 158 draws it identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 7,
+            "y": 3,
+            "width": 3,
+            "height": 3
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "span>span:0 box.width",
+          "span>span:0 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-pin-footage-1280",
+      "region": "s03.dfz-z34-lane-footage.default",
+      "viewport": "1280x800",
+      "difference": "The nrq30 footage pin's digit in CI's Chromium 153, 22 px: 5.42 vs 5.41 px wide, x 5.28 vs 5.30. Chromium 158 draws it identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 5,
+            "y": 3,
+            "width": 7,
+            "height": 9
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "span>span:0 box.width",
+          "span>span:0 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-cap-inert-mark-open-1024",
+      "region": "s03.dfz-z34-overlay-open.default",
+      "viewport": "1024x768",
+      "difference": "The overlay cap │2 is an inert <span> whose glyph is generated content, where r36 draws a <button> with the glyph as its text: the cap's tag and its label's text only.",
+      "reason": "PR #1383, named difference 1 (overlay-cap-inert-mark): the read-only prose keeps its saved text, the same decision as DF-22's brackets (#1143).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button tag",
+          "button>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-open-1024",
+      "region": "s03.dfz-z34-overlay-open.default",
+      "viewport": "1024x768",
+      "difference": "The cap's glyph in CI's Chromium 153, 87 px: the cap 0.07 px wider and its label box 1 px taller and 1 px higher. Chromium 158 draws them identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 3,
+            "y": 0,
+            "width": 4,
+            "height": 14
+          },
+          {
+            "x": 8,
+            "y": 0,
+            "width": 10,
+            "height": 12
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button box.width",
+          "button>span:0 box.height",
+          "button>span:0 box.width",
+          "button>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-cap-inert-mark-close-1024",
+      "region": "s03.dfz-z34-overlay-close.default",
+      "viewport": "1024x768",
+      "difference": "The overlay cap 2│ is an inert <span> whose glyph is generated content, where r36 draws a <button> with the glyph as its text: the cap's tag and its label's text only.",
+      "reason": "PR #1383, named difference 1 (overlay-cap-inert-mark): the read-only prose keeps its saved text, the same decision as DF-22's brackets (#1143).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button tag",
+          "button>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-close-subpixel-close-1024",
+      "region": "s03.dfz-z34-overlay-close.default",
+      "viewport": "1024x768",
+      "difference": "The close cap's glyph antialiasing, 40 px: the glyph sits 0.02 px further left.",
+      "reason": "PR #1383, named difference 2 (overlay-close-subpixel): DF-21's per-word sub-pixel shift (#1142).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 1,
+            "y": 0,
+            "width": 9,
+            "height": 12
+          }
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-close-1024",
+      "region": "s03.dfz-z34-overlay-close.default",
+      "viewport": "1024x768",
+      "difference": "The cap's glyph in CI's Chromium 153, 65 px: the cap 0.07 px wider and its label box 1 px taller and 1 px higher. Chromium 158 draws them identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 11,
+            "y": 0,
+            "width": 5,
+            "height": 14
+          },
+          {
+            "x": 0,
+            "y": 1,
+            "width": 10,
+            "height": 11
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button box.width",
+          "button>span:0 box.height",
+          "button>span:0 box.width",
+          "button>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-cap-inert-mark-open-thumbs-off-1024",
+      "region": "s03.dfz-z34-overlay-open.thumbs-off",
+      "viewport": "1024x768",
+      "difference": "The overlay cap │2 is an inert <span> whose glyph is generated content, where r36 draws a <button> with the glyph as its text: the cap's tag and its label's text only.",
+      "reason": "PR #1383, named difference 1 (overlay-cap-inert-mark): the read-only prose keeps its saved text, the same decision as DF-22's brackets (#1143).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button tag",
+          "button>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-open-thumbs-off-1024",
+      "region": "s03.dfz-z34-overlay-open.thumbs-off",
+      "viewport": "1024x768",
+      "difference": "The cap's glyph in CI's Chromium 153, 87 px: the cap 0.07 px wider and its label box 1 px taller and 1 px higher. Chromium 158 draws them identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 3,
+            "y": 0,
+            "width": 4,
+            "height": 14
+          },
+          {
+            "x": 8,
+            "y": 0,
+            "width": 10,
+            "height": 12
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button box.width",
+          "button>span:0 box.height",
+          "button>span:0 box.width",
+          "button>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-cap-inert-mark-close-thumbs-off-1024",
+      "region": "s03.dfz-z34-overlay-close.thumbs-off",
+      "viewport": "1024x768",
+      "difference": "The overlay cap 2│ is an inert <span> whose glyph is generated content, where r36 draws a <button> with the glyph as its text: the cap's tag and its label's text only.",
+      "reason": "PR #1383, named difference 1 (overlay-cap-inert-mark): the read-only prose keeps its saved text, the same decision as DF-22's brackets (#1143).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button tag",
+          "button>span:0 text"
+        ]
+      }
+    },
+    {
+      "id": "z34-overlay-close-subpixel-close-thumbs-off-1024",
+      "region": "s03.dfz-z34-overlay-close.thumbs-off",
+      "viewport": "1024x768",
+      "difference": "The close cap's glyph antialiasing, 40 px: the glyph sits 0.02 px further left.",
+      "reason": "PR #1383, named difference 2 (overlay-close-subpixel): DF-21's per-word sub-pixel shift (#1142).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 1,
+            "y": 0,
+            "width": 9,
+            "height": 12
+          }
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-close-thumbs-off-1024",
+      "region": "s03.dfz-z34-overlay-close.thumbs-off",
+      "viewport": "1024x768",
+      "difference": "The cap's glyph in CI's Chromium 153, 65 px: the cap 0.07 px wider and its label box 1 px taller and 1 px higher. Chromium 158 draws them identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 11,
+            "y": 0,
+            "width": 5,
+            "height": 14
+          },
+          {
+            "x": 0,
+            "y": 1,
+            "width": 10,
+            "height": 11
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "button box.width",
+          "button>span:0 box.height",
+          "button>span:0 box.width",
+          "button>span:0 box.y"
+        ]
+      }
+    },
+    {
+      "id": "z34-r36-1024-stale-alignment-pin-primary-1024",
+      "region": "s03.dfz-z34-lane-primary.default",
+      "viewport": "1024x768",
+      "difference": "The c3 primary still pin's four corners, 18 px of antialiasing.",
+      "reason": "PR #1383, named difference 5 (r36-1024-stale-alignment): after its own 1024 × 768 button r36 keeps its 1280 alignment and lane geometry; /next/ applies r36's rule at 1024.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 4,
+            "height": 3
+          },
+          {
+            "x": 12,
+            "y": 0,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 12,
+            "y": 12,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 0,
+            "y": 13,
+            "width": 4,
+            "height": 3
+          }
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-pin-primary-1024",
+      "region": "s03.dfz-z34-lane-primary.default",
+      "viewport": "1024x768",
+      "difference": "The c3 primary still pin's digit in CI's Chromium 153, 24 px: 5.42 vs 5.41 px wide, x 5.28 vs 5.30. Chromium 158 draws it identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 5,
+            "y": 2,
+            "width": 7,
+            "height": 9
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "span>span:0 box.width",
+          "span>span:0 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z34-r36-1024-stale-alignment-pin-overlay-1024",
+      "region": "s03.dfz-z34-lane-overlay.default",
+      "viewport": "1024x768",
+      "difference": "The c3 graphic overlay pin's four corners, 18 px of antialiasing.",
+      "reason": "PR #1383, named difference 5 (r36-1024-stale-alignment): after its own 1024 × 768 button r36 keeps its 1280 alignment and lane geometry; /next/ applies r36's rule at 1024.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 12,
+            "y": 0,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 0,
+            "y": 12,
+            "width": 4,
+            "height": 4
+          },
+          {
+            "x": 12,
+            "y": 12,
+            "width": 4,
+            "height": 4
+          }
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-pin-overlay-1024",
+      "region": "s03.dfz-z34-lane-overlay.default",
+      "viewport": "1024x768",
+      "difference": "The c3 graphic overlay pin's digit in CI's Chromium 153, 31 px: 5.42 vs 5.41 px wide, x 5.28 vs 5.30. Chromium 158 draws it identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 5,
+            "y": 2,
+            "width": 7,
+            "height": 9
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "span>span:0 box.width",
+          "span>span:0 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z34-chromium153-text-subpixel-pin-footage-1024",
+      "region": "s03.dfz-z34-lane-footage.default",
+      "viewport": "1024x768",
+      "difference": "The nrq30 footage pin's digit in CI's Chromium 153, 24 px: 5.42 vs 5.41 px wide, x 5.28 vs 5.30. Chromium 158 draws it identically.",
+      "reason": "PR #1383, named difference 3 (chromium153-text-subpixel): Chromium 153 lays out the same glyphs 0.01–0.07 px differently on the two sides; the fix belongs in the shared browser pin.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1149#issuecomment-7573113362"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 5,
+            "y": 3,
+            "width": 7,
+            "height": 9
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "span>span:0 box.width",
+          "span>span:0 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z12-footer-runtime-no-pace-1280",
+      "region": "s03.dfz-footer.default",
+      "viewport": "1280x800",
+      "difference": "The runtime button reads r36's no-pace wording, \"Runtime not estimated · no narration pace set\" / \"3,117 spoken words · no pace set\", and its aria-label to match, where r36 shows its sample pace (\"Est. 21:44 · excludes 1 untimed row\" / \"… · 150 wpm manual · 0:58 visual-only\"). The narrower button moves the right-hand zone 29.71 px right and widens the left zone by the same amount.",
+      "reason": "The product has no narration pace setting yet, and the visual-only total needs the timeline frame rate, which the saved document doesn't carry. PR #1350, named difference 1 (runtime).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1140#issuecomment-7573106640"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 935,
+            "y": 8,
+            "width": 307,
+            "height": 40
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1 box.width",
+          "div>div:1>div:0 box.width",
+          "div>div:2 box.x",
+          "div>div:3 box.width",
+          "div>div:3 box.x",
+          "div>div:3>p:0 box.x",
+          "div>div:3>p:0>span:0 box.x",
+          "div>div:3>p:0>span:0>span:0 box.x",
+          "div>div:3>button:1 aria.aria-label",
+          "div>div:3>button:1 box.width",
+          "div>div:3>button:1 box.x",
+          "div>div:3>button:1>span:0 box.width",
+          "div>div:3>button:1>span:0 box.x",
+          "div>div:3>button:1>span:0>span:0 text",
+          "div>div:3>button:1>span:0>span:0 box.width",
+          "div>div:3>button:1>span:0>span:0 box.x",
+          "div>div:3>button:1>span:1 box.width",
+          "div>div:3>button:1>span:1 box.x",
+          "div>div:3>button:1>span:1>span:0 text",
+          "div>div:3>button:1>span:1>span:0 box.width",
+          "div>div:3>button:1>span:1>span:0 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z12-footer-picture-changes-seed-s11-1280",
+      "region": "s03.dfz-footer.default",
+      "viewport": "1280x800",
+      "difference": "\"50 picture changes · 0 transitions\" where r36 reads 52, drawn where the runtime's width puts it.",
+      "reason": "The seed saves r36's row s11 (On Camera, still, On Camera) as a cutaway with a return, so under r36's own picture-change rule that row has 1 main-level picture, not 3. PR #1350, named difference 2 (picture changes).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1140#issuecomment-7573106640"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 717,
+            "y": 21,
+            "width": 237,
+            "height": 15
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:3>p:0 box.width",
+          "div>div:3>p:0>span:0 box.width",
+          "div>div:3>p:0>span:0>span:0 text",
+          "div>div:3>p:0>span:0>span:0 box.width"
+        ]
+      }
+    },
+    {
+      "id": "z12-footer-corner-antialiasing-1280",
+      "region": "s03.dfz-footer.default",
+      "viewport": "1280x800",
+      "difference": "Antialiasing on the footer's two bottom rounded corners: at most 21 pixels, each off by at most 9/255 (6 px today, at most 1 level per channel). The gate enforces both limits inside these rectangles.",
+      "reason": "The window's rounded corners antialias a few levels differently from r36; likely the frame (#1137), not confirmed. Lock run of 2026-12-10 on #1140, accepted as a third named difference with these limits.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1140#issuecomment-7603918895"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 46,
+            "width": 7,
+            "height": 9
+          },
+          {
+            "x": 1271,
+            "y": 46,
+            "width": 7,
+            "height": 9
+          }
+        ],
+        "limit": {
+          "changedPixels": 21,
+          "maxChannelDelta": 9
+        }
+      }
+    },
+    {
+      "id": "z12-footer-runtime-no-pace-1024",
+      "region": "s03.dfz-footer.default",
+      "viewport": "1024x768",
+      "difference": "The runtime button reads r36's no-pace wording, \"Runtime not estimated · no narration pace set\" / \"3,117 spoken words · no pace set\", and its aria-label to match, where r36 shows its sample pace (\"Est. 21:44 · excludes 1 untimed row\" / \"… · 150 wpm manual · 0:58 visual-only\"). The narrower button moves the right-hand zone 29.71 px right and widens the left zone by the same amount.",
+      "reason": "The product has no narration pace setting yet, and the visual-only total needs the timeline frame rate, which the saved document doesn't carry. PR #1350, named difference 1 (runtime).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1140#issuecomment-7573106640"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 685,
+            "y": 7,
+            "width": 307,
+            "height": 40
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:1 box.width",
+          "div>div:1>div:0 box.width",
+          "div>div:2 box.x",
+          "div>div:3 box.width",
+          "div>div:3 box.x",
+          "div>div:3>p:0 box.x",
+          "div>div:3>p:0>span:0 box.x",
+          "div>div:3>p:0>span:0>span:0 box.x",
+          "div>div:3>button:1 aria.aria-label",
+          "div>div:3>button:1 box.width",
+          "div>div:3>button:1 box.x",
+          "div>div:3>button:1>span:0 box.width",
+          "div>div:3>button:1>span:0 box.x",
+          "div>div:3>button:1>span:0>span:0 text",
+          "div>div:3>button:1>span:0>span:0 box.width",
+          "div>div:3>button:1>span:0>span:0 box.x",
+          "div>div:3>button:1>span:1 box.width",
+          "div>div:3>button:1>span:1 box.x",
+          "div>div:3>button:1>span:1>span:0 text",
+          "div>div:3>button:1>span:1>span:0 box.width",
+          "div>div:3>button:1>span:1>span:0 box.x"
+        ]
+      }
+    },
+    {
+      "id": "z12-footer-picture-changes-seed-s11-1024",
+      "region": "s03.dfz-footer.default",
+      "viewport": "1024x768",
+      "difference": "\"50 picture changes · 0 transitions\" where r36 reads 52, drawn where the runtime's width puts it.",
+      "reason": "The seed saves r36's row s11 (On Camera, still, On Camera) as a cutaway with a return, so under r36's own picture-change rule that row has 1 main-level picture, not 3. PR #1350, named difference 2 (picture changes).",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1140#issuecomment-7573106640"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 475,
+            "y": 21,
+            "width": 229,
+            "height": 15
+          }
+        ]
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:3>p:0 box.width",
+          "div>div:3>p:0>span:0 box.width",
+          "div>div:3>p:0>span:0>span:0 text",
+          "div>div:3>p:0>span:0>span:0 box.width"
+        ]
+      }
+    },
+    {
+      "id": "z12-footer-corner-antialiasing-1024",
+      "region": "s03.dfz-footer.default",
+      "viewport": "1024x768",
+      "difference": "Antialiasing on the footer's two bottom rounded corners: at most 21 pixels, each off by at most 9/255 (21 px today (11 bottom-left, 10 bottom-right), at most 9 levels per channel). The gate enforces both limits inside these rectangles.",
+      "reason": "The window's rounded corners antialias a few levels differently from r36; likely the frame (#1137), not confirmed. Lock run of 2026-12-10 on #1140, accepted as a third named difference with these limits.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1140#issuecomment-7603918895"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 44,
+            "width": 7,
+            "height": 9
+          },
+          {
+            "x": 1015,
+            "y": 44,
+            "width": 7,
+            "height": 9
+          }
+        ],
+        "limit": {
+          "changedPixels": 21,
+          "maxChannelDelta": 9
+        }
+      }
+    },
+    {
+      "id": "z32-card-subpixel-still-1024",
+      "region": "s03.dfz-z32-still.default",
+      "viewport": "1024x768",
+      "difference": "6,750 px with 0 structure differences: the header text one pixel row lower, the connector dot at the left edge, and a vertical shade over the bottom 29 rows that is uniform across the card and darker in the design.",
+      "reason": "The card sits at a different page position than in r36 (the rows above it are other regions), so its sub-pixel row and the shading the pane draws over it differ. PR #1366, named exception z32-card-subpixel.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1147#issuecomment-7573113030"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 11,
+            "height": 17
+          },
+          {
+            "x": 44,
+            "y": 12,
+            "width": 33,
+            "height": 12
+          },
+          {
+            "x": 79,
+            "y": 12,
+            "width": 38,
+            "height": 11
+          },
+          {
+            "x": 11,
+            "y": 19,
+            "width": 3,
+            "height": 3
+          },
+          {
+            "x": 36,
+            "y": 19,
+            "width": 3,
+            "height": 3
+          },
+          {
+            "x": 11,
+            "y": 35,
+            "width": 6,
+            "height": 4
+          },
+          {
+            "x": 51,
+            "y": 35,
+            "width": 7,
+            "height": 4
+          },
+          {
+            "x": 0,
+            "y": 63,
+            "width": 226,
+            "height": 29
+          }
+        ]
+      }
+    },
+    {
+      "id": "z32-card-subpixel-unpicked-1280",
+      "region": "s03.dfz-z32-unpicked.default",
+      "viewport": "1280x800",
+      "difference": "191 px with 0 structure differences: the four rounded corners, the connector dot and one antialiased line along the top of the picture.",
+      "reason": "The card sits at a different sub-pixel row than in r36, because the rows above it are other regions. PR #1366, named exception z32-card-subpixel.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1147#issuecomment-7573113030"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 8,
+            "height": 15
+          },
+          {
+            "x": 289,
+            "y": 0,
+            "width": 8,
+            "height": 8
+          },
+          {
+            "x": 12,
+            "y": 71,
+            "width": 108,
+            "height": 3
+          },
+          {
+            "x": 0,
+            "y": 133,
+            "width": 8,
+            "height": 8
+          },
+          {
+            "x": 289,
+            "y": 133,
+            "width": 8,
+            "height": 8
+          }
+        ]
+      }
+    },
+    {
+      "id": "z32-glyph-still-1280x800",
+      "region": "s03.dfz-z32-still.default",
+      "viewport": "1280x800",
+      "difference": "Header numeral width 6.61 px in r36 and 6.63 px on the CI runner, with 32 raster pixels.",
+      "reason": "Producer accepted this glyph as part of z32-card-subpixel on 2026-12-11.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1463#issuecomment-7621356476"
+      },
+      "structure": {
+        "exactWidth": {
+          "path": "div>div:0>span:0>span:0",
+          "design": 6.61,
+          "app": 6.63
+        }
+      },
+      "pixels": {
+        "rectangles": [
+          {"x": 21, "y": 13, "width": 3, "height": 1},
+          {"x": 20, "y": 14, "width": 2, "height": 1},
+          {"x": 23, "y": 14, "width": 1, "height": 1},
+          {"x": 19, "y": 15, "width": 3, "height": 1},
+          {"x": 23, "y": 15, "width": 1, "height": 1},
+          {"x": 19, "y": 16, "width": 3, "height": 1},
+          {"x": 23, "y": 16, "width": 1, "height": 1},
+          {"x": 21, "y": 17, "width": 1, "height": 1},
+          {"x": 23, "y": 17, "width": 1, "height": 1},
+          {"x": 21, "y": 18, "width": 1, "height": 1},
+          {"x": 23, "y": 18, "width": 1, "height": 1},
+          {"x": 21, "y": 19, "width": 1, "height": 1},
+          {"x": 23, "y": 19, "width": 1, "height": 1},
+          {"x": 19, "y": 20, "width": 3, "height": 1},
+          {"x": 23, "y": 20, "width": 3, "height": 1},
+          {"x": 20, "y": 21, "width": 6, "height": 1}
+        ]
+      }
+    },
+    {
+      "id": "z32-glyph-still-1024x768",
+      "region": "s03.dfz-z32-still.default",
+      "viewport": "1024x768",
+      "difference": "Header numeral width 6.61 px in r36 and 6.63 px on the CI runner, with 32 raster pixels.",
+      "reason": "Producer accepted this glyph as part of z32-card-subpixel on 2026-12-11.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1463#issuecomment-7621356476"
+      },
+      "structure": {
+        "exactWidth": {
+          "path": "div>div:0>span:0>span:0",
+          "design": 6.61,
+          "app": 6.63
+        }
+      },
+      "pixels": {
+        "rectangles": [
+          {"x": 21, "y": 13, "width": 3, "height": 1},
+          {"x": 20, "y": 14, "width": 2, "height": 1},
+          {"x": 23, "y": 14, "width": 1, "height": 1},
+          {"x": 19, "y": 15, "width": 3, "height": 1},
+          {"x": 23, "y": 15, "width": 1, "height": 1},
+          {"x": 19, "y": 16, "width": 3, "height": 1},
+          {"x": 23, "y": 16, "width": 1, "height": 1},
+          {"x": 21, "y": 17, "width": 1, "height": 1},
+          {"x": 23, "y": 17, "width": 1, "height": 1},
+          {"x": 21, "y": 18, "width": 1, "height": 1},
+          {"x": 23, "y": 18, "width": 1, "height": 1},
+          {"x": 21, "y": 19, "width": 1, "height": 1},
+          {"x": 23, "y": 19, "width": 1, "height": 1},
+          {"x": 19, "y": 20, "width": 3, "height": 1},
+          {"x": 23, "y": 20, "width": 3, "height": 1},
+          {"x": 20, "y": 21, "width": 6, "height": 1}
+        ]
+      }
+    },
+    {
+      "id": "z45-count-only-1280",
+      "region": "s03.dfz-z45-comments.comments",
+      "viewport": "1280x800",
+      "difference": "The eight thread metadata lines show the count alone. Only the visible author and time suffix pixels are masked.",
+      "reason": "Saved comments have no author display name or timestamp. PR #1377 item 2. The capture checks every count and the gate compares every accessible label.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1156#issuecomment-7573108897"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "aside>div:1>div:0>button:1>span:2>span:0 text",
+          "aside>div:1>div:0>button:1>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:2>span:2>span:0 text",
+          "aside>div:1>div:0>button:2>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:3>span:2>span:0 text",
+          "aside>div:1>div:0>button:3>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:4>span:2>span:0 text",
+          "aside>div:1>div:0>button:4>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:5>span:2>span:0 text",
+          "aside>div:1>div:0>button:5>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:6>span:2>span:0 text",
+          "aside>div:1>div:0>button:6>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:7>span:2>span:0 text",
+          "aside>div:1>div:0>button:7>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:8>span:2>span:0 text",
+          "aside>div:1>div:0>button:8>span:2>span:0 box.width"
+        ]
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 91,
+            "y": 147,
+            "width": 124,
+            "height": 12
+          },
+          {
+            "x": 91,
+            "y": 236,
+            "width": 120,
+            "height": 12
+          },
+          {
+            "x": 91,
+            "y": 325,
+            "width": 118,
+            "height": 12
+          },
+          {
+            "x": 83,
+            "y": 414,
+            "width": 122,
+            "height": 11
+          },
+          {
+            "x": 83,
+            "y": 486,
+            "width": 122,
+            "height": 11
+          },
+          {
+            "x": 83,
+            "y": 573,
+            "width": 121,
+            "height": 12
+          }
+        ]
+      }
+    },
+    {
+      "id": "z45-count-only-1024",
+      "region": "s03.dfz-z45-comments.comments",
+      "viewport": "1024x768",
+      "difference": "The eight thread metadata lines show the count alone. Only the visible author and time suffix pixels are masked.",
+      "reason": "Saved comments have no author display name or timestamp. PR #1377 item 2. The capture checks every count and the gate compares every accessible label.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1156#issuecomment-7573108897"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "aside>div:1>div:0>button:1>span:2>span:0 text",
+          "aside>div:1>div:0>button:1>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:2>span:2>span:0 text",
+          "aside>div:1>div:0>button:2>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:3>span:2>span:0 text",
+          "aside>div:1>div:0>button:3>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:4>span:2>span:0 text",
+          "aside>div:1>div:0>button:4>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:5>span:2>span:0 text",
+          "aside>div:1>div:0>button:5>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:6>span:2>span:0 text",
+          "aside>div:1>div:0>button:6>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:7>span:2>span:0 text",
+          "aside>div:1>div:0>button:7>span:2>span:0 box.width",
+          "aside>div:1>div:0>button:8>span:2>span:0 text",
+          "aside>div:1>div:0>button:8>span:2>span:0 box.width"
+        ]
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 91,
+            "y": 147,
+            "width": 124,
+            "height": 12
+          },
+          {
+            "x": 91,
+            "y": 236,
+            "width": 120,
+            "height": 12
+          },
+          {
+            "x": 91,
+            "y": 325,
+            "width": 118,
+            "height": 12
+          },
+          {
+            "x": 83,
+            "y": 414,
+            "width": 122,
+            "height": 11
+          },
+          {
+            "x": 83,
+            "y": 503,
+            "width": 122,
+            "height": 11
+          }
+        ]
+      }
+    },
+    {
+      "id": "z40-e1-any-only-default-1280",
+      "region": "s03.dfz-z40-filters.default",
+      "viewport": "1280x800",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-default-1280",
+      "region": "s03.dfz-z40-filters.default",
+      "viewport": "1280x800",
+      "difference": "Glyph placement in the search placeholder and count line. 1916 px, at most 177/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 57,
+            "height": 13
+          },
+          {
+            "x": 272,
+            "y": 47,
+            "width": 16,
+            "height": 9
+          },
+          {
+            "x": 0,
+            "y": 211,
+            "width": 56,
+            "height": 13
+          }
+        ],
+        "limit": {
+          "changedPixels": 1916,
+          "maxChannelDelta": 177
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-library-quotes-1280",
+      "region": "s03.dfz-z40-filters.library-quotes",
+      "viewport": "1280x800",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-library-quotes-1280",
+      "region": "s03.dfz-z40-filters.library-quotes",
+      "viewport": "1280x800",
+      "difference": "Glyph placement in the search placeholder and count line. 3249 px, at most 177/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 57,
+            "height": 13
+          },
+          {
+            "x": 272,
+            "y": 47,
+            "width": 16,
+            "height": 9
+          },
+          {
+            "x": 0,
+            "y": 211,
+            "width": 19,
+            "height": 11
+          },
+          {
+            "x": 23,
+            "y": 211,
+            "width": 47,
+            "height": 11
+          },
+          {
+            "x": 74,
+            "y": 211,
+            "width": 87,
+            "height": 12
+          },
+          {
+            "x": 165,
+            "y": 211,
+            "width": 88,
+            "height": 11
+          },
+          {
+            "x": 257,
+            "y": 211,
+            "width": 47,
+            "height": 11
+          }
+        ],
+        "limit": {
+          "changedPixels": 3249,
+          "maxChannelDelta": 177
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-library-footage-1280",
+      "region": "s03.dfz-z40-filters.library-footage",
+      "viewport": "1280x800",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-library-footage-1280",
+      "region": "s03.dfz-z40-filters.library-footage",
+      "viewport": "1280x800",
+      "difference": "Glyph placement in the search placeholder and count line, and the block's last two pixel rows. 2227 px, at most 138/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 57,
+            "height": 13
+          },
+          {
+            "x": 272,
+            "y": 47,
+            "width": 16,
+            "height": 9
+          },
+          {
+            "x": 0,
+            "y": 219,
+            "width": 311,
+            "height": 2
+          }
+        ],
+        "limit": {
+          "changedPixels": 2227,
+          "maxChannelDelta": 138
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-library-unavailable-1280",
+      "region": "s03.dfz-z40-filters.library-unavailable",
+      "viewport": "1280x800",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-library-unavailable-1280",
+      "region": "s03.dfz-z40-filters.library-unavailable",
+      "viewport": "1280x800",
+      "difference": "Sub-pixel rounding, with no text change: the block's last pixel row and select corners (the design places the block on a fractional row; /next/ is on whole pixels). 335 px, at most 17/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 97,
+            "width": 2,
+            "height": 4
+          },
+          {
+            "x": 103,
+            "y": 97,
+            "width": 2,
+            "height": 4
+          },
+          {
+            "x": 111,
+            "y": 97,
+            "width": 2,
+            "height": 4
+          },
+          {
+            "x": 253,
+            "y": 97,
+            "width": 2,
+            "height": 4
+          },
+          {
+            "x": 0,
+            "y": 234,
+            "width": 311,
+            "height": 1
+          }
+        ],
+        "limit": {
+          "changedPixels": 335,
+          "maxChannelDelta": 17
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-quote-caret-1280",
+      "region": "s03.dfz-z40-filters.quote-caret",
+      "viewport": "1280x800",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-quote-caret-1280",
+      "region": "s03.dfz-z40-filters.quote-caret",
+      "viewport": "1280x800",
+      "difference": "Glyph placement in the search placeholder and count line. 1916 px, at most 177/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 57,
+            "height": 13
+          },
+          {
+            "x": 272,
+            "y": 47,
+            "width": 16,
+            "height": 9
+          },
+          {
+            "x": 0,
+            "y": 211,
+            "width": 56,
+            "height": 13
+          }
+        ],
+        "limit": {
+          "changedPixels": 1916,
+          "maxChannelDelta": 177
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-quote-select-1280",
+      "region": "s03.dfz-z40-filters.quote-select",
+      "viewport": "1280x800",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-quote-select-1280",
+      "region": "s03.dfz-z40-filters.quote-select",
+      "viewport": "1280x800",
+      "difference": "Glyph placement in the search placeholder and count line. 1916 px, at most 177/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 57,
+            "height": 13
+          },
+          {
+            "x": 272,
+            "y": 47,
+            "width": 16,
+            "height": 9
+          },
+          {
+            "x": 0,
+            "y": 211,
+            "width": 56,
+            "height": 13
+          }
+        ],
+        "limit": {
+          "changedPixels": 1916,
+          "maxChannelDelta": 177
+        }
+      }
+    },
+    {
+      "id": "z40-close-corner-library-empty-1280",
+      "region": "s03.dfz-z40-header.library-empty",
+      "viewport": "1280x800",
+      "difference": "Close-button corner antialiasing on the empty Library header: 35 px, at most 2/255, with 0 structure differences.",
+      "reason": "Accepted corner antialiasing. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 287,
+            "y": 0,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 306,
+            "y": 0,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 39,
+            "y": 9,
+            "width": 1,
+            "height": 1
+          },
+          {
+            "x": 287,
+            "y": 19,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 306,
+            "y": 19,
+            "width": 5,
+            "height": 5
+          }
+        ],
+        "limit": {
+          "changedPixels": 35,
+          "maxChannelDelta": 2
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-default-1024",
+      "region": "s03.dfz-z40-filters.default",
+      "viewport": "1024x768",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-default-1024",
+      "region": "s03.dfz-z40-filters.default",
+      "viewport": "1024x768",
+      "difference": "Glyph placement in the search placeholder and count line. 1865 px, at most 177/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 37,
+            "height": 13
+          },
+          {
+            "x": 0,
+            "y": 231,
+            "width": 33,
+            "height": 13
+          },
+          {
+            "x": 37,
+            "y": 231,
+            "width": 56,
+            "height": 13
+          }
+        ],
+        "limit": {
+          "changedPixels": 1865,
+          "maxChannelDelta": 177
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-library-quotes-1024",
+      "region": "s03.dfz-z40-filters.library-quotes",
+      "viewport": "1024x768",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-library-quotes-1024",
+      "region": "s03.dfz-z40-filters.library-quotes",
+      "viewport": "1024x768",
+      "difference": "Glyph placement in the search placeholder and count line. 2613 px, at most 177/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 37,
+            "height": 13
+          },
+          {
+            "x": 0,
+            "y": 231,
+            "width": 54,
+            "height": 11
+          },
+          {
+            "x": 58,
+            "y": 231,
+            "width": 47,
+            "height": 11
+          },
+          {
+            "x": 109,
+            "y": 231,
+            "width": 87,
+            "height": 12
+          },
+          {
+            "x": 200,
+            "y": 232,
+            "width": 39,
+            "height": 10
+          }
+        ],
+        "limit": {
+          "changedPixels": 2613,
+          "maxChannelDelta": 177
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-library-footage-1024",
+      "region": "s03.dfz-z40-filters.library-footage",
+      "viewport": "1024x768",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-library-footage-1024",
+      "region": "s03.dfz-z40-filters.library-footage",
+      "viewport": "1024x768",
+      "difference": "Glyph placement in the search placeholder and count line. 1684 px, at most 177/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 37,
+            "height": 13
+          },
+          {
+            "x": 0,
+            "y": 231,
+            "width": 56,
+            "height": 13
+          }
+        ],
+        "limit": {
+          "changedPixels": 1684,
+          "maxChannelDelta": 177
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-library-unavailable-1024",
+      "region": "s03.dfz-z40-filters.library-unavailable",
+      "viewport": "1024x768",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-library-unavailable-1024",
+      "region": "s03.dfz-z40-filters.library-unavailable",
+      "viewport": "1024x768",
+      "difference": "Sub-pixel rounding, with no text change: the block's last pixel row and select corners (the design places the block on a fractional row; /next/ is on whole pixels). 296 px, at most 17/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 97,
+            "width": 2,
+            "height": 4
+          },
+          {
+            "x": 103,
+            "y": 97,
+            "width": 2,
+            "height": 4
+          },
+          {
+            "x": 111,
+            "y": 97,
+            "width": 2,
+            "height": 4
+          },
+          {
+            "x": 253,
+            "y": 97,
+            "width": 2,
+            "height": 4
+          },
+          {
+            "x": 84,
+            "y": 195,
+            "width": 1,
+            "height": 1
+          },
+          {
+            "x": 0,
+            "y": 254,
+            "width": 271,
+            "height": 1
+          }
+        ],
+        "limit": {
+          "changedPixels": 296,
+          "maxChannelDelta": 17
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-quote-caret-1024",
+      "region": "s03.dfz-z40-filters.quote-caret",
+      "viewport": "1024x768",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-quote-caret-1024",
+      "region": "s03.dfz-z40-filters.quote-caret",
+      "viewport": "1024x768",
+      "difference": "Glyph placement in the search placeholder and count line. 1865 px, at most 177/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 37,
+            "height": 13
+          },
+          {
+            "x": 0,
+            "y": 231,
+            "width": 33,
+            "height": 13
+          },
+          {
+            "x": 37,
+            "y": 231,
+            "width": 56,
+            "height": 13
+          }
+        ],
+        "limit": {
+          "changedPixels": 1865,
+          "maxChannelDelta": 177
+        }
+      }
+    },
+    {
+      "id": "z40-e1-any-only-quote-select-1024",
+      "region": "s03.dfz-z40-filters.quote-select",
+      "viewport": "1024x768",
+      "difference": "The design's 4 sample loggers and 6 sample labels (option rows and their text spans, 20 elements) are not in the app's Logged by and Label dropdowns.",
+      "reason": "E1: the app offers only Any until real loggers and labels exist.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "structure": {
+        "omitDesignOptions": [
+          "div>div:3>select:0>option:1",
+          "div>div:3>select:0>option:1>span:0",
+          "div>div:3>select:0>option:2",
+          "div>div:3>select:0>option:2>span:0",
+          "div>div:3>select:0>option:3",
+          "div>div:3>select:0>option:3>span:0",
+          "div>div:3>select:0>option:4",
+          "div>div:3>select:0>option:4>span:0",
+          "div>div:3>select:1>option:1",
+          "div>div:3>select:1>option:1>span:0",
+          "div>div:3>select:1>option:2",
+          "div>div:3>select:1>option:2>span:0",
+          "div>div:3>select:1>option:3",
+          "div>div:3>select:1>option:3>span:0",
+          "div>div:3>select:1>option:4",
+          "div>div:3>select:1>option:4>span:0",
+          "div>div:3>select:1>option:5",
+          "div>div:3>select:1>option:5>span:0",
+          "div>div:3>select:1>option:6",
+          "div>div:3>select:1>option:6>span:0"
+        ]
+      }
+    },
+    {
+      "id": "z40-e2-e3-subpixel-quote-select-1024",
+      "region": "s03.dfz-z40-filters.quote-select",
+      "viewport": "1024x768",
+      "difference": "Glyph placement in the search placeholder and count line. 1865 px, at most 177/255.",
+      "reason": "E2/E3: sub-pixel glyph placement from font rasterisation, not layout. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 10,
+            "y": 44,
+            "width": 77,
+            "height": 14
+          },
+          {
+            "x": 91,
+            "y": 44,
+            "width": 68,
+            "height": 14
+          },
+          {
+            "x": 163,
+            "y": 45,
+            "width": 44,
+            "height": 13
+          },
+          {
+            "x": 211,
+            "y": 45,
+            "width": 37,
+            "height": 13
+          },
+          {
+            "x": 0,
+            "y": 231,
+            "width": 33,
+            "height": 13
+          },
+          {
+            "x": 37,
+            "y": 231,
+            "width": 56,
+            "height": 13
+          }
+        ],
+        "limit": {
+          "changedPixels": 1865,
+          "maxChannelDelta": 177
+        }
+      }
+    },
+    {
+      "id": "z40-close-corner-library-empty-1024",
+      "region": "s03.dfz-z40-header.library-empty",
+      "viewport": "1024x768",
+      "difference": "Close-button corner antialiasing on the empty Library header: 35 px, at most 2/255, with 0 structure differences.",
+      "reason": "Accepted corner antialiasing. Measured in CI run 49564186081.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1151#issuecomment-7721122959"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 247,
+            "y": 0,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 266,
+            "y": 0,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 39,
+            "y": 9,
+            "width": 1,
+            "height": 1
+          },
+          {
+            "x": 247,
+            "y": 19,
+            "width": 5,
+            "height": 5
+          },
+          {
+            "x": 266,
+            "y": 19,
+            "width": 5,
+            "height": 5
+          }
+        ],
+        "limit": {
+          "changedPixels": 35,
+          "maxChannelDelta": 2
+        }
+      }
+    },
+    {
+      "id": "z21-prose-bracket-wrap-size-default-1024",
+      "region": "s03.dfz-z21-prose.default",
+      "viewport": "1024x768",
+      "difference": "Exact compact prose geometry: design 387×183, app 387×209; the visible estimated-start bracket and retained saved whitespace reflow the representative paragraph.",
+      "reason": "Producer approval recorded in #1591 and #1657 (tl1142-prose-decisions-1214); exact size proposed in #1142 comment 7708694382 and confirmed for default and thumbs-off in main Validate 49737914501 (1b378c74086e7bfc46d7c73bd6785e5126f15782). The linked DF-22 Producer comment approves the bracket behavior; the prose extension is recorded in the issues above. Size only; no pixel or structure exemption. Remains pending until exact candidate evidence.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879"
+      },
+      "size": {
+        "design": [
+          387,
+          183
+        ],
+        "app": [
+          387,
+          209
+        ]
+      }
+    },
+    {
+      "id": "z21-prose-bracket-wrap-size-thumbs-off-1024",
+      "region": "s03.dfz-z21-prose.thumbs-off",
+      "viewport": "1024x768",
+      "difference": "Exact compact prose geometry: design 387×183, app 387×209; the visible estimated-start bracket and retained saved whitespace reflow the representative paragraph.",
+      "reason": "Producer approval recorded in #1591 and #1657 (tl1142-prose-decisions-1214); exact size proposed in #1142 comment 7708694382 and confirmed for default and thumbs-off in main Validate 49737914501 (1b378c74086e7bfc46d7c73bd6785e5126f15782). The linked DF-22 Producer comment approves the bracket behavior; the prose extension is recorded in the issues above. Size only; no pixel or structure exemption. Remains pending until exact candidate evidence.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879"
+      },
+      "size": {
+        "design": [
+          387,
+          183
+        ],
+        "app": [
+          387,
+          209
+        ]
+      }
+    },
+    {
+      "id": "z53-cancel-card-subpixel-still-1024",
+      "region": "s03.dfz-z53-card.cancelled",
+      "viewport": "1024x768",
+      "difference": "6,750 px with 0 structure differences: the header text one pixel row lower, the connector dot at the left edge, and a vertical shade over the bottom 29 rows that is uniform across the card and darker in the design.",
+      "reason": "Same resting s01 still after Escape, with exactly the Z32 bounds. The card sits at a different page position than in r36 (the rows above it are other regions), so its sub-pixel row and the shading the pane draws over it differ. PR #1366, named exception z32-card-subpixel.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1147#issuecomment-7573113030"
+      },
+      "pixels": {
+        "rectangles": [
+          {
+            "x": 0,
+            "y": 0,
+            "width": 11,
+            "height": 17
+          },
+          {
+            "x": 44,
+            "y": 12,
+            "width": 33,
+            "height": 12
+          },
+          {
+            "x": 79,
+            "y": 12,
+            "width": 38,
+            "height": 11
+          },
+          {
+            "x": 11,
+            "y": 19,
+            "width": 3,
+            "height": 3
+          },
+          {
+            "x": 36,
+            "y": 19,
+            "width": 3,
+            "height": 3
+          },
+          {
+            "x": 11,
+            "y": 35,
+            "width": 6,
+            "height": 4
+          },
+          {
+            "x": 51,
+            "y": 35,
+            "width": 7,
+            "height": 4
+          },
+          {
+            "x": 0,
+            "y": 63,
+            "width": 226,
+            "height": 29
+          }
+        ]
+      }
+    },
+    {
+      "id": "z53-cancel-glyph-still-1280x800",
+      "region": "s03.dfz-z53-card.cancelled",
+      "viewport": "1280x800",
+      "difference": "Header numeral width 6.61 px in r36 and 6.63 px on the CI runner, with 32 raster pixels.",
+      "reason": "Same resting s01 still after Escape, with exactly the Z32 bounds. Producer accepted this glyph as part of z32-card-subpixel on 2026-12-11.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1463#issuecomment-7621356476"
+      },
+      "structure": {
+        "exactWidth": {
+          "path": "div>div:0>span:0>span:0",
+          "design": 6.61,
+          "app": 6.63
+        }
+      },
+      "pixels": {
+        "rectangles": [
+          {"x": 21, "y": 13, "width": 3, "height": 1},
+          {"x": 20, "y": 14, "width": 2, "height": 1},
+          {"x": 23, "y": 14, "width": 1, "height": 1},
+          {"x": 19, "y": 15, "width": 3, "height": 1},
+          {"x": 23, "y": 15, "width": 1, "height": 1},
+          {"x": 19, "y": 16, "width": 3, "height": 1},
+          {"x": 23, "y": 16, "width": 1, "height": 1},
+          {"x": 21, "y": 17, "width": 1, "height": 1},
+          {"x": 23, "y": 17, "width": 1, "height": 1},
+          {"x": 21, "y": 18, "width": 1, "height": 1},
+          {"x": 23, "y": 18, "width": 1, "height": 1},
+          {"x": 21, "y": 19, "width": 1, "height": 1},
+          {"x": 23, "y": 19, "width": 1, "height": 1},
+          {"x": 19, "y": 20, "width": 3, "height": 1},
+          {"x": 23, "y": 20, "width": 3, "height": 1},
+          {"x": 20, "y": 21, "width": 6, "height": 1}
+        ]
+      }
+    },
+    {
+      "id": "z53-cancel-glyph-still-1024x768",
+      "region": "s03.dfz-z53-card.cancelled",
+      "viewport": "1024x768",
+      "difference": "Header numeral width 6.61 px in r36 and 6.63 px on the CI runner, with 32 raster pixels.",
+      "reason": "Same resting s01 still after Escape, with exactly the Z32 bounds. Producer accepted this glyph as part of z32-card-subpixel on 2026-12-11.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1463#issuecomment-7621356476"
+      },
+      "structure": {
+        "exactWidth": {
+          "path": "div>div:0>span:0>span:0",
+          "design": 6.61,
+          "app": 6.63
+        }
+      },
+      "pixels": {
+        "rectangles": [
+          {"x": 21, "y": 13, "width": 3, "height": 1},
+          {"x": 20, "y": 14, "width": 2, "height": 1},
+          {"x": 23, "y": 14, "width": 1, "height": 1},
+          {"x": 19, "y": 15, "width": 3, "height": 1},
+          {"x": 23, "y": 15, "width": 1, "height": 1},
+          {"x": 19, "y": 16, "width": 3, "height": 1},
+          {"x": 23, "y": 16, "width": 1, "height": 1},
+          {"x": 21, "y": 17, "width": 1, "height": 1},
+          {"x": 23, "y": 17, "width": 1, "height": 1},
+          {"x": 21, "y": 18, "width": 1, "height": 1},
+          {"x": 23, "y": 18, "width": 1, "height": 1},
+          {"x": 21, "y": 19, "width": 1, "height": 1},
+          {"x": 23, "y": 19, "width": 1, "height": 1},
+          {"x": 19, "y": 20, "width": 3, "height": 1},
+          {"x": 23, "y": 20, "width": 3, "height": 1},
+          {"x": 20, "y": 21, "width": 6, "height": 1}
+        ]
+      }
     }
   ]
 }

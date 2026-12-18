@@ -1,7 +1,9 @@
+import { URL } from "node:url";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { loadFidelityInputs } from "../visual-fidelity.mjs";
+import { footageEntries } from "../seed-design-research.mjs";
 
 const next = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
 const recipe = JSON.parse(await readFile(new URL("./regions/z41.lift.json", import.meta.url), "utf8"));
@@ -29,7 +31,7 @@ const document = {
   createTextNode(text) { return { text }; },
 };
 
-test("Z41 pending regions correspond to complete locked card recipes at both sizes", async () => {
+test("Z41 whole-card comparisons use native rest setup at both sizes, independent of the lift recipe", async () => {
   const [family] = recipe.commands;
   assert.equal(recipe.commands.length, 1);
   assert.equal(family.family, "z41-footage");
@@ -37,30 +39,46 @@ test("Z41 pending regions correspond to complete locked card recipes at both siz
   assert.deepEqual(family.states.map(s => s.name), Object.keys(expected));
   const { states, regions } = await loadFidelityInputs();
   assert.equal(manifest.schemaVersion, 1);
-  assert.equal(manifest.regions.length, family.states.length);
+  const cards = manifest.regions.filter(r => r.id.startsWith("s03.dfz-z41-footage-"));
+  assert.equal(cards.length, family.states.length);
+  // The oldest logged clip is the last card in the newest-first list, where the
+  // product footer's shadow paints its bottom rows. The design logs an
+  // uncaptured clip there; the app cannot (label colours follow logging order),
+  // so that one card is captured with the list sorted oldest first.
+  const seed = JSON.parse(await readFile(new URL("../../design/fidelity/seed/harbor-lights.json", import.meta.url)));
+  const bottomTitle = footageEntries(seed)[0].title;
+  const sorted = cards.filter(r => r.app.selector === '[data-z41-card][data-z41-title="' + bottomTitle + '"]');
+  assert.equal(sorted.length, 1, "exactly one whole-card region owns the oldest logged clip");
   for (const [i, member] of family.states.entries()) {
-    const region = manifest.regions[i];
+    const region = cards[i];
     const arg = name => member.args[member.args.indexOf(name) + 1];
     const state = states.states.find(s => s.id === arg("--state"));
     assert.ok(state);
-    assert.equal(region.status, "pending");
+    assert.ok(["pending", "locked"].includes(region.status));
     assert.equal(region.authority, "s03-r30");
     assert.deepEqual(region.reference, { design: "s03-r36", entry: "default" });
     assert.deepEqual(region.viewports, sizes);
-    assert.equal(region.state, undefined, "standalone whole-card focus setup");
+    assert.equal(region.state, undefined, "standalone whole-card rest setup");
     assert.equal(region.design.selector, arg("--selector"));
     assert.match(region.design.selector, /^\[data-fpanel\] \[role="list"\]\[aria-label="Project footage"\] > \[role="listitem"\]\[data-fitem="[a-z0-9]+"\]$/u);
     assert.ok(!member.args.includes("--shell") && !member.args.includes("--stop-at"));
     const focus = JSON.parse(arg("--setup"));
-    assert.deepEqual(focus, [{ action: "focus", target: { selector: region.design.selector + " [data-ftitle]" } }]);
+    assert.deepEqual(focus, [{ action: "focus", target: { selector: region.design.selector + " [data-fthumb]" } }]);
     assert.deepEqual(region.design.window, state.window);
     assert.deepEqual(region.design.setup, [
       ...Object.entries(state.viewportSetup ?? {}).flatMap(([viewport, steps]) => steps.map(s => ({ ...s, viewport }))),
-      ...state.setup, ...focus,
+      ...state.setup, { action: "reveal", target: { selector: region.design.selector },
+        ...(region.id.includes("footage-used-multiple.") ? { center: true } : {}) },
     ]);
     assert.ok(region.id.startsWith("s03.dfz-z41-footage-"));
     assert.equal(regions.regions.filter(r => r.id === region.id).length, 1);
     assert.match(region.app.selector, /^\[data-z41-card\]\[data-z41-title="/u);
+    assert.deepEqual(region.app.setup, [
+      ...(state.id === "s03.library-footage" ? [{ action: "click", target: { selector: '#next-side-panel [data-q30kind="footage"]' } }] : []),
+      ...(sorted.includes(region) ? [{ action: "select", target: { selector: "#next-side-panel [data-fp-sort]" }, value: "old" }] : []),
+      { action: "reveal", target: { selector: region.app.selector },
+        ...(region.id.includes("footage-used-multiple.") ? { center: true } : {}) },
+    ]);
   }
 });
 

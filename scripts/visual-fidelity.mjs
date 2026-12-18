@@ -64,8 +64,36 @@ export function validateSourceLock(lock) {
   }
 }
 
-export function compareRgba(source, candidate) {
-  if (source.width !== candidate.width || source.height !== candidate.height) {
+function sizeBox(box) {
+  if (!Array.isArray(box)) return box;
+  return box.length === 2 ? { width: box[0], height: box[1] } : undefined;
+}
+
+/** The approved size difference that matches both measured sizes exactly, if any (#1449). */
+export function acceptedSize(sizes, design, app) {
+  return sizes.find((size) => {
+    const left = sizeBox(size.design);
+    const right = sizeBox(size.app);
+    return left?.width === design.width && left.height === design.height &&
+      right?.width === app.width && right.height === app.height;
+  });
+}
+
+export const inRectangles = (rectangles, x, y) =>
+  rectangles.some((r) => x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height);
+
+/**
+ * Exact RGB comparison. Different sizes fail ("sizes differ") unless an approved
+ * exception names both exact sizes (`sizes`, source = design, candidate = app).
+ * Then the images are compared top-left aligned over the larger box: the overlap
+ * exactly, and every pixel only one side has counts as changed unless one of the
+ * exception's `rectangles` covers it. A corner neither side has (narrower and
+ * taller) has nothing to compare and is skipped. No tolerance anywhere.
+ */
+export function compareRgba(source, candidate, { sizes = [], rectangles = [] } = {}) {
+  const size = source.width === candidate.width && source.height === candidate.height ?
+    undefined : acceptedSize(sizes, source, candidate);
+  if (!size && (source.width !== candidate.width || source.height !== candidate.height)) {
     return {
       geometryMatch: false,
       source: { width: source.width, height: source.height },
@@ -74,15 +102,26 @@ export function compareRgba(source, candidate) {
     };
   }
 
-  const pixels = source.width * source.height;
+  const width = Math.max(source.width, candidate.width);
+  const height = Math.max(source.height, candidate.height);
+  const pixels = width * height;
   let changedPixels = 0;
   let channelDelta = 0;
   let maxChannelDelta = 0;
   for (let pixel = 0; pixel < pixels; pixel += 1) {
+    const x = pixel % width;
+    const y = Math.floor(pixel / width);
+    const inSource = x < source.width && y < source.height;
+    const inCandidate = x < candidate.width && y < candidate.height;
+    if (!inSource || !inCandidate) {
+      if ((inSource || inCandidate) && !inRectangles(rectangles, x, y)) changedPixels += 1;
+      continue;
+    }
+    const sourceOffset = (y * source.width + x) * 4;
+    const candidateOffset = (y * candidate.width + x) * 4;
     let changed = false;
     for (let channel = 0; channel < 3; channel += 1) {
-      const offset = pixel * 4 + channel;
-      const delta = Math.abs(source.data[offset] - candidate.data[offset]);
+      const delta = Math.abs(source.data[sourceOffset + channel] - candidate.data[candidateOffset + channel]);
       channelDelta += delta;
       maxChannelDelta = Math.max(maxChannelDelta, delta);
       changed ||= delta !== 0;
@@ -93,8 +132,9 @@ export function compareRgba(source, candidate) {
   const round = (value) => Number(value.toFixed(6));
   return {
     geometryMatch: true,
-    width: source.width,
-    height: source.height,
+    ...(size ? { acceptedSize: size } : {}),
+    width,
+    height,
     pixels,
     changedPixels,
     changedPercent: round((changedPixels / pixels) * 100),
@@ -118,13 +158,121 @@ export function maskRectangles(image, rectangles) {
 }
 
 /**
+ * A masked difference the Producer accepted with limits (for example "at most
+ * 21 pixels, each off by at most 9/255") stays measured: inside that
+ * exception's own rectangles, at most `changedPixels` pixels may differ, none
+ * by more than `maxChannelDelta` in any colour channel. Checked on the
+ * unmasked captures, so the mask never hides more than was accepted. With an
+ * approved exact size (#1449) the overlap is measured the same way, and a pixel
+ * only one side has counts as changed by 255.
+ */
+export function checkMaskLimits(source, candidate, limits, { acceptedSize } = {}) {
+  if (!acceptedSize && (source.width !== candidate.width || source.height !== candidate.height)) return [];
+  const width = Math.max(source.width, candidate.width);
+  const height = Math.max(source.height, candidate.height);
+  return limits.map(({ id, rectangles, changedPixels: allowedPixels, maxChannelDelta: allowedDelta }) => {
+    const counted = new Set();
+    let maxChannelDelta = 0;
+    for (const { x, y, width: boxWidth, height: boxHeight } of rectangles) {
+      for (let row = Math.max(0, y); row < Math.min(height, y + boxHeight); row += 1) {
+        for (let column = Math.max(0, x); column < Math.min(width, x + boxWidth); column += 1) {
+          const inSource = column < source.width && row < source.height;
+          const inCandidate = column < candidate.width && row < candidate.height;
+          if (!inSource && !inCandidate) continue;
+          let delta = 255;
+          if (inSource && inCandidate) {
+            const sourceOffset = (row * source.width + column) * 4;
+            const candidateOffset = (row * candidate.width + column) * 4;
+            delta = 0;
+            for (let channel = 0; channel < 3; channel += 1) {
+              delta = Math.max(delta, Math.abs(source.data[sourceOffset + channel] - candidate.data[candidateOffset + channel]));
+            }
+          }
+          if (delta === 0) continue;
+          counted.add(row * width + column);
+          maxChannelDelta = Math.max(maxChannelDelta, delta);
+        }
+      }
+    }
+    const changedPixels = counted.size;
+    return { id, changedPixels, maxChannelDelta, limit: { changedPixels: allowedPixels, maxChannelDelta: allowedDelta },
+      pass: changedPixels <= allowedPixels && maxChannelDelta <= allowedDelta };
+  });
+}
+
+// #1568: the only approved missing nodes are design sample options under
+// Logged by and Label. Paths use the collector's exact child-index grammar.
+const OMITTED_OPTION_PATH = /^(?:[a-z][a-z0-9-]*)(?:>[a-z][a-z0-9-]*:\d+)*>select:\d+>option:[1-9]\d*(?:>span:0)?$/u;
+const ANY_OPTIONS = new Map([["Logged by", "Any logger"], ["Label", "Any label"]]);
+const OPTION_OMISSION_REGIONS = new Set(["default", "library-quotes", "library-footage",
+  "library-unavailable", "quote-caret", "quote-select"].map(state => "s03.dfz-z40-filters." + state));
+
+function validOmissionPaths(paths) {
+  return Array.isArray(paths) && paths.length > 0 &&
+    paths.every(path => typeof path === "string" && OMITTED_OPTION_PATH.test(path)) &&
+    new Set(paths).size === paths.length;
+}
+
+function omitApprovedDesignOptions(design, app, paths) {
+  if (!validOmissionPaths(paths)) return { reason: "invalid or duplicate omitted option paths" };
+  const index = rows => new Map(rows.map(row => [row.path, row]));
+  const left = index(design);
+  const right = index(app);
+  if (left.size !== design.length || right.size !== app.length) return { reason: "duplicate structure path" };
+  const parents = new Set();
+  // The design holds an option's text in its span, not on the option itself.
+  const textOf = (rows, option) => rows.get(option + ">span:0")?.text || rows.get(option)?.text;
+  for (const path of paths) {
+    // The design wraps each option's text in a span. The span is listed too,
+    // and only goes with its own listed option.
+    const span = path.endsWith(">span:0");
+    const option = span ? path.slice(0, path.lastIndexOf(">")) : path;
+    const parent = option.slice(0, option.lastIndexOf(">"));
+    const label = left.get(parent)?.aria?.["aria-label"];
+    const expected = ANY_OPTIONS.get(label);
+    const first = parent + ">option:0";
+    if (!expected || left.get(parent)?.tag !== "select" || right.get(parent)?.tag !== "select" ||
+        right.get(parent)?.aria?.["aria-label"] !== label ||
+        left.get(first)?.tag !== "option" || textOf(left, first) !== expected ||
+        right.get(first)?.tag !== "option" || textOf(right, first) !== expected ||
+        left.get(option)?.tag !== "option" || (span && (left.get(path)?.tag !== "span" || !paths.includes(option))) ||
+        right.has(path)) {
+      return { reason: "not an absent sample option: " + path };
+    }
+    parents.add(parent);
+  }
+  // A populated app dropdown is a new state, not an Any-only exception.
+  for (const parent of parents) {
+    const first = parent + ">option:0";
+    if (app.some(row => row.path.startsWith(parent + ">") && row.path !== first && row.path !== first + ">span:0")) {
+      return { reason: "app select is not Any-only: " + parent };
+    }
+  }
+  const omitted = new Set(paths);
+  const retained = design.filter(row => !omitted.has(row.path));
+  if (retained.length !== app.length || retained.some((row, i) => row.path !== app[i]?.path)) {
+    return { reason: "retained structure paths differ" };
+  }
+  return { retained };
+}
+
+/**
  * Level 1: structure and values. Each side is the ordered list of elements in
  * the region (tag, role, aria attributes, own text, box and computed styles).
  * An ignored property is either region-wide ("text") or scoped to one element
  * by its design path ("div>span:0 text"), so an accepted difference on one
  * element never hides the same property on the others.
  */
-export function compareStructure(design, app, { ignoreProperties = [], limit = 40 } = {}) {
+export function compareStructure(design, app, { ignoreProperties = [], exactWidths = [], limit = 40, omitDesignOptions = [] } = {}) {
+  if (!Array.isArray(omitDesignOptions) || omitDesignOptions.length) {
+    const elements = { design: design.length, app: app.length };
+    const { retained, reason } = ignoreProperties.length ?
+      { reason: "option omission cannot be combined with ignored properties" } :
+      omitApprovedDesignOptions(design, app, omitDesignOptions);
+    if (reason) return { match: false, elements, differenceCount: 1,
+      differences: [{ property: "approved option omission", design: reason, app: null }] };
+    return { ...compareStructure(retained, app, { exactWidths, limit }), elements };
+  }
   const ignored = new Set(ignoreProperties);
   const differences = [];
   let count = 0;
@@ -132,7 +280,7 @@ export function compareStructure(design, app, { ignoreProperties = [], limit = 4
     count += 1;
     if (differences.length < limit) differences.push(difference);
   };
-  if (design.length !== app.length) {
+  if (design.length !== app.length && !ignored.has("element count")) {
     note({ index: -1, property: "element count", design: design.length, app: app.length });
   }
   const length = Math.min(design.length, app.length);
@@ -152,6 +300,8 @@ export function compareStructure(design, app, { ignoreProperties = [], limit = 4
         if (skip(property)) continue;
         const designValue = left[group]?.[key];
         const appValue = right[group]?.[key];
+        if (property === "box.width" && left.path === right.path && exactWidths.some((width) =>
+          width.path === left.path && width.design === designValue && width.app === appValue)) continue;
         if (designValue !== appValue) note({ index, path: left.path, property, design: designValue, app: appValue });
       }
     }
@@ -161,6 +311,27 @@ export function compareStructure(design, app, { ignoreProperties = [], limit = 4
 
 // ---------------------------------------------------------------------------
 // Locked references
+
+/**
+ * A supplement is a committed file a zipped design loads at run time but its
+ * handoff zip left out (r36 imports `S03 Comment Discussion r32`, #1165). It is
+ * hash-locked like a member and staged at `stageAs`, beside the design, so the
+ * design's own import finds it. It never replaces a locked member.
+ */
+export function validateSupplements(design) {
+  const supplements = design.supplements;
+  if (supplements === undefined) return;
+  invariant(design.source?.kind === "repo-zip", `${design.id}: only a zipped design can carry supplements`);
+  invariant(supplements.kind === "repo-files" && isSafeArchivePath(supplements.root ?? ""), `${design.id}: supplements need a safe repo-files root`);
+  invariant(Object.keys(supplements.files ?? {}).length > 0, `${design.id}: supplements list no files`);
+  const members = design.source.members ?? {};
+  for (const [name, entry] of Object.entries(supplements.files)) {
+    invariant(isSafeArchivePath(name), `${design.id}: unsafe supplement ${name}`);
+    validateHashEntry(`${design.id} supplement ${name}`, entry);
+    invariant(typeof entry.stageAs === "string" && isSafeArchivePath(entry.stageAs), `${design.id}: unsafe stageAs for ${name}`);
+    invariant(!Object.hasOwn(members, entry.stageAs), `${design.id}: supplement ${name} would replace ${entry.stageAs}, already a locked file`);
+  }
+}
 
 export function validateReferences(references) {
   invariant(references?.schemaVersion === 1, "references.json must have schemaVersion 1");
@@ -210,6 +381,7 @@ export function validateReferences(references) {
       default:
         throw new Error(`${design.id}: unknown source kind ${source?.kind}`);
     }
+    validateSupplements(design);
     for (const [name, entry] of Object.entries(design.entries ?? {})) {
       const files = source.files ?? source.members ?? {};
       invariant(Object.hasOwn(files, entry), `${design.id}: entry ${name} is not a locked file`);
@@ -314,9 +486,9 @@ export async function verifyReferences(references, { root = REPOSITORY_ROOT, arc
       skipped.push(`${design.id}: ${source.kind}${source.note ? ` (${source.note})` : ""}`);
       continue;
     }
-    for (const [kind, files] of [["companion", design.companions?.files ?? {}]]) {
-      for (const [name, entry] of Object.entries(files)) {
-        await checkFile(problems, `${design.id} ${kind} ${name}`, path.join(root, design.companions.root, name), entry);
+    for (const [kind, group] of [["companion", design.companions], ["supplement", design.supplements]]) {
+      for (const [name, entry] of Object.entries(group?.files ?? {})) {
+        await checkFile(problems, `${design.id} ${kind} ${name}`, path.join(root, group.root, name), entry);
       }
     }
     checked.push(design.id);
@@ -352,13 +524,18 @@ export async function stageDesign(design, { root = REPOSITORY_ROOT, stagingRoot 
     invariant(sha256Buffer(bytes) === expected.sha256, `${design.id} ${name}: SHA-256 drift while staging`);
     await writeLockedFile(path.join(target, name), bytes);
   }
+  for (const [name, expected] of Object.entries(design.supplements?.files ?? {})) {
+    const bytes = await readFile(path.join(root, design.supplements.root, name));
+    invariant(bytes.length === expected.size && sha256Buffer(bytes) === expected.sha256, `${design.id} supplement ${name}: SHA-256 drift while staging`);
+    await writeLockedFile(path.join(target, expected.stageAs), bytes);
+  }
   return target;
 }
 
 // ---------------------------------------------------------------------------
 // Region map and exception list (plan 5.1)
 
-const ROUTE_ACTIONS = new Set(["click", "hover", "press", "focus", "select"]);
+const ROUTE_ACTIONS = new Set(["click", "hover", "press", "focus", "select", "select-text"]);
 
 function validateTarget(label, target) {
   invariant(target && typeof target === "object", `${label}: target must be an object`);
@@ -404,13 +581,14 @@ export function validateRegionMap(map, references, book = { states: [] }) {
       invariant(allowed.includes(viewport), `${label}: ${reference.id} was not designed at ${viewport}`);
     }
     invariant(region.design && typeof region.design === "object", `${label}: needs a design side`);
-    for (const step of region.design.setup ?? []) validateStep(`${label} design setup`, step);
+    for (const step of region.design.setup ?? []) validateStep(`${label} design setup`, step, region.design.selector);
     if (region.state !== undefined) {
       const state = states.get(region.state);
       invariant(state, `${label}: unknown state ${region.state}`);
       invariant(state.design === reference.id && state.entry === region.reference.entry,
         `${label}: its state ${state.id} renders ${state.design}/${state.entry}, not ${reference.id}/${region.reference.entry}`);
-      invariant(!region.design.setup?.length && region.design.window === undefined,
+      // A region below the state's fold may add only a reveal of itself, in a render of its own.
+      invariant((region.design.setup ?? []).every((step) => step.action === "reveal") && region.design.window === undefined,
         `${label}: a region in a state takes its window and setup from the state`);
       for (const viewport of region.viewports) {
         invariant(state.viewports.includes(viewport), `${label}: state ${state.id} is not reached at ${viewport}`);
@@ -418,6 +596,9 @@ export function validateRegionMap(map, references, book = { states: [] }) {
     }
     if (region.app !== null) {
       invariant(region.app && typeof region.app.state === "string", `${label}: app side needs a state (or null)`);
+      for (const step of region.app.setup ?? []) {
+        if (step.action === "reveal") validateStep(`${label} app setup`, step, region.app.selector);
+      }
     }
     if (region.status === "locked") {
       invariant(region.app !== null, `${label}: a locked region must have an app side`);
@@ -428,17 +609,53 @@ export function validateRegionMap(map, references, book = { states: [] }) {
     for (const route of region.routes ?? []) {
       invariant(typeof route.name === "string" && Array.isArray(route.steps) && route.steps.length > 0,
         `${label}: a route needs a name and steps`);
-      for (const step of route.steps) validateStep(`${label} route ${route.name}`, step);
+      for (const step of route.steps) {
+        if (!validateRegionPointerStep(`${label} route ${route.name}`, step)) validateStep(`${label} route ${route.name}`, step);
+      }
     }
   }
   return map;
 }
 
-function validateStep(label, step) {
+// A real held pointer is a region interaction, not a state-book fixture or
+// an arbitrary DOM script. It is also usable by the lift's transient recipe.
+export function validateRegionPointerStep(label, step) {
+  if (!["pointer-preview", "pointer-cancel"].includes(step?.action)) return false;
+  if (step.viewport) invariant(Object.hasOwn(VIEWPORTS, step.viewport), `${label}: unknown viewport`);
+  if (step.action === "pointer-preview") {
+    invariant(step.target || step.design && step.app, `${label}: pointer preview needs real source targets`);
+    for (const target of [step.target, step.design, step.app].filter(Boolean)) validateTarget(label, target);
+    invariant([step.x, step.y].every(value => Number.isFinite(value) && value > 0 && value < 1), `${label}: pointer fractions must be inside the source`);
+    invariant([step.dx, step.dy].every(value => Number.isFinite(value) && Math.abs(value) <= 100) &&
+      Math.hypot(step.dx, step.dy) >= 6, `${label}: pointer preview needs a bounded drag delta`);
+  } else {
+    invariant(!step.target && !step.design && !step.app, `${label}: pointer cancel has no target`);
+  }
+  return true;
+}
+
+function validateStep(label, step, revealSelector) {
+  // Only an explicit standalone region setup may reveal its own whole crop.
+  // No arbitrary DOM action, alternate target, or route/state-book behavior.
+  if (step?.action === "reveal" && revealSelector) {
+    invariant(step.target?.selector === revealSelector && Object.keys(step.target).length === 1
+      && step.design === undefined && step.app === undefined, `${label}: reveal needs the exact region selector`);
+    invariant(step.center === undefined || step.center === true, `${label}: reveal center must be true when present`);
+    if (step.viewport) invariant(Object.hasOwn(VIEWPORTS, step.viewport), `${label}: unknown viewport ${step.viewport}`);
+    return;
+  }
   invariant(ROUTE_ACTIONS.has(step?.action), `${label}: unknown action ${step?.action}`);
   if (step.viewport) invariant(Object.hasOwn(VIEWPORTS, step.viewport), `${label}: unknown viewport ${step.viewport}`);
   if (step.action === "press") invariant(typeof step.key === "string", `${label}: press needs a key`);
   if (step.action === "select") invariant(typeof step.value === "string" && step.value.length > 0, `${label}: select needs the option value`);
+  if (step.action === "select-text") {
+    invariant(step.target !== undefined, `${label}: select-text needs a prose target`);
+    invariant(Number.isSafeInteger(step.start) && step.start >= 0 &&
+      (step.end === "end" || Number.isSafeInteger(step.end) && step.end >= 0),
+      `${label}: select-text needs nonnegative UTF-16 offsets (or end)`);
+    if (step.endTarget !== undefined) validateTarget(`${label} end`, step.endTarget);
+    else invariant(step.end === "end" || step.end > step.start, `${label}: select-text must be nonempty`);
+  }
   if (step.design !== undefined) validateTarget(`${label} design`, step.design);
   if (step.app !== undefined && step.app !== null) validateTarget(`${label} app`, step.app);
   if (step.target !== undefined) validateTarget(label, step.target);
@@ -470,9 +687,39 @@ export function validateExceptions(list, map) {
       invariant(["x", "y", "width", "height"].every((key) => Number.isSafeInteger(rectangle[key]) && rectangle[key] >= 0),
         `${label}: rectangles need whole-pixel x, y, width and height`);
     }
+    if (exception.pixels?.limit !== undefined) {
+      const { changedPixels, maxChannelDelta } = exception.pixels.limit;
+      invariant(Number.isSafeInteger(changedPixels) && changedPixels >= 0 &&
+        Number.isSafeInteger(maxChannelDelta) && maxChannelDelta >= 0 && maxChannelDelta <= 255,
+      `${label}: a pixel limit needs whole changedPixels and maxChannelDelta (0-255)`);
+      invariant((exception.pixels.rectangles ?? []).length > 0, `${label}: a pixel limit needs rectangles to apply to`);
+    }
+    const width = exception.structure?.exactWidth;
+    if (width !== undefined) {
+      invariant(exception.viewport && typeof width?.path === "string" && width.path.length > 0 &&
+        [width.design, width.app].every((value) => Number.isFinite(value) && value > 0),
+      `${label}: exactWidth needs a viewport, element path and two positive widths`);
+    }
+    const omitted = exception.structure?.omitDesignOptions;
+    if (omitted !== undefined) {
+      invariant(exception.viewport && OPTION_OMISSION_REGIONS.has(exception.region) && validOmissionPaths(omitted),
+        `${label}: omitDesignOptions needs an exact DF-40 filter region, viewport and unique concrete sample-option paths`);
+    }
     for (const property of exception.structure?.ignoreProperties ?? []) {
       invariant(typeof property === "string", `${label}: ignoreProperties must be strings`);
     }
+    if (exception.size !== undefined) {
+      const whole = (box) => Number.isSafeInteger(box?.width) && box.width > 0 && Number.isSafeInteger(box?.height) && box.height > 0;
+      invariant(exception.viewport !== undefined && whole(sizeBox(exception.size?.design)) && whole(sizeBox(exception.size?.app)),
+        `${label}: size needs a viewport and both sides' exact whole-pixel sizes`);
+    }
+  }
+  // Check the effective scope too: separate entries must not bypass strict
+  // retained structure checking or declare the same omission twice.
+  for (const entry of list.exceptions.filter(exception => exception.structure?.omitDesignOptions !== undefined)) {
+    const effective = exceptionsFor(list, entry.region, entry.viewport);
+    invariant(validOmissionPaths(effective.omitDesignOptions) && effective.ignoreProperties.length === 0,
+      `exception ${entry.id}: omitDesignOptions cannot overlap duplicate paths or ignored properties`);
   }
   return list;
 }
@@ -480,10 +727,18 @@ export function validateExceptions(list, map) {
 export function exceptionsFor(list, regionId, viewport) {
   const matching = list.exceptions.filter((exception) => exception.region === regionId &&
     (!exception.viewport || exception.viewport === viewport));
+  const exactWidths = matching.flatMap((entry) => entry.structure?.exactWidth ?? []);
+  const omitDesignOptions = matching.flatMap((entry) => entry.structure?.omitDesignOptions ?? []);
   return {
+    ...(omitDesignOptions.length ? { omitDesignOptions } : {}),
+    ...(exactWidths.length ? { exactWidths } : {}),
     rectangles: matching.flatMap((exception) => exception.pixels?.rectangles ?? []),
     ignoreProperties: matching.flatMap((exception) => exception.structure?.ignoreProperties ?? []),
+    sizes: matching.flatMap((exception) => exception.size ? [exception.size] : []),
     ids: matching.map((exception) => exception.id),
+    limits: matching.filter((exception) => exception.pixels?.limit).map((exception) => ({
+      id: exception.id, rectangles: exception.pixels.rectangles, ...exception.pixels.limit,
+    })),
   };
 }
 
@@ -600,7 +855,13 @@ export function validateStateBook(book, references) {
       for (const step of steps) validateStep(`${label} viewportSetup`, step);
     }
     invariant(Array.isArray(state.setup ?? []), `${label}: setup must be a list of steps`);
-    for (const step of state.setup ?? []) validateStep(`${label} setup`, step);
+    for (const step of state.setup ?? []) {
+      validateStep(`${label} setup`, step);
+      if (step.freezeAfterMs !== undefined) {
+        invariant(step === state.setup.at(-1) && Number.isSafeInteger(step.freezeAfterMs) &&
+          step.freezeAfterMs > 0 && step.freezeAfterMs < 2000, `${label}: freezeAfterMs needs a final step before 2 s`);
+      }
+    }
   }
   return book;
 }
@@ -626,7 +887,7 @@ export function designSideOf(region, book) {
     query: state.query ?? "",
     window: state.window,
     viewportSetup: state.viewportSetup ?? {},
-    setup: state.setup ?? [],
+    setup: [...(state.setup ?? []), ...(region.design?.setup ?? [])],
   };
 }
 

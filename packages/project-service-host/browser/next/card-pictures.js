@@ -15,7 +15,11 @@ export function createCardPictures({ headers, request = fetch, timeoutMs = 45_00
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(timeoutMs)]),
       });
       const type = (response.headers.get("Content-Type") ?? "").split(";")[0].trim().toLowerCase();
-      if (!response.ok || !pictureTypes.has(type)) return null;
+      if (!response.ok || !pictureTypes.has(type)) {
+        // A denied Viewer frame can otherwise stay in flight until the abort timer.
+        await response.body?.cancel();
+        return null;
+      }
       const blob = await response.blob();
       if (controller.signal.aborted || blob.size === 0) return null;
       // A data: URL, not a blob: URL: painting a blob: background shows up as a
