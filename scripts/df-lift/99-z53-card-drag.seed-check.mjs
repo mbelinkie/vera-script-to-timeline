@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { inspectDragGeometry } from "./z53-seed-origin.mjs";
+import { waitForAsync } from "./wait-async.mjs";
 import { blankNarrationRow } from "../seed-design-script.mjs";
 import { savedLibraryUses } from "../../packages/project-service-host/browser/next/z41-library-data.js";
 
@@ -20,9 +21,11 @@ async function fixture(page, path, method = "GET", body) {
 }
 const state = next => next.evaluate(async () => (await import("/next/app.js")).currentEdits());
 async function savedAfter(next, revision) {
-  await next.waitForFunction(async revision => {
+  await waitForAsync(next, async revision => {
     const app = await import("/next/app.js"), state = app.currentEdits();
-    return state.message || state.save === "saved" && state.revision > revision && app.currentProject()?.head.revision === state.revision;
+    // The redraw can capture the document before the save advances its revision.
+    return state.message || state.save === "saved" && state.revision > revision &&
+      app.currentProject()?.head.document === state.document;
   }, revision, { timeout: 15_000 });
   assert.equal((await state(next)).message, "");
 }
@@ -94,8 +97,8 @@ async function drag(next, source, point, { cancel = false, feedback = "[data-z53
   if (library) {
     // The Library and script have different scroll ancestors. Complete both scrolls
     // (and the spacer layout change) before selecting any words.
-    await source.scrollIntoViewIfNeeded({ timeout: readinessTimeout });
-    await library.prose.scrollIntoViewIfNeeded({ timeout: readinessTimeout });
+    await library.prose.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }), undefined, { timeout: readinessTimeout });
+    await source.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }), undefined, { timeout: readinessTimeout });
   } else await settle(next);
   // Focus before selecting: focusing a partly clipped card may otherwise scroll or
   // clear the selection. Hover before selecting too, so hover-only controls can settle.
