@@ -1492,6 +1492,118 @@ for (const failure of ["lost response", "invalid receipt"]) {
   });
 }
 
+const quoteUuid = n => "00000000-0000-4000-8000-" + String(n).padStart(12,"0");
+function quoteWriter({ refusal, failSave = false, corrupt, hold, started } = {}) {
+  const r = { id: quoteUuid(1), type:"narration",state:"active",text:"First. Next.",
+    version: 2, primaryVisualSequence:{id:quoteUuid(2),version:3},
+    tokens:[{id:quoteUuid(3),value:"First.",startOffset:0,endOffset:6},
+      {id:quoteUuid(4),value:"Next.",startOffset:7,endOffset:12}], overlayEvents:[] };
+  const document={projectId,id:quoteUuid(5),schemaVersion:"script-document/v2",rowEditRevision:7,
+    activeDraft:{blocks:[r],supportingItems:[]}};
+  const card={projectId:quoteUuid(6),itemId:quoteUuid(7),sourceId:quoteUuid(8),itemVersion:3,text:"Untrusted preview"};
+  const next=structuredClone(document);
+  next.rowEditRevision++;
+  next.activeDraft.blocks[0].version++;
+  next.activeDraft.blocks[0].overlayEvents.push({quoteBox:{researchProjectId:card.projectId,researchQuoteId:card.itemId,
+    researchSourceId:card.sourceId,researchQuoteVersion:card.itemVersion,researchQuoteUseId:quoteUuid(9),
+    displayText:"Canonical quote",speakerName:"Canonical speaker",citationText:"Canonical citation"},
+    timing:{start:{anchor:{tokenId:r.tokens[0].id}},end:{anchor:{tokenId:r.tokens[0].id}}}});
+  corrupt?.(next);
+  const calls=[];
+  let revision=4, count=0;
+  const w=createScriptWriter({projectId,head:{document,revision,digest:"sha256:"+"0".repeat(64)},headers:{"X-VERA-Session":"proof"},
+    newId:()=>quoteUuid(100+ ++count), scheduleRetry:()=>1,cancelRetry:()=>{},
+    request:async(path,init)=>{
+      const body=JSON.parse(init.body); calls.push({path,body,method:init.method,headers:init.headers});
+      if(init.method==="POST"){
+        started?.(); if(hold) await hold;
+        return {ok:true,json:async()=>refusal?{ok:false,diagnostics:[{message:"Quote refused"}]}:{ok:true,document:next}};
+      }
+      if(failSave){failSave=false;return {ok:false,status:503};}
+      return {ok:true,json:async()=>({revision:++revision,digest:"sha256:"+"1".repeat(64)})};
+    }});
+  return {w,document,card,next,calls,target:()=>w.captureQuoteTarget({rowId:r.id,text:r.text,selection:{start:0,end:6}})};
+}
+
+test("quote POST prepares canonical document, revisioned PUT saves it once, Undo and Redo preserve exact data", async()=>{
+  const {w,document,card,next,calls,target}=quoteWriter();
+  const snapshot=await target();
+  const result=await w.placeQuote(card,snapshot);
+  assert.equal(result.ok,true);
+  assert.equal(calls.length,2);
+  assert.deepEqual(calls[0].body,{timelineProjectId:projectId,document,researchProjectId:card.projectId,
+    quoteId:card.itemId,quoteVersion:card.itemVersion,expectedDocumentRevision:7,
+    placement:{kind:"selected_words",rowId:quoteUuid(1),expectedRowVersion:2,expectedSequenceVersion:3,
+      startTokenId:quoteUuid(3),endTokenId:quoteUuid(3)}});
+  assert.equal(calls[0].path,"/authoring/research-quote-insert");
+  assert.equal(calls[0].headers["X-VERA-Session"],"proof");
+  assert.equal(calls[1].body.expectedRevision,4);
+  assert.deepEqual(calls[1].body.document,next);
+  assert.equal(w.read().undo.length,1);
+  assert.equal(w.read().save,"saved");
+  assert.equal((await w.placeQuote(card,snapshot)).ok,false);
+  assert.equal(calls.length,2);
+  await w.undo(); await w.settled();
+  assert.deepEqual(calls.at(-1).body.document,document);
+  await w.redo(); await w.settled();
+  assert.deepEqual(calls.at(-1).body.document,next);
+});
+
+test("stale or foreign quote targets and expired ownership do not send a request", async()=>{
+  const {w,card,calls,target}=quoteWriter();
+  const snapshot=await target();
+  for (const bad of [{...snapshot,projectId:quoteUuid(99)},{...snapshot,rowVersion:99},
+    {...snapshot,startTokenId:quoteUuid(99)}]) assert.equal((await w.placeQuote(card,bad)).ok,false);
+  assert.equal((await w.placeQuote(card,snapshot,{current:()=>false})).ok,false);
+  assert.equal(calls.length,0);
+  assert.equal(w.read().undo.length,0);
+});
+
+test("refused and mismatched prepared quote responses cannot mutate the writer", async()=>{
+  for(const options of [{refusal:true},{corrupt:n=>n.activeDraft.blocks[0].overlayEvents[0].quoteBox.researchQuoteVersion++},
+    {corrupt:n=>n.projectId=quoteUuid(99)},{corrupt:n=>n.activeDraft.blocks[0].overlayEvents[0].quoteBox.researchSourceId=quoteUuid(99)}]){
+    const {w,card,calls,target,document}=quoteWriter(options);
+    assert.equal((await w.placeQuote(card,await target())).ok,false);
+    assert.equal(calls.length,1);
+    assert.deepEqual(w.read().document,document);
+    assert.equal(w.read().undo.length,0);
+  }
+});
+
+test("duplicate confirmation is refused while POST is pending; role loss discards preparation",async()=>{
+  let release,start;
+  const hold=new Promise(resolve=>{release=resolve;});
+  const started=new Promise(resolve=>{start=resolve;});
+  const {w,card,calls,target}=quoteWriter({hold,started:start});
+  const snapshot=await target();
+  let current=true;
+  const first=w.placeQuote(card,snapshot,{current:()=>current});
+  await started;
+  try {
+    assert.equal((await w.placeQuote(card,snapshot)).ok,false);
+    current=false;
+  } finally {release();}
+  assert.equal((await first).ok,false);
+  assert.equal(calls.length,1);
+  assert.equal(w.read().undo.length,0);
+});
+
+test("ambiguous quote PUT is retried with the same mutation, never another POST", async()=>{
+  const {w,card,next,calls,target}=quoteWriter({failSave:true});
+  const snapshot=await target();
+  const result=await w.placeQuote(card,snapshot);
+  assert.equal(result.ok,false);
+  assert.equal(result.committed,true);
+  assert.equal(w.read().save,"failed");
+  assert.equal(w.read().undo.length,1);
+  assert.equal((await w.placeQuote(card,snapshot)).ok,false);
+  await w.retry(); await w.settled();
+  assert.equal(calls.length,3);
+  assert.deepEqual(calls[1].body,calls[2].body);
+  assert.deepEqual(w.read().document,next);
+  assert.equal(w.read().save,"saved");
+});
+
 const authoredInitial = { enabled: true, capture: { id: "pin" }, template: { id: "template" },
   frames: [{ id: "camera" }], groups: [{ id: "legacy", boxes: [{ id: "first-box" }] }] };
 const authoredGroups = [...authoredInitial.groups, { id: "new", boxes: [{ id: "new-box" }] }];
