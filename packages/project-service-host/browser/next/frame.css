@@ -7,3 +7,10 @@
   margin-block: 0;
   flex: 0 0 var(--titlebar-h);
 }
+
+/* #1768: the default Script nav is mounted before the status paragraph, but
+   r36 reserves its strip above the nav. Put only the blank reservation there
+   (as Sorting already does); do not render the mock window decorations. */
+#next-frame:has(> [data-product-nav] #next-z11-row2 > [data-df-lift="z11-row2-default"]) > #next-status:empty {
+  order: -1;
+}
