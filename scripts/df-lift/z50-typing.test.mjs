@@ -348,19 +348,68 @@ function splitRoutePage({ publishRequest = false, typeError = null, sendSplit = 
   return { page, calls, finished: async () => { await pending; assert.equal(routeError, undefined); } };
 }
 
-test("rapid-writing seed observes the actual held route and drains it before removal", async () => {
+test("rapid-writing seed waits for async live caret readiness before native Tab", async () => {
   const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
   const s = splitRoutePage();
-  const caret = { rowId: "row", offset: 4 };
+  const caret = { rowId: "row", offset: 4, text: "one two three" };
   const install = s.page.route;
   s.page.route = async (...args) => { await install(...args); s.calls.push("route"); };
-  s.page.waitForFunction = async (_check, target) => {
+  let observations = 0;
+  s.page.waitForFunction = async () => assert.fail("async caret predicate must be awaited, not passed to waitForFunction");
+  s.page.evaluate = async (check, target) => {
+    assert.equal(check.constructor.name, "AsyncFunction");
     assert.deepEqual(target, caret);
-    s.calls.push("caret");
+    observations += 1;
+    s.calls.push(observations === 1 ? "not-ready" : "caret");
+    return observations > 1;
   };
+  s.page.waitForTimeout = async ms => { assert.equal(ms, 50); s.calls.push("poll"); };
   assert.equal(await typeDuringHeldSplit(s.page, { caret }), true);
   await s.finished();
-  assert.deepEqual(s.calls, ["route", "caret", "Tab", "q", "continue", "unroute"]);
+  assert.deepEqual(s.calls, ["route", "not-ready", "poll", "caret", "Tab", "q", "continue", "unroute"]);
+});
+
+test("rapid-writing seed refuses Tab when async caret readiness never arrives", async () => {
+  const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
+  const s = splitRoutePage();
+  const caret = { rowId: "row", offset: 4, text: "one two three" };
+  s.page.waitForFunction = async () => assert.fail("must await caret readiness");
+  let observations = 0;
+  s.page.evaluate = async (_check, target) => {
+    assert.deepEqual(target, caret);
+    observations += 1;
+    return observations === 1 ? false : { mounted: false, text: "old" };
+  };
+  await assert.rejects(typeDuringHeldSplit(s.page, { caret, timeoutMs: 0 }), /Z50 split caret not ready.*mounted/u);
+  await s.finished();
+  assert.deepEqual(s.calls, ["unroute"]);
+});
+
+test("rapid-writing settle guard requires saved state, exact row count and exact split text", async () => {
+  const { rapidSplitSaved } = await import("./90-z50-typing.seed-check.mjs");
+  const expected = { index: 0, suffix: "two three", length: 2 };
+  const blocks = [{ id: "row", text: "one" }, { id: "new", text: "qtwo three" }, { id: "after", text: "four" }];
+  let state;
+  const before = globalThis.z50Edits;
+  globalThis.z50Edits = () => state;
+  try {
+    const check = (save, rows) => {
+      state = { save, document: { activeDraft: { blocks: rows } } };
+      return rapidSplitSaved(expected);
+    };
+    assert.equal(rapidSplitSaved(expected), false, "missing writer is not settled");
+    assert.equal(check("saved", blocks), true);
+    for (const save of ["saving", "failed", "conflict"]) assert.equal(check(save, blocks), false);
+    for (const text of ["wtwo three", "two three", "qqtwo three", "qtwo three "]) {
+      assert.equal(check("saved", [blocks[0], { ...blocks[1], text }, blocks[2]]), false, text);
+    }
+    assert.equal(check("saved", blocks.slice(0, 2)), false);
+    assert.equal(check("saved", [...blocks, { id: "extra", text: "" }]), false);
+    assert.equal(check("saved", [blocks[0], blocks[2], blocks[1]]), false);
+  } finally {
+    if (before === undefined) delete globalThis.z50Edits;
+    else globalThis.z50Edits = before;
+  }
 });
 
 test("rapid-writing seed releases and drains the held route even when typing fails", async () => {
