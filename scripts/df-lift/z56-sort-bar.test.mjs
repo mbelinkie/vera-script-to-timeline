@@ -417,6 +417,73 @@ test("pending fixture uses authorized note delta, restores the same mounted chro
   }
 });
 
+test("seven Sorting polish targets retain their exact crops and authorized rest-state route at both sizes", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const { stateHook } = await import("./z56-sorting.measure-state.mjs");
+  const { withMeasurementState } = await import("./measure-region.mjs");
+  const { regions } = JSON.parse(await readFile(new globalThis.URL("../../design/fidelity/regions/z56.json", import.meta.url)));
+  const row = (sample, section, index) => [
+    `[data-scroller] [data-orow="${sample}"]`,
+    `#next-sort-body [data-orow][data-z56-section-index="${section}"][data-z56-row-index="${index}"]`,
+  ];
+  const targets = {
+    head: ['[data-scroller] [data-ohead="n1"]', '#next-sort-body [data-ohead][data-z56-section-index="0"]'],
+    "row-camera": row("s03", 0, 4),
+    "row-camera-short": row("s09", 1, 4),
+    "row-cutaway": row("nrq30", 0, 0),
+    "row-later": row("s01", 0, 1),
+    "row-footage": row("k1", 0, 3),
+    toolbar: ["[data-otoolbar]", "#next-sort-toolbar"],
+  };
+  const targetIds = Object.keys(targets).map(part => "s03.dfz-z56-" + part + ".sorting");
+  assert.deepEqual(regions.map(r => r.id).sort(), [...targetIds,
+    "s03.dfz-z56-toolbar.sorting-pending", "s03.dfz-z56-status.sorting",
+    "s03.dfz-z56-status.sorting-pending"].sort());
+  for (const [part, [designSelector, appSelector]] of Object.entries(targets)) {
+    const id = "s03.dfz-z56-" + part + ".sorting";
+    const region = regions.find(r => r.id === id);
+    assert.equal(region.status, part === "head" ? "locked" : "pending", id);
+    assert.equal(region.kind, "region", id);
+    assert.equal(region.authority, "s03-r29", id);
+    assert.deepEqual(region.reference, { design: "s03-r36", entry: "default" }, id);
+    assert.equal(region.state, "s03.sorting", id);
+    assert.deepEqual(region.design, { selector: designSelector }, id);
+    assert.deepEqual(region.app, { state: "next-project", title: "Harbor Lights Explainer", selector: appSelector }, id);
+    assert.deepEqual(region.viewports, ["1280x800", "1024x768"], id);
+    assert.equal(stateHook.matches(region), true);
+    const plan = stateHook.plan(region);
+    assert.deepEqual(plan.query, { "z56-state": "sorting" });
+    assert.equal(plan.setup, undefined);
+    assert.equal(plan.restore, undefined);
+    for (const viewport of region.viewports) {
+      let authorized = true, count = 1, state = "sorting", variant = viewport, captures = 0;
+      const page = {
+        evaluate: async () => authorized,
+        locator: selector => ({
+          count: async () => selector === appSelector ? count : 1,
+          getAttribute: async attr => attr === "data-z56-state" ? state : attr === "data-df-variant" ? variant :
+            "z56-sort-" + selector.slice("#next-sort-".length) + "-sorting",
+        }),
+      };
+      const args = { page, viewport };
+      const capture = () => ++captures;
+      assert.equal(await withMeasurementState(plan, args, capture), 1);
+      authorized = false;
+      await assert.rejects(withMeasurementState(plan, args, capture), /authorized receipt/);
+      authorized = true;
+      count = 2;
+      await assert.rejects(withMeasurementState(plan, args, capture), /matched 2 elements/);
+      count = 1;
+      state = "other";
+      await assert.rejects(withMeasurementState(plan, args, capture), /wrong seeded state/);
+      state = "sorting";
+      variant = viewport === "1280x800" ? "1024x768" : "1280x800";
+      await assert.rejects(withMeasurementState(plan, args, capture), /wrong seeded state\/template or viewport/);
+      assert.equal(captures, 1, id + " " + viewport);
+    }
+  }
+});
+
 test("four pending fidelity regions use the live address and only pending variants install projection", async () => {
   const { readFile } = await import("node:fs/promises");
   const { stateHook } = await import("./z56-sorting.measure-state.mjs");
@@ -477,6 +544,19 @@ test("live toolbar dispatches only enabled actions and leaves unsupported Stash 
   const calls = [];
   const actions = Object.fromEntries(["data-omoveto", "data-oundo", "data-odiscard", "data-ostatusundo"]
     .map(marker => [marker, () => calls.push(marker)]));
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const rest = mountSortChrome(document, viewport, trialBarDelta({
+      writable: true, pending: false, undoDepth: 0, movedRowIds: [],
+    }, []), actions);
+    for (const marker of ["data-omoveto", "data-oundo", "data-odiscard", "data-ostashsel"]) {
+      const node = rest.toolbar.querySelector("[" + marker + "]");
+      assert.equal(node.getAttribute("aria-disabled"), "true", marker);
+      assert.equal(node.hasAttribute("data-z56-unwired"), marker === "data-ostashsel");
+      rest.toolbar.listeners.get("click")({ type: "click", target: node, preventDefault() {}, stopPropagation() {} });
+    }
+    assert.deepEqual(calls, [], viewport + " rest chrome must not dispatch");
+    rest.dispose();
+  }
   const state = { writable: true, pending: true, undoDepth: 1, movedRowIds: ["a"] };
   for (const busy of [false, true]) {
     const chrome = mountSortChrome(document, "1280x800", trialBarDelta({ ...state, busy }, ["a"]), actions);

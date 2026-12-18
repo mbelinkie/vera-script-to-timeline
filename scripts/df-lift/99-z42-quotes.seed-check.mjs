@@ -48,7 +48,9 @@ async function assertCards(next, viewport, expected) {
     uses: Number(node.getAttribute("data-z42-use-count")),
     variant: node.getAttribute("data-df-variant"), picture: node.getAttribute("data-z42-picture"),
     owner: node.parentElement.getAttribute("aria-label"),
-    inert: [...node.querySelectorAll("button")].every(b => !b.disabled && b.getAttribute("aria-disabled") === "true" && !b.draggable),
+    controls: [...node.querySelectorAll("button")].every(b => !b.disabled && !b.draggable &&
+      (b.hasAttribute("data-q30place") ? b.getAttribute("aria-disabled") === null && !b.hasAttribute("data-z42-unwired") :
+        b.getAttribute("aria-disabled") === "true" && b.hasAttribute("data-z42-unwired"))),
     pictureDecoded: await (async () => {
       const span = node.querySelector("[data-q30cardpic]");
       const background = span.style.backgroundImage;
@@ -70,7 +72,7 @@ async function assertCards(next, viewport, expected) {
     unsafe: !!node.querySelector("video, audio, iframe, a[href], [draggable=true]"),
   }))));
   assert.deepEqual(actual, expected.map(card => ({ ...card, variant: viewport,
-    pictureDecoded: card.picture === "available", extraImage: false, owner: "Quotes", inert: true, unsafe: false })));
+    pictureDecoded: card.picture === "available", extraImage: false, owner: "Quotes", controls: true, unsafe: false })));
 }
 export default {
   id: "z42-quotes",
@@ -152,12 +154,19 @@ export default {
     await allFilter.click();
     assert.equal(await allFilter.getAttribute("aria-checked"), "true");
     const before = requests.length, url = next.url();
-    await next.locator(selector + " button").evaluateAll(nodes => nodes.forEach(node => {
+    await next.locator(selector + " button:not([data-q30place])").evaluateAll(nodes => nodes.forEach(node => {
       node.click();
       const win = node.ownerDocument.defaultView;
       for (const key of ["Enter", " "]) node.dispatchEvent(new win.KeyboardEvent("keydown", { key, bubbles: true }));
       node.dispatchEvent(new win.Event("dragstart", { bubbles: true, cancelable: true }));
     }));
+    // The Place affordance is now intentionally wired; exercise cancellation,
+    // not an actual write, in Z42's card-only check.
+    await next.locator(selector + " [data-q30place]").first().click();
+    const placement = next.locator("[data-q30dlg]");
+    await placement.waitFor({ state: "visible" });
+    await placement.locator("[data-q30cancel]").click();
+    await placement.waitFor({ state: "detached" });
     assert.equal(next.url(), url);
     assert.equal(requests.length, before);
     assert.deepEqual(receipt.head, saved);
