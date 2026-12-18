@@ -66,6 +66,11 @@ export interface BuildHttpDependencies {
 /** Private backend transport. No request path can grant native write permission. */
 export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
   (request: Request) => Promise<Response> {
+  if (deps.authorization.sharedCatalog && !deps.agents) throw new Error("shared_agent_delivery_required");
+  const machineReply = (credential: AgentCredentialInput, status: number, body: unknown): Response => {
+    const result = reply(status, body);
+    return deps.authorization.sharedCatalog ? guardedAgentResponse(result, deps.agents!, credential) : result;
+  };
   return async (request) => {
     try {
       const url = new URL(request.url);
