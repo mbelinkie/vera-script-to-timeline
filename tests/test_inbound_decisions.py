@@ -3,16 +3,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from vera_timeline_agent.review_target_cli import DEFAULT_ROOT, judge_inbound
+from vera_timeline_agent.review_target_cli import (
+    DEFAULT_ROOT,
+    judge_inbound,
+    scenario_history,
+)
 from vera_timeline_agent.review_target_rules import inbound_review
 
 
 def example(name: str) -> tuple[dict[str, Any], dict[str, Any]]:
     folder = DEFAULT_ROOT / name
-    future = folder / "future.json"
-    return json.loads((folder / "inbound.json").read_text()), (
-        json.loads(future.read_text()) if future.exists() else {}
-    )
+    return json.loads((folder / "inbound.json").read_text()), scenario_history(folder)
 
 
 @pytest.mark.parametrize("path", sorted(DEFAULT_ROOT.glob("*/inbound.json")))
@@ -52,3 +53,28 @@ def test_conflict_and_passage() -> None:
         "canReconcile"
     ]
     assert inbound_review(*example("C07"), {"r5": "Accept Resolve"})["canReconcile"]
+
+
+def test_deferred_passage_survives_rebuild_but_stays_with_its_timeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vera_timeline_agent.review_memory import (
+        last_review,
+        memory_path,
+        remember_review,
+    )
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    case, _ = example("C06")
+    document = case["currentDocument"]
+    saved = case["baselineMap"]
+    path = memory_path(document, saved)
+    remember_review(path, inbound_review(case, answers={"r11": "Defer"}))
+    rebuilt = memory_path(document, dict(saved, buildId="next"))
+    history = last_review(rebuilt)
+    assert history["deferred"] == ["r11", "r12", "r13"]
+    assert inbound_review(example("C03b")[0], history)["cards"][0]["carriedOver"]
+    assert not last_review(memory_path(document, dict(saved, timelineId="other")))[
+        "deferred"
+    ]
+    assert not last_review(memory_path(dict(document, id="other"), saved))["deferred"]

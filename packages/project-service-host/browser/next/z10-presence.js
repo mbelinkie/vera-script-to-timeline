@@ -1,4 +1,6 @@
+import { authorColor } from "./author-presentation.js";
 import { instantiate } from "./z10-presence.generated.js";
+import { readScriptPresenceAccess } from "./read-project.js";
 
 // Only the Script socket roster identifies peers. Awareness carries positions,
 // never names, roles or proof of an accepted edit.
@@ -20,14 +22,17 @@ export function presenceModel(snapshot, rows) {
       messages.push(name + " selected " + (card < 0 ? "" : "visual " + (card + 1) + " in ") + "row " + row.number);
     }
   }
-  return { initials: peers.keys().next().value.slice(0, 2).toUpperCase(), label: messages.join(" · ") };
+  const first = peers.keys().next().value;
+  return { initials: first.slice(0, 2).toUpperCase(), additionalPeers: peers.size - 1,
+    label: messages.join(" · "), color: authorColor(first) };
 }
 
 export function createPresenceStatus(host) {
   const doc = host.ownerDocument;
-  let status, label, tip, timer;
+  let status, avatar, label, count, tip, timer;
   const dismiss = () => { clearTimeout(timer); tip?.remove(); tip = undefined; };
   function measure() {
+    if (!status?.isConnected) return false;
     const clipped = label.scrollWidth > label.clientWidth;
     label.toggleAttribute("data-clipped", clipped);
     status.tabIndex = clipped ? 0 : -1;
@@ -66,6 +71,7 @@ export function createPresenceStatus(host) {
     doc.removeEventListener("keydown", escape, true);
     status?.remove();
     status = undefined;
+    count = undefined;
   }
   function update(model) {
     if (!model) return clear();
@@ -77,6 +83,7 @@ export function createPresenceStatus(host) {
         "0.0.1:data-r35pres-label": "1", "0.0.1.0.0:text": model.label,
       });
       label = status.querySelector("[data-r35pres-label]");
+      avatar = label.previousElementSibling;
       status.addEventListener("mouseenter", reveal);
       status.addEventListener("focus", reveal);
       status.addEventListener("mouseleave", leave);
@@ -86,10 +93,28 @@ export function createPresenceStatus(host) {
       resize.observe(label);
     } else if (status.getAttribute("aria-label") !== model.label) {
       status.setAttribute("aria-label", model.label);
-      label.previousElementSibling.textContent = model.initials;
       label.firstElementChild.textContent = model.label;
       if (tip) tip.firstElementChild.textContent = model.label;
     }
+    if (avatar.textContent !== model.initials) avatar.textContent = model.initials;
+    // r36 only specifies a single peer. Preserve that template and use a
+    // bounded, decorative +N for additional verified peers; the status and
+    // its reveal already name each member and their activity.
+    if (model.additionalPeers > 0) {
+      if (!count) {
+        count = doc.createElement("span");
+        count.setAttribute("data-presence-more", "");
+        count.setAttribute("aria-hidden", "true");
+        label.before(count);
+      }
+      const more = "+" + model.additionalPeers;
+      if (count.textContent !== more) count.textContent = more;
+    } else {
+      count?.remove();
+      count = undefined;
+    }
+    if (model.color) avatar.style.backgroundColor = model.color;
+    else avatar.style.removeProperty("background-color");
     measure();
   }
   return { update, clear };
@@ -99,35 +124,62 @@ export function mountScriptPresence(host, receipt, media) {
   if (receipt.headerContext?.mode !== "account" || !receipt.actorId || !receipt.membershipVersion) return () => {};
   const doc = host.ownerDocument, win = doc.defaultView;
   const status = createPresenceStatus(host);
-  const access = { projectId: receipt.project.projectId, actorId: receipt.actorId,
+  let access = { projectId: receipt.project.projectId, actorId: receipt.actorId,
     role: receipt.headerContext.role, membershipVersion: receipt.membershipVersion,
     csrfToken: receipt.requestHeaders["X-VERA-CSRF"] };
-  let lifetime;
+  let lifetime, invalidatedVersion = 0;
+  let suspended = false, disposed = false, denied = false;
   function stop() {
-    lifetime?.abort();
+    const previous = lifetime;
+    lifetime = undefined;
+    previous?.abort();
     status.clear();
   }
-  async function start() {
+  async function start(refresh = false) {
+    if (suspended || disposed || denied) return;
     stop();
-    lifetime = new AbortController();
-    const { signal } = lifetime;
+    const epoch = lifetime = new AbortController();
+    const { signal } = epoch;
+    const current = () => lifetime === epoch && !signal.aborted && !suspended && !disposed && !denied;
     try {
+      if (refresh) {
+        const fresh = await readScriptPresenceAccess(access.projectId, access.actorId, fetch, signal);
+        if (!current()) return;
+        // The ended client's ticket can never be used again. Even a normal
+        // bfcache resume must not roll back to an older membership receipt.
+        if (!fresh || fresh.membershipVersion <= invalidatedVersion ||
+            fresh.membershipVersion < access.membershipVersion) {
+          denied = true;
+          stop();
+          return;
+        }
+        access = fresh;
+      }
       const { openLiveAuthoring } = await import("/live-authoring.js");
-      signal.throwIfAborted();
-      const binding = await openLiveAuthoring(access, 0, { signal, onAccessEnded: stop });
-      if (signal.aborted) return;
+      if (!current()) return;
+      const binding = await openLiveAuthoring(access, 0, { signal, onAccessEnded: terminal => {
+        if (!current()) return;
+        if (terminal) denied = true;
+        else invalidatedVersion = access.membershipVersion;
+        stop();
+        if (!terminal) void start(true);
+      } });
+      if (!current()) return;
       const rows = new Map();
       for (const row of doc.querySelectorAll("#next-page-scroller [data-rowband]")) {
         rows.set(row.dataset.rowband, { number: rows.size + 1,
           cards: Array.from(row.querySelectorAll("[data-next-card-slot]"), card => card.dataset.nextCardSlot) });
       }
-      const render = () => status.update(presenceModel(binding.readPresence(), rows));
+      const render = () => {
+        if (current()) status.update(presenceModel(binding.readPresence(), rows));
+      };
       binding.subscribe(render);
       media.addEventListener("change", render, { signal });
       render();
       // Account documents here are saved snapshots. Publish selections only,
       // never an editing cursor, even for an Editor or Producer.
       function select(target) {
+        if (!current()) return;
         const id = target?.closest?.("[data-rowband]")?.dataset.rowband;
         const card = target?.closest?.("[data-next-card-slot]")?.dataset.nextCardSlot;
         binding.setPresence(!doc.hidden && rows.has(id) ?
@@ -138,17 +190,24 @@ export function mountScriptPresence(host, receipt, media) {
       doc.addEventListener("visibilitychange", () => select(doc.activeElement), { signal });
       win.addEventListener("blur", () => select(null), { signal });
       win.addEventListener("focus", () => select(doc.activeElement), { signal });
+      if (doc.hasFocus()) select(doc.activeElement);
     } catch {
       // A missing collaboration service must not take down the saved script.
-      if (!signal.aborted) stop();
+      if (current()) stop();
     }
   }
-  const resume = event => { if (event.persisted) void start(); };
-  win.addEventListener("pagehide", stop);
+  const suspend = () => { suspended = true; stop(); };
+  const resume = event => {
+    if (!event.persisted || !suspended) return;
+    suspended = false;
+    void start(true);
+  };
+  win.addEventListener("pagehide", suspend);
   win.addEventListener("pageshow", resume);
   void start();
   return () => {
-    win.removeEventListener("pagehide", stop);
+    disposed = true;
+    win.removeEventListener("pagehide", suspend);
     win.removeEventListener("pageshow", resume);
     stop();
   };

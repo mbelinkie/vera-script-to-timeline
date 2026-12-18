@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import type { NarrationBlockV2 } from "@vera/contracts/v2";
 import { applyRowEditV2 } from "@vera/contracts/authoring-v2";
@@ -78,14 +78,103 @@ describe("project-scoped attributed revision history", () => {
     }
     expect(pages.map((page) => page.revisions[0]?.revision)).toEqual([2, 1, 0]);
     expect(pages.map((page) => page.nextBeforeRevision)).toEqual([2, 1, null]);
+    expect(pages.flatMap(page => page.revisions)).toEqual(all.revisions);
     expect((await service.listDocumentRevisions(initial.projectId, viewer,
       { beforeRevision: 0 })).revisions).toEqual([]);
     const historic = await reopened.getDocumentRevision(initial.projectId, viewer, 1);
     expect(historic.document.title).toBe("Editor update");
-    expect(historic.attribution).toEqual(all.revisions[1]);
+    expect(all.revisions[1]).toEqual({ ...historic.attribution, changeSummary: "Updated script title" });
+    expect(historic.attribution).not.toHaveProperty("changeSummary");
     expect((await reopened.getDocumentRevision(initial.projectId, viewer, 0)).document)
       .toEqual(initial.document);
     expect((await reopened.getDocument(initial.projectId, viewer)).revision).toBe(2);
+  });
+
+  it("summarizes adjacent verified revisions across a one-row page boundary", async () => {
+    const { service, owner } = await setup();
+    const initial = initialProject();
+    await service.createProject(owner, initial);
+    await service.putDocument(initial.projectId, owner, {
+      expectedRevision: 0, clientMutationId: randomUUID(),
+      document: { ...initial.document, title: "Changed title" },
+    });
+    const page = await service.listDocumentRevisions(initial.projectId, owner, { limit: 1 });
+    expect(page.revisions[0]).toMatchObject({ changeSummary: "Updated script title" });
+    expect(page.nextBeforeRevision).toBe(1);
+    const genesis = await service.listDocumentRevisions(initial.projectId, owner, { beforeRevision: 1 });
+    expect(genesis.revisions[0]).toMatchObject({ changeSummary: "Created script" });
+    const detail = await service.getDocumentRevision(initial.projectId, owner, 1);
+    expect(detail.attribution).not.toHaveProperty("changeSummary");
+  });
+
+  it("refuses a missing, nonadjacent or foreign-document lookahead predecessor", async () => {
+    const { service, pool, owner } = await setup();
+    const initial = initialProject();
+    await service.createProject(owner, initial);
+    for (let expectedRevision = 0; expectedRevision < 2; expectedRevision++) {
+      await service.putDocument(initial.projectId, owner, {
+        expectedRevision, clientMutationId: randomUUID(),
+        document: { ...initial.document, title: "Title " + expectedRevision },
+      });
+    }
+    const foreignId = randomUUID();
+    const foreignJson = JSON.stringify({ ...initial.document, id: foreignId });
+    const foreignDigest = "sha256:" + createHash("sha256").update(foreignJson).digest("hex");
+    const alterations: Array<(rows: Record<string, unknown>[]) => Record<string, unknown>[]> = [
+      rows => rows.slice(0, 1),
+      rows => [rows[0]!, { ...rows[1]!, revision: "0", expected_revision: null }],
+      rows => [rows[0]!, { ...rows[1]!, document_id: foreignId, document_json: foreignJson, content_digest: foreignDigest }],
+      rows => [rows[0]!, { ...rows[1]!, content_digest: "sha256:" + "0".repeat(64) }],
+    ];
+    for (const alter of alterations) {
+      const forgedPool: SqlPool = { connect: async () => {
+        const real = await pool.connect();
+        return {
+          query: async <T>(sql: string, args?: readonly unknown[]) => {
+            const result = await real.query<T>(sql, args);
+            if (!sql.includes("FROM stt_document_revisions r")) return result;
+            return { rows: alter(result.rows as Record<string, unknown>[]) as T[] };
+          },
+          release: () => { real.release?.(); },
+        } satisfies SqlClient;
+      } };
+      const corrupt = new ProjectDocumentService(forgedPool, new ProjectAuthorizationService(forgedPool));
+      await expect(corrupt.listDocumentRevisions(initial.projectId, owner, { limit: 1 }))
+        .rejects.toMatchObject({ status: 503 });
+    }
+    expect((await service.listDocumentRevisions(initial.projectId, owner, { limit: 1 })).revisions[0])
+      .toMatchObject({ changeSummary: "Updated script title" });
+  });
+
+  it("enriches only requested project actors and tolerates absent or invalid names", async () => {
+    const { service, owner, editor, viewer, pool, auth } = await setup();
+    const initial = initialProject();
+    await service.createProject(owner, initial);
+    await auth.changeMembership(initial.projectId, owner, editor.principalId, "editor");
+    await auth.changeMembership(initial.projectId, owner, viewer.principalId, "viewer");
+    await service.putDocument(initial.projectId, editor, {
+      expectedRevision: 0, clientMutationId: randomUUID(),
+      document: { ...initial.document, title: "Changed title" },
+    });
+    const lookup = vi.fn((projectId: string, actors: readonly string[]) => {
+      expect(projectId).toBe(initial.projectId);
+      expect(actors).toEqual([editor.principalId, owner.principalId]);
+      return new Map([[editor.principalId, "Mira"], [owner.principalId, owner.principalId],
+        [viewer.principalId, "Not a writer"]]);
+    });
+    const enriched = new ProjectDocumentService(pool, auth, undefined, undefined, lookup);
+    const page = await enriched.listDocumentRevisions(initial.projectId, viewer);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(page.revisions.map(row => row.actorDisplayName)).toEqual(["Mira", undefined]);
+    expect((await enriched.getDocumentRevision(initial.projectId, viewer, 1)).attribution)
+      .not.toHaveProperty("actorDisplayName");
+    const foreign = initialProject();
+    await service.createProject(owner, foreign);
+    await expect(enriched.listDocumentRevisions(foreign.projectId, viewer)).rejects.toMatchObject({ status: 403 });
+    expect(lookup).toHaveBeenCalledTimes(1);
+    const failing = new ProjectDocumentService(pool, auth, undefined, undefined, () => { throw new Error("Unavailable"); });
+    expect(await failing.listDocumentRevisions(initial.projectId, viewer))
+      .toEqual(await service.listDocumentRevisions(initial.projectId, viewer));
   });
 
   it("compares two authorized, checked saved snapshots, not caller-supplied JSON", async () => {
@@ -121,6 +210,22 @@ describe("project-scoped attributed revision history", () => {
       .rejects.toMatchObject({ status: 404 });
   });
 
+  it("summarizes an actual row text edit using the old bounded excerpt", async () => {
+    const { service, owner } = await setup();
+    const initial = initialProject();
+    const original = narration();
+    initial.document.activeDraft.blocks = [original];
+    await service.createProject(owner, initial);
+    await service.putDocument(initial.projectId, owner, {
+      expectedRevision: 0, clientMutationId: randomUUID(),
+      document: { ...initial.document, activeDraft: { supportingItems: [], blocks: [
+        { ...original, text: "Hi", tokens: [{ ...original.tokens[0]!, value: "Hi", endOffset: 2 }], version: 2 },
+      ] } },
+    });
+    expect((await service.listDocumentRevisions(initial.projectId, owner, { limit: 1 })).revisions[0])
+      .toMatchObject({ changeSummary: "Edited “Hello”" });
+  });
+
   it("reports a saved move_rows edit even when the persisted order keys do not change", async () => {
     const { service, owner } = await setup();
     const initial = initialProject();
@@ -145,6 +250,8 @@ describe("project-scoped attributed revision history", () => {
     }));
     expect(diff.totalChanges).toBe(2);
     expect(diff.changes).toEqual(expected);
+    expect((await service.listDocumentRevisions(initial.projectId, owner, { limit: 1 })).revisions[0])
+      .toMatchObject({ changeSummary: "Reordered rows" });
     expect((await service.compareDocumentRevisions(initial.projectId, owner, 1, 0)).changes)
       .toEqual(expected);
   });

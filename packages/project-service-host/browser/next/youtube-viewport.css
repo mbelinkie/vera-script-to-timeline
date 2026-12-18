@@ -63,6 +63,9 @@
 .yt-viewport__handle[data-kind="frame"][data-state="selected"] { --yt-overlay: #f5c451; }
 .yt-viewport__outline { z-index: 1; border: 2px solid var(--yt-overlay); }
 .yt-viewport__outline[data-state="inactive"] { border-style: dashed; }
+/* Trim status survives selection (including selected inactive boxes). */
+.yt-viewport__outline[data-trim-status="clipped"] { border-style: dashed; }
+.yt-viewport__outline[data-trim-status="inactive"] { border-style: dotted; }
 .yt-viewport__outline[data-state="selected"] { z-index: 2; cursor: move; }
 .yt-viewport__badge {
   z-index: 3;
@@ -120,3 +123,5 @@
 .yt-viewport__button[aria-pressed="true"] { border-color: #eee; }
 .yt-viewport__button:focus-visible { outline: 2px solid #eee; outline-offset: 1px; }
 .yt-viewport__zoom { min-width: 38px; text-align: center; font-variant-numeric: tabular-nums; }
+
+.yt-viewport__draft { position: absolute; box-sizing: border-box; z-index: 6; border: 2px dashed #b78aff; pointer-events: none; }

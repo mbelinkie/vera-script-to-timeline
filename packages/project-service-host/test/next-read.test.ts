@@ -4,7 +4,7 @@ import { expect, it, vi } from "vitest";
 import { createProjectApiHandler } from "@vera/project-documents";
 import { extrasDocumentFor, harness } from "../../project-documents/test/helpers.js";
 import { createAppearanceSettings } from "../browser/next/highlight-appearance-settings.js";
-import { readProject, readProjectSession } from "../browser/next/read-project.js";
+import { readProject, readProjectSession, readScriptPresenceAccess } from "../browser/next/read-project.js";
 import { createAuthoringHandler } from "../src/authoring.js";
 import { accountFixture } from "./account-fixture.js";
 
@@ -56,6 +56,7 @@ it("loads only authorized saved metadata and narration through the real project 
     const verified = await readProjectSession(projectId, sessionProof, request, { includeHeaderContext: true });
     expect(verified.actorId).toBe(h.owner.principalId);
     expect(verified.savedProject).not.toHaveProperty("actorId");
+    expect(verified.accountAccess).toBeNull();
     expect(request.mock.calls.slice(-2).map(([path]) => path)).toEqual([
       "/authoring/projects/" + projectId + "/access", "/authoring/projects/" + projectId + "/members",
     ]);
@@ -126,8 +127,11 @@ it("uses the real account gateway with CSRF and viewer membership, not a local p
       "/authoring/projects/" + h.projectId + "/access",
     ]);
     const owner = accountRequest("owner");
-    expect((await readProject(h.projectId, "", owner, { includeHeaderContext: true })).headerContext)
-      .toEqual({ mode: "account", role: "producer", memberCount: 3 });
+    const verified = await readProjectSession(h.projectId, "", owner, { includeHeaderContext: true });
+    expect(verified.savedProject.headerContext).toEqual({ mode: "account", role: "producer", memberCount: 3 });
+    expect(verified.accountAccess).toMatchObject({ actorId: h.actors.owner!.principalId, role: "producer",
+      membershipVersion: expect.any(Number) as unknown });
+    expect(verified.savedProject).not.toHaveProperty("accountAccess");
     await expect(readProject(h.projectId, "0".repeat(64), accountRequest("outsider"))).rejects.toThrow();
     await expect(readProject(h.projectId, "0".repeat(64), accountRequest("missing"))).rejects.toThrow();
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
@@ -316,3 +320,120 @@ it("account settings PATCH is producer-only without a document lease, with CSRF 
     expect(documentWrite.status).toBe(403);
   } finally { await h.stop(); }
 }, 90_000);
+
+it("refreshes only the verified same-actor Script presence receipt", async () => {
+  const projectId = randomUUID(), actorId = randomUUID();
+  const controller = new AbortController();
+  const request = vi.fn<typeof fetch>((path) => Promise.resolve(Response.json(path === "/authoring/account"
+    ? { mode: "account", actorId, csrfToken: "fresh" }
+    : { actorId, role: "viewer", membershipVersion: 2 })));
+  expect(await readScriptPresenceAccess(projectId, actorId, request, controller.signal)).toEqual({
+    projectId, actorId, role: "viewer", membershipVersion: 2, csrfToken: "fresh",
+  });
+  expect(request.mock.calls.map(([path]) => path)).toEqual([
+    "/authoring/account", `/authoring/projects/${projectId}/access`,
+  ]);
+  for (const [index, [, init]] of request.mock.calls.entries()) {
+    expect(init).toMatchObject({ method: "GET", credentials: "same-origin", cache: "no-store", redirect: "error" });
+    const headers = new Headers(init?.headers);
+    expect(headers.get("X-VERA-Authoring")).toBe("1");
+    expect(headers.get("X-VERA-CSRF")).toBe(index === 0 ? null : "fresh");
+    expect(headers.get("X-VERA-Session")).toBeNull();
+    expect(init?.signal).toBeInstanceOf(AbortSignal);
+    expect(init?.signal?.aborted).toBe(false);
+  }
+  controller.abort();
+  expect(request.mock.calls.every(([, init]) => init?.signal?.aborted)).toBe(true);
+});
+
+it("does not refresh Script presence with invalid identifiers or an invalid account", async () => {
+  const projectId = randomUUID(), actorId = randomUUID();
+  const valid = { mode: "account", actorId, csrfToken: "fresh" };
+  const request = vi.fn<typeof fetch>();
+  expect(await readScriptPresenceAccess("invalid", actorId, request)).toBeNull();
+  expect(await readScriptPresenceAccess(projectId, "invalid", request)).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+  for (const response of [
+    Response.json(valid, { status: 401 }),
+    Response.json({ mode: "local" }, { status: 404 }),
+    Response.json({ ...valid, mode: "local" }),
+    Response.json({ ...valid, actorId: randomUUID() }),
+    Response.json({ ...valid, scriptPresence: false }),
+    Response.json({ ...valid, csrfToken: "" }),
+    Response.json({ ...valid, csrfToken: " " }),
+    Response.json({ ...valid, csrfToken: null }),
+    Response.json(null),
+  ]) {
+    request.mockReset().mockResolvedValueOnce(response);
+    expect(await readScriptPresenceAccess(projectId, actorId, request)).toBeNull();
+    expect(request.mock.calls.map(([path]) => path)).toEqual(["/authoring/account"]);
+  }
+});
+
+it("rejects denied or malformed Script presence membership receipts", async () => {
+  const projectId = randomUUID(), actorId = randomUUID();
+  const member = { actorId, role: "editor", membershipVersion: 2 };
+  for (const response of [
+    Response.json(member, { status: 403 }),
+    Response.json(member, { status: 409 }),
+    Response.json({ ...member, actorId: randomUUID() }),
+    Response.json({ ...member, role: "owner" }),
+    Response.json({ ...member, role: null }),
+    Response.json({ ...member, membershipVersion: 0 }),
+    Response.json({ ...member, membershipVersion: 1.5 }),
+    Response.json({ ...member, membershipVersion: Number.MAX_SAFE_INTEGER + 1 }),
+    Response.json({ ...member, membershipVersion: "2" }),
+    Response.json(null),
+  ]) {
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ mode: "account", actorId, csrfToken: "fresh" }))
+      .mockResolvedValueOnce(response);
+    expect(await readScriptPresenceAccess(projectId, actorId, request)).toBeNull();
+    expect(request).toHaveBeenCalledTimes(2);
+  }
+});
+
+it("aborts Script presence refresh before issuing any request", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  const request = vi.fn<typeof fetch>();
+  await expect(readScriptPresenceAccess(randomUUID(), randomUUID(), request, controller.signal))
+    .rejects.toMatchObject({ name: "AbortError" });
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("discards a late account response or late membership body after abort", async () => {
+  const projectId = randomUUID(), actorId = randomUUID();
+  for (const stage of ["account", "membership"] as const) {
+    const controller = new AbortController();
+    let release!: (value: Response) => void;
+    const delayed = new Promise<Response>(resolve => { release = resolve; });
+    const identity = Response.json({ mode: "account", actorId, csrfToken: "fresh" });
+    const member = Response.json({ actorId, role: "viewer", membershipVersion: 2 });
+    const request = vi.fn<typeof fetch>().mockImplementation(path => {
+      if (path === "/authoring/account") return stage === "account" ? delayed : Promise.resolve(identity);
+      return delayed;
+    });
+    const pending = readScriptPresenceAccess(projectId, actorId, request, controller.signal);
+    await expect.poll(() => request.mock.calls.length).toBe(stage === "account" ? 1 : 2);
+    controller.abort();
+    release(stage === "account" ? identity : member);
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(request).toHaveBeenCalledTimes(stage === "account" ? 1 : 2);
+  }
+
+  const controller = new AbortController();
+  let finishBody!: (value: unknown) => void;
+  const body = new Promise<unknown>(resolve => { finishBody = resolve; });
+  const json = vi.fn(() => body);
+  const access = new Response();
+  Object.defineProperty(access, "json", { value: json });
+  const request = vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ mode: "account", actorId, csrfToken: "fresh" }))
+    .mockResolvedValueOnce(access);
+  const pending = readScriptPresenceAccess(projectId, actorId, request, controller.signal);
+  await expect.poll(() => json.mock.calls.length).toBe(1);
+  controller.abort();
+  finishBody({ actorId, role: "viewer", membershipVersion: 2 });
+  await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+});

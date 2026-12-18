@@ -7,12 +7,34 @@ const revisionNumber = value => Number.isSafeInteger(value) && value >= 0;
 const matches = (pattern, value) => typeof value === "string" && pattern.test(value);
 const nonempty = value => typeof value === "string" && value.trim().length > 0;
 
+// Presentation values never replace the immutable actor/receipt fields.
+const presentationText = (value, max) => typeof value === "string" && value.trim() &&
+  value.length <= max && !/[\p{Cc}\p{Cf}]/u.test(value) ? value.trim() : undefined;
+const displayName = (value, actor) => {
+  const name = presentationText(value, 100);
+  return name && name !== actor && !/@|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/iu.test(name) ? name : undefined;
+};
+
 export function currentProjectId(saved) {
   const projectId = saved?.project?.projectId;
   const head = saved?.head;
   return matches(id, projectId) && head?.projectId === projectId &&
     head.document?.projectId === projectId && matches(id, head.document.id) && revisionNumber(head.revision) &&
     matches(digest, head.digest) ? projectId : null;
+}
+
+// Advance only from an acknowledged writer state, within the same mounted
+// project/document. Keep the previous basis immutable for in-flight operations.
+export function acknowledgedHistoryBasis(previous, state) {
+  const projectId = currentProjectId(previous);
+  if (!projectId) return null;
+  if (!state) return previous; // Verified read-only session.
+  const { revision, digest: headDigest, document } = state;
+  if (state.save !== "saved" || document?.projectId !== projectId ||
+      document.id !== previous.head.document.id || !revisionNumber(revision) ||
+      revision < previous.head.revision || !matches(digest, headDigest)) return null;
+  if (revision === previous.head.revision) return headDigest === previous.head.digest ? previous : null;
+  return Object.freeze({ ...previous, head: Object.freeze({ projectId, revision, digest: headDigest, document }) });
 }
 
 // Project the authorized saved revision page; never use design sample data.
@@ -44,7 +66,11 @@ export function projectHistoryPage(body, saved, beforeRevision = null) {
         origin.sourceDigest !== item.digest)) {
       return unavailable("Invalid restore attribution");
     }
+    const actorDisplayName = displayName(item.actorDisplayName, item.actorId);
+    const changeSummary = presentationText(item.changeSummary, 160);
     revisions.push({
+      ...(actorDisplayName ? { actorDisplayName } : {}),
+      ...(changeSummary ? { changeSummary } : {}),
       revision: item.revision, actorId: item.actorId, createdAt: item.createdAt,
       digest: item.digest, expectedRevision: item.expectedRevision, clientMutationId: item.clientMutationId,
       restoreOrigin: origin === null ? null : {
@@ -65,7 +91,7 @@ export function projectHistoryPage(body, saved, beforeRevision = null) {
 }
 
 // Checkpoint summaries omit projectId on each row; the page owns that identity.
-export function projectCheckpointPage(body, saved, revisions = [], beforeCheckpointId = null) {
+export function projectCheckpointPage(body, saved, revisions = [], beforeCheckpointId = null, priorCheckpoints = []) {
   const projectId = currentProjectId(saved);
   if (!projectId || body?.projectId !== projectId || !Array.isArray(body.checkpoints) ||
       body.checkpoints.length > pageSize ||
@@ -73,11 +99,17 @@ export function projectCheckpointPage(body, saved, revisions = [], beforeCheckpo
     return unavailable("Invalid checkpoint receipt");
   }
   const checkpoints = [];
-  if (beforeCheckpointId !== null && !matches(id, beforeCheckpointId)) return unavailable("Invalid checkpoint cursor");
-  let previous = beforeCheckpointId;
+  // The exclusive UUID cursor alone cannot express the chronological boundary.
+  // Continuations must carry the previously validated last row and seen IDs.
+  let previous = priorCheckpoints.at(-1) ?? null;
+  if (beforeCheckpointId !== null ? (!matches(id, beforeCheckpointId) ||
+      previous?.checkpointId !== beforeCheckpointId || previous.projectId !== projectId ||
+      previous.documentId !== saved.head.document.id || !Number.isFinite(Date.parse(previous.createdAt))) :
+      priorCheckpoints.length !== 0) return unavailable("Invalid checkpoint cursor");
+  const seen = new Set(priorCheckpoints.map(row => row.checkpointId));
   for (const item of body.checkpoints) {
     const known = revisions.find(row => row.revision === item?.sourceRevision);
-    if (!matches(id, item?.checkpointId) || (previous && item.checkpointId >= previous) ||
+    if (!matches(id, item?.checkpointId) || seen.has(item.checkpointId) ||
         item.documentId !== saved.head.document.id || !nonempty(item.name) ||
         !revisionNumber(item.sourceRevision) || item.sourceRevision > saved.head.revision ||
         !matches(digest, item.sourceDigest) || (known && known.digest !== item.sourceDigest) ||
@@ -88,7 +120,19 @@ export function projectCheckpointPage(body, saved, revisions = [], beforeCheckpo
           !nonempty(item.approval?.approvedAt) || !Number.isFinite(Date.parse(item.approval.approvedAt))))) {
       return unavailable("Invalid or inconsistent checkpoint");
     }
+    const time = Date.parse(item.createdAt);
+    if (previous) {
+      const boundary = Date.parse(previous.createdAt);
+      if (time > boundary || (time === boundary && item.checkpointId >= previous.checkpointId)) {
+        return unavailable("Invalid checkpoint order");
+      }
+    }
+    seen.add(item.checkpointId);
+    const createdByDisplayName = displayName(item.createdByDisplayName, item.createdBy);
+    const approvedByDisplayName = item.approval && displayName(item.approvedByDisplayName, item.approval.approvedBy);
     checkpoints.push({
+      ...(createdByDisplayName ? { createdByDisplayName } : {}),
+      ...(approvedByDisplayName ? { approvedByDisplayName } : {}),
       projectId, checkpointId: item.checkpointId, documentId: item.documentId,
       name: item.name, sourceRevision: item.sourceRevision, sourceDigest: item.sourceDigest,
       createdBy: item.createdBy, createdAt: item.createdAt,
@@ -96,11 +140,11 @@ export function projectCheckpointPage(body, saved, revisions = [], beforeCheckpo
         approvedBy: item.approval.approvedBy, approvedAt: item.approval.approvedAt,
       },
     });
-    previous = item.checkpointId;
+    previous = item;
   }
   if (beforeCheckpointId !== null && !checkpoints.length) return unavailable("Invalid empty continuation");
   if (body.nextBeforeCheckpointId !== null &&
-      (checkpoints.length !== pageSize || body.nextBeforeCheckpointId !== previous)) {
+      (checkpoints.length !== pageSize || body.nextBeforeCheckpointId !== previous?.checkpointId)) {
     return unavailable("Invalid checkpoint cursor");
   }
   return { status: "available", checkpoints, nextBeforeCheckpointId: body.nextBeforeCheckpointId };
@@ -152,7 +196,7 @@ export async function readHistory(saved, request, headers, signal, current = () 
     for (let i = 0; i < maxPages; i++) {
       const suffix = "/checkpoints?limit=" + pageSize +
         (nextBeforeCheckpointId === null ? "" : "&beforeCheckpointId=" + nextBeforeCheckpointId);
-      const page = projectCheckpointPage(await get(suffix), saved, revisions, nextBeforeCheckpointId);
+      const page = projectCheckpointPage(await get(suffix), saved, revisions, nextBeforeCheckpointId, checkpoints);
       if (page.status !== "available") return page;
       checkpoints.push(...page.checkpoints);
       nextBeforeCheckpointId = page.nextBeforeCheckpointId;
@@ -162,6 +206,40 @@ export async function readHistory(saved, request, headers, signal, current = () 
     return { status: "available", revisions, checkpoints, nextBeforeRevision, nextBeforeCheckpointId };
   } catch {
     return unavailable("History read failed");
+  }
+}
+
+// One explicit continuation, using only the last verified cursor and basis.
+export async function readHistoryContinuation(saved, result, kind, request, headers, signal, current = () => true) {
+  const active = () => current() && !signal.aborted;
+  const get = historyTransport(saved, request, headers, signal, current);
+  if (!get || !active() || result?.status !== "available") return unavailable("History session unavailable");
+  try {
+    if (kind === "revisions") {
+      const cursor = result.nextBeforeRevision;
+      if (!revisionNumber(cursor) || cursor === 0 || result.revisions.at(-1)?.revision !== cursor) return unavailable("Invalid history cursor");
+      const page = projectHistoryPage(await get("/history?limit=" + pageSize + "&beforeRevision=" + cursor), saved, cursor);
+      if (page.status !== "available") return page;
+      if (page.nextBeforeRevision === null && page.revisions.at(-1)?.revision !== 0) return unavailable("Incomplete history continuation");
+      const known = new Map(page.revisions.map(row => [row.revision, row.digest]));
+      if (result.checkpoints.some(row => known.has(row.sourceRevision) && known.get(row.sourceRevision) !== row.sourceDigest)) {
+        return unavailable("Checkpoint does not match saved revision");
+      }
+      if (!active()) return unavailable("Session changed");
+      return { ...result, revisions: [...result.revisions, ...page.revisions], nextBeforeRevision: page.nextBeforeRevision };
+    }
+    if (kind === "checkpoints") {
+      const cursor = result.nextBeforeCheckpointId;
+      if (!matches(id, cursor) || result.checkpoints.at(-1)?.checkpointId !== cursor) return unavailable("Invalid checkpoint cursor");
+      const page = projectCheckpointPage(await get("/checkpoints?limit=" + pageSize + "&beforeCheckpointId=" + cursor),
+        saved, result.revisions, cursor, result.checkpoints);
+      if (page.status !== "available") return page;
+      if (!active()) return unavailable("Session changed");
+      return { ...result, checkpoints: [...result.checkpoints, ...page.checkpoints], nextBeforeCheckpointId: page.nextBeforeCheckpointId };
+    }
+    return unavailable("Invalid history continuation");
+  } catch {
+    return unavailable("History continuation failed");
   }
 }
 
