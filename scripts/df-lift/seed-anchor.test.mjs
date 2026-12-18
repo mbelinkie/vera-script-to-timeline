@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { typedWords, wordRange } from "../seed-design-script.mjs";
+import { overlayLastToken, typedWords, wordRange } from "../seed-design-script.mjs";
 
 const row = (length) => ({ tokens: Array.from({ length }, (_, i) => ({ id: `w${i}` })) });
 
@@ -35,4 +35,14 @@ test("explicit inclusive zero is a valid single-word range", () => {
 
 test("without explicit or next cue, the last row token is included", () => {
   assert.deepEqual(wordRange(row(4), [{ level: 0 }], 0), { startTokenId: "w0", endTokenId: "w3" });
+});
+
+test("the c3 lower third ends on the design's inclusive outAt word, as r36 draws 2│ after “window.”", async () => {
+  const seed = JSON.parse(await readFile(new URL("../../design/fidelity/seed/harbor-lights.json", import.meta.url), "utf8"));
+  const entry = seed.script.rows.find((item) => item.id === "c3");
+  const visual = entry.visuals.find((item) => item.id === "c3ov");
+  assert.equal(visual.outAt, 4);
+  assert.equal(overlayLastToken(row(5), visual).id, "w4");
+  assert.equal(overlayLastToken(row(5), { overlay: true }).id, "w4");
+  assert.equal(overlayLastToken(row(3), visual).id, "w2");
 });

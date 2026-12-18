@@ -66,7 +66,7 @@ describe("checkpoint restore is a new, attributed and atomic document head", () 
     expect((await service.getDocumentRevision(project.projectId, owner, 2)).document.title).toBe("Latest draft");
     expect((await service.getCheckpoint(project.projectId, viewer, checkpointId)).approval)
       .toEqual({ approvedAt: approval.approvedAt, approvedBy: owner.principalId });
-    expect(await service.getSettings(project.projectId, owner)).toMatchObject({ settings, settingsRevision: 1 });
+    expect(await service.getSettings(project.projectId, owner)).toMatchObject({ settings: { ...settings, schemaVersion: "authoring-project-settings/v2" }, settingsRevision: 1 });
     expect(await service.getProject(project.projectId, owner)).toMatchObject({
       title: "Renamed project", projectVersion: 2,
     });

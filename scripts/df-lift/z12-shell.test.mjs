@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { createFooter, footerBindings, pictureChangeCount, spokenWordCount, transitionCount } from "../../packages/project-service-host/browser/next/footer.js";
 import { createPageScroller } from "../../packages/project-service-host/browser/next/page-scroller.js";
 import { createBodyRow } from "../../packages/project-service-host/browser/next/body-row.js";
+import shellRegion from "../../packages/project-service-host/browser/next/40-z12-shell.region.js";
 import { instantiate as instantiateFooter, variants as footerVariants } from "../../packages/project-service-host/browser/next/dfz-footer.generated.js";
 
 const narration = (tokens, extra = {}) => ({ type: "narration", state: "active", tokens, ...extra });
@@ -23,7 +24,7 @@ const receipt = (document) => ({ project: { projectId: "synthetic-project", titl
 const draftDom = {
   createTextNode: (text) => ({ text }),
   createElementNS: (namespace, tag) => ({
-    namespace, tag, attrs: {}, children: [],
+    namespace, tag, attrs: {}, children: [], style: {},
     setAttribute(key, value) { this.attrs[key] = value; },
     querySelector(selector) { return descendants(this).find((item) => selector === "[data-r34rt]" && item.attrs?.["data-r34rt"] !== undefined); },
     set id(value) { this.attrs.id = value; },
@@ -144,5 +145,90 @@ test("body row is the locked flex parent with an empty splitter and side panel s
     assert.equal(panel.attrs["data-cmt-sidebar"], "1");
     for (const item of [row, splitter, panel]) assert.deepEqual(item.children, []);
     assert.doesNotMatch(JSON.stringify([row, splitter, panel]), /Library|cmt-sidebar"[^,]*sidebar/);
+  }
+});
+
+test("text=small zooms only the document body in both lifted viewport variants", () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    for (const document of [savedDocument, emptyDocument]) {
+      for (const [query, expected] of [
+        [undefined, undefined], ["", undefined], ["text=normal", undefined],
+        ["text=Small", undefined], ["text=smaller", undefined], ["thumbs=0", undefined],
+        ["text=small", "0.8"], ["thumbs=0&text=small", "0.8"],
+      ]) {
+        const params = query === undefined ? undefined : new URLSearchParams(query);
+        const { root, rowMount } = createPageScroller(draftDom, viewport, receipt(document), params);
+        assert.equal(rowMount.style.zoom, expected, `${viewport}: ${query}`);
+        assert.equal(rowMount.attrs["data-df-variant"], viewport);
+        assert.deepEqual(descendants(root).filter(node => node.style.zoom !== undefined),
+          expected === undefined ? [] : [rowMount]);
+      }
+    }
+  }
+});
+
+test("shell region reapplies the query zoom while moving existing mounts on resize", () => {
+  // Model the DOM's move/replace semantics without making any paint claims.
+  const parents = new WeakMap();
+  const detach = node => {
+    const parent = parents.get(node);
+    if (parent) parent.children.splice(parent.children.indexOf(node), 1);
+    parents.delete(node);
+  };
+  const document = {
+    ...draftDom,
+    createElementNS(namespace, tag) {
+      const element = draftDom.createElementNS(namespace, tag);
+      return Object.assign(element, {
+        childNodes: element.children,
+        append(...nodes) {
+          for (const node of nodes) {
+            detach(node);
+            parents.set(node, this);
+            this.children.push(node);
+          }
+        },
+        remove() { detach(this); },
+        replaceWith(node) {
+          const parent = parents.get(this);
+          detach(node);
+          parent.children.splice(parent.children.indexOf(this), 1, node);
+          parents.set(node, parent);
+          parents.delete(this);
+        },
+      });
+    },
+  };
+  for (const [query, zoom] of [["text=small", "0.8"], ["thumbs=0", undefined], ["", undefined]]) {
+    const frame = document.createElementNS("", "div");
+    const script = document.createElementNS("", "div");
+    const library = document.createElementNS("", "div");
+    let viewport = "1280x800", resize;
+    const cleanup = [], slots = new Map();
+    shellRegion.mount({
+      document, frame, slots, params: new URLSearchParams(query), savedProject: receipt(savedDocument),
+      viewport: () => viewport, defer: fn => cleanup.push(fn), onResize: fn => { resize = fn; },
+    });
+    slots.get("rowMount").append(script);
+    slots.get("sidePanel").append(library);
+    for (const variant of ["1280x800", "1024x768", "1280x800"]) {
+      if (variant !== viewport) {
+        const previous = slots.get("rowMount");
+        viewport = variant;
+        resize();
+        assert.notEqual(slots.get("rowMount"), previous);
+        assert.deepEqual(previous.children, []);
+      }
+      const body = slots.get("rowMount");
+      assert.equal(body.attrs["data-df-variant"], viewport);
+      assert.equal(body.style.zoom, zoom);
+      assert.deepEqual(body.children, [script]);
+      assert.deepEqual(slots.get("sidePanel").children, [library]);
+      assert.deepEqual(descendants(frame).filter(node => node.style?.zoom !== undefined),
+        zoom === undefined ? [] : [body]);
+    }
+    for (const dispose of cleanup.reverse()) dispose();
+    assert.deepEqual(frame.children, []);
+    assert.equal(slots.size, 0);
   }
 });

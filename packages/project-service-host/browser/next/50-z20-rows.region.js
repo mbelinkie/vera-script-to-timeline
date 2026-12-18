@@ -9,6 +9,8 @@ export default {
     "z20-row.generated.css",
     "z20-rowstrip.generated.css",
     "z20-rowstrip-viewer.generated.css",
+    "z20-rowmarks.generated.css",
+    "z20-row-frame.css",
   ],
   mount(ctx) {
     const { root, dispose } = mountZ20(ctx.requireSlot("rowMount"), ctx.savedProject.head.document);

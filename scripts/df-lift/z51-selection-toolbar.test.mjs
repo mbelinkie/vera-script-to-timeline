@@ -1,0 +1,353 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { renderSelectionToolbar, selectionActions, selectionPosition, readSelection, snapSelection, mountSelectionToolbar } from "../../packages/project-service-host/browser/next/z51-selection-toolbar.js";
+
+import { captureSelection } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
+
+const row = { id: "r", type: "narration", state: "active", text: "one two one",
+  tokens: [{ value: "one", startOffset: 0, endOffset: 3 }, { value: "two", startOffset: 4, endOffset: 7 },
+    { value: "one", startOffset: 8, endOffset: 11 }] };
+const blocks = [{ ...row, id: "prev" }, { type: "section", id: "s" }, row, { ...row, id: "next" }];
+const options = { writable: true };
+const actions = (startOffset, endOffset, opts = options, list = blocks) =>
+  selectionActions(list, row.id, { startOffset, endOffset }, opts);
+const keys = items => items.map(item => [item.key, item.border]);
+
+test("middle, leading, trailing and whole-row actions follow r36 groups", () => {
+  assert.deepEqual(keys(actions(4, 7)), [["visual", "first"], ["comment", "next"], ["stash", "group"]]);
+  const start = actions(0, 7);
+  assert.deepEqual(keys(start), [["visual", "first"], ["comment", "next"], ["split", "group"], ["joinprev", "next"], ["stash", "group"]]);
+  assert.equal(start[3].label, "Join to previous row · section break");
+  assert.equal(start[3].sectionBreak, true);
+  assert.deepEqual(keys(actions(8, 11)), [["visual", "first"], ["comment", "next"], ["split", "group"], ["joinnext", "next"], ["stash", "group"]]);
+  assert.deepEqual(keys(actions(0, 11)), [["visual", "first"], ["comment", "next"], ["joinprev", "group"], ["joinnext", "next"], ["stash", "group"]]);
+  assert.deepEqual(keys(actions(0, 11, options, [row])), [["visual", "first"], ["comment", "next"], ["stash", "group"]]);
+});
+
+test("only the editable visual action is available; Viewer and read-only never get it", () => {
+  assert.deepEqual(actions(0, 11).filter(item => item.available).map(item => item.key), ["visual"]);
+  for (const opts of [{ viewer: true, writable: true }, { writable: false }]) {
+    assert.deepEqual(keys(actions(0, 11, opts)), [["comment", "next"]]);
+    assert.equal(actions(0, 11, opts)[0].available, false);
+  }
+  for (const invalid of [{ ...row, plainDirection: true }, { ...row, state: "excluded" }, { ...row, type: "direction" }]) {
+    assert.deepEqual(actions(0, 11, options, [invalid]), []);
+  }
+  assert.deepEqual(selectionActions(blocks, "missing", { startOffset: 0, endOffset: 3 }, options), []);
+});
+
+test("placement is relative to the scrolling page with r36's clamp", () => {
+  assert.deepEqual(selectionPosition({ left: 120.4, bottom: 210.5 }, { left: 40, top: 80 }, 34, 600), { left: 80, top: 171 });
+  assert.deepEqual(selectionPosition({ left: 900, bottom: 210 }, { left: 40, top: 80 }, 0, 500), { left: 170, top: 136 });
+  assert.equal(selectionPosition({ left: 0, bottom: 0 }, { left: 40, top: 80 }, 0, 500).left, 8);
+});
+
+class Node {
+  constructor(tag, text) { this.tag = tag; this.text = text; this.attrs = {}; this.nodes = []; }
+  setAttribute(key, value) { this.attrs[key] = value; }
+  append(...nodes) { this.nodes.push(...nodes); }
+  get textContent() { return this.text ?? this.nodes.map(n => n.textContent).join(""); }
+}
+const document = { createElementNS: (_, tag) => new Node(tag), createTextNode: text => new Node("#text", text) };
+
+test("lifted toolbar, dynamic labels and invalid status render at both viewports", () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const rendered = renderSelectionToolbar(document, viewport, { actions: actions(0, 11) });
+    assert.equal(rendered.attrs.role, "toolbar");
+    assert.equal(rendered.attrs["aria-label"], "Selected words");
+    const buttons = rendered.nodes[0].nodes;
+    assert.deepEqual(buttons.map(node => node.attrs["data-cmt-selbtn"]), ["visual", "comment", "joinprev", "joinnext", "stash"]);
+    assert.equal(buttons[0].attrs["data-z51-unwired"], undefined);
+    assert.ok(buttons.slice(1).every(node => node.attrs["data-z51-unwired"] === ""));
+    assert.equal(buttons[2].attrs["data-z51-section-break"], "");
+    assert.equal(buttons[2].textContent, "Join to previous row · section break");
+    const viewer = renderSelectionToolbar(document, viewport, { actions: actions(0, 11, { viewer: true }) });
+    assert.equal(viewer.nodes[0].nodes[0].textContent, "Add comment");
+    const invalid = renderSelectionToolbar(document, viewport, { bad: "Select words within one row" });
+    assert.equal(invalid.nodes[0].attrs.role, "status");
+    assert.equal(invalid.textContent, "Select words within one row");
+  }
+});
+
+test("collapsed selection does not create a toolbar", () => {
+  assert.equal(readSelection({}, { rangeCount: 0 }), null);
+  assert.equal(readSelection({}, { rangeCount: 1, isCollapsed: true }), null);
+});
+
+test("native range offsets count UTF-16 narration, not cap text, and reject cross-row ranges", () => {
+  const fragment = text => {
+    const node = { textContent: text + "⟦1⟧" };
+    node.querySelectorAll = () => [{ remove() { node.textContent = text; } }];
+    return node;
+  };
+  const rect = { left: 10, bottom: 20 };
+  const prose = { nodeType: 1, closest: () => prose, getAttribute: () => "r",
+    cloneNode: () => fragment("😀 one one"), ownerDocument: { createRange: () => {
+      let text = "";
+      return { selectNodeContents() {}, setEnd(node, at) { text = node.prefix + node.text.slice(0, at); },
+        cloneContents: () => fragment(text) };
+    } } };
+  const child = (prefix, text, parent = prose) => ({ nodeType: 3, parentElement: {
+    closest: selector => selector === "[data-prose]" ? parent : null,
+  }, prefix, text });
+  const start = child("😀 ", "one "), end = child("😀 one ", "one");
+  const range = { startContainer: start, startOffset: 1, endContainer: end, endOffset: 2, getBoundingClientRect: () => rect };
+  const selection = { rangeCount: 1, isCollapsed: false, getRangeAt: () => range };
+  const other = { ...prose };
+  const root = { contains: node => node === prose || node === other };
+  assert.deepEqual(readSelection(root, selection).target, {
+    rowId: "r", text: "😀 one one", selection: { start: 4, end: 9 },
+  });
+  assert.ok(Object.isFrozen(readSelection(root, selection).target.selection));
+  const collapsed = { ...selection, isCollapsed: true, getRangeAt: () => ({ ...range, endContainer: range.startContainer, endOffset: range.startOffset }) };
+  assert.equal(readSelection(root, collapsed), null);
+  assert.deepEqual(readSelection(root, collapsed, { caret: true }).target.selection, { start: 4, end: 4 });
+
+  range.endContainer = child("", "other", other);
+  assert.deepEqual(readSelection(root, selection), { bad: "Select words within one row", rect });
+  range.startContainer = range.endContainer = child("", "cap", null);
+  assert.equal(readSelection(root, selection), null);
+});
+
+test("native snap keeps reverse direction and skips decorated cap text", () => {
+  const text = (data, cap = false) => ({ length: data.length, parentElement: { closest: () => cap ? {} : null } });
+  const a = text("one "), cap = text("⟦1⟧", true), b = text("two one");
+  const nodes = [a, cap, b];
+  const prose = { ownerDocument: { createTreeWalker() {
+    let i = 0;
+    return { nextNode: () => nodes[i++] };
+  } } };
+  const range = { endContainer: b, endOffset: 2 };
+  const calls = [];
+  const selection = { anchorNode: b, anchorOffset: 2, getRangeAt: () => range,
+    setBaseAndExtent: (...args) => calls.push(args) };
+  snapSelection(prose, selection, { startOffset: 0, endOffset: 7 });
+  assert.deepEqual(calls, [[b, 3, a, 0]]);
+  selection.anchorNode = a;
+  snapSelection(prose, selection, { startOffset: 4, endOffset: 7 });
+  assert.deepEqual(calls[1], [b, 0, b, 3]);
+});
+
+test("verified account comment action is independent of local visual writer", () => {
+  for (const opts of [{commentable: true}, {viewer: true, commentable: true}]) {
+    assert.deepEqual(actions(8, 11, opts).filter(item => item.available).map(item => item.key), ["comment"]);
+  }
+  assert.equal(actions(8, 11, {writable:true})[1].available, false);
+});
+
+// A mounted toolbar with native-like focus transfer, including synchronous
+// focusout while removing a focused descendant (the lifecycle under test).
+function mountedToolbar({ pendingCapture } = {}) {
+  const listeners = new Map();
+  const dispatch = (name, event) => listeners.get(name)?.(event);
+  let removals = 0, leaves = 0, selections = 0;
+  const fragment = text => ({ textContent: text, querySelectorAll: () => [] });
+  const doc = {
+    addEventListener: (name, fn) => listeners.set(name, fn),
+    removeEventListener: name => listeners.delete(name),
+    createElementNS: (_, tag) => new MountedNode(tag),
+    createTextNode: text => new MountedNode("#text", text),
+    getSelection: () => selection,
+    createRange() {
+      let text = "";
+      return { selectNodeContents() {}, setEnd(node, at) { text = node.text.slice(0, at); },
+        cloneContents: () => fragment(text) };
+    },
+  };
+  class MountedNode extends Node {
+    constructor(tag, text) {
+      super(tag, text);
+      this.nodeType = tag === "#text" ? 3 : 1;
+      this.ownerDocument = doc;
+      this.style = {};
+      this.events = new Map();
+    }
+    append(...nodes) {
+      super.append(...nodes);
+      for (const node of nodes) node.parentElement = this;
+    }
+    contains(node) { return this === node || this.nodes.some(child => child.contains(node)); }
+    get isConnected() { return doc.body.contains(this); }
+    getAttribute(key) { return this.attrs[key] ?? null; }
+    closest(selector) {
+      const attributes = [...selector.matchAll(/\[([^=\]]+)(?:="([^"\]]+)")?\]/g)];
+      const matches = attributes.length > 0 && attributes.every(([, key, value]) => Object.hasOwn(this.attrs, key) && (value === undefined || this.attrs[key] === value));
+      return matches ? this : this.parentElement?.closest(selector) ?? null;
+    }
+    querySelector(selector) {
+      for (const child of this.nodes) {
+        if (Object.hasOwn(child.attrs, selector.slice(1, -1))) return child;
+        const found = child.querySelector(selector);
+        if (found) return found;
+      }
+      return null;
+    }
+    addEventListener(name, fn) { this.events.set(name, fn); }
+    removeEventListener(name) { this.events.delete(name); }
+    cloneNode() { return fragment(this.textContent); }
+    focus(options) {
+      this.focusOptions = options;
+      const previous = doc.activeElement;
+      doc.activeElement = this;
+      if (previous !== this) dispatch("focusout", { target: previous, relatedTarget: this });
+    }
+    remove() {
+      if (this.attrs["data-cmt-selbar"]) removals++;
+      if (this.contains(doc.activeElement)) {
+        const previous = doc.activeElement;
+        doc.activeElement = doc.body;
+        dispatch("focusout", { target: previous, relatedTarget: null });
+      }
+      if (this.parentElement) {
+        this.parentElement.nodes = this.parentElement.nodes.filter(node => node !== this);
+        this.parentElement = undefined;
+      }
+    }
+  }
+  doc.body = new MountedNode("body");
+  const scroller = new MountedNode("div"), root = new MountedNode("main"), prose = new MountedNode("div");
+  const outside = new MountedNode("button");
+  const menu = new MountedNode("div"), menuItem = new MountedNode("button");
+  menu.setAttribute("data-menu-pop", "1");
+  menu.setAttribute("data-df-lift", "z51-menu");
+  menu.append(menuItem);
+  doc.body.append(scroller, outside, menu);
+  scroller.append(root);
+  root.append(prose);
+  prose.setAttribute("data-prose", row.id);
+  prose.isContentEditable = true;
+  const text = new MountedNode("#text", row.text);
+  prose.append(text);
+  doc.activeElement = prose;
+  const range = { startContainer: text, endContainer: text, startOffset: 4, endOffset: 7,
+    getBoundingClientRect: () => ({ left: 10, bottom: 20 }) };
+  const selection = { rangeCount: 1, isCollapsed: false, getRangeAt: () => range,
+    removeAllRanges() { this.rangeCount = 0; this.isCollapsed = true; } };
+  Object.assign(scroller, { getBoundingClientRect: () => ({ left: 0, top: 0 }), scrollTop: 0, clientWidth: 800 });
+  const mountedRow = { ...row, version: 1, primaryVisualSequence: { version: 1 },
+    tokens: row.tokens.map((token, i) => ({ ...token, id: "t" + i })) };
+  const model = { projectId: "p", id: "doc", activeDraft: { blocks: [mountedRow] } };
+  const owner = mountSelectionToolbar({ root, scroller, viewport: () => "1280x800", model: () => model,
+    writable: true, viewer: false, capture: async target => {
+      if (pendingCapture) await pendingCapture;
+      return captureSelection(model, target);
+    }, onLeave: () => { leaves++; }, onSelection: () => { selections++; } });
+  const key = value => {
+    const event = { key: value, target: doc.activeElement, preventDefault() { this.prevented = true; },
+      stopPropagation() { this.stopped = true; } };
+    dispatch("keydown", event);
+    return event;
+  };
+  const bar = () => scroller.querySelector("[data-cmt-selbar]");
+  return { doc, owner, prose, outside, selection, scroller, bar, key, dispatch,
+    counts: () => ({ removals, leaves }), selectionCount: () => selections, menu, menuItem };
+}
+
+test("mounted Escape returns toolbar focus to the prose without reentrant leave", async () => {
+  const f = mountedToolbar();
+  try {
+    await f.owner.refresh(false);
+    const bar = f.bar();
+    assert.ok(bar);
+    assert.equal(f.key("Tab").prevented, true);
+    assert.equal(f.doc.activeElement.getAttribute("data-cmt-selbtn"), "visual");
+    assert.equal(f.key("Escape").prevented, true);
+    assert.equal(f.doc.activeElement, f.prose);
+    assert.equal(bar.isConnected, false);
+    assert.equal(f.selection.isCollapsed, true);
+    assert.deepEqual(f.counts(), { removals: 1, leaves: 0 });
+  } finally { f.owner.dispose(); }
+});
+
+test("scroll restores owned focus without scrolling back or clearing the range", async () => {
+  const f = mountedToolbar();
+  try {
+    await f.owner.refresh(false);
+    const bar = f.bar();
+    f.key("Tab");
+    f.scroller.scrollTop = 40;
+    f.scroller.events.get("scroll")();
+    assert.equal(bar.isConnected, false);
+    assert.equal(f.doc.activeElement, f.prose);
+    assert.deepEqual(f.prose.focusOptions, { preventScroll: true });
+    assert.equal(f.scroller.scrollTop, 40);
+    assert.equal(f.selection.isCollapsed, false);
+    assert.deepEqual(f.counts(), { removals: 1, leaves: 0 });
+    f.owner.close();
+    assert.deepEqual(f.counts(), { removals: 1, leaves: 0 });
+  } finally { f.owner.dispose(); }
+});
+
+test("focus moves within toolbar, then genuine leave closes once without stealing focus", async () => {
+  const f = mountedToolbar();
+  try {
+    await f.owner.refresh(false);
+    const bar = f.bar();
+    f.key("Tab");
+    bar.nodes[0].nodes[1].focus();
+    assert.equal(bar.isConnected, true);
+    f.outside.focus();
+    assert.equal(f.doc.activeElement, f.outside);
+    assert.equal(bar.isConnected, false);
+    assert.deepEqual(f.counts(), { removals: 1, leaves: 1 });
+  } finally { f.owner.dispose(); }
+});
+
+test("outside pointer and unowned scroll do not steal focus or double-call leave", async () => {
+  const f = mountedToolbar();
+  try {
+    await f.owner.refresh(false);
+    f.key("Tab");
+    f.dispatch("pointerdown", { target: f.outside });
+    f.outside.focus();
+    assert.equal(f.doc.activeElement, f.outside);
+    assert.deepEqual(f.counts(), { removals: 1, leaves: 1 });
+    await f.owner.refresh(false);
+    f.scroller.events.get("scroll")();
+    assert.equal(f.doc.activeElement, f.outside);
+    assert.deepEqual(f.counts(), { removals: 2, leaves: 1 });
+  } finally { f.owner.dispose(); }
+});
+
+test("scroll with detached prose leaves once rather than restoring invalid focus", async () => {
+  const f = mountedToolbar();
+  try {
+    await f.owner.refresh(false);
+    f.key("Tab");
+    f.prose.remove();
+    f.scroller.events.get("scroll")();
+    assert.equal(f.doc.activeElement, f.doc.body);
+    assert.deepEqual(f.counts(), { removals: 1, leaves: 1 });
+  } finally { f.owner.dispose(); }
+});
+
+test("close invalidates pending capture even before a toolbar exists", async () => {
+  let release;
+  const pendingCapture = new Promise(resolve => { release = resolve; });
+  const f = mountedToolbar({ pendingCapture });
+  try {
+    const refreshing = f.owner.refresh(false);
+    f.owner.close();
+    release();
+    await refreshing;
+    assert.equal(f.bar(), null);
+    assert.deepEqual(f.counts(), { removals: 0, leaves: 0 });
+  } finally { f.owner.dispose(); }
+});
+
+test("ordinary Z51 menu mouseup does not refresh a surviving prose selection", async () => {
+  const f = mountedToolbar();
+  try {
+    await f.owner.refresh(false);
+    f.owner.close(); // ordinary card menu opening closes the toolbar
+    assert.equal(f.selection.isCollapsed, false);
+    const before = f.selectionCount();
+    f.dispatch("mouseup", { target: f.menuItem });
+    assert.equal(f.selectionCount(), before, "must not call the owner that closes ordinary menus");
+    f.menu.setAttribute("data-df-lift", "unrelated-menu");
+    f.dispatch("mouseup", { target: f.menuItem });
+    assert.equal(f.selectionCount(), before + 1, "unrelated popup is not excluded");
+    f.dispatch("mouseup", { target: f.outside });
+    assert.equal(f.selectionCount(), before + 2, "ordinary outside selection refresh remains enabled");
+  } finally { f.owner.dispose(); }
+});

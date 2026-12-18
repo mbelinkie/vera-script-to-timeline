@@ -1,10 +1,13 @@
-/* global document */
+/* global document, getComputedStyle */
+import { URL } from "node:url";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 import { stateHook } from "./z41-library-footage.measure-state.mjs";
 
 const selector = "[data-z41-card]";
+// The logged note is the card title (DF-41), as r36's f.title.
+const title = clip => clip.notes?.trim() || clip.video.title.trim();
 function expectedUsage(saved) {
   return JSON.parse(execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
     import { readFileSync } from "node:fs";
@@ -17,16 +20,154 @@ async function assertCards(next, viewport, expected) {
     id: node.getAttribute("data-z41-card"), projectId: node.getAttribute("data-z41-project"),
     version: Number(node.getAttribute("data-z41-version")),
     title: node.querySelector("[data-ftitle]").textContent.trim(),
+    labels: [...node.querySelectorAll("[data-flabfilter]")].map(l => l.textContent.trim()),
     transcript: node.querySelector("[data-ftr]").textContent.trim(),
     start: Number(node.getAttribute("data-z41-start-ms")), end: Number(node.getAttribute("data-z41-end-ms")),
     scriptCount: Number(node.getAttribute("data-z41-script-count")), stashCount: Number(node.getAttribute("data-z41-stash-count")),
     variant: node.getAttribute("data-df-variant"), media: node.getAttribute("data-z41-media"),
     owner: node.parentElement.getAttribute("aria-label"),
-    inert: [...node.querySelectorAll("button")].every(b => b.disabled && b.getAttribute("aria-disabled") === "true"),
-    unsafe: !!node.querySelector("img, video, audio, a[href], iframe, [draggable=true], [data-flab], mark"),
+    // Preview and the single-use jump are wired; nested actions stay inert.
+    inert: [...node.querySelectorAll("button")].every(b => !b.disabled &&
+      b.hasAttribute("data-z41-unwired") !== ((node.hasAttribute("data-z55-preview") &&
+        (b.hasAttribute("data-fthumb") || b.hasAttribute("data-ftitle"))) ||
+        (b.hasAttribute("data-fpill") && node.getAttribute("data-z41-script-count") === "1"))),
+    unsafe: !!node.querySelector("img, video, audio, a[href], iframe, [draggable=true]") ||
+      node.querySelector("[data-ftrmark]").textContent !== "",
   })));
   assert.deepEqual(actual, expected.map(card => ({ ...card, variant: viewport, media: "unavailable",
     owner: "Project footage", inert: true, unsafe: false })));
+}
+const cardSelector = id => selector + '[data-z41-card="' + id + '"]';
+const unavailable = '"Not available yet"';
+const controlStyle = locator => locator.evaluate(node => {
+  const style = getComputedStyle(node);
+  return { active: document.activeElement === node, keyboard: node.matches(":focus-visible"),
+    ring: style.outlineStyle, width: style.outlineWidth, color: style.outlineColor,
+    note: getComputedStyle(node, "::after").content, height: node.getBoundingClientRect().height };
+});
+async function assertRest(next) {
+  const resting = await next.locator(selector + " button").evaluateAll(nodes => nodes.map(node => ({
+    name: node.getAttribute("aria-label"), focus: node.matches(":focus-visible"),
+    ring: getComputedStyle(node).outlineStyle, note: getComputedStyle(node, "::after").content,
+    hiddenPlace: !node.hasAttribute("data-fplace") || node.getBoundingClientRect().height <= 1,
+  })));
+  assert.ok(resting.length);
+  for (const control of resting) {
+    assert.equal(control.focus, false, control.name);
+    assert.equal(control.ring, "none", control.name);
+    assert.equal(control.note, "none", control.name);
+    assert.ok(control.hiddenPlace, control.name + " is hidden at rest");
+  }
+}
+async function assertKeyboard(control) {
+  const style = await controlStyle(control);
+  assert.ok(style.active && style.keyboard, "real keyboard focus: " + await control.getAttribute("aria-label"));
+  assert.equal(style.ring, "solid");
+  assert.equal(style.width, "2px");
+  assert.equal(style.color, "rgb(196, 155, 80)");
+  const unwired = await control.getAttribute("data-z41-unwired") !== null;
+  assert.equal(style.note, unwired ? unavailable : "none");
+  if (await control.getAttribute("data-fplace") !== null) assert.equal(style.height, 24, "Place revealed on focus");
+  return unwired;
+}
+async function exerciseKeyboard(next, card, expected) {
+  const thumb = card.locator("[data-fthumb]");
+  assert.equal(await thumb.getAttribute("tabindex"), "-1");
+  await thumb.hover();
+  const preview = await card.getAttribute("data-z55-preview") !== null;
+  assert.equal((await controlStyle(thumb)).note, preview ? "none" : unavailable);
+  // Z55 owns playback activation. Establish the same pointer focus starting
+  // position here without starting a media request in the card-only test.
+  if (preview) {
+    // Pointer-down establishes native pointer focus; release outside the card
+    // to leave activation to the dedicated Z55 playback test.
+    await next.mouse.down();
+    await next.mouse.move(0, 0);
+    await next.mouse.up();
+  } else await thumb.click();
+  await next.mouse.move(0, 0);
+  const pointer = await controlStyle(thumb);
+  assert.equal(pointer.keyboard, false);
+  assert.equal(pointer.ring, "none");
+  assert.equal(pointer.note, "none");
+  // The pointer establishes a starting position; all subsequent focus is native Tab.
+  const controls = [card.locator("[data-ftitle]")];
+  for (let i = 0; i < expected.labels.length; i++) {
+    controls.push(card.locator("[data-flabfilter]").nth(i), card.locator("[data-flabrm]").nth(i));
+  }
+  controls.push(card.locator("[data-flabadd]"));
+  if (expected.scriptCount) controls.push(card.locator("[data-fpill]"));
+  controls.push(card.locator("[data-fplace]"));
+  for (const control of controls) {
+    await next.keyboard.press("Tab");
+    if (await assertKeyboard(control)) {
+      // Trusted keyboard activation, not a dispatched synthetic keydown.
+      for (const key of ["Enter", "Space"]) {
+        await next.keyboard.press(key);
+        await assertKeyboard(control);
+      }
+    }
+  }
+  for (const control of controls.slice(0, -1).reverse()) {
+    await next.keyboard.press("Shift+Tab");
+    await assertKeyboard(control);
+  }
+  await next.evaluate(() => document.activeElement?.blur());
+  await assertRest(next);
+}
+async function exerciseJump(next, expected, usage) {
+  // A single saved use may be audio or a hidden attachment. Require a real
+  // rendered Z31 occurrence, and verify its row and placement against the receipt.
+  let destination;
+  for (const clip of expected.filter(c => c.scriptCount === 1)) {
+    const use = usage.find(u => u.clipId === clip.id && u.researchProjectId === clip.projectId)?.scriptUses[0];
+    if (!use) continue;
+    const target = next.locator('[data-z31-footage][data-z31-clip="' + clip.id + '"]');
+    if (await target.count() === 1 &&
+        await target.getAttribute("data-z31-row") === use.rowId &&
+        await target.getAttribute("data-z31-placement") === use.placementId) {
+      destination = { clip, use, target };
+      break;
+    }
+  }
+  assert.ok(destination, "seed must contain a reachable once-used Z31 clip");
+  const { clip, use, target } = destination;
+  const pill = next.locator(cardSelector(clip.id) + " [data-fpill]");
+  await pill.scrollIntoViewIfNeeded();
+  const start = await target.evaluate(node => {
+    const pane = node.closest("[data-scroller]");
+    const max = pane.scrollHeight - pane.clientHeight;
+    const ideal = Math.min(max, Math.max(0, pane.scrollTop +
+      node.getBoundingClientRect().top - pane.getBoundingClientRect().top - 90));
+    pane.scrollTop = ideal > max / 2 ? 0 : max;
+    return pane.scrollTop;
+  });
+  await next.evaluate(() => {
+    globalThis.__z41JumpEvents = [];
+    document.addEventListener("vera:footage-jump", event => globalThis.__z41JumpEvents.push(event.detail), { once: true });
+  });
+  await pill.click();
+  assert.deepEqual(await next.evaluate(() => {
+    const seen = globalThis.__z41JumpEvents;
+    delete globalThis.__z41JumpEvents;
+    return seen;
+  }), [{ clipId: clip.id, index: 0 }]);
+  await next.waitForFunction(id => {
+    const card = document.querySelector('[data-z31-footage][data-z31-clip="' + id + '"]');
+    return card?.getAnimations().length === 1;
+  }, clip.id);
+  const landing = await target.evaluate(node => {
+    const pane = node.closest("[data-scroller]");
+    const card = node.getBoundingClientRect(), bounds = pane.getBoundingClientRect();
+    return { top: pane.scrollTop, max: pane.scrollHeight - pane.clientHeight,
+      offset: card.top - bounds.top, visible: card.bottom > bounds.top && card.top < bounds.bottom };
+  });
+  assert.notEqual(landing.top, start, "real jump moves the script pane");
+  assert.ok(landing.visible && (Math.abs(landing.offset - 90) < 1 ||
+    (landing.top <= 1 && landing.offset <= 90) ||
+    (landing.top >= landing.max - 1 && landing.offset >= 90)), JSON.stringify(landing));
+  console.log("Z41 live jump destination:", JSON.stringify({ clipId: clip.id, ...use, landing }));
+  await target.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
 }
 export default {
   id: "z41-library-footage",
@@ -34,12 +175,11 @@ export default {
     assert.ok(report.research?.projectId);
     const usage = expectedUsage(saved);
     const regions = inputs.regions.regions.filter(stateHook.matches);
-    assert.equal(regions.length, 9);
-    assert.ok(regions.every(r => r.status === "pending"));
+    assert.equal(regions.filter(r => r.id.startsWith("s03.dfz-z41-footage-")).length, 9);
     return { usage, regions, projectId: report.research.projectId,
       identities: Object.values(report.research.clips).map(c => c.id) };
   },
-  async afterLoad({ next, receipt, saved, responses, requests, origin, projectId, viewport }, state) {
+  async afterLoad({ next, receipt, saved, responses, requests, frames, origin, projectId, viewport }, state) {
     const base = origin + "/authoring/research/" + projectId + "/projects";
     const projectResponse = responses.find(r => r.url === base && r.status === 200);
     assert.ok(projectResponse, "authorized Research project list");
@@ -50,30 +190,66 @@ export default {
     const { clips } = await listResponse.response.json();
     assert.deepEqual(new Set(clips.map(c => c.id)), new Set(state.identities));
     const ordered = [...clips].sort((a,b) => (Date.parse(b.createdAt ?? "") || 0) - (Date.parse(a.createdAt ?? "") || 0) ||
-      a.video.title.localeCompare(b.video.title, undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id));
+      title(a).localeCompare(title(b), undefined, { sensitivity: "base" }) || a.id.localeCompare(b.id));
     const expected = ordered.map(c => {
       assert.equal(c.projectId, state.projectId);
       const usage = state.usage.find(u => u.clipId === c.id && u.researchProjectId === c.projectId);
       return { id: c.id, projectId: c.projectId, version: c.version,
-        title: c.video.title.trim(), transcript: (c.englishText || c.selection.text).trim(),
+        title: title(c), labels: c.tags ?? [], transcript: (c.englishText || c.selection.text).trim(),
         start: c.selection.exportStartMs, end: c.selection.exportEndMs,
         scriptCount: usage?.scriptCount ?? 0, stashCount: usage?.stashCount ?? 0 };
     });
     assert.ok(expected.some(c => c.scriptCount === 0 && c.stashCount === 0), "unplaced catalog clip");
     assert.ok(expected.some(c => c.scriptCount > 1), "multiple saved uses");
+    assert.ok(expected.some(c => c.labels.length > 1), "several labels");
     await assertCards(next, viewport, expected);
-    const before = requests.length, url = next.url();
-    await next.locator(selector + " button").evaluateAll(nodes => nodes.forEach(node => {
-      node.click();
-      node.dispatchEvent(new node.ownerDocument.defaultView.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-    }));
+    const before = requests.length, framesBefore = frames.length, url = next.url();
+    const cards = next.locator(selector);
+    // Restore native scroll positions before the shared frame/region captures.
+    const scrollOwners = await cards.first().evaluateHandle(node => {
+      const owners = [document.querySelector("#next-page-scroller")];
+      for (let parent = node.parentElement; parent; parent = parent.parentElement) owners.push(parent);
+      return [...new Set(owners.filter(Boolean))].map(owner => ({ owner, top: owner.scrollTop, left: owner.scrollLeft }));
+    });
+    await next.mouse.move(0, 0);
+    await next.evaluate(() => document.activeElement?.blur());
+    try {
+      await assertRest(next);
+      const labelled = expected.find(c => c.labels.length > 1);
+      const repeated = expected.find(c => c.scriptCount > 1);
+      const once = expected.find(c => c.scriptCount === 1);
+      assert.ok(once, "one saved use");
+      for (const clip of new Set([labelled, repeated, once])) {
+        await exerciseKeyboard(next, next.locator(cardSelector(clip.id)), clip);
+      }
+      // Preserve coverage of every unwired control, including other variants.
+      await cards.locator("button[data-z41-unwired]").evaluateAll(nodes => nodes.forEach(node => {
+        node.click();
+        node.dispatchEvent(new node.ownerDocument.defaultView.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      }));
+      await exerciseJump(next, expected, state.usage);
+    } finally {
+      await next.mouse.move(0, 0);
+      await next.evaluate(() => document.activeElement?.blur());
+      await scrollOwners.evaluate(owners => {
+        for (const { owner, top, left } of owners) { owner.scrollTop = top; owner.scrollLeft = left; }
+      });
+      await scrollOwners.dispose();
+    }
+    await assertRest(next);
+    await assertCards(next, viewport, expected);
     assert.equal(next.url(), url);
-    assert.equal(requests.length, before);
+    assert.equal(requests.length, before, "keyboard, pointer and jump make no requests");
+    assert.equal(frames.length, framesBefore, "no new frame reads");
     assert.deepEqual(receipt.head, saved);
+    assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
     assert.ok(requests.every(r => r.method === "GET" && new URL(r.url).origin === origin));
     state.expected = expected;
   },
   async resized({ next, viewport }, state) {
+    // setViewportSize can resolve before the matchMedia change dispatch. Wait
+    // for the actual new card mount, then verify the entire catalog as before.
+    await next.locator(selector + '[data-df-variant="' + viewport + '"]').first().waitFor({ state: "attached" });
     await assertCards(next, viewport, state.expected);
   },
   async empty({ next, emptySaved }) {

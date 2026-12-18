@@ -17,6 +17,8 @@ import type { QaPgPool } from "../src/pg-pool.js";
 import type { AccountMode } from "../src/account-session.js";
 import type { AuthoringResearchCatalog } from "../src/authoring.js";
 import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
+import type { PageAuthoringInfrastructure } from "../src/page-authoring.js";
+import type { ProblemReportConfig } from "../src/problem-reports.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
 /** Only the disposable runtime proof uses the legacy QA authoring mount. */
@@ -27,7 +29,8 @@ interface QaAuthoringFixture {
 
 /** Synthetic credentials never accepted outside this disposable harness. */
 export async function accountFixture(unconfigured = false, collaborationMaterializeDelayMs?: number,
-  researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture) {
+  researchChoiceReadPort?: ResearchAuthorizedReadPort, qaAuthoring?: QaAuthoringFixture,
+  problemReports?: ProblemReportConfig, pageAuthoring?: PageAuthoringInfrastructure, countdownRoot?: string) {
   const db = new PGlite(); await db.waitReady;
   let previous = Promise.resolve();
   const pool: QaPgPool = { connect: async () => {
@@ -88,6 +91,9 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
       ...(researchMedia && { researchMedia }),
       ...(collaborationMaterializeDelayMs !== undefined && { collaborationMaterializeDelayMs }),
       ...(researchChoiceReadPort && { researchChoiceReadPort }),
+      ...(problemReports && { problemReports }),
+      ...(pageAuthoring && { pageAuthoring }),
+      ...(countdownRoot && { countdownRoot }),
       // The fixture owns the disposable DB; stopping a host must not destroy it.
       createPool: () => ({ ...pool, close: () => Promise.resolve() }), migrate: async () => {
       if (!migrate) return [];
@@ -127,4 +133,15 @@ export async function accountFixture(unconfigured = false, collaborationMaterial
     finally { try { await pool.close(); } finally { await rm(directory, { recursive: true, force: true }); } }
     throw error;
   }
+}
+
+// A presence handshake issues an ephemeral ticket without changing the saved script.
+export function isPresenceTicket(request: import("playwright").Request,
+  h: Awaited<ReturnType<typeof accountFixture>>, actor: "owner" | "viewer") {
+  if (request.method() !== "POST" ||
+      request.url() !== h.origin + "/authoring/projects/" + h.projectId + "/collaboration-ticket") return false;
+  const body: unknown = request.postDataJSON();
+  return !!body && typeof body === "object" && "actorId" in body && "membershipVersion" in body &&
+    body.actorId === h.actors[actor]!.principalId && body.membershipVersion === 1 &&
+    Object.keys(body).length === 2;
 }

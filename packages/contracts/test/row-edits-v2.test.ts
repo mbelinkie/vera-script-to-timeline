@@ -282,6 +282,29 @@ describe("#677 ordinary row transitions", () => {
     const replace = (transitionId: string) => ({ transitionId, kind: "replace" as const, menuId: wipe,
       settings: { durationFrames: 24, alignment: "center" as const, angle: 180 } });
 
+    it("#617 preserves the Music pin across a keep, reorder and explicitly selected Cut", () => {
+      const original = fixture();
+      const session = createRowEditSessionV2(original);
+      const kept = session.apply(removal(original));
+      expect(kept.ok, JSON.stringify(kept.diagnostics)).toBe(true);
+      expect(kept.document.rowAudioSpans).toEqual(original.rowAudioSpans);
+      expect(kept.document.rowTransitions).toEqual(original.rowTransitions);
+      const restored = session.undo().document;
+      const reordered = session.apply({ kind: "set_transition_menu", expectedMenu: [cross, wipe], menu: [wipe, cross], removals: [] });
+      expect(reordered.ok).toBe(true);
+      const stale = removal(restored, [{ kind: "cut", transitionId: original.rowTransitions![0]!.id }]);
+      const depth = session.undoDepth;
+      expect(session.apply(stale).ok).toBe(false);
+      expect(session.undoDepth).toBe(depth);
+      expect(session.document).toEqual(reordered.document);
+      const cut = session.apply({ ...stale, expectedMenu: [wipe, cross] });
+      expect(cut.ok, JSON.stringify(cut.diagnostics)).toBe(true);
+      expect(cut.document.rowTransitions).toEqual([original.rowTransitions![1]]);
+      expect(cut.document.rowAudioSpans).toEqual(original.rowAudioSpans);
+      expect(cut.document.activeDraft).toEqual(original.activeDraft);
+      expect(session.undo().document.scriptSettings?.transitionMenu).toEqual([wipe, cross]);
+    });
+
     it("reorders without geometry, keeps historical occurrences and records one Undo for each action", () => {
       const original = fixture();
       const session = createRowEditSessionV2(original);
@@ -2882,5 +2905,33 @@ describe("#802 saved non-Music audio edits", () => {
     expect(session.undo().ok).toBe(true);
     expect(session.document.rowAudioSpans).toEqual(initial.rowAudioSpans);
     expect(session.document.activeDraft).toEqual(initial.activeDraft);
+  });
+});
+
+describe("YouTube presentation copy lifecycle", () => {
+  it("rekeys only owned presentation entities while retaining source pins and word identities", async () => {
+    const { researchStashFixture, researchId } = await import("./issue-367-fixture.js");
+    const { copyStashNoteAsSpokenV2 } = await import("../src/authoring-v2-stash-checklist.js");
+    const { note, clip } = researchStashFixture();
+    const word = { ref: { transcriptVersionId: "transcript", trackId: researchId(710005), trackVersion: 4,
+      tokenId: note.tokens[0]!.id }, text: "Look", ordinal: 0 };
+    clip.payload.youtubePresentation = {
+      enabled: false, capture: { captureId: researchId(971001), revisionId: researchId(971002), rasterDigest: "sha256:" + "a".repeat(64) },
+      template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: "sha256:" + "a".repeat(64) },
+      frames: [{ id: researchId(971003), first: word, last: word, crop: { x: 0, y: 0, width: 640 }, outgoing: "cut" }],
+      groups: [{ id: researchId(971004), on: word, fadeInSeconds: .3, fadeOutSeconds: .3,
+        boxes: [{ id: researchId(971005), x: 0, y: 0, width: 20, height: 30 }] }],
+    };
+    const old = structuredClone(clip.payload.youtubePresentation);
+    const copied = copyStashNoteAsSpokenV2(note, "presentation-copy");
+    const state = copied.attachedFootage!.clip.payload.youtubePresentation!;
+    expect(state.frames[0]!.id).not.toBe(old.frames[0]!.id);
+    expect(state.groups[0]!.id).not.toBe(old.groups[0]!.id);
+    expect(state.groups[0]!.boxes[0].id).not.toBe(old.groups[0]!.boxes[0].id);
+    expect(state.frames[0]!.first).toEqual(word);
+    expect(state.capture).toEqual(old.capture);
+    expect(state.template).toEqual(old.template);
+    state.frames[0]!.crop.x = 90;
+    expect(clip.payload.youtubePresentation).toEqual(old);
   });
 });

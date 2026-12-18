@@ -1,4 +1,5 @@
-import type { ScriptDocumentV2, AuthoringProjectSettingsV1 } from "@vera/contracts/v2";
+import { parsePageCompare, parsePageOperation, parsePageCapture, type PageAuthoringService } from "./page-authoring.js";
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import {
   ProjectAuthError,
   type ProjectAuthorizationService,
@@ -8,6 +9,8 @@ import {
 import {
   ProjectDocumentError,
   ProjectDocumentInputError,
+  type ProjectSettings,
+  requireSettingKey,
   requireHistoryLimit,
   requireObject,
   requireRevision,
@@ -20,8 +23,10 @@ import { parseSecondaryTimingOperation, parseSecondaryTimingPreview,
   type SecondaryTimingReadService } from "./secondary-timing.js";
 import type { SubtitleCopyService } from "./subtitle-copy.js";
 
-/** Max request bytes, including a full typed ScriptDocumentV2. */
+/** Default bound for non-script-save requests. */
 export const MAX_PROJECT_API_BODY_BYTES = 512 * 1024;
+/** Full 8 MiB stored document, room for a document-sized edit, and envelope. */
+export const MAX_SCRIPT_SAVE_BODY_BYTES = 16 * 1024 * 1024 + 64 * 1024;
 export const PROJECT_COMMENTS_PATH = /^\/v1\/projects\/([^/]+)\/comments(?:\/(operations|mention-targets))?$/u;
 const headers = {
   "Cache-Control": "no-store",
@@ -72,12 +77,12 @@ function numericParam(value: string): number {
   return requireRevision(Number(value));
 }
 
-async function jsonBody(request: Request): Promise<Record<string, unknown>> {
+async function jsonBody(request: Request, maxBytes = MAX_PROJECT_API_BODY_BYTES): Promise<Record<string, unknown>> {
   if (!/^application\/json(?:\s*;|\s*$)/iu.test(request.headers.get("content-type") ?? "")) {
     throw new ProjectDocumentInputError("Content-Type must be application/json.");
   }
   const length = request.headers.get("content-length");
-  if (length !== null && Number(length) > MAX_PROJECT_API_BODY_BYTES) {
+  if (length !== null && Number(length) > maxBytes) {
     throw new ProjectDocumentInputError("Request body is too large.");
   }
   const reader = request.body?.getReader();
@@ -89,7 +94,7 @@ async function jsonBody(request: Request): Promise<Record<string, unknown>> {
       const next = await reader.read();
       if (next.done) break;
       count += next.value.byteLength;
-      if (count > MAX_PROJECT_API_BODY_BYTES) {
+      if (count > maxBytes) {
         await reader.cancel().catch(() => undefined);
         throw new ProjectDocumentInputError("Request body is too large.");
       }
@@ -123,11 +128,14 @@ export interface ProjectApiDependencies {
   comments?: ProjectCommentService;
   /** Independent, per-principal Research authorization; absent on unmounted hosts. */
   researchChoices?: ResearchChoiceReadService;
+  pageAuthoring?: PageAuthoringService;
   /** Unmounted unless host injects a verified artifact/time-evidence reader. */
   secondaryTiming?: SecondaryTimingReadService;
   /** Source-pinned, occurrence-owned copy service; absent hosts cannot derive. */
   subtitleCopies?: SubtitleCopyService;
   savedHeadGuard?: SavedHeadGuard;
+  /** Hosts with collaboration must protect unscoped restores in the same transaction. */
+  noLiveRestoreGuard?: (db: Parameters<SavedHeadGuard>[0], projectId: string) => Promise<void>;
 }
 
 function savedHeadCheck(
@@ -188,6 +196,19 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           return response(200, { actorId, role, membershipVersion });
         }
         return response(404, { error: "not_found" });
+      }
+      const page = /^\/v1\/projects\/([^/]+)\/document\/page-authoring\/(compare|operations|acquire|job|preview)$/u.exec(path);
+      if (page) {
+        if (request.method !== "POST") return response(404, { error: "not_found" });
+        queryFields(url, []);
+        if (!deps.pageAuthoring) throw new ProjectDocumentError("service_unavailable", 503);
+        const projectId = requireUuid(page[1]);
+        const body = await jsonBody(request);
+        const lease = request.headers.get("x-vera-write-session");
+        if (lease) body.writeSessionId = requireUuid(lease);
+        if (page[2] === "compare") return response(200, await deps.pageAuthoring.compare(projectId, principal, parsePageCompare(body)));
+        if (page[2] === "operations") return response(200, await deps.pageAuthoring.apply(projectId, principal, parsePageOperation(body)));
+        return response(200, await deps.pageAuthoring.capture(projectId, principal, parsePageCapture(body, page[2]!)));
       }
       const secondaryTiming = /^\/v1\/projects\/([^/]+)\/document\/secondary-timing(?:\/(preview|operations))?$/u.exec(path);
       if (secondaryTiming) {
@@ -377,7 +398,12 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
               expectedRevision: data.expectedRevision as number,
               clientMutationId: data.clientMutationId as string,
               ...(Object.hasOwn(data, "writeSessionId") ? { writeSessionId: data.writeSessionId as string } : {}),
-            }, savedHeadCheck(deps.savedHeadGuard, id, data.expectedRevision as number, data.liveHead)));
+            }, data.liveHead === undefined && (deps.noLiveRestoreGuard || deps.savedHeadGuard)
+              ? async (db) => {
+                if (!deps.noLiveRestoreGuard) throw new ProjectDocumentError("service_unavailable", 503, { liveHead: "unavailable" });
+                await deps.noLiveRestoreGuard(db, id);
+              }
+              : savedHeadCheck(deps.savedHeadGuard, id, data.expectedRevision as number, data.liveHead)));
           }
         }
         return response(404, { error: "not_found" });
@@ -422,7 +448,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           projectId: body.projectId as string,
           title: body.title as string,
           document: body.document as ScriptDocumentV2,
-          ...(Object.hasOwn(body, "settings") ? { settings: body.settings as AuthoringProjectSettingsV1 } : {}),
+          ...(Object.hasOwn(body, "settings") ? { settings: body.settings as ProjectSettings } : {}),
         });
         return response(result.duplicateDelivery ? 200 : 201, result);
       }
@@ -477,13 +503,20 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           ...(Object.hasOwn(data, "writeSessionId") ? { writeSessionId: data.writeSessionId as string } : {}),
         }, savedHeadCheck(deps.savedHeadGuard, extras[1]!, data.expectedRevision as number, data.liveHead)));
       }
-      const project = /^\/v1\/projects\/([^/]+)(?:\/(document|settings))?$/u.exec(path);
+      const project = /^\/v1\/projects\/([^/]+)(?:\/(document|settings|quote-template-options))?$/u.exec(path);
       if (!project) return response(404, { error: "not_found" });
       const id = project[1]!;
       const resource = project[2];
       if (request.method === "GET") {
         if (resource === "document") return response(200, await deps.documents.getDocument(id, principal));
-        if (resource === "settings") return response(200, await deps.documents.getSettings(id, principal));
+        if (resource === "settings") {
+          queryFields(url, []);
+          return response(200, await deps.documents.getSettings(id, principal));
+        }
+        if (resource === "quote-template-options") {
+          queryFields(url, []);
+          return response(200, await deps.documents.getQuoteTemplateOptions(id, principal));
+        }
         if (!resource) return response(200, { project: await deps.documents.getProject(id, principal) });
       }
       if (request.method === "PATCH" && !resource) {
@@ -498,7 +531,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         }));
       }
       if (request.method === "PUT" && resource === "document") {
-        const body = fields(await jsonBody(request),
+        const body = fields(await jsonBody(request, MAX_SCRIPT_SAVE_BODY_BYTES),
           ["expectedRevision", "clientMutationId", "document", "writeSessionId", "liveHead"],
           ["expectedRevision", "clientMutationId", "document"]);
         return response(200, await deps.documents.putDocument(id, principal, {
@@ -508,14 +541,25 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
           ...(Object.hasOwn(body, "writeSessionId") ? { writeSessionId: body.writeSessionId as string } : {}),
         }, savedHeadCheck(deps.savedHeadGuard, id, body.expectedRevision as number, body.liveHead)));
       }
+      if (request.method === "PATCH" && resource === "settings") {
+        const keys = ["clientMutationId", "baseSettingsRevision", "setting", "value"];
+        const body = fields(await jsonBody(request), keys, keys);
+        return response(200, await deps.documents.patchSetting(id, principal, {
+          clientMutationId: requireUuid(body.clientMutationId),
+          baseSettingsRevision: requireRevision(body.baseSettingsRevision),
+          setting: requireSettingKey(body.setting),
+          value: body.value,
+        }));
+      }
       if (request.method === "PUT" && resource === "settings") {
+        queryFields(url, []);
         const body = fields(await jsonBody(request),
           ["expectedSettingsRevision", "clientMutationId", "settings"],
           ["expectedSettingsRevision", "clientMutationId", "settings"]);
         return response(200, await deps.documents.putSettings(id, principal, {
           expectedSettingsRevision: body.expectedSettingsRevision as number,
           clientMutationId: body.clientMutationId as string,
-          settings: body.settings as AuthoringProjectSettingsV1,
+          settings: body.settings as ProjectSettings,
         }));
       }
       return response(404, { error: "not_found" });

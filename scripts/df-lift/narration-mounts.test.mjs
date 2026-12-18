@@ -8,6 +8,7 @@ class Node {
   setAttribute(name, value) { this.attrs[name] = value; }
   getAttribute(name) { return this.attrs[name] ?? null; }
   hasAttribute(name) { return Object.hasOwn(this.attrs, name); }
+  removeAttribute(name) { delete this.attrs[name]; }
   append(...children) {
     for (const child of children) { child.remove(); child.parent = this; this.children.push(child); }
   }
@@ -116,4 +117,51 @@ test("failed publication rolls back previously appended prose; empty saved rows 
   mounted.resize("1024x768");
   mounted.dispose();
   assert.deepEqual(empty.children, []);
+});
+
+test("prose is labelled with the row's name from its saved words, as the row frame names it", () => {
+  const f = fixture();
+  mount(f);
+  assert.equal(f.first.left.children[0].getAttribute("aria-label"), "Narration: One two");
+  assert.equal(f.second.left.children[0].getAttribute("aria-label"), "Stage direction: New empty row");
+  const viewer = fixture();
+  mountNarration(viewer.root, viewer.saved, "1280x800", narrationTemplate(new URLSearchParams()), { viewer: true });
+  assert.equal(viewer.first.left.children[0].getAttribute("aria-label"), null);
+});
+
+test("DF-50: a writable session's narration is r36's editable textbox; directions and the read-only path stay read-only", () => {
+  const f = fixture();
+  f.saved.activeDraft.blocks[0].state = "active";
+  mountNarration(f.root, f.saved, "1280x800", narrationTemplate(new URLSearchParams()), { editable: true });
+  const prose = f.first.left.children[0], direction = f.second.left.children[0];
+  assert.equal(prose.getAttribute("contenteditable"), "true");
+  assert.equal(prose.getAttribute("role"), "textbox");
+  assert.equal(prose.getAttribute("aria-multiline"), "true");
+  assert.equal(prose.getAttribute("aria-label"), "Narration, editable: One two");
+  assert.equal(prose.hasAttribute("aria-readonly"), false);
+  // Stage-direction rows are not typed into here yet (edit_narration_text is narration only).
+  assert.equal(direction.hasAttribute("contenteditable"), false);
+  assert.equal(direction.getAttribute("aria-readonly"), "true");
+  const plain = fixture();
+  mount(plain);
+  assert.equal(plain.first.left.children[0].hasAttribute("contenteditable"), false);
+  assert.equal(plain.first.left.children[0].getAttribute("aria-readonly"), "true");
+  const viewer = fixture();
+  mountNarration(viewer.root, viewer.saved, "1280x800", narrationTemplate(new URLSearchParams()), { viewer: true, editable: true });
+  assert.equal(viewer.first.left.children[0].hasAttribute("contenteditable"), false);
+});
+
+test("DF-50: only active ordinary narration is editable (edit_narration_text refuses the rest)", () => {
+  for (const [change, label] of [
+    [row => { row.state = "active"; row.plainDirection = true; }, /^Stage direction: ./u],
+    [row => { row.state = "excluded"; }, /^Narration: ./u],
+  ]) {
+    const f = fixture();
+    change(f.saved.activeDraft.blocks[0]);
+    mountNarration(f.root, f.saved, "1280x800", narrationTemplate(new URLSearchParams()), { editable: true });
+    const prose = f.first.left.children[0];
+    assert.equal(prose.hasAttribute("contenteditable"), false);
+    assert.equal(prose.getAttribute("aria-readonly"), "true");
+    assert.match(prose.getAttribute("aria-label"), label);
+  }
 });

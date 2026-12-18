@@ -1,0 +1,84 @@
+/* DF-41 (#1152): Library footage cards, on top of the lifted r30 styles.
+   The lift captures each card at rest; r36's style-hover and style-focus are here. */
+
+/* r36 r12Thumb for a clip with no picture: Authoring has no picture for an
+   unplaced catalog clip yet. */
+#next-side-panel [data-z41-media="unavailable"] [data-fthumb] {
+  background: #dfe2e6;
+  border: 1px dashed #8b929e;
+}
+
+/* The lift focuses each thumbnail to scroll its card into view, so the card
+   variants bake r36's global :focus-visible ring into the thumbnail at rest.
+   Put the base rest outline back and draw the ring only on :focus-visible. */
+#next-side-panel [data-z41-card] [data-fthumb] {
+  outline: 3px none rgb(231, 228, 221);
+  outline-offset: 0;
+}
+#next-side-panel [data-z41-card] [data-fthumb]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
+
+/* r36's trim mark (the lift skips <mark>): inline style of [data-ftrmark]. */
+#next-side-panel [data-z41-card] [data-ftrmark] {
+  background: #f1e4c2;
+  color: inherit;
+  border-radius: 2px;
+  padding: 0;
+}
+
+#next-side-panel [data-z41-card]:hover {
+  background-color: #e9ebee;
+}
+#next-side-panel [data-z41-card] [data-fpill]:hover {
+  background-color: #f4e1b9;
+}
+#next-side-panel [data-z41-card] [data-flabadd]:hover {
+  border-color: #3f4650;
+  background-color: #ffffff;
+}
+#next-side-panel [data-z41-card] :is([data-ftitle], [data-flabfilter], [data-flabrm], [data-flabadd], [data-fpill]):focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}
+
+/* Place in script is hidden until it has keyboard focus (r36 style-focus). */
+#next-side-panel [data-z41-card] [data-fplace]:focus-visible {
+  position: static;
+  width: auto;
+  height: 24px;
+  margin: 0;
+  padding: 0 8px;
+  clip: auto;
+  overflow: visible;
+  border: 1px solid #c9cdd3;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #2b2f36;
+  font: 600 11px/1 Inter, sans-serif;
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}
+
+/* A control that is not wired yet looks exactly as designed. Only on hover or
+   keyboard focus does it say so, as DF-40's controls do. The thumbnail is out
+   of the tab order (r36 tabindex -1), so only hover shows its note. */
+#next-side-panel [data-z41-card] [data-z41-unwired]:is(:hover, :not([data-fthumb]):focus-visible) {
+  position: relative;
+}
+#next-side-panel [data-z41-card] [data-z41-unwired]:is(:hover, :not([data-fthumb]):focus-visible)::after {
+  content: "Not available yet";
+  position: absolute;
+  z-index: 90;
+  top: calc(100% + 4px);
+  left: 0;
+  padding: 4px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #101318;
+  color: #e7e4dd;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}

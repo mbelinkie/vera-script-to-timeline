@@ -984,6 +984,145 @@ describe("#100 verified A5 music compilation", () => {
     return result;
   };
 
+  it("#617 composes a command-created cue, exact word pins, trim and fade across saved round trips", () => {
+    const { doc, deps, row, span, timing } = wordMusicFixture();
+    delete doc.rowAudioSpans;
+    const save = (candidate: ScriptDocumentV2) => {
+      const reloaded = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(candidate));
+      if (!reloaded.ok) throw new Error(JSON.stringify(reloaded.diagnostics));
+      expect(reloaded.document).toEqual(candidate);
+      return reloaded.document;
+    };
+    const session = createRowEditSessionV2(doc, undefined, [span.source]);
+    const add = { kind: "create_row_audio_span", cueId: span.id, rowId: row.id,
+      expectedRowVersion: row.version, source: span.source } as const;
+    const created = session.apply(add);
+    expect(created.ok).toBe(true);
+    expect(session.apply(add).ok).toBe(false);
+    expect(session.undoDepth).toBe(1);
+    const added = save(created.document);
+    const move = { kind: "move_music_cue_endpoint", cueId: span.id,
+      endpoint: "timelineOut", point: timing.timelineOut, expectedRevision: session.revision } as const;
+    expect(session.apply(move).ok).toBe(true);
+    const moved = session.apply({ ...move, endpoint: "timelineIn", point: timing.timelineIn,
+      expectedRevision: session.revision });
+    expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
+    const pinned = save(moved.document);
+    expect(pinned.rowAudioSpans![0]!.timing).toEqual({ ...timing, sourceInFrame: 0 });
+    const depth = session.undoDepth;
+    for (const [invalid, code] of [
+      [{ ...move, expectedRevision: session.revision, point: timing.timelineIn }, "MUSIC_CUE_SPAN_REVERSED"],
+      [{ ...move, expectedRevision: session.revision, point: { ...timing.timelineOut,
+        anchor: { ...timing.timelineOut.anchor, tokenId: id(99999) } } }, "MUSIC_CUE_ANCHOR_INVALID"],
+      [move, "ROW_REVISION_STALE"],
+    ] as const) {
+      expect(session.apply(invalid)).toMatchObject({ ok: false, diagnostics: [{ code }] });
+      expect(session.document).toEqual(pinned);
+      expect(session.undoDepth).toBe(depth);
+    }
+    expect(session.undo().document.rowAudioSpans![0]!.timing?.timelineIn).not.toEqual(timing.timelineIn);
+    expect(session.redo().document.rowAudioSpans).toEqual(pinned.rowAudioSpans);
+    const revision = pinned.rowEditRevision!;
+    const trimCommand = { kind: "set_music_cue_source_trim", cueId: span.id, expectedRevision: revision, sourceInFrame: 24 } as const;
+    const trim = editMusicCueSettingsV2(pinned, revision, trimCommand, deps);
+    expect(trim.ok, JSON.stringify(trim.diagnostics)).toBe(true);
+    const trimmed = save(trim.document);
+    const fadeCommand = { kind: "set_music_cue_fade_out", cueId: span.id,
+      expectedRevision: trimmed.rowEditRevision!, fadeOutMs: 500 } as const;
+    const fade = editMusicCueSettingsV2(trimmed, trimmed.rowEditRevision!, fadeCommand, deps);
+    expect(fade.ok, JSON.stringify(fade.diagnostics)).toBe(true);
+    const saved = save(fade.document);
+    expect(saved.activeDraft).toEqual(doc.activeDraft);
+    expect(saved.rowAudioSpans![0]).toMatchObject({ source: span.source,
+      timing: { ...timing, sourceInFrame: 24 }, settings: { gainDb: -12, fadeOutMs: 500 } });
+    expect(added.rowAudioSpans![0]!.source).toEqual(saved.rowAudioSpans![0]!.source);
+    const built = compile(saved, deps);
+    expect(built.report.status).toBe("ready");
+    expect(built.manifest.events.find(event => event.kind === "music")).toMatchObject({
+      trackId: "music-a5", recordRange: { startFrame: 48, endFrame: 126 },
+      sourceRange: { startFrame: 24, endFrame: 102 }, music: { spanId: span.id, fadeOutFrames: 12 },
+    });
+    expect(built.manifest.events.filter(event => event.kind !== "music")).toEqual(
+      compile(pinned, deps).manifest.events.filter(event => event.kind !== "music"));
+    const before = structuredClone(saved);
+    const stale = structuredClone(deps);
+    stale.narrationTimingMaps[0]!.blockRevision++;
+    const wrongSource = structuredClone(deps);
+    wrongSource.musicBindings![0]!.source.contentHash = digest("different kept audio");
+    for (const evidence of [undefined, stale, wrongSource]) {
+      const refusal = editMusicCueSettingsV2(saved, saved.rowEditRevision!, {
+        ...fadeCommand, expectedRevision: saved.rowEditRevision!, fadeOutMs: 1000,
+      }, evidence);
+      expect(refusal.ok).toBe(false);
+      expect(refusal.document).toBe(saved);
+    }
+    expect(saved).toEqual(before);
+  });
+
+  it("#617 matches a saved fixed-source cue, restores its former hold on removal and undoes exactly", () => {
+    const { doc, deps } = threeRowMusicFixture();
+    const row = doc.activeDraft.blocks[1] as VisualOnlyBlockV2;
+    row.visualOnlyTiming.durationOverrideMs = 3000;
+    const span = doc.rowAudioSpans![0]!;
+    delete doc.rowAudioSpans;
+    const session = createRowEditSessionV2(doc, undefined, [span.source]);
+    const save = () => {
+      const loaded = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(session.document));
+      if (!loaded.ok) throw new Error(JSON.stringify(loaded.diagnostics));
+      expect(loaded.document).toEqual(session.document);
+      return loaded.document;
+    };
+    expect(session.apply({ kind: "create_row_audio_span", cueId: span.id, rowId: row.id,
+      expectedRowVersion: row.version, source: span.source }).ok).toBe(true);
+    const match = { kind: "set_visual_only_audio_match", rowId: row.id, payloadId: row.payload.payloadId, cueId: span.id } as const;
+    const added = save();
+    expect(session.apply(match).ok).toBe(false);
+    expect(session.document).toEqual(added);
+    expect(session.undoDepth).toBe(1);
+    const timing = { sourceInFrame: 24, sourceOutFrame: 144,
+      timelineIn: { kind: "row_edge", blockId: row.id, edge: "start" } } satisfies MusicCueTimingV2;
+    expect(session.applyMusicCueEdit({ cueId: span.id, timing, fadeOutMs: 500 }).ok).toBe(true);
+    const pinned = save();
+    const matched = session.apply(match);
+    expect(matched.ok, JSON.stringify(matched.diagnostics)).toBe(true);
+    const saved = save();
+    expect(saved.rowAudioSpans).toEqual(pinned.rowAudioSpans);
+    expect((saved.activeDraft.blocks[1] as VisualOnlyBlockV2).visualOnlyTiming).toMatchObject({
+      durationOverrideMs: 3000, matchAudioDuration: { cueId: span.id },
+    });
+    const built = compile(saved, deps);
+    expect(built.report.status).toBe("ready");
+    expect(built.manifest.events.find(event => event.kind === "music")).toMatchObject({
+      sourceRange: { startFrame: 24, endFrame: 144 }, recordRange: { startFrame: 96, endFrame: 216 },
+      music: { fadeOutFrames: 12 },
+    });
+    expect(built.manifest.events.find(event => event.kind === "placeholder" && event.provenance.blockId === row.id)?.recordRange)
+      .toEqual({ startFrame: 96, endFrame: 216 });
+    const denied = session.apply({ kind: "move_music_cue_endpoint", cueId: span.id, endpoint: "timelineOut",
+      expectedRevision: session.revision, point: { kind: "row_edge", blockId: row.id, edge: "end" } });
+    expect(denied.ok).toBe(false);
+    expect(session.document).toEqual(saved);
+    expect(session.undoDepth).toBe(3);
+    const removed = session.apply({ kind: "delete_row_audio_span", cueId: span.id });
+    expect(removed.ok).toBe(true);
+    expect(removed.diagnostics.map(item => item.code)).toContain("VISUAL_AUDIO_MATCH_CLEARED");
+    const deleted = save();
+    expect(deleted.rowAudioSpans).toBeUndefined();
+    expect((deleted.activeDraft.blocks[1] as VisualOnlyBlockV2).visualOnlyTiming)
+      .toEqual({ kind: "visual_only", durationOverrideMs: 3000 });
+    const withoutMusic = structuredClone(deps);
+    withoutMusic.musicBindings = [];
+    const restored = compile(deleted, withoutMusic);
+    expect(restored.manifest.events.some(event => event.kind === "music")).toBe(false);
+    expect(restored.manifest.events.find(event => event.kind === "placeholder" && event.provenance.blockId === row.id)?.recordRange)
+      .toEqual({ startFrame: 96, endFrame: 168 });
+    expect(session.undoDepth).toBe(4);
+    expect(session.undo().ok).toBe(true);
+    const undone = save();
+    expect(undone).toEqual({ ...saved, rowEditRevision: undone.rowEditRevision });
+    expect(compile(undone, deps).manifest.events).toEqual(built.manifest.events);
+  });
+
   it("creates one bounded cue from an eligible source on a visuals-only row and preserves its identity on undo/redo", () => {
     const { doc, deps } = threeRowMusicFixture();
     const source = doc.rowAudioSpans![0]!.source;
@@ -2099,6 +2238,71 @@ function readTransitionGolden(name: string, compiled: Extract<ReturnType<typeof 
 /** Bind the real phase-1 resolver to generated current compiler evidence. */
 const transitionSettingsFor = (deps: CompilerDependenciesV2): TrustedTransitionSettingsV2 =>
   (document, divider, settings) => resolveAuthoringTransitionSettingsV2(document, deps, divider, settings);
+
+describe("#617 mixed saved Music and picture transitions", () => {
+  it("keeps exact music, picture and narration ranges independent across a section divider, occurrence edit and Cut", () => {
+    const { doc, deps } = transitionRowsFixture("apply");
+    delete doc.rowTransitions;
+    const [from, to] = doc.activeDraft.blocks;
+    doc.activeDraft.blocks.splice(1, 0, { type: "section", id: id(201), title: "Act two", orderKey: "a05", version: 1 });
+    const music = threeRowMusicFixture();
+    const span = music.doc.rowAudioSpans![0]!;
+    deps.musicBindings = music.deps.musicBindings!;
+    deps.roles.musicTrackId = "music-a5";
+    deps.tracks.push({ id: "music-a5", kind: "audio", index: 5, name: "A5 Music" });
+    const session = createRowEditSessionV2(doc, undefined, [span.source], transitionSettingsFor(deps));
+    const applied = session.apply({ kind: "create_row_audio_span", cueId: span.id, rowId: from!.id,
+      expectedRowVersion: from!.version, source: span.source });
+    expect(applied.ok, JSON.stringify(applied.diagnostics)).toBe(true);
+    const moved = session.apply({ kind: "move_music_cue_endpoint", cueId: span.id, endpoint: "timelineOut",
+      expectedRevision: session.revision, point: { kind: "row_edge", blockId: to!.id, edge: "end" } });
+    expect(moved.ok, JSON.stringify(moved.diagnostics)).toBe(true);
+    const pair = { transitionId: id(200), fromRowId: from!.id, toRowId: to!.id,
+      expectedFromVersion: from!.version, expectedToVersion: to!.version };
+    const add = session.apply({ kind: "add_row_transition", ...pair });
+    expect(add.ok, JSON.stringify(add.diagnostics)).toBe(true);
+    expect(add.document.rowTransitions?.[0]?.settings).toEqual({ durationFrames: 12, alignment: "center" });
+    expect(add.document.rowAudioSpans).toEqual(moved.document.rowAudioSpans);
+    const edit = { kind: "edit_row_transition" as const, ...pair, settings: { durationFrames: 24, alignment: "center" as const } };
+    const depth = session.undoDepth;
+    expect(session.apply({ ...edit, settings: { ...edit.settings, durationFrames: 11 } }).ok).toBe(false);
+    expect(session.apply({ ...edit, expectedToVersion: to!.version + 1 }).ok).toBe(false);
+    expect(session.undoDepth).toBe(depth);
+    expect(session.document).toEqual(add.document);
+    const edited = session.apply(edit);
+    expect(edited.ok, JSON.stringify(edited.diagnostics)).toBe(true);
+    const roundTrip = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(edited.document));
+    if (!roundTrip.ok) throw new Error(JSON.stringify(roundTrip.diagnostics));
+    const built = compileTimelineV2(roundTrip.document, deps);
+    if (!built.ok) throw new Error(JSON.stringify(built.diagnostics));
+    expect(built.report.status).toBe("ready");
+    expect(built.manifest.transitions).toMatchObject([{ id: pair.transitionId, boundaryFrame: 96,
+      startFrame: 84, endFrame: 108, disposition: "apply" }]);
+    const ranges = [{ startFrame: 0, endFrame: 96 }, { startFrame: 96, endFrame: 192 }];
+    for (const kind of ["primary_visual", "narration"]) {
+      expect(built.manifest.events.filter(event => event.kind === kind).map(event => event.recordRange)).toEqual(ranges);
+    }
+    expect(built.manifest.events.find(event => event.kind === "script_marker")?.recordRange).toEqual({ startFrame: 96, endFrame: 97 });
+    expect(built.manifest.events.filter(event => event.kind === "music")).toMatchObject([{
+      trackId: "music-a5", recordRange: { startFrame: 0, endFrame: 192 },
+      sourceRange: { startFrame: 0, endFrame: 192 }, music: { spanId: span.id },
+    }]);
+    const musicFree = structuredClone(roundTrip.document);
+    delete musicFree.rowAudioSpans;
+    const withoutMusicDeps = structuredClone(deps);
+    delete withoutMusicDeps.musicBindings;
+    const withoutMusic = compileTimelineV2(musicFree, withoutMusicDeps);
+    if (!withoutMusic.ok) throw new Error(JSON.stringify(withoutMusic.diagnostics));
+    expect(withoutMusic.manifest.transitions).toEqual(built.manifest.transitions);
+    expect(withoutMusic.manifest.events).toEqual(built.manifest.events.filter(event => event.kind !== "music"));
+    const removed = session.apply({ kind: "remove_row_transition", ...pair });
+    expect(removed.ok, JSON.stringify(removed.diagnostics)).toBe(true);
+    expect(removed.document.rowAudioSpans).toEqual(edited.document.rowAudioSpans);
+    expect(removed.document.activeDraft).toEqual(edited.document.activeDraft);
+    expect(removed.document.rowTransitions).toBeUndefined();
+    expect(session.undo().document.rowTransitions).toEqual(edited.document.rowTransitions);
+  });
+});
 
 describe("#1029 trusted transition authoring geometry", () => {
   const divider = { transitionId: id(200), fromRowId: id(6), toRowId: id(60) };
@@ -3843,6 +4047,46 @@ describe("pure v2 compiler", () => {
       .toMatchObject([{ recordRange: { startFrame: 24, endFrame: 96 } }]);
   });
 
+  it("projects only the selected temporary presenter crop bound to the effective still", () => {
+    const project = stillReference(id(50), id(51), "project.svg", "assets/project/presenter.svg");
+    const override = stillReference(id(54), id(55), "override.svg", "assets/script/override.svg");
+    const wide = { zoomPercent: 100, centerX: 0.5, centerY: 0.5 };
+    const tight = { zoomPercent: 240, centerX: 0.48, centerY: 0.27 };
+    for (const framing of [undefined, "wide", "tight"] as const) {
+      for (const binding of ["absent", "default", "match", "mismatch", "override-match"] as const) {
+        const doc = presenterDocument();
+        const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+        const slot = row.primaryVisualSequence!.slots[0]!;
+        if (slot.kind !== "content" || slot.payload.kind !== "on_camera") throw new Error("expected presenter");
+        if (framing) slot.payload.framing = framing;
+        const deps = dependencies();
+        deps.occurrenceResolutions = [];
+        deps.preparedMedia = [];
+        deps.authoringDefaults.presenterStill = project;
+        if (binding === "mismatch" || binding === "override-match") {
+          doc.scriptSettings = { presenterStillOverride: override };
+        }
+        if (binding !== "absent") {
+          deps.authoringDefaults.presenterFraming = {
+            wide, tight,
+            ...(binding === "default" ? {} : { stillContentHash: binding === "override-match" ? override.contentHash : project.contentHash }),
+          };
+        }
+        const compiled = compileTimelineV2(doc, deps);
+        if (!compiled.ok) throw new Error(JSON.stringify(compiled));
+        const treatment = compiled.manifest.events.find(event => event.kind === "placeholder")?.pictureTreatment;
+        if (treatment?.kind !== "still") throw new Error("expected temporary still");
+        if (binding === "absent" || binding === "mismatch") {
+          expect(treatment.composition).not.toHaveProperty("presenterCrop");
+        } else {
+          expect(treatment.composition.presenterCrop).toEqual({
+            framing: framing ?? "wide", ...(framing === "tight" ? tight : wide),
+          });
+        }
+      }
+    }
+  });
+
   it("freezes presenter-still fallback, project default, and a distinct script override", () => {
     const cases = [
       { name: "presenter-still-fallback", project: null, override: null, locator: "assets/vera/generic-torso-v1.svg" },
@@ -4672,6 +4916,31 @@ describe("Quote box compiler bindings", () => {
     expect(problem?.message).toContain("must stay on a video track below");
   });
 
+  it.each(["ready", "missing", "wrong-project", "wrong-sha", "duplicate", "legacy-only"] as const)(
+    "requires the exact registered quote binding: %s", (mode) => {
+      const { doc, deps, overlayId } = quoteBoxFixture();
+      const quote = (doc.activeDraft.blocks[0] as NarrationBlockV2).overlayEvents[0]!.quoteBox!;
+      const revision = "revision_" + "a".repeat(24);
+      const setting = digest("separate attribution template");
+      Object.assign(quote, { templateProjectRevisionId: revision, templateRevision: setting });
+      const binding = { projectId: doc.projectId, projectRevisionId: revision, settingSha256: setting,
+        packageDigest: digest("package"), profileDigest: digest("profile"), receiptDigest: digest("receipt") };
+      if (mode !== "legacy-only") deps.quoteBoxTemplateBindings = mode === "missing" ? [] : [binding];
+      if (mode === "wrong-project") binding.projectId = id(99);
+      if (mode === "wrong-sha") binding.settingSha256 = quoteBoxRevision;
+      if (mode === "duplicate") deps.quoteBoxTemplateBindings!.push({ ...binding, receiptDigest: digest("other receipt") });
+      const compiled = compileTimelineV2(doc, deps);
+      if (!compiled.ok) throw new Error(JSON.stringify(compiled.diagnostics));
+      expect(compiled.report.status).toBe(mode === "ready" ? "ready" : "blocked");
+      const event = compiled.manifest.events.find((item) => item.kind === "quote_box");
+      expect(event).toMatchObject({ quoteBox: quote, trackId: "quote-graphics" });
+      if (mode !== "ready") {
+        const code = ["missing", "legacy-only"].includes(mode) ? "QUOTE_BOX_TEMPLATE_MISSING" : "QUOTE_BOX_TEMPLATE_MISMATCH";
+        expect(compiled.report.diagnostics.some(({ code: actual, entity }) => actual === code && entity?.id === overlayId)).toBe(true);
+      }
+    },
+  );
+
   it("keeps the quote event visible in the report while blocking a missing installed template", () => {
     const { doc, deps } = quoteBoxFixture();
     deps.quoteBoxTemplateRevision = null;
@@ -5414,6 +5683,95 @@ describe("#943 compiler encodedBars intent", () => {
       assertMatrix(visualOnly, [
         { kind: "primary_visual", payloadId: still.payloadId, bars, ...(resolvedMotion ? { motion: resolvedMotion } : {}) },
       ]);
+    });
+
+  it.each(["contain", "cover", "native", undefined] as const)(
+    "#1378 freezes solid preparation intent and treatment in all three occurrence paths (%s)",
+    (framing) => {
+      const background = { mode: "solid", color: "#336699" } as const;
+      for (const input of [frozen("narrated-image-still-holds"), frozen("visual-only-image-still-25fps-default")]) {
+        const payloads = input.doc.activeDraft.blocks[0]!.type === "narration"
+          ? narratedPayloads(input.doc) : [visualOnlyPayload(input.doc)];
+        for (const payload of payloads) {
+          if (framing === undefined) delete payload.framingPolicy;
+          else payload.framingPolicy = framing;
+        }
+        const resolved = framing ?? "cover";
+        const needs = () => resolveMediaRequirementsV2(input.doc, {
+          timing: input.deps.narrationTimingMaps,
+          defaults: input.deps.authoringDefaults,
+          sourceDescriptors: input.deps.occurrenceResolutions,
+          frameRate: input.deps.timeline.frameRate,
+        });
+        const legacy = needs();
+        input.deps.authoringDefaults.imageBackground = { mode: "black" };
+        expect(needs()).toEqual(legacy);
+        input.deps.authoringDefaults.imageBackground = background;
+        const planned = needs();
+        expect(planned.ok, JSON.stringify(planned)).toBe(true);
+        if (!planned.ok) throw new Error("expected media needs");
+        expect(planned.requirements).toHaveLength(payloads.length);
+        for (const item of planned.requirements) {
+          expect(item).toMatchObject({ stillIntent: { framingPolicy: resolved,
+            ...(resolved === "contain" ? { background } : {}) } });
+          if (resolved !== "contain") expect(item).not.toHaveProperty("stillIntent.background");
+        }
+        if (resolved === "contain") {
+          const missing = compileTimelineV2(input.doc, input.deps);
+          expect(missing.ok && missing.report.status).toBe("blocked");
+          for (const binding of input.deps.preparedMedia) {
+            binding.stillBackground = { ...background, width: input.deps.timeline.width, height: input.deps.timeline.height };
+          }
+        }
+        const result = compileReady(input);
+        for (const payload of payloads) {
+          const treatment = result.manifest.events.find(e => e.provenance.payloadId === payload.payloadId)?.pictureTreatment;
+          expect(treatment).toMatchObject({ kind: "still_frame", framingPolicy: resolved });
+          if (resolved === "contain") expect(treatment).toMatchObject({ background });
+          else expect(treatment).not.toHaveProperty("background");
+        }
+        if (resolved === "contain") {
+          for (const [index] of input.deps.preparedMedia.entries()) {
+            for (const patch of [{ color: "#112233" }, { width: input.deps.timeline.width + 1 }, { height: input.deps.timeline.height + 1 }]) {
+              const mismatch = structuredClone(input);
+              const binding = mismatch.deps.preparedMedia[index]!;
+              binding.stillBackground = { ...background, width: input.deps.timeline.width, height: input.deps.timeline.height, ...patch };
+              const rejected = compileTimelineV2(mismatch.doc, mismatch.deps);
+              expect(rejected.ok && rejected.report.status).toBe("blocked");
+              if (rejected.ok) {
+                expect(rejected.report.mediaPreparation.status).toBe("blocked");
+                expect(rejected.report.diagnostics.map(d => d.code)).toContain("PREPARATION_HASH_MISMATCH");
+              }
+            }
+          }
+          const black = structuredClone(input);
+          black.deps.authoringDefaults.imageBackground = { mode: "black" };
+          const rejected = compileTimelineV2(black.doc, black.deps);
+          expect(rejected.ok && rejected.report.status).toBe("blocked");
+        } else {
+          input.deps.preparedMedia[0]!.stillBackground = { ...background, width: input.deps.timeline.width, height: input.deps.timeline.height };
+          const rejected = compileTimelineV2(input.doc, input.deps);
+          expect(rejected.ok && rejected.report.status).toBe("blocked");
+        }
+      }
+    });
+
+  it.each(["visual-only-capture-still-25fps-default", "visual-only-graphic-still-25fps-default.issue-218-migrated"])(
+    "#1378 applies the same solid treatment to contained captures and graphics (%s)", (name) => {
+      const input = frozen(name);
+      const payload = visualOnlyPayload(input.doc);
+      payload.framingPolicy = "contain";
+      const background = { mode: "solid", color: "#336699" } as const;
+      input.deps.authoringDefaults.imageBackground = background;
+      const planned = resolveMediaRequirementsV2(input.doc, {
+        timing: input.deps.narrationTimingMaps, defaults: input.deps.authoringDefaults,
+        sourceDescriptors: input.deps.occurrenceResolutions, frameRate: input.deps.timeline.frameRate,
+      });
+      expect(planned.ok && planned.requirements[0]).toMatchObject({ stillIntent: { framingPolicy: "contain", background } });
+      input.deps.preparedMedia[0]!.stillBackground = { ...background, width: input.deps.timeline.width, height: input.deps.timeline.height };
+      const result = compileReady(input);
+      expect(result.manifest.events.find(e => e.provenance.payloadId === payload.payloadId)?.pictureTreatment)
+        .toMatchObject({ kind: "still_frame", pictureKind: payload.pictureKind, framingPolicy: "contain", background });
     });
 
   const otherStillCases = (["contain", "cover", "native"] as const).flatMap(framing => [

@@ -1,0 +1,76 @@
+{
+  "commands": [
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-scroller] [data-occ][data-logical=\"s16\"] [data-leftcell] > [data-bed-spine]",
+      "--name",
+      "z23-spine",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-scroller] [data-occ][data-logical=\\\"s16\\\"] [data-cmt-addrow]\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-scroller] [data-occ][data-logical=\"s16\"] [data-leftcell] > [data-bed-tick=\"start\"]",
+      "--name",
+      "z23-tick-start",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-scroller] [data-occ][data-logical=\\\"s16\\\"] [data-cmt-addrow]\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-scroller] [data-occ][data-logical=\"s17\"] [data-leftcell] > [data-bed-tick=\"end\"]",
+      "--name",
+      "z23-tick-end",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-scroller] [data-occ][data-logical=\\\"s17\\\"] [data-cmt-addrow]\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-scroller] [data-occ][data-logical=\"s16\"] [data-leftcell] > [data-bed-face-wrap]",
+      "--name",
+      "z23-face",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-scroller] [data-occ][data-logical=\\\"s16\\\"] [data-cmt-addrow]\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-scroller] [data-occ][data-logical=\"s16\"] [data-prose] [data-bed-cap$=\"-s\"]",
+      "--name",
+      "z23-cap-start",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-scroller] [data-occ][data-logical=\\\"s16\\\"] [data-cmt-addrow]\"}}]"
+    ],
+    [
+      "--design",
+      "s03-r36",
+      "--state",
+      "s03.default",
+      "--selector",
+      "[data-scroller] [data-occ][data-logical=\"s17\"] [data-prose] [data-bed-cap$=\"-e\"]",
+      "--name",
+      "z23-cap-end",
+      "--setup",
+      "[{\"action\":\"focus\",\"target\":{\"selector\":\"[data-scroller] [data-occ][data-logical=\\\"s17\\\"] [data-cmt-addrow]\"}}]"
+    ]
+  ]
+}

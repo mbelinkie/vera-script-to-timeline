@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { access, readdir, readFile } from "node:fs/promises";
 import { loadRegions } from "./region-index.mjs";
-import { createRegionRuntime, loadStateStyles, orderedStyles } from "../../packages/project-service-host/browser/next/region-runtime.js";
+import { styleDocument, tick, installStyles } from "./region-style-fixture.mjs";
+import { createRegionRuntime, loadStyles, loadStateStyles, loadStateStyleBatch, orderedStyles, assertAggregateSource } from "../../packages/project-service-host/browser/next/region-runtime.js";
 import { headerStyleStates } from "../../packages/project-service-host/browser/next/z10-header.js";
 import { row2StyleStates } from "../../packages/project-service-host/browser/next/z11-row2.js";
 import { narrationTemplate } from "../../packages/project-service-host/browser/next/narration-region.js";
@@ -14,78 +15,123 @@ const regions = await loadRegions();
 
 const next = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
 
-function fakeDocument(baseFiles) {
-  const links = [];
-  const make = () => {
-    const link = new EventTarget();
-    link.remove = () => { link.removed = true; links.splice(links.indexOf(link), 1); };
-    link.after = other => links.splice(links.indexOf(link) + 1, 0, other);
-    return link;
-  };
-  for (const file of baseFiles) { const link = make(); link.href = "./" + file; links.push(link); }
-  return {
-    links,
-    createElement: make,
-    head: { querySelector: selector => links.find(link => selector === `link[href="${link.href}"]`) ?? null },
-  };
-}
 const template = (delta, base = "fam-base.generated.css") => ({ styleFiles: { base, delta } });
+const base = "fam-base.generated.css";
+const files = [base, "fam.css", "other.css"];
+const names = document => document.css.split("\n").map(css => css.split(" ")[0]);
 
-test("a state's delta loads once, directly after its family base and before handwritten CSS", async () => {
-  const document = fakeDocument(["fam-base.generated.css", "fam.css"]);
-  const first = loadStateStyles(document, template("fam-viewer.generated.css"));
-  assert.deepEqual(document.links.map(link => link.href), ["./fam-base.generated.css", "./fam-viewer.generated.css", "./fam.css"]);
-  assert.equal(loadStateStyles(document, template("fam-viewer.generated.css")), first, "a second request reuses the first");
-  assert.equal(document.links.length, 3);
-  let ready = false;
-  first.then(() => { ready = true; });
-  await Promise.resolve();
-  assert.equal(ready, false, "waits for the stylesheet to load");
-  document.links[1].dispatchEvent(new Event("load"));
+test("state batches preserve newest-first order and deduplicate concurrent and completed requests", async () => {
+  const document = styleDocument();
+  await installStyles(document, loadStyles, files);
+  const first = loadStateStyleBatch(document, [template("a.css"), template("b.css"), template("c.css", "other.css")]);
+  const second = loadStateStyleBatch(document, [template("d.css"), template("a.css"), template(null)]);
+  await tick();
+  document.finish("c.css");
+  document.finish("b.css");
+  await tick();
+  assert.deepEqual(names(document), [".fam-base-generated-css", ".fam-css", ".other-css"]);
+  document.finish("a.css");
   await first;
+  await tick();
+  document.finish("d.css");
+  await second;
+  assert.deepEqual(names(document), [".fam-base-generated-css", ".d-css", ".b-css", ".a-css", ".fam-css", ".other-css", ".c-css"]);
+  const sheet = document.adoptedStyleSheets[1];
+  await loadStateStyles(document, template("a.css"));
+  assert.equal(document.adoptedStyleSheets[1], sheet);
+  assert.equal(document.adoptedStyleSheets.length, 2);
+  assert.equal(document.requests.filter(r => r.file === "a.css").length, 1);
 });
 
-test("a state with no delta loads nothing; a failed delta rejects, is removed and may be retried", async () => {
-  const document = fakeDocument(["fam-base.generated.css"]);
-  await loadStateStyles(document, template(null));
-  assert.equal(document.links.length, 1);
-  const failing = loadStateStyles(document, template("fam-stash.generated.css"));
-  document.links[1].dispatchEvent(new Event("error"));
-  await assert.rejects(failing, /fam-stash\.generated\.css/);
-  assert.deepEqual(document.links.map(link => link.href), ["./fam-base.generated.css"]);
-  const retry = loadStateStyles(document, template("fam-stash.generated.css"));
-  assert.equal(document.links.length, 2);
-  document.links[1].dispatchEvent(new Event("load"));
+test("identical pending requests share failure; a retry waits for every fetch to settle", async () => {
+  const document = styleDocument();
+  await installStyles(document, loadStyles, files);
+  const requests = [template("a.css"), template("b.css")];
+  const first = loadStateStyleBatch(document, requests);
+  assert.equal(loadStateStyleBatch(document, requests), first);
+  let settled = false;
+  const rejection = assert.rejects(first, /a.css/).then(() => { settled = true; });
+  await tick();
+  document.finish("a.css", {ok: false});
+  await tick();
+  assert.equal(settled, false);
+  document.finish("b.css");
+  await rejection;
+  const retry = loadStateStyleBatch(document, requests);
+  await tick();
+  document.finish("a.css");
+  document.finish("b.css");
   await retry;
+  assert.deepEqual(names(document), [".fam-base-generated-css", ".b-css", ".a-css", ".fam-css", ".other-css"]);
 });
 
-test("a delta is refused without its base, with a bad file name, or from a non-family template", () => {
-  assert.throws(() => loadStateStyles(fakeDocument([]), template("fam-a.generated.css")), /Base stylesheet is not loaded/);
-  assert.throws(() => loadStateStyles(fakeDocument(["fam-base.generated.css"]), template("../escape.css")), /Invalid CSS/);
-  assert.throws(() => loadStateStyles(fakeDocument([]), {}), /Not a family template/);
-  assert.throws(() => loadStateStyles(fakeDocument([]), { styleFiles: { base: "a.css", delta: undefined } }), /Not a family template/);
+test("failed fetch, parse or adoption rolls back the entire state batch and permits retry", async () => {
+  for (const failure of ["fetch", "parse", "adoption"]) {
+    const document = styleDocument();
+    await installStyles(document, loadStyles, files);
+    const previous = document.adoptedStyleSheets;
+    const failing = loadStateStyleBatch(document, [template("a.css"), template("b.css")]);
+    await tick();
+    document.failParse = failure === "parse";
+    if (failure === "adoption") Object.defineProperty(document, "adoptedStyleSheets", { configurable: true, get: () => previous, set() { throw Error("adoption failed"); } });
+    document.finish("a.css");
+    document.finish("b.css", {ok: failure !== "fetch"});
+    await assert.rejects(failing, /b.css|parse failed|adoption failed/);
+    assert.equal(document.adoptedStyleSheets, previous);
+    document.failParse = false;
+    Object.defineProperty(document, "adoptedStyleSheets", { configurable: true, writable: true, value: previous });
+    const retry = loadStateStyleBatch(document, [template("a.css"), template("b.css")]);
+    await tick();
+    document.finish("a.css");
+    document.finish("b.css");
+    await retry;
+    assert.deepEqual(names(document), [".fam-base-generated-css", ".b-css", ".a-css", ".fam-css", ".other-css"]);
+  }
 });
 
-test("the runtime loads exactly the deltas the regions' live mounts will render", async () => {
-  const document = fakeDocument(["fam-base.generated.css"]);
+test("invalid templates, unknown bases, base aliases and conflicting ownership are refused", async () => {
+  const document = styleDocument();
+  assert.throws(() => loadStateStyles(document, template("a.css")), /Base stylesheet is not loaded/);
+  await installStyles(document, loadStyles, files);
+  assert.throws(() => loadStateStyles(document, template("../escape.css")), /Invalid CSS/);
+  assert.throws(() => loadStateStyles(document, template("fam.css")), /Invalid CSS/);
+  assert.throws(() => loadStateStyles(document, {}), /Not a family template/);
+  assert.throws(() => loadStateStyles(document, {styleFiles: {base, delta: undefined}}), /Not a family template/);
+  await assert.rejects(loadStateStyleBatch(document, [template("a.css"), template("a.css", "other.css")]), /Conflicting base/);
+  assert.equal(document.requests.length, files.length);
+  const loading = loadStateStyles(document, template("a.css"));
+  await tick();
+  document.finish("a.css");
+  await loading;
+  await assert.rejects(loadStateStyles(document, template("a.css", "other.css")), /Conflicting base/);
+  await loadStateStyles(document, template(null));
+  assert.equal(document.requests.length, files.length + 1);
+});
+
+test("runtime waits for exactly the deltas its live mounts will render", async () => {
+  const document = styleDocument();
+  await installStyles(document, loadStyles, [base, "plain.css"]);
   const seen = [];
   const region = {
-    id: "fam", styleOrder: 10, styles: ["fam-base.generated.css"], mount() {},
+    id: "fam", styleOrder: 10, styles: [base], mount() {},
     styleStates: ctx => { seen.push(ctx.savedProject); return [template("fam-a.generated.css")]; },
   };
   const runtime = createRegionRuntime({ document, frame: {}, status: {}, compact: new EventTarget(), params: new URLSearchParams() }, [region, { id: "plain", styleOrder: 20, styles: ["plain.css"], mount() {} }]);
   const saved = { head: {} };
-  const loading = runtime.loadStateStyles(saved);
-  document.links[1].dispatchEvent(new Event("load"));
+  let ready = false;
+  const loading = runtime.loadStateStyles(saved).then(() => { ready = true; });
+  await tick();
+  assert.equal(ready, false);
+  document.finish("fam-a.generated.css");
   await loading;
   assert.deepEqual(seen, [saved]);
-  assert.deepEqual(document.links.map(link => link.href), ["./fam-base.generated.css", "./fam-a.generated.css"]);
+  assert.deepEqual(names(document), [".fam-base-generated-css", ".fam-a-generated-css", ".plain-css"]);
 });
 
 const receipt = headerContext => ({ project: { title: "Saved" }, headerContext });
 
 test("each region names the template its live mount renders, with that state's delta file", () => {
-  for (const [role, name] of [["producer", "z10-header-role-producer"], ["viewer", "z10-header-role-viewer"], ["editor", "z10-header-default"], [undefined, "z10-header-default"]]) {
+  for (const [role, name] of [["producer", "z10-header-authoring-producer"], ["viewer", "z10-header-authoring-viewer"], ["editor", "z10-header-authoring-editor"], [undefined, "z10-header-authoring-viewer"], ["researcher", "z10-header-authoring-viewer"]]) {
     const [selected] = headerStyleStates(receipt({ mode: "local", role }));
     assert.equal(selected.name, name);
     assert.equal(selected.family, "z10-header");
@@ -152,7 +198,15 @@ test("each region names the template its live mount renders, with that state's d
     assert.deepEqual(z35.styleStates({ savedProject: receipt({ role }), params: new URLSearchParams(query) }).map(template => template.name), names);
   }
   const viewer = { project: { title: "Saved" }, headerContext: { role: "viewer" } };
-  assert.equal(regions.find(region => region.id === "z10-header").styleStates({ savedProject: viewer })[0].name, "z10-header-role-viewer");
+  const z10 = regions.find(region => region.id === "z10-header");
+  assert.equal(z10.styleStates({ savedProject: viewer })[0].name, "z10-header-authoring-viewer");
+  for (const [role, query, name] of [
+    ["producer", "z10-state=role-viewer", "z10-header-authoring-producer"],
+    ["viewer", "z10-state=role-producer", "z10-header-authoring-viewer"],
+    ["editor", "z10-state=signin-unavailable-in-app", "z10-header-authoring-editor"],
+  ]) {
+    assert.equal(z10.styleStates({ savedProject: receipt({ role }), params: new URLSearchParams(query) })[0].name, name);
+  }
   assert.equal(regions.find(region => region.id === "z21-narration").styleStates({ params: new URLSearchParams("thumbs=0") })[0].name, "z21-prose-thumbs-off");
 });
 
@@ -169,7 +223,11 @@ test("every family file a region or template names exists, and a delta file exis
       assert.equal(module.family, family);
       assert.equal(module.styleFiles.base, base);
       assert.equal(module.styleFiles.delta, expectedDelta ? family + "-" + state + ".generated.css" : null);
-      if (module.styleFiles.delta) assert.ok((await readFile(new URL(module.styleFiles.delta, next), "utf8")).length > 0);
+      if (module.styleFiles.delta) {
+        const css = await readFile(new URL(module.styleFiles.delta, next), "utf8");
+        assert.ok(css.length > 0);
+        assertAggregateSource(module.styleFiles.delta, css);
+      }
       else await assert.rejects(access(new URL(family + "-" + state + ".generated.css", next)), "no stale delta for " + family + "-" + state);
     }
   }

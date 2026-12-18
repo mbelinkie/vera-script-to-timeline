@@ -41,12 +41,20 @@ class EncodedBarsIntentV12(TypedDict):
 type EncodedBarsIntentV1 = EncodedBarsIntentV11 | EncodedBarsIntentV12
 
 
+class PresenterCrop(TypedDict):
+    framing: Literal["wide", "tight"]
+    zoomPercent: int
+    centerX: float
+    centerY: float
+
+
 class Composition(TypedDict):
     framingPolicy: Literal["contain"]
     horizontalAlignment: Literal["center"]
     verticalAlignment: Literal["center"]
     backgroundColor: Literal["#000000"]
     motionPreset: Literal["none"]
+    presenterCrop: NotRequired[PresenterCrop]
 
 
 class StillFramePictureTreatmentV2(TypedDict):
@@ -54,6 +62,7 @@ class StillFramePictureTreatmentV2(TypedDict):
     pictureKind: Literal["image", "capture", "graphic"]
     framingPolicy: Literal["contain", "cover", "native"]
     imageMotion: NotRequired[script_document_v2_schema.ImageMotionV1]
+    background: NotRequired[compiler_dependencies_v2_schema.SolidStillBackgroundV1]
 
 
 class SlatePictureTreatmentV2(TypedDict):
@@ -86,6 +95,7 @@ type ContentHash = compiler_dependencies_v2_schema.ContentHash
 class VisualManifestSourceV2(TypedDict):
     id: compiler_dependencies_v2_schema.EntityId
     mediaReferenceId: compiler_dependencies_v2_schema.EntityId
+    selectedPage: NotRequired[compiler_dependencies_v2_schema.SelectedPageIdentityV2]
     originalHash: ContentHash
     originalProbeHash: ContentHash
     deliveredHash: ContentHash
@@ -246,8 +256,10 @@ type ManifestSourceV2 = (
 
 
 class TimelineEventV2(TypedDict):
+    resolveClip: NotRequired[script_document_v2_schema.ResolveClipV2]
     eventId: compiler_dependencies_v2_schema.EntityId
     kind: Literal[
+        "resolve_clip",
         "narration",
         "primary_visual",
         "overlay_visual",

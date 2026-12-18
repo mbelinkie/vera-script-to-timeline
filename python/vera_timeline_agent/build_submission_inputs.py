@@ -15,6 +15,7 @@ import tempfile
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -26,10 +27,117 @@ from .v2_package import _compiler_hash
 
 _SOURCE_LIMIT = 8 * 1024**3
 _CHUNK = 1024 * 1024
+DEFAULT_IMAGE_BACKGROUND = {"mode": "black"}
+DEFAULT_PRESENTER_FRAMING = {
+    "wide": {"zoomPercent": 100, "centerX": 0.5, "centerY": 0.5},
+    "tight": {"zoomPercent": 240, "centerX": 0.48, "centerY": 0.27},
+}
 
 
 class FrozenInputRefusal(RuntimeError):
     """Never expose the media locator or private metadata in transport errors."""
+
+
+DEFAULT_VIDEO_FORMAT = {
+    "frameRate": "23.976",
+    "resolution": "1920x1080",
+    "audioSampleRateHz": 48000,
+}
+_VIDEO_RATES = {
+    "23.976": (24000, 1001),
+    "25": (25, 1),
+    "29.97": (30000, 1001),
+    "30": (30, 1),
+}
+_VIDEO_SIZES = {"1920x1080": (1920, 1080), "3840x2160": (3840, 2160)}
+_QUALIFICATION_RECORD = (
+    Path(__file__).resolve().parents[2]
+    / "docs/verification/video-formats/qualified-formats.json"
+)
+
+
+def _format_key(fmt: object) -> tuple[str, str, int]:
+    if not isinstance(fmt, dict) or set(fmt) != {
+        "frameRate",
+        "resolution",
+        "audioSampleRateHz",
+    }:
+        raise FrozenInputRefusal("invalid frozen video format")
+    rate, size, hz = fmt["frameRate"], fmt["resolution"], fmt["audioSampleRateHz"]
+    if (
+        not isinstance(rate, str)
+        or rate not in _VIDEO_RATES
+        or not isinstance(size, str)
+        or size not in _VIDEO_SIZES
+        or type(hz) is not int
+        or hz != 48000
+    ):
+        raise FrozenInputRefusal("invalid frozen video format")
+    return rate, size, hz
+
+
+def video_format_timeline(fmt: object) -> dict[str, Any]:
+    rate, size, hz = _format_key(fmt)
+    numerator, denominator = _VIDEO_RATES[rate]
+    width, height = _VIDEO_SIZES[size]
+    return {
+        "frameRate": {"numerator": numerator, "denominator": denominator},
+        "width": width,
+        "height": height,
+        "audioSampleRate": hz,
+    }
+
+
+def _qualified_video_formats() -> set[tuple[str, str, int]]:
+    """Reload native evidence at every frozen-input check, including resume."""
+    root = Path(__file__).resolve().parents[2]
+    try:
+        records = json.loads(_QUALIFICATION_RECORD.read_bytes())
+        if not isinstance(records, list):
+            raise ValueError
+        seen: set[tuple[str, str, int]] = set()
+        passed: set[tuple[str, str, int]] = set()
+        for row in records:
+            if not isinstance(row, dict):
+                raise ValueError
+            key = _format_key(row["format"])
+            if key in seen:
+                raise ValueError
+            seen.add(key)
+            status = row["status"]
+            if status not in ("passed", "failed"):
+                raise ValueError
+            if not all(
+                isinstance(row.get(k), str) and row[k].strip()
+                for k in ("resolveVersion", "recordedAt", "evidence")
+            ):
+                raise ValueError
+            if date.fromisoformat(row["recordedAt"]).isoformat() != row["recordedAt"]:
+                raise ValueError
+            path = Path(row["evidence"])
+            if path.is_absolute() or ".." in path.parts:
+                raise ValueError
+            resolved = (root / path).resolve()
+            if not resolved.is_relative_to(root) or not resolved.is_file():
+                raise ValueError
+            if status == "passed":
+                passed.add(key)
+        return passed
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+        raise FrozenInputRefusal(
+            "video format qualification record unavailable"
+        ) from None
+
+
+def _check_frozen_video_format(
+    settings: Mapping[str, Any], timeline: Mapping[str, Any]
+) -> None:
+    fmt = settings.get("videoFormat", DEFAULT_VIDEO_FORMAT)
+    want = video_format_timeline(fmt)
+    if _format_key(fmt) not in _qualified_video_formats():
+        raise FrozenInputRefusal("video format is not qualified for native builds")
+    if any(timeline.get(key) != value for key, value in want.items()):
+        raise FrozenInputRefusal("compiler metadata differs from frozen video format")
 
 
 @dataclass(frozen=True)
@@ -120,8 +228,21 @@ def checked_compiler_dependencies(
             defaults["hideEncodedBars"] = True
         else:
             defaults.pop("hideEncodedBars", None)
+        _check_frozen_video_format(settings, raw["timeline"])
+        # Defaults deliberately have no still hash: only a stored profile is
+        # bound to one specific image. Raw compiler metadata cannot override
+        # the frozen settings, including when those settings are legacy v1.
+        defaults["imageBackground"] = settings.get(
+            "imageBackground", DEFAULT_IMAGE_BACKGROUND
+        )
+        defaults["presenterFraming"] = settings.get(
+            "framingProfile", DEFAULT_PRESENTER_FRAMING
+        )
+        projected = {**raw, "authoringDefaults": defaults}
+        if next(validator.iter_errors(projected), None) is not None:
+            raise FrozenInputRefusal("invalid frozen compiler defaults")
         return json.dumps(
-            {**raw, "authoringDefaults": defaults},
+            projected,
             sort_keys=True,
             separators=(",", ":"),
             allow_nan=False,

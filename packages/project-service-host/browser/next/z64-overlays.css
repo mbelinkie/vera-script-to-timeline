@@ -1,0 +1,22 @@
+[data-popwrap="vs"] { position: relative; }
+[data-df-family="z10-header"] [data-popwrap="vs"] [data-vs-btn][aria-expanded="true"] {
+  border-color: #c49b50;
+  box-shadow: inset 0 0 0 1px #c49b50;
+}
+[data-r33view-pop] label { position: relative; }
+[data-r33view-pop] [data-z64-tip] {
+  display: none;
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 1;
+  padding: 5px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 5px;
+  background: #171a20;
+  color: #e7e4dd;
+  font: 500 11.5px/1.35 Inter, sans-serif;
+  pointer-events: none;
+}
+[data-r33view-pop] [data-z64-unwired]:hover ~ [data-z64-tip],
+[data-r33view-pop] [data-z64-unwired]:focus-visible ~ [data-z64-tip] { display: block; }

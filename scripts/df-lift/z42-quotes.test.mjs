@@ -1,9 +1,10 @@
+/* global setImmediate, Response, AbortController, Headers, URLSearchParams, Blob, setTimeout, clearTimeout, URL */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdir, readFile } from "node:fs/promises";
-import { selectQuoteProject, projectQuoteCards, quoteUses } from "../../packages/project-service-host/browser/next/z42-quote-model.js";
+import { selectQuoteProject, projectQuoteCards, quoteUses, citationParts } from "../../packages/project-service-host/browser/next/z42-quote-model.js";
 import { readQuoteCatalog, authorizedQuoteCatalog } from "../../packages/project-service-host/browser/next/z42-catalog.js";
-import { renderQuoteCard, mountLibraryQuotes, quoteTemplates } from "../../packages/project-service-host/browser/next/z42-quotes.js";
+import { renderQuoteCard, mountLibraryQuotes, quoteTemplates, quoteTemplate } from "../../packages/project-service-host/browser/next/z42-quotes.js";
 import region from "../../packages/project-service-host/browser/next/99-z42-quotes.region.js";
 import seed from "./99-z42-quotes.seed-check.mjs";
 import { stateHook } from "./z42-quotes.measure-state.mjs";
@@ -30,9 +31,28 @@ test("authorized quotes distinguish items sharing a source and deduplicate saved
   assert.equal(cards[1].useCount, 0);
   assert.equal(cards[1].citation, "");
   for (const bad of [{ ...quote, researchProjectId: other }, { ...quote, itemVersion: 0 }, { ...quote, sourceId: "bad" }]) {
-    assert.equal(projectQuoteCards([quote, bad], doc, p), null);
+    assert.equal(projectQuoteCards([quote, { ...bad, itemId: second }], doc, p), null);
   }
   assert.equal(projectQuoteCards([quote, quote], doc, p), null);
+});
+
+test("presentation uses actual subtype, safe logger and Unicode citation spans", () => {
+  const citationText = "A😀 Book. End";
+  const fields = { ...quote, citationText, italicSpan: { start: 1, end: 7 }, sourceKind: "offline",
+    sourceSubtype: "book", loggerName: " Dana Pell " };
+  const [card] = projectQuoteCards([fields], doc, p);
+  assert.equal(card.presentationKind, "book");
+  assert.deepEqual(card.citationParts, { before: "A", italic: "😀 Book", after: ". End" });
+  assert.equal(card.loggerName, "Dana Pell");
+  for (const [sourceKind, sourceSubtype, expected] of [["offline", "interview", "interview"],
+    ["web_page", "book", "article"], ["offline", "unknown", "unknown"], ["pdf", "book", "unknown"]]) {
+    const [next] = projectQuoteCards([{ ...fields, sourceKind, sourceSubtype, loggerName: p }], doc, p);
+    assert.equal(next.presentationKind, expected);
+    assert.equal(next.loggerName, null);
+  }
+  for (const invalid of [null, { start: -1, end: 2 }, { start: 1, end: 99 }, { start: 2, end: 2 }, { start: 0.5, end: 2 }]) {
+    assert.deepEqual(citationParts(citationText, invalid), { before: citationText, italic: "", after: "" });
+  }
 });
 
 test("word-only and box-only uses; Stash and explicitly foreign uses never counted", () => {
@@ -102,6 +122,7 @@ test("local and account authentication use only same-origin GET; denied account 
       calls.push({ path, opts });
       if (path === "/authoring/account") return account;
       if (path.endsWith("/projects")) return response({ projects });
+      if (path.includes("thumbnail")) return new Response(Uint8Array.of(1), { headers: { "content-type": "image/png" } });
       return response({ quotes: [quote], nextOffset: null });
     };
     const signal = new AbortController().signal;
@@ -117,6 +138,8 @@ test("local and account authentication use only same-origin GET; denied account 
       assert.equal(opts.headers["X-VERA-Authoring"], "1");
     }
     assert.equal(calls[1].opts.headers[mode === "local" ? "X-VERA-Session" : "X-VERA-CSRF"], mode === "local" ? "a".repeat(64) : "synthetic");
+    assert.equal((await result.readPicture(result.cards[0])).status, "available");
+    assert.equal(calls[3].opts.headers[mode === "local" ? "X-VERA-Session" : "X-VERA-CSRF"], mode === "local" ? "a".repeat(64) : "synthetic");
   }
   let calls = 0;
   const denied = await authorizedQuoteCatalog(saved, async () => { calls++; return { ok: false, status: 403, json: async () => ({ mode: "local" }) }; },
@@ -125,8 +148,70 @@ test("local and account authentication use only same-origin GET; denied account 
   assert.equal(calls, 1);
 });
 
+test("versioned pictures use the authorized transport, reject invalid media and never publish stale bytes", async () => {
+  const controller = new AbortController(), calls = [];
+  let active = true, image = () => new Response(Uint8Array.of(1, 2, 3), { headers: { "content-type": "image/webp" } });
+  const request = async (path, opts) => {
+    calls.push({ path, opts });
+    if (path === "/authoring/account") return { status: 404, ok: false, json: async () => ({ mode: "local" }) };
+    if (path.endsWith("/projects")) return response({ projects });
+    if (path.includes("thumbnail")) return image();
+    return response({ quotes: [quote, { ...quote, itemId: second, itemVersion: 9 }], nextOffset: null });
+  };
+  const result = await authorizedQuoteCatalog(saved, request, "a".repeat(64), controller.signal, () => active);
+  const [card, otherCard] = result.cards;
+  const picture = await result.readPicture(otherCard);
+  assert.equal(picture.status, "available");
+  assert.equal(picture.blob.type, "image/webp");
+  assert.deepEqual([...new Uint8Array(await picture.blob.arrayBuffer())], [1, 2, 3]);
+  const { path, opts } = calls.at(-1);
+  assert.equal(path, `/authoring/research/${timeline}/projects/${p}/quotes/${second}/thumbnail?version=9`);
+  assert.equal(opts.headers["X-VERA-Session"], "a".repeat(64));
+  assert.equal(opts.redirect, "error");
+  assert.equal(opts.credentials, "same-origin");
+  assert.equal(opts.cache, "no-store");
+  const count = calls.length;
+  assert.deepEqual(await result.readPicture({ ...card }), { status: "unavailable" });
+  assert.equal(calls.length, count);
+  for (const bad of [() => new Response(null, { status: 403 }), () => new Response(null, { status: 409 }),
+    () => Response.json({ error: "research_quote_unavailable" }, { status: 404 }),
+    () => new Response("<svg/>", { headers: { "content-type": "image/svg+xml" } }),
+    () => new Response("x", { headers: { "content-type": "image/png", "content-length": "99999999" } }),
+    () => new Response("x", { headers: { "content-type": "image/png", "content-length": "2" } }),
+    () => new Response(null, { headers: { "content-type": "image/png" } }),
+    () => { throw new Error("private error"); }]) {
+    image = bad;
+    assert.deepEqual(await result.readPicture(card), { status: "unavailable" });
+  }
+  image = () => Response.json({ error: "research_quote_picture_unavailable" }, { status: 404 });
+  assert.deepEqual(await result.readPicture(card), { status: "missing" });
+  let reads = 0;
+  const tracked = redirected => ({ status: 200, redirected,
+    headers: new Headers({ "content-type": "image/png" }),
+    body: { getReader() { reads++; return { read: async () => ({ done: true }), cancel: async () => {} }; },
+      cancel: async () => {} } });
+  image = () => tracked(true);
+  assert.deepEqual(await result.readPicture(card), { status: "unavailable" });
+  assert.equal(reads, 0, "redirected response must not be read");
+  image = () => { active = false; return tracked(false); };
+  assert.deepEqual(await result.readPicture(card), { status: "unavailable" });
+  assert.equal(reads, 0, "stale response must not be read");
+  active = true;
+  controller.abort();
+  const before = calls.length;
+  assert.deepEqual(await result.readPicture(card), { status: "unavailable" });
+  assert.equal(calls.length, before);
+});
+
 class Node {
-  constructor(tag, value = "") { this.tag = tag; this.value = value; this.attrs = {}; this.children = []; }
+  constructor(tag, value = "") { this.tag = tag; this.value = value; this.attrs = {}; this.style = {}; this.children = []; this.listeners = new Map(); }
+  addEventListener(k, fn) { this.listeners.set(k, fn); }
+  fire(k, key) {
+    const event = { key, prevented: false, stopped: false,
+      preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+    this.listeners.get(k)?.(event);
+    return event;
+  }
   setAttribute(k,v) { this.attrs[k] = v; }
   removeAttribute(k) { delete this.attrs[k]; }
   getAttribute(k) { return this.attrs[k] ?? null; }
@@ -142,32 +227,76 @@ const dom = { createElementNS: (_, tag) => new Node(tag), createTextNode: value 
 const cards = projectQuoteCards([quote, { ...quote, itemId: second }], doc, p);
 const catalog = { status: "available", projectId: p, cards };
 
-test("both real lifted shapes bind literal text and disable all controls at both sizes", () => {
+test("all real lifted shapes preserve text and inert focusable controls at both sizes", () => {
   for (const template of quoteTemplates) assert.deepEqual(template.variants["1280x800"].tree, template.variants["1024x768"].tree);
   for (const viewport of ["1280x800", "1024x768"]) for (const card of cards) {
     const node = renderQuoteCard(dom, viewport, card);
     assert.equal(node.getAttribute("data-z42-card"), card.itemId);
     assert.equal(node.querySelector("[data-q30excerpt]").textContent, quote.displayText);
     assert.equal(node.querySelector("[data-q30cite]").textContent, quote.citationText);
-    assert.equal(node.getAttribute("data-z42-picture"), "not-loaded");
+    assert.equal(node.getAttribute("data-z42-picture"), "unavailable");
     assert.equal(node.querySelectorAll("button").length, card.useCount + 1);
     for (const button of node.querySelectorAll("button")) {
-      assert.equal(button.getAttribute("disabled"), "");
+      assert.equal(button.getAttribute("disabled"), null);
+      assert.equal(button.getAttribute("data-z42-unwired"), "");
+      for (const [event, key] of [["click"], ["keydown", "Enter"], ["keydown", " "]]) {
+        const result = button.fire(event, key);
+        assert.ok(result.prevented && result.stopped);
+      }
+      assert.equal(button.fire("keydown", "Tab").prevented, false);
       assert.equal(button.getAttribute("aria-disabled"), "true");
       assert.equal(button.getAttribute("draggable"), "false");
     }
+    assert.ok(node.fire("dragstart").prevented);
     assert.equal(node.querySelector("[src]"), null);
     assert.equal(node.querySelector("[href]"), null);
     assert.equal(node.querySelector("b"), null);
   }
 });
 
-function fixture() {
+test("real family selection, metadata, Unicode italic citation and distinct media cues", () => {
+  const variants = [
+    ["article", "available", false, 0, "article"],
+    ["article", "available", true, 0, "article-shared"],
+    ["article", "available", false, 1, "article-used"],
+    ["article", "available", true, 2, "article-shared-used"],
+    ["article", "unavailable", false, 0, "article-unavailable"],
+    ["book", "available", false, 0, "book"],
+    ["book", "unavailable", false, 0, "book-unavailable"],
+    ["interview", "missing", false, 0, "interview"],
+    ["book", "missing", false, 2, "article-used"],
+    ["interview", "available", false, 0, "article"],
+    ["unknown", "unavailable", false, 0, "article-unavailable"],
+  ];
+  for (const viewport of ["1280x800", "1024x768"]) for (const [kind, picture, shared, useCount, expected] of variants) {
+    const card = { ...cards[0], presentationKind: kind, useCount,
+      citation: "A😀 Book. End", citationParts: { before: "A", italic: "😀 Book", after: ". End" },
+      loggedAt: "2026-11-19T12:00:00Z", loggerName: "Real logger" };
+    const pictureUrl = picture === "available" ? "blob:fake-picture" : undefined;
+    const node = renderQuoteCard(dom, viewport, card, { picture, shared, pictureUrl });
+    assert.equal(quoteTemplate(card, picture, shared).name, "z42-quote-" + expected);
+    assert.equal(node.getAttribute("data-df-lift"), "z42-quote-" + expected);
+    assert.equal(node.querySelector("[data-q30cite]").textContent, card.citation);
+    assert.equal(node.querySelector("i").textContent, "😀 Book");
+    assert.match(node.textContent, /Logged by Real logger · 19 Nov/u);
+    assert.equal(node.getAttribute("data-z42-picture"), picture);
+    assert.equal(node.querySelector("img"), null);
+    assert.equal(node.querySelector("[data-q30cardpic]").style.backgroundImage,
+      pictureUrl ? 'url("blob:fake-picture")' : undefined);
+    assert.equal(node.querySelector("[data-q30pictext]").textContent,
+      picture === "available" ? shared ? "Picture · same article source" : "Picture" :
+        picture === "missing" ? "No picture available" : "Picture unavailable");
+    assert.equal(node.querySelectorAll("button").length, useCount > 0 ? 2 : 1);
+    if (useCount) assert.equal(node.querySelector("[data-q30used]").textContent, useCount === 1 ? "Used once" : "Used 2 times");
+  }
+});
+
+function fixture(document = dom) {
   const list = new Node("div"), sibling = new Node("span"), footage = new Node("div");
   list.append(sibling);
   const disposals = [], resizes = [];
   let viewport = "1280x800";
-  const ctx = { document: dom, slots: new Map([["libraryQuotes", list], ["libraryFootage", footage]]),
+  const ctx = { document, slots: new Map([["libraryQuotes", list], ["libraryFootage", footage]]),
     savedProject: saved, params: new URLSearchParams({ project: timeline }), viewport: () => viewport,
     defer(fn) { disposals.push(fn); }, onResize(fn) { resizes.push(fn); } };
   return { ctx, list, sibling, footage, resize() { viewport = "1024x768"; resizes.forEach(fn => fn()); },
@@ -194,6 +323,19 @@ test("mount only real Z40 slot, preserve card/list and sibling identities across
   assert.equal(mountLibraryQuotes(f.ctx, () => { throw Error("unexpected read"); }), undefined);
 });
 
+test("a script redraw does not wait for the quote reads; the cards still arrive", async () => {
+  const f = fixture();
+  await mountLibraryQuotes(f.ctx, async () => catalog);
+  f.dispose();
+  let release;
+  const read = () => new Promise(resolve => { release = resolve; });
+  assert.equal(mountLibraryQuotes(f.ctx, read), undefined);
+  await new Promise(resolve => setImmediate(resolve));
+  release(catalog);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.list.querySelectorAll("[data-z42-card]").length, 2);
+});
+
 test("denied and stale results never mount; dispose aborts pending request", async () => {
   const denied = fixture();
   await mountLibraryQuotes(denied.ctx, async () => ({ status: "unavailable", cards: [] }));
@@ -218,7 +360,78 @@ test("denied and stale results never mount; dispose aborts pending request", asy
   }
 });
 
-test("descriptor and seed owner are discoverable; measure only actual default states", async () => {
+
+function mediaFixture(decode = async () => {}) {
+  const allocated = [], revoked = [];
+  const document = {
+    ...dom, defaultView: { URL: {
+      createObjectURL(blob) { assert.ok(blob instanceof Blob); const url = "blob:fake-" + allocated.length; allocated.push(url); return url; },
+      revokeObjectURL(url) { revoked.push(url); },
+    }, setTimeout, clearTimeout },
+    createElementNS(ns, tag) {
+      const node = dom.createElementNS(ns, tag);
+      if (tag === "img") { node.decode = decode; node.naturalWidth = 20; node.naturalHeight = 10; }
+      return node;
+    },
+  };
+  return { ...fixture(document), allocated, revoked };
+}
+
+test("mount reads per authorized card, decodes and owns only its verified blob URLs", async () => {
+  const f = mediaFixture(), seen = [];
+  const mediaCards = cards.map(card => ({ ...card, presentationKind: "article" }));
+  await mountLibraryQuotes(f.ctx, async () => ({ ...catalog, cards: mediaCards, readPicture: async card => {
+    assert.ok(mediaCards.includes(card));
+    seen.push(card);
+    return card === mediaCards[0] ? { status: "available", blob: new Blob(["fake"], { type: "image/png" }) } : { status: "missing" };
+  } }));
+  const nodes = f.list.querySelectorAll("[data-z42-card]");
+  assert.deepEqual(seen, mediaCards);
+  assert.equal(nodes[0].getAttribute("data-z42-picture"), "available");
+  assert.equal(nodes[1].getAttribute("data-z42-picture"), "missing");
+  assert.equal(nodes[0].querySelector("img"), null);
+  assert.equal(nodes[0].querySelector("[data-q30cardpic]").style.backgroundImage, 'url("' + f.allocated[0] + '")');
+  assert.equal(nodes[1].querySelector("img"), null);
+  f.resize();
+  assert.deepEqual(f.list.querySelectorAll("[data-z42-card]"), nodes);
+  assert.equal(f.allocated.length, 1);
+  f.dispose();
+  assert.deepEqual(f.revoked, f.allocated);
+  assert.equal(nodes[0].parent, undefined);
+});
+
+test("decode failure, unsafe blob and stale/disposed media never publish", async () => {
+  const png = new Blob(["fake"], { type: "image/png" });
+  for (const [blob, decode] of [[png, async () => { throw Error("bad image"); }],
+    [new Blob(["<svg/>"], { type: "image/svg+xml" }), async () => {}]]) {
+    const f = mediaFixture(decode);
+    await mountLibraryQuotes(f.ctx, async () => ({ ...catalog, readPicture: async () => ({ status: "available", blob }) }));
+    assert.equal(f.list.querySelectorAll("[data-z42-card]").length, 2);
+    assert.equal(f.list.querySelector("img"), null);
+    assert.ok(f.list.querySelectorAll("[data-q30cardpic]").every(n => !n.style.backgroundImage));
+    assert.deepEqual(f.revoked, f.allocated);
+    if (blob.type === "image/svg+xml") assert.equal(f.allocated.length, 0);
+    f.dispose();
+  }
+  for (const stale of ["dispose", "project", "slot"]) {
+    let decoding, resolve;
+    const entered = new Promise(r => { decoding = r; });
+    const f = mediaFixture(() => { decoding(); return new Promise(r => { resolve = r; }); });
+    const pending = mountLibraryQuotes(f.ctx, async () => ({ ...catalog, cards: [cards[0]],
+      readPicture: async () => ({ status: "available", blob: png }) }));
+    await entered;
+    if (stale === "dispose") f.dispose();
+    else if (stale === "project") f.ctx.savedProject = { ...saved };
+    else f.ctx.slots.set("libraryQuotes", new Node("div"));
+    resolve();
+    await pending;
+    assert.deepEqual(f.list.children, [f.sibling]);
+    assert.deepEqual(f.revoked, f.allocated);
+    if (stale !== "dispose") f.dispose();
+  }
+});
+
+test("descriptor and seed owner are discoverable; measure only reachable fixture and filter states", async () => {
   const browser = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
   assertSeedOwners(await readdir(new URL(".", import.meta.url)), await readdir(browser));
   assert.equal(region.id, seed.id);
@@ -226,5 +439,41 @@ test("descriptor and seed owner are discoverable; measure only actual default st
   assert.deepEqual(resolveSeedSelection([seed.id], ["z42"]), [seed.id]);
   const manifest = JSON.parse(await readFile(new URL("../../design/fidelity/regions/z42.json", import.meta.url), "utf8"));
   assert.equal(manifest.regions.length, 11);
-  assert.equal(manifest.regions.filter(r => stateHook.matches(r) && stateHook.plan(r)).length, 4);
+  assert.equal(manifest.regions.filter(r => stateHook.matches(r) && stateHook.plan(r)).length, 9);
+});
+
+test("interview attribution uses a comma and retains the complete stored citation", () => {
+  const [card] = projectQuoteCards([{ ...quote, sourceKind: "offline", sourceSubtype: "interview",
+    citationText: 'Reyes, Tom. "Interview with Tom Reyes." 12 Oct. 2026.' }], doc, p);
+  assert.equal(card.speaker, "Speaker, Keeper");
+  assert.equal(card.citationParts.before, card.citation);
+  const node = renderQuoteCard(dom, "1280x800", card, { picture: "missing" });
+  assert.equal(node.querySelector("[data-q30cite]").textContent, card.citation);
+  const unsafe = renderQuoteCard(dom, "1280x800", card, { picture: "available", pictureUrl: "https://example.com/image" });
+  assert.equal(unsafe.querySelector("[data-q30cardpic]").style.backgroundImage, undefined);
+});
+
+test("only the authorized writable placement affordance is bound, including used cards", async () => {
+  for (const [writable, role, expected] of [[true, "owner", true], [true, "viewer", false], [false, "owner", false]]) {
+    const f = fixture(), bound = [];
+    f.ctx.savedProject = { ...saved, headerContext: { role } };
+    f.ctx.edits = { writable };
+    f.ctx.slots.set("quotePlacement", { bind: (...args) => bound.push(args) });
+    await mountLibraryQuotes(f.ctx, async () => catalog);
+    assert.equal(bound.length, expected ? cards.length : 0);
+    for (const node of f.list.querySelectorAll("[data-z42-card]")) {
+      for (const button of node.querySelectorAll("button")) {
+        const enabled = expected && button.getAttribute("data-q30place") !== null;
+        assert.equal(button.getAttribute("aria-disabled"), enabled ? null : "true");
+        assert.equal(button.getAttribute("data-z42-unwired"), enabled ? null : "");
+      }
+    }
+    if (expected) {
+      assert.equal(bound[0][2], cards[0]);
+      assert.equal(bound[0][4](), true);
+      f.ctx.edits.writable = false;
+      assert.equal(bound[0][4](), false);
+    }
+    f.dispose();
+  }
 });

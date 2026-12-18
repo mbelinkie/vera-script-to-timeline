@@ -1,0 +1,14 @@
+/* DF-34 (#1149). The overlay cap's glyph is display chrome, not saved narration
+   text (as Z22's brackets): the prose text stays equal to the saved row. */
+[data-z34-cap] [data-z34-glyph]::after { content: attr(data-z34-glyph); }
+[data-z34-cap][data-df-family],
+[data-z34-cap][data-df-family] [data-df-node] { pointer-events: none; user-select: none; }
+/* r36 wrapStyle: a word that carries an overlay mark does not wrap inside it.
+   Only the wrap mode changes; Z21's saved whitespace is kept. */
+[data-df-family="z21-prose"] [data-z34-nowrap][data-df-node],
+[data-df-family="z21-prose"] [data-z34-nowrap] [data-df-node] { text-wrap-mode: nowrap; }
+/* r36's trailing space after a row's last word, before its overlay mark. */
+[data-prose] [data-w][data-z34-tail]::after { content: " "; white-space: pre; }
+/* r36 alignPass: the margin that moves a card's slot (Z35's insertion gap and
+   the card) down beside its cap. Height is set per slot. */
+[data-z34-offset] { display: block; min-width: 0; }

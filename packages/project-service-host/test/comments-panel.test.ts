@@ -3,7 +3,7 @@ import { chromium } from "playwright";
 import { expect, it } from "vitest";
 import {
   applyCommentOperationV2, createCommentStateV2, validateScriptDocumentV2,
-  type CommentAnchorV2, type CommentOperationV2,
+  type CommentAnchorV2, type CommentOperationV2, type CommentAttachmentV2,
 } from "@vera/contracts/authoring-v2";
 import type { NarrationBlockV2, ScriptDocumentV2 } from "@vera/contracts/v2";
 import type { CommentView } from "../../project-documents/src/comments.js";
@@ -73,18 +73,25 @@ type Panel = {
   beginCreate(anchor: CommentAnchorV2): boolean;
   openThread(id: string): boolean;
   acknowledgeDraft(intent: Intent): void;
+  refreshTargets(): void;
 };
 type Module = {
   mountCommentsPanel(options: {
     root: Element; view: CommentView; canComment: boolean; canEdit: boolean;
-    labelForActor: (actor: string) => string; labelForAnchor: (anchor: CommentAnchorV2) => string | null;
+    labelForActor: (actor: string) => string; labelForAnchor: (anchor: CommentAnchorV2, attachment?: CommentAttachmentV2) => string | null;
     focusTarget: (anchor: CommentAnchorV2, threadId: string) => void; onAction: (intent: Intent) => void;
+    actionPending?: (threadId: string) => boolean; renderActions?: (parent: Element, threadId: string) => void;
   }): Panel;
-  scriptCommentLabel(document: ScriptDocumentV2, anchor: CommentAnchorV2, label: () => string): string | null;
+  scriptCommentLabel(document: ScriptDocumentV2, anchor: CommentAnchorV2, label: () => string, attachment?: CommentAttachmentV2): string | null;
   commentRowLabel(text: string): string;
   cardCommentCount(view: CommentView, blockId: string, cardId: string, research: boolean): number;
 };
-type Harness = Window & { panel: Panel; comments: Module; actions: Intent[]; focused: string[] };
+type Harness = Window & {
+  panel: Panel; comments: Module; actions: Intent[]; focused: string[];
+  composerHost?: HTMLElement; composerTextarea?: HTMLTextAreaElement;
+  composerRemoved?: boolean; composerObserver?: MutationObserver;
+  actionSlot?: HTMLElement; actionRoot?: HTMLElement; actionRemoved?: boolean;
+};
 
 it("projects real anchored threads, roles, draft retention, counts and keyboard navigation in Chromium", async () => {
   const data = fixture();
@@ -235,5 +242,205 @@ it("projects real anchored threads, roles, draft retention, counts and keyboard 
     expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe("TEXTAREA");
     await card.click();
     expect(await reply.inputValue()).toBe("");
+  } finally { await browser.close(); }
+}, 30_000);
+
+it("#995 a view refresh keeps the active composer attached and preserves equivalent focus", async () => {
+  const data = fixture();
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    const source = readFileSync(new URL("../browser/comments-panel.js", import.meta.url), "utf8");
+    const css = readFileSync(new URL("../browser/comments-panel.css", import.meta.url), "utf8");
+    await page.route("https://comments.test/**", async route => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === "/comments-panel.js") await route.fulfill({ contentType: "text/javascript", body: source });
+      else if (path === "/comments-panel.css") await route.fulfill({ contentType: "text/css", body: css });
+      else await route.fulfill({ contentType: "text/html", body: '<link rel="stylesheet" href="/comments-panel.css"><button id="outside">Outside panel</button><main style="width:340px" id="root"></main><script type="module">import * as comments from "/comments-panel.js"; window.comments = comments;</script>' });
+    });
+    await page.goto("https://comments.test/");
+    await page.waitForFunction(() => !!(window as unknown as Harness).comments);
+    await page.evaluate(({ data, author, viewer }) => {
+      const h = window as unknown as Harness;
+      h.actions = [];
+      h.focused = [];
+      h.panel = h.comments.mountCommentsPanel({
+        root: document.querySelector("#root")!, view: data.view, canComment: true, canEdit: false,
+        labelForActor: actor => actor === author ? "Alex" : actor === viewer ? "Jonah" : actor,
+        labelForAnchor: anchor => h.comments.scriptCommentLabel(data.document, anchor, () => "Harbor footage"),
+        focusTarget: (_anchor, threadId) => h.focused.push(threadId),
+        actionPending: () => true,
+        renderActions: parent => {
+          if (!h.actionRoot) {
+            h.actionRoot = document.createElement("div");
+            h.actionRoot.dataset.commentsActionRoot = "";
+          }
+          if (h.actionRoot.parentNode !== parent) parent.append(h.actionRoot);
+        },
+        onAction: intent => h.actions.push(intent),
+      });
+    }, { data, author, viewer });
+
+    await page.locator('[data-comment-thread="thread-1"]').click();
+    const reply = page.getByLabel("Reply");
+    await reply.fill("Keep this draft");
+    await reply.evaluate(el => (el as HTMLTextAreaElement).setSelectionRange(3, 3, "forward"));
+    await page.evaluate(() => {
+      const h = window as unknown as Harness;
+      const root = document.querySelector("#root")!;
+      h.composerHost = root.querySelector(".comments-panel__composer")!;
+      h.composerTextarea = h.composerHost.querySelector("textarea")!;
+      h.actionSlot = root.querySelector("[data-comments-action-slot]")!;
+      h.actionRoot = h.actionSlot.querySelector("[data-comments-action-root]")!;
+      h.composerRemoved = false;
+      h.actionRemoved = false;
+      h.composerObserver = new MutationObserver(records => {
+        for (const record of records) for (const removed of record.removedNodes) {
+          if (removed === h.composerHost || removed.contains(h.composerHost ?? null)) h.composerRemoved = true;
+          if (removed === h.actionSlot || removed.contains(h.actionSlot ?? null) ||
+              removed === h.actionRoot || removed.contains(h.actionRoot ?? null)) h.actionRemoved = true;
+        }
+      });
+      h.composerObserver.observe(root, { childList: true, subtree: true });
+    });
+    const refreshed = structuredClone(data.view);
+    refreshed.commentRevision++;
+    refreshed.threads[1]!.messages.push({
+      ...refreshed.threads[1]!.messages.at(-1)!, id: "peer-update", body: "Peer update",
+    });
+    await page.evaluate(view => (window as unknown as Harness).panel.update({ view }), refreshed);
+    const composer = await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => {
+      const h = window as unknown as Harness;
+      const root = document.querySelector("#root")!;
+      const original = h.composerTextarea;
+      const current = document.querySelector("#root .comments-panel__composer textarea");
+      h.composerObserver?.disconnect();
+      resolve({
+        removed: h.composerRemoved,
+        hostConnected: h.composerHost?.isConnected ?? false,
+        textareaConnected: original?.isConnected ?? false,
+        sameTextarea: current === original,
+        focused: document.activeElement === original,
+        value: original?.value,
+        selection: original ? [original.selectionStart, original.selectionEnd, original.selectionDirection] : null,
+        actionRemoved: h.actionRemoved,
+        actionSlotConnected: h.actionSlot?.isConnected ?? false,
+        sameActionSlot: root.querySelector("[data-comments-action-slot]") === h.actionSlot,
+        actionRootConnected: h.actionRoot?.isConnected ?? false,
+        sameActionRoot: root.querySelector("[data-comments-action-root]") === h.actionRoot,
+      });
+    })));
+
+    await page.keyboard.press("Escape");
+    const threadItem = page.locator('[data-comment-thread="thread-0"]');
+    await threadItem.focus();
+    await page.evaluate(view => (window as unknown as Harness).panel.update({ view }), refreshed);
+    const threadFocused = await page.evaluate(() =>
+      (document.activeElement as HTMLElement | null)?.dataset.commentThread === "thread-0");
+
+    const outside = page.getByRole("button", { name: "Outside panel" });
+    await outside.focus();
+    await page.evaluate(view => (window as unknown as Harness).panel.update({ view }), refreshed);
+    const outsideFocused = await outside.evaluate(el => el === document.activeElement);
+
+    expect({ composer, threadFocused, outsideFocused }).toEqual({
+      composer: {
+        removed: false, hostConnected: true, textareaConnected: true, sameTextarea: true,
+        focused: true, value: "Keep this draft", selection: [3, 3, "forward"],
+        actionRemoved: false, actionSlotConnected: true, sameActionSlot: true,
+        actionRootConnected: true, sameActionRoot: true,
+      },
+      threadFocused: true,
+      outsideFocused: true,
+    });
+  } finally { await browser.close(); }
+}, 30_000);
+
+it("#1047 exact attachment evidence controls navigation and model-only refresh preserves the composer", async () => {
+  const data = fixture();
+  const attached = data.view.threads[0]!.attachment;
+  expect(attached.status).toBe("attached");
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    const source = readFileSync(new URL("../browser/comments-panel.js", import.meta.url), "utf8");
+    await page.route("https://comments.test/**", async route => {
+      if (new URL(route.request().url()).pathname === "/comments-panel.js") {
+        await route.fulfill({ contentType: "text/javascript", body: source });
+      } else await route.fulfill({ contentType: "text/html", body: '<main id="root"></main><script type="module">import * as comments from "/comments-panel.js"; window.comments = comments;</script>' });
+    });
+    await page.goto("https://comments.test/");
+    await page.waitForFunction(() => !!(window as unknown as Harness).comments);
+    type EvidenceHarness = Harness & { model: ScriptDocumentV2; reply?: HTMLTextAreaElement };
+    const changed = structuredClone(data.document);
+    const row = changed.activeDraft.blocks[0] as NarrationBlockV2;
+    // An insertion between unchanged endpoints invalidates the ordered evidence.
+    row.tokens.splice(2, 0, { id: id(999), value: "old", startOffset: 0, endOffset: 0 });
+    let offset = 0;
+    for (const token of row.tokens) {
+      token.startOffset = offset;
+      token.endOffset = offset + token.value.length;
+      offset = token.endOffset + 1;
+    }
+    row.text = row.tokens.map(token => token.value).join(" ");
+    expect(row.tokens[1]!.id).toBe(id(102));
+    expect(row.tokens[3]!.id).toBe(id(103));
+    await page.evaluate(({ view, model }) => {
+      const h = window as unknown as EvidenceHarness;
+      h.model = model;
+      h.focused = [];
+      h.panel = h.comments.mountCommentsPanel({
+        root: document.querySelector("#root")!, view, canComment: true, canEdit: true,
+        labelForActor: actor => actor,
+        labelForAnchor: (anchor, attachment) => h.comments.scriptCommentLabel(h.model, anchor, () => "Visual", attachment),
+        focusTarget: (_anchor, threadId) => h.focused.push(threadId),
+        onAction: () => {},
+      });
+      h.panel.openThread("thread-0");
+    }, { view: data.view, model: changed });
+    // Baseline failure: opening the discussion automatically focuses the wrong words.
+    expect(await page.evaluate(() => (window as unknown as Harness).focused),
+      "mismatched discussion must not focus").toEqual([]);
+    expect(await page.getByRole("button", { name: "Go to target" }).count()).toBe(0);
+    expect(await page.getByText("Orphaned · target unavailable", { exact: true }).count()).toBe(1);
+    expect(await page.locator("blockquote").innerText()).toBe(attached.quotedText);
+    expect(await page.getByText(literal, { exact: true }).count()).toBe(1);
+    expect(await page.getByRole("button", { name: "Reattach…" }).count()).toBe(0);
+    const reply = page.getByLabel("Reply");
+    await reply.fill("keep this draft");
+    await reply.evaluate(el => {
+      const h = window as unknown as EvidenceHarness;
+      h.reply = el as HTMLTextAreaElement;
+      h.reply.setSelectionRange(2, 6);
+    });
+    const setModel = (model: ScriptDocumentV2) => page.evaluate(model => {
+      const h = window as unknown as EvidenceHarness;
+      h.model = model;
+      h.panel.refreshTargets();
+    }, model);
+    await setModel(data.document);
+    expect(await page.getByRole("button", { name: "Go to target" }).count()).toBe(1);
+    expect(await reply.evaluate(el => {
+      const h = window as unknown as EvidenceHarness;
+      return el === h.reply && el === document.activeElement && h.reply?.selectionStart === 2 && h.reply.selectionEnd === 6;
+    })).toBe(true);
+    expect(await reply.inputValue()).toBe("keep this draft");
+    await page.getByRole("button", { name: "Go to target" }).click();
+    expect(await page.evaluate(() => (window as unknown as Harness).focused)).toEqual(["thread-0"]);
+    // Same endpoint IDs but changed token value must also be unavailable.
+    const wrongValue = structuredClone(data.document);
+    (wrongValue.activeDraft.blocks[0] as NarrationBlockV2).tokens[1]!.value = "not-the-original";
+    await setModel(wrongValue);
+    expect(await page.getByRole("button", { name: "Go to target" }).count()).toBe(0);
+    await page.getByRole("button", { name: "Back to all comments" }).click();
+    expect(await page.getByRole("button", { name: "Orphaned comments (1)" }).count()).toBe(1);
+    expect(await page.locator('[data-comment-thread="thread-0"]').innerText()).toContain("Original words");
+    await setModel(data.document);
+    expect(await page.getByRole("heading", { name: "Active (4)" }).count()).toBe(1);
+    expect(await page.getByRole("button", { name: "Orphaned comments (1)" }).count()).toBe(0);
+    await page.locator('[data-comment-thread="thread-0"]').click();
+    expect(await page.getByRole("button", { name: "Go to target" }).count()).toBe(1);
+    expect(await reply.inputValue()).toBe("keep this draft");
+    expect(await page.evaluate(() => (window as unknown as Harness).focused)).toEqual(["thread-0", "thread-0"]);
   } finally { await browser.close(); }
 }, 30_000);

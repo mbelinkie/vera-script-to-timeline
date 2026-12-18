@@ -46,6 +46,30 @@ class FrameRangeV2(TypedDict):
     endFrame: PositiveSafeInteger
 
 
+class SettingsImageBackgroundV2(TypedDict):
+    mode: Literal["black"]
+
+
+class SettingsImageBackgroundV26(TypedDict):
+    mode: Literal["blurred_copy"]
+
+
+class SettingsImageBackgroundV27(TypedDict):
+    mode: Literal["solid"]
+    color: str
+
+
+type SettingsImageBackgroundV24 = (
+    SettingsImageBackgroundV2 | SettingsImageBackgroundV26 | SettingsImageBackgroundV27
+)
+
+
+class CompilerStillCropV2(TypedDict):
+    zoomPercent: int
+    centerX: float
+    centerY: float
+
+
 class SourceAudioLevelPolicy(TypedDict):
     version: NonEmptyString
     quietGainDb: Literal[-18]
@@ -108,6 +132,18 @@ class SourceAudio(TypedDict):
     offset: RationalTime | None
     maxDrift: NonNegativeRationalTime | None
     sampleRate: PositiveSafeInteger | None
+
+
+class SolidStillBackgroundV1(TypedDict):
+    mode: Literal["solid"]
+    color: str
+
+
+class PreparedStillBackgroundV1(TypedDict):
+    mode: Literal["solid"]
+    color: str
+    width: PositiveSafeInteger
+    height: PositiveSafeInteger
 
 
 class Ev24SemanticInputs(TypedDict):
@@ -210,6 +246,15 @@ type EntityId = script_document_v2_schema.EntityId
 type ContentHash = script_document_v2_schema.ContentHash
 
 
+class QuoteBoxTemplateBindingV2(TypedDict):
+    projectId: EntityId
+    projectRevisionId: str
+    settingSha256: str
+    packageDigest: str
+    profileDigest: str
+    receiptDigest: str
+
+
 class BuildIdentityV2(TypedDict):
     buildId: EntityId
     manifestId: EntityId
@@ -233,6 +278,12 @@ class CompilerIdentityV2(TypedDict):
     sourceHash: ContentHash
     profileHash: ContentHash
     reportCitationText: NotRequired[Literal["report-citation-text/v1"]]
+
+
+class PresenterFramingV2(TypedDict):
+    stillContentHash: NotRequired[ContentHash]
+    wide: CompilerStillCropV2
+    tight: CompilerStillCropV2
 
 
 class NarrationAudioBindingV2(TypedDict):
@@ -295,6 +346,12 @@ class SourceFrameMapV1(TypedDict):
     sourceAudioStreamMappings: list[SourceAudioStreamMappingV1]
     descriptorHash: ContentHash
     probeHash: ContentHash
+
+
+type SelectedPageIdentityV2 = (
+    script_document_v2_schema.LocalPageCaptureIdentityV2
+    | script_document_v2_schema.ResearchPageRevisionSourceV2
+)
 
 
 class SourceSnapshot(TypedDict):
@@ -373,6 +430,7 @@ class OriginalSource(TypedDict):
 class PreparedMediaBindingV1(TypedDict):
     requirementKey: NonEmptyString
     mode: Literal["verified_reuse", "derived_cfr"]
+    selectedPage: NotRequired[SelectedPageIdentityV2]
     originalSource: OriginalSource
     targetRate: RationalRate
     requestedRange: RequestedPreparationRangeV1
@@ -382,6 +440,7 @@ class PreparedMediaBindingV1(TypedDict):
     authorizationReference: NonEmptyString
     artifactLocator: str
     derivation: NotRequired[PreparationDerivationV1]
+    stillBackground: NotRequired[PreparedStillBackgroundV1]
 
 
 class TopmostAppearance(TypedDict):
@@ -581,6 +640,8 @@ class AuthoringDefaultsV2(TypedDict):
     presenterStill: script_document_v2_schema.PresenterStillReference | None
     imageMotionDefault: NotRequired[script_document_v2_schema.ImageMotionV1]
     hideEncodedBars: NotRequired[bool]
+    imageBackground: NotRequired[SettingsImageBackgroundV24]
+    presenterFraming: NotRequired[PresenterFramingV2]
     sourceAudioLevelPolicy: SourceAudioLevelPolicy
 
 
@@ -621,6 +682,7 @@ class OccurrenceMediaResolutionV2(TypedDict):
     payloadId: EntityId
     owner: OccurrenceOwnerV2
     mediaReferenceId: EntityId
+    selectedPage: NotRequired[SelectedPageIdentityV2]
     sourceSnapshot: SourceSnapshot
     logicalSourceBounds: LogicalSourceBoundsV2
     sourceFrameMap: SourceFrameMapV1
@@ -707,6 +769,7 @@ class CompilerDependenciesV2(TypedDict):
     presenterAlignmentResolutions: list[PresenterAlignmentResolutionV1]
     lowerThirdTemplateRevision: NotRequired[ContentHash | None]
     quoteBoxTemplateRevision: NotRequired[ContentHash | None]
+    quoteBoxTemplateBindings: NotRequired[list[QuoteBoxTemplateBindingV2]]
     narrationBoundaryEvidence: NotRequired[list[NarrationBoundaryEvidenceV1]]
     narrationQuietGapEvidence: NotRequired[list[NarrationQuietGapEvidenceV1]]
     graphicProvenanceSnapshots: NotRequired[list[GraphicProvenanceSnapshot]]

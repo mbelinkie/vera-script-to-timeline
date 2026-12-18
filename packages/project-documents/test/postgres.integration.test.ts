@@ -24,6 +24,81 @@ const postgres = scratchUrl ? describe : describe.skip;
 vi.setConfig({ testTimeout: 90_000 });
 
 postgres("independent PostgreSQL connections", () => {
+  it("serializes first and later settings edits, duplicate delivery and mixed PUT/PATCH", async () => {
+    const server = new pg.Pool({ connectionString: scratchUrl, max: 8 });
+    const pool: SqlPool = { connect: async (): Promise<SqlClient> => {
+      const client = await server.connect();
+      return {
+        query: async <R>(sql: string, params?: readonly unknown[]) => {
+          const result = await client.query(sql, params ? [...params] : []);
+          return { rows: result.rows as R[] };
+        },
+        release: () => { client.release(); },
+      };
+    } };
+    try {
+      const db = await pool.connect();
+      try {
+        await applyProjectAuthorizationMigration(db);
+        await applyProjectDocumentsMigration(db);
+      } finally { db.release?.(); }
+      const auth = new ProjectAuthorizationService(pool);
+      const service = new ProjectDocumentService(pool, auth);
+      const owner = await auth.resolveActor({ issuer: "https://settings-races.test", subject: randomUUID() });
+      const other = await auth.resolveActor({ issuer: "https://settings-races.test", subject: randomUUID() });
+      const initial = initialProject();
+      const id = initial.projectId;
+      await service.createProject(owner, initial);
+      await auth.changeMembership(id, owner, other.principalId, "producer");
+      const a = { baseSettingsRevision: 0, clientMutationId: randomUUID(),
+        setting: "hideEncodedBars" as const, value: false };
+      const b = { baseSettingsRevision: 0, clientMutationId: randomUUID(),
+        setting: "imageBackground" as const, value: { mode: "blurred_copy" } };
+      const first = await Promise.all([
+        service.patchSetting(id, owner, a), service.patchSetting(id, other, b),
+      ]);
+      expect(first.map(r => r.settingsRevision).sort()).toEqual([1, 2]);
+      const view = await service.getSettings(id, owner);
+      expect(view.settings).toMatchObject({ hideEncodedBars: false, imageBackground: b.value });
+      const pace = { baseSettingsRevision: 2, clientMutationId: randomUUID(),
+        setting: "narrationPace" as const, value: { source: "manual", manualWordsPerMinute: 180 } };
+      const same = await Promise.allSettled([
+        service.patchSetting(id, owner, pace),
+        service.patchSetting(id, other, { ...pace, clientMutationId: randomUUID(),
+          value: { source: "manual", manualWordsPerMinute: 200 } }),
+      ]);
+      expect(same.filter(r => r.status === "fulfilled")).toHaveLength(1);
+      expect(same.filter(r => r.status === "rejected"))
+        .toMatchObject([{ reason: { code: "setting_conflict", status: 409 } }]);
+      const duplicate = { baseSettingsRevision: 3, clientMutationId: randomUUID(),
+        setting: "visualOnlyStillDurationMs" as const, value: 2500 };
+      const receipts = await Promise.all([
+        service.patchSetting(id, owner, duplicate), service.patchSetting(id, owner, duplicate),
+      ]);
+      expect(receipts.map(r => r.settingsRevision)).toEqual([4, 4]);
+      expect(receipts.map(r => r.duplicateDelivery).sort()).toEqual([false, true]);
+      const latest = (await service.getSettings(id, owner)).settings!;
+      const mixed = await Promise.allSettled([
+        service.putSettings(id, owner, { expectedSettingsRevision: 4, clientMutationId: randomUUID(),
+          settings: { ...latest, hideEncodedBars: true } }),
+        service.patchSetting(id, other, { baseSettingsRevision: 4, clientMutationId: randomUUID(),
+          setting: "imageBackground", value: { mode: "black" } }),
+      ]);
+      expect(mixed[1]?.status).toBe("fulfilled");
+      const head = await service.getSettings(id, owner);
+      expect(head.settings).toMatchObject({ imageBackground: { mode: "black" },
+        hideEncodedBars: mixed[0]?.status === "fulfilled" });
+      expect(head.settingsRevision).toBe(mixed[0]?.status === "fulfilled" ? 6 : 5);
+      if (mixed[0]?.status === "rejected") expect(mixed[0].reason).toMatchObject({ code: "version_conflict" });
+      const c = await pool.connect();
+      try {
+        const rows = await c.query<{ n: number }>(
+          "SELECT count(*)::integer AS n FROM stt_settings_revisions WHERE project_id=$1", [id]);
+        expect(rows.rows[0]?.n).toBe(head.settingsRevision);
+      } finally { c.release?.(); }
+    } finally { await server.end(); }
+  });
+
   it("serializes concurrent Extras CAS with another Extras writer and ordinary PUT; revoked sessions cannot replay", async () => {
     const server = new pg.Pool({ connectionString: scratchUrl, max: 8 });
     const pool: SqlPool = { connect: async (): Promise<SqlClient> => {

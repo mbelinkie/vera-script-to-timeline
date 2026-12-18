@@ -110,6 +110,112 @@ describe("structured History comparison", () => {
     expectMirror(split, joined);
   });
 
+  it("reports only the heading created between rows by create_section", () => {
+    const [a, b, c] = [row(1), row(2), row(3)] as const;
+    const [s1, s2] = [section(10), section(11)] as const;
+    const before = doc(s1, a, b, c, s2, row(4));
+    const after = apply(before, { kind: "create_section", sectionId: id(20),
+      title: "New heading", destination: gap(s1.id, a.id, b.id) });
+    expect(compare(before, after)).toEqual([{
+      surface: "section", entityId: id(20), kinds: ["added"], fields: [], before: null,
+      after: { area: "draft", parentId: null, index: 2,
+        content: { type: "section", id: id(20), title: "New heading" } },
+    }]);
+    expectMirror(before, after);
+  });
+
+  it("reports only the heading removed by delete_section_break", () => {
+    const [s1, s2, s3] = [section(10), section(11), section(12)] as const;
+    const before = doc(s1, row(1), s2, row(2), row(3), s3, row(4));
+    const after = apply(before, { kind: "delete_section_break", sectionId: s2.id });
+    expect(compare(before, after)).toEqual([{
+      surface: "section", entityId: s2.id, kinds: ["removed"], fields: [],
+      before: { area: "draft", parentId: null, index: 2,
+        content: { type: "section", id: s2.id, title: s2.title } }, after: null,
+    }]);
+    expectMirror(before, after);
+  });
+
+  it("keeps headingless root rows in one movement group when a divider is added", () => {
+    const [a, b, c] = [row(1), row(2), row(3)] as const;
+    const before = doc(a, b, c);
+    const split = apply(before, { kind: "create_section", sectionId: id(20),
+      title: "New heading", destination: gap(null, a.id, b.id) });
+    expect(compare(before, split).map(change => [change.entityId, change.kinds]))
+      .toEqual([[id(20), ["added"]]]);
+    const edited = apply(split, { kind: "edit_narration_text", rowId: c.id,
+      startOffset: 6, endOffset: 11, insertedText: "reader", editId: id(502) });
+    const changes = compare(before, edited);
+    expect(changes.map(change => [change.entityId, change.kinds]))
+      .toEqual([[id(20), ["added"]], [c.id, ["edited"]]]);
+    expect(entity(changes, c.id)).toMatchObject({
+      before: { parentId: null, index: 2 }, after: { parentId: id(20), index: 3 },
+      fields: ["text", "tokens"],
+    });
+    expectMirror(before, split);
+    expectMirror(before, edited);
+  });
+
+  it("reports both transient headings, not rows, when replacing a divider", () => {
+    const [s1, s2, s3] = [section(10), section(11), section(12)] as const;
+    const [a, b, c, d] = [row(1), row(2), row(3), row(4)] as const;
+    const before = doc(s1, a, s2, b, c, s3, d);
+    const merged = apply(before, { kind: "delete_section_break", sectionId: s2.id });
+    const replaced = apply(merged, { kind: "create_section", sectionId: id(20),
+      title: "Replacement", destination: gap(s1.id, a.id, b.id) });
+    expect(compare(before, replaced).map(change => [change.entityId, change.kinds]))
+      .toEqual([[s2.id, ["removed"]], [id(20), ["added"]]]);
+    expectMirror(before, replaced);
+  });
+
+  it("detects a real reorder plus edit across the effective group after splitting a section", () => {
+    const [a, b, c, d] = [row(1), row(2), row(3), row(4)] as const;
+    const s1 = section(10);
+    const before = doc(s1, a, b, c, d);
+    const split = apply(before, { kind: "create_section", sectionId: id(20),
+      title: "New heading", destination: gap(s1.id, a.id, b.id) });
+    const moved = apply(split, { kind: "move_rows", rowIds: [b.id], destination: gap(id(20), d.id, null) });
+    const edited = apply(moved, { kind: "edit_narration_text", rowId: b.id,
+      startOffset: 6, endOffset: 11, insertedText: "reader", editId: id(503) });
+    const changes = compare(before, edited);
+    expect(changes.map(change => [change.entityId, change.kinds]))
+      .toEqual([[id(20), ["added"]], [b.id, ["moved", "edited"]]]);
+    expect(entity(changes, b.id)).toMatchObject({
+      before: { parentId: s1.id, index: 2 }, after: { parentId: id(20), index: 5 },
+      fields: ["text", "tokens"],
+    });
+    expectMirror(before, edited);
+  });
+
+  it("reports movement across a retained heading even when flat row order stays the same", () => {
+    const [a, b, c, d] = [row(1), row(2), row(3), row(4)] as const;
+    const [s1, s2] = [section(10), section(11)] as const;
+    const before = doc(s1, a, b, s2, c, d);
+    const moved = apply(before, { kind: "move_rows", rowIds: [b.id], destination: gap(s2.id, null, c.id) });
+    const changes = compare(before, moved);
+    expect(changes.map(change => [change.entityId, change.kinds])).toEqual([[b.id, ["moved"]]]);
+    expect(entity(changes, b.id)).toMatchObject({
+      before: { parentId: s1.id }, after: { parentId: s2.id },
+    });
+    expectMirror(before, moved);
+  });
+
+  it("reports a real cross-section move into a newly created heading", () => {
+    const [a, b, c, d, e] = [row(1), row(2), row(3), row(4), row(5)] as const;
+    const [s1, s2] = [section(10), section(11)] as const;
+    const before = doc(s1, a, b, c, s2, d, e);
+    const split = apply(before, { kind: "create_section", sectionId: id(20),
+      title: "New heading", destination: gap(s1.id, a.id, b.id) });
+    const moved = apply(split, { kind: "move_rows", rowIds: [d.id], destination: gap(id(20), c.id, null) });
+    const changes = compare(before, moved);
+    expect(changes.map(change => [change.entityId, change.kinds]))
+      .toEqual([[id(20), ["added"]], [d.id, ["moved"]]]);
+    expect(entity(changes, d.id)).toMatchObject({
+      before: { parentId: s2.id }, after: { parentId: id(20) },
+    });
+    expectMirror(before, moved);
+  });
+
   it("marks the minimum moved siblings; moving a heading does not move its contained rows", () => {
     const [a, b, c] = [row(1), row(2), row(3)] as const;
     const [s1, s2, s3] = [section(10), section(11), section(12)] as const;
@@ -144,7 +250,7 @@ describe("structured History comparison", () => {
     const stashedChange = entity(compare(before, saved), a.id);
     expect(stashedChange.kinds).toContain("moved");
     expect(stashedChange).toMatchObject({
-      before: { area: "draft", parentId: null }, after: { area: "stash", parentId: id(70) } });
+      before: { area: "draft", parentId: null }, after: { area: "stash", parentId: null } });
     const restored = apply(saved, { kind: "restore_stash", bundleId: id(70), destination: gap(null, null, b.id) });
     const restoredChange = entity(compare(saved, restored), a.id);
     expect(restoredChange.kinds).toContain("moved");
@@ -237,13 +343,67 @@ describe("structured History comparison", () => {
       return { before: current, ids: [a.id, b.id, c.id] };
     }
 
+    it("reports a minimum row move for separately stashed unsectioned rows", () => {
+      const a = row(1), b = row(2);
+      const first = apply(doc(a, b, row(3)), { kind: "stash_rows", rowIds: [a.id], bundleId: id(70) });
+      const before = apply(first, { kind: "stash_rows", rowIds: [b.id], bundleId: id(71) });
+      expect(before.stash?.map(bundle => [bundle.id, bundle.rows.map(r => r.id)]))
+        .toEqual(expect.arrayContaining([[id(70), [a.id]], [id(71), [b.id]]]));
+      const entries = before.stashOutline!;
+      expect(entries).toHaveLength(2);
+      expect(entries.map(entry => entry.rowId).sort()).toEqual([a.id, b.id].sort());
+      expect(entries.every(entry => entry.parentRowId === null && entry.sectionId === null)).toBe(true);
+      const after = apply(before, { kind: "set_stash_outline", entries: [entries[1]!, entries[0]!] });
+      expect(after.stash).toEqual(before.stash);
+      const all = compare(before, after);
+      const changes = all.filter(change => change.surface === "row");
+      expect(changes).toHaveLength(1);
+      const change = changes[0]!;
+      const beforeIndex = entries.findIndex(entry => entry.rowId === change.entityId);
+      expect(beforeIndex).toBeGreaterThanOrEqual(0);
+      expect(change).toMatchObject({
+        kinds: ["moved"], fields: [],
+        before: { area: "stash", parentId: null, index: beforeIndex },
+        after: { area: "stash", parentId: null, index: 1 - beforeIndex },
+      });
+      expect(change.before?.content).toEqual(change.after?.content);
+      expect(all.find(item => item.surface === "document")).toMatchObject({
+        kinds: ["edited"], fields: ["stashOutline"],
+      });
+      expect(all).toHaveLength(2);
+      expectMirror(before, after);
+      expect(compare(after, after)).toEqual([]);
+    });
+
+    it("uses shared root order for legacy Stash without an outline", () => {
+      const { before } = stashed();
+      const legacy = structuredClone(before);
+      delete legacy.stashOutline;
+      const ordered = (legacy.stash ?? []).flatMap(bundle => bundle.rows.map(r => ({
+        rowId: r.id, kind: "row" as const, parentRowId: null, sectionId: null,
+      })));
+      expect(ordered).toHaveLength(3);
+      const last = ordered.at(-1)!;
+      const after: ScriptDocumentV2 = {
+        ...legacy, stashOutline: [last, ...ordered.slice(0, -1)],
+      };
+      const changes = compare(legacy, after).filter(change => change.surface === "row");
+      expect(changes).toHaveLength(1);
+      expect(changes[0]).toMatchObject({
+        entityId: last.rowId, kinds: ["moved"], fields: [],
+        before: { area: "stash", parentId: null, index: 2 },
+        after: { area: "stash", parentId: null, index: 0 },
+      });
+      expectMirror(legacy, after);
+    });
+
     it("reports a row moved into a Stash section as a row move with real locations", () => {
       const { before, ids: [a, b] } = stashed();
       const withSection = apply(before, { kind: "create_stash_section", sectionId: id(80), title: "Saved" });
       const after = apply(withSection, { kind: "move_stash_rows", rowIds: [a], sectionId: id(80) });
       const changes = compare(withSection, after);
       expect(rowChange(changes, a)).toMatchObject({ kinds: ["moved"],
-        before: { area: "stash", parentId: id(70) }, after: { area: "stash", parentId: id(80), index: 0 } });
+        before: { area: "stash", parentId: null }, after: { area: "stash", parentId: id(80), index: 0 } });
       expect(changes.some(change => change.surface === "row" && change.entityId === b)).toBe(false);
       expectMirror(withSection, after);
     });
@@ -274,7 +434,7 @@ describe("structured History comparison", () => {
         { rowId: a, kind: "row" as const, parentRowId: note.id, sectionId: null }, ...rest.slice(noteAt + 1)];
       const nested = apply(withNote, { kind: "set_stash_outline", entries: nestedOutline });
       expect(rowChange(compare(withNote, nested), a)).toMatchObject({ kinds: ["moved"],
-        before: { area: "stash", parentId: id(70) }, after: { area: "stash", parentId: note.id, index: 0 } });
+        before: { area: "stash", parentId: null }, after: { area: "stash", parentId: note.id, index: 0 } });
     });
 
     const research = (n: number, sectionId: string | null, noteRowId: string | null = null) => ({

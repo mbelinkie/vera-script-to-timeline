@@ -1,7 +1,82 @@
+/* global getComputedStyle */
 import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
+import { isViewerState } from "./measure-region.mjs";
+
+const note = (element) => element.evaluate((button) => {
+  const after = getComputedStyle(button, "::after");
+  return { display: after.display, content: after.content };
+});
+const opacity = (element) => element.evaluate((button) => getComputedStyle(button).opacity);
+
+// r36's labels, named from the saved words (never a row number), and the
+// unwired controls: hidden at rest, shown on hover or focus with "Not available
+// yet", and doing nothing when used.
+async function assertFrameControls(page, saved) {
+  const script = page.locator("#z20-script");
+  const blocks = saved.document.activeDraft.blocks;
+  const section = blocks.find((block) => block.type === "section");
+  const heading = script.locator('[data-z20-block="' + section.id + '"]');
+  const more = heading.locator("[data-secmore]");
+  assert.equal(await more.getAttribute("aria-label"), "Section actions for " + section.title + ": Rename, Delete break");
+  const row = blocks[blocks.indexOf(section) + 1];
+  const words = row.text.replace(/\[[^\]]*\]/gu, " ").trim().split(/\s+/u);
+  const name = "“" + words.slice(0, 5).join(" ").replace(/[.,;:]+$/u, "") + (words.length > 5 ? "…" : "") + "”";
+  const band = script.locator('[data-z20-block="' + row.id + '"]');
+  assert.equal(await band.getAttribute("aria-label"), null);
+  const menu = band.locator("[data-rowmenu]");
+  const comment = band.locator("[data-cmt-addrow]");
+  assert.equal(await menu.getAttribute("id"), "rm-" + row.id.replace(/[^A-Za-z0-9_-]/gu, "_"));
+  assert.equal(await menu.getAttribute("aria-label"), "Row actions for " + name + ": Stash, Delete row");
+  assert.equal(await comment.getAttribute("aria-label"), "Start a discussion on the whole row " + name);
+  assert.equal(await comment.innerText(), "+ Comment on row");
+  const unwired = script.locator("[data-z20-unwired]");
+  // DF-57 (#1164) wires the row ⋯ in a writable session (the seed is an enrolled local Producer).
+  assert.equal(await unwired.count(), blocks.filter((block) => block.type === "section").length +
+    blocks.filter((block) => block.type !== "section").length);
+  const before = await script.innerHTML();
+  const url = page.url();
+  for (const [control, host] of [[more, heading], [comment, band]]) {
+    await page.mouse.move(1, 1);
+    assert.equal(await opacity(control), "0");
+    assert.equal((await note(control)).display, "none");
+    await host.hover({ position: { x: 4, y: 4 } });
+    assert.equal(await opacity(control), "1", "r36 shows the control while its heading or row is hovered");
+    assert.equal((await note(control)).display, "none");
+    await control.hover();
+    assert.deepEqual(await note(control), { display: "block", content: '"Not available yet"' });
+    await control.click();
+    await control.focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Space");
+    await control.evaluate((element) => element.blur());
+  }
+  await page.mouse.move(1, 1);
+  // Keyboard focus shows the control and its note too (focus-visible needs a real Tab press).
+  await comment.focus();
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Tab");
+  assert.equal(await opacity(comment), "1");
+  assert.deepEqual(await note(comment), { display: "block", content: '"Not available yet"' });
+  await comment.evaluate((element) => element.blur());
+  // The row ⋯ is wired (DF-57): shown on hover with no note; it opens r36's row menu and changes nothing.
+  await page.mouse.move(1, 1);
+  assert.equal(await opacity(menu), "0");
+  await band.hover({ position: { x: 4, y: 4 } });
+  assert.equal(await opacity(menu), "1", "r36 shows the row ⋯ while its row is hovered");
+  await menu.hover();
+  assert.notEqual((await note(menu)).content, '"Not available yet"');
+  await menu.click();
+  assert.equal(await page.locator("#next-page-scroller [data-cmt-rm]").count(), 1);
+  await page.keyboard.press("Escape");
+  assert.equal(await page.locator("[data-cmt-rm]").count(), 0);
+  await menu.evaluate((element) => element.blur());
+  await page.mouse.move(1, 1);
+  assert.equal(await script.innerHTML(), before, "unwired controls change nothing");
+  assert.equal(page.url(), url);
+}
 
 async function assertSavedBlocks(page, saved, viewport) {
   const expected = saved.document.activeDraft.blocks.map((block) => block.type === "section"
@@ -27,11 +102,22 @@ async function assertSavedBlocks(page, saved, viewport) {
 export default {
   id: "z20-rows",
   async setup({ inputs, region }) {
-    const z20Regions = inputs.regions.regions.filter((item) => item.id.startsWith("s03.dfz-z20-"));
+    const allZ20 = inputs.regions.regions.filter((item) => item.id.startsWith("s03.dfz-z20-"));
+    assert.deepEqual(allZ20.map((item) => item.id).sort(), ["s03.dfz-z20-row-frame.default",
+      "s03.dfz-z20-row-frame.role-viewer", "s03.dfz-z20-section.default", "s03.dfz-z20-section.role-viewer"]);
+    // The Viewer pair is measured only from a real Viewer session (isViewerState); this
+    // producer seed cannot reach it, so it stays pending and is not captured here.
+    for (const item of allZ20.filter((candidate) => candidate.state === "s03.role-viewer")) {
+      assert.equal(item.status, "pending");
+      assert.ok(isViewerState(item));
+    }
+    const z20Regions = allZ20.filter((item) => item.state === region.state);
     assert.deepEqual(z20Regions.map((item) => item.id).sort(),
       ["s03.dfz-z20-row-frame.default", "s03.dfz-z20-section.default"]);
     for (const item of z20Regions) {
-      assert.equal(item.status, "pending");
+      // DF-20 (#1141) locked the section heading. #1649 ancestor CI still has row
+      // residuals at both sizes; retain pending until measured green.
+      assert.equal(item.status, item.id === "s03.dfz-z20-section.default" ? "locked" : "pending");
       assert.equal(item.state, region.state);
       assert.deepEqual(item.reference, region.reference);
       assert.deepEqual(item.viewports, Object.keys(VIEWPORTS));
@@ -42,10 +128,15 @@ export default {
     await assertSavedBlocks(next, saved, viewport);
     assert.equal(await next.locator('#z20-script > [data-z20-kind="heading"]:first-of-type').count(), 1);
     assert.equal(await next.locator('#z20-script > [data-z20-kind="heading"]:first-of-type + [data-z20-kind="row"]').getAttribute("data-z20-block"), report.allRows.nrq30);
-    // The lifted menus must not mutate or open editing UI.
+    // The section ⋯ must not mutate or open editing UI. The row ⋯ opens DF-57's
+    // row menu (#1164), which saves nothing until an action is picked.
     await next.locator("#z20-script [data-rowmenu]").first().dispatchEvent("click");
+    assert.equal(await next.locator("#next-page-scroller [data-cmt-rm]").count(), 1);
+    await next.keyboard.press("Escape");
+    assert.equal(await next.locator("[data-cmt-rm]").count(), 0);
     await next.locator("#z20-script [data-secmore]").first().dispatchEvent("click");
     assert.equal(await next.locator('#z20-script [aria-expanded="true"]').count(), 0);
+    await assertFrameControls(next, saved);
   },
 
   async beforeResize({ next }) {

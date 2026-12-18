@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { URL, URLSearchParams } from "node:url";
 import { narrationRuns, onCameraTokenIds, savedNarrationRows, spokenBoundary } from "../../packages/project-service-host/browser/next/narration-data.js";
 import { narrationTemplate, createNarrationRow } from "../../packages/project-service-host/browser/next/narration-region.js";
+import { stateHook } from "./narration-region.measure-state.mjs";
+import { needsViewer } from "./measure-seed.mjs";
+import { loadFidelityInputs } from "../visual-fidelity.mjs";
 
 const saved = () => JSON.parse(readFileSync(new URL("../../tests/data/authoring_v2/issue_173/compiler/root-child-overlay-return.input.golden.json", import.meta.url), "utf8")).document;
 const rowWith = () => {
@@ -69,6 +73,7 @@ const mockDocument = {
 function element(tag) {
   return { tag, attrs: {}, children: [], ownerDocument: mockDocument,
     setAttribute(key, value) { this.attrs[key] = value; },
+    removeAttribute(key) { delete this.attrs[key]; },
     append(child) { this.children.push(child); },
     replaceChildren(fragment) { this.children = fragment.children; },
   };
@@ -93,12 +98,110 @@ test("all lifted state/size combinations bind saved text and word IDs without co
       assert.equal(mount.children[0].attrs["data-df-lift"], "z21-prose-" + state);
       assert.equal(mount.children[0].attrs["data-df-variant"], size);
       assert.equal(mount.children[0].attrs["aria-readonly"], "true");
-      const words = elements(mount).filter(node => node.attrs["data-w"]);
-      assert.deepEqual(words.map(node => node.attrs["data-w"]), [...first.tokens, ...second.tokens].map(token => token.id));
-      assert.deepEqual(words.slice(0, 3).map(node => node.attrs["data-df-node"]), ["0.1.1.0", "0.0.1.0", "0.1.1.0"]);
-      assert.deepEqual(words.slice(4, 6).map(node => node.attrs["data-df-node"]), ["0.0.0.0", "0.0.0.0"]);
+      assert.equal(elements(mount).filter(node => node.attrs["data-w"]).length, 0);
+      const camera = mount.children[0].children[1];
+      assert.equal(camera.children[0].children[0].attrs["data-df-node"], "0.0.1.0");
+      assert.ok(elements(mount.children[1]).some(node =>
+        node.attrs["data-df-node"] === "0.0.0.0" && textOf(node).includes("[hold still]")));
       assert.ok(elements(mount).every(node => node.tag !== "button" && !Object.hasOwn(node.attrs, "contenteditable")));
       assert.equal(JSON.stringify(document), before);
     }
   }
+});
+
+// r36 (S03 Integrated Authoring, the prose chunks/words/runs builder): one chunk per
+// visual segment, and every word carries its own trailing space in its own style.
+const shape = paragraph => paragraph.children.map(chunk => [chunk.attrs["data-df-node"],
+  chunk.children.map(wrapper => wrapper.children.map(run => run.attrs["data-df-node"] + ":" + textOf(run)))]);
+test("gaps take the preceding word's style; chunks change only with camera coverage", () => {
+  const text = "  Across the channel. A ferry [pause] wakes. Then calm. ";
+  const values = ["Across", "the", "channel.", "A", "ferry", "pause", "wakes.", "Then", "calm."];
+  let cursor = 0;
+  const tokens = values.map((value, index) => {
+    const startOffset = text.indexOf(value, cursor);
+    cursor = startOffset + value.length;
+    return { id: "t" + index, value, startOffset, endOffset: cursor, spoken: index !== 5 };
+  });
+  const row = { id: "r", type: "narration", text, tokens };
+  const runs = narrationRuns(row, new Set(["t0", "t1", "t2", "t7", "t8"]));
+  const paragraph = createNarrationRow(mockDocument, row, "1280x800", narrationTemplate(new URLSearchParams()), { runs });
+  assert.equal(textOf(paragraph), text);
+  assert.deepEqual(shape(paragraph), [
+    ["0.0", [["0.0.1.0:  Across the channel. "]]],
+    ["0.1", [["0.1.1.0:A ferry "], ["0.0.0.0:[pause] "], ["0.1.1.0:wakes. "]]],
+    ["0.0", [["0.0.1.0:Then calm. "]]],
+  ]);
+  // r36 nests each run's text one span deeper: word span, then its text span, then text.
+  for (const run of paragraph.children.flatMap(chunk => chunk.children.flatMap(wrapper => wrapper.children))) {
+    assert.equal(run.children.length, 1);
+    const [inner] = run.children;
+    assert.equal(inner.attrs["data-df-node"], run.attrs["data-df-node"] + ".0");
+    assert.deepEqual(inner.children.map(child => typeof child.text), ["string"]);
+  }
+  // A row of only directions, or with no words, is one chunk of literal text.
+  const plain = createNarrationRow(mockDocument, { id: "d", type: "direction", text: "[quiet] " }, "1280x800");
+  assert.deepEqual(shape(plain), [["0.0", [["0.0.0.0:[quiet] "]]]]);
+});
+
+test("labels name the row by its words, and a Viewer gets r36's plain paragraph", () => {
+  const row = { id: "r", type: "narration", text: "Hello there", tokens: [] };
+  const template = narrationTemplate(new URLSearchParams());
+  const named = createNarrationRow(mockDocument, row, "1280x800", template, { name: "Hello there" });
+  assert.equal(named.attrs["aria-label"], "Narration: Hello there");
+  assert.equal(named.attrs.role, "textbox");
+  assert.equal(named.attrs["aria-readonly"], "true");
+  const direction = createNarrationRow(mockDocument, { ...row, type: "direction" }, "1280x800", template, { name: "Hello there" });
+  assert.equal(direction.attrs["aria-label"], "Stage direction: Hello there");
+  assert.equal(createNarrationRow(mockDocument, row, "1280x800", template).attrs["aria-label"], "Narration");
+  const viewer = createNarrationRow(mockDocument, row, "1280x800", template, { name: "Hello there", viewer: true });
+  for (const attribute of ["role", "aria-label", "aria-multiline", "aria-readonly"]) {
+    assert.ok(!Object.hasOwn(viewer.attrs, attribute), attribute);
+  }
+  assert.equal(viewer.attrs["data-prose"], "r");
+});
+
+test("Z21 real Viewer recipe preserves the editor's nested runs and saved text", async () => {
+  const { regions } = await loadFidelityInputs();
+  const original = regions.regions.find(r => r.id === "s03.dfz-z21-prose.default");
+  assert.ok(original);
+  const viewerRegion = {
+    ...original, id: "s03.dfz-z21-prose.role-viewer", state: "s03.role-viewer",
+  };
+  const plan = stateHook.plan(viewerRegion);
+  assert.ok(plan, "Viewer prose recipe must resolve");
+  assert.ok(needsViewer(viewerRegion), "recipe needs the real Viewer account");
+  assert.deepEqual(plan.query, {});
+  const row = { ...rowWith(), state: "active" };
+  const snapshot = JSON.stringify(row);
+  const runs = narrationRuns(row, new Set(["0", "5"]));
+  for (const size of original.viewports) {
+    const viewerTemplate = narrationTemplate(new URLSearchParams(plan.query));
+    const editorTemplate = narrationTemplate(new URLSearchParams());
+    const editor = createNarrationRow(mockDocument, row, size, editorTemplate, {
+      runs, editable: true, name: "fixture",
+    });
+    const viewer = createNarrationRow(mockDocument, row, size, viewerTemplate, {
+      runs, viewer: true, editable: true, name: "fixture",
+    });
+    assert.equal(editor.attrs.contenteditable, "true");
+    assert.equal(viewer.attrs["data-df-lift"], "z21-prose-default");
+    assert.equal(viewer.attrs["data-df-variant"], size);
+    assert.equal(viewer.attrs["data-prose"], row.id);
+    for (const attr of ["role", "aria-label", "aria-multiline", "aria-readonly", "contenteditable"]) {
+      assert.ok(!Object.hasOwn(viewer.attrs, attr), attr);
+    }
+    assert.equal(textOf(viewer), row.text);
+    assert.deepEqual(shape(viewer), shape(editor));
+    assert.ok(viewer.children.length > 0);
+    for (const leaf of viewer.children.flatMap(c => c.children.flatMap(w => w.children))) {
+      assert.equal(leaf.tag, "span");
+      assert.equal(leaf.children.length, 1);
+      const inner = leaf.children[0];
+      assert.equal(inner.tag, "span");
+      assert.equal(inner.attrs["data-df-node"], leaf.attrs["data-df-node"] + ".0");
+      assert.deepEqual(inner.children.map(child => typeof child.text), ["string"]);
+    }
+    assert.ok(elements(viewer).every(node => !Object.hasOwn(node.attrs, "contenteditable")));
+  }
+  assert.equal(JSON.stringify(row), snapshot);
 });

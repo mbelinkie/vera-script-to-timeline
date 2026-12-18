@@ -58,9 +58,10 @@ The following decisions are settled:
 - Missing media blocks only when VERA must use that media to place or verify
   the affected update. A bounded conflict blocks only that item.
 - A narrated-row addition is placed after r18, at the end of `Following the
-  Evidence`, before `Closing the Loop`. Its fixture starts
-  `Blocked · Narration recording needed`; choosing `Use placeholder audio`
-  makes it Selected. M2 and the ending Placeholder remain untouched.
+  Evidence`, before `Closing the Loop`. Its fixture starts Selected, and its
+  narration is generated on Update (decision 3 in
+  `docs/investigations/issue-1403/target-rules.md`). M2 and the ending
+  Placeholder remain untouched.
 - A Blocked #123 item remains outstanding but does not gate `Reconcile script`
   for independently decidable work.
 - O07 proves marker removal, rename and move. O01 already proves marker

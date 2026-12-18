@@ -61,6 +61,13 @@ test("denied, changed, unconfigured, errors and empty bodies resolve to null", a
   }
 });
 
+test("a denied frame releases its unread response before the picture settles", async () => {
+  const denied = Response.json({ error: "action_not_allowed" }, { status: 403 });
+  const pictures = createCardPictures({ headers: {}, request: async () => denied });
+  assert.equal(await pictures.load("/authoring/research-media", body), null);
+  assert.ok(denied.bodyUsed, "do not leave the frame read pending until its abort timer");
+});
+
 test("a timeout resolves to null", async () => {
   const pictures = createCardPictures({ headers: { "X-VERA-Authoring": "1" }, timeoutMs: 10,
     request: (_, init) => new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason))) });

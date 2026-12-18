@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, cast
@@ -15,6 +16,7 @@ from vera_timeline_agent import prep_media, prep_media_inputs
 from vera_timeline_agent.build_compiler_bridge import invoke_bridge
 from vera_timeline_agent.generated.contracts.compiler_dependencies_v2_schema import (
     OccurrenceMediaResolutionV2,
+    PreparedStillBackgroundV1,
     RationalRate,
     RequestedPreparationRangeV1,
 )
@@ -23,13 +25,16 @@ from vera_timeline_agent.media_preparation import (
     MediaPreparationError,
     MediaTools,
     PreparationAuthorization,
+    PreparedMedia,
     file_hash,
     wire,
 )
 from vera_timeline_agent.narration.models import canonical_json_bytes, identity_hash
 from vera_timeline_agent.v2_package import (
     V2PackageError,
+    _check_still_background,
     _validate_preparations,
+    _validate_still_preparation,
 )
 
 from scripts.issue336_studio_qualify import png
@@ -41,8 +46,9 @@ _STILL_FIXTURE = (
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("pinned_page", [False, True])
 def test_normal_prep_media_binds_selected_project_local_png(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, pinned_page: bool
 ) -> None:
     fixture = json.loads(_STILL_FIXTURE.read_bytes())
     document = fixture["document"]
@@ -68,6 +74,40 @@ def test_normal_prep_media_binds_selected_project_local_png(
         owner=original_descriptor["owner"],
         mediaReferenceId=original_descriptor["mediaReferenceId"],
     )
+    if pinned_page:
+        payload = document["activeDraft"]["blocks"][0]["payload"]
+        page = {
+            "kind": "research_page_revision",
+            "researchProjectId": document["projectId"],
+            "sourceId": descriptor["mediaReferenceId"],
+            "pageId": "00000000-0000-4000-8000-000000006034",
+            "revision": 1,
+            "revisionHash": "sha256:" + "a" * 64,
+            "captureId": "00000000-0000-4000-8000-000000006035",
+            "rasterDigest": file_hash(source),
+            "width": facts.width,
+            "height": facts.height,
+        }
+        payload.update(
+            pictureKind="capture",
+            source=page,
+            pageFraming={
+                "startPercent": 0,
+                "endPercent": 100,
+                "target": {"kind": "auto"},
+            },
+            pagePin={
+                "schema": "vera.page-placement-pin.v1",
+                "placementId": payload["payloadId"],
+                "pageId": page["pageId"],
+                "revision": page["revision"],
+                "revisionHash": page["revisionHash"],
+                "captureId": page["captureId"],
+                "placementVersion": 1,
+                "cuedGroupIds": [],
+            },
+        )
+        descriptor["selectedPage"] = page
     dependencies["occurrenceResolutions"] = [descriptor]
     dependencies["preparedMedia"] = []
 
@@ -110,6 +150,15 @@ def test_normal_prep_media_binds_selected_project_local_png(
     receipt = json.loads(Path(preparation_paths[key]).read_bytes())
     assert receipt["binding"] == prepared_dependencies["preparedMedia"][0]
     assert receipt["stillEvidence"]["strictPng"]["decodedFrameCount"] == 1
+    if pinned_page:
+        assert receipt["inputs"]["selectedPage"] == descriptor["selectedPage"]
+        assert receipt["binding"]["selectedPage"] == descriptor["selectedPage"]
+        receipt_path = Path(preparation_paths[key])
+        assert key in _validate_receipt_path(receipt_path, prepared_descriptor)
+        wrong = dict(prepared_descriptor)
+        wrong["selectedPage"] = {**descriptor["selectedPage"], "revision": 2}
+        with pytest.raises(V2PackageError, match="input mapping is stale"):
+            _validate_receipt_path(receipt_path, wrong)
 
     manifest = prep_media_inputs.read_json_object(
         prepared / "compiler-dependencies.json"
@@ -125,6 +174,9 @@ def test_normal_prep_media_binds_selected_project_local_png(
         ).result["manifest"]["sources"]
         if item["preparationRequirementKey"] == key
     )
+    if pinned_page:
+        assert compiled_source["selectedPage"] == descriptor["selectedPage"]
+        assert compiled_source["originalHash"] == file_hash(source)
     assert output_media[f"source:{compiled_source['id']}"] == str(source)
     assert output_media[f"original:{compiled_source['id']}"] == str(source)
     assert output_media["event:unrelated"] == media_paths["event:unrelated"]
@@ -637,3 +689,153 @@ def test_v2_package_keeps_legacy_24_still_receipts_without_new_evidence(
         case.preparation_paths,
     )
     assert set(validated) == {receipt["requirementKey"]}
+
+
+@pytest.mark.slow
+def test_solid_receipt_identity_authorization_and_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "still.png"
+    png(source, 32, 24)
+    tools = MediaTools()
+    fingerprint = tools.fingerprint()
+    monkeypatch.setattr(MediaTools, "fingerprint", lambda _: fingerprint)
+    monkeypatch.setattr(prep_media_inputs, "_qualified_tools", lambda _: None)
+    fd = os.open(source, os.O_RDONLY)
+    try:
+        facts = FFmpegDecoder(ffprobe=tools.ffprobe, ffmpeg=tools.ffmpeg).decode(
+            fd, "image"
+        )
+    finally:
+        os.close(fd)
+    rate = Fraction(25)
+    descriptor = cast(OccurrenceMediaResolutionV2, _descriptor(source, facts, rate))
+    auth = PreparationAuthorization(
+        reference="solid-test",
+        read_roots=(tmp_path,),
+        write_root=tmp_path / "prepared",
+        tool_hash=identity_hash(fingerprint),
+        minimum_free_bytes=0,
+    )
+    background: PreparedStillBackgroundV1 = {
+        "mode": "solid",
+        "color": "#336699",
+        "width": 64,
+        "height": 36,
+    }
+
+    def prepare(
+        matte: PreparedStillBackgroundV1 | None,
+        *,
+        verify: bool = False,
+        allowed: bool = True,
+    ) -> PreparedMedia:
+        return prep_media_inputs.prepare_still_media(
+            source,
+            descriptor,
+            _request(rate),
+            cast(RationalRate, wire(rate)),
+            authorization=replace(auth, allow_conversion=allowed),
+            tools=tools,
+            verify_only=verify,
+            still_background=matte,
+        )
+
+    legacy = prepare(None, allowed=False)
+    assert legacy.video_path == source
+    assert legacy.binding["mode"] == "verified_reuse"
+    assert "stillBackground" not in legacy.binding
+    assert prepare(None, verify=True).binding == legacy.binding
+    with pytest.raises(MediaPreparationError, match="requires normalization"):
+        prepare(background, allowed=False)
+    with pytest.raises(MediaPreparationError, match="receipt missing"):
+        prepare(background, verify=True)
+
+    solid = prepare(background)
+    assert solid.binding["mode"] == "derived_cfr"
+    assert solid.binding["stillBackground"] == background
+    assert solid.video_path != source
+    assert solid.binding["originalSource"] == legacy.binding["originalSource"]
+    with Image.open(solid.video_path) as image:
+        assert image.size == (64, 36)
+        assert image.getpixel((0, 0)) == (51, 102, 153)
+    assert prepare(background, verify=True).binding == solid.binding
+    for alternative in (
+        cast(PreparedStillBackgroundV1, {**background, "color": "#000000"}),
+        cast(PreparedStillBackgroundV1, {**background, "width": 65}),
+        cast(PreparedStillBackgroundV1, {**background, "width": 32, "height": 24}),
+    ):
+        other = prepare(alternative)
+        assert other.binding["requirementKey"] != solid.binding["requirementKey"]
+        assert other.binding["requirementKey"] != legacy.binding["requirementKey"]
+
+    record = json.loads(solid.receipt_path.read_bytes())
+    key = solid.binding["requirementKey"]
+    descriptor["preparedMediaRequirementKey"] = key
+    setting = {"mode": "solid", "color": "#336699"}
+    treatment = {
+        "kind": "still_frame",
+        "framingPolicy": "contain",
+        "background": setting,
+    }
+    timeline = {"width": 64, "height": 36}
+    dependencies: dict[str, Any] = {
+        "occurrenceResolutions": [descriptor],
+        "authoringDefaults": {"imageBackground": setting},
+    }
+    manifest = {
+        "buildId": "00000000-0000-4000-8000-000000006034",
+        "preparationBindings": [record["binding"]],
+        "timeline": timeline,
+        "sources": [{"id": "source", "preparationRequirementKey": key}],
+        "events": [
+            {
+                "kind": "primary_visual",
+                "provenance": {"sourceId": "source"},
+                "pictureTreatment": treatment,
+            }
+        ],
+    }
+    assert key in _validate_preparations(
+        {}, dependencies, manifest, {}, {key: solid.receipt_path}
+    )
+    for bad_treatment, bad_timeline in (
+        ({**treatment, "background": {"mode": "solid", "color": "#000000"}}, timeline),
+        ({**treatment, "framingPolicy": "cover"}, timeline),
+        ({"kind": "still_frame", "framingPolicy": "contain"}, timeline),
+        (treatment, {"width": 65, "height": 36}),
+    ):
+        with pytest.raises(V2PackageError, match="still background differs"):
+            _check_still_background(
+                bad_treatment,
+                record["binding"],
+                dependencies["authoringDefaults"],
+                bad_timeline,
+            )
+    for field in ("inputs", "stillEvidence", "binding"):
+        damaged = json.loads(solid.receipt_path.read_bytes())
+        damaged[field]["stillBackground"]["color"] = "#ffffff"
+        with pytest.raises(V2PackageError, match="invalid solid still receipt"):
+            _validate_still_preparation(
+                key,
+                damaged,
+                damaged["binding"],
+                damaged["sourceProbe"],
+                damaged["deliveredProbe"],
+            )
+    damaged = json.loads(solid.receipt_path.read_bytes())
+    damaged["commands"][0][-3] = "#ffffff"
+    with pytest.raises(V2PackageError, match="invalid solid still recipe"):
+        _validate_still_preparation(
+            key,
+            damaged,
+            damaged["binding"],
+            damaged["sourceProbe"],
+            damaged["deliveredProbe"],
+        )
+
+    # Verification never regenerates a missing derived PNG.
+    solid.video_path.unlink()
+    with pytest.raises(MediaPreparationError, match="output missing"):
+        prepare(background, verify=True)
+    assert not solid.video_path.exists()

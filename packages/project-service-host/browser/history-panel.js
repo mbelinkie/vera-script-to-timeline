@@ -125,6 +125,11 @@ export function createHistoryControls({ api, makeId = () => crypto.randomUUID(),
   return { snapshot, setContext, loadHistory: () => load("history"), loadCheckpoints: () => load("checkpoints"), refresh, create, approve, retry };
 }
 
+// Stored instants stay UTC ISO; format only the text shown to the viewer.
+function historyTime(instant) {
+  return new Date(instant).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
 export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRestore, showCheckpointDetails = false }) {
   const node = (tag, text = "") => {
     const element = root.ownerDocument.createElement(tag);
@@ -257,23 +262,33 @@ export function mountHistoryPanel({ root, api, makeId, pageSize, onCompare, onRe
     }
     list("Checkpoints", checkpoints, controls.loadCheckpoints, c => {
       const li = node("li"); li.dataset.checkpointId = c.checkpointId;
-      li.append(node("strong", c.name), node("p", "Revision " + c.sourceRevision + " · " + c.createdBy + " · " + c.createdAt),
-        node("p", c.approval ? "Approved · " + c.approval.approvedBy + " · " + c.approval.approvedAt : "Not approved"));
+      li.append(node("strong", c.name), node("p", "Revision " + c.sourceRevision + " · " + c.createdBy + " · " + historyTime(c.createdAt)),
+        node("p", c.approval ? "Approved · " + c.approval.approvedBy + " · " + historyTime(c.approval.approvedAt) : "Not approved"));
       if (showCheckpointDetails) li.append(mark(button("View " + c.name, () => { void chooseCheckpoint(state, c); }), "view-" + c.checkpointId));
       if (Number.isSafeInteger(context.savedHead) && onCompare) li.append(mark(button("Compare with now", () => { void chooseCheckpoint(state, c, true); }), "compare-" + c.checkpointId));
       if (state.canApprove && !c.approval) {
         const approve = mark(button("Approve", () => { if (sameProject()) void controls.approve(c.checkpointId); }), "approve-" + c.checkpointId);
         approve.disabled = mutation.busy || !!mutation.pending; li.append(approve);
       }
-      if (state.canRestore && onRestore) li.append(mark(button("Restore", () => {
-        const now = controls.snapshot();
-        if (now.context.projectId === context.projectId && now.canRestore && now.checkpoints.items.some(item => item.checkpointId === c.checkpointId)) onRestore({ projectId: context.projectId, checkpointId: c.checkpointId });
-      }), "restore-" + c.checkpointId));
+      if (state.canRestore && onRestore) {
+        const restore = mark(button("Restore", () => {
+          const now = controls.snapshot();
+          if (now.context.projectId === context.projectId && now.canRestore &&
+              now.context.savedHead === context.savedHead && Number.isSafeInteger(context.savedHead) &&
+              !now.mutation.busy && !now.mutation.pending &&
+              now.checkpoints.items.some(item => item.checkpointId === c.checkpointId && item.sourceDigest === c.sourceDigest)) {
+            onRestore({ projectId: context.projectId, checkpointId: c.checkpointId,
+              sourceDigest: c.sourceDigest, expectedRevision: context.savedHead });
+          }
+        }), "restore-" + c.checkpointId);
+        restore.disabled = !Number.isSafeInteger(context.savedHead) || mutation.busy || !!mutation.pending;
+        li.append(restore);
+      }
       return li;
     });
     list("Revisions", history, controls.loadHistory, revision => {
       const li = node("li"); li.dataset.revision = String(revision.revision);
-      li.append(node("strong", "Revision " + revision.revision), node("p", revision.actorId + " · " + revision.createdAt));
+      li.append(node("strong", "Revision " + revision.revision), node("p", revision.actorId + " · " + historyTime(revision.createdAt)));
       if (revision.restoreOrigin) li.append(node("p", "Restored checkpoint " + revision.restoreOrigin.checkpointId + " · revision " + revision.restoreOrigin.sourceRevision));
       return li;
     });

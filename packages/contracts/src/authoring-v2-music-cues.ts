@@ -100,17 +100,26 @@ export function projectVisualAudioMatchesV2(document: ScriptDocumentV2): VisualA
     if (row.type !== "visual_only") return [];
     const choices = spans.flatMap((span, ordinal) => {
       const durationFrames = fixedSourceDuration(span);
-      const start = active(span.startRowId);
-      const end = active(span.endRowId);
-      if (durationFrames === null || start < 0 || start > index || end < index ||
-          blocks.slice(start, end + 1).some((block) => block.type === "section")) return [];
+      let start = active(span.startRowId);
+      let end = active(span.endRowId);
+      if (durationFrames === null || start < 0 || end < 0) return [];
       for (const [point, isStart] of [[span.timing?.timelineIn, true], [span.timing?.timelineOut, false]] as const) {
         if (!point || point.kind === "frame") continue;
         const pin = active(point.kind === "word" ? point.anchor.blockId : point.blockId);
         if (pin < 0 || !isMusicCuePointCurrentV2(point, blocks[pin]) ||
             (isStart ? pin > index : pin < index) ||
             (pin === index && point.kind === "row_edge" && point.edge === (isStart ? "end" : "start"))) return [];
+        // Bracket edits change timing pins, not the saved row span.
+        if (isStart) {
+          start = pin;
+          end = Math.max(end, start);
+        } else {
+          end = pin;
+          start = Math.min(start, end);
+        }
       }
+      if (start > index || end < index ||
+          blocks.slice(start, end + 1).some((block) => block.type === "section")) return [];
       return [{ cueId: span.id, ordinal: ordinal + 1, durationFrames }];
     });
     return [row, ...(row.additionalVisuals ?? [])].flatMap((visual) => {

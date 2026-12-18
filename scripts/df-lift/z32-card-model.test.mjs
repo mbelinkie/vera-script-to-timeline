@@ -114,3 +114,30 @@ test("same-origin HTTP(S) only; no credentials, external, file, data or executab
     assert.equal(sameOriginImageURL(bad, base), null, String(bad));
   }
 });
+
+test("r36's label inputs: row name from its words, spoken words, swappable slots and timed ordinals", () => {
+  const words = text => ({ text });
+  const placeholder = visual("ph", "intentional_placeholder", { kind: "intentional_placeholder", text: "Map" });
+  const saved = doc(
+    { ...row("a", [slot("s1", still("p1")), slot("u", { kind: "undefined", payloadId: "pu", description: "Idea" }),
+      slot("oc", { kind: "on_camera" }), slot("s2", still("p2")), slot("ph", placeholder)]),
+      ...words("When the harbor lights came on, the painted doors had swollen shut.") },
+    { ...row("b", [slot("only", still("p3"))]), ...words("[pause] ") },
+    { ...row("c", [slot("cut-parent", still("p4")),
+      { ...slot("cut", still("p5")), relation: { kind: "cutaway" } }, slot("free", still("p6"))]), ...words("Three words here") },
+    { type: "visual_only", id: "v", payload: still("p7"), additionalVisuals: [{ payload: still("p8") }] },
+  );
+  const [a, b, c, v] = z32Rows(saved);
+  // Undefined visuals are not timed, so r36 does not number them.
+  assert.deepEqual(a.cards.map(x => [x.occurrenceId, x.displayOrdinal]), [["s1", 1], ["u", null], ["s2", 2], ["ph", 3]]);
+  assert.ok(a.cards.every(x => x.rowWords && x.rowName === "When the harbor lights came…"));
+  // canSwap: any two level-0 visuals that are neither On Camera nor a placeholder (r36 also lets Undefined swap).
+  assert.deepEqual(a.cards.map(x => x.swappable), [true, true, true, false]);
+  // A row whose only words are a bracketed direction has no spoken words; r36 names it by its first titled visual.
+  assert.equal(b.cards[0].rowWords, false);
+  assert.equal(b.cards[0].rowName, "Saved title");
+  assert.equal(b.cards[0].swappable, false);
+  // A cutaway and the visual it cuts away from never swap.
+  assert.deepEqual(c.cards.map(x => [x.occurrenceId, x.swappable]), [["cut-parent", false], ["cut", false], ["free", false]]);
+  assert.deepEqual(v.cards.map(x => [x.rowWords, x.swappable]), [[false, true], [false, true]]);
+});

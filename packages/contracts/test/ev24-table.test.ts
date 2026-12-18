@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createSortingProjectionV2, projectSortingDocumentV2, updateSortingProjectionV2 } from "../src/authoring-v2-sorting-projection.js";
 import { describe, expect, it } from "vitest";
 import {
   applyRowEditV2, createRowEditSessionV2, deserializeAuthoringDocumentV2, projectPrimarySequenceV2, serializeAuthoringDocumentV2, validateScriptDocumentV2,
@@ -274,6 +275,30 @@ describe("Table highlight word range through event edges and parked rows", () =>
     expect(diagnosticsOf(build(0)).map((item) => item.code), "alpha").toContain("TABLE_HIGHLIGHT_WORD_INVALID");
     expect(diagnosticsOf(build(2)), "gamma").toEqual([]);
   });
+  it("resolves a Table lower bound through an explicit start and a duration-derived end", () => {
+    const build = (index: number) => {
+      const doc = withValues((v) => { v.highlightWord = wordAnchor(index); });
+      const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+      const a = second({ kind: "word", anchor: wordAnchor(3) });
+      const bId = "00000000-0000-4000-8000-0000000a0022";
+      row.overlayEvents.push({
+        ...a, id: bId, payload: { ...a.payload, payloadId: "00000000-0000-4000-8000-0000000a0023" },
+        timing: { kind: "timed", start: { kind: "word", anchor: wordAnchor(1) }, durationMs: 250 },
+      } as never);
+      row.overlayEvents.push({
+        ...a, timing: { kind: "timed", start: { kind: "event_edge", eventId: bId, edge: "end" },
+          end: { kind: "word", anchor: wordAnchor(3) } },
+      } as never);
+      (overlayOf(doc).timing as { start: unknown }).start = { kind: "event_edge", eventId: a.id, edge: "start" };
+      return doc;
+    };
+    expect(diagnosticsOf(build(2)), "gamma").toEqual([]);
+    expect(diagnosticsOf(build(0)), "alpha").toEqual([expect.objectContaining({
+      code: "TABLE_HIGHLIGHT_WORD_INVALID", entityId: tableIds.overlay,
+      jsonPath: `${base}/highlightWord`,
+    })]);
+  });
+
   const uid = (n: number) => `00000000-0000-4000-8000-${(0xb00000000000 + n).toString(16).padStart(12, "0")}`;
   const neighbour = (doc: ScriptDocumentV2, n: number) => {
     const clone = structuredClone(doc.activeDraft.blocks[0]) as unknown as NarrationBlockV2;
@@ -284,6 +309,71 @@ describe("Table highlight word range through event edges and parked rows", () =>
     clone.tokens = clone.tokens.map((token, index) => ({ ...token, id: uid(n + 10 + index) }));
     return clone;
   };
+  const partialRestore = (direction: "next" | "previous") => {
+    const doc = tableDocument();
+    const x = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const a = neighbour(doc, 0x100), b = neighbour(doc, 0x200);
+    const event = x.overlayEvents[0]!;
+    delete event.table;
+    const source = direction === "next" ? a : b;
+    const target = direction === "next" ? b : a;
+    const historicalGap = direction === "next"
+      ? { beforeBlockId: a.id, afterBlockId: x.id }
+      : { beforeBlockId: x.id, afterBlockId: b.id };
+    Object.assign(event.timing, {
+      [direction === "next" ? "start" : "end"]: { kind: "between_blocks", ...historicalGap },
+    });
+    const savedEvent = structuredClone(event);
+    doc.activeDraft.blocks = [a, x, b];
+    expect(diagnosticsOf(doc)).toEqual([]);
+    const parked = applyRowEditV2(doc, 0, {
+      kind: "stash_rows", rowIds: direction === "next" ? [a.id, x.id] : [x.id, b.id], bundleId: uid(0x600),
+    });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    const restore = applyRowEditV2(parked.document, 1, {
+      kind: "place_stash_rows", rowIds: [source.id],
+      destination: { sectionId: null, afterRowId: direction === "previous" ? a.id : null,
+        beforeRowId: direction === "next" ? b.id : null },
+    });
+    expect(restore.ok, JSON.stringify(restore.diagnostics)).toBe(true);
+    expect(restore.document.activeDraft.blocks.map((row) => row.id)).toEqual([a.id, b.id]);
+    expect(restore.document.stash?.[0]?.rows.map((row) => row.id)).toEqual([x.id]);
+    const command = { kind: "join_rows" as const, rowId: source.id, direction, destinationRowId: target.id, words: null };
+    return { document: restore.document, command, a, b, target, savedEvent };
+  };
+
+  it.each(["next", "previous"] as const)("joins %s after a partial Stash restore, preserving the historical parked gap", (direction) => {
+    const { document, command, a, b, target, savedEvent } = partialRestore(direction);
+    const join = applyRowEditV2(document, 2, command);
+    expect(join.ok, JSON.stringify(join.diagnostics)).toBe(true);
+    expect(join.document.rowEditRevision).toBe(3);
+    expect(join.document.activeDraft.blocks.map((row) => row.id)).toEqual([target.id]);
+    expect((join.document.activeDraft.blocks[0] as NarrationBlockV2).tokens.map((token) => token.id))
+      .toEqual([...a.tokens, ...b.tokens].map((token) => token.id));
+    expect((join.document.stash![0]!.rows[0] as NarrationBlockV2).overlayEvents[0]).toEqual(savedEvent);
+    const loaded = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(join.document));
+    expect(loaded.ok && loaded.document).toEqual(join.document);
+  });
+
+  it.each(["next", "previous"] as const)("refuses %s when a parked overlay actually names the joined gap", (direction) => {
+    const { document, command, a, b, savedEvent } = partialRestore(direction);
+    // A saved ordinary graphic can have unfinished timing; the join must not erase this exact boundary.
+    const event = (document.stash![0]!.rows[0] as NarrationBlockV2).overlayEvents[0]!;
+    Object.assign(event.timing, {
+      [direction === "next" ? "start" : "end"]: { kind: "between_blocks", beforeBlockId: a.id, afterBlockId: b.id },
+    });
+    expect(diagnosticsOf(document)).toEqual([]);
+    const before = structuredClone(document);
+    const join = applyRowEditV2(document, 2, command);
+    expect(join.ok).toBe(false);
+    expect(join.diagnostics).toEqual([expect.objectContaining({
+      code: "ROW_REFERENCE_REVIEW_REQUIRED", entityId: savedEvent.id,
+      message: "A saved Stash row times an overlay at the gap between these two rows. Restore or delete it before joining them.",
+    })]);
+    expect(join.document).toBe(document);
+    expect(document).toEqual(before);
+  });
+
   it("resolves the gaps next to the row as the row start and end", () => {
     const build = (index: number) => {
       const doc = withValues((v) => { v.highlightWord = wordAnchor(index); });
@@ -410,6 +500,114 @@ describe("Table highlight word range through event edges and parked rows", () =>
     const { result, refused } = parkRoundTrip(doc, row, 0);
     expect(result.document.stash?.[0]?.originalGap).toMatchObject({ afterRowId: a.id, beforeRowId: b.id });
     expect(refused).toBe(true);
+  });
+
+  const sectionEnd = (sectioned: boolean, multiple: boolean) => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(4); });
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const a = neighbour(doc, 0x100), b = neighbour(doc, 0x200);
+    const first = { type: "section" as const, id: uid(0x700), orderKey: "a", title: "Act one", version: 1 };
+    const next = { ...first, id: uid(0x701), orderKey: "b", title: "Act two" };
+    Object.assign(overlayOf(doc).timing as object, {
+      end: { kind: "between_blocks", beforeBlockId: row.id, afterBlockId: next.id },
+    });
+    doc.activeDraft.blocks = [...(sectioned ? [first] : []), a, row, next, b];
+    const rows = multiple ? [a.id, row.id] : [row.id];
+    const destination = { sectionId: sectioned ? first.id : null, afterRowId: multiple ? null : a.id, beforeRowId: null };
+    expect(diagnosticsOf(doc)).toEqual([]);
+    const parked = applyRowEditV2(doc, 0, { kind: "stash_rows", rowIds: rows, bundleId: uid(0x600) });
+    expect(parked.ok, JSON.stringify(parked.diagnostics)).toBe(true);
+    return { doc, row, a, b, next, rows, destination, parked: parked.document };
+  };
+
+  it.each([[true, false], [false, false], [true, true], [false, true]])(
+    "parks, reopens and restores an exact section-end Table (sectioned=%s, multi-row=%s)",
+    (sectioned, multiple) => {
+      const { doc, row, next, rows, destination, parked } = sectionEnd(sectioned, multiple);
+      expect(parked.stash![0]!.originalGap).toEqual(destination);
+      expect(parked.stash![0]!.originalFollowingSection).toEqual({ rowId: row.id, sectionId: next.id });
+      const loaded = deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(parked));
+      expect(loaded.ok && loaded.document).toEqual(parked);
+      if (!loaded.ok) throw new Error("reopen failed");
+      const placed = applyRowEditV2(loaded.document, 1, { kind: "place_stash_rows", rowIds: rows, destination });
+      expect(placed.ok, JSON.stringify(placed.diagnostics)).toBe(true);
+      expect(placed.document.activeDraft.blocks.map((block) => block.id)).toEqual(doc.activeDraft.blocks.map((block) => block.id));
+      const restored = placed.document.activeDraft.blocks.find((block) => block.id === row.id) as NarrationBlockV2;
+      expect(restored.overlayEvents).toEqual(row.overlayEvents);
+      expect(diagnosticsOf(placed.document)).toEqual([]);
+    },
+  );
+
+  it("requires exact historical tail and heading evidence, not live heading order", () => {
+    const { row, a, b, next, parked } = sectionEnd(true, true);
+    const variants = [
+      (bundle: NonNullable<ScriptDocumentV2["stash"]>[number]) => { delete bundle.originalFollowingSection; },
+      (bundle: NonNullable<ScriptDocumentV2["stash"]>[number]) => { bundle.originalFollowingSection!.rowId = a.id; },
+      (bundle: NonNullable<ScriptDocumentV2["stash"]>[number]) => { bundle.originalFollowingSection!.sectionId = b.id; },
+      (bundle: NonNullable<ScriptDocumentV2["stash"]>[number]) => { delete bundle.originalGap; },
+      (bundle: NonNullable<ScriptDocumentV2["stash"]>[number]) => { bundle.originalGap!.beforeRowId = b.id; },
+    ];
+    for (const mutate of variants) {
+      const bad = structuredClone(parked);
+      mutate(bad.stash![0]!);
+      expect(diagnosticsOf(bad)).toContainEqual(expect.objectContaining({
+        code: "TABLE_HIGHLIGHT_WORD_INVALID", blockId: row.id, entityId: tableIds.overlay,
+        jsonPath: "/stash/0/rows/1/overlayEvents/0/table/values/highlightWord",
+      }));
+      expect(deserializeAuthoringDocumentV2(JSON.stringify(bad)).ok).toBe(false);
+    }
+    // A later Draft heading deletion does not rewrite the historical parked end.
+    const changed = structuredClone(parked);
+    changed.activeDraft.blocks = changed.activeDraft.blocks.filter((block) => block.id !== next.id);
+    expect(diagnosticsOf(changed)).toEqual([]);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(changed)).ok).toBe(true);
+    const placed = applyRowEditV2(changed, 1, {
+      kind: "place_stash_rows", rowIds: [a.id, row.id],
+      destination: { sectionId: changed.activeDraft.blocks[0]!.id, afterRowId: null, beforeRowId: b.id },
+    });
+    expect(placed.ok).toBe(false);
+    expect(placed.document).toBe(changed);
+  });
+
+  it("does not lend the original tail's heading to an earlier parked row after partial restore", () => {
+    const { row, a, next, destination, parked } = sectionEnd(true, true);
+    const placed = applyRowEditV2(parked, 1, { kind: "place_stash_rows", rowIds: [row.id], destination });
+    expect(placed.ok, JSON.stringify(placed.diagnostics)).toBe(true);
+    const remaining = structuredClone(placed.document);
+    const bundle = remaining.stash![0]!;
+    expect(bundle.rows.map((block) => block.id)).toEqual([a.id]);
+    // Simulate an earlier Table attempting to borrow the original tail's boundary.
+    const earlier = bundle.rows[0] as NarrationBlockV2;
+    const table = structuredClone(row.overlayEvents[0]!);
+    const anchor = (index: number) => ({ ...wordAnchor(index), blockId: a.id, tokenId: a.tokens[index]!.id });
+    table.table!.values.highlightWord = anchor(4);
+    Object.assign(table.timing, { start: { kind: "word", anchor: anchor(1) },
+      end: { kind: "between_blocks", beforeBlockId: a.id, afterBlockId: next.id } });
+    table.id = uid(0x810);
+    table.payload.payloadId = uid(0x811);
+    earlier.overlayEvents.push(table);
+    expect(diagnosticsOf(remaining)).toContainEqual(expect.objectContaining({ code: "TABLE_HIGHLIGHT_WORD_INVALID", blockId: a.id, entityId: table.id }));
+  });
+
+  it("preserves section-end evidence when Sorting-only restores a deleted parked Table", () => {
+    const { row, parked } = sectionEnd(true, false);
+    const command = { kind: "delete_rows" as const, rowIds: [row.id] };
+    const deleted = applyRowEditV2(parked, 1, command);
+    expect(deleted.ok, JSON.stringify(deleted.diagnostics)).toBe(true);
+    const projection = updateSortingProjectionV2(createSortingProjectionV2(parked), parked, deleted.document, command);
+    const restored = projectSortingDocumentV2(projection, deleted.document, "sorting_only");
+    expect(restored.ok, JSON.stringify(restored.diagnostics)).toBe(true);
+    expect(restored.document.stash![0]!.originalFollowingSection).toEqual(parked.stash![0]!.originalFollowingSection);
+    expect(diagnosticsOf(restored.document)).toEqual([]);
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(restored.document)).ok).toBe(true);
+  });
+
+  it("keeps old ordinary parked Tables readable without heading evidence", () => {
+    const doc = withValues((v) => { v.highlightWord = wordAnchor(2); });
+    const row = doc.activeDraft.blocks[0] as NarrationBlockV2;
+    const { result } = parkRoundTrip(doc, row, 0);
+    expect(result.document.stash![0]!.originalFollowingSection).toBeUndefined();
+    expect(deserializeAuthoringDocumentV2(serializeAuthoringDocumentV2(result.document)).ok).toBe(true);
   });
 
   it("keeps a parked Table's gap anchors on the former neighbour when that neighbour is split below", () => {

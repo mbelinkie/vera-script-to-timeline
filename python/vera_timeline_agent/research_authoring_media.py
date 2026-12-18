@@ -23,40 +23,24 @@ from .research_cut_binding import (
     bind_research_cut,
     copy_cut,
     find_cached_research_cut,
+    read_cached_cut_clock,
     research_clip_folder,
-    verified_transcript_clock,
+    verified_presentation_clock,
     verify_cut,
 )
 from .research_music import locate_research_music, prepare_clip_audio, prepare_selection
 
 
-def read_cut_clock(root: Path, request: dict[str, Any]) -> None:
-    """Read the exact pinned cut's verified clock for a usage count.
-
-    Only the project-local copy for this clip *version* is read. There is no
-    export-root fallback (that holds the latest cut only), no copy and no
-    preparation, and nothing but the binding and the optional verified
-    transcript clock is returned.
-    """
-    pin = request["pin"]
-    cut = find_cached_research_cut(research_clip_folder(root, pin), pin)
-    if cut is None:
-        raise FileNotFoundError("Verified project cut is missing")
-    row = {
-        "id": request["rowId"],
-        "payload": {"payloadId": request["payloadId"]},
-        "researchClip": pin,
-        "visualOnlyTiming": {"kind": "visual_only"},
-    }
-    _, media, _ = bind_research_cut(row, cut, MediaTools())
-    print(
-        json.dumps(
-            {
-                "binding": row["frameBinding"],
-                "transcriptClock": verified_transcript_clock(cut, pin, media),
-            }
-        )
-    )
+def read_cut_clock(
+    root: Path, request: dict[str, Any], cancel: threading.Event | None = None
+) -> None:
+    """Read only the verified project-local old cut, with cooperative cancellation."""
+    tools = MediaTools(cancel=cancel)
+    if set(request) != {"action", "researchProjectId", "clipId", "clipVersion"}:
+        raise ValueError("Unexpected Research cut clock request fields")
+    result = read_cached_cut_clock(root, request, tools)
+    tools.check_cancel()
+    print(json.dumps(result))
 
 
 def resolve(
@@ -70,23 +54,26 @@ def resolve(
     pin = request["pin"]
     directory = research_clip_folder(root, pin)
     cut = find_cached_research_cut(directory, pin)
-    if cut is None and export_root is not None and request["action"] == "resolve":
+    action = request["action"]
+    if (
+        cut is None
+        and export_root is not None
+        and action in {"resolve", "frame", "library_frame", "library_preview"}
+    ):
+        # Library previews and frame reads may use verified exports without copying.
+        materialize = action == "resolve" and request["materialize"]
         revisioned = export_root / f"{directory.parent.name}-v{directory.name}"
         if revisioned.exists() or revisioned.is_symlink():
             verify_cut(revisioned, pin, require_revision=True)
             cut = (
                 copy_cut(revisioned, pin, directory, require_revision=True)
-                if request["materialize"]
+                if materialize
                 else revisioned
             )
         else:
             candidate = export_root / directory.parent.name
             if candidate.exists():
-                cut = (
-                    copy_cut(candidate, pin, directory)
-                    if request["materialize"]
-                    else candidate
-                )
+                cut = copy_cut(candidate, pin, directory) if materialize else candidate
     if cut is None:
         raise FileNotFoundError("Verified project cut is missing")
     row = {
@@ -98,16 +85,16 @@ def resolve(
     source, media, descriptor = bind_research_cut(row, cut, tools)
     tools.check_cancel()
     if request["action"] == "resolve":
+        timing = {}
+        if request.get("includeTranscriptClock"):
+            clock, verified_offset = verified_presentation_clock(cut, pin, media)
+            timing = {"transcriptClock": clock, "audioStartOffset": verified_offset}
         result = json.dumps(
             {
                 "binding": row["frameBinding"],
                 "sourceFrameMap": descriptor["sourceFrameMap"],
                 "descriptor": descriptor,
-                **(
-                    {"transcriptClock": verified_transcript_clock(cut, pin, media)}
-                    if request.get("includeTranscriptClock")
-                    else {}
-                ),
+                **timing,
             }
         )
         tools.check_cancel()
@@ -125,31 +112,31 @@ def resolve(
         shutil.copyfile(source, path)
         if hash_file(path) != media.content_hash.removeprefix("sha256:"):
             raise ValueError("Cut changed before preview")
-        if request["action"] == "frame":
-            subprocess.run(
-                [
-                    "ffmpeg",
-                    "-v",
-                    "error",
-                    "-nostdin",
-                    "-i",
-                    str(path),
-                    "-vf",
-                    f"select=eq(n\\,{start})",
-                    "-frames:v",
-                    "1",
-                    "-an",
-                    "-c:v",
-                    "png",
-                    "-threads",
-                    "1",
-                    "-f",
-                    "image2pipe",
-                    "pipe:1",
-                ],
-                check=True,
-                timeout=90,
-            )
+        if action in {"frame", "library_frame"}:
+            command = [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-nostdin",
+                "-i",
+                str(path),
+                "-vf",
+                f"select=eq(n\\,{start})",
+                "-frames:v",
+                "1",
+                "-an",
+                "-c:v",
+                "png",
+                "-threads",
+                "1",
+                "-f",
+                "image2pipe",
+                "pipe:1",
+            ]
+            if action == "library_frame":
+                sys.stdout.buffer.write(tools.run(command, timeout=90))
+            else:
+                subprocess.run(command, check=True, timeout=90)
             return
         audio_origin = media.audio_origin
         if audio_origin is None or media.audio is None:
@@ -166,41 +153,42 @@ def resolve(
             "asetpts=PTS-STARTPTS"
         )
         output = path.with_name("preview.mp4")
-        subprocess.run(
-            [
-                "ffmpeg",
-                "-v",
-                "error",
-                "-nostdin",
-                "-i",
-                str(path),
-                "-vf",
-                f"trim=start_frame={start}:end_frame={end},setpts=PTS-STARTPTS",
-                "-af",
-                audio,
-                "-map",
-                "0:v:0",
-                "-map",
-                "0:a:0",
-                "-c:v",
-                "libx264",
-                "-threads",
-                "1",
-                "-bf",
-                "0",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "aac",
-                "-fps_mode",
-                "passthrough",
-                "-movflags",
-                "+faststart",
-                str(output),
-            ],
-            check=True,
-            timeout=90,
-        )
+        command = [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-nostdin",
+            "-i",
+            str(path),
+            "-vf",
+            f"trim=start_frame={start}:end_frame={end},setpts=PTS-STARTPTS",
+            "-af",
+            audio,
+            "-map",
+            "0:v:0",
+            "-map",
+            "0:a:0",
+            "-c:v",
+            "libx264",
+            "-threads",
+            "1",
+            "-bf",
+            "0",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-fps_mode",
+            "passthrough",
+            "-movflags",
+            "+faststart",
+            str(output),
+        ]
+        if action == "library_preview":
+            tools.run(command, timeout=90)
+        else:
+            subprocess.run(command, check=True, timeout=90)
+        tools.check_cancel()
         with output.open("rb") as stream:
             shutil.copyfileobj(stream, sys.stdout.buffer)
 
@@ -271,13 +259,16 @@ def main() -> int:
             )
         elif request["action"] == "music_settings_inputs":
             print(json.dumps(music_settings_inputs(root, request)))
-        elif request["action"] == "read_cut_clock":
-            read_cut_clock(root, request)
         else:
             cancel = None
-            # Only resolve uses the cooperative probe lifecycle. The separate
-            # preview/audio actions retain their existing process semantics.
-            if request["action"] == "resolve":
+            # Library, resolve and clock reads use cooperative cancellation.
+            # Existing occurrence preview/audio actions retain their process semantics.
+            if request["action"] in {
+                "resolve",
+                "read_cut_clock",
+                "library_frame",
+                "library_preview",
+            }:
                 cancellation = threading.Event()
                 cancel = cancellation
 
@@ -285,12 +276,15 @@ def main() -> int:
                     cancellation.set()
 
                 signal.signal(signal.SIGTERM, stop)
-            resolve(
-                root,
-                Path(sys.argv[2]) if len(sys.argv) == 3 else None,
-                request,
-                cancel,
-            )
+            if request["action"] == "read_cut_clock":
+                read_cut_clock(root, request, cancel)
+            else:
+                resolve(
+                    root,
+                    Path(sys.argv[2]) if len(sys.argv) == 3 else None,
+                    request,
+                    cancel,
+                )
     except ResearchCutAuthorizationError:
         return 5
     except FileNotFoundError:

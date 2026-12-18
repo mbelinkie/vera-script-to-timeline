@@ -20,7 +20,7 @@ class Node {
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
   get textContent() { return this.text ?? this.children.map(c => c.textContent).join(""); }
 }
-const dom = { createElementNS: (_, tag) => new Node(tag), createTextNode: text => Object.assign(new Node("#text"), { text }) };
+const dom = { addEventListener() {}, removeEventListener() {}, createElementNS: (_, tag) => new Node(tag), createTextNode: text => Object.assign(new Node("#text"), { text }) };
 const all = node => [node, ...node.children.flatMap(all)];
 const shape = node => all(node).map(n => [n.tag, n.getAttribute("data-df-node")]);
 
@@ -94,7 +94,8 @@ test("a loaded frame is painted only into the captured media slot, as r36 does",
       assert.deepEqual(painted[0].style, { backgroundColor: "#0f1116", backgroundImage: `url("data:image/png;base64,${id}")`,
         backgroundSize: "cover", backgroundPosition: "center" });
       assert.equal(painted[0].getAttribute("role"), "img");
-      assert.equal(painted[0].getAttribute("aria-label"), "Footage frame: " + card.title);
+      // r36 thumbAria: a shown picture is named by its clip's quoted words.
+      assert.equal(painted[0].getAttribute("aria-label"), "“" + card.transcript + "”");
       assert.equal(node.getAttribute("data-z31-media"), "frame");
       assert.equal(all(node).some(n => n.tag === "img"), false);
       assert.equal(node.textContent, plain.textContent);

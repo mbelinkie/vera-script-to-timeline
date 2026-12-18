@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { loadFidelityInputs } from "../visual-fidelity.mjs";
 import { fullCameraCards } from "../../packages/project-service-host/browser/next/z30-on-camera-data.js";
-import { mountCamera, cameraViewer } from "../../packages/project-service-host/browser/next/z30-on-camera.js";
+import { mountCamera, cameraViewer, PRESENTER } from "../../packages/project-service-host/browser/next/z30-on-camera.js";
 import { stateHook } from "./z30-on-camera.measure-state.mjs";
+import { resolveState, withMeasurementState } from "./measure-region.mjs";
 
-test("Z30 standalone Wide cards replay locked state controls; only the default pair is seeded", async () => {
+test("Z30 standalone Wide cards replay locked state controls; exact Viewer tuples use the real session", async () => {
   const { regions, states } = await loadFidelityInputs();
   const camera = regions.regions.filter(stateHook.matches);
   assert.equal(camera.length, 4);
@@ -25,8 +26,67 @@ test("Z30 standalone Wide cards replay locked state controls; only the default p
     for (const region of matching) {
       const plan = stateHook.plan(region);
       // Viewer states are measured only from a real viewer session (shared rule).
-      if (name === "s03.role-viewer") { assert.equal(plan, null); assert.equal(region.authority, state.governing); }
+      if (name === "s03.role-viewer") {
+        assert.equal(plan, null);
+        assert.equal(region.authority, state.governing);
+        assert.equal(resolveState(region, [stateHook], { role: "producer" }), null);
+        const viewer = resolveState(region, [stateHook], { role: "viewer" });
+        assert.deepEqual(viewer.query, {});
+        assert.deepEqual(Object.keys(viewer).sort(), ["label", "query", "verify"]);
+      }
       else assert.deepEqual(Object.keys(plan).sort(), ["label", "query", "verify"]);
+    }
+  }
+});
+
+test("Z30 Viewer plans refuse wrong tuple, account receipt, template, viewport and count around capture", async () => {
+  const { regions } = await loadFidelityInputs();
+  for (const framing of ["wide", "tight"]) {
+    const region = regions.regions.find(r => r.id === "s03.dfz-z30-oc-" + framing + ".role-viewer");
+    const session = { role: "viewer" };
+    for (const state of [undefined, null, "s03.default", "s03.role-viewer", "s03.unsupported"]) {
+      if (state !== region.state) assert.equal(resolveState({ ...region, state }, [stateHook], session), null);
+    }
+    assert.equal(resolveState({ ...region, id: region.id.replace(".role-viewer", ".other.role-viewer") },
+      [stateHook], session), null);
+    for (const role of [undefined, null, "producer", "editor"]) {
+      assert.equal(stateHook.plan(region, { role }), null);
+    }
+    const plan = resolveState(region, [stateHook], session);
+    for (const viewport of region.viewports) {
+      const correct = { role: "viewer", mode: "account", template: "z30-oc-viewer-" + framing, viewport, count: 1 };
+      const bad = [
+        [{ role: "producer" }, /Viewer/], [{ role: "editor" }, /Viewer/], [{ role: undefined }, /Viewer/],
+        [{ mode: "local" }, /account/], [{ mode: undefined }, /account/],
+        [{ template: "z30-oc-" + framing }, /wrong seeded state/],
+        [{ template: "z30-oc-viewer-" + (framing === "wide" ? "tight" : "wide") }, /wrong seeded state/],
+        [{ viewport: viewport === "1280x800" ? "1024x768" : "1280x800" }, /viewport/],
+        [{ count: 0 }, /matched 0/], [{ count: 2 }, /matched 2/],
+      ];
+      let live = correct;
+      const page = {
+        evaluate: async () => ({ mode: live.mode, role: live.role }),
+        locator(selector) {
+          assert.equal(selector, region.app.selector);
+          return { count: async () => live.count, getAttribute: async key =>
+            key === "data-df-lift" ? live.template : live.viewport };
+        },
+      };
+      const args = { page, viewport };
+      assert.equal(await withMeasurementState(plan, args, () => "captured"), "captured");
+      for (const [patch, message] of bad) {
+        live = { ...correct, ...patch };
+        await assert.rejects(withMeasurementState(plan, args, () => assert.fail("capture before verification")), message);
+        live = correct;
+        let captures = 0;
+        await assert.rejects(withMeasurementState(plan, args, () => {
+          captures++;
+          live = { ...correct, ...patch };
+          return "untrusted capture";
+        }), message);
+        assert.equal(captures, 1);
+      }
+      live = correct;
     }
   }
 });
@@ -80,7 +140,7 @@ test("stale anchors and missing returns never imply camera; empty saved base rem
   assert.deepEqual(fullCameraCards(empty), []);
 });
 class Node {
-  constructor(tag, attrs = {}) { this.tag = tag; this.attrs = attrs; this.children = []; this.ownerDocument = dom; }
+  constructor(tag, attrs = {}) { this.tag = tag; this.attrs = attrs; this.children = []; this.style = {}; this.ownerDocument = dom; }
   setAttribute(name,value) { this.attrs[name] = value; }
   getAttribute(name) { return this.attrs[name] ?? null; }
   hasAttribute(name) { return Object.hasOwn(this.attrs,name); }
@@ -126,20 +186,64 @@ test("mount uses saved identity, sorted sibling cue order, inert framing, stable
   assert.equal(a.getAttribute("data-z30-card"),"oc-a:0");
   assert.equal(b.getAttribute("data-z30-card"),"oc-b:2");
   assert.equal(f.second.right.children[2],sibling);
-  assert.deepEqual(a.querySelectorAll("button").filter(n => n.hasAttribute("data-frame")).map(n => n.getAttribute("aria-pressed")),["false","true"]);
-  assert.ok([a,...a.querySelectorAll("button")].every(n => n.getAttribute("aria-disabled")==="true" && n.getAttribute("tabindex")==="-1"));
+  const frames = n => n.querySelectorAll("button").filter(b => b.hasAttribute("data-frame"));
+  assert.deepEqual(frames(a).map(n => n.getAttribute("aria-pressed")),["false","true"]);
+  // r36's own labels and text, from the saved row's words; only the selected framing carries "✓ ".
+  assert.deepEqual(frames(a).map(n => [n.getAttribute("aria-label"), n.textContent]),[["Wide","Wide"],["Tight","✓ Tight"]]);
+  assert.deepEqual(frames(b).map(n => n.textContent),["✓ Wide","Tight"]);
+  assert.deepEqual(frames(a).map(n => n.getAttribute("data-frame")),["a:oc-a:frame:wide","a:oc-a:frame:tight"]);
+  const group = a.querySelectorAll("span").find(n => n.getAttribute("role") === "group");
+  assert.equal(group.getAttribute("aria-label"),
+    "Camera framing for “a b c d e…” On Camera — picture only, the presenter recording and dialogue continue");
+  const menu = a.querySelector("[data-vmore]");
+  assert.equal(menu.getAttribute("aria-label"),"Visual actions: Trim, Change type, Stash, Comment, Delete");
+  assert.equal(menu.getAttribute("aria-haspopup"),"menu");
+  // The presenter silhouette is r36's own picture for the saved framing, not sample media.
+  const picture = n => n.querySelectorAll("span").find(s => s.getAttribute("role") === "img");
+  assert.equal(picture(a).getAttribute("aria-label"),"On Camera");
+  assert.equal(picture(a).style.backgroundImage,'url("' + PRESENTER.tight + '")');
+  assert.equal(picture(b).style.backgroundImage,'url("' + PRESENTER.wide + '")');
+  assert.match(PRESENTER.tight,/^data:image\/svg\+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20160%2090%22%3E%3Crect%20width%3D%22160%22/);
+  // Unwired controls keep the design's focus order and say "Not available yet" on hover or focus (CSS).
+  assert.ok([a,...a.querySelectorAll("button")].every(n => !n.hasAttribute("aria-disabled")));
+  assert.equal(a.getAttribute("tabindex"),"0");
+  assert.deepEqual(a.querySelectorAll("button").map(n => n.hasAttribute("data-z30-unwired")),[true,true,true]);
   m.resize("1024x768"); assert.equal(f.first.right.children[1],a);
   assert.equal(a.getAttribute("data-df-variant"),"1024x768");
   assert.throws(() => mountCamera(f.root,f.saved,"1280x800",false),/populated/);
   m.dispose(); m.dispose();
   assert.deepEqual(f.second.right.children,[f.second.strip,sibling]);
   assert.deepEqual(f.first.right.children,[f.first.strip]);
-  const v = mountCamera(f.root,f.saved,"1280x800",true);
-  assert.equal(f.first.right.children[1].querySelectorAll("button").length,0);
-  assert.match(f.first.right.children[1].textContent,/Tight/);
-  v.dispose();
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const v = mountCamera(f.root, f.saved, viewport, true);
+    for (const [card, framing, label, key] of [
+      [f.first.right.children[1], "tight", "Tight", "oc-a:0"],
+      [f.second.right.children[1], "wide", "Wide", "oc-b:2"],
+    ]) {
+      assert.equal(card.getAttribute("data-z30-card"), key);
+      assert.equal(card.getAttribute("data-z30-framing"), framing);
+      assert.equal(card.getAttribute("data-df-lift"), "z30-oc-viewer-" + framing);
+      assert.equal(card.getAttribute("data-df-variant"), viewport);
+      assert.deepEqual(card.querySelectorAll("[data-r32framing]").map(n => n.textContent), ["Framing: " + label]);
+      for (const selector of ["button", "[data-frame]", "[data-vmore]", "[data-z30-unwired]", "[tabindex]"]) {
+        assert.equal(card.querySelectorAll(selector).length, 0, selector);
+      }
+      assert.deepEqual([card.getAttribute("role"), card.getAttribute("tabindex"), card.getAttribute("aria-expanded")],
+        ["button", "0", "false"]);
+      assert.equal(picture(card).style.backgroundImage, 'url("' + PRESENTER[framing] + '")');
+      const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
+      v.resize(alternate);
+      assert.equal(card.getAttribute("data-df-variant"), alternate);
+      v.resize(viewport);
+    }
+    v.dispose();
+    assert.deepEqual(f.second.right.children,[f.second.strip,sibling]);
+    assert.deepEqual(f.first.right.children,[f.first.strip]);
+  }
   assert.equal(cameraViewer({headerContext:{role:"viewer"}}),true);
-  assert.equal(cameraViewer({headerContext:{role:"producer"}}),false);
+  for (const receipt of [{}, {headerContext:{}}, {headerContext:{role:"producer"}}, {headerContext:{role:"editor"}}]) {
+    assert.equal(cameraViewer(receipt), false);
+  }
 });
 test("identity failure and mount failure roll back all owned cards", () => {
   for (const corrupt of [

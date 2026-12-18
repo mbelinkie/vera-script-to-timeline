@@ -291,3 +291,4 @@ def test_quote_box_native_transport_uses_v4_padding_and_one_frame_hold() -> None
 
 def test_quote_box_native_runtime_is_in_release_inventory() -> None:
     assert "quote_box_native.py" in RUNTIME_FILES
+    assert "quote_template_registry.py" in RUNTIME_FILES

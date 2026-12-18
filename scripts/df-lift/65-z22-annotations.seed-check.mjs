@@ -21,30 +21,60 @@ async function verify(next, saved, viewport, expected) {
   await next.locator('[data-z22-cap][data-df-variant="' + viewport + '"]').first().waitFor();
   const actual = await next.locator("[data-z22-cap]").evaluateAll(nodes => nodes.map(node => {
     const edge = node.dataset.z22Cap;
-    const adjacent = edge === "start" ? node.nextElementSibling : node.previousElementSibling;
+    // r36: "⟦N word " and "word " then "N⟧"; a close follows its word's trailing space.
+    let adjacent = edge === "start" ? node.nextElementSibling : node.previousElementSibling;
+    // r36 draws an overlay's │n and n│ (DF-34) between a bracket and its word.
+    while (adjacent?.hasAttribute("data-overlay-cap")) {
+      adjacent = edge === "start" ? adjacent.nextElementSibling : adjacent.previousElementSibling;
+    }
+    const gap = edge === "end" && adjacent && adjacent.dataset.w === undefined ? adjacent.textContent : null;
+    if (gap !== null) adjacent = adjacent.previousElementSibling;
     const rect = node.getBoundingClientRect();
     return {
       row: node.closest("[data-prose]").dataset.prose, slot: node.dataset.z22Slot,
       token: adjacent?.dataset.w, edge, ordinal: Number(node.dataset.z22Ordinal),
+      gap, tail: adjacent ? getComputedStyle(adjacent, "::after").content : null,
+      label: node.getAttribute("aria-label"), wrap: getComputedStyle(node.parentElement).textWrapMode,
+      wordWrap: adjacent ? getComputedStyle(adjacent).textWrapMode : null,
       identity: node.dataset.z22Token, variant: node.dataset.dfVariant,
       width: rect.width, height: rect.height, glyph: getComputedStyle(node, "::after").content,
-      tag: node.tagName, pointer: getComputedStyle(node).pointerEvents,
+      tag: node.tagName, pointer: getComputedStyle(node).pointerEvents, drag: node.dataset.z52Drag !== undefined,
     };
   }));
   assert.deepEqual(order(actual.map(({row,slot,token,edge,ordinal}) => ({row,slot,token,edge,ordinal}))), order([...expected]));
+  const names = new Map(await next.evaluate(async () => {
+    const { z20Blocks } = await import("/next/z20-model.js");
+    return z20Blocks((await import("/next/app.js")).currentProject().head.document).map(block => [block.id, block.name]);
+  }));
+  const values = new Map(saved.document.activeDraft.blocks.flatMap(row => (row.tokens ?? []).map(token => [token.id, token.value])));
   for (const cap of actual) {
     assert.equal(cap.token, cap.identity);
+    assert.equal(cap.label, "“" + names.get(cap.row) + "”, visual " + cap.ordinal +
+      (cap.edge === "start" ? " starts on “" : " ends on “") + values.get(cap.token) + "”.");
+    assert.equal(cap.wrap, "nowrap");
+    assert.equal(cap.wordWrap, "nowrap");
+    if (cap.edge === "end") {
+      // A saved trailing gap, or (at the row's end) r36's space drawn by the word.
+      assert.ok(cap.gap === null ? cap.tail === '" "' : /^\s+$/u.test(cap.gap) && cap.tail !== '" "', JSON.stringify(cap));
+    }
     assert.equal(cap.variant, viewport);
     assert.equal(cap.tag, "SPAN");
-    assert.equal(cap.pointer, "none");
+    // An inert mark, unless DF-52 made it a drag control in a writable session.
+    assert.equal(cap.pointer, cap.drag ? "auto" : "none");
     assert.ok(cap.width > 0 && cap.height > 0);
     assert.equal(cap.glyph, JSON.stringify(cap.edge === "start" ? "⟦"+cap.ordinal : cap.ordinal+"⟧"));
   }
   const rows = saved.document.activeDraft.blocks.filter(row => row.type === "narration" || row.type === "direction");
-  const observed = await next.locator("[data-prose]").evaluateAll(nodes => nodes.map(node => ({
-    id: node.dataset.prose, text: node.textContent,
-    tokens: [...node.querySelectorAll("[data-w]")].map(word => [word.dataset.w, word.textContent]),
-  })));
+  const observed = await next.locator("[data-prose]").evaluateAll(async (nodes, rows) => {
+    const { locateWord } = await import("/next/narration-region.js");
+    return nodes.map((prose,i) => ({
+      id: prose.dataset.prose, text: prose.textContent,
+      tokens: rows[i].type === "direction" || rows[i].plainDirection ? [] : rows[i].tokens.map(({id,value}) => {
+        const {node,offset} = locateWord(prose,id);
+        return [id,node.data.slice(offset,offset+value.length)];
+      }),
+    }));
+  },rows);
   assert.deepEqual(observed, rows.map(row => ({id:row.id,text:row.text,
     tokens: row.type === "direction" || row.plainDirection ? [] : row.tokens.map(t=>[t.id,t.value])})));
   assert.equal(await next.locator("[data-z22-highlight]").count(), 0, "local mode has no authorized comment view");
@@ -84,7 +114,7 @@ export default {
       const {mountAnnotations} = await import("/next/z22-annotations.js");
       const {mountNarration} = await import("/next/narration-mounts.js");
       const {narrationTemplate} = await import("/next/narration-region.js");
-      const saved = (await import("/next/app.js")).currentProject();
+      const saved = structuredClone((await import("/next/app.js")).currentProject());
       const root = document.querySelector("#z20-script").cloneNode(true);
       root.querySelectorAll("[data-prose]").forEach(p=>p.remove());
       const narration = mountNarration(root,saved.head.document,size,narrationTemplate(new URLSearchParams()));
@@ -93,9 +123,8 @@ export default {
       const count = root.querySelectorAll("[data-z22-cap]").length;
       mounted.dispose();
       const restored = root.innerHTML === before;
-      const words = root.querySelectorAll("[data-w]");
-      const last = words[words.length-1];
-      last.dataset.w = "wrong-token";
+      const row = saved.head.document.activeDraft.blocks.findLast(r => r.type === "narration" && !r.plainDirection && r.tokens.length);
+      row.tokens.at(-1).id = "wrong-token";
       const broken = root.innerHTML;
       let rejected = false;
       try { mountAnnotations(root,saved,size); } catch { rejected = true; }

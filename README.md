@@ -71,6 +71,28 @@ mode-`0600` identity file outside the checkout. The file uses version `1` and a
 The raw token is 32 random bytes encoded as hex. The host command uses
 `127.0.0.1:38429` by default and needs a clean checkout.
 
+Project countdown PNG sequences are copied into a private, persistent directory
+named `countdowns-<database name>` beside the QA identity file. The host creates
+it with mode `0700` if needed. Keep this directory with the database when backing
+up or moving the host; replacing or removing a countdown does not delete earlier
+accepted assets. To choose another location, set `VERA_STT_COUNTDOWN_ROOT` to an
+existing absolute directory owned by the host user, mode `0700`, outside both
+checkout trees. Use a dedicated root for each host/database. An unsafe root
+refuses startup rather than weakening its permissions.
+
+In-app problem reports are filed in the private `mbelinkie/vera-intake`
+repository (`VERA_INTAKE_REPOSITORY` overrides it). To turn them on, export
+`VERA_INTAKE_GITHUB_TOKEN` before starting the host: a fine-grained GitHub token
+for that repository only, with Issues read and write. With the token saved in the
+macOS Keychain:
+
+```sh
+export VERA_INTAKE_GITHUB_TOKEN="$(security find-generic-password -s vera-intake-github-token -w)"
+```
+
+Reports are accepted from the project's Authoring members (Viewer and up). A
+person who is only a Research member gets 403 for now; that is cut to #1411.
+
 Start the host in one terminal:
 
 ```sh

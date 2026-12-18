@@ -15,9 +15,11 @@ import { mountStashPanel } from "./stash-panel.js";
 import { cueExcerpt } from "./footage-trim-timing.js";
 import { captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlacement, selectedSpokenWords } from "./visual-selection.js";
 import { sortingConflict } from "./sorting-rebase.js";
-import { mountAuthoringComments } from "./comments-authoring.js";
+import { discussionBlockElement, mountAuthoringComments } from "./comments-authoring.js";
 import { mountHistoryPanel } from "./history-panel.js";
 import { mountHistoryCompare } from "./history-compare.js";
+import { mountHistoryRestore } from "./history-restore.js";
+import { mountClipBreaker } from "./clip-breaker.js";
 
 const element = (id) => document.getElementById(id);
 const home = element("home-view");
@@ -106,6 +108,7 @@ let sortingTrial = null;
 let stashPanel;
 let comments;
 let historyControls;
+let historyRestore;
 let historyContext;
 let historyDenied = false;
 let stashScriptDrag = null;
@@ -273,10 +276,27 @@ let projectLifetime;
 let liveAuthoring;
 let collaborationPanel;
 let liveSavedHead;
+let observedRestoreRevision;
 let applyingLiveChange = false;
 let liveReadReady = false;
 
+const clipBreaker = mountClipBreaker({
+  dialog: element("clip-breaker"), status: element("clip-breaker-status"),
+  heading: element("music-warning-heading"),
+  readBuild: (projectId, signal) => api(`/${projectId}/builds/latest-display`, "GET", undefined, signal),
+  openResult(build, result) {
+    // The verified target is an identity, not a native Resolve locator.
+    result.textContent = `${build.mode === "studio" ? "Verified timeline. View it in Resolve." : "Verified import package. Import it in Resolve."} Build ${build.jobId} · Target ${build.targetId}`;
+    result.hidden = false;
+    result.focus();
+  },
+});
+function captureClipBreakerSaved(document, revision, digest) {
+  clipBreaker.setSaved({ projectId: activeProjectId, document, revision, digest });
+}
+
 function closeLiveAuthoring() {
+  clipBreaker.stop();
   collaborationPanel?.destroy();
   collaborationPanel = undefined;
   projectLifetime?.abort();
@@ -286,6 +306,7 @@ function closeLiveAuthoring() {
   cancelScheduledRender();
   liveAuthoring?.close();
   liveAuthoring = liveSavedHead = undefined;
+  observedRestoreRevision = undefined;
   liveReadReady = false;
 }
 
@@ -399,6 +420,21 @@ function observeLiveAuthoring(binding) {
       digest: status.documentDigest, liveSequence: status.liveSequence,
       materialization: status.materialization, buildable: status.buildable };
   }
+  if (live.acknowledged && status?.restoreRevision !== observedRestoreRevision) {
+    observedRestoreRevision = status?.restoreRevision;
+    typingGroup = null;
+    researchPanel?.update();
+    researchStillPanel?.update();
+    void refreshMusicWarnings();
+  }
+  if (status?.materialization === "current" && typeof status.documentDigest === "string" && liveHeadReady() && !live.hasUnsyncedChanges && live.documentReady && live.document) {
+    captureClipBreakerSaved(live.document, status.documentRevision, status.documentDigest);
+  } else if (status && status.materialization !== "current") {
+    clipBreaker.setSaved(null);
+  } else if (status?.materialization === "current") {
+    // Do not substitute optimistic text for a saved head whose identity moved.
+    clipBreaker.invalidateUnless({ projectId: binding.projectId, revision: status.documentRevision, digest: status.documentDigest });
+  }
   updateUndo();
   setSaveStatus();
   // A collaborator's saved change moves the head under an open Sorting trial.
@@ -506,7 +542,7 @@ async function accountFetch(path, options = {}) {
 const editorDocument = () => sortingTrial?.document ?? scriptDocument;
 const editorProjection = () => sortingTrial ? sortingTrial.projection : visualProjection;
 
-async function api(path, method = "GET", data) {
+async function api(path, method = "GET", data, observationSignal) {
   await connecting;
   try { sessionProof = localStorage.getItem(sessionKey) ?? sessionProof; } catch { /* Keep the current proof. */ }
   const headers = { "X-VERA-Authoring": "1", "X-VERA-Session": sessionProof };
@@ -516,7 +552,7 @@ async function api(path, method = "GET", data) {
       (method === "PUT" && path.endsWith("/document") || method === "POST" && /\/(?:extras-operations|restore)$/u.test(path) ||
        method === "PATCH" && /^\/[a-f0-9-]{36}$/iu.test(path))
       ? { ...data, writeSessionId: accountWriteSession } : data),
-    signal: AbortSignal.timeout(12_000),
+    signal: observationSignal ? AbortSignal.any([observationSignal, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000),
   });
   if (!response.ok) throw new ApiError(response.status, await response.json().catch(() => null));
   return await response.json();
@@ -529,6 +565,93 @@ class ApiError extends Error {
     this.body = body;
   }
 }
+
+const quoteTemplateDialog = element("quote-template-dialog");
+const quoteTemplateChoice = element("quote-template-choice");
+const quoteTemplateSave = element("quote-template-save");
+const quoteTemplateStatus = element("quote-template-status");
+let quoteTemplateBasis;
+let quoteTemplateGeneration = 0;
+const canManageQuoteTemplate = () => !accountPanel.accountMode() || accountRole === "producer" && canEditAccount();
+
+function quoteTemplateEditable() {
+  return quoteTemplateBasis && quoteTemplateBasis.projectId === activeProjectId && canManageQuoteTemplate();
+}
+
+async function openQuoteTemplate() {
+  const projectId = activeProjectId;
+  if (!projectId || opening) return;
+  const generation = ++quoteTemplateGeneration;
+  quoteTemplateBasis = undefined;
+  quoteTemplateChoice.disabled = quoteTemplateSave.disabled = true;
+  quoteTemplateChoice.replaceChildren();
+  quoteTemplateStatus.textContent = "Loading project templates…";
+  if (!quoteTemplateDialog.open) quoteTemplateDialog.showModal();
+  try {
+    const result = await api(`/${projectId}/quote-template-options`);
+    if (generation !== quoteTemplateGeneration || projectId !== activeProjectId || !quoteTemplateDialog.open) return;
+    if (result.projectId !== projectId) throw new Error("Wrong project");
+    const selected = result.settings?.settings.quoteTemplateProjectRevisionId ?? "";
+    quoteTemplateChoice.append(new Option("EV24 Quote Box (default)", ""));
+    for (const choice of result.choices) {
+      quoteTemplateChoice.append(new Option(`${choice.displayName} · ${choice.revisionLabel} (${choice.attribution} attribution)`, choice.projectRevisionId));
+    }
+    const unavailable = selected && !result.choices.some((choice) => choice.projectRevisionId === selected);
+    if (unavailable) {
+      const option = new Option("Saved template unavailable — choose a replacement", selected);
+      option.disabled = true;
+      quoteTemplateChoice.append(option);
+    }
+    quoteTemplateChoice.value = selected;
+    quoteTemplateBasis = { ...result, selected };
+    quoteTemplateChoice.disabled = !quoteTemplateEditable();
+    quoteTemplateStatus.textContent = unavailable ? "The saved template is unavailable. New quotes cannot use it." :
+      canManageQuoteTemplate() ? "" : "Only a Producer can change this project default.";
+  } catch {
+    if (generation === quoteTemplateGeneration && quoteTemplateDialog.open) quoteTemplateStatus.textContent = "Could not load project quote templates.";
+  }
+}
+
+element("open-quote-template").addEventListener("click", () => void openQuoteTemplate());
+element("quote-template-close").addEventListener("click", () => quoteTemplateDialog.close());
+quoteTemplateDialog.addEventListener("close", () => {
+  ++quoteTemplateGeneration;
+  quoteTemplateBasis = undefined;
+});
+quoteTemplateChoice.addEventListener("change", () => {
+  quoteTemplateSave.disabled = !quoteTemplateEditable() || quoteTemplateChoice.value === quoteTemplateBasis.selected;
+});
+quoteTemplateSave.addEventListener("click", async () => {
+  if (!quoteTemplateEditable()) return;
+  const basis = quoteTemplateBasis;
+  const generation = quoteTemplateGeneration;
+  const selected = quoteTemplateChoice.value;
+  if (selected === basis.selected || selected && !basis.choices.some((choice) => choice.projectRevisionId === selected)) return;
+  quoteTemplateChoice.disabled = quoteTemplateSave.disabled = true;
+  const settings = basis.settings ? { ...basis.settings.settings, version: basis.settings.settings.version + 1 } : {
+    schemaVersion: "authoring-project-settings/v1", id: crypto.randomUUID(), projectId: basis.projectId,
+    version: 1, settingsHash: "",
+  };
+  if (selected) settings.quoteTemplateProjectRevisionId = selected;
+  else delete settings.quoteTemplateProjectRevisionId;
+  delete settings.settingsHash;
+  try {
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(settings)));
+    settings.settingsHash = "sha256:" + Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    if (generation !== quoteTemplateGeneration || !quoteTemplateEditable()) return;
+    await api(`/${basis.projectId}/settings`, "PUT", {
+      expectedSettingsRevision: basis.settings?.settingsRevision ?? 0, clientMutationId: crypto.randomUUID(), settings,
+    });
+    if (generation !== quoteTemplateGeneration || basis.projectId !== activeProjectId || !quoteTemplateDialog.open) return;
+    await openQuoteTemplate();
+    if (quoteTemplateBasis?.selected === selected) quoteTemplateStatus.textContent = "Saved. Existing quotes are unchanged.";
+  } catch (error) {
+    if (generation !== quoteTemplateGeneration || !quoteTemplateDialog.open) return;
+    quoteTemplateBasis = undefined;
+    quoteTemplateStatus.textContent = error.status === 409 ? "Project settings changed. Close and reopen to reload before saving." :
+      "Could not save this template. Close and reopen to check availability.";
+  }
+});
 
 const savedDigestPattern = /^sha256:[0-9a-f]{64}$/u;
 
@@ -708,6 +831,7 @@ function readProjectId(text) {
 }
 
 async function showScript(projectId) {
+  if (quoteTemplateDialog.open) quoteTemplateDialog.close();
   selectedDropDrag?.reset();
   await connecting;
   if (liveAuthoring && composingRows.size) {
@@ -809,6 +933,7 @@ async function showScript(projectId) {
   history.replaceState(null, "", projectLink(projectId));
   home.hidden = true;
   authoring.hidden = false;
+  clipBreaker.start({ projectId, ...savedScript }, lifetime.signal);
   if (liveAuthoring) {
     const binding = liveAuthoring;
     binding.subscribe(() => observeLiveAuthoring(binding));
@@ -1534,6 +1659,8 @@ function saveDocument() {
   documentSaveTask = api(`/${project.projectId}/document`, "PUT", pendingDocument).then((receipt) => {
     documentRevision = receipt.revision;
     documentDigest = receipt.digest;
+    researchPanel?.update();
+    captureClipBreakerSaved(pendingDocument.document, receipt.revision, receipt.digest);
     const last = undoStack.at(-1)?.durable;
     if (last && last.document === pendingDocument.document) {
       // Undoing a later text edit saved the exact earlier snapshot again.
@@ -1800,6 +1927,7 @@ function adoptFootageSave(saved) {
   scriptDocument = saved.document;
   documentRevision = saved.revision;
   documentDigest = saved.digest;
+  captureClipBreakerSaved(saved.document, saved.revision, saved.digest);
   updateUndo();
   researchPanel?.update();
   void refreshProjection(scriptDocument, true, previousProjection);
@@ -3267,6 +3395,7 @@ async function rebaseSortingTrial(trial) {
   const focusRowId = active?.closest?.("[data-sorting-row-id]")?.dataset.sortingRowId;
   Object.assign(trial, { baseline: head.baseline, revision: head.revision, digest: head.digest,
     document: result.document, projection, movedRowIds: result.movedRowIds, conflict: null });
+  comments?.refreshTargets();
   sortingStatus("A collaborator's change was merged into this trial. Accept to save this order, or discard to keep the original.");
   // A redraw would unmount a narration editor that is mid-composition and lose
   // its input. The composition's end requests the forced redraw instead.
@@ -3312,6 +3441,7 @@ async function updateSortingDocument(trial, operations, result) {
   trial.operations = operations;
   trial.document = result.document;
   trial.movedRowIds = result.movedRowIds;
+  comments?.refreshTargets();
   return true;
 }
 
@@ -3493,6 +3623,7 @@ export async function acceptSortingTrial(outcome = "all") {
     scriptDocument = saved.document;
     documentRevision = saved.revision;
     documentDigest = saved.digest;
+    captureClipBreakerSaved(saved.document, saved.revision, saved.digest);
     sortingTrial = null;
     lastSplit = null;
     const previousProjection = visualProjection;
@@ -3789,7 +3920,7 @@ function lockExtrasEditor(locked) {
 }
 
 element("project-home").addEventListener("click", (event) => {
-  if (pendingExtras) event.preventDefault();
+  if (pendingExtras || historyRestore?.busy) event.preventDefault();
 });
 
 export function queueExtrasOperation(resolve, label) {
@@ -3881,6 +4012,7 @@ function retryExtrasWrite() {
     scriptDocument = saved.document;
     documentRevision = saved.revision;
     documentDigest = saved.digest;
+    captureClipBreakerSaved(saved.document, saved.revision, saved.digest);
     if (isUndo && pending.sortingBasis) {
       undoStack.pop();
       // The exact pre-Sorting document is saved again at a new revision.
@@ -3974,7 +4106,7 @@ function rebaseNarrationEdit(row, command, basis, authoredEdit) {
 function queueCommand(command, label, options = {}) {
   if (!canEditAccount() || liveAuthoring && !liveReadReady) return Promise.resolve(false);
   if (sortingTrial) return options.selectedStashDrop ? Promise.resolve(false) : queueSortingCommand(command, label, options);
-  if (pendingExtras || options.structural && composingRows.size) return Promise.resolve(false);
+  if (pendingExtras || historyRestore?.busy || options.structural && composingRows.size) return Promise.resolve(false);
   if (extrasFailure && !extrasFailure.action) extrasFailure = undefined;
   const generation = accountGeneration;
   const inputAt = performance.now();
@@ -4053,6 +4185,7 @@ function queueCommand(command, label, options = {}) {
       scriptDocument = saved.document;
       documentRevision = saved.revision;
       documentDigest = saved.digest;
+      captureClipBreakerSaved(saved.document, saved.revision, saved.digest);
       updateUndo();
       void refreshProjection(scriptDocument, true, previousProjection);
       void refreshMusicWarnings();
@@ -4343,7 +4476,7 @@ function updateUndo() {
 }
 
 function runLiveHistory(direction) {
-  if (!liveAuthoring || !liveReadReady || !canEditAccount() || pendingExtras || sortingTrial ||
+  if (!liveAuthoring || !liveReadReady || !canEditAccount() || pendingExtras || historyRestore?.busy || sortingTrial ||
       prompterDialog.open || composingRows.size || editRefused || conflicted) return;
   const action = liveAuthoring.history(direction).at(-1);
   if (!action) return;
@@ -4366,7 +4499,7 @@ function runLiveHistory(direction) {
 
 function undo() {
   if (!canEditAccount()) return;
-  if (pendingExtras || sortingTrial || prompterDialog.open || composingRows.size) return;
+  if (pendingExtras || historyRestore?.busy || sortingTrial || prompterDialog.open || composingRows.size) return;
   if (liveAuthoring) { runLiveHistory("undo"); return; }
   const entry = undoStack.at(-1);
   if (entry?.durable) {
@@ -4436,7 +4569,7 @@ function undo() {
 element("undo").addEventListener("click", undo);
 document.addEventListener("keydown", (event) => {
   // Modal controls own keys while the editor behind them is inactive.
-  if (document.querySelector("dialog[open]") || pendingExtras) return;
+  if (document.querySelector("dialog[open]") || pendingExtras || historyRestore?.busy) return;
   // Sidebar inputs own native text undo, never script or Sorting history.
   if (event.target?.closest?.("#comments-sidebar, #history-sidebar")) return;
   // Unsaved Wall of Text typing belongs to the textarea's native undo/redo,
@@ -4525,7 +4658,7 @@ function showOpenError(error) {
 }
 
 async function openScript(projectId) {
-  if (pendingExtras || sortingTrial?.acceptance) return;
+  if (pendingExtras || historyRestore?.busy || sortingTrial?.acceptance) return;
   if (opening && (!accountPanel.accountMode() || !openRequest || openRequest.projectId === projectId)) return;
   occurrenceFootage?.close(false);
   opening = true;
@@ -4811,6 +4944,11 @@ element("script-rows").addEventListener("click", event => {
 researchPanel = mountResearchPanel({
   root: element("footage-panel"),
   onOpen: () => { closeHistory(false); comments?.close(); occurrenceFootage.close(false); },
+  usageBasis: () => ({
+    timelineProjectId: activeProjectId, expectedRevision: documentRevision,
+    expectedDigest: documentDigest, expectedRowEditRevision: editorDocument()?.rowEditRevision ?? 0,
+  }),
+  readOverlap: body => authoringVisualPost("research-footage-overlap", body, 75_000),
   catalog: researchCatalogGet,
   quotesCatalog: researchQuoteCatalogGet,
   quoteThumbnail: researchQuoteThumbnailGet,
@@ -4881,9 +5019,8 @@ function navigationBlocked() {
     accountHold || commandsPending || sortingTrial.pending || sortingTrial.busy || composingRows.size ||
     sortingActionAwaitingFocus === sortingTrial);
 }
-function scrollToDiscussionTarget(anchor) {
-  const rowId = anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId;
-  const row = [...element("script-rows").querySelectorAll("[data-row-id]")].find(el => el.dataset.rowId === rowId);
+function scrollToDiscussionTarget(anchor, block) {
+  const row = discussionBlockElement(element("script-rows"), block);
   const card = anchor.kind === "card" && [...(row?.querySelectorAll(".visual-card") ?? [])]
     .find(el => (el.dataset.slotId || el.dataset.payloadId) === anchor.cardId);
   const target = card || row;
@@ -4895,10 +5032,19 @@ function scrollToDiscussionTarget(anchor) {
 }
 function flushNavigation() {
   if (!pendingNavigation || navigationBlocked()) return;
-  const anchor = pendingNavigation;
+  const { anchor, threadId } = pendingNavigation;
   pendingNavigation = null;
-  if (sortingTrial && !sortingTrial.preview) renderEditor();
-  scrollToDiscussionTarget(anchor);
+  if (!comments?.canNavigate(threadId, anchor)) return;
+  const blockId = anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId;
+  const block = editorDocument()?.activeDraft.blocks.find(item => item.id === blockId);
+  if (!block || !discussionBlockElement(element("script-rows"), block)) return;
+  // Section headings are always visible in Sorting and have no row expansion state.
+  if (sortingTrial && !sortingTrial.preview && block.type !== "section") {
+    sortingTrial.expanded.clear();
+    sortingTrial.expanded.add(block.id);
+    renderEditor();
+  }
+  scrollToDiscussionTarget(anchor, block);
 }
 comments = mountAuthoringComments({
   sidebar: element("comments-sidebar"), root: element("comments-panel"), toggle: element("open-comments"),
@@ -4928,15 +5074,15 @@ comments = mountAuthoringComments({
     // only targets still identical to the synchronized document are eligible.
     const row = basis.activeDraft.blocks.find(item => item.id === anchor.blockId);
     const saved = scriptDocument.activeDraft.blocks.find(item => item.id === anchor.blockId);
-    if (!row || !saved || JSON.stringify(row) !== JSON.stringify(saved)) return null;
+    // Persisted and live-tree rows can have different object key ordering.
+    // Compare all JSON values (including ordered tokens), not their encoding.
+    if (!row || !saved || !binding.sameCommentRow(row, saved)) return null;
     return binding.captureCommentAnchor(scriptDocument, anchor);
   },
-  focusTarget(anchor) {
-    const rowId = anchor.kind === "between_blocks" ? anchor.beforeBlockId : anchor.blockId;
+  focusTarget(anchor, threadId) {
     // D103: navigation never touches the trial's commands, undo, or order. It
     // only chooses which row is expanded, and redraws once nothing else owns the rows.
-    if (sortingTrial && !sortingTrial.preview) { sortingTrial.expanded.clear(); sortingTrial.expanded.add(rowId); }
-    pendingNavigation = anchor;
+    pendingNavigation = { anchor, threadId };
     if (navigationBlocked()) {
       if (editRefused) sortingStatus("Your unsaved text is kept. The discussion opens after you copy or discard it.");
       scheduleRender(true);
@@ -4959,7 +5105,8 @@ function historyCapabilities() {
       scriptDocument?.projectId !== activeProjectId || accountHold || accountEnded) return [];
   const role = accountPanel.accountMode() ? accountRole : "producer";
   if (!["producer", "editor", "viewer"].includes(role)) return [];
-  return ["view_history", ...(role !== "viewer" ? ["edit_document", "create_checkpoint"] : []),
+  return ["view_history", ...(role !== "viewer" ? ["create_checkpoint",
+    ...(accountPanel.accountMode() ? ["edit_document"] : [])] : []),
     ...(role === "producer" ? ["approve_checkpoint"] : [])];
 }
 function closeHistory(returnFocus = true) {
@@ -4972,6 +5119,7 @@ function closeHistory(returnFocus = true) {
 }
 function syncHistory() {
   if (!historyControls) return;
+  historyRestore?.sync();
   const capabilities = historyCapabilities();
   const toggle = element("open-history");
   toggle.hidden = !capabilities.includes("view_history");
@@ -5028,7 +5176,29 @@ historyControls = mountHistoryPanel({
     mount.querySelector("select")?.focus();
     return child;
   },
-  // #792 supplies the guarded Restore callback.
+  onRestore: selection => { void historyRestore.restore(selection); },
+});
+const restoreStatus = document.createElement("div");
+element("history-panel").insertBefore(restoreStatus, element("history-panel").children[1]);
+historyRestore = mountHistoryRestore({
+  root: restoreStatus,
+  getIdentity: () => accountPanel.accountMode() && !historyDenied && canEditAccount() &&
+    liveAuthoring && accountWriteSession && !accountHold && !accountEnded
+    ? activeProjectId + ":" + accountGeneration + ":" + accountWriteSession : null,
+  getHead: () => {
+    if (!prompterReady() || prompterDialog.open || !accountWriteSession || !liveAuthoring ||
+        liveAuthoring.read().hasUnsyncedChanges || liveAuthoring.read().failure) return null;
+    const { head, pending, refused } = acknowledgedSavedHead();
+    return head && !pending && !refused ? head : null;
+  },
+  request: (id, checkpoint, input) => historyRequest(id, "checkpoints/" + checkpoint + "/restore", "POST", input),
+  onBusy: busy => {
+    commandsPending += busy ? 1 : -1;
+    lockExtrasEditor(busy || Boolean(pendingExtras));
+    setSaveStatus();
+    if (!busy && renderRequested) scheduleRender();
+  },
+  onSettled: () => { void historyControls.refresh(); },
 });
 element("open-history").addEventListener("click", () => {
   if (!element("history-sidebar").hidden) { closeHistory(); return; }

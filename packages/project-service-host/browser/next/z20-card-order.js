@@ -58,7 +58,7 @@ export function savedOccurrences(row, savedDocument) {
     }
     if (point?.kind === "word" || point?.kind === "audible_word_end") return edge(row, point.anchor);
     if (point?.kind === "between_blocks") {
-      const blocks = savedDocument.activeDraft.blocks;
+      const blocks = savedDocument?.activeDraft.blocks ?? [];
       const index = blocks.findIndex(block => block.id === row.id);
       const before = blocks.findIndex(block => block.id === point.beforeBlockId);
       const after = blocks.findIndex(block => block.id === point.afterBlockId);
@@ -79,6 +79,25 @@ export function savedOccurrences(row, savedDocument) {
 
 export const compareSavedStarts = (a, b) =>
   a.start - b.start || Number(b.primary) - Number(a.primary) || a.id.localeCompare(b.id);
+
+// r36 ordinals(): the one number a visual carries on its card, its label, its
+// prose bracket and its connector lane. Rows with spoken words number their
+// visuals in saved start order, primary
+// before overlay at equal starts; a visual with no resolved start follows, in
+// stored order. On Camera, Visual Undefined and returns are never numbered.
+export function visualOrdinals(row, savedDocument) {
+  // Spoken words are the saved tokens' spoken flag, as brackets and lanes read
+  // it (typed square brackets stay spoken); text only when tokens are absent.
+  const words = Array.isArray(row?.tokens) ? row.tokens.some(token => token.spoken !== false)
+    : !!String(row?.text ?? "").replace(/\[[^\]]*\]/gu, " ").trim();
+  if (row?.type !== "narration" || row.plainDirection || !words) return new Map();
+  const numbered = payload => !["on_camera", "undefined"].includes(payload?.kind);
+  const sorted = savedOccurrences(row, savedDocument).map((item, index) => ({ ...item, index }))
+    .filter(item => item.primary ? item.slot.kind === "content" && numbered(item.slot.payload) : numbered(item.event.payload))
+    .sort((a, b) => a.start === null || b.start === null
+      ? Number(a.start === null) - Number(b.start === null) || a.index - b.index : compareSavedStarts(a, b));
+  return new Map(sorted.map((item, index) => [item.id, index + 1]));
+}
 
 // The plan names saved slots, not payloads (which may be reused). Compact
 // returns name the structural return slot, or their own sequential camera

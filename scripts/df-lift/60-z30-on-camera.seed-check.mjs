@@ -1,10 +1,11 @@
-/* global document */
+/* global document, getComputedStyle, URL */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
-import { measureReference } from "./measure-seed.mjs";
+import { assertReceipt, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
+import { viewerFraming } from "./z30-on-camera.measure-state.mjs";
 import { fullCameraCards } from "../../packages/project-service-host/browser/next/z30-on-camera-data.js";
 
 function canonical(saved) {
@@ -31,11 +32,22 @@ async function assertCards(next, expected, viewport, viewer = false) {
     startTokenIndex: Number(el.getAttribute("data-next-card-start")),
     endTokenIndexExclusive: Number(el.getAttribute("data-z30-end")),
     variant: el.getAttribute("data-df-variant"), template: el.getAttribute("data-df-lift"),
-    readOnly: [el, ...el.querySelectorAll("button")].every(control =>
-      control.getAttribute("aria-disabled") === "true" && control.tabIndex === -1),
+    // Unwired controls keep r36's semantics and focus order; CSS says "Not available yet".
+    // DF-51 wires the card's ⋯ in a writable session (z51-visual-menus.js).
+    unwired: [...el.querySelectorAll("button:not([data-vmore])")].every(control => control.hasAttribute("data-z30-unwired")) &&
+      [el, ...el.querySelectorAll("button")].every(control => !control.hasAttribute("aria-disabled")),
     frames: [...el.querySelectorAll("[data-frame]")].map(control => [
       control.getAttribute("data-frame"), control.getAttribute("aria-pressed")]),
     buttons: el.querySelectorAll("button").length,
+    pills: [...el.querySelectorAll("[data-r32framing]")].map(pill => pill.textContent),
+    role: el.getAttribute("role"), tabIndex: el.getAttribute("tabindex"),
+    expanded: el.getAttribute("aria-expanded"),
+    // The lifted card shell is focusable; its descendants must have no editing
+    // or other interactive controls (including hidden or programmatic targets).
+    descendantControls: [...el.querySelectorAll("*")].filter(node =>
+      node.matches("button, input, select, textarea, a[href], area[href], summary, [tabindex], " +
+        "[role='button'], [role='link'], [role='menuitem'], [data-frame], [data-vmore], [data-z30-unwired]") ||
+      node.isContentEditable || node.tabIndex >= 0).length,
     text: el.textContent, rect: el.getBoundingClientRect().toJSON(),
   })));
   assert.deepEqual(observed.map(({ blockId, slotId, framing, startTokenIndex, endTokenIndexExclusive }) =>
@@ -48,14 +60,98 @@ async function assertCards(next, expected, viewport, viewer = false) {
     assert.equal(card.key, card.slotId + ":" + card.startTokenIndex);
     assert.equal(card.variant, viewport);
     assert.equal(card.template, "z30-oc-" + (viewer ? "viewer-" : "") + card.framing);
-    assert.ok(card.readOnly && card.rect.width > 0 && card.rect.height > 0);
+    assert.ok(card.unwired && card.rect.width > 0 && card.rect.height > 0);
     assert.match(card.text, /On Camera/);
     assert.equal(card.buttons, viewer ? 0 : 3);
     assert.deepEqual(card.frames, viewer ? [] : [
-      ["wide", String(card.framing === "wide")], ["tight", String(card.framing === "tight")],
+      [card.blockId + ":" + card.slotId + ":frame:wide", String(card.framing === "wide")],
+      [card.blockId + ":" + card.slotId + ":frame:tight", String(card.framing === "tight")],
     ]);
+    if (viewer) {
+      assert.deepEqual(card.pills, ["Framing: " + (card.framing === "tight" ? "Tight" : "Wide")]);
+      assert.equal(card.descendantControls, 0, "Viewer has no editing controls");
+      assert.deepEqual([card.role, card.tabIndex, card.expanded], ["button", "0", "false"],
+        "preserve the reference's focusable but closed card shell");
+    } else {
+      assert.match(card.text, card.framing === "tight" ? /Wide\s*✓ Tight/ : /✓ Wide\s*Tight/);
+    }
   }
   assert.equal(new Set(observed.map(card => card.blockId + ":" + card.key)).size, observed.length);
+}
+
+// The actual account's receipt is checked on the capture page, not just the
+// session probe. A real click and keyboard activation must neither edit nor
+// open a menu, navigate, or send even a read request.
+async function viewerEvidence({ browser, viewer, origin, projectId, saved, readSaved,
+  viewport, size, server, inputs, staged, evidence }, { expected, regions }) {
+  const viewerRegions = regions.filter(region => viewerFraming(region) !== null);
+  assert.deepEqual(viewerRegions.map(viewerFraming), ["wide", "tight"]);
+  await withViewerSession(browser, { viewer, origin, projectId, saved }, async session => {
+    const page = await session.context.newPage();
+    const traffic = recordNextRequests(page, session.origin);
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    let navigations = 0;
+    page.on("framenavigated", frame => { if (frame === page.mainFrame()) navigations++; });
+    const snapshot = async () => ({
+      url: page.url(), navigations, requests: traffic.requests.length, frames: traffic.frames.length,
+      menus: await page.locator("[data-menu-pop], [data-addmenu]").count(),
+    });
+    const verify = async () => {
+      const receipt = await assertReceipt(page, projectId, saved);
+      assert.equal(receipt.headerContext?.mode, "account");
+      assert.equal(receipt.headerContext?.role, "viewer");
+      await page.evaluate(() => document.fonts.ready);
+      await page.locator("[data-z30-card]").first().waitFor({ timeout: 30_000 });
+      await traffic.settled();
+      await assertCards(page, expected, viewport, true);
+      for (const region of viewerRegions) {
+        const target = page.locator(region.app.selector);
+        assert.equal(await target.count(), 1, region.id);
+        assert.equal(await target.getAttribute("data-z30-framing"), viewerFraming(region));
+        assert.ok(await target.isVisible(), region.id);
+      }
+      assert.ok(traffic.requests.every(req => req.method === "GET" && new URL(req.url).origin === session.origin),
+        "Viewer loads only same-origin GETs and classified read-only frames");
+      assert.deepEqual(errors, []);
+    };
+    try {
+      await page.setViewportSize(size);
+      await page.goto(session.origin + "/next/?project=" + projectId);
+      await verify();
+      await page.reload();
+      await verify();
+      for (const region of viewerRegions) {
+        const target = page.locator(region.app.selector);
+        const pill = target.locator("[data-r32framing]");
+        await pill.scrollIntoViewIfNeeded();
+        await traffic.settled();
+        const before = await snapshot();
+        assert.equal(before.menus, 0);
+        await pill.click();
+        await verify();
+        assert.deepEqual(await snapshot(), before, "Viewer pill click is read-only");
+        await target.focus();
+        assert.equal(await target.evaluate(el => el === document.activeElement), true);
+        for (const key of ["Enter", "Space"]) {
+          await page.keyboard.press(key);
+          await verify();
+          assert.deepEqual(await snapshot(), before, "Viewer card activation is read-only");
+        }
+        await page.evaluate(() => document.activeElement?.blur());
+        await page.mouse.move(0, 0);
+        await verify();
+        assert.deepEqual(await snapshot(), before, "Viewer interaction leaves traffic and menus unchanged");
+        const result = await measureReference({ browser, server, inputs, staged, page, region, viewport });
+        await verify();
+        await writeFile(path.join(evidence, region.id + "-" + viewport + ".json"), JSON.stringify(result, null, 2) + "\n");
+        console.log("Z30 Viewer seeded measurement:", JSON.stringify({ ...result, structure: {
+          ...result.structure, differences: result.structure.differences.slice(0, 10),
+        } }));
+      }
+    } finally { await page.close(); }
+  });
+  assert.deepEqual(await readSaved(), saved, "Viewer interaction leaves the producer's saved receipt unchanged");
 }
 
 export default {
@@ -68,7 +164,8 @@ export default {
     assert.ok(expected.find(row => row.blockId === report.allRows.s02).cards[0].startTokenIndex > 0, "first full camera after still");
     const regions = inputs.regions.regions.filter(region => region.id.startsWith("s03.dfz-z30-"));
     assert.equal(regions.length, 4);
-    assert.ok(regions.every(region => region.status === "pending"));
+    assert.deepEqual(regions.filter(region => region.status === "locked").map(region => region.id),
+      ["s03.dfz-z30-oc-wide.default", "s03.dfz-z30-oc-tight.default"]);
     return { expected, regions };
   },
   async afterLoad({ next, viewport, saved }, { expected }) {
@@ -77,6 +174,28 @@ export default {
     await frame.dispatchEvent("click");
     await frame.dispatchEvent("keydown", { key: "Enter" });
     await assertCards(next, expected, viewport);
+    // "Not available yet" shows only on hover or keyboard focus, and the controls do nothing.
+    const note = locator => locator.evaluate(el => {
+      const after = getComputedStyle(el, "::after");
+      return after.display === "none" ? null : after.content;
+    });
+    const card = next.locator("[data-z30-card]").first();
+    // DF-51 wires the ⋯ in a writable session: no note (its menu is checked by z51).
+    const menu = card.locator("[data-vmore]");
+    await menu.hover();
+    assert.notEqual(await note(menu), '"Not available yet"');
+    await next.mouse.move(0, 0);
+    await card.focus();
+    await next.keyboard.press("Tab");
+    assert.equal(await menu.evaluate(el => el === document.activeElement), true);
+    assert.notEqual(await note(menu), '"Not available yet"');
+    await next.keyboard.press("Tab");
+    const selected = card.locator('[data-frame][aria-pressed="true"]');
+    assert.equal(await selected.evaluate(el => el === document.activeElement), true);
+    assert.equal(await note(selected), '"Not available yet"');
+    for (const key of ["ArrowRight", "ArrowLeft", "Enter", " "]) await next.keyboard.press(key);
+    await assertCards(next, expected, viewport);
+    await next.evaluate(() => document.activeElement?.blur());
     assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
   },
   async beforeResize({ next }) {
@@ -88,8 +207,10 @@ export default {
     await assertCards(next, expected, viewport);
   },
   async afterResize(_ctx, _state, handle) { await handle.dispose(); },
-  async perViewportStates({ next, url, frame, viewport, saved, requests, origin, browser, server, inputs, staged, evidence }, { expected, regions }) {
-    // Viewer cards follow only the real role; the seeded session is a producer.
+  async perViewportStates(ctx, state) {
+    const { next, url, frame, viewport, saved, requests, origin, browser, server, inputs, staged, evidence } = ctx;
+    const { expected, regions } = state;
+    // Keep the producer measurements on the existing page and account.
     {
       const viewer = false;
       requests.length = 0;
@@ -110,6 +231,7 @@ export default {
         } }));
       }
     }
+    await viewerEvidence(ctx, state);
     await next.goto(url);
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
   },

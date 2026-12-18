@@ -140,6 +140,25 @@ describe("v2 compiler, timeline, and build report contracts", () => {
     expectValid(validateReport, report);
   });
 
+  it("requires closed, SHA-bound quote template receipt metadata", () => {
+    const dependencies = readFixture<Record<string, unknown>>("compiler-dependencies-v2.json");
+    const hash = "sha256:" + "a".repeat(64);
+    const binding = { projectId: (dependencies.document as Record<string, unknown>).projectId,
+      projectRevisionId: "revision_" + "b".repeat(24), settingSha256: hash,
+      packageDigest: hash, profileDigest: hash, receiptDigest: hash };
+    dependencies.quoteBoxTemplateBindings = [binding];
+    expectValid(validateDependencies, dependencies);
+    for (const invalid of [
+      { ...binding, receiptDigest: undefined },
+      { ...binding, settingSha256: "not-a-hash" },
+      { ...binding, projectRevisionId: "not-a-revision" },
+      { ...binding, path: "/private/setting" },
+    ]) {
+      dependencies.quoteBoxTemplateBindings = [invalid];
+      expect(validateDependencies(dependencies)).toBe(false);
+    }
+  });
+
   it("accepts a signed, qualified video transition while leaving cut-only manifests byte-identical", () => {
     const manifest = readFixture<PackageTimelineManifestV2>("timeline-manifest-v2.json");
     const original = JSON.stringify(manifest);
@@ -592,6 +611,22 @@ describe("v2 compiler, timeline, and build report contracts", () => {
       commandHash: `sha256:${"e".repeat(64)}`,
     };
     expectValid(validateDependencies, derivedPreparation);
+
+    const stillBackground = { mode: "solid", color: "#336699", width: 1920, height: 1080 };
+    derivedBinding.stillBackground = stillBackground;
+    expectValid(validateDependencies, derivedPreparation);
+    for (const invalid of [
+      { ...stillBackground, width: 0 }, { ...stillBackground, height: 1.5 },
+      { ...stillBackground, color: "#ABCDEF" }, { ...stillBackground, extra: true },
+      { mode: "solid", color: "#336699" },
+    ]) {
+      derivedBinding.stillBackground = invalid;
+      expect(validateDependencies(derivedPreparation)).toBe(false);
+    }
+    delete derivedBinding.stillBackground;
+    const reusedStill = structuredClone(dependencies);
+    reusedStill.preparedMedia[0]!.stillBackground = stillBackground;
+    expect(validateDependencies(reusedStill)).toBe(false);
 
     for (const precision of [
       "audible_word_marks",

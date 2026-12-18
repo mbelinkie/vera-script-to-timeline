@@ -1,0 +1,347 @@
+import { isDeepStrictEqual } from "node:util";
+
+// The review snapshots need only the fields read by review_target_rules.py.
+interface Block {
+  readonly id: string;
+  readonly type: string;
+  readonly text?: string | null;
+  readonly title?: string;
+}
+
+interface DocumentSnapshot {
+  readonly id?: string;
+  readonly projectId?: string;
+  readonly rowAudioSpans?: readonly { readonly startRowId: string }[];
+  readonly activeDraft: { readonly blocks: readonly Block[] };
+}
+
+interface FrameRange {
+  readonly startFrame: number;
+  readonly endFrame: number;
+}
+
+interface ReviewEvent {
+  readonly eventId: string;
+  readonly kind: string;
+  readonly trackId: string;
+  readonly recordRange: FrameRange;
+  readonly sourceRange: FrameRange | null;
+  readonly provenance: { readonly blockId: string; readonly sourceId?: string | null; readonly deliveredSourceHash?: string | null };
+  readonly pictureTreatment?: unknown;
+  readonly trackRole?: string;
+  readonly resolveClip?: unknown;
+  readonly music?: {
+    readonly startRowId: string;
+    readonly endRowId: string;
+    readonly gainDb: number;
+    readonly requestedEndFrame: number;
+  };
+}
+
+interface ManifestSnapshot {
+  readonly events: readonly ReviewEvent[];
+}
+
+export interface OutboundReviewInput {
+  readonly baselineDocument: DocumentSnapshot;
+  readonly currentDocument: DocumentSnapshot;
+  readonly baselineManifest: ManifestSnapshot;
+  readonly currentManifest: ManifestSnapshot;
+}
+
+interface VersionNotice {
+  newerRows?: string[];
+  badge?: "Newer script version available";
+  action?: "Update row";
+}
+
+export interface OutboundReviewCard extends VersionNotice {
+  rows: string[];
+  kinds: string[];
+  disposition: "selected";
+}
+
+export interface OutboundReviewResult {
+  cards: OutboundReviewCard[];
+  counts: { selected: number; skipped: number; blocked: number };
+}
+
+function rowIds(document: DocumentSnapshot): string[] {
+  return document.activeDraft.blocks.filter((block) => block.type !== "section").map((block) => block.id);
+}
+
+// T4: longest increasing subsequence of baseline indices, then prefer keeping
+// rows that went earlier (or stayed). Exact score ties keep the first choice,
+// including the final endpoint, just like the Python prototype.
+function movedRows(before: readonly string[], after: readonly string[]): Set<string> {
+  const oldIndex = new Map(before.map((row, index) => [row, index]));
+  const common = after.filter((row) => oldIndex.has(row));
+  const indices = common.map((row) => oldIndex.get(row)!);
+  interface Choice { length: number; kept: number; previous: number }
+  const best: Choice[] = [];
+  const better = (a: Choice, b: Choice) =>
+    a.length > b.length || (a.length === b.length && a.kept > b.kept);
+  let end = -1;
+  for (const [i, index] of indices.entries()) {
+    const keep = i <= index ? 1 : 0;
+    let choice: Choice = { length: 1, kept: keep, previous: -1 };
+    for (let j = 0; j < i; j++) {
+      if (indices[j]! >= index) continue;
+      const previous = best[j]!;
+      const candidate = { length: previous.length + 1, kept: previous.kept + keep, previous: j };
+      if (better(candidate, choice)) choice = candidate;
+    }
+    best.push(choice);
+    if (end === -1 || better(choice, best[end]!)) end = i;
+  }
+  const moved = new Set(common);
+  while (end !== -1) {
+    moved.delete(common[end]!);
+    end = best[end]!.previous;
+  }
+  return moved;
+}
+
+function runs(wanted: ReadonlySet<string>, order: readonly string[]): string[][] {
+  const result: string[][] = [];
+  let run: string[] | undefined;
+  for (const row of order) {
+    if (!wanted.has(row)) {
+      run = undefined;
+      continue;
+    }
+    if (!run) {
+      run = [];
+      result.push(run);
+    }
+    run.push(row);
+  }
+  return result;
+}
+
+function isBed(event: ReviewEvent): boolean {
+  return event.kind === "music" || (event.kind === "resolve_clip" && event.trackRole === "music");
+}
+
+function eventsByRow(manifest: ManifestSnapshot): Map<string, ReviewEvent[]> {
+  const result = new Map<string, ReviewEvent[]>();
+  for (const event of manifest.events) {
+    if (isBed(event) || event.kind === "script_marker") continue;
+    const row = event.provenance.blockId;
+    const bucket = result.get(row);
+    if (bucket) bucket.push(event);
+    else result.set(row, [event]);
+  }
+  return result;
+}
+
+// T1/T7: compare events by identity and by shape relative to the earliest
+// event of their own row, not by absolute record position or manifest order.
+// Narration, placeholders and native cuts can have no source range.
+function rowShape(events: readonly ReviewEvent[]): Map<string, string> {
+  if (events.length === 0) return new Map();
+  const start = Math.min(...events.map((event) => event.recordRange.startFrame));
+  return new Map(events.map((event) => {
+    const source = event.sourceRange;
+    return [event.eventId, JSON.stringify([
+      event.kind, event.trackId, event.recordRange.startFrame - start,
+      event.recordRange.endFrame - event.recordRange.startFrame,
+      source?.startFrame, source?.endFrame, event.provenance.deliveredSourceHash, event.resolveClip,
+      event.pictureTreatment ?? null,
+    ])];
+  }));
+}
+
+function shapeChanged(before: readonly ReviewEvent[], after: readonly ReviewEvent[]): boolean {
+  const oldShape = rowShape(before);
+  const newShape = rowShape(after);
+  return oldShape.size !== newShape.size ||
+    [...oldShape].some(([id, shape]) => newShape.get(id) !== shape);
+}
+
+function card(rows: string[], kind: string): OutboundReviewCard {
+  return { rows, kinds: [kind], disposition: "selected" };
+}
+
+// T6: compare the bed's local offset and length rule, not its absolute
+// position. A filled bed follows its requested end through a ripple.
+function musicShapes(manifest: ManifestSnapshot, rows: Map<string, ReviewEvent[]>) {
+  const starts = new Map([...rows].map(([row, events]) =>
+    [row, Math.min(...events.map((event) => event.recordRange.startFrame))]));
+  const result = new Map<string, { owner: string; shape: string }>();
+  for (const event of manifest.events) {
+    if (!isBed(event)) continue;
+    if (event.kind === "resolve_clip") {
+      // Native beds already store their offset relative to the owning row.
+      const owner = event.provenance.blockId;
+      result.set(event.eventId, { owner, shape: JSON.stringify([owner, event.resolveClip]) });
+      continue;
+    }
+    const music = event.music;
+    if (!music) throw new Error("Music event has no bed metadata");
+    const { startFrame, endFrame } = event.recordRange;
+    result.set(event.eventId, {
+      owner: music.startRowId,
+      shape: JSON.stringify([
+        music.startRowId, music.endRowId, music.gainDb,
+        startFrame - (starts.get(music.startRowId) ?? startFrame),
+        endFrame === music.requestedEndFrame ? "fill" : endFrame - startFrame,
+        event.provenance.deliveredSourceHash,
+      ]),
+    });
+  }
+  return result;
+}
+
+// T8: heading identity is its title and next narration row, not frame.
+function headingShapes(document: DocumentSnapshot): Map<string, string> {
+  const result = new Map<string, string>();
+  let following: string | null = null;
+  for (const block of [...document.activeDraft.blocks].reverse()) {
+    if (block.type === "section") result.set(block.id, JSON.stringify([block.title ?? "", following]));
+    else following = block.id;
+  }
+  return result;
+}
+
+// T13: preserve the prototype's first-overlap grouping and sorted kind union.
+function mergeCards(raw: OutboundReviewCard[]): OutboundReviewCard[] {
+  const merged: OutboundReviewCard[] = [];
+  for (const next of raw) {
+    const previous = merged.find((existing) => existing.rows.some((row) => next.rows.includes(row)));
+    if (!previous) {
+      merged.push(next);
+      continue;
+    }
+    previous.rows.push(...next.rows.filter((row) => !previous.rows.includes(row)));
+    previous.kinds = [...new Set([...previous.kinds, ...next.kinds])].sort();
+  }
+  return merged;
+}
+
+// Current document order, with removed blocks inserted before their next
+// surviving baseline neighbour (or at the end). Only presentation changes;
+// the prototype's grouping and within-card order remain intact.
+function presentationOrder(baseline: DocumentSnapshot, current: DocumentSnapshot): Map<string, number> {
+  const order = current.activeDraft.blocks.map((block) => block.id);
+  const present = new Set(order);
+  let pending: string[] = [];
+  for (const { id } of baseline.activeDraft.blocks) {
+    if (!present.has(id)) {
+      pending.push(id);
+    } else if (pending.length) {
+      order.splice(order.indexOf(id), 0, ...pending);
+      pending = [];
+    }
+  }
+  order.push(...pending);
+  return new Map(order.map((id, index) => [id, index]));
+}
+
+// T22 is relative to the opened script. Do not replace that snapshot or
+// recompute the user's selection just because more edits have arrived.
+function newerRows(opened: DocumentSnapshot, latest: DocumentSnapshot): Set<string> {
+  if (opened.id !== latest.id || opened.projectId !== latest.projectId) {
+    throw new Error("Newer script belongs to another project or document");
+  }
+  function contents(doc: DocumentSnapshot) {
+    const rows = new Map(doc.activeDraft.blocks.map(block => [block.id, { block, spans: [] as unknown[] }]));
+    for (const span of doc.rowAudioSpans ?? []) rows.get(span.startRowId)?.spans.push(span);
+    return rows;
+  }
+  const before = contents(opened);
+  const after = contents(latest);
+  const changed = movedRows([...before.keys()], [...after.keys()]);
+  for (const row of new Set([...before.keys(), ...after.keys()])) {
+    if (!isDeepStrictEqual(before.get(row), after.get(row))) changed.add(row);
+  }
+  return changed;
+}
+
+/** Refresh existing S05 cards without rebuilding their IDs, dispositions or frozen plan. */
+export function flagNewerScriptRows<T extends { readonly rows: readonly string[] }>(
+  cards: readonly T[], opened: DocumentSnapshot, latest: DocumentSnapshot,
+): (T & VersionNotice)[] {
+  const changed = newerRows(opened, latest);
+  return cards.map(card => {
+    const entry: T & VersionNotice = { ...card };
+    const affected = card.rows.filter(row => changed.has(row));
+    if (affected.length) {
+      entry.newerRows = affected;
+      entry.badge = "Newer script version available";
+      entry.action = "Update row";
+    } else {
+      delete entry.newerRows;
+      delete entry.badge;
+      delete entry.action;
+    }
+    return entry;
+  });
+}
+
+export function buildOutboundReviewCards(input: OutboundReviewInput, latest?: DocumentSnapshot): OutboundReviewResult {
+  const { baselineDocument, currentDocument, baselineManifest, currentManifest } = input;
+  const before = rowIds(baselineDocument);
+  const after = rowIds(currentDocument);
+  const beforeSet = new Set(before);
+  const afterSet = new Set(after);
+  const added = new Set(after.filter((row) => !beforeSet.has(row)));
+  const removed = new Set(before.filter((row) => !afterSet.has(row)));
+  const moved = movedRows(before, after);
+  const beforeText = new Map(baselineDocument.activeDraft.blocks.map((block) => [block.id, block.text ?? null]));
+  const afterText = new Map(currentDocument.activeDraft.blocks.map((block) => [block.id, block.text ?? null]));
+  const beforeEvents = eventsByRow(baselineManifest);
+  const afterEvents = eventsByRow(currentManifest);
+  const changed = before.filter((row) => afterSet.has(row) &&
+    (beforeText.get(row) !== afterText.get(row) ||
+      shapeChanged(beforeEvents.get(row) ?? [], afterEvents.get(row) ?? [])));
+
+  // T5: the removed words must now appear in the immediately preceding
+  // baseline row. Do not infer merges from similar text elsewhere.
+  for (const [index, row] of before.entries()) {
+    if (!removed.has(row)) continue;
+    const words = beforeText.get(row);
+    const neighbour = before[index - 1];
+    if (words && neighbour !== undefined && (afterText.get(neighbour) ?? "").includes(words)) {
+      removed.delete(row);
+    }
+  }
+
+  const oldMusic = musicShapes(baselineManifest, beforeEvents);
+  const newMusic = musicShapes(currentManifest, afterEvents);
+  const owners = new Set<string>();
+  for (const id of new Set([...oldMusic.keys(), ...newMusic.keys()])) {
+    const previous = oldMusic.get(id);
+    const next = newMusic.get(id);
+    if (previous?.shape === next?.shape) continue;
+    const owner = (previous ?? next)!.owner;
+    // Existing beds belong to their baseline owner; newly added beds may
+    // start on a newly added row. Reject owners absent from both documents.
+    if (!beforeSet.has(owner) && !afterSet.has(owner)) {
+      throw new Error("Music review owner is absent from both snapshots: " + owner);
+    }
+    owners.add(owner);
+  }
+
+  const cards = mergeCards([
+    ...runs(added, after).map((rows) => card(rows, "rows-added")),
+    ...runs(removed, before).map((rows) => card(rows, "rows-removed")),
+    ...runs(moved, after).map((rows) => card(rows, "rows-moved")),
+    // Moved rows already have their structural card, even if also edited.
+    ...changed.filter((row) => !moved.has(row)).map((row) => card([row], "row-edited")),
+    ...[...before, ...after.filter((row) => !beforeSet.has(row))]
+      .filter((row) => owners.has(row)).map((row) => card([row], "music")),
+  ]);
+  const oldHeadings = headingShapes(baselineDocument);
+  const newHeadings = headingShapes(currentDocument);
+  for (const id of [...new Set([...oldHeadings.keys(), ...newHeadings.keys()])].sort()) {
+    if (oldHeadings.get(id) !== newHeadings.get(id)) cards.push(card([id], "marker"));
+  }
+  const order = presentationOrder(baselineDocument, currentDocument);
+  const rank = (entry: OutboundReviewCard) => Math.min(...entry.rows.map((row) => order.get(row)!));
+  cards.sort((a, b) => rank(a) - rank(b));
+  return {
+    cards: latest ? flagNewerScriptRows(cards, currentDocument, latest) : cards,
+    counts: { selected: cards.length, skipped: 0, blocked: 0 },
+  };
+}

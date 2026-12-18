@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { savedGraphics } from "../../packages/project-service-host/browser/next/z33-graphics-data.js";
-import { graphicTemplate, mountGraphics } from "../../packages/project-service-host/browser/next/z33-graphics.js";
+import { cardLabel, graphicTemplate, mountGraphics } from "../../packages/project-service-host/browser/next/z33-graphics.js";
 import region from "../../packages/project-service-host/browser/next/83-z33-graphics.region.js";
 import { loadRegions } from "./region-index.mjs";
 import { orderedStyles } from "../../packages/project-service-host/browser/next/region-runtime.js";
@@ -12,14 +12,16 @@ const source = { kind: "graphic_revision", graphicId: "shared-graphic", revision
 const graphic = (payloadId, displayName) => ({ kind: "visual", pictureKind: "graphic", payloadId, source,
   ...(displayName === undefined ? {} : { displayName }) });
 const still = { kind: "visual", pictureKind: "image", payloadId: "still" };
-const anchor = (blockId, tokenId) => ({ kind: "word", anchor: { blockId, tokenId, affinity: "before" } });
+const WORD = { first: "Saved", second: "narration" };
+const anchor = (blockId, tokenId) => ({ kind: "word", anchor: { blockId, tokenId, quotedWord: WORD[tokenId], affinity: "before" } });
 const event = (id, payload, start, lowerThird) => ({
   id, payload, timing: { kind: "timed", start, durationMs: 1000 }, lowerThird, version: 1,
 });
 const doc = (...blocks) => ({ activeDraft: { blocks } });
 const lowerThird = { templateRevision: "EV24-revision", values: { country: "otis", topLineOverride: "Saved name" } };
 function narration(id = "narration") {
-  return { id, type: "narration", text: "Saved narration", tokens: [{ id: "first" }, { id: "second" }],
+  return { id, type: "narration", text: "Saved narration", tokens: [{ id: "first", value: "Saved", startOffset: 0, endOffset: 5 },
+    { id: "second", value: "narration", startOffset: 6, endOffset: 15 }],
     primaryVisualSequence: { slots: [
       { id: "still-slot", kind: "content", payload: still, boundaryBefore: { kind: "row_start" } },
       { id: "return", kind: "return", parentSlotId: "still-slot" },
@@ -42,7 +44,7 @@ function deepFreeze(value) {
 test("saved graphics preserve distinct occurrence, payload, revision, timing and values; numbering includes the underlying still", () => {
   const row = narration();
   row.primaryVisualSequence.slots.push({ id: "primary-graphic", kind: "content",
-    payload: graphic("primary-payload", "Primary graphic"), boundaryBefore: { kind: "spoken_word", anchor: { blockId: row.id, tokenId: "second" } } });
+    payload: graphic("primary-payload", "Primary graphic"), boundaryBefore: { kind: "spoken_word", anchor: anchor(row.id, "second").anchor } });
   row.overlayEvents.push(event("other-event", graphic("payload-id", "Other placement"), anchor(row.id, "second")),
     event("unresolved-event", graphic("unresolved-payload"), anchor("different-row", "first")));
   row.unattachedVisuals = [{ slotId: "waiting", payload: graphic("waiting-payload") }];
@@ -53,7 +55,8 @@ test("saved graphics preserve distinct occurrence, payload, revision, timing and
     ["primary-graphic", "primary-payload", 3, "primary", "Primary graphic"],
     ["other-event", "payload-id", 4, "overlay", "Other placement"],
     ["unresolved-event", "unresolved-payload", 5, "overlay", "Graphic"],
-    ["waiting", "waiting-payload", 6, "unattached", "Graphic"],
+    // r36 ordinals(): an unattached visual has no range and no number (#1391).
+    ["waiting", "waiting-payload", null, "unattached", "Graphic"],
     ["wordless", "base-payload", 1, "visual_only", "<saved & title>"],
     ["additional-payload", "additional-payload", 3, "visual_only", "Graphic"],
   ]);
@@ -63,6 +66,23 @@ test("saved graphics preserve distinct occurrence, payload, revision, timing and
   assert.equal(cards[0].rowId, row.id);
   assert.equal(cards[0].rowText, row.text);
   assert.deepEqual(savedGraphics(doc({ id: "plain", type: "narration", overlayEvents: [] })), []);
+});
+
+test("r36 card labels: primary full-frame note, unattached without a range note, row named by its words", () => {
+  const row = narration();
+  row.text = "Saved narration keeps going past five words.";
+  row.primaryVisualSequence.slots.push({ id: "primary-graphic", kind: "content",
+    payload: graphic("primary-payload", "Map"), boundaryBefore: { kind: "spoken_word", anchor: anchor(row.id, "second").anchor } });
+  row.unattachedVisuals = [{ slotId: "waiting", payload: graphic("waiting-payload") }];
+  const labels = savedGraphics(doc(row)).map(cardLabel);
+  assert.deepEqual(labels.slice(1), [
+    "“Saved narration keeps going past…”, visual 3, Graphic, Map. Full-frame graphic. Narration is VO over this range. — activate for details.",
+    // r36 cardAria names the row and number only for a numbered visual.
+    "Graphic, Graphic — activate for details.",
+  ]);
+  const empty = narration();
+  empty.text = "";
+  assert.ok(cardLabel(savedGraphics(doc(empty))[0]).startsWith("Graphic, Lower third. Transparent"));
 });
 
 test("rejects duplicate graphic occurrence and saved row IDs, missing payload and event identities", () => {
@@ -101,6 +121,10 @@ class Node {
       if (nested) return nested;
     }
     return null;
+  }
+  querySelectorAll(selector) {
+    const attr = selector.slice(1, -1);
+    return this.children.flatMap(child => [...(child.hasAttribute(attr) ? [child] : []), ...child.querySelectorAll(selector)]);
   }
   get textContent() { return this.text ?? this.children.map(child => child.textContent).join(""); }
 }
@@ -147,7 +171,23 @@ test("whole lifted default graphic card mounts in matching right cell; resize an
   assert.equal(card.getAttribute("data-df-lift"), "z33-graphic-default");
   assert.equal(card.textContent, "2Graphic⋯Lower thirdLower third");
   assert.equal(card.querySelector("[data-vmore]").getAttribute("data-vmore"), "event-id");
+  // r36's labels (cardAria, vmAria in S03 Integrated Authoring r36), from the saved row's words.
+  assert.equal(card.getAttribute("aria-label"), "“Saved narration”, visual 2, Graphic, Lower third. " +
+    "Transparent Graphic layer. The base visual stays visible beneath this independently timed range; " +
+    "it has no parent clip and creates no return. — activate for details.");
+  const menu = card.querySelector("[data-vmore]");
+  assert.equal(menu.getAttribute("aria-label"), "Visual actions: Trim, Change type, Stash, Comment, Delete");
+  assert.equal(menu.getAttribute("aria-haspopup"), "menu");
+  // Not wired yet: the card and its ⋯ keep r36's focus order and carry the unwired marker.
+  for (const control of [card, menu]) {
+    assert.ok(control.hasAttribute("data-z33-unwired"));
+    assert.equal(control.getAttribute("aria-disabled"), null);
+  }
+  assert.equal(card.getAttribute("tabindex"), "0");
   assert.equal(base.getAttribute("data-z33-card"), "wordless");
+  // A wordless row has no row prefix, and r36's visual-only note.
+  assert.equal(base.getAttribute("aria-label"), "Graphic, <saved & title>. " +
+    "Visual-only row timed by duration; there are no narration anchors. — activate for details.");
   assert.equal(base.textContent, "1Graphic⋯<saved & title><saved & title>");
   assert.equal(extra.getAttribute("data-z33-card"), "additional-payload");
   assert.deepEqual(f.first.left.children, [f.first.prose]);
@@ -178,6 +218,8 @@ test("viewer variant omits menu and follows only the real role", () => {
   const card = f.first.right.children[2];
   assert.equal(card.textContent, "2GraphicLower thirdLower third");
   assert.equal(card.querySelector("[data-vmore]"), null);
+  assert.ok(card.getAttribute("aria-label").startsWith("“Saved narration”, visual 2, Graphic, Lower third. Transparent"));
+  assert.ok(card.hasAttribute("data-z33-unwired"));
   mounted.resize("1024x768");
   assert.equal(card.getAttribute("data-df-variant"), "1024x768");
   mounted.dispose();

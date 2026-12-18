@@ -17,6 +17,7 @@ from vera_timeline_agent.presenter_approvals import (
     approved_performance,
     frame_rate,
     match_frozen_read,
+    project_decisions,
     source_identity,
     validate_approvals,
     validate_takes,
@@ -249,6 +250,10 @@ def approval_blockers(report: Json) -> list[str]:
         elif state not in {"take", "temp_voice", "no_spoken_line"}:
             issues.append(f"{row['rowId']}: unsupported approval state {state}")
     for orphan in report.get("orphanedDecisions", []):
+        # Proven deletions and explicitly superseded choices are history only.
+        # Unknown or ambiguous orphans must still block publication.
+        if orphan.get("scriptChange", {}).get("kind") in {"removed", "superseded"}:
+            continue
         issues.append(f"{orphan.get('rowId', '?')}: orphaned approval cannot be built")
     return issues
 
@@ -272,6 +277,7 @@ def conform_snapshot(
     issues = approval_blockers(report)
     if issues:
         raise ConformRefused(issues)
+    projection = project_decisions(takes, approvals)
     if evidence.get("schemaVersion") != "take-word-marks/1":
         raise ConformRefused("re-run #45: take-word-marks/1 evidence is missing")
     source_script = evidence.get("sourceScript", {})
@@ -392,7 +398,10 @@ def conform_snapshot(
             "oldTimingHash": old_map["timingHash"],
         }
         if state == "take":
-            decision = approvals["decisions"][row_id]["active"]
+            key = projection.keys.get(row_id)
+            if key is None:
+                raise ConformRefused(f"{row_id}: missing proven approval identity")
+            decision = approvals["decisions"][key]["active"]
             fresh, reason = match_frozen_read(takes, decision, video_sha256)
             if reason or fresh is None or fresh.get("cut") is None:
                 raise ConformRefused(f"{row_id}: saved read is stale: {reason}")

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
+import { checkedStoredSettings, effectiveSettings, type ProjectSettings } from "@vera/project-documents";
 
 import {
   type ProjectAuthorizationService, type SqlClient, type SqlPool,
@@ -79,6 +80,55 @@ function parseMusicWarningsInput(projectId: string, value: unknown): MusicWarnin
     projectId, documentId: input.documentId.toLowerCase(),
     documentDigest: input.documentDigest, builtAt: input.builtAt, buildId: input.buildId.toLowerCase(), musicWarnings,
   };
+}
+
+export interface BarResults {
+  changed: { eventId: string; sourceId: string; zoom: number }[];
+  skipped: { eventId: string; sourceId: string; reason: string }[];
+}
+
+function parseBarResults(raw: unknown): BarResults {
+  function fields(value: unknown, keys: string[]): Record<string, unknown> {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return invalid();
+    const row = value as Record<string, unknown>;
+    if (Object.keys(row).length !== keys.length || keys.some((key) => !Object.hasOwn(row, key))) return invalid();
+    return row;
+  }
+  const input = fields(raw, ["changed", "skipped"]);
+  const seen = new Set<string>();
+  function identity(row: Record<string, unknown>) {
+    if (typeof row.eventId !== "string" || !UUID.test(row.eventId) ||
+        typeof row.sourceId !== "string" || !UUID.test(row.sourceId) ||
+        seen.has(row.eventId.toLowerCase())) return invalid();
+    seen.add(row.eventId.toLowerCase());
+    return { eventId: row.eventId, sourceId: row.sourceId };
+  }
+  if (!Array.isArray(input.changed) || input.changed.length > 1000 ||
+      !Array.isArray(input.skipped) || input.skipped.length > 1000) return invalid();
+  const changed = input.changed.map((value) => {
+    const row = fields(value, ["eventId", "sourceId", "zoom"]);
+    if (typeof row.zoom !== "number" || !Number.isFinite(row.zoom) || row.zoom <= 1 || row.zoom > 1.4) return invalid();
+    return { ...identity(row), zoom: row.zoom };
+  });
+  const skipped = input.skipped.map((value) => {
+    const row = fields(value, ["eventId", "sourceId", "reason"]);
+    if (typeof row.reason !== "string" || !/^[a-z][a-z0-9_]{0,63}$/u.test(row.reason)) return invalid();
+    return { ...identity(row), reason: row.reason };
+  });
+  return { changed, skipped };
+}
+
+/** Small browser-only projection; never drives the build state machine. */
+export interface LatestBuildDisplay {
+  readonly projectId: string;
+  readonly jobId: string;
+  readonly targetId: string | null;
+  readonly revision: number;
+  readonly documentDigest: string;
+  readonly mode: "free" | "studio";
+  readonly status: BuildStatus;
+  readonly stageKey: string | null;
+  readonly leaseEpoch: number;
 }
 
 export interface StageProgress {
@@ -204,6 +254,45 @@ export class ProjectBuildStatusService {
     });
   }
 
+  /** Observe the newest submission, including terminal ones, without reconciling
+   * leases or reading frozen script/settings content. A single statement binds
+   * dispatch and stage to the same project, job and lease epoch. */
+  async latestDisplay(projectId: string, viewer: UserPrincipal): Promise<LatestBuildDisplay | null> {
+    if (!validId(projectId)) return invalid();
+    return await this.auth.withAuthorizedMutation(projectId, viewer, "view_build_results", async (db) => {
+      const row = (await db.query<{
+        project_id: string; job_id: string; target_id: string;
+        expected_revision: number | string; document_digest: string;
+        mode: LatestBuildDisplay["mode"]; status: BuildStatus;
+        lease_epoch: number | string; lease_expires_at: Date | string | null;
+        stage_key: string | null;
+      }>(
+        "SELECT s.project_id,s.id AS job_id,s.target_id,s.expected_revision,s.document_digest,s.mode," +
+          "d.status,d.lease_epoch,d.lease_expires_at,e.stage_key " +
+          "FROM (SELECT project_id,id,target_id,expected_revision,document_digest,mode " +
+          "FROM stt_build_submissions WHERE project_id=$1 ORDER BY submitted_at DESC,id DESC LIMIT 1) s " +
+          "JOIN stt_build_dispatches d ON d.project_id=s.project_id AND d.job_id=s.id " +
+          "LEFT JOIN LATERAL (SELECT stage_key FROM stt_build_events " +
+          "WHERE project_id=s.project_id AND job_id=s.id AND lease_epoch=d.lease_epoch " +
+          "ORDER BY id DESC LIMIT 1) e ON true",
+        [projectId],
+      )).rows[0];
+      if (!row) return null;
+      const active = row.status === "leased" || row.status === "running";
+      const expired = active && (row.lease_expires_at === null ||
+        new Date(row.lease_expires_at).getTime() <= Date.parse(checkedNow(this.clock)));
+      const status = expired ? "waiting_reconcile" : row.status;
+      const ready = (row.mode === "free" && status === "verified_package") ||
+        (row.mode === "studio" && status === "verified_native");
+      return {
+        projectId: row.project_id, jobId: row.job_id, targetId: ready ? row.target_id : null,
+        revision: safeNumber(row.expected_revision), documentDigest: row.document_digest,
+        mode: row.mode, status, leaseEpoch: safeNumber(row.lease_epoch),
+        stageKey: status === "running" && validStage(row.stage_key) ? row.stage_key : null,
+      };
+    });
+  }
+
   /** Scoped discovery only; discovering a job never assigns or authorizes an effect. */
   async pollQueued(input: AgentCredentialInput): Promise<readonly string[]> {
     return await this.agents.withAuthenticatedAgent(input, async (db) => {
@@ -222,6 +311,14 @@ export class ProjectBuildStatusService {
     if (!validId(projectId) || !validId(jobId)) return invalid();
     return await this.auth.withAuthorizedMutation(projectId, viewer, "view_build_results", async (db) => {
       const frozen = await loadFrozen(db, projectId, jobId);
+      // History describes the submitted snapshot, not today's project head or qualification list.
+      const raw = (() => {
+        try {
+          return checkedStoredSettings(JSON.parse(frozen.row.settings_json), projectId).settings;
+        } catch {
+          throw new BuildServiceError("tampered_snapshot", 409);
+        }
+      })();
       const dispatch = await dispatchForUpdate(db, projectId, jobId);
       // A crashed/offline worker must not appear indefinitely "running" after
       // its transport lease expires. Reconcile once on authorized readback;
@@ -263,12 +360,35 @@ export class ProjectBuildStatusService {
           "FROM stt_build_evidence WHERE project_id=$1 AND job_id=$2 ORDER BY created_at,id",
         [projectId, jobId],
       )).rows;
+      const effective = effectiveSettings(raw);
+      const appliedSettings = {
+        videoFormat: effective.videoFormat,
+        imageBackground: effective.imageBackground,
+        presenterImage: {
+          stillContentHash: raw.schemaVersion === "authoring-project-settings/v2"
+            ? raw.framingProfile?.stillContentHash ?? null : null,
+          wide: effective.framingProfile.wide,
+          tight: effective.framingProfile.tight,
+        },
+        hideEncodedBars: raw.hideEncodedBars === true,
+        imageMotionDefault: raw.imageMotionDefault ?? null,
+        visualOnlyStillDurationMs: raw.visualOnlyStillDurationMs ?? null,
+      };
+      const barHiding = appliedSettings.hideEncodedBars ? (await db.query<BarResults>(
+        "SELECT b.changed,b.skipped FROM stt_build_bar_results b WHERE b.project_id=$1 AND b.job_id=$2 " +
+          "AND EXISTS (SELECT 1 FROM stt_build_evidence e JOIN stt_build_events v ON v.id=e.event_id " +
+          "WHERE e.project_id=b.project_id AND e.job_id=b.job_id AND e.receipt_digest=b.receipt_digest " +
+          "AND e.stage_key='verifying_import_package' AND e.evidence_kind='verified_package' " +
+          "AND v.lease_epoch=b.lease_epoch)",
+        [projectId, jobId],
+      )).rows[0] ?? null : null;
       return {
         jobId, targetId: frozen.row.target_id, buildClass: frozen.row.build_class,
         mode: frozen.row.mode, revision: safeNumber(frozen.row.expected_revision),
         documentDigest: frozen.row.document_digest,
         settingsRevision: safeNumber(frozen.row.settings_revision),
         settingsDigest: frozen.row.settings_digest,
+        appliedSettings, barHiding,
         snapshotDigest: frozen.row.snapshot_digest,
         selectedSources: frozen.pins,
         status: dispatch.status, reasonCode: dispatch.reason_code,
@@ -390,6 +510,44 @@ export class ProjectBuildStatusService {
     });
   }
 
+  /** Stage an immutable projection against the current lease's package receipt.
+   * It is not itself proof, and remains hidden until independent inspection. */
+  async reportBarResults(input: AgentCredentialInput, jobId: string, epoch: number, raw: unknown): Promise<void> {
+    if (!validId(input.projectId) || !validId(jobId) || !validEpoch(epoch)) return invalid();
+    const report = parseBarResults(raw);
+    await this.agents.withAuthenticatedAgent(input, async (db, agentId, now) => {
+      const projectId = input.projectId as string;
+      await checkLease(db, projectId, jobId, agentId, epoch, now);
+      const frozen = await loadFrozen(db, projectId, jobId);
+      await checkSubmitter(db, this.auth, projectId, frozen.row.submitted_by, frozen.row.build_class);
+      const settings = JSON.parse(frozen.row.settings_json) as ProjectSettings;
+      if (settings.hideEncodedBars !== true) throw new BuildServiceError("invalid_transition", 409);
+      const receipt = (await db.query<{ receipt_digest: string }>(
+        "SELECT receipt_digest FROM stt_build_events WHERE project_id=$1 AND job_id=$2 " +
+          "AND agent_id=$3 AND lease_epoch=$4 AND stage_key='verifying_import_package' " +
+          "AND status='running' AND evidence_kind='untrusted_report' AND receipt_digest IS NOT NULL " +
+          "ORDER BY id DESC LIMIT 1", [projectId, jobId, agentId, epoch],
+      )).rows[0];
+      if (!receipt) throw new BuildServiceError("invalid_transition", 409);
+      const changed = JSON.stringify(report.changed);
+      const skipped = JSON.stringify(report.skipped);
+      const existing = (await db.query<{ matches: boolean }>(
+        "SELECT (lease_epoch=$3 AND receipt_digest=$4 AND changed=$5::jsonb AND skipped=$6::jsonb) AS matches " +
+          "FROM stt_build_bar_results WHERE project_id=$1 AND job_id=$2",
+        [projectId, jobId, epoch, receipt.receipt_digest, changed, skipped],
+      )).rows[0];
+      if (existing) {
+        if (!existing.matches) throw new BuildServiceError("idempotency_conflict", 409);
+        return;
+      }
+      await db.query(
+        "INSERT INTO stt_build_bar_results(project_id,job_id,lease_epoch,receipt_digest,changed,skipped,recorded_at) " +
+          "VALUES($1,$2,$3,$4,$5::jsonb,$6::jsonb,$7)",
+        [projectId, jobId, epoch, receipt.receipt_digest, changed, skipped, now],
+      );
+    });
+  }
+
   /** Independent verifier is mandatory; raw agent attestations cannot upgrade evidence tier. */
   async inspectEvidence(input: AgentCredentialInput, jobId: string, epoch: number,
     stageKey: string, receiptDigest: string): Promise<string> {
@@ -418,6 +576,15 @@ export class ProjectBuildStatusService {
         [projectId, jobId, agentId, epoch, stageKey, receiptDigest],
       );
       if (reported.rows.length !== 1) throw new BuildServiceError("invalid_transition", 409);
+      if (stageKey === "verifying_import_package") {
+        const prior = (await db.query<{ event_id: string }>(
+          "SELECT e.event_id::text FROM stt_build_evidence e JOIN stt_build_events v ON v.id=e.event_id " +
+            "WHERE e.project_id=$1 AND e.job_id=$2 AND e.stage_key=$3 AND e.receipt_digest=$4 " +
+            "AND e.evidence_kind='verified_package' AND v.lease_epoch=$5 AND v.agent_id=$6",
+          [projectId, jobId, stageKey, receiptDigest, epoch, agentId],
+        )).rows[0];
+        if (prior) return prior.event_id;
+      }
       if (!this.evidenceInspector) throw new BuildServiceError("invalid_transition", 409);
       const proof = await this.evidenceInspector.inspect(db, projectId, jobId, stageKey, receiptDigest);
       if (!proof || proof.stageKey !== stageKey || proof.receiptDigest !== receiptDigest ||

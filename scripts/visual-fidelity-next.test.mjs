@@ -1,22 +1,38 @@
 // DF-13 (#1137): the gate measures the new front end (/next/) on the seeded Harbor Lights project.
 import assert from "node:assert/strict";
+import { Buffer } from "node:buffer";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import http from "node:http";
+import { URL } from "node:url";
 import { test } from "node:test";
+import { chromium } from "playwright";
+import { PNG } from "pngjs";
 import { setImmediate as tick } from "node:timers/promises";
-import { appHostsFor, nextProjectUrl, startSeededApp } from "./visual-fidelity-capture.mjs";
+import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS } from "../packages/project-service-host/browser/next/z11-library-counts.js";
+import { LAUNCH_ARGS, compareCaptures, NEXT_READY_TIMEOUT_MS, appHostsFor, appHostsForWork, captureRegionApp, newAppPageContext, nextProjectUrl, nextStatePlan, pauseClock, planRenderWork, selectNextCaptureApp, startSeededApp, summaryMarkdown, writeAppEvidence } from "./visual-fidelity-capture.mjs";
+import { blockingFailures, loadFidelityInputs, VIEWPORTS } from "./visual-fidelity.mjs";
 
 const seeded = { origin: "http://127.0.0.1:41234", projectId: "c7120289-0914-5a17-a07c-00c5e7ce3dff", saved: { revision: 119 } };
 const fakePage = (state) => ({ context: () => ({ storageState: async () => state }) });
 
 test("seeds once and keeps the seeded host open until the gate stops it", async () => {
+  const account = { origin: "http://127.0.0.1:41235", storageState: { cookies: [] } };
+  const viewer = { origin: "http://127.0.0.1:41236", actorId: "fixture-viewer", storageState: { cookies: [] } };
   const events = [];
-  const seedRun = async (afterSeed) => {
+  const seedRun = async (afterSeed, options) => {
+    assert.deepEqual(options, { viewer: true });
     events.push("seeding");
-    await afterSeed({ ...seeded, page: fakePage({ origins: [{ origin: seeded.origin, localStorage: [] }] }) });
+    await afterSeed({ ...seeded, account, viewer, page: fakePage({ origins: [{ origin: seeded.origin, localStorage: [] }] }) });
     events.push("host closed");
     return { projectId: seeded.projectId };
   };
-  const app = await startSeededApp(seedRun);
+  const app = await startSeededApp(seedRun, { viewer: true });
   assert.equal(app.origin, seeded.origin);
+  assert.deepEqual(app.account, account);
+  assert.deepEqual(app.viewer, viewer);
+  assert.deepEqual(app.saved, seeded.saved);
   assert.equal(app.projectId, seeded.projectId);
   assert.equal(app.revision, 119);
   assert.deepEqual(app.storageState, { origins: [{ origin: seeded.origin, localStorage: [] }] });
@@ -44,18 +60,500 @@ test("the next-project state opens /next/ on the seeded project", () => {
 });
 
 test("a /next/ state comes from the df-lift state hooks, and an unreachable one says why", async () => {
-  const { nextStatePlan } = await import("./visual-fidelity-capture.mjs");
   const base = { id: "s03.dfz-frame.default", state: "s03.default", app: { state: "next-project" } };
   assert.deepEqual((await nextStatePlan(base, [])).plan.query, {});
-  const hook = { matches: (region) => region.id === "s03.dfz-z45.comments", plan: () => ({ query: { "z11-state": "comments" } }) };
+  const hook = { matches: (region) => region.id === "s03.dfz-z45.comments", plan: () => ({ query: { "panel": "comments" } }) };
   const comments = { ...base, id: "s03.dfz-z45.comments", state: "s03.comments" };
-  assert.deepEqual((await nextStatePlan(comments, [hook])).plan.query, { "z11-state": "comments" });
-  assert.equal(nextProjectUrl(seeded, { "z11-state": "comments" }),
-    "http://127.0.0.1:41234/next/?project=c7120289-0914-5a17-a07c-00c5e7ce3dff&z11-state=comments");
+  assert.deepEqual((await nextStatePlan(comments, [hook])).plan.query, { "panel": "comments" });
+  assert.equal(nextProjectUrl(seeded, { "panel": "comments" }),
+    "http://127.0.0.1:41234/next/?project=c7120289-0914-5a17-a07c-00c5e7ce3dff&panel=comments");
   const stash = await nextStatePlan({ ...base, id: "s03.dfz-z44.stash", state: "s03.stash" }, [hook]);
   assert.equal(stash.plan, null);
   assert.match(stash.reason, /cannot reach state s03.stash/u);
   const declared = await nextStatePlan({ ...base, state: "s03.stash-empty",
     app: { state: "next-project", unreachable: "The seeded project always has Stash items." } }, []);
   assert.equal(declared.reason, "The seeded project always has Stash items.");
+});
+
+test("the /next/ ready wait covers visible Library reads and hidden badge reads (#1384, #1394)", async () => {
+  const appReadTimeoutMs = 12_000;
+  for (const file of ["read-project.js", "z42-catalog.js"]) {
+    const source = await readFile(path.join(import.meta.dirname, "../packages/project-service-host/browser/next", file), "utf8");
+    if (file === "read-project.js") {
+      // #1394: the shared read closure takes an optional per-call timeout; the default stays 12 s
+      // and only the count-only badge read may raise it, capped at 60 s.
+      assert.match(source, /options\?\.timeoutMs \?\? 12_000/u, `${file} defaults a read to 12 s`);
+      assert.match(source, /AbortSignal\.timeout\(timeoutMs\)/u, `${file} still bounds every read`);
+    } else {
+      assert.match(source, /AbortSignal\.timeout\(12_000\)/u, `${file} still times out a read at 12 s`);
+    }
+  }
+  assert.ok(NEXT_READY_TIMEOUT_MS > 3 * appReadTimeoutMs, "ready wait exceeds the chained read timeouts");
+  // Account, parallel metadata/document, access, then the Producer-only roster.
+  for (const [role, stages] of [["Editor", 3], ["Producer", 4]]) {
+    const hiddenLibraryMs = stages * appReadTimeoutMs + LIBRARY_BADGE_COUNTS_TIMEOUT_MS;
+    assert.ok(NEXT_READY_TIMEOUT_MS > hiddenLibraryMs, `${role} needs more than ${hiddenLibraryMs} ms for capture`);
+  }
+  assert.ok(Number.isFinite(NEXT_READY_TIMEOUT_MS), "a page that never becomes ready still fails");
+});
+
+test("invalid next state plans fail only their region; a later region is measured", async () => {
+  const base = { id: "default", state: "s03.default", app: { state: "next-project" } };
+  const reason = "The seeded project always has Stash items.";
+  const hook = { matches: (region) => region.id === "conflict", plan: () => ({ query: {} }) };
+  const hooks = [hook, { ...hook }];
+  const cases = [
+    [{ ...base, id: "short", app: { ...base.app, unreachable: "no" } }, /app.unreachable needs a specific reason/u],
+    [{ ...base, id: "typed", app: { ...base.app, unreachable: true } }, /app.unreachable needs a specific reason/u],
+    [{ ...base, id: "conflict" }, /ambiguous state hook/u],
+    [{ ...base, id: "contradiction", app: { ...base.app, unreachable: reason } }, /declared unreachable but the seeded app reaches it/u],
+  ];
+  const calls = [];
+  const measure = async (plan) => {
+    calls.push(plan);
+    return { measured: true, pass: true };
+  };
+  const results = [];
+  for (const [region, diagnostic] of cases) {
+    const app = await captureRegionApp(region, measure, hooks);
+    assert.equal(app.measured, false);
+    assert.equal(app.pass, false);
+    assert.equal(app.captureFailed, true);
+    assert.match(app.reason, diagnostic);
+    assert.ok(app.reason.includes(region.id));
+    results.push({ region: region.id, viewport: "1280x800", status: "pending", selfCheck: { pass: true }, app });
+  }
+  assert.deepEqual(calls, [], "invalid plans never open the app");
+  assert.deepEqual(await captureRegionApp(base, measure, hooks), { measured: true, pass: true });
+  assert.deepEqual(calls, [{ query: {}, label: "live seeded default" }]);
+  assert.deepEqual(blockingFailures(results), [], "pending capture failures are report-only");
+  const locked = { ...results[0], status: "locked" };
+  const failures = blockingFailures([locked, ...results.slice(1)]);
+  assert.equal(failures.length, 1);
+  assert.match(failures[0], /short at 1280x800: locked region: .*app.unreachable needs a specific reason/u);
+});
+
+test("the per-region capture preserves ordinary refusal, classic capture and measurement failures", async () => {
+  const base = { id: "stash", state: "s03.stash", app: { state: "next-project" } };
+  const reason = "The seeded project always has Stash items.";
+  const neverMeasure = () => assert.fail("unreachable region must not be measured");
+  assert.deepEqual(await captureRegionApp({ ...base, app: { ...base.app, unreachable: reason } }, neverMeasure, []),
+    { measured: false, reason });
+  assert.deepEqual(await captureRegionApp(base, neverMeasure, []),
+    { measured: false, reason: "the seeded /next/ cannot reach state s03.stash yet (no df-lift state hook)" });
+  assert.deepEqual(await captureRegionApp({ ...base, id: "header.role-viewer" }, neverMeasure, []),
+    { measured: false, reason: "the seeded /next/ cannot reach state s03.stash yet (no df-lift state hook)" });
+  const next = { ...base, state: "s03.default" };
+  assert.deepEqual(await captureRegionApp(next, async () => { throw new Error("selector missing\nextra details"); }, []),
+    { measured: false, pass: false, captureFailed: true, reason: "app side could not be captured: selector missing" });
+  const classic = { ...base, app: { state: "home" } };
+  assert.deepEqual(await captureRegionApp(classic, async (plan) => {
+    assert.equal(plan, undefined);
+    return { measured: true, pass: false };
+  }, [{ matches: () => assert.fail("classic capture must not resolve next state") }]), { measured: true, pass: false });
+});
+
+test("app evidence writes all three pictures or rejects even a pending capture", async () => {
+  const folder = await mkdtemp(path.join(tmpdir(), "fidelity-evidence-"));
+  const picture = value => ({ width: 1, height: 1, data: Buffer.from([value, 0, 0, 255]) });
+  const bytes = PNG.sync.write(picture(1));
+  const files = ["app.png", "app-overlay.png", "app-diff.png"];
+  const region = { id: "pending", status: "pending", app: { state: "home" } };
+  const report = { measured: true, pass: false, summary: "1 px changed" };
+  const measure = async () => ({ ...report, evidence: { bytes, overlay: picture(2), diff: picture(3) } });
+  const run = dir => captureRegionApp(region, measure, [], result => writeAppEvidence(dir, result));
+  try {
+    assert.deepEqual(await run(folder), report);
+    for (const [i, file] of files.entries()) {
+      const actual = await readFile(path.join(folder, file));
+      assert.deepEqual(actual, PNG.sync.write(picture(i + 1)));
+      const blocked = path.join(folder, "blocked-" + i);
+      await mkdir(path.join(blocked, file), { recursive: true });
+      await assert.rejects(run(blocked), error => {
+        assert.match(error.message, /evidence write error/iu);
+        assert.ok(error.message.includes(path.join(blocked, file)));
+        assert.equal(error.cause?.code, "EISDIR");
+        return true;
+      });
+    }
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});
+
+test("app evidence finalizer runs only for measured captures, outside the capture failure boundary", async () => {
+  const region = { id: "default", state: "s03.default", app: { state: "next-project" } };
+  const measured = { measured: true, pass: true };
+  const finalize = () => { throw new Error("finalizer failure"); };
+  await assert.rejects(captureRegionApp(region, async () => measured, [], finalize), /finalizer failure/u);
+  const neverFinalize = () => assert.fail("unmeasured capture must not finalize");
+  const failed = await captureRegionApp(region, async () => { throw new Error("selector missing"); }, [], neverFinalize);
+  assert.equal(failed.captureFailed, true);
+  const unreachable = await captureRegionApp({ ...region, state: "s03.stash" }, () => assert.fail("unreachable"), [], neverFinalize);
+  assert.equal(unreachable.measured, false);
+  assert.equal(unreachable.captureFailed, undefined);
+});
+
+test("summary warns once near the top only when all attempted app captures failed", () => {
+  const failed = { measured: false, captureFailed: true, reason: "selector missing" };
+  const skipped = { measured: false, reason: "app skipped (--no-app)" };
+  const unreachable = { measured: false, reason: "not reachable in the app yet" };
+  const measured = pass => ({ measured: true, pass, summary: pass ? "identical" : "1 px changed" });
+  const warning = /all attempted app captures failed/giu;
+  const render = apps => summaryMarkdown({
+    pass: true, references: { pass: true, checked: [] }, font: { interAvailable: true },
+    environment: { chromium: "test", chromiumRevision: "test" }, failures: [],
+    states: [{ state: "s03.default", selfCheck: { pass: true } }],
+    results: apps.map((app, i) => ({ region: "region-" + i, viewport: "1280x800",
+      status: "pending", selfCheck: { pass: true }, app })),
+  });
+  for (const apps of [[failed], [failed, skipped, failed, unreachable]]) {
+    const summary = render(apps);
+    assert.equal([...summary.matchAll(warning)].length, 1);
+    assert.ok(summary.search(warning) < summary.indexOf("### State book"));
+    assert.match(summary, /gate: pass/u);
+    assert.match(summary, /selector missing/u);
+  }
+  for (const apps of [[], [skipped, unreachable], [failed, measured(true)], [failed, measured(false)], [measured(false)]]) {
+    assert.doesNotMatch(render(apps), warning);
+  }
+});
+
+test("shard planning preserves empty and routed groups and selects hosts from actual viewport work", () => {
+  const [wide, narrow] = Object.keys(VIEWPORTS);
+  const state = (id, viewports = [wide, narrow]) => ({ id, viewports });
+  const states = [state("empty"), state("classic"), state("wide-next", [wide]), state("design-only")];
+  const book = { states };
+  const regions = [
+    { id: "classic-region", state: "classic", app: { state: "home" }, viewports: [wide, narrow] },
+    { id: "next-region", state: "wide-next", app: { state: "next-project" }, viewports: [wide] },
+    { id: "design-region", state: "design-only", app: null, viewports: [wide, narrow] },
+    { id: "routed", state: "classic", app: { state: "next-project" }, routes: [{}], design: {}, viewports: [narrow] },
+    { id: "standalone", reference: {}, design: {}, app: null, viewports: [wide] },
+  ];
+  const plan = (options) => planRenderWork(states, regions, book, options);
+  const keys = work => work.map(({ viewportName, groups }) => [viewportName, groups.map(g => g.key)]);
+  const all = plan();
+  assert.deepEqual(keys(all), [
+    [wide, ["empty", "classic", "wide-next", "design-only", "standalone"]],
+    [narrow, ["empty", "classic", "design-only", "routed"]],
+  ]);
+  assert.deepEqual(all[0].groups[0].regions, []);
+  assert.deepEqual(all[1].groups[1].regions.map(r => r.id), ["classic-region"]);
+  assert.deepEqual(all[1].groups[3].regions.map(r => r.id), ["routed"]);
+  const shards = [1, 2, 3].map(index => plan({ shard: { index, count: 3 } }));
+  assert.deepEqual(keys(shards[0]), [[wide, ["empty", "design-only"]], [narrow, ["empty", "routed"]]]);
+  assert.deepEqual(keys(shards[1]), [[wide, ["classic", "standalone"]], [narrow, ["classic"]]]);
+  assert.deepEqual(keys(shards[2]), [[wide, ["wide-next"]], [narrow, ["design-only"]]]);
+  for (const [i, { groups }] of all.entries()) {
+    const combined = shards.flatMap(shard => shard[i].groups.map(group => group.key));
+    assert.deepEqual(combined.sort(), groups.map(group => group.key).sort(), "every group assigned exactly once");
+  }
+  assert.deepEqual(appHostsForWork(shards[0]), { classic: false, next: true }, "next needed only in narrow viewport");
+  assert.deepEqual(appHostsForWork(shards[1]), { classic: true, next: false }, "classic-only shard must not seed");
+  assert.deepEqual(appHostsForWork(shards[2]), { classic: false, next: true });
+  const wideOnly = plan({ onlyViewports: [wide], shard: { index: 1, count: 3 } });
+  assert.deepEqual(keys(wideOnly), [[wide, ["empty", "design-only"]]]);
+  assert.deepEqual(appHostsForWork(wideOnly), { classic: false, next: false }, "excluded narrow viewport must not seed");
+  assert.deepEqual(appHostsForWork(all), { classic: true, next: true });
+  assert.deepEqual(appHostsForWork(all, true), { classic: false, next: false });
+  assert.deepEqual(appHostsForWork(plan({ shard: { index: 6, count: 6 } })), { classic: false, next: false });
+});
+
+test("the actual Z10, Z20 and Z21 gate fixtures resolve under the producer seed", async () => {
+  const { headerFixtureKeys, headerFixtureFor } = await import("./df-lift/z10-header.measure-state.mjs");
+  const { discoverStateHooks } = await import("./df-lift/measure-region.mjs");
+  const hooks = await discoverStateHooks();
+  const { regions } = await loadFidelityInputs();
+  const byId = new Map(regions.regions.map(region => [region.id, region]));
+  const fixtures = [
+    ...headerFixtureKeys.map(suffix => ["s03.dfz-z10.header-row1." + suffix, {}]),
+    ["s03.dfz-z20-section.default", {}],
+    ["s03.dfz-z20-row-frame.default", {}],
+    ["s03.dfz-z21-prose.default", {}],
+    ["s03.dfz-z21-prose.text-small", { text: "small" }],
+    ["s03.dfz-z21-prose.thumbs-off", { thumbs: "0" }],
+  ];
+  for (const [id, query] of fixtures) {
+    const region = byId.get(id);
+    assert.ok(region, id);
+    assert.equal(region.app.state, "next-project", id);
+    assert.deepEqual(region.viewports, Object.keys(VIEWPORTS), id);
+    if (id.startsWith("s03.dfz-z10.")) assert.ok(headerFixtureFor(region), id);
+    const resolved = await nextStatePlan(region, hooks);
+    if (id.endsWith(".role-viewer") || id.endsWith(".made-viewer")) {
+      assert.deepEqual(resolved, { plan: null,
+        reason: `the seeded /next/ cannot reach state ${region.state} yet (no df-lift state hook)` });
+    } else {
+      assert.ok(resolved.plan, id);
+      assert.deepEqual(resolved.plan.query, query, id);
+      if (id.startsWith("s03.dfz-z10.") || id.startsWith("s03.dfz-z21-")) {
+        assert.equal(typeof resolved.plan.verify, "function", id);
+      }
+    }
+  }
+});
+
+test("a setup key press scrolls at once, so a capture never lands mid-scroll (#1144 z23 spine)", async () => {
+  const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
+  try {
+    const page = await browser.newPage({ viewport: { width: 400, height: 300 } });
+    await page.setContent("<div style=\"height: 5000px\"></div>");
+    await page.evaluate(() => globalThis.scrollTo(0, 2000));
+    await page.keyboard.press("ArrowUp");
+    // Read straight away: an animated scroll would still be near 2000.
+    assert.equal(await page.evaluate(() => globalThis.scrollY), 1960);
+  } finally {
+    await browser.close();
+  }
+});
+
+// PR #1410/#1416: page.clock belongs to the browser context. When app pages shared one context, a
+// concurrent region's settle (runFor) moved this page's clock past the time it had just read, so
+// pauseAt failed "Cannot fast-forward to the past"; its pauseAt also froze pages still loading.
+test("concurrent app pages keep their own clocks", async () => {
+  const server = http.createServer((request, response) => response.end("<p>app</p>"));
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${server.address().port}/`;
+  const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
+  const fixed = new Date("2026-12-04T15:00:00.000Z");
+  const open = async (context) => {
+    const page = await context.newPage();
+    await page.clock.install({ time: fixed });
+    await page.goto(url);
+    return page;
+  };
+  // Region A reads its time to pause at; region B settles in between.
+  const interleave = async (a, b) => {
+    const now = await a.evaluate(() => Date.now());
+    await pauseClock(b);
+    await b.clock.runFor(20_000);
+    await a.clock.pauseAt(now + 1_000);
+  };
+  try {
+    const shared = await browser.newContext();
+    await assert.rejects(interleave(await open(shared), await open(shared)), /fast-forward to the past/u,
+      "Playwright still shares one clock per context; this test guards the fix below");
+    await shared.close();
+    const [first, second] = [await newAppPageContext(browser, null), await newAppPageContext(browser, null)];
+    await interleave(await open(first), await open(second));
+  } finally {
+    await browser.close();
+    server.closeAllConnections();
+    server.close();
+  }
+});
+
+test("a capture comparison uses the exception's approved size; the diff image still shows the strip (#1449)", () => {
+  const flat = (width, height) => ({ width, height, data: new Uint8Array(width * height * 4).fill(255) });
+  const capture = (png) => ({ base: { png, structure: [], stable: true }, routes: [] });
+  const size = { design: { width: 4, height: 2 }, app: { width: 4, height: 3 } };
+  const strip = { x: 0, y: 2, width: 4, height: 1 };
+  const design = capture(flat(4, 2));
+  const app = capture(flat(4, 3));
+  const accepted = compareCaptures(design, app, { sizes: [size], rectangles: [strip] });
+  assert.equal(accepted.pass, true);
+  assert.deepEqual(accepted.pixels.acceptedSize, size);
+  assert.deepEqual([...accepted.images.diff.data.subarray(8 * 4, 9 * 4)], [55, 114, 220, 255], "an accepted strip is still shown in the diff image (cut, #1450)");
+  assert.equal(compareCaptures(design, app, { rectangles: [strip] }).pixels.geometryMatch, false, "no size exception: still a size difference");
+  const wrong = compareCaptures(design, capture(flat(4, 4)), { sizes: [size], rectangles: [strip] });
+  assert.equal(wrong.pass, false, "any other size fails");
+  assert.deepEqual([...wrong.images.diff.data.subarray(8 * 4, 9 * 4)], [55, 114, 220, 255], "a rejected size still shows its extra rows");
+});
+
+test("gate selects isolated saved fixture before navigation, without replacing the base app", async () => {
+  const make = projectId => ({ projectId, revision: 0, digest: "sha256:" + "b".repeat(64), document: { projectId } });
+  const base = make(seeded.projectId), saved = make("selected");
+  const app = await startSeededApp(async afterSeed => afterSeed({ ...seeded, saved: base,
+    readSaved: async () => base, page: fakePage({ cookies: [] }) }));
+  try {
+    const plan = { provisionFixture: async () => ({ projectId: "selected", saved, readSaved: async () => saved }) };
+    const picked = await selectNextCaptureApp(app, plan);
+    assert.equal(picked.projectId, "selected");
+    assert.equal(picked.selected.saved, saved);
+    assert.equal(new URL(nextProjectUrl(picked)).searchParams.get("project"), "selected");
+    assert.equal(await selectNextCaptureApp(app, {}), app);
+    assert.equal(app.projectId, seeded.projectId);
+    await assert.rejects(selectNextCaptureApp(app, { provisionFixture: async () => { throw Error("403"); } }), /403/);
+    await assert.rejects(selectNextCaptureApp(app, { ...plan, signedIn: true }), /enrolled seed/);
+    assert.throws(() => nextProjectUrl(picked, { project: seeded.projectId }), /cannot select/);
+  } finally { await app.stop(); }
+});
+
+test("Viewer gate routing requires a separate verified account and leaves other regions unchanged", async () => {
+  const { captureAccount, viewerCaptureSession } = await import("./visual-fidelity-capture.mjs");
+  const region = { id: "s03.dfz-z35-return.role-viewer", state: "s03.role-viewer", app: { state: "next-project" } };
+  const viewer = { origin: "http://127.0.0.1:41236", actorId: "fixture-viewer", storageState: { cookies: [] } };
+  const account = { origin: "http://127.0.0.1:41235", storageState: { cookies: [] } };
+  const app = { ...seeded, viewer, account };
+  const hook = { matches: r => r.id === region.id, plan: () => ({ query: {}, label: "viewer" }) };
+  const never = () => assert.fail("must not capture");
+  assert.equal((await captureRegionApp(region, never, [hook])).measured, false);
+  assert.equal(await captureAccount(app, region, {}), viewer);
+  assert.equal(await captureAccount(app, { ...region, id: "default" }, { signedIn: true }), account);
+  assert.equal(await captureAccount(app, { ...region, id: "default" }, {}), null);
+  await assert.rejects(captureAccount({ ...app, viewer: undefined }, region, {}), /separate/);
+  await assert.rejects(captureAccount(app, region, { signedIn: true }), /Producer/);
+  await assert.rejects(captureAccount(app, region, { provisionFixture: async () => assert.fail("must not provision") }), /enrolled seed/);
+  let role = "viewer", closed = 0;
+  const browser = { newContext: async ({ storageState }) => {
+    assert.equal(storageState, viewer.storageState);
+    return { close: async () => closed++, newPage: async () => ({
+      goto: async url => assert.equal(url, viewer.origin + "/next/?project=" + seeded.projectId),
+      locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? seeded.projectId : "119" }),
+      evaluate: async () => ({ project: { projectId: seeded.projectId }, head: seeded.saved, headerContext: { mode: "account", role } }),
+      close: async () => closed++,
+    }) };
+  } };
+  const session = r => viewerCaptureSession(browser, app, r);
+  assert.deepEqual(await captureRegionApp(region, async plan => {
+    assert.equal(plan.label, "viewer");
+    return { measured: true, pass: true };
+  }, [hook], undefined, session), { measured: true, pass: true });
+  assert.equal(closed, 2);
+  role = "producer";
+  const refused = await captureRegionApp(region, never, [hook], undefined, session);
+  assert.equal(refused.captureFailed, true);
+  assert.match(refused.reason, /actual Viewer membership/);
+  assert.equal(closed, 4);
+  assert.equal(await session({ ...region, id: "s03.dfz-z20-row-frame.role-viewer" }), undefined);
+  assert.equal(closed, 4);
+  assert.equal(blockingFailures([{ region: region.id, viewport: "1280x800", status: "locked",
+    selfCheck: { pass: true }, app: refused }]).length, 1);
+});
+
+
+test("Z30 gate uses the exact standalone Wide and named Tight Viewer account routes", async () => {
+  const { captureAccount, viewerCaptureSession } = await import("./visual-fidelity-capture.mjs");
+  const { stateHook } = await import("./df-lift/z30-on-camera.measure-state.mjs");
+  const { withMeasurementState } = await import("./df-lift/measure-region.mjs");
+  const { regions } = await loadFidelityInputs();
+  const viewer = { origin: "http://127.0.0.1:41236", actorId: "fixture-viewer", storageState: { cookies: [] } };
+  const app = { ...seeded, viewer };
+  let role = "viewer", mode = "account", head = seeded.saved, closed = 0;
+  const browser = { newContext: async ({ storageState }) => {
+    assert.equal(storageState, viewer.storageState);
+    return { close: async () => closed++, newPage: async () => ({
+      goto: async url => assert.equal(url, viewer.origin + "/next/?project=" + seeded.projectId),
+      locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? seeded.projectId : "119" }),
+      evaluate: async () => ({ project: { projectId: seeded.projectId }, head, headerContext: { mode, role } }),
+      close: async () => closed++,
+    }) };
+  } };
+  const session = r => viewerCaptureSession(browser, app, r);
+  const never = () => assert.fail("must not capture");
+  for (const framing of ["wide", "tight"]) {
+    const region = regions.regions.find(r => r.id === "s03.dfz-z30-oc-" + framing + ".role-viewer");
+    assert.equal((await captureRegionApp(region, never, [stateHook])).measured, false);
+    assert.equal(await captureAccount(app, region, {}), viewer);
+    await assert.rejects(captureAccount({ ...app, viewer: undefined }, region, {}), /separate/);
+    await assert.rejects(captureAccount(app, region, { signedIn: true }), /Producer/);
+    const wrong = { ...region, state: framing === "wide" ? "s03.role-viewer" : undefined };
+    assert.equal(await session(wrong), undefined);
+    assert.equal(await captureAccount(app, wrong, {}), null);
+    assert.equal((await captureRegionApp(wrong, never, [stateHook], undefined, session)).measured, false);
+    for (const viewport of region.viewports) {
+      const measure = async (plan, afterRole = "viewer") => {
+        assert.deepEqual(plan.query, {});
+        let pageRole = "viewer";
+        const page = {
+          evaluate: async () => ({ mode: "account", role: pageRole }),
+          locator(selector) {
+            assert.equal(selector, region.app.selector);
+            return { count: async () => 1, getAttribute: async key =>
+              key === "data-df-lift" ? "z30-oc-viewer-" + framing : viewport };
+          },
+        };
+        return withMeasurementState(plan, { page, viewport }, () => {
+          pageRole = afterRole;
+          return { measured: true, pass: true };
+        });
+      };
+      const before = closed;
+      assert.deepEqual(await captureRegionApp(region, measure, [stateHook], undefined, session),
+        { measured: true, pass: true });
+      assert.equal(closed, before + 2);
+      const after = await captureRegionApp(region, plan => measure(plan, "producer"), [stateHook], undefined, session);
+      assert.equal(after.captureFailed, true);
+      assert.match(after.reason, /real Viewer receipt/);
+      for (const change of [
+        () => { role = "producer"; }, () => { mode = "local"; }, () => { head = { ...seeded.saved, revision: 120 }; },
+      ]) {
+        change();
+        const refused = await captureRegionApp(region, never, [stateHook], undefined, session);
+        assert.equal(refused.captureFailed, true);
+        role = "viewer"; mode = "account"; head = seeded.saved;
+      }
+      assert.equal(closed, before + 10);
+    }
+  }
+});
+
+test("Z32 gate enrolls only the exact still Viewer and rechecks the capture receipt", async () => {
+  const { captureAccount, viewerCaptureSession } = await import("./visual-fidelity-capture.mjs");
+  const { stateHook } = await import("./df-lift/z32-cards.measure-state.mjs");
+  const { withMeasurementState } = await import("./df-lift/measure-region.mjs");
+  const { regions } = await loadFidelityInputs();
+  const region = regions.regions.find(r => r.id === "s03.dfz-z32-still.role-viewer");
+  const viewer = { origin: "http://127.0.0.1:41236", actorId: "fixture-viewer", storageState: { cookies: [] } };
+  const app = { ...seeded, viewer };
+  let role = "viewer", mode = "account", head = seeded.saved, closed = 0;
+  const browser = { newContext: async ({ storageState }) => {
+    assert.equal(storageState, viewer.storageState);
+    return { close: async () => closed++, newPage: async () => ({
+      goto: async url => assert.equal(url, viewer.origin + "/next/?project=" + seeded.projectId),
+      locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? seeded.projectId : "119" }),
+      evaluate: async () => ({ project: { projectId: seeded.projectId }, head, headerContext: { mode, role } }),
+      close: async () => closed++,
+    }) };
+  } };
+  const session = r => viewerCaptureSession(browser, app, r);
+  const never = () => assert.fail("must not capture");
+  assert.equal((await captureRegionApp(region, never, [stateHook])).measured, false);
+  assert.equal(await captureAccount(app, region, {}), viewer);
+  await assert.rejects(captureAccount({ ...app, viewer: undefined }, region, {}), /separate/);
+  await assert.rejects(captureAccount({ ...app, viewer: { ...viewer, origin: app.origin } }, region, {}), /separate/);
+  await assert.rejects(captureAccount(app, region, { signedIn: true }), /Producer/);
+  for (const wrong of [{ ...region, state: undefined }, { ...region, state: "s03.default" },
+    { ...region, id: "s03.dfz-z32-unpicked.role-viewer" }]) {
+    assert.equal(await session(wrong), undefined);
+    assert.equal(await captureAccount(app, wrong, {}), null);
+    assert.equal((await captureRegionApp(wrong, never, [stateHook], undefined, session)).measured, false);
+  }
+  const row = /data-z20-block="([^"]+)"/u.exec(region.app.selector)[1];
+  for (const viewport of region.viewports) {
+    const good = { card: { kind: "still", detail: "Harbor entrance overview", occurrenceId: "s", payloadId: "p",
+      rowId: row, selected: true, pending: false, placement: "content", ordinal: 0 },
+      occurrence: "s", firstOccurrence: "s", payload: "p", slot: "s", row, rowId: row, block: row,
+      mount: "right", blockType: "narration", rowType: "narration", placement: "content",
+      kind: "still", order: "0", selected: "true", pending: "false", variant: viewport,
+      template: "z32-still-viewer", expectedTemplate: "z32-still-viewer", mode: "account", role: "viewer", controls: 0 };
+    const measure = async (plan, after = {}) => {
+      assert.deepEqual(plan.query, {});
+      let result = good;
+      const page = { locator(selector) {
+        assert.equal(selector, region.app.selector);
+        return { count: async () => 1, evaluate: async () => result };
+      } };
+      return withMeasurementState(plan, { page, viewport }, () => {
+        result = { ...good, ...after };
+        return { measured: true, pass: true };
+      });
+    };
+    const before = closed;
+    assert.deepEqual(await captureRegionApp(region, measure, [stateHook], undefined, session), { measured: true, pass: true });
+    for (const after of [{ role: "producer" }, { mode: "local" }, { controls: 1 }, { payload: "stale" }, { firstOccurrence: "other" }]) {
+      const refused = await captureRegionApp(region, plan => measure(plan, after), [stateHook], undefined, session);
+      assert.equal(refused.captureFailed, true);
+      assert.match(refused.reason, /real Viewer receipt|expected saved occurrence/);
+    }
+    for (const change of [
+      () => { role = "producer"; }, () => { mode = "local"; }, () => { head = { ...seeded.saved, revision: 120 }; },
+    ]) {
+      change();
+      assert.equal((await captureRegionApp(region, never, [stateHook], undefined, session)).captureFailed, true);
+      role = "viewer"; mode = "account"; head = seeded.saved;
+    }
+    assert.equal(closed, before + 18);
+  }
 });

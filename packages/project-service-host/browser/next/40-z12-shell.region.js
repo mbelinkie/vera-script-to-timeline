@@ -27,17 +27,28 @@ export default {
     });
     const render = () => {
       const viewport = ctx.viewport();
-      const { root, rowMount } = createPageScroller(ctx.document, viewport, ctx.savedProject);
+      const { root, rowMount } = createPageScroller(ctx.document, viewport, ctx.savedProject, ctx.params);
       const { row, splitter, panel } = createBodyRow(ctx.document, viewport);
       row.append(root, splitter, panel);
       const footer = createFooter(ctx.document, viewport, ctx.savedProject);
       if (mounted) {
         const scrollTop = mounted.root.scrollTop;
+        // Moving a focused node blurs it. Put focus and the caret back at once, so a
+        // script row being typed in keeps its place across a resize (and its pending
+        // redraw sees focus still in the script).
+        const focused = ctx.document.activeElement;
+        const selection = ctx.document.getSelection?.();
+        const caret = focused && mounted.row.contains(focused) && selection?.rangeCount ? selection.getRangeAt(0).cloneRange() : null;
         rowMount.append(...mounted.rowMount.childNodes);
         panel.append(...mounted.panel.childNodes);
         mounted.row.replaceWith(row);
         mounted.footer.replaceWith(footer);
         root.scrollTop = scrollTop;
+        if (caret && focused.isConnected && ctx.document.activeElement !== focused) {
+          focused.focus({ preventScroll: true });
+          selection.removeAllRanges();
+          selection.addRange(caret);
+        }
       } else {
         ctx.frame.append(row, footer);
       }

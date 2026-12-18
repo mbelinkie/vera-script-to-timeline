@@ -193,18 +193,17 @@ function stashRowPlacements(document: ScriptDocumentV2): Map<string, { parentId:
   const counts = new Map<string | null, number>();
   const result = new Map<string, { parentId: string | null; index: number }>();
   for (const entry of ordered) {
-    // Known gap, cut to #1297: unsectioned rows stashed in separate actions sit under different
-    // bundles, so reordering them is reported only as a stashOutline edit, not a row move.
-    const parentId = entry.parentRowId ?? entry.sectionId ?? bundleOf.get(entry.rowId)!;
+    // Note, section, or the shared unsectioned root; storage bundles are not parents.
+    const parentId = entry.parentRowId ?? entry.sectionId ?? null;
     const index = counts.get(parentId) ?? 0;
     counts.set(parentId, index + 1);
     result.set(entry.rowId, { parentId, index });
   }
-  // Rows missing from a (malformed) outline keep their bundle placement.
-  for (const [rowId, bundleId] of bundleOf) if (!result.has(rowId)) {
-    const index = counts.get(bundleId) ?? 0;
-    counts.set(bundleId, index + 1);
-    result.set(rowId, { parentId: bundleId, index });
+  // Defensive fallback for rows missing from an explicit outline: append to root.
+  for (const rowId of bundleOf.keys()) if (!result.has(rowId)) {
+    const index = counts.get(null) ?? 0;
+    counts.set(null, index + 1);
+    result.set(rowId, { parentId: null, index });
   }
   return result;
 }
@@ -262,7 +261,7 @@ function entityTable(document: ScriptDocumentV2): Map<string, Entity> {
     add("supporting_item", item.id, "draft", null, index, ownContent(item)));
   let supportIndex = 0;
   // A saved row sits where the user sees it: under its note, else its Stash section,
-  // else its bundle. The outline (or legacy section rowIds) decides that, not the bundle.
+  // else the shared unsectioned root. The outline (or legacy section rowIds) decides placement.
   const placements = stashRowPlacements(document);
   for (const bundle of document.stash ?? []) {
     for (const block of bundle.rows) {
@@ -292,19 +291,45 @@ function entityTable(document: ScriptDocumentV2): Map<string, Entity> {
   return table;
 }
 
-function sameParent(a: Entity, b: Entity): boolean {
-  return a.area === b.area && a.parentId === b.parentId;
+// Draft headings are flat dividers, not row ownership containers. Only
+// headings retained in both Drafts partition row movement comparisons.
+// Keep actual parents and indices in the entity table for reported locations.
+function draftMovementParents(table: Map<string, Entity>, other: Map<string, Entity>): Map<string, string | null> {
+  const parents = new Map<string, string | null>();
+  let parent: string | null = null;
+  // The table inserts Draft blocks in script order (with their child entities).
+  for (const [key, entity] of table) {
+    if (entity.area !== "draft") continue;
+    if (entity.surface === "section" && other.get(key)?.area === "draft") {
+      parent = entity.entityId;
+    } else if (entity.surface === "row") {
+      parents.set(entity.entityId, parent);
+    }
+  }
+  return parents;
+}
+
+function movementParent(entity: Entity, draftParents: Map<string, string | null>): string | null {
+  return entity.surface === "row" && entity.area === "draft"
+    ? draftParents.get(entity.entityId)!
+    : entity.parentId;
+}
+
+function sameMovementParent(a: Entity, b: Entity,
+  leftParents: Map<string, string | null>, rightParents: Map<string, string | null>): boolean {
+  return a.area === b.area && movementParent(a, leftParents) === movementParent(b, rightParents);
 }
 
 /** Keep a maximum common subsequence within each retained sibling group.
  * Orient the two sequences lexicographically to make tie choices symmetric
  * when the comparison direction is reversed. */
-function movedWithinParents(left: Map<string, Entity>, right: Map<string, Entity>): Set<string> {
+function movedWithinParents(left: Map<string, Entity>, right: Map<string, Entity>,
+  leftParents: Map<string, string | null>, rightParents: Map<string, string | null>): Set<string> {
   const groups = new Map<string, string[]>();
   for (const [key, a] of left) {
     const b = right.get(key);
-    if (!b || !sameParent(a, b)) continue;
-    const group = JSON.stringify([a.surface, a.area, a.parentId]);
+    if (!b || !sameMovementParent(a, b, leftParents, rightParents)) continue;
+    const group = JSON.stringify([a.surface, a.area, movementParent(a, leftParents)]);
     const members = groups.get(group) ?? [];
     members.push(key);
     groups.set(group, members);
@@ -352,7 +377,9 @@ export function compareDocumentsStructured(before: ScriptDocumentV2, after: Scri
   }
   const left = entityTable(before);
   const right = entityTable(after);
-  const reordered = movedWithinParents(left, right);
+  const leftParents = draftMovementParents(left, right);
+  const rightParents = draftMovementParents(right, left);
+  const reordered = movedWithinParents(left, right, leftParents, rightParents);
   const changes: StructuredChange[] = [];
   for (const key of new Set([...left.keys(), ...right.keys()])) {
     const a = left.get(key);
@@ -363,7 +390,7 @@ export function compareDocumentsStructured(before: ScriptDocumentV2, after: Scri
     if (!a) kinds.push("added");
     else if (!b) kinds.push("removed");
     else {
-      if (!sameParent(a, b) || reordered.has(key)) kinds.push("moved");
+      if (!sameMovementParent(a, b, leftParents, rightParents) || reordered.has(key)) kinds.push("moved");
       if (fields.length) kinds.push("edited");
     }
     if (kinds.length) changes.push({ surface: entity.surface, entityId: entity.entityId,
@@ -371,4 +398,51 @@ export function compareDocumentsStructured(before: ScriptDocumentV2, after: Scri
   }
   return changes.sort((a, b) => surfaces.indexOf(a.surface) - surfaces.indexOf(b.surface) ||
     (a.after ?? a.before)!.index - (b.after ?? b.before)!.index || byCodeUnit(a.entityId, b.entityId));
+}
+
+/** A bounded, factual description of two adjacent saved snapshots, not an operation log. */
+export function summarizeRevisionChange(before: ScriptDocumentV2, after: ScriptDocumentV2): string {
+  const changes = compareDocumentsStructured(before, after);
+  if (!changes.length) return "Saved revision";
+  const rows = changes.filter(change => change.surface === "row");
+  const excerpt = (value: unknown): string => {
+    if (typeof value !== "string") return "";
+    const text = value.replace(/\s+/gu, " ").trim();
+    const chars = Array.from(text);
+    return chars.length > 60 ? chars.slice(0, 59).join("") + "…" : text;
+  };
+  if (rows.length === changes.length && rows.every(change =>
+    change.kinds.length === 1 && change.kinds[0] === "moved")) {
+    const parent = rows[0]?.after?.parentId;
+    if (parent && rows.every(change => change.before?.area === "draft" &&
+        change.after?.area === "draft" && change.before.parentId === parent &&
+        change.after.parentId === parent)) {
+      const heading = after.activeDraft.blocks.find(block => block.type === "section" && block.id === parent);
+      if (heading?.type === "section" && excerpt(heading.title)) return "Sorted rows in " + excerpt(heading.title);
+    }
+    return "Reordered rows";
+  }
+  if (changes.length === 1) {
+    const change = changes[0]!;
+    if (change.surface === "row" && change.kinds.length === 1 && change.kinds[0] === "edited" &&
+        change.fields.includes("text")) {
+      const content = change.before?.content as { text?: unknown } | undefined;
+      const text = excerpt(content?.text);
+      if (text) return "Edited “" + text + "”";
+    }
+    if (change.surface === "document") {
+      if (change.fields.length === 1 && change.fields[0] === "title") return "Updated script title";
+      if (change.fields.length === 1 && change.fields[0] === "scriptSettings") return "Updated script settings";
+      return "Updated script details";
+    }
+  }
+  if (rows.length === changes.length) {
+    if (rows.every(change => change.kinds.length === 1 && change.kinds[0] === "edited"))
+      return "Edited " + (rows.length === 1 ? "1 row" : rows.length + " rows");
+    if (rows.every(change => change.kinds.length === 1 && change.kinds[0] === "added"))
+      return "Added " + (rows.length === 1 ? "1 row" : rows.length + " rows");
+    if (rows.every(change => change.kinds.length === 1 && change.kinds[0] === "removed"))
+      return "Removed " + (rows.length === 1 ? "1 row" : rows.length + " rows");
+  }
+  return "Updated script (" + changes.length + (changes.length === 1 ? " change)" : " changes)");
 }

@@ -335,8 +335,9 @@ export interface TransportRequest {
   readonly port: 80 | 443;
   readonly pinnedAddress: string;
   readonly family: 4 | 6;
-  readonly method: "GET" | "HEAD";
+  readonly method: "GET" | "HEAD" | "POST";
   readonly headers: Readonly<Record<string, string>>;
+  readonly body?: Buffer;
   readonly maxBytes: number;
   readonly timeoutMilliseconds: number;
   readonly signal?: AbortSignal;
@@ -415,11 +416,23 @@ export class PublicEgressGuard {
     this.limits = { ...defaultLimits, ...limits };
   }
 
+  /**
+   * POST exists only for a provider adapter that has already admitted the exact
+   * endpoint and body. It requires HTTPS, never follows a redirect, and sends
+   * only the headers built here, so no cookie or authorization can travel.
+   */
   async fetch(
     raw: string,
-    method: "GET" | "HEAD" = "GET",
-    options: { readonly signal?: AbortSignal; readonly accept?: string } = {},
+    method: "GET" | "HEAD" | "POST" = "GET",
+    options: {
+      readonly signal?: AbortSignal;
+      readonly accept?: string;
+      readonly jsonBody?: Buffer;
+      /** Another size limit for this URL. Asked again on every redirect hop. */
+      readonly maxResponseBytes?: (url: URL) => number | undefined;
+    } = {},
   ): Promise<GuardedResponse> {
+    const jsonBody = method === "POST" ? options.jsonBody : undefined;
     const dnsAdmissions: DnsAdmissionEvidence[] = [];
     const peerConnections: EgressTrace["peerConnections"][number][] = [];
     const redirectChain: RedirectEvidence[] = [];
@@ -427,6 +440,9 @@ export class PublicEgressGuard {
     for (let sequence = 0; sequence <= this.limits.maxRedirects; sequence += 1) {
       options.signal?.throwIfAborted();
       const inspected = inspectPublicUrl(current);
+      if (method === "POST" && (inspected.url.protocol !== "https:" || !jsonBody)) {
+        deny("post_not_allowed", "A read request needs HTTPS and a JSON body.", "url_parse");
+      }
       let rawAnswers: readonly DnsAnswer[];
       try {
         rawAnswers = await this.resolver.resolve(inspected.url.hostname);
@@ -467,6 +483,8 @@ export class PublicEgressGuard {
         );
       }
 
+      const maxResponseBytes =
+        options.maxResponseBytes?.(inspected.url) ?? this.limits.maxResponseBytes;
       const selected = answers[0]!;
       const port = Number(
         inspected.url.port ||
@@ -484,9 +502,17 @@ export class PublicEgressGuard {
           headers: {
             accept: options.accept ?? "text/html,application/xhtml+xml,image/*;q=0.8,*/*;q=0.5",
             "user-agent": "VERA Public Page Capture/1",
+            ...(jsonBody
+              ? {
+                  "content-type": "application/json",
+                  "content-length": String(jsonBody.byteLength),
+                  origin: inspected.url.origin,
+                }
+              : {}),
           },
+          ...(jsonBody ? { body: jsonBody } : {}),
           ...(options.signal ? { signal: options.signal } : {}),
-          maxBytes: this.limits.maxResponseBytes,
+          maxBytes: maxResponseBytes,
           timeoutMilliseconds: this.limits.timeoutMilliseconds,
         });
       } catch (error) {
@@ -502,7 +528,7 @@ export class PublicEgressGuard {
           "connect",
         );
       }
-      if (response.body.byteLength > this.limits.maxResponseBytes) {
+      if (response.body.byteLength > maxResponseBytes) {
         deny(
           "response_too_large",
           "The response exceeded the configured capture limit.",
@@ -522,6 +548,10 @@ export class PublicEgressGuard {
         status: response.status,
         admitted: true,
       });
+
+      if (method === "POST" && response.status >= 300 && response.status <= 399) {
+        deny("post_redirect_not_allowed", "A read request cannot be redirected.", "redirect");
+      }
 
       const location = response.headers.location;
       if (
@@ -658,7 +688,7 @@ export class NodePinnedTransport implements PinnedTransport {
         );
       });
       outgoing.once("error", reject);
-      outgoing.end();
+      outgoing.end(request.body);
     });
   }
 }
