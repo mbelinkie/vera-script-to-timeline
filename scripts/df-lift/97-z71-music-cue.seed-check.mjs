@@ -235,7 +235,7 @@ export default {
     cue.timing.timelineOut.edge = "start";
     const path = "/authoring/projects/" + copyId;
     const diagnostics = navigationDiagnostics(next);
-    let originalError;
+    let originalError, restorationError;
     try {
       await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
         clientRequestId: randomUUID(), document: copy });
@@ -278,7 +278,6 @@ export default {
       originalError = error;
       console.error("Z71 afterStates original failure:", error);
       await diagnostics.report("disposable clone", frame).catch(reportError => console.error("Z71 diagnostic failed:", reportError));
-      throw error;
     } finally {
       try {
         await next.setViewportSize(size);
@@ -291,12 +290,16 @@ export default {
       } catch (restoreError) {
         console.error("Z71 afterStates restoration failure:", restoreError);
         await diagnostics.report("restore default", frame).catch(reportError => console.error("Z71 diagnostic failed:", reportError));
-        if (originalError) throw new AggregateError([originalError, restoreError], "Z71 afterStates and restoration both failed");
-        throw restoreError;
+        restorationError = restoreError;
       } finally {
         diagnostics.dispose();
       }
     }
+    if (originalError && restorationError) {
+      throw new AggregateError([originalError, restorationError], "Z71 afterStates and restoration both failed", { cause: originalError });
+    }
+    if (originalError) throw originalError;
+    if (restorationError) throw restorationError;
   },
   async empty({ next, origin, emptyId, frame }) {
     await assertClear(next);
