@@ -679,6 +679,26 @@ test("trim receipt survives redraw only for exact acknowledged occurrence and hi
   assert.equal(edits.footage.trimReceipt, null);
   });
 
+test("Footage readiness is notified only after the replacement redraw and focus restore finish", async () => {
+  const entered = deferred(), finish = deferred();
+  const state = { document: {}, writable: true, save: "saved" };
+  const edits = createEdits({ document: {}, status: {}, remount: async () => {
+    entered.resolve();
+    await finish.promise;
+  } });
+  edits.attach({ read: () => state, settled: async () => {} });
+  const observed = [];
+  edits.subscribe(() => observed.push(edits.redrawing));
+  const opening = edits.openFootage({ rowId: "row" });
+  await entered.promise;
+  assert.equal(edits.redrawing, true);
+  assert.equal(observed.at(-1), true);
+  finish.resolve();
+  await opening;
+  assert.equal(edits.redrawing, false);
+  assert.equal(observed.at(-1), false);
+});
+
 test("toast Undo redraw focuses its restored control without scrolling; keyboard Undo keeps navigation", async () => {
   const s = setup();
   await s.edits.undoAction(7);

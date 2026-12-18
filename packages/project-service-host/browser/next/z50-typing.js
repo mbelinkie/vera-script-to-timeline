@@ -252,8 +252,11 @@ export function createEdits({ document, status, remount }) {
       });
       handoff?.sink?.remove();
       if (handoff) handoff.sink = null;
-    }).finally(() => { redraws--; });
+    }).finally(() => { redraws--; notify(); });
     typedSinceMount = false;
+    // The newly mounted Footage controls must not accept a gesture until
+    // every region has settled and the redraw has finished restoring focus.
+    notify();
     return remounting;
   };
   // Only the blur refresh waits for a menu gesture. Explicit model redraws
@@ -312,6 +315,7 @@ export function createEdits({ document, status, remount }) {
       return true;
     },
     get writable() { return !!writer && writer.read().writable; },
+    get redrawing() { return redraws > 0; },
     state: () => writer?.read(),
     retrySave() {
       const owner = writer;

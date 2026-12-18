@@ -248,7 +248,10 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     // The toggle owns an explicit script redraw after its save. The old
     // panel must not begin a trim against the new acknowledged basis while
     // that redraw is still pending (including when the presentation is off).
-    if (toggling) return false;
+    // The replacement panel also mounts before the page's asynchronous
+    // redraw (including focus restoration) finishes. Don't start a gesture
+    // that can be cancelled by that late focus change.
+    if (toggling || edits.redrawing) return false;
     const row = basis.document.activeDraft.blocks.find(item => item.id === card.rowId);
     const payload = card.kind === "visual_only" && card.placementId === card.rowId ? row?.payload
       : card.kind === "primary" ? row?.primaryVisualSequence?.slots.find(slot =>

@@ -2903,7 +2903,15 @@ describe("browser authoring over the local project service", () => {
       const quiet = await propose("out", 1);
       expect(await quiet.inputValue()).toBe("1");
       expect(await preview.isHidden()).toBe(true);
-      await commit(quiet);
+      // Prove the released proposal actually crosses the mounted writer
+      // boundary; a lost gesture and a refused save must not look alike.
+      const [quietRequest] = await Promise.all([
+        page.waitForRequest(request => request.method() === "POST" &&
+          new URL(request.url()).pathname === "/authoring/research-trim"),
+        commit(quiet),
+      ]);
+      expect(quietRequest.postDataJSON()).toMatchObject({ expectedRevision: disabled.revision,
+        command: { kind: "trim_research_clip", clipRowId: rowId, edge: "range", startFrame: 0, endFrame: 1 } });
       await assertSaved(0, 1, false);
       expect(await notice.isHidden()).toBe(true);
       await expect.poll(() => toggle.isEnabled()).toBe(true);
