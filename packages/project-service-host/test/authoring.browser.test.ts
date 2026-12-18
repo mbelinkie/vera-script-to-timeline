@@ -2614,6 +2614,8 @@ describe("browser authoring over the local project service", () => {
   it("#1518 shares exact reversible trim consequences between mounted Footage and editor", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
+    const pageErrors: string[] = [];
+    page.on("pageerror", error => pageErrors.push(error.message));
     const originalCatalog = researchClips;
     const clip = { ...loggedClip, selection: { ...loggedClip.selection,
       exportStartMs: 500, exportEndMs: 834, transcriptStartMs: 542, transcriptEndMs: 792 } };
@@ -2877,6 +2879,20 @@ describe("browser authoring over the local project service", () => {
       let releaseDisable: () => void = () => undefined;
       const heldDisable = new Promise<void>(resolve => { releaseDisable = resolve; });
       let disableRequested = false;
+      let releaseOffProjection: () => void = () => undefined;
+      const heldOffProjection = new Promise<void>(resolve => { releaseOffProjection = resolve; });
+      let offProjectionRequested = false;
+      // Unlike enabled presentation, disabled presentation permits ordinary
+      // trim before its independent presentation projection arrives. Hold
+      // that exact read to force the formerly intermittent no-preview path.
+      await page.route("**/authoring/research-media", async route => {
+        const request = route.request().postDataJSON() as { action?: string; expectedRevision?: number } | null;
+        if (request?.action === "presentation" && request.expectedRevision === beforeDisable.revision + 1) {
+          offProjectionRequested = true;
+          await heldOffProjection;
+        }
+        await route.continue();
+      });
       await page.route("**/authoring/youtube-presentation", async route => {
         disableRequested = true;
         await heldDisable;
@@ -2889,31 +2905,37 @@ describe("browser authoring over the local project service", () => {
         expect(await toggle.isDisabled()).toBe(true);
         expect(await panel.locator("[data-occurrence-out]").isDisabled()).toBe(true);
         expect(await read()).toEqual(beforeDisable);
+        releaseDisable();
+        const disabled = await assertSaved(0, 8, false);
+        expect(disabled.revision).toBe(beforeDisable.revision + 1);
+        // A host receipt precedes the mounted owner's replacement. Exercise the
+        // replacement, not a synthetic press on a disappearing old slider.
+        await expect.poll(() => priorPanel.evaluate(el => el.isConnected)).toBe(false);
+        await expect.poll(() => offProjectionRequested).toBe(true);
+        const quiet = await propose("out", 1);
+        expect(await quiet.inputValue()).toBe("1");
+        expect(await toggle.isDisabled()).toBe(true);
+        expect(await preview.isHidden()).toBe(true);
+        expect(await preview.getAttribute("data-warning")).toBeNull();
+        expect(pageErrors).toEqual([]);
+        // Prove the released proposal actually crosses the mounted writer
+        // boundary; a lost gesture and a refused save must not look alike.
+        const [quietRequest] = await Promise.all([
+          page.waitForRequest(request => request.method() === "POST" &&
+            new URL(request.url()).pathname === "/authoring/research-trim"),
+          commit(quiet),
+        ]);
+        expect(quietRequest.postDataJSON()).toMatchObject({ expectedRevision: disabled.revision,
+          command: { kind: "trim_research_clip", clipRowId: rowId, edge: "range", startFrame: 0, endFrame: 1 } });
+        await assertSaved(0, 1, false);
+        expect(await notice.isHidden()).toBe(true);
+        expect(pageErrors).toEqual([]);
       } finally {
         releaseDisable();
+        releaseOffProjection();
+        await priorPanel.dispose();
         await page.unrouteAll({ behavior: "wait" });
       }
-      const disabled = await assertSaved(0, 8, false);
-      expect(disabled.revision).toBe(beforeDisable.revision + 1);
-      // A host receipt precedes the mounted owner's replacement. Exercise the
-      // replacement, not a synthetic press on a disappearing old slider.
-      try {
-        await expect.poll(() => priorPanel.evaluate(el => el.isConnected)).toBe(false);
-      } finally { await priorPanel.dispose(); }
-      const quiet = await propose("out", 1);
-      expect(await quiet.inputValue()).toBe("1");
-      expect(await preview.isHidden()).toBe(true);
-      // Prove the released proposal actually crosses the mounted writer
-      // boundary; a lost gesture and a refused save must not look alike.
-      const [quietRequest] = await Promise.all([
-        page.waitForRequest(request => request.method() === "POST" &&
-          new URL(request.url()).pathname === "/authoring/research-trim"),
-        commit(quiet),
-      ]);
-      expect(quietRequest.postDataJSON()).toMatchObject({ expectedRevision: disabled.revision,
-        command: { kind: "trim_research_clip", clipRowId: rowId, edge: "range", startFrame: 0, endFrame: 1 } });
-      await assertSaved(0, 1, false);
-      expect(await notice.isHidden()).toBe(true);
       await expect.poll(() => toggle.isEnabled()).toBe(true);
       let releaseEnable: () => void = () => undefined;
       const heldEnable = new Promise<void>(resolve => { releaseEnable = resolve; });

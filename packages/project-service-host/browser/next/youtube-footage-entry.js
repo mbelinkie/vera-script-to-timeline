@@ -261,9 +261,12 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
   };
   const preview = panel.querySelector("[data-youtube-trim-preview]");
   function renderProposal(proposal) {
+    // A disabled presentation allows ordinary trim before its projection
+    // arrives. Normalize a missing or mismatched projection to null rather
+    // than the boolean false returned by the guard (which has no preview).
     const result = proposal && matchesPresentationProjection(proposal.basis, card, projection) &&
-      proposal.basis === getBasis() &&
-      previewTrim(projection, proposal.interval, proposal.command);
+      proposal.basis === getBasis()
+      ? previewTrim(projection, proposal.interval, proposal.command) : null;
     const impact = result?.notice;
     preview.hidden = !impact;
     preview.textContent = impact ? impactText(impact) : "";
