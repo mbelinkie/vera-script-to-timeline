@@ -1698,3 +1698,20 @@ test("panel history shares the writer stack but only operates on this placement'
   assert.equal(!!w.presentationHistoryAvailable(c, "undo"), false);
   assert.equal(calls.filter(x => x.path === "/authoring/youtube-presentation").length, 3);
 });
+
+test("camera authored history preserves highlights, pins and sibling occurrence", async () => {
+  const { w, calls, card, state } = presentationFixture({ initialState: authoredInitial });
+  const c = card("v1"), projection = await w.presentation(c);
+  const frames = [{ id: "camera", crop: { x: 80, y: 20, width: 640 } }];
+  assert.equal((await w.setAuthoredPresentation(c, projection, frames, projection.saved.groups, "Resize camera", null)).ok, true);
+  assert.deepEqual(state("v1"), { ...authoredInitial, frames });
+  assert.equal(state("v2"), undefined);
+  const latest = await w.presentation(c);
+  assert.equal((await w.setAuthoredPresentation(c, latest, frames, latest.saved.groups, "No-op", null)).ok, false);
+  assert.equal(calls.filter(x => x.path === "/authoring/youtube-presentation").length, 1);
+  assert.equal((await w.presentationHistory(c, latest, "undo", w.read().undoEpoch)).ok, true);
+  assert.deepEqual(state("v1"), authoredInitial);
+  assert.equal((await w.presentationHistory(c, await w.presentation(c), "redo", w.read().undoEpoch)).ok, true);
+  assert.deepEqual(state("v1"), { ...authoredInitial, frames });
+  assert.equal(calls.filter(x => x.method === "PUT").length, 0);
+});
