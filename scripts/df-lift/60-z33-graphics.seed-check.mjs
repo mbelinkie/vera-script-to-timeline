@@ -206,8 +206,7 @@ export default {
   },
   async afterLoad({ next, viewport, saved }, { expected }) {
     await assertGraphic(next, expected, viewport, defaultState);
-    // The card is inert; DF-51 owns the menu when the local session can write.
-    const writable = await next.evaluate(async () => !!(await import("/next/app.js")).currentEdits()?.writable);
+    // This pinned overlay event is inert even for writers: DF-51 does not resolve overlay events.
     const shown = locator => locator.evaluate(el => getComputedStyle(el).opacity);
     const card = next.locator(selector);
     const menu = card.locator("[data-vmore]");
@@ -218,7 +217,7 @@ export default {
     assert.equal(await note(card), '"Not available yet"');
     assert.equal(await shown(menu), "1");
     await menu.hover();
-    assert.equal(await note(menu), writable ? null : '"Not available yet"');
+    assert.equal(await note(menu), '"Not available yet"');
     assert.equal(await note(card), null, "one note at a time");
     await next.mouse.move(0, 0);
     assert.equal(await note(menu), null);
@@ -236,16 +235,10 @@ export default {
     for (const key of ["Enter", " "]) await next.keyboard.press(key);
     await next.keyboard.press("Tab");
     assert.equal(await menu.evaluate(el => el === document.activeElement), true);
-    assert.equal(await note(menu), writable ? null : '"Not available yet"');
+    assert.equal(await note(menu), '"Not available yet"');
     for (const key of ["Enter", " "]) {
       await next.keyboard.press(key);
-      if (writable) {
-        assert.equal(await menu.getAttribute("aria-expanded"), "true");
-        assert.equal(await next.locator("[data-menu-pop]").count(), 1);
-        await next.keyboard.press("Escape");
-        assert.equal(await menu.getAttribute("aria-expanded"), "false");
-        assert.equal(await next.locator("[data-menu-pop]").count(), 0);
-      }
+      assert.equal(await next.locator("[data-menu-pop]").count(), 0);
     }
     await next.evaluate(() => document.activeElement?.blur());
     await assertGraphic(next, expected, viewport, defaultState);
@@ -291,17 +284,11 @@ export default {
       assert.equal(requests.length, beforeResize);
     } finally { await handle.dispose(); }
     const beforeClick = requests.length;
-    const writable = await next.evaluate(async () => !!(await import("/next/app.js")).currentEdits()?.writable);
     const menu = next.locator(selector + " [data-vmore]");
-    // Only open/close the real writable menu; never choose a mutating action.
+    // Overlay events have no DF-51 menu target, including in a writable session.
     await menu.click();
-    if (writable) {
-      assert.equal(await menu.getAttribute("aria-expanded"), "true");
-      assert.equal(await next.locator("[data-menu-pop]").count(), 1);
-      await next.keyboard.press("Escape");
-      assert.equal(await next.locator("[data-menu-pop]").count(), 0);
-      assert.equal(await menu.getAttribute("aria-expanded"), "false");
-    } else assert.equal(requests.length, beforeClick);
+    assert.equal(await next.locator("[data-menu-pop]").count(), 0);
+    assert.equal(requests.length, beforeClick);
     assert.equal(next.url(), url);
     await assertGraphic(next, expected, viewport, defaultState);
     await assertReceipt(next, projectId, saved);
