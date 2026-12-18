@@ -7,7 +7,12 @@ export default {
   shouldLoadStyles: ctx => shouldMountLibrary(ctx) &&
     ["empty", "media"].includes(ctx.savedProject?.libraryStatus),
   styles: ["z43-empty.generated.css", "z43-media.generated.css"],
-  // readProject reads the status from the authorized Research catalog
-  // (z43-library-state-data.js); unknown or healthy shows no card.
+  async read(ctx, get) {
+    if (!shouldMountLibrary(ctx)) return;
+    const { readLibraryStatus } = await import("./z43-library-state-data.js");
+    const saved = ctx.savedProject;
+    // Z41's ordered pre-read supplies the same authorized catalog, without another clip request.
+    saved.libraryStatus = await readLibraryStatus(get, saved.project.projectId, saved.libraryFootage);
+  },
   mount: mountLibraryStatus,
 };

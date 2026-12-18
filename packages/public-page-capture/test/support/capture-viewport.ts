@@ -15,6 +15,7 @@ import {
   launchCaptureBrowser,
   newCaptureContext,
   PublicPageBrowserCapture,
+  type CapturePageAdapter,
 } from "../../src/worker.js";
 
 function outputSize(profile: CaptureProfileV1) {
@@ -40,9 +41,10 @@ export async function captureViewport(
   profile: CaptureProfileV1,
   resolver: DnsResolver,
   transport: PinnedTransport,
+  adapter?: CapturePageAdapter,
 ) {
   const started = performance.now();
-  const deadline = profile.stability.hardDeadlineMilliseconds;
+  const deadline = attemptDeadline(profile, adapter);
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<never>((_resolve, reject) => {
@@ -56,12 +58,16 @@ export async function captureViewport(
     // DNS can remain pending after abort. Refuse the attempt at the deadline,
     // and let the guard discard any late DNS answer before opening a socket.
     return await Promise.race([
-      captureWithinDeadline(url, profile, resolver, transport, controller.signal, started),
+      captureWithinDeadline(url, profile, resolver, transport, controller.signal, started, adapter),
       timedOut,
     ]);
   } finally {
     clearTimeout(timer);
   }
+}
+
+function attemptDeadline(profile: CaptureProfileV1, adapter?: CapturePageAdapter): number {
+  return adapter?.attemptMilliseconds ?? profile.stability.hardDeadlineMilliseconds;
 }
 
 function attemptDeadlineExceeded(): CaptureDenied {
@@ -75,8 +81,9 @@ async function captureWithinDeadline(
   transport: PinnedTransport,
   signal: AbortSignal,
   started: number,
+  adapter?: CapturePageAdapter,
 ) {
-  const deadline = profile.stability.hardDeadlineMilliseconds;
+  const deadline = attemptDeadline(profile, adapter);
   const elapsed = () => Math.round(performance.now() - started);
   const guard = new PublicEgressGuard(resolver, transport, {
     maxDnsAnswers: profile.limits.dnsAnswers,
@@ -106,6 +113,7 @@ async function captureWithinDeadline(
       profile,
       (milliseconds) => delay(milliseconds, undefined, { signal }),
       signal,
+      adapter,
     ).capture(context, guard, topLevel, undefined, () => Promise.resolve());
     const output = Object.freeze(verifyViewportRaster(observation.raster, profile));
     if (performance.now() - started >= deadline) {

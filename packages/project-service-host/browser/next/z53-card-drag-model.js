@@ -1,0 +1,155 @@
+// DF-53: exact saved identities, not DOM order or catalog clip IDs as placement IDs.
+// Both shared pure modules are already served at the root by authoring.ts's
+// explicit asset allowlist; these relative imports work in Node and /next/.
+import { visualOnlyIds, planVisualOnlyReorder } from "../visual-only-actions.js";
+import { captureSelectedDrop, captureSelectedWordsPlacement, selectedDropPlacement } from "../visual-selection.js";
+
+const id = value => typeof value === "string" && value.length > 0;
+const version = value => Number.isSafeInteger(value) && value > 0 && value < Number.MAX_SAFE_INTEGER;
+const uuid = value => id(value) && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);
+const wall = payload => payload?.pictureKind === "wall_of_text" || payload?.source?.kind === "wall_of_text";
+const visual = payload => payload?.kind === "visual" && id(payload.payloadId) && !wall(payload);
+const wordlessPayloads = row => [row.payload, ...(row.additionalVisuals ?? []).map(item => item.payload)];
+const spoken = row => row.tokens?.some(token => token.spoken !== false);
+const same = (current, snapshot) => !!current && !!snapshot &&
+  Object.keys(current).every(key => current[key] === snapshot[key]);
+
+function rowOf(doc, rowId) {
+  const rows = doc?.activeDraft?.blocks?.filter(row => row.id === rowId);
+  return id(rowId) && rows?.length === 1 ? rows[0] : null;
+}
+
+// Wordless rows have no state field; clearedNarration is an identity map, not
+// a live narrated sequence. Include its version and exact mapping in the basis.
+export function captureMoveRow(doc, rowId) {
+  const row = rowOf(doc, rowId);
+  if (!id(doc?.projectId) || !id(doc?.id) || !version(row?.version)) return null;
+  const basis = { projectId: doc.projectId, documentId: doc.id, rowId, type: row.type, rowVersion: row.version };
+  if (row.type === "narration") {
+    const seq = row.primaryVisualSequence;
+    if (row.state !== "active" || row.plainDirection || !id(seq?.id) || !version(seq.version) ||
+        !Array.isArray(seq.slots) || !Array.isArray(row.tokens)) return null;
+    return Object.freeze({ ...basis, sequenceId: seq.id, sequenceVersion: seq.version });
+  }
+  if (row.type !== "visual_only") return null;
+  const ids = visualOnlyIds(row);
+  if (!ids || !wordlessPayloads(row).every(visual)) return null;
+  const map = row.clearedNarration;
+  if (map && (!id(map.id) || !version(map.version) || !Array.isArray(map.slots) ||
+      map.slots.length < 2 || map.slots.length !== ids.length ||
+      new Set(map.slots.map(slot => slot.id)).size !== ids.length ||
+      new Set(map.slots.map(slot => slot.visualId)).size !== ids.length ||
+      !map.slots.every(slot => id(slot.id) && version(slot.version) && ids.includes(slot.visualId)))) return null;
+  return Object.freeze({ ...basis, sequenceId: null, sequenceVersion: null,
+    order: JSON.stringify(ids), clearedMap: map ? JSON.stringify([map.id, map.version, map.slots.map(slot => [slot.id, slot.visualId, slot.version])]) : null });
+}
+
+export function resolveMoveRow(doc, snapshot) {
+  return snapshot && same(captureMoveRow(doc, snapshot.rowId), snapshot) ? rowOf(doc, snapshot.rowId) : null;
+}
+
+/** Capture only a real primary content or waiting occurrence; never a return or overlay. */
+export function captureNarratedCard(doc, rowId, slotId, payloadId) {
+  const basis = captureMoveRow(doc, rowId);
+  if (basis?.type !== "narration" || !id(slotId) || !id(payloadId)) return null;
+  const row = rowOf(doc, rowId);
+  const placed = row.primaryVisualSequence.slots.filter(slot => slot.id === slotId);
+  const waiting = (row.unattachedVisuals ?? []).filter(slot => slot.slotId === slotId);
+  if (placed.length + waiting.length !== 1) return null;
+  const slot = placed[0] ?? waiting[0];
+  if (placed.length && slot.kind !== "content" || !visual(slot.payload) ||
+      slot.payload.payloadId !== payloadId || !version(slot.version)) return null;
+  return Object.freeze({ ...basis, slotId, payloadId, slotVersion: slot.version,
+    occurrence: placed.length ? "content" : "waiting" });
+}
+
+export function captureWordlessCard(doc, rowId, payloadId) {
+  const basis = captureMoveRow(doc, rowId);
+  if (basis?.type !== "visual_only" || !visualOnlyIds(rowOf(doc, rowId)).includes(payloadId)) return null;
+  return Object.freeze({ ...basis, payloadId, occurrence: "wordless" });
+}
+
+export function resolveMoveCard(doc, snapshot) {
+  if (!snapshot) return null;
+  const current = snapshot.type === "narration"
+    ? captureNarratedCard(doc, snapshot.rowId, snapshot.slotId, snapshot.payloadId)
+    : captureWordlessCard(doc, snapshot.rowId, snapshot.payloadId);
+  return same(current, snapshot) ? rowOf(doc, snapshot.rowId) : null;
+}
+
+/**
+ * Resolve both captured bases in the writer queue. No command for a cancelled,
+ * stale or no-op drag. IDs are injected by the caller only for model-required
+ * new identities, not used to replace a saved slot. Conversion/trim/coverage
+ * validation remains with the canonical host commands.
+ */
+export function planCardMove(doc, from, to, { beforePayloadId = null, newId } = {}) {
+  const source = resolveMoveCard(doc, from), dest = resolveMoveRow(doc, to);
+  if (!source || !dest) return null;
+  if (source.id === dest.id) {
+    return source.type === "visual_only" ? planVisualOnlyReorder(source, from.payloadId, beforePayloadId) : null;
+  }
+  if (source.type === "narration") {
+    return { kind: "move_visual_to_row", blockId: from.rowId, slotId: from.slotId,
+      destinationBlockId: to.rowId,
+      ...(dest.type === "visual_only" ? { expectedDestinationRowVersion: to.rowVersion } : {}) };
+  }
+  const ids = visualOnlyIds(source);
+  // The model requires a lossless map of at least two original slots.
+  if (source.clearedNarration && ids.length <= 2) return null;
+  const mapped = source.clearedNarration?.slots.find(slot => slot.visualId === from.payloadId);
+  const needsSlot = !mapped && (dest.type === "narration" || dest.clearedNarration);
+  const needsReplacement = ids.length === 1;
+  if ((needsSlot || needsReplacement) && typeof newId !== "function") return null;
+  const replacementPayloadId = needsReplacement ? newId() : undefined;
+  const destinationSlotId = needsSlot ? newId() : undefined;
+  if (needsReplacement && !uuid(replacementPayloadId) || needsSlot && !uuid(destinationSlotId) ||
+      needsReplacement && needsSlot && replacementPayloadId.toLowerCase() === destinationSlotId.toLowerCase()) return null;
+  return { kind: "move_wordless_visual", sourceRowId: from.rowId, payloadId: from.payloadId, destinationRowId: to.rowId,
+    ...(needsReplacement ? { replacementPayloadId } : {}),
+    ...(needsSlot ? { destinationSlotId } : {}),
+    ...(dest.type === "narration" ? { expectedDestinationSequenceVersion: to.sequenceVersion } : {}) };
+}
+
+// The selection helper freezes UTF-16 offsets and committed spoken token IDs.
+// Direct single-word guesses are not a reference route; a selection must have
+// existed before the Library pointer-down. The DTO adapter also serves Attach.
+export function captureWordDrop(doc, target) {
+  const basis = captureMoveRow(doc, target?.rowId);
+  if (basis?.type !== "narration") return null;
+  const range = target.kind === "selected_words"
+    ? captureSelectedWordsPlacement(doc, target) : captureSelectedDrop(doc, target);
+  return range ? Object.freeze({ row: basis, range }) : null;
+}
+
+export function resolveWordDrop(doc, snapshot) {
+  const row = resolveMoveRow(doc, snapshot?.row);
+  return row?.type === "narration" && snapshot.range?.rowId === row.id
+    ? selectedDropPlacement(doc, snapshot.range) : null;
+}
+
+/** An ordinary narrated visual-column drop lands waiting, with no invented words. */
+export function resolveUnattachedDrop(doc, snapshot) {
+  const row = resolveMoveRow(doc, snapshot);
+  return row?.type === "narration" && spoken(row)
+    ? { kind: "unattached", rowId: row.id, expectedRowVersion: snapshot.rowVersion,
+      expectedSequenceVersion: snapshot.sequenceVersion } : null;
+}
+
+/** A Library drag is a copy from the current authorized catalog projection. */
+export function captureLibraryCard(doc, catalog, identity) {
+  if (!id(doc?.id) || !id(doc?.projectId) || catalog?.status !== "available" ||
+      !uuid(catalog.projectId) || !uuid(identity?.projectId) || !uuid(identity?.clipId) ||
+      catalog.projectId !== identity.projectId || !version(identity.clipVersion) ||
+      !Array.isArray(catalog.cards)) return null;
+  const matching = catalog.cards.filter(card => card.clipId === identity.clipId);
+  if (matching.length !== 1 || matching[0].projectId !== catalog.projectId ||
+      matching[0].clipVersion !== identity.clipVersion) return null;
+  return Object.freeze({ timelineProjectId: doc.projectId, documentId: doc.id,
+    projectId: identity.projectId, clipId: identity.clipId, clipVersion: identity.clipVersion });
+}
+
+export function resolveLibraryCard(doc, catalog, snapshot) {
+  return same(captureLibraryCard(doc, catalog, snapshot), snapshot)
+    ? { researchProjectId: snapshot.projectId, clipId: snapshot.clipId, clipVersion: snapshot.clipVersion } : null;
+}

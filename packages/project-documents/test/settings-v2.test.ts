@@ -49,6 +49,7 @@ describe("authorized per-setting storage", () => {
         ...PROJECT_SETTINGS_DEFAULTS.framingProfile, stillContentHash: presenterStill.contentHash,
       } }],
       ["visualOnlyStillDurationMs", 3000], ["imageMotionDefault", { mode: "none" }], ["hideEncodedBars", false],
+      ["highlightAppearance", { dimPercent: 0, featherPageUnits: 40 }],
     ];
     let revision = 0;
     let settingsId: string | undefined;
@@ -65,6 +66,7 @@ describe("authorized per-setting storage", () => {
       expect(doc.id).toBe(settingsId);
       expect(doc.version).toBe(revision);
       expect(settingValue(doc, setting)).toEqual(value);
+      if (setting === "highlightAppearance") expect(view.effective.highlightAppearance).toEqual(value);
       const { settingsHash, ...body } = doc;
       expect(settingsHash).toBe(fingerprint(body));
       expect(view.digest).toBe(sha256(JSON.stringify(doc)));
@@ -79,7 +81,7 @@ describe("authorized per-setting storage", () => {
       "SELECT settings_revision,expected_revision,settings_json,content_digest FROM stt_settings_revisions WHERE project_id=$1 ORDER BY settings_revision",
       [projectId],
     );
-    expect(history.rows).toHaveLength(16);
+    expect(history.rows).toHaveLength(2 * values.length);
     for (const [i, row] of history.rows.entries()) {
       expect(Number(row.settings_revision)).toBe(i + 1);
       expect(Number(row.expected_revision)).toBe(i);
@@ -125,6 +127,46 @@ describe("authorized per-setting storage", () => {
     await expect(service.patchSetting(projectId, editor, voice)).rejects.toMatchObject({ status: 403 });
   });
 
+  it("treats appearance as one revisioned value, preserving unrelated settings and immutable legacy bytes", async () => {
+    const { service, db, auth, projectId, owner, editor } = await setup();
+    const raw = settingsFor(projectId);
+    const legacy = await service.putSettings(projectId, owner, {
+      expectedSettingsRevision: 0, clientMutationId: randomUUID(), settings: raw,
+    });
+    const initial = await service.getSettings(projectId, owner);
+    expect(initial.settingsRevision).toBe(1);
+    expect(initial.effective.highlightAppearance).toEqual({ dimPercent: 55, featherPageUnits: 5 });
+    initial.effective.highlightAppearance.dimPercent = 1;
+    expect((await service.getSettings(projectId, owner)).effective.highlightAppearance)
+      .toEqual({ dimPercent: 55, featherPageUnits: 5 });
+    await auth.changeMembership(projectId, owner, editor.principalId, "producer");
+    const custom = { dimPercent: 70, featherPageUnits: 9 };
+    await service.patchSetting(projectId, editor, patch(1, "highlightAppearance", custom));
+    await service.patchSetting(projectId, owner, patch(1, "hideEncodedBars", true));
+    const before = await service.getSettings(projectId, owner);
+    expect(before.settingsRevision).toBe(3);
+    expect(before.settings).toMatchObject({ highlightAppearance: custom, hideEncodedBars: true });
+    await expect(service.patchSetting(projectId, owner, patch(1, "highlightAppearance", null)))
+      .rejects.toMatchObject({ code: "setting_conflict", status: 409, metadata: {
+        setting: "highlightAppearance", currentValue: custom, currentSettingsRevision: 3,
+      } });
+    expect(await service.getSettings(projectId, owner)).toEqual(before);
+    await service.patchSetting(projectId, editor, patch(3, "highlightAppearance", null));
+    await expect(service.patchSetting(projectId, owner, patch(3, "highlightAppearance", { dimPercent: 70, featherPageUnits: 20 })))
+      .rejects.toMatchObject({ code: "setting_conflict", status: 409, metadata: {
+        setting: "highlightAppearance", currentValue: null, currentSettingsRevision: 4,
+      } });
+    const reset = await service.getSettings(projectId, owner);
+    expect(reset.settingsRevision).toBe(4);
+    expect(reset.settings).not.toHaveProperty("highlightAppearance");
+    expect(reset.settings?.hideEncodedBars).toBe(true);
+    expect(reset.effective.highlightAppearance).toEqual({ dimPercent: 55, featherPageUnits: 5 });
+    const rows = await db.query<{ settings_json: string; content_digest: string }>(
+      "SELECT settings_json,content_digest FROM stt_settings_revisions WHERE project_id=$1 ORDER BY settings_revision", [projectId]);
+    expect(rows.rows).toHaveLength(4);
+    expect(rows.rows[0]).toEqual({ settings_json: JSON.stringify(raw), content_digest: legacy.digest });
+  });
+
   it("retains raw v1 bytes, caller version and hash; PUT keeps global CAS and v2 create works", async () => {
     const { service, db, projectId, owner } = await setup();
     const raw = { ...settingsFor(projectId), version: 7, hideEncodedBars: false };
@@ -134,6 +176,8 @@ describe("authorized per-setting storage", () => {
     const view = await service.getSettings(projectId, owner);
     expect(view).toMatchObject({ settings: { ...raw, schemaVersion: "authoring-project-settings/v2" },
       digest: legacy.digest, settingsRevision: 1, effective: effectiveSettings(raw) });
+    expect(view.effective.highlightAppearance).toEqual({ dimPercent: 55, featherPageUnits: 5 });
+    expect(view.settings).not.toHaveProperty("highlightAppearance");
     await service.patchSetting(projectId, owner, patch(1, "imageBackground", { mode: "blurred_copy" }));
     await expect(service.putSettings(projectId, owner, {
       expectedSettingsRevision: 1, clientMutationId: randomUUID(), settings: raw,
@@ -161,6 +205,8 @@ describe("authorized per-setting storage", () => {
     for (const actor of [editor, viewer]) {
       await expect(service.patchSetting(projectId, actor, patch(0, "hideEncodedBars", false)))
         .rejects.toMatchObject({ status: 403 });
+      await expect(service.patchSetting(projectId, actor, patch(0, "highlightAppearance", { dimPercent: 70, featherPageUnits: 9 })))
+        .rejects.toMatchObject({ status: 403 });
       expect((await service.getSettings(projectId, actor)).settingsRevision).toBe(0);
     }
     const presenterStill = still();
@@ -177,6 +223,11 @@ describe("authorized per-setting storage", () => {
       ["presenterImage", { presenterStill, framingProfile: { ...framingProfile, stillContentHash: "sha256:" + "d".repeat(64) } }],
       ["presenterImage", { presenterStill, framingProfile: { ...framingProfile, wide: { ...framingProfile.wide, zoomPercent: 301 } } }],
       ["hideEncodedBars", undefined],
+      ["highlightAppearance", { dimPercent: 101, featherPageUnits: 5 }],
+      ["highlightAppearance", { dimPercent: 55, featherPageUnits: 41 }],
+      ["highlightAppearance", { dimPercent: 55 }],
+      ["highlightAppearance", { dimPercent: 55, featherPageUnits: 5, extra: true }],
+      ["highlightAppearance", { dimPercent: NaN, featherPageUnits: 5 }],
     ];
     for (const [key, value] of invalid) {
       await expect(service.patchSetting(projectId, owner, patch(0, key, value))).rejects.toMatchObject({ status: 400 });
@@ -268,5 +319,65 @@ describe("authorized per-setting storage", () => {
       .rejects.toMatchObject({ code: "already_exists" });
     expect(locks).toBe(1);
     expect((await service.getSettings(other.projectId, owner)).settingsRevision).toBe(0);
+  });
+});
+
+describe("durable countdown reference boundary", () => {
+  it("checks create, PUT and PATCH; retains old revisions, handles replacement and authorized replay", async () => {
+    const { db, pool, auth, owner, editor, projectId } = await setup();
+    const descriptor = {
+      assetId: randomUUID(), folderName: "countdown", contentHash: "sha256:" + "c".repeat(64),
+      projectRelativeLocator: "countdowns/" + randomUUID(), frameCount: 3, width: 16, height: 9,
+    };
+    const replacement = { ...descriptor, assetId: randomUUID(), contentHash: "sha256:" + "d".repeat(64) };
+    const verify = vi.fn((id: string, actor: string | undefined, value: typeof descriptor) => {
+      const asset = { ...value } as typeof descriptor & { thumbnailFrame?: number };
+      delete asset.thumbnailFrame;
+      return id === projectId && (actor === undefined || actor === owner.principalId) &&
+        [descriptor, replacement].some(candidate => fingerprint(candidate) === fingerprint(asset));
+    });
+    const service = new ProjectDocumentService(pool, auth, undefined, { verify });
+    const withoutStore = new ProjectDocumentService(pool, auth);
+    await expect(withoutStore.patchSetting(projectId, owner, patch(0, "wallOfTextCountdown", descriptor)))
+      .rejects.toMatchObject({ status: 400 });
+    const other = initialProject();
+    const createSettings = { ...settingsFor(other.projectId), schemaVersion: "authoring-project-settings/v2" as const,
+      wallOfTextCountdown: descriptor };
+    await expect(service.createProject(owner, { ...other, settings: createSettings })).rejects.toMatchObject({ status: 400 });
+    const forged = { ...descriptor, frameCount: 4 };
+    const settings = { ...settingsFor(projectId), schemaVersion: "authoring-project-settings/v2" as const,
+      wallOfTextCountdown: forged };
+    await expect(service.putSettings(projectId, owner, { expectedSettingsRevision: 0, clientMutationId: randomUUID(), settings }))
+      .rejects.toMatchObject({ status: 400 });
+    await expect(service.patchSetting(projectId, owner, patch(0, "wallOfTextCountdown", forged)))
+      .rejects.toMatchObject({ status: 400 });
+    await auth.changeMembership(projectId, owner, editor.principalId, "producer");
+    await expect(service.patchSetting(projectId, editor, patch(0, "wallOfTextCountdown", descriptor)))
+      .rejects.toMatchObject({ status: 400 });
+    const select = patch(0, "wallOfTextCountdown", descriptor);
+    const receipt = await service.patchSetting(projectId, owner, select);
+    expect(receipt.value).toEqual(descriptor);
+    expect((await service.getSettings(projectId, owner)).effective.wallOfTextCountdown).toEqual(descriptor);
+    verify.mockClear();
+    await withoutStore.patchSetting(projectId, owner, patch(0, "hideEncodedBars", true));
+    expect(verify).not.toHaveBeenCalled();
+    const thumbnail = { ...descriptor, thumbnailFrame: 2 };
+    await service.patchSetting(projectId, editor, patch(2, "wallOfTextCountdown", thumbnail));
+    expect(verify).toHaveBeenLastCalledWith(projectId, undefined, thumbnail);
+    await expect(service.patchSetting(projectId, owner, patch(1, "wallOfTextCountdown", replacement)))
+      .rejects.toMatchObject({ code: "setting_conflict" });
+    const current = (await service.getSettings(projectId, owner)).settings!;
+    await service.putSettings(projectId, owner, { expectedSettingsRevision: 3, clientMutationId: randomUUID(),
+      settings: { ...current, wallOfTextCountdown: replacement } });
+    expect((await service.getSettings(projectId, owner)).effective.wallOfTextCountdown).toEqual(replacement);
+    expect(await service.patchSetting(projectId, owner, select)).toEqual({ ...receipt, duplicateDelivery: true });
+    await auth.changeMembership(projectId, owner, editor.principalId, "viewer");
+    await expect(service.patchSetting(projectId, editor, patch(4, "wallOfTextCountdown", null)))
+      .rejects.toMatchObject({ status: 403 });
+    await service.patchSetting(projectId, owner, patch(4, "wallOfTextCountdown", null));
+    expect((await service.getSettings(projectId, owner)).effective.wallOfTextCountdown).toBeNull();
+    const history = await db.query<{ settings_json: string }>(
+      "SELECT settings_json FROM stt_settings_revisions WHERE project_id=$1 AND settings_revision=1", [projectId]);
+    expect(JSON.parse(history.rows[0]!.settings_json)).toMatchObject({ wallOfTextCountdown: descriptor });
   });
 });

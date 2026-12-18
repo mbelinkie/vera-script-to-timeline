@@ -1,0 +1,34 @@
+import type { ScriptDocumentV2, YouTubePresentationV2 } from "@vera/contracts/v2";
+import type { YouTubePresentationResolutionV2, YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
+import type { YouTubePresentationProjection } from "../../src/youtube-presentation-projection.js";
+import type { YouTubeViewportSelection } from "./youtube-viewport.js";
+import type { TimelineSelection } from "./youtube-timeline-model.js";
+
+type Head = { document: ScriptDocumentV2; revision: number; digest: string };
+type Card = { rowId: string; payloadId: string; placementId: string; kind: string };
+export type EditorSelection = { kind: "camera"; id: string } | { kind: "highlight"; id: string; boxId: string };
+type ReadBody = { timelineProjectId: string; expectedRevision: number; expectedDigest: string;
+  expectedRowEditRevision: number; rowId: string; payloadId: string; action: "presentation" };
+export const DEFAULT_INSPECTOR_WIDTH: number;
+export function preferredInspectorWidth(value: unknown): number;
+export function appliedInspectorWidth(preferred: unknown, available: number, minimumCanvas: number, dividerWidth: number): number | null;
+export function placementSummary(saved: YouTubePresentationV2 | null | undefined,
+  resolution: YouTubePresentationResolutionV2 | null | undefined, durationSeconds: number | null):
+  { state: "kept" | "off" | "review"; total: number; duration: string | null } |
+  { state: "active" | "empty"; duration: string | null; frames: { active: number; total: number }; groups: { active: number; total: number } };
+export function selectionFromViewport(hit: YouTubeViewportSelection | null, saved: YouTubePresentationV2 | null): EditorSelection | null;
+export function reconcileSelection(selection: (TimelineSelection & { boxId?: string }) | null,
+  saved: YouTubePresentationV2 | null): EditorSelection | null;
+export function selectionFromTimeline(hit: TimelineSelection | null, previous: EditorSelection | null,
+  saved: YouTubePresentationV2 | null): EditorSelection | null;
+export function viewportSelection(selection: EditorSelection | null, saved: YouTubePresentationV2 | null):
+  { selectedFrameId: string | null; selectedHighlightId: string | null };
+export function presentationReadBody(projectId: string, head: Head, card: Card): ReadBody | null;
+export function matchesPresentationProjection(head: Head, card: Card, projection: YouTubePresentationProjection | null): boolean;
+export function toggleBody(projectId: string, head: Head, card: Card, projection: YouTubePresentationProjection | null,
+  enabled: boolean, clientMutationId: string): Omit<ReadBody, "rowId" | "payloadId" | "action"> &
+  { clientMutationId: string; command: YouTubePresentationCommandV2 } | null;
+
+export function setAuthoredBody(projectId: string, head: Head, card: Card, projection: YouTubePresentationProjection | null,
+  frames: YouTubePresentationV2["frames"], groups: YouTubePresentationV2["groups"], clientMutationId: string):
+  Omit<ReadBody, "rowId" | "payloadId" | "action"> & { clientMutationId: string; command: YouTubePresentationCommandV2 } | null;

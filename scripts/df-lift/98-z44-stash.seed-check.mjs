@@ -4,7 +4,7 @@ import { VIEWPORTS } from "../visual-fidelity.mjs";
 const selector = "#next-side-panel > [data-cmt-stash]";
 const ready = (page, frame) => page.locator(frame + '[data-state="ready"]').waitFor();
 const receipt = page => page.evaluate(async () => (await import("/next/app.js")).currentProject().head);
-const openStash = url => url + "&z11-state=stash";
+const openStash = url => url + "&panel=stash";
 
 const note = locator => locator.evaluate(node => {
   const host = node.localName === "input" && node.hasAttribute("data-done") ? node.closest("[data-sitem]") :
@@ -21,9 +21,11 @@ async function assertInert(root, page) {
   const state = () => root.locator("input").evaluateAll(nodes => nodes.map(input => ({
     disabled: input.disabled, checked: input.checked, value: input.value })));
   const inputs = await state();
+  const triggers = await root.locator("[data-more]").evaluateAll(nodes => nodes.map(node => [node.hasAttribute("data-z44-unwired"), node.getAttribute("aria-expanded")]));
+  assert.ok(triggers.every(([unwired, expanded]) => !unwired && expanded === "false"));
   assert.ok(inputs.length >= 2);
   assert.ok(inputs.every(input => !input.disabled));
-  const controls = await root.locator("button, input").evaluateAll(nodes => nodes.map(node => ({
+  const controls = await root.locator("button[data-z44-unwired], input").evaluateAll(nodes => nodes.map(node => ({
     unwired: node.hasAttribute("data-z44-unwired"), ariaDisabled: node.getAttribute("aria-disabled"),
     tabIndex: node.tabIndex, type: node.getAttribute("type") })));
   assert.ok(controls.length);
@@ -33,7 +35,7 @@ async function assertInert(root, page) {
     assert.equal(control.tabIndex, 0);
   }
   await page.mouse.move(0, 0);
-  for (const control of await root.locator("button, input").all()) assert.equal(await note(control), null, "note hidden at rest");
+  for (const control of await root.locator("button[data-z44-unwired], input").all()) assert.equal(await note(control), null, "note hidden at rest");
   await root.locator("[data-addsec]").hover();
   assert.equal(await note(root.locator("[data-addsec]")), '"Not available yet"');
   await root.locator("[data-hidedone]").hover();
@@ -43,8 +45,8 @@ async function assertInert(root, page) {
   await page.keyboard.press("Tab");
   assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-addnotemenu")), true);
   assert.equal(await note(root.locator("[data-addnotemenu]")), '"Not available yet"');
-  await root.locator("button, input").evaluateAll(nodes => nodes.forEach(node => node.click()));
-  for (const control of await root.locator("button, input").all()) {
+  await root.locator("button[data-z44-unwired], input").evaluateAll(nodes => nodes.forEach(node => node.click()));
+  for (const control of await root.locator("button[data-z44-unwired], input").all()) {
     await control.focus();
     await page.keyboard.press("Enter");
     await page.keyboard.press("Space");
@@ -134,7 +136,7 @@ export default {
         await assertPopulated(next, saved, viewport);
         assert.equal(requests.length, reads, "resize and inert controls make no requests");
       }
-      await next.goto(url + "&z11-state=comments");
+      await next.goto(url + "&panel=comments");
       await ready(next, frame);
       assert.equal(await next.locator(selector).count(), 0);
       assert.ok(requests.every(req => req.method === "GET" && new URL(req.url).origin === origin));

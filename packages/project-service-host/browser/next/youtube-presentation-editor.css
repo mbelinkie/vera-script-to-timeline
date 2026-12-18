@@ -1,0 +1,51 @@
+/* A bounded Authoring workspace; the Z12 sidebar and script scroll stay intact. */
+.yt-editor {
+  position: fixed; z-index: 121; box-sizing: border-box; display: flex; flex-direction: column;
+  gap: 8px; padding: 10px; overflow: hidden;
+  background: #171a20; color: #ececf0; border: 1px solid #41454e;
+  font: 13px/1.4 Inter, system-ui, sans-serif; color-scheme: dark;
+}
+.yt-editor *, .yt-editor *::before, .yt-editor *::after { box-sizing: border-box; }
+.yt-editor [hidden] { display: none !important; }
+.yt-editor__header { display: flex; justify-content: space-between; align-items: center; flex: none; gap: 8px; }
+.yt-editor__identity { min-width: 0; }
+.yt-editor__clip { margin: 2px 0 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #b1b7c1; }
+.yt-editor__title { font-size: 16px; margin: 0; }
+.yt-editor__button {
+  font: inherit; color: inherit; border: 1px solid #555a63; border-radius: 5px;
+  background: #30343c; padding: 5px 12px; cursor: pointer;
+}
+.yt-editor__button:focus-visible, .yt-editor__divider:focus-visible { outline: 2px solid #e4c792; outline-offset: -2px; }
+.yt-editor__upper {
+  --inspector-width: 360px;
+  display: grid; grid-template-columns: minmax(0, 1fr) 8px var(--inspector-width); grid-template-rows: minmax(180px, 1fr);
+  flex: 1 1 0; min-height: 0; min-width: 0; overflow: auto;
+}
+.yt-editor__source { display: flex; flex-direction: column; min-width: 0; min-height: 180px; overflow: hidden; }
+.yt-editor__heading { font-size: 13px; margin: 0 0 8px; font-weight: 650; }
+.yt-editor__viewport { flex: 1 1 0; min-height: 0; min-width: 0; border: 1px solid #41454e; }
+.yt-editor__divider { background: #343942; cursor: col-resize; touch-action: none; }
+.yt-editor__inspector { min-width: 0; min-height: 0; overflow: auto; padding: 8px; background: #22252b; }
+.yt-editor__preview { position: relative; width: 100%; aspect-ratio: 16 / 9; overflow: hidden; background: #101216; }
+.yt-editor__shot { position: absolute; height: auto; max-width: none; max-height: none; display: block; }
+.yt-editor__preview-status { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 8px; }
+.yt-editor__hint { color: #b1b7c1; font-size: 12px; }
+.yt-editor__details { border-top: 1px solid #41454e; padding-top: 10px; overflow-wrap: anywhere; }
+.yt-editor__details p { margin: 0 0 8px; }
+.yt-editor__timeline { flex: none; min-width: 0; }
+.yt-editor__timeline .youtube-timeline__scroll { max-height: min(220px, 30vh); overflow-y: auto; }
+.yt-editor__upper.is-stacked { display: flex; flex-direction: column; gap: 8px; }
+.yt-editor__upper.is-stacked .yt-editor__source { flex: 0 0 280px; }
+.yt-editor__upper.is-stacked .yt-editor__inspector { flex: none; overflow: visible; }
+.yt-editor__upper.is-stacked .yt-editor__divider { display: none; }
+@media (max-height: 520px) {
+  .yt-editor__upper { flex-basis: 0; }
+  .yt-editor__timeline .youtube-timeline__scroll { max-height: 24vh; }
+}
+
+.yt-editor__actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.yt-editor__button:disabled { opacity: .5; cursor: default; }
+
+.yt-editor__timing { display: grid; gap: 6px; margin-bottom: 10px; }
+.yt-editor__fade-label { flex: 1; align-self: center; font-variant-numeric: tabular-nums; }
+.yt-editor__button[aria-disabled="true"] { opacity: .5; cursor: default; }

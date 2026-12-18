@@ -1,5 +1,6 @@
 /* global document, getComputedStyle */
 import assert from "node:assert/strict";
+import { URL, URLSearchParams } from "node:url";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 import { floatingRegionId, stateHook } from "./z70-dark-panel.measure-state.mjs";
 
@@ -77,7 +78,7 @@ export default {
     const regions = inputs.regions.regions.filter(stateHook.matches);
     assert.deepEqual(regions.map(region => region.id), [floatingRegionId]);
     assert.ok(regions.every(region => region.status === "pending" && region.authority === "s17-r10"));
-    return cue;
+    return { cue, fieldsRegion: regions[0] };
   },
   async afterLoad({ next, viewport }) {
     await assertClear(next);
@@ -87,13 +88,13 @@ export default {
     await assertClear(next);
     await assertSideHits(next, viewport);
   },
-  async perViewportStates({ next, url, frame, saved, viewport, size, requests, frames, origin }, cue) {
+  async perViewportStates({ next, url, frame, saved, viewport, size, requests, frames, origin }, { cue, fieldsRegion }) {
     const alternate = viewport === "1280x800" ? "1024x768" : "1280x800";
     try {
       for (const [query, side] of [
         ["float=unknown", "#next-side-panel > [data-fpanel]"],
-        ["z11-state=stash", "#next-side-panel > [data-cmt-stash]"],
-        ["z11-state=comments", "#next-side-panel[data-z45-comments-panel]"],
+        ["panel=stash", "#next-side-panel > [data-cmt-stash]"],
+        ["panel=comments", "#next-side-panel[data-z45-comments-panel]"],
       ]) {
         await next.goto(url + "&" + query);
         await ready(next, frame, saved);
@@ -124,6 +125,31 @@ export default {
       assert.equal(requests.length, before, "music close and resize send no requests");
       assert.equal(frames.length, beforeFrames, "music close and resize read no frames");
       assert.equal(next.url(), musicUrl);
+
+      // Exercise the exact state and selector used for the Z70 fidelity capture.
+      const plan = stateHook.plan(fieldsRegion);
+      await next.goto(url + "&" + new URLSearchParams(plan.query));
+      await ready(next, frame, saved);
+      const fieldsBefore = requests.length, fieldsBeforeFrames = frames.length, fieldsUrl = next.url();
+      await plan.verify({ page: next, viewport });
+      const root = next.locator(fieldsRegion.app.selector);
+      const body = root.locator(':scope > [data-df-family="z72-fields"]');
+      assert.equal(await next.locator(floating).count(), 1);
+      assert.equal(await next.locator(selector).count(), 0);
+      assert.equal(await root.locator("h3").innerText(), "EV24 Lower third · fields");
+      assert.ok(await root.isVisible() && await body.isVisible());
+      for (const label of ["Country", "Year", "Override top line", "Override bottom line"]) {
+        const control = body.locator('[aria-label="' + label + '"]');
+        assert.equal(await control.count(), 1);
+        assert.ok(await control.isVisible() && await control.isDisabled());
+      }
+      assert.deepEqual(await root.locator("input, select, button").evaluateAll(controls =>
+        ({ count: controls.length, disabled: controls.every(control => control.disabled) })),
+      { count: 7, disabled: true });
+      await ready(next, frame, saved);
+      assert.equal(requests.length, fieldsBefore, "fields inspection sends no requests");
+      assert.equal(frames.length, fieldsBeforeFrames, "fields inspection reads no frames");
+      assert.equal(next.url(), fieldsUrl);
     } finally {
       await next.setViewportSize(size);
       await next.goto(url);

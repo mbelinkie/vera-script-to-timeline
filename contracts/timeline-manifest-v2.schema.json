@@ -279,6 +279,9 @@
         "mediaReferenceId": {
           "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId"
         },
+        "selectedPage": {
+          "$ref": "compiler-dependencies-v2.schema.json#/$defs/SelectedPageIdentityV2"
+        },
         "originalHash": {
           "$ref": "#/$defs/ContentHash"
         },
@@ -577,11 +580,13 @@
         "audio"
       ],
       "properties": {
+        "resolveClip": { "$ref": "script-document-v2.schema.json#/$defs/ResolveClipV2" },
         "eventId": {
           "$ref": "compiler-dependencies-v2.schema.json#/$defs/EntityId"
         },
         "kind": {
           "enum": [
+            "resolve_clip",
             "narration",
             "primary_visual",
             "overlay_visual",
@@ -1218,6 +1223,36 @@
             },
             "motionPreset": {
               "const": "none"
+            },
+            "presenterCrop": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "framing",
+                "zoomPercent",
+                "centerX",
+                "centerY"
+              ],
+              "properties": {
+                "framing": {
+                  "enum": ["wide", "tight"]
+                },
+                "zoomPercent": {
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 300
+                },
+                "centerX": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "centerY": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                }
+              }
             }
           }
         }
@@ -1252,7 +1287,30 @@
         "imageMotion": {
           "$ref": "script-document-v2.schema.json#/$defs/ImageMotionV1",
           "description": "Resolved frozen image-motion intent; absent only for historical compiler input without a motion default or override."
+        },
+        "background": {
+          "$ref": "compiler-dependencies-v2.schema.json#/$defs/SolidStillBackgroundV1"
         }
+      },
+      "if": {
+        "type": "object",
+        "properties": {
+          "background": true
+        },
+        "required": [
+          "background"
+        ]
+      },
+      "then": {
+        "type": "object",
+        "properties": {
+          "framingPolicy": {
+            "const": "contain"
+          }
+        },
+        "required": [
+          "framingPolicy"
+        ]
       }
     },
     "SlatePictureTreatmentV2": {

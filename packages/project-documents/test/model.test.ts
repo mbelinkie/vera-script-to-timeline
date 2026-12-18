@@ -3,10 +3,13 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ScriptDocumentV2 } from "@vera/contracts/v2";
+import type { AuthoringProjectSettingsV1, AuthoringProjectSettingsV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
 import { describe, expect, it } from "vitest";
+import { researchId, researchOccurrence } from "../../contracts/test/issue-367-fixture.js";
 
 import {
+  assertFrozenYouTubePresentationsOnPut,
+  youtubePresentationOwnerFingerprint,
   checkedDocument,
   checkedSettings,
   checkedStoredSettings,
@@ -38,6 +41,35 @@ function draft(projectId: string): ScriptDocumentV2 {
 }
 
 describe("project storage typed boundary", () => {
+  it("restores only the exact last saved owner, not a forged or rekeyed historical presentation", async () => {
+    const previous = draft(randomUUID());
+    const historical = structuredClone(previous);
+    const clip: VisualOnlyBlockV2 = researchOccurrence(991100);
+    const hash = "sha256:" + "a".repeat(64);
+    clip.payload.youtubePresentation = { enabled: false, frames: [], groups: [],
+      capture: { captureId: researchId(991001), revisionId: researchId(991002), rasterDigest: hash },
+      template: { projectRevisionId: "revision_" + "a".repeat(24), packageDigest: hash } };
+    historical.activeDraft.blocks.push(clip);
+    const lookup = (id: string) => Promise.resolve(youtubePresentationOwnerFingerprint(historical, id));
+    await expect(assertFrozenYouTubePresentationsOnPut(previous, historical, lookup)).resolves.toBeUndefined();
+    const altered = structuredClone(historical);
+    const row = altered.activeDraft.blocks[0];
+    if (row?.type !== "visual_only") throw new Error("Missing fixture");
+    row.payload.youtubePresentation!.enabled = true;
+    await expect(assertFrozenYouTubePresentationsOnPut(previous, altered, lookup)).rejects.toMatchObject({
+      status: 409, metadata: { operationCode: "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED" },
+    });
+    row.payload.youtubePresentation!.enabled = false;
+    row.payload.payloadId = randomUUID();
+    await expect(assertFrozenYouTubePresentationsOnPut(previous, altered, lookup)).rejects.toMatchObject({
+      status: 409, metadata: { operationCode: "YOUTUBE_PRESENTATION_EVIDENCE_REQUIRED" },
+    });
+    // A genuinely new copy of a current verified presentation remains legal.
+    altered.activeDraft.blocks.unshift(clip);
+    row.id = randomUUID();
+    await expect(assertFrozenYouTubePresentationsOnPut(historical, altered, lookup)).resolves.toBeUndefined();
+  });
+
   it("roundtrips independent names for two placements of one still without touching their source", () => {
     const projectId = randomUUID();
     const input = draft(projectId);
@@ -243,6 +275,13 @@ describe("exact video format and native qualification", () => {
 });
 
 describe("per-setting project settings model", () => {
+  it("keeps the agent and project defaults fixture in parity", () => {
+    const { imageBackground, framingProfile, videoFormat } = PROJECT_SETTINGS_DEFAULTS;
+    expect({ imageBackground, framingProfile, videoFormat }).toEqual(JSON.parse(readFileSync(
+      new URL("../../../tests/data/project-settings-defaults.json", import.meta.url), "utf8",
+    )));
+  });
+
   it("upgrades legacy data immutably without materializing defaults or altering opaque hashes", () => {
     const old = legacySettings();
     const original = structuredClone(old);
@@ -315,7 +354,7 @@ describe("per-setting project settings model", () => {
     expect(() => checkedSettings(valid, doc.projectId, randomUUID())).toThrow();
   });
 
-  it("merges and resets each of exactly eight keys, preserving unrelated settings", () => {
+  it("merges and resets each of exactly ten keys, preserving unrelated settings", () => {
     const old = legacySettings();
     const values = {
       narrationPace: { source: "manual", manualWordsPerMinute: 180 },
@@ -329,6 +368,11 @@ describe("per-setting project settings model", () => {
       visualOnlyStillDurationMs: 5000,
       imageMotionDefault: { mode: "none" },
       hideEncodedBars: false,
+      highlightAppearance: { dimPercent: 0, featherPageUnits: 40 },
+      wallOfTextCountdown: {
+        assetId: randomUUID(), contentHash: old.settingsHash, folderName: "countdown",
+        projectRelativeLocator: "countdowns/sequence", frameCount: 120, width: 3840, height: 2160,
+      },
     };
     expect(PROJECT_SETTING_KEYS).toEqual(Object.keys(values));
     let head: AuthoringProjectSettingsV1 | AuthoringProjectSettingsV2 = old;
@@ -360,6 +404,42 @@ describe("per-setting project settings model", () => {
     const first = mergedSettings(null, old.projectId, old.id, 1, "hideEncodedBars", false);
     expect(first.settings).toMatchObject({ id: old.id, projectId: old.projectId, version: 1, hideEncodedBars: false });
     expect(sameSettingValue(null, first.settings, "hideEncodedBars")).toBe(false);
+  });
+
+  it("keeps legacy countdown unset and validates thumbnail bounds and exact project shape on read and write", () => {
+    const old = legacySettings();
+    const originalJson = JSON.stringify(old);
+    expect(checkedStoredSettings(old, old.projectId).settingsJson).toBe(originalJson);
+    expect(settingValue(old, "wallOfTextCountdown")).toBeNull();
+    expect(effectiveSettings(old).wallOfTextCountdown).toBeNull();
+    expect(upgradeSettingsV1(old)).not.toHaveProperty("wallOfTextCountdown");
+    const countdown = {
+      assetId: randomUUID(), contentHash: old.settingsHash, folderName: "countdown",
+      projectRelativeLocator: "countdowns/sequence", frameCount: 120, width: 3840, height: 2160,
+    };
+    const saved = mergedSettings(old, old.projectId, old.id, 8, "wallOfTextCountdown", countdown).settings;
+    expect(saved.wallOfTextCountdown).toEqual(countdown);
+    expect(effectiveSettings(saved).wallOfTextCountdown).toEqual(countdown);
+    expect(saved.wallOfTextCountdown).not.toHaveProperty("thumbnailFrame");
+    const manual = mergedSettings(saved, old.projectId, old.id, 9, "wallOfTextCountdown", {
+      ...countdown, thumbnailFrame: 120,
+    }).settings;
+    expect(effectiveSettings(manual).wallOfTextCountdown?.thumbnailFrame).toBe(120);
+    for (const invalid of [
+      { ...countdown, thumbnailFrame: 121 },
+      { ...countdown, width: 3841 },
+      { ...countdown, width: 9007199254740991, height: 5066549580791807 },
+    ]) {
+      expect(() => mergedSettings(saved, old.projectId, old.id, 9, "wallOfTextCountdown", invalid)).toThrow();
+      expect(() => checkedStoredSettings({ ...saved, wallOfTextCountdown: invalid }, old.projectId)).toThrow();
+    }
+    const otherFormat = { ...saved, videoFormat: { ...PROJECT_SETTINGS_DEFAULTS.videoFormat, resolution: "3840x2160" } };
+    expect(checkedStoredSettings(otherFormat, old.projectId).settings).toEqual(otherFormat);
+    expect(() => checkedSettings(otherFormat, old.projectId)).toThrow("Video format is not qualified.");
+    const reset = mergedSettings(manual, old.projectId, old.id, 10, "wallOfTextCountdown", null).settings;
+    expect(reset).not.toHaveProperty("wallOfTextCountdown");
+    expect(effectiveSettings(reset).wallOfTextCountdown).toBeNull();
+    expect(JSON.stringify(old)).toBe(originalJson);
   });
 
   it("treats the presenter still and its crop as one exact stored setting and clears stale crops", () => {

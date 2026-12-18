@@ -5,6 +5,62 @@ import { URL } from "node:url";
 
 const directory = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
 const states = ["narrated", "viewer-narrated", "wordless-comment", "viewer-wordless-comment", "wordless", "viewer-wordless"];
+test("r36 clamps narrated headlines only, in both lifted role variants", async () => {
+  const css = await readFile(new URL("z31-footage.css", directory), "utf8");
+  // The locked r36 excerptStyle clamps narrated titles, but not visual-only
+  // transcripts. The generated lift records flow-root, not the clamp.
+  const rule = /#z20-script \[data-z31-footage\]\[data-df-lift="z31-footage-narrated"\] \[data-df-node="0\.1\.1\.0"\],\s*#z20-script \[data-z31-footage\]\[data-df-lift="z31-footage-viewer-narrated"\] \[data-df-node="0\.1\.1\.0"\]\s*\{([^}]+)\}/u.exec(css);
+  assert.ok(rule, "clamp is scoped to the two narrated templates");
+  assert.deepEqual(rule[1].trim().split(/;\s*/u).filter(Boolean), [
+    "display: -webkit-box", "-webkit-box-orient: vertical", "-webkit-line-clamp: 2", "line-clamp: 2",
+  ]);
+  for (const state of states) {
+    const { variants } = await import(new URL("z31-footage-" + state + ".generated.js", directory));
+    for (const { tree, slots } of Object.values(variants)) {
+      assert.equal(tree.children[1].children[1].children[0].tag, "span");
+      assert.ok(slots.some(slot => slot.key === "0.1.1.0.0.0:text"));
+    }
+  }
+});
+test("standalone footage row tint follows hover and card focus without changing geometry", async () => {
+  const css = await readFile(new URL("z31-footage.css", directory), "utf8");
+  const owner = '#z20-script [data-rowband]';
+  const card = '> [data-z20-mount="right"] > [data-z31-footage][data-z31-kind="visual_only"]';
+  const expected = [
+    owner + ':hover:has(' + card + ')',
+    owner + ':has(' + card + ':focus)',
+  ];
+  const rule = css.split('}').find(block => block.includes('background-color: #fdfdfc;'));
+  assert.ok(rule);
+  const [selectors, declarations] = rule.replace(/\/\*[\s\S]*?\*\//gu, '').split('{');
+  assert.deepEqual(selectors.trim().split(/,\s*/u), expected);
+  assert.equal(declarations.trim(), 'background-color: #fdfdfc;');
+});
+test("both viewport lifts expose the row backing at standalone card corners and bottom", async () => {
+  const rowCss = await readFile(new URL("z20-row.generated.css", directory), "utf8");
+  const cardCss = await readFile(new URL("z31-footage-base.generated.css", directory), "utf8");
+  const declarations = (css, selector) => {
+    const start = css.indexOf(selector + " {");
+    assert.notEqual(start, -1, selector);
+    const block = css.slice(start + selector.length + 2).split("}")[0];
+    return new Map(block.trim().split(/;\s*/u).filter(Boolean).map(line => line.split(": ")));
+  };
+  for (const size of ["1280x800", "1024x768"]) {
+    const row = `[data-df-lift="z20-row"][data-df-variant="${size}"][data-df-node="0"]`;
+    const backing = declarations(rowCss, row);
+    const cell = declarations(rowCss, row + ' > [data-df-node="0.1"]');
+    assert.equal(backing.get("background-color"), "rgba(0, 0, 0, 0)", size);
+    assert.equal(cell.get("background-color"), "rgba(0, 0, 0, 0)", size);
+    assert.equal(cell.get("background-image"), "none", size);
+    assert.equal(cell.get("border-bottom-width"), "0px", size);
+    const card = declarations(cardCss, `[data-df-family="z31-footage"][data-df-variant="${size}"][data-df-node="0"]`);
+    for (const corner of ["top-left", "top-right", "bottom-left", "bottom-right"]) {
+      assert.equal(card.get(`border-${corner}-radius`), "8px", size);
+    }
+    assert.equal(card.get("border-bottom-width"), "1px", size);
+    assert.equal(card.get("background-clip"), "border-box", size);
+  }
+});
 for (const state of states) {
   test("Z31 whole-card lift " + state, async () => {
     const m = await import(new URL("z31-footage-" + state + ".generated.js", directory));

@@ -1,3 +1,4 @@
+import { isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -24,6 +25,8 @@ export interface BrowserAccountPort {
 export interface AccountMode {
   identity: SuiteIdentityPort;
   sessions?: BrowserAccountPort;
+  /** Isolated snapshot gateways have no shared Script room. */
+  scriptPresence?: boolean;
 }
 function reply(status: number, body: unknown): Response {
   return Response.json(body, { status, headers: {
@@ -155,6 +158,25 @@ export function createAccountAuthoringHandler(
   const assets = createAuthoringHandler(origin, "unused-account-assets", projects);
   const collaboration = mode.sessions && createBrowserCollaboration(origin, mode, auth);
   let collaborationBundle: Promise<string> | undefined;
+  const sameOriginBrowser = (request: Request) => {
+    const suppliedOrigin = request.headers.get("origin");
+    return new URL(request.url).origin === origin &&
+      request.headers.get("sec-fetch-site") === "same-origin" &&
+      request.headers.get("x-vera-authoring") === "1" &&
+      (suppliedOrigin === null || suppliedOrigin === origin) &&
+      (request.method === "GET" || suppliedOrigin === origin);
+  };
+  // Header-only admission to the larger transport budget. Do not replace
+  // the gateway's independent session, CSRF, lease and live-head checks.
+  const canReadLargeBody = async (request: Request) => {
+    if (!sameOriginBrowser(request)) return false;
+    try {
+      const { session } = await verifiedSession(request, origin, mode, auth);
+      return matches(request.headers.get("x-vera-csrf"), session.csrfToken);
+    } catch {
+      return false;
+    }
+  };
   const handle = async (request: Request): Promise<Response | undefined> => {
     const url = new URL(request.url);
     const account = url.pathname === "/authoring/account";
@@ -191,10 +213,7 @@ export function createAccountAuthoringHandler(
     const apiPath = reportsProblem ? PROBLEM_REPORT_API_PATH : "/v1" + url.pathname.slice("/authoring".length);
     const comments = PROJECT_COMMENTS_PATH.test(apiPath);
     const history = isHistoryBrowserRoute(url.pathname.slice("/authoring".length), request.method);
-    if (url.origin !== origin || (url.search && !comments && !history) || request.headers.get("sec-fetch-site") !== "same-origin" ||
-        request.headers.get("x-vera-authoring") !== "1" ||
-        (request.headers.get("origin") !== null && request.headers.get("origin") !== origin) ||
-        (request.method !== "GET" && request.headers.get("origin") !== origin)) {
+    if ((url.search && !comments && !history) || !sameOriginBrowser(request)) {
       return reply(403, { error: "same_origin_required" });
     }
     if ((account && request.method !== "GET") ||
@@ -206,7 +225,8 @@ export function createAccountAuthoringHandler(
       // Sign-in is unauthenticated but still requires exact origin and a custom header.
       if (signIn) return await mode.sessions.signIn(request);
       const { session, principal } = await verifiedSession(request, origin, mode, auth);
-      if (account) return reply(200, { mode: "account", actorId: principal.principalId, csrfToken: session.csrfToken });
+      if (account) return reply(200, { mode: "account", actorId: principal.principalId, csrfToken: session.csrfToken,
+        ...(mode.scriptPresence === false && { scriptPresence: false }) });
       if (!matches(request.headers.get("x-vera-csrf"), session.csrfToken)) {
         return reply(403, { error: "csrf_required" });
       }
@@ -236,7 +256,12 @@ export function createAccountAuthoringHandler(
       if (ticket) return await collaboration?.issue(request, session.sessionId, principal, ticket[1]!);
       if (url.pathname === "/authoring/session") return reply(404, { error: "not_found" });
       let authorizedRequest = request;
-      if (request.method !== "GET" && url.pathname !== "/authoring/projects" &&
+      // A per-setting PATCH is not a script edit. The downstream transaction
+      // checks manage_settings (including replays); never grant a document lease here.
+      const settingsPatch = request.method === "PATCH" &&
+        /^\/authoring\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/settings$/u.test(url.pathname);
+      const countdownRoute = isCountdownBrowserRoute(url.pathname.slice("/authoring".length), request.method);
+      if (request.method !== "GET" && !settingsPatch && !countdownRoute && url.pathname !== "/authoring/projects" &&
           !/\/(?:members(?:\/[^/]+)?|write-session)$/u.test(url.pathname) &&
           !/\/(?:projection|visual-preview|prompter-export)$/u.test(url.pathname)) {
         const body = await request.clone().json().catch(() => null) as {
@@ -280,5 +305,5 @@ export function createAccountAuthoringHandler(
     }
     return response;
   };
-  return { handle: handleNoStore, browserUpgrade: collaboration?.upgrade };
+  return { handle: handleNoStore, browserUpgrade: collaboration?.upgrade, canReadLargeBody };
 }

@@ -1,7 +1,7 @@
 // Read-only capture of locked references, using the gate's renderer and clock.
 /* global document, getComputedStyle */
 import { styling } from "./normalize.mjs";
-import { loadFidelityInputs, verifyReferences, stageDesign, designSideOf, validateStateBook, VIEWPORTS, REPOSITORY_ROOT } from "../visual-fidelity.mjs";
+import { loadFidelityInputs, verifyReferences, stageDesign, designSideOf, validateStateBook, validateRegionPointerStep, VIEWPORTS, REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 
 export function resolveInput({ references, states }, { design: requested, entry = "default", state = "default", setup }) {
   const matches = references.designs.filter((d) => d.id === requested || Object.values(d.entries ?? {}).includes(requested));
@@ -24,9 +24,12 @@ export function resolveInput({ references, states }, { design: requested, entry 
   if (setup !== undefined) {
     const base = states.states.find((candidate) => candidate.id === state);
     if (!base || !Array.isArray(setup) || !setup.length) throw Error("Extra setup requires a named state and nonempty steps");
-    const extended = { ...base, setup: [...(base.setup ?? []), ...setup] };
+    const pointer = setup.at(-1)?.action === "pointer-preview" ? setup.at(-1) : null;
+    if (pointer) validateRegionPointerStep("lift preview", pointer);
+    const ordinary = pointer ? setup.slice(0, -1) : setup;
+    const extended = { ...base, setup: [...(base.setup ?? []), ...ordinary] };
     validateStateBook({ schemaVersion: 1, states: [extended] }, references);
-    side.setup = extended.setup;
+    side.setup = pointer ? [...extended.setup, pointer] : extended.setup;
   }
   // A design is captured only at the sizes it was designed at (Table: 1280x800).
   const viewports = design.viewports ?? Object.keys(VIEWPORTS);
@@ -139,8 +142,13 @@ export async function capture(options) {
         const opened = await openDesign(browser, server, inputs.references, staged, legacyS03 ? {
           ...side, window: { width: 1600, height: 1000 },
           viewportSetup: { "1024x768": [{ action: "click", target: { role: "button", name: "1024 × 768", nth: 0 } }] },
-        } : side, viewport, options.allRows || options.frame || options.setup ? '[data-frame="1"]' : options.selector);
+        } : side, viewport, options.allRows || options.frame || options.setup ? '[data-frame="1"]' :
+          // A popup the state's own steps open (a tooltip, a panel) only exists after them.
+          side.setup?.length && stateFrame ? stateFrame : options.selector);
         try {
+          // A setup click leaves the pointer on its target; park it so no :hover is recorded,
+          // unless the setup (state book or recipe) hovers on purpose (z32 reselect).
+          if (!(side.setup ?? []).some((step) => ["hover", "pointer-preview"].includes(step.action))) await opened.page.mouse.move(0, 0);
           await pauseClock(opened.page);
           const settled = await settle(opened.page, settleSelector);
           if (!settled.stable) throw Error("Locked design did not settle at " + viewport);

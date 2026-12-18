@@ -1,6 +1,8 @@
+/* global URLSearchParams, EventTarget */
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
+import { styleDocument, tick } from "./region-style-fixture.mjs";
 import { loadRegions } from "./region-index.mjs";
 import { createRegionRuntime } from "../../packages/project-service-host/browser/next/region-runtime.js";
 
@@ -24,7 +26,7 @@ try {
 }
 
 const ids = ["z40-library", "z41-library-footage", "z42-quotes", "z43-library-states",
-  "z44-stash", "z45-comments", "z70-dark-panel", "z72-lower-third"];
+  "z44-stash", "z45-comments", "z62-history", "z70-dark-panel", "z72-lower-third"];
 const owned = ids.map(id => {
   const region = regions.find(region => region.id === id);
   assert.ok(region, id);
@@ -53,9 +55,16 @@ function receipt({ role = "producer", footage = "available", status = "healthy",
       blocks[0].overlayEvents.push(second);
     }
   }
+  const researchProjectId = "00000000-0000-4000-8000-000000000010";
+  const cards = counts.map((scriptCount,index) => {
+    const clipId = "00000000-0000-4000-8000-" + String(index+20).padStart(12,"0");
+    for (let use = 0; use < scriptCount; use++) blocks.push({id:"use-"+index+"-"+use,type:"visual_only",
+      payload:{kind:"visual",pictureKind:"image",researchClip:{researchProjectId,clipId}}});
+    return {projectId:researchProjectId,clipId,scriptCount};
+  });
   return {
     headerContext: { role }, libraryStatus: status,
-    libraryFootage: { status: footage, cards: counts.map((scriptCount, index) => ({ clipId: String(index), scriptCount })) },
+    libraryFootage: { status: footage, cards },
     head: { document: { schemaVersion: "script-document/v2", activeDraft: { blocks },
       stash: stash === "invalid" ? {} : stash === "empty" ? [] : [{ rows: [{ id: "stashed", text: "Saved note" }] }],
       rowAudioSpans: music ? [{ id: "cue", role: "music" }] : [{ id: "ambience", role: "ambience" }],
@@ -69,20 +78,20 @@ const eligible = (query, savedProject) => owned.filter(region =>
 test("real descriptors follow role, side state, authorized catalog and Stash projection", () => {
   for (const [query, saved, expected] of [
     ["", receipt(), library],
-    ["z11-state=unknown", receipt(), library],
-    ["z11-state=role-viewer", receipt(), library],
-    ["z11-state=stash", receipt(), ["z44-stash"]],
-    ["z11-state=stash", receipt({ role: "editor", stash: "empty" }), ["z44-stash"]],
-    ["z11-state=stash", receipt({ stash: "invalid" }), []],
-    ["z11-state=stash&stash-view=script", receipt(), []],
-    ["z11-state=comments", receipt(), ["z45-comments"]],
-    ["z11-state=stash", receipt({ role: "viewer" }), library],
-    ["z11-state=comments", receipt({ role: "viewer" }), library],
+    ["panel=unknown", receipt(), library],
+    ["panel=role-viewer", receipt(), library],
+    ["panel=stash", receipt(), ["z44-stash"]],
+    ["panel=stash", receipt({ role: "editor", stash: "empty" }), ["z44-stash"]],
+    ["panel=stash", receipt({ stash: "invalid" }), []],
+    ["panel=stash&stash-view=script", receipt(), []],
+    ["panel=comments", receipt(), ["z45-comments"]],
+    ["panel=stash", receipt({ role: "viewer" }), library],
+    ["panel=comments", receipt({ role: "viewer" }), ["z45-comments"]],
     ["", receipt({ status: "empty", counts: [] }), [...library, "z43-library-states"]],
     ["", receipt({ status: "media", footage: "unavailable" }), ["z40-library", "z42-quotes", "z43-library-states"]],
     ["", receipt({ status: "unknown", footage: "unavailable" }), ["z40-library", "z42-quotes"]],
-    ["z11-state=comments", receipt({ status: "empty" }), ["z45-comments"]],
-    ["z11-state=stash", undefined, []],
+    ["panel=comments", receipt({ status: "empty" }), ["z45-comments"]],
+    ["panel=stash", undefined, []],
   ]) assert.deepEqual(eligible(query, saved), expected, query + " " + saved?.headerContext.role);
 });
 
@@ -90,7 +99,7 @@ test("real floating descriptors distinguish shared shell from inline mismatch al
   for (const [query, saved, expected] of [
     ["float=music", receipt(), [...library, "z70-dark-panel"]],
     ["float=music", receipt({ music: false }), library],
-    ["float=history", receipt(), library],
+    ["float=history", receipt(), [...library, "z62-history"]],
     ["float=lower-third", receipt(), [...library, "z70-dark-panel", "z72-lower-third"]],
     ["float=lower-third", receipt({ lowerThird: "absent" }), library],
     ["float=lower-third", receipt({ lowerThird: "multiple" }), library],
@@ -98,37 +107,22 @@ test("real floating descriptors distinguish shared shell from inline mismatch al
     ["float=lower-third", receipt({ lowerThird: "mismatch" }), [...library, "z72-lower-third"]],
     ["", receipt({ lowerThird: "mismatch" }), [...library, "z72-lower-third"]],
     ["float=music", receipt({ lowerThird: "mismatch" }), [...library, "z70-dark-panel", "z72-lower-third"]],
-    ["z11-state=stash&float=music", receipt(), ["z44-stash", "z70-dark-panel"]],
-    ["z11-state=comments&float=lower-third", receipt(), ["z45-comments", "z70-dark-panel", "z72-lower-third"]],
+    ["panel=stash&float=music", receipt(), ["z44-stash", "z70-dark-panel"]],
+    ["panel=comments&float=lower-third", receipt(), ["z45-comments", "z70-dark-panel", "z72-lower-third"]],
   ]) assert.deepEqual(eligible(query, saved), expected, query + " " + saved.headerContext.role);
 });
 
-// Use the actual descriptor registry and runtime, but a minimal link DOM.
-// The fake mount only isolates CSS testing from browser rendering.
+// Use actual descriptors and the aggregate CSSOM, isolating only mounting.
 function fixture(query = "") {
-  const links = [], requests = [], settled = new WeakSet();
-  const insert = (link, index) => { requests.push(link.href.slice(2)); links.splice(index, 0, link); };
-  const params = new URLSearchParams(query);
-  const document = {
-    createElement() {
-      const link = new EventTarget();
-      link.before = next => insert(next, links.indexOf(link));
-      link.after = next => insert(next, links.indexOf(link) + 1);
-      link.remove = () => links.splice(links.indexOf(link), 1);
-      return link;
-    },
-    head: { append: link => insert(link, links.length),
-      querySelector: selector => links.find(link => selector === 'link[href="' + link.href + '"]') },
-  };
+  const document = styleDocument(), params = new URLSearchParams(query);
   const runtime = createRegionRuntime({ document, params, compact: new EventTarget() },
     owned.map(region => ({ ...region, mount() {} })));
   runtime.prepare();
-  const paths = () => links.map(link => link.href.slice(2));
+  const paths = () => (document.css ?? "").split("\n").filter(Boolean).map(rule => rule.slice(1,-3));
+  const requests = document.requests;
   const settle = async promise => {
-    for (const link of links) if (!settled.has(link)) {
-      settled.add(link);
-      link.dispatchEvent(new Event("load"));
-    }
+    await tick();
+    for (const file of [...document.pending.keys()]) document.finish(file,{css:"."+file+" {}"});
     await promise;
   };
   const load = async saved => {
@@ -140,27 +134,28 @@ function fixture(query = "") {
   return { params, paths, requests, load };
 }
 const controls = ["quotes", "footage", "default"].map(name => "z40-library-controls-" + name + ".generated.css");
-const footage = ["used-multiple-default", "used-single-plain-default", "unlabeled-plain-default"].map(name => "z41-footage-" + name + ".generated.css");
-const quotes = ["used", "unavailable"].map(name => "z42-quote-article-" + name + ".generated.css");
+const footage = ["used-multiple-default", "used-single-default", "unused-default"].map(name => "z41-footage-" + name + ".generated.css");
+const quotes = ["interview","book-unavailable","book","article-shared-used","article-used","article-unavailable","article-shared","article"].map(name => "z42-quote-" + name + ".generated.css");
 const libraryFiles = [
   "z40-library-shell.generated.css", "z40-library-header.generated.css", "z40-library-controls-base.generated.css",
   ...controls, "z40-library-quotes-list.generated.css", "z40-library-footage-list.generated.css", "z40-library.css",
-  "z41-footage-base.generated.css", ...footage, "z42-quote-base.generated.css", ...quotes,
+  "z41-footage-base.generated.css", ...footage, "z41-library.css", "z42-quote-base.generated.css", ...quotes, "z42-quotes.css",
 ];
 const stashBase = "z44-stash-base.generated.css", stashEmpty = "z44-stash-empty.generated.css",
   stashPopulated = "z44-stash-populated.generated.css", stashHand = "z44-stash.css";
 const commentsFiles = ["z45-comments-header.generated.css", "z45-comments-list.generated.css", "z45-comments.css"];
+const historyFiles = ["z62-history.generated.css","z62-checkpoint-label.generated.css","z62-checkpoint-controls.generated.css","z62-history.css"];
 const floatFiles = ["z70-floating-shell.generated.css", "z70-side-shell.generated.css", "z70-side-header.generated.css", "z70-dark-panel.css"];
 const lowerFiles = ["z72-fields-base.generated.css", "z72-template-missing.generated.css"];
 
-test("cold CSS link and family delta sets match visible real owners", async () => {
+test("cold CSS sources and family delta sets match visible real owners", async () => {
   for (const [query, saved, expected] of [
     ["", receipt(), libraryFiles],
-    ["z11-state=stash", receipt(), [stashBase, stashPopulated, stashHand]],
-    ["z11-state=stash", receipt({ stash: "empty" }), [stashBase, stashEmpty, stashHand]],
-    ["z11-state=comments", receipt(), commentsFiles],
+    ["panel=stash", receipt(), [stashBase, stashPopulated, stashHand]],
+    ["panel=stash", receipt({ stash: "empty" }), [stashBase, stashEmpty, stashHand]],
+    ["panel=comments", receipt(), commentsFiles],
     ["float=music", receipt(), [...libraryFiles, ...floatFiles]],
-    ["float=history", receipt(), libraryFiles],
+    ["float=history", receipt(), [...libraryFiles, ...historyFiles]],
     ["float=lower-third", receipt(), [...libraryFiles, ...floatFiles, ...lowerFiles]],
     ["float=lower-third", receipt({ lowerThird: "mismatch" }), [...libraryFiles, ...lowerFiles]],
     ["", receipt({ counts: [], status: "empty" }), [...libraryFiles.filter(file => !footage.includes(file)), "z43-empty.generated.css", "z43-media.generated.css"]],
@@ -174,12 +169,12 @@ test("cold CSS link and family delta sets match visible real owners", async () =
 });
 
 test("real descriptor remounts add missing bases and deltas once in cascade order", async () => {
-  const f = fixture("z11-state=stash");
+  const f = fixture("panel=stash");
   await f.load(receipt({ stash: "empty" }));
   await f.load(receipt());
-  f.params.set("z11-state", "default");
+  f.params.set("panel", "default");
   await f.load(receipt());
-  f.params.set("z11-state", "comments");
+  f.params.set("panel", "comments");
   f.params.set("float", "lower-third");
   await f.load(receipt());
   const expected = [...libraryFiles, stashBase, stashPopulated, stashEmpty, stashHand,
@@ -189,5 +184,5 @@ test("real descriptor remounts add missing bases and deltas once in cascade orde
   await f.load(receipt());
   assert.deepEqual(f.requests, prior);
   assert.deepEqual(f.paths(), expected);
-  assert.equal(new Set(prior).size, expected.length);
+  assert.equal(new Set(prior.map(request => request.file)).size, expected.length);
 });

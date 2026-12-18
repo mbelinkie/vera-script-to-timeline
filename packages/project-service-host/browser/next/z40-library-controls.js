@@ -168,7 +168,10 @@ export function renderLibraryHeader(document, viewport, template) {
   text(values, close, "✕");
   text(values, one(children(root).filter(node => node.tag === "span"), "title"), "Library");
   const element = template.instantiate(document, viewport, values);
-  unwire(element.querySelector("button"));
+  const button = element.querySelector("button");
+  button.removeAttribute("data-cmt-side-close");
+  button.setAttribute("data-z40-side-close", "1");
+  unwire(button);
   return element;
 }
 

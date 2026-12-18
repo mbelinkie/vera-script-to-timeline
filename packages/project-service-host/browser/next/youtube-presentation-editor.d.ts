@@ -1,0 +1,70 @@
+import type { YouTubePresentationProjection } from "../../src/youtube-presentation-projection.js";
+import type { YouTubePresentationV2 } from "@vera/contracts/v2";
+import type { PresentationWordRef } from "@vera/contracts/research-presentation-timing";
+import type { YouTubeViewportProps, YouTubeViewportCallbacks, YouTubeViewportEditIntent } from "./youtube-viewport.js";
+import type { YoutubeTimelineCallbacks } from "./youtube-timeline.js";
+import type { TimelineKind, TimelineState } from "./youtube-timeline-model.js";
+import type { HighlightTimingAction } from "./youtube-highlight-editor-model.js";
+import type { EditorSelection } from "./youtube-presentation-model.js";
+
+type Anchor = { ref: PresentationWordRef; text: string; ordinal: number };
+type Pending = { kind: TimelineKind; anchor: Anchor };
+type DraftPending = Pending | { kind: "highlight"; draw: { kind: "existing"; id: string }; anchor?: undefined };
+type Direction = "undo" | "redo";
+type RefreshResult = { ok: true; projection: YouTubePresentationProjection } | { ok: false; message?: string };
+type Editing = {
+  commit?: (before: YouTubePresentationProjection, frames: YouTubePresentationV2["frames"], groups: YouTubePresentationV2["groups"], label: string) => Promise<RefreshResult>;
+  history?: (before: YouTubePresentationProjection, direction: Direction) => Promise<RefreshResult>;
+  historyAvailable?: (direction: Direction) => boolean;
+};
+/** Ephemeral intent only. The downstream writer must verify identity/anchors
+ * at the acknowledged saved head and use the trusted presentation command. */
+export type PresentationEditorIntent = { identity: YouTubePresentationProjection["identity"] } & (
+  { type: "add" | "cancel-add" } & Pending |
+  { type: "geometry"; selection: EditorSelection; sample: YouTubeViewportEditIntent }
+);
+type Snapshot = {
+  selection: EditorSelection | null;
+  item: YouTubePresentationV2["frames"][number] | YouTubePresentationV2["groups"][number] | null;
+  pending: DraftPending | null;
+  busy: boolean;
+  locked: boolean;
+  message: string;
+  canUndo: boolean;
+  canRedo: boolean;
+  preferredWidth: number;
+  selectedLabel: { label: string; status: string } | null | undefined;
+  viewport: YouTubeViewportProps;
+  timeline: TimelineState | null;
+};
+export function createPresentationEditorController(args: {
+  projection: YouTubePresentationProjection;
+  current: () => boolean;
+  publish: (snapshot: Snapshot) => void;
+  intent: (intent: PresentationEditorIntent) => void;
+  close: () => void;
+  preferred?: number;
+  newId?: () => string;
+} & Editing): {
+  snapshot(): Snapshot;
+  capture(src: string | null): void;
+  viewportCallbacks: Required<YouTubeViewportCallbacks>;
+  timelineCallbacks: YoutubeTimelineCallbacks;
+  timingEdit(groupId: string, action: HighlightTimingAction): void;
+  addBox(): void;
+  remove(boxOnly: boolean): void;
+  history(direction: Direction): void;
+  hasDraft(): boolean;
+  cancel(): void;
+  resize(available: number): number | null;
+  setWidth(value: unknown): number;
+  done(): void;
+  dispose(): void;
+};
+export function mountYouTubePresentationEditor(args: {
+  frame: HTMLElement;
+  card: { title: string };
+  projection: YouTubePresentationProjection;
+  current: () => boolean;
+  onDone: () => void;
+} & Editing): () => void;

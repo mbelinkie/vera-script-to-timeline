@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
+import { URL } from "node:url";
 
 const next = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
 const elements = tree => tree.tag ? [tree, ...(tree.children ?? []).flatMap(elements)] : [];
@@ -29,7 +30,10 @@ test("Z30 whole-card lifts preserve full camera controls and read-only viewer to
       const buttons = nodes.filter(node => node.tag === "button");
       if (state.startsWith("viewer-")) {
         assert.equal(buttons.length, 0, label + " viewer has no editing buttons");
-        assert.ok(nodes.some(node => Object.hasOwn(node.attrs, "data-r32framing")), label + " static framing");
+        assert.equal(nodes.filter(node => Object.hasOwn(node.attrs, "data-r32framing")).length, 1, label + " static framing");
+        assert.deepEqual([tree.attrs.role, tree.attrs.tabindex, tree.attrs["aria-expanded"]], ["button", "0", "false"], label);
+        assert.ok(nodes.slice(1).every(node => !["data-frame", "data-vmore", "tabindex", "contenteditable"].some(attr =>
+          Object.hasOwn(node.attrs, attr)) && !["button", "link", "menuitem"].includes(node.attrs.role)), label + " no descendant editing controls");
       } else {
         assert.equal(buttons.length, 3, label + " overflow and both framing controls");
         const frames = buttons.filter(node => Object.hasOwn(node.attrs, "data-frame"));

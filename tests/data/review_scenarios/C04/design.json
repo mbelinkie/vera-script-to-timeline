@@ -1,0 +1,1 @@
+{"inbound":{"blocked":false,"blockedReason":null,"choices":["Accept Resolve","Keep current script","Defer"],"rows":["r4b"],"state":"resolve_changed"},"outbound":{"blockedReason":null,"disposition":"selected","rows":["r4b"]},"story":"Visual-only row added"}

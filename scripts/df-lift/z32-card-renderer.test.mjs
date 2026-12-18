@@ -4,6 +4,8 @@ import { z32CardData } from "../../packages/project-service-host/browser/next/z3
 import { createZ32Card, z32Bindings, z32Template } from "../../packages/project-service-host/browser/next/z32-card-renderer.js";
 
 const baseURI = "http://localhost:4312/next/";
+// Non-enumerable, so a root still serializes.
+const adopt = (node, parent) => Object.defineProperty(node, "parent", { value: parent, configurable: true });
 const mockDocument = {
   baseURI,
   createTextNode: text => ({ text }),
@@ -13,7 +15,12 @@ const mockDocument = {
     setAttribute(key, value) { this.attrs[key] = value; },
     removeAttribute(key) { delete this.attrs[key]; },
     addEventListener() {},
-    append(child) { this.children.push(child); },
+    append(child) { adopt(child, this); this.children.push(child); },
+    replaceWith(node) {
+      adopt(node, this.parent);
+      this.parent.children.splice(this.parent.children.indexOf(this), 1, node);
+    },
+    remove() { this.parent.children.splice(this.parent.children.indexOf(this), 1); },
     querySelector(selector) {
       return elements(this).find(node => selector === '[data-df-node="' + node.attrs["data-df-node"] + '"]') ?? null;
     },
@@ -180,4 +187,26 @@ test("no active URLs or dynamic styling, including safe-but-unresolved same-orig
   const [media] = slots.splice(mediaIndex, 1);
   try { assert.throws(() => z32Bindings(card(picked), template, "1280x800"), /media slot mismatch/); }
   finally { slots.splice(mediaIndex, 0, media); }
+});
+
+test("a Viewer gets no editing control on any card shape; a saved hold and type stay readable", () => {
+  const standalone = extra => card(picked, { placement: "standalone", displayOrdinal: null, rowWords: false, ...extra });
+  const shapes = [card(picked), standalone({ holdSeconds: "2.5" }), standalone(), card(capture), card(pendingCapture),
+    card(placeholder), card(need), card(undefinedPayload)];
+  for (const model of shapes) {
+    for (const role of ["viewer", null]) {
+      for (const size of ["1280x800", "1024x768"]) {
+        const root = createZ32Card(mockDocument, model, size, role);
+        const all = elements(root);
+        const where = model.kind + " " + model.placement;
+        assert.deepEqual(all.filter(n => ["button", "input", "select"].includes(n.tag)).map(n => n.tag), [], where);
+        assert.ok(!all.some(n => (n.attrs["aria-label"] ?? "").startsWith("Visual actions")), where);
+        if (model.kind === "undefined") assert.ok(textOf(root).includes("Visual Undefined"), where);
+        if (model.placement === "standalone") {
+          assert.equal(textOf(root).includes("Hold"), model.holdSeconds !== null, where);
+          if (model.holdSeconds !== null) assert.ok(textOf(root).includes("Hold2.5s"), textOf(root));
+        }
+      }
+    }
+  }
 });

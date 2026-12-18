@@ -1,0 +1,22 @@
+{
+  "imageBackground": {
+    "mode": "black"
+  },
+  "framingProfile": {
+    "wide": {
+      "zoomPercent": 100,
+      "centerX": 0.5,
+      "centerY": 0.5
+    },
+    "tight": {
+      "zoomPercent": 240,
+      "centerX": 0.48,
+      "centerY": 0.27
+    }
+  },
+  "videoFormat": {
+    "frameRate": "23.976",
+    "resolution": "1920x1080",
+    "audioSampleRateHz": 48000
+  }
+}

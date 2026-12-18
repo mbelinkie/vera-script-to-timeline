@@ -247,7 +247,17 @@ def test_matching_frozen_format_preserves_timing_and_hashes(explicit: bool) -> N
     before = copy.deepcopy(deps)
     manifest_before = copy.deepcopy(value)
 
-    assert json.loads(checked_compiler_dependencies(deps, value, {})) == before
+    defaults = json.loads(
+        (Path(__file__).parent / "data/project-settings-defaults.json").read_text()
+    )
+    expected = copy.deepcopy(before)
+    expected["authoringDefaults"].update(
+        imageBackground=defaults["imageBackground"],
+        presenterFraming=defaults["framingProfile"],
+    )
+    # The only permitted projection changes are the frozen background and
+    # framing defaults. Timing, identity, hashes and original inputs stay exact.
+    assert json.loads(checked_compiler_dependencies(deps, value, {})) == expected
     assert deps == before
     assert value == manifest_before
 

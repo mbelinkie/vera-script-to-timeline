@@ -71,4 +71,5 @@ class AuthoringProjectSettingsV1(TypedDict):
     presenterStill: NotRequired[PresenterStillReference]
     visualOnlyStillDurationMs: NotRequired[PositiveSafeInteger]
     imageMotionDefault: NotRequired[ImageMotionV1]
+    quoteTemplateProjectRevisionId: NotRequired[str]
     hideEncodedBars: NotRequired[bool]

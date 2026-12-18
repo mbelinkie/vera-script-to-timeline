@@ -1,4 +1,4 @@
-/* global document */
+/* global document, URL */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
@@ -9,11 +9,11 @@ import { enrolledContext, withSeed } from "./measure-seed.mjs";
 const ready = '#next-frame[data-state="ready"]';
 const states = [
   ["default", {}, [40, 41, 42], [43, 44, 45, 62, 70, 72], "#next-side-panel > [data-fpanel]"],
-  ["stash", {"z11-state": "stash"}, [44], [40, 41, 42, 43, 45, 62, 70, 72], "#next-side-panel > [data-cmt-stash]"],
-  ["comments", {"z11-state": "comments"}, [45], [40, 41, 42, 43, 44, 62, 70, 72], "[data-z45-comments-panel]"],
+  ["stash", {panel: "stash"}, [44], [40, 41, 42, 43, 45, 62, 70, 72], "#next-side-panel > [data-cmt-stash]"],
+  ["comments", {panel: "comments"}, [45], [40, 41, 42, 43, 44, 62, 70, 72], "[data-z45-comments-panel]"],
   ["music", {float: "music"}, [40, 41, 42, 70], [43, 44, 45, 62, 72], "[data-z70-dark-panel]"],
   ["lower-third", {float: "lower-third"}, [40, 41, 42, 70, 72], [43, 44, 45, 62], "[data-z72-panel]"],
-  ["history", {float: "history"}, [40, 41, 42], [43, 44, 45, 62, 70, 72], "#next-side-panel > [data-fpanel]"],
+  ["history", {float: "history"}, [40, 41, 42, 62], [43, 44, 45, 70, 72], "[data-z62-history]"],
 ];
 
 function address(origin, projectId, query = {}) {
@@ -25,8 +25,8 @@ function address(origin, projectId, query = {}) {
 
 function observe(next, origin) {
   const requests = [], failures = [], bodies = [];
-  const localStyle = request => request.resourceType() === "stylesheet" &&
-    new URL(request.url()).origin === origin && new URL(request.url()).pathname.startsWith("/next/");
+  const localStyle = request => ["stylesheet", "fetch"].includes(request.resourceType()) &&
+    new URL(request.url()).origin === origin && new URL(request.url()).pathname.startsWith("/next/") && new URL(request.url()).pathname.endsWith(".css");
   next.on("request", request => {
     if (localStyle(request)) requests.push(new URL(request.url()).pathname);
   });
@@ -48,10 +48,13 @@ async function receipt(next, saved) {
   assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
 }
 
-async function links(next) {
-  return next.locator('head link[rel="stylesheet"]').evaluateAll(nodes =>
-    nodes.map(node => ({path: new URL(node.href).pathname, loaded: Boolean(node.sheet)}))
-      .filter(node => node.path.startsWith("/next/")));
+async function sheets(next) {
+  return next.evaluate(() => ({
+    links: [...document.querySelectorAll('head link[rel="stylesheet"]')].map(node => ({
+      path: new URL(node.href).pathname, loaded: Boolean(node.sheet)
+    })).filter(node => node.path.startsWith("/next/")),
+    aggregate: document.adoptedStyleSheets.map(sheet => [...sheet.cssRules].map(rule => rule.cssText).join("\n")),
+  }));
 }
 
 test("cold region CSS requests, readiness, filter and resize", { timeout: 300_000 }, async () => {
@@ -69,22 +72,22 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
             await receipt(next, saved);
             await next.locator(root).waitFor();
             await next.evaluate(() => document.fonts.ready.then(() => true));
-            const sheets = await links(next);
+            const installed = await sheets(next);
             const responses = await Promise.all(traffic.bodies);
             assert.deepEqual(traffic.failures, []);
             assert.equal(new Set(traffic.requests).size, traffic.requests.length, "no duplicate requests");
-            assert.ok(sheets.every(sheet => sheet.loaded), "ready waits for every stylesheet");
+            assert.ok(installed.links.every(sheet => sheet.loaded) && installed.aggregate.length === 1 && installed.aggregate[0].length > 0, "ready waits for every stylesheet");
             assert.ok(responses.every(response => response.status === 200 && response.bytes > 0));
-            assert.deepEqual(sheets.map(sheet => sheet.path).sort(), [...traffic.requests].sort());
+            assert.ok(installed.links.every(sheet => traffic.requests.includes(sheet.path)));
             assert.deepEqual(responses.map(response => response.path).sort(), [...traffic.requests].sort());
             for (const id of required) assert.ok(traffic.requests.some(file => file.startsWith("/next/z" + id + "-")), name + " requires Z" + id);
             for (const id of forbidden) assert.ok(!traffic.requests.some(file => file.startsWith("/next/z" + id + "-")), name + " excludes Z" + id);
             console.log(JSON.stringify({name, size, responses, total: responses.reduce((sum, entry) => sum + entry.bytes, 0)}));
             const count = traffic.requests.length;
             if (name === "default") {
-              // Base Z45 supplies these shared rules even when Library is open.
+              // Library owns these rules; hidden Z45 must not supply them.
               // Removing hidden CSS must not change the Library close affordance.
-              const close = next.locator('#next-side-panel > [data-df-lift="z40-library-header"] [data-cmt-side-close]');
+              const close = next.locator('#next-side-panel > [data-df-lift="z40-library-header"] [data-z40-side-close]');
               await close.hover();
               assert.equal(await close.evaluate(el => el.ownerDocument.defaultView.getComputedStyle(el).backgroundColor),
                 "rgb(241, 242, 244)", "preserve base Library close hover");
@@ -105,7 +108,7 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
             await next.locator('#next-side-panel[data-df-variant="' + (size.width === 1280 ? "1024x768" : "1280x800") + '"]').waitFor();
             await receipt(next, saved);
             assert.equal(traffic.requests.length, count, "resize/filter did not fetch CSS");
-            assert.deepEqual(await links(next), sheets, "resize/filter did not duplicate or reorder CSS");
+            assert.deepEqual(await sheets(next), installed, "resize/filter did not duplicate or reorder CSS");
           } finally { await context.close(); }
         }
       }
@@ -123,7 +126,7 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
             else await route.continue();
           });
           try {
-            await next.goto(address(origin, projectId, {"z11-state": "stash"}), { waitUntil: "domcontentloaded" });
+            await next.goto(address(origin, projectId, {panel: "stash"}), { waitUntil: "domcontentloaded" });
             await Promise.race([seen, next.locator('#next-frame[data-state="ready"], #next-frame[data-state="error"]').waitFor({timeout: 30_000}).then(() => { throw Error("frame settled before required stylesheet was requested"); })]);
             assert.equal(await next.locator("#next-frame").getAttribute("data-state"), "loading");
             assert.equal(await next.locator(ready).count(), 0);
@@ -163,7 +166,7 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
         await next.setViewportSize({width: 1280, height: 800});
         await next.goto(address(origin, copyId, {float: "music"}));
         await receipt(next, original);
-        const sheets = await links(next);
+        const installed = await sheets(next);
         const count = traffic.requests.length;
         const panel = next.locator("[data-z70-dark-panel]");
         await panel.waitFor();
@@ -186,7 +189,7 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
         await next.keyboard.press("Escape");
         await next.waitForFunction(id => [...document.querySelectorAll('[data-prose="' + id + '"] [data-w]')].at(-1)?.textContent === "ahoy", row.id);
         await panel.waitFor();
-        assert.deepEqual(await links(next), sheets);
+        assert.deepEqual(await sheets(next), installed);
         assert.equal(traffic.requests.length, count, "saved remount did not fetch CSS");
         await next.locator("#next-z11-row2 [data-undo]").click();
         await settled(row.text);
@@ -195,7 +198,7 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
         await panel.waitFor();
         const restored = await fixture("/authoring/projects/" + copyId + "/document");
         assert.deepEqual(restored.document, original.document);
-        assert.deepEqual(await links(next), sheets);
+        assert.deepEqual(await sheets(next), installed);
         assert.equal(traffic.requests.length, count, "undo remount did not fetch CSS");
         assert.deepEqual(traffic.failures, []);
         await Promise.all(traffic.bodies);

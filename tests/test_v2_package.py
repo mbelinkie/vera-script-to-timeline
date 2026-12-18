@@ -15,6 +15,7 @@ from typing import Any
 import opentimelineio as otio  # type: ignore[import-untyped]
 import pytest
 from issue177_package_fixture import (
+    PackageCase,
     _append_report_event,
     _refresh_document_closure,
     _stable_id,
@@ -1368,9 +1369,12 @@ def _issue336_case(
         ("scale", 1e-6, "0.000001"),
         ("scale", 1e20, "100000000000000000000"),
         ("scale", 1e21, "1e+21"),
+        ("centerX", 0.55, "0.55"),
+        ("centerY", 1e-7, "1e-7"),
+        ("centerY", 1.0, "1"),
     ],
 )
-def test_issue336_compiler_small_float_hash_matches_js_number_to_string(
+def test_compiler_decimal_hash_matches_js_number_to_string(
     key: str, number: float, js_number: str
 ) -> None:
     canonical = f'{{\n  "{key}": {js_number}\n}}\n'
@@ -3294,3 +3298,121 @@ def _close_test_mapping_hashes(
         binding = bindings_by_requirement[source["preparationRequirementKey"]]
         event["preparationBindingHash"] = _compiler_hash(binding)
         event["sourceTimeMapping"] = copy.deepcopy(binding["timeMapping"])
+
+
+def test_presenter_crop_survives_manifest_and_delivery_projection() -> None:
+    fixture = (
+        Path(__file__).parent
+        / "data/authoring_v2/issue_173/compiler/presenter-still-fallback"
+    )
+    manifest = json.loads(Path(f"{fixture}.manifest.golden.json").read_text())
+    inputs = json.loads(Path(f"{fixture}.input.golden.json").read_text())
+    report = json.loads(Path(f"{fixture}.report.golden.json").read_text())
+    event = next(e for e in manifest["events"] if e["kind"] == "placeholder")
+    treatment = event["pictureTreatment"]
+    composition = treatment["composition"]
+    crop = {"framing": "tight", "zoomPercent": 240, "centerX": 0.48, "centerY": 0.27}
+    composition["presenterCrop"] = crop
+    v2_package._validate_schema(
+        manifest, "timeline-manifest-v2", "timeline manifest v2"
+    )
+    event_id = event["eventId"]
+    source = manifest["sources"][0]
+    artifacts = {
+        f"event:{event_id}": _InputArtifact(
+            f"event:{event_id}",
+            Path("."),
+            f"Media/Resolved/{event_id}.png",
+            treatment["reference"]["contentHash"],
+            "still",
+        ),
+        f"source:{source['id']}": _InputArtifact(
+            f"source:{source['id']}",
+            Path("."),
+            f"Media/Narration/{source['id']}.wav",
+            source["narrationAudio"]["audioHash"],
+            "audio",
+        ),
+    }
+    view = _delivery_view(
+        manifest,
+        inputs["dependencies"],
+        {},
+        artifacts,
+        document=inputs["document"],
+        report=report,
+    )
+    projected = next(e for e in view["events"] if e["id"] == event_id)
+    assert projected["pictureTreatment"]["composition"]["presenterCrop"] == crop
+    assert projected["v2Event"]["pictureTreatment"] == treatment
+    assert workflow_v2._picture_supported(
+        "placeholder", projected["pictureTreatment"], "still"
+    )
+    assert workflow_v2._native_otio_has_unqualified_plain_stills(view)
+    tampered = copy.deepcopy(view)
+    tampered_event = next(e for e in tampered["events"] if e["id"] == event_id)
+    tampered_event["pictureTreatment"]["composition"]["presenterCrop"]["centerX"] = 0.1
+    with pytest.raises(
+        V2PackageError, match="differs from the exact v2 manifest projection"
+    ):
+        v2_package._validate_delivery_view(
+            manifest,
+            inputs["dependencies"],
+            tampered,
+            {},
+            artifacts,
+            document=inputs["document"],
+            report=report,
+        )
+    composition["presenterCrop"] = {**crop, "zoomPercent": 301}
+    with pytest.raises(V2PackageError):
+        v2_package._validate_schema(
+            manifest, "timeline-manifest-v2", "timeline manifest v2"
+        )
+    assert not workflow_v2._picture_supported("placeholder", treatment, "still")
+
+
+def _trimmed_narration_case(tmp_path: Path, start: int, end: int) -> PackageCase:
+    case = make_package_case(tmp_path, scenario="still-credit")
+    manifest = json.loads(case.manifest_path.read_text())
+    report = json.loads(case.report_path.read_text())
+    event = next(e for e in manifest["events"] if e["kind"] == "narration")
+    event["sourceRange"] = {"startFrame": start, "endFrame": end}
+    event["recordRange"]["endFrame"] = 84
+    result = next(r for r in report["eventResults"] if r["eventId"] == event["eventId"])
+    result["recordRange"] = event["recordRange"]
+    report["manifest"]["contentHash"] = _compiler_hash(manifest)
+    case.manifest_path.write_bytes(canonical_json_bytes(manifest))
+    case.report_path.write_bytes(canonical_json_bytes(report))
+
+    return case
+
+
+@pytest.mark.parametrize(
+    "start,end,message",
+    [
+        (13, 97, "exceeds its verified audio asset"),
+        (12, 95, "duration differs from record"),
+    ],
+)
+def test_invalid_narration_trim_rejected(
+    tmp_path: Path, start: int, end: int, message: str
+) -> None:
+    case = _trimmed_narration_case(tmp_path, start, end)
+    with pytest.raises(V2PackageError, match=message):
+        case.build()
+
+
+def test_narration_head_trim_survives_otio_build(tmp_path: Path) -> None:
+    case = _trimmed_narration_case(tmp_path, 12, 96)
+    built = case.build()
+    root = case.project_root / BUILD_DIRECTORY / built.build_id
+    timeline = otio.adapters.read_from_file(str(root / OTIO_FILENAME))
+    clip = next(
+        c
+        for c in timeline.find_clips()
+        if c.metadata["vera"]["event_kind"] == "narration"
+    )
+    assert clip.source_range.start_time.to_frames() == 12
+    assert clip.source_range.duration.to_frames() == 84
+    verify_v2_package(case.project_root)

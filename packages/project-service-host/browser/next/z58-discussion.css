@@ -1,0 +1,170 @@
+/* DF-58 (#1165): the comment discussion, from S03 r29 as carried in r36
+   (S03 Comment Discussion r32.dc.html, imported by r36's `cmVDisc`). */
+
+/* The list gives its place to the open discussion. */
+#next-side-panel [data-z58-hidden] {
+  display: none;
+}
+
+#next-side-panel [data-z58-discussion] [role="alert"] {
+  color: #9c2b24;
+  font: 500 12px/1.4 Inter, sans-serif;
+  max-height: 5.6em;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+/* The lift caught r36's own focus (the composer in Reply typed, Reopen after
+   Resolve); focus is drawn here instead, where the reader's focus is. */
+#next-side-panel [data-z58-discussion] [data-cmt-composer],
+#next-side-panel [data-z58-discussion] button {
+  outline: none;
+}
+
+/* r36's style-hover and style-focus. */
+#next-side-panel [data-z58-discussion] [data-cmt-close]:hover,
+#next-side-panel [data-z58-discussion] [data-cmt-resolve]:hover {
+  background: #f1f2f4;
+}
+#next-side-panel [data-z58-discussion] button:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
+#next-side-panel [data-z58-discussion] [data-cmt-composer]:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 1px;
+}
+
+/* Unavailable actions keep the design affordance and explain on hover/focus. */
+#next-side-panel [data-z58-unwired]:hover,
+#next-side-panel [data-z58-unwired]:focus-visible {
+  position: relative;
+}
+#next-side-panel [data-z58-unwired]::after {
+  content: "Not available yet";
+  display: none;
+  position: absolute;
+  z-index: 90;
+  top: calc(100% + 4px);
+  right: 0;
+  padding: 4px 8px;
+  border: 1px solid #3a4048;
+  border-radius: 6px;
+  background: #101318;
+  color: #e7e4dd;
+  font: 500 11.5px/1.3 Inter, sans-serif;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#next-side-panel [data-z58-unwired]:hover::after,
+#next-side-panel [data-z58-unwired]:focus-visible::after {
+  display: block;
+}
+
+/* Conditional parts of the pinned r32 supplement, not present in the original
+   three lift captures. Do not change the existing text/row echo styles. */
+#next-side-panel [data-z58-context] {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 8px 10px;
+  border: 1px solid #e2e5e8;
+  border-radius: 6px;
+  background: #fff;
+  min-width: 0;
+}
+#next-side-panel [data-z58-context-lines] {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#next-side-panel [data-z58-context-line="cap"] {
+  font: 700 10px/1.3 Inter, sans-serif;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: #5b626c;
+}
+#next-side-panel [data-z58-context-line="quote"] + [data-z58-context-line="cap"] {
+  margin-top: 4px;
+}
+#next-side-panel [data-z58-context-line="quote"] {
+  font: 500 13px/1.5 Inter, sans-serif;
+  color: #2b2f36;
+  text-wrap: pretty;
+}
+#next-side-panel [data-z58-context-line="card"] {
+  font: 600 12.5px/1.35 Inter, sans-serif;
+  color: #2b2f36;
+  text-wrap: pretty;
+}
+#next-side-panel [data-z58-thumb] {
+  width: 72px;
+  min-width: 72px;
+  height: 40px;
+  flex: 0 0 auto;
+  border-radius: 3px;
+  background-size: cover;
+  background-position: center;
+}
+#next-side-panel [data-z58-status] {
+  justify-self: start;
+  padding: 2px 7px;
+  border: 1px solid #b9bfc7;
+  border-radius: 999px;
+  background: #eef0f2;
+  color: #3f4650;
+  font: 600 10.5px/1.2 Inter, sans-serif;
+  white-space: nowrap;
+}
+#next-side-panel [data-cmt-loc] {
+  display: grid;
+  gap: 6px;
+  padding: 9px 11px;
+  border: 1px solid #d5d9de;
+  border-radius: 6px;
+  background: #f3f4f6;
+  min-width: 0;
+  color: #3f4650;
+  font: 500 12px/1.45 Inter, sans-serif;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+#next-side-panel [data-z58-location-title] {
+  font: 600 12px/1.35 Inter, sans-serif;
+  color: #2b2f36;
+}
+#next-side-panel [data-z58-location-actions] {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+#next-side-panel [data-cmt-loc] button {
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid #9aa1ab;
+  border-radius: 5px;
+  background: #fff;
+  color: #2b2f36;
+  font: 600 11.5px/1 Inter, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+}
+#next-side-panel [data-cmt-loc] button:hover {
+  background: #f7f8f9;
+}
+#next-side-panel [data-cmt-loc] [data-cmt-act="reattach"] {
+  justify-self: start;
+  min-height: 24px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: #3f4650;
+  font: 600 11.5px/1.3 Inter, sans-serif;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-align: left;
+}
+
+#next-side-panel [data-z58-discussion] [data-cmt-resolve][aria-disabled="true"] { cursor: default; }

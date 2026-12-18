@@ -1,3 +1,4 @@
+import { COUNTDOWN_FRAME_HEADERS, isCountdownBrowserRoute } from "./countdown-authoring.js";
 import { readEv24AutomaticText } from "@vera/contracts/ev24-lower-third";
 import { EV24_MINIMUM_FRAMES, EV24_SETTING_HASH } from "@vera/contracts/ev24-identity";
 import { EV24_TABLE_DEFAULTS, EV24_TABLE_LIMITS, EV24_TABLE_SETTING_HASH } from "@vera/contracts/ev24-table";
@@ -9,17 +10,18 @@ import { join } from "node:path";
 import { availableMusicFrames } from "@vera/contracts/row-audio-music";
 import {
   applyRowEditV2, roleLessRowAudioRoleV2, captureResearchStashItemV2, captureResearchQuoteBoxV2, consumeResearchStashItemV2, consumePlacedResearchStashAudioV2, researchQuoteBoxForStashV2, applyVisualSequenceEditV2, createRowEditSessionV2, createSortingTrialV2,
-  findPrimaryResearchOwnerV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
+  findPrimaryResearchOwnerV2, findYouTubePresentationOwnerV2, validYouTubePresentationCommandV2, type TrustedYouTubePresentationV2, LEGACY_VISUAL_HOLD_MS, placeResearchQuoteV2, projectPrimarySequenceV2, projectVisualAudioMatchesV2, spokenTokensV2, validateScriptDocumentV2,
   type ResearchQuoteBoxCaptureV2, type ResearchStashLocationV2, type ResearchQuotePlacementV2, type RowEditCommandV2, type PlaceRowAudioV2, type RowEditResultV2, type VisualSequenceEditCommandV2,
 } from "@vera/contracts/authoring-v2";
 import { validTableHighlightCommandV2, validTransitionCommand, validTransitionMenuCommand } from "@vera/contracts/authoring-v2-rows";
 import { CROSS_DISSOLVE_MENU_ID, projectTransitionMenuV2, transitionMenuRequestAvailabilityV2, type TransitionBuildTargetV2 } from "@vera/contracts/transition-menu-v2";
-import type { ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
-import { EV24_QUOTE_BOX_TEMPLATE_REVISION, editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
+import type { AuthoringProjectSettingsV1, ResearchQuotePictureV2, RowAudioSourceV2, ScriptDocumentV2, VisualOnlyBlockV2 } from "@vera/contracts/v2";
+import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate, type QuoteTemplatePin } from "@vera/contracts/quote-template-profile";
+import { editMusicCueSettingsV2, projectMusicCueSettingsV2, resolveAuthoringTransitionSettingsV2, validateTransitionMenuCandidateV2, resolveSavedRowAudioSourceFramesV2, type MusicCueSettingsCommandV2 } from "@vera/contracts/compiler-core-v2";
 import { editCitationText } from "@vera/contracts/research-quote-citations";
 import { prepareSavedPrompter } from "./prompter-authoring.js";
 import {
-  publicResearchQuote, ResearchReadError, type createResearchClient, type ResearchQuoteRecord,
+  boundedResearchMemberName, publicResearchQuote, ResearchReadError, type createResearchClient, type ResearchQuoteRecord,
 } from "@vera/contracts/research-clip-client";
 import {
   insertResearchClipBrowserV2, type ResearchClipBrowserInsertV2,
@@ -28,10 +30,12 @@ import {
   insertResearchStillBrowserV2, type ResearchStillBrowserInsertV2,
 } from "@vera/contracts/research-still-browser-insert";
 import { ProjectAuthError } from "@vera/project-authorization";
-import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type ProjectDocumentService } from "@vera/project-documents";
+import { ProjectDocumentError, type DocumentView, type FootageReplacementSave, type YouTubePresentationSave, type ProjectDocumentService } from "@vera/project-documents";
+import { handleResearchClipPriorUse } from "./research-clip-prior-use.js";
 import { handleResearchFootageOverlap } from "./research-footage-overlap.js";
+import { handleLibraryBadgeCounts } from "./library-badge-counts.js";
 import { resolveResearchAudioSource, resolveResearchMusicSource, type PreparedResearchMusic } from "./research-music-authoring.js";
-import { handleResearchMedia, readAuthorizedClipAudioPin, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
+import { handleResearchLibraryMedia, handleResearchMedia, readYouTubePresentationTiming, readAuthorizedClipAudioPin, readResearchClipPicture, resolveResearchClipAudioSource, runResearchMediaWorker, type ResearchMediaConfig } from "./research-media-authoring.js";
 import { authorizedResearchClip, prepareResearchReplacement, type ResearchReplacementRequest } from "./research-clip-replacement.js";
 import { clipAudioReceiptCodec } from "./research-clip-audio-receipt.js";
 import { serveNextAsset } from "./next-assets.js";
@@ -66,6 +70,7 @@ const ASSETS = new Map<string, readonly [string, string]>([
   ["/history-panel.js", ["history-panel.js", "text/javascript; charset=utf-8"]],
   ["/history-compare.css", ["history-compare.css", "text/css; charset=utf-8"]],
   ["/history-compare.js", ["history-compare.js", "text/javascript; charset=utf-8"]],
+  ["/history-restore.js", ["history-restore.js", "text/javascript; charset=utf-8"]],
   ["/comments-panel.css", ["comments-panel.css", "text/css; charset=utf-8"]],
   ["/comments-panel.js", ["comments-panel.js", "text/javascript; charset=utf-8"]],
   ["/comments-client.js", ["comments-client.js", "text/javascript; charset=utf-8"]],
@@ -103,10 +108,12 @@ export function isHistoryBrowserRoute(path: string, method: string): boolean {
   return method === "GET" ? !match[2] : method === "POST" && (!match[1] || !!match[2]);
 }
 
-const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/document)?$/u;
+const PROJECT = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(\/document|\/settings|\/quote-template-options)?$/u;
 const VISUAL_HOLD_DEFAULT = /^\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/visual-hold-default$/u;
 const EXTRAS = /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/document\/extras-operations$/u;
 const RESEARCH = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))?)?$/iu;
+const LIBRARY_COUNTS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/library-counts$/iu;
+const RESEARCH_CLIP_PICTURE = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/clips\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/picture$/iu;
 const RESEARCH_STILLS = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/stills(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/thumbnail)?$/iu;
 const RESEARCH_QUOTES = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/quotes(?:\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/thumbnail)?$/iu;
 const RESEARCH_MUSIC = /^\/research\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/projects\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/music$/iu;
@@ -658,11 +665,11 @@ interface QuoteDefaultUndo {
 /** Host-only Research authority. No request transport or bearer reaches the browser. */
 type ResearchClient = ReturnType<typeof createResearchClient>;
 export type AuthoringResearchCatalog = Pick<ResearchClient, "projects" | "clips" | "clip"> &
-  Partial<Pick<ResearchClient, "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "setQuoteDisplayText" | "matchedClipCues" | "matchedCutTranscript" | "countCandidates" |
+  Partial<Pick<ResearchClient, "members" | "stills" | "still" | "stillThumbnail" | "quotes" | "quote" | "setQuoteDisplayText" | "matchedClipCues" | "matchedCutTranscript" | "countCandidates" |
     "musicSelections" | "musicSelection" | "musicPlayback" | "audioSelections" | "audioSelection" | "audioPreparationSelection"> & {
     quotePicture(projectId: string, quote: ResearchQuoteRecord): Promise<ResearchQuotePictureV2 | null>;
     retainedQuotePicture(picture: ResearchQuotePictureV2): Promise<Uint8Array | null>;
-    quoteThumbnail(projectId: string, quote: ResearchQuoteRecord): Promise<{
+    quoteThumbnail(projectId: string, quote: ResearchQuoteRecord, signal?: AbortSignal): Promise<{
       bytes: Uint8Array; mimeType: ResearchQuotePictureV2["original"]["mimeType"];
     } | null>;
   }>;
@@ -670,6 +677,7 @@ export type AuthoringResearchCatalog = Pick<ResearchClient, "projects" | "clips"
 /** Shared catalog conversion for Library insert and Stash capture. */
 async function resolveResearchQuote(
   catalog: AuthoringResearchCatalog, researchProjectId: string, quoteId: string, quoteVersion: number,
+  getPin: () => Promise<QuoteTemplatePin>,
 ) {
   if (!catalog.quote) throw new ResearchReadError(503, "Research quote unavailable.");
   const quote = await catalog.quote(researchProjectId, quoteId);
@@ -677,6 +685,7 @@ async function resolveResearchQuote(
     throw new ResearchReadError(503, "Research quote identity mismatch.");
   }
   if (quote.itemVersion !== quoteVersion) throw new ResearchReadError(409, "Research quote changed.");
+  const pin = await getPin();
   let picture: ResearchQuotePictureV2 | null = null;
   try {
     picture = await catalog.quotePicture?.(researchProjectId, quote) ?? null;
@@ -693,7 +702,7 @@ async function resolveResearchQuote(
       researchQuoteVersion: quoteVersion,
       spokenText: /[[\]]/u.test(quote.displayText) ? quote.text : quote.displayText,
       displayText: quote.displayText, speakerName: quote.speakerName ?? "", speakerTitle: quote.speakerTitle ?? "",
-      citationText: quote.citationText, italicSpan: quote.italicSpan, templateRevision: EV24_QUOTE_BOX_TEMPLATE_REVISION,
+      citationText: quote.citationText, italicSpan: quote.italicSpan, ...pin,
       ...(quote.citationOverridden ? { citationOverridden: true as const } : {}),
     },
     background: picture ? { kind: "still_image" as const, picture,
@@ -728,7 +737,10 @@ function researchStillError(error: unknown): Response {
   return researchResponse(503, { error: "research_unavailable" });
 }
 
+class QuoteTemplateUnavailable extends Error {}
+
 function researchQuoteError(error: unknown): Response {
+  if (error instanceof QuoteTemplateUnavailable) return researchResponse(409, { error: "quote_template_unavailable" });
   if (error instanceof ResearchReadError) {
     if (error.status === 404) return researchResponse(404, { error: "research_quote_unavailable" });
     if (error.status === 409) return researchResponse(409, { error: "research_quote_changed" });
@@ -739,16 +751,43 @@ function researchQuoteError(error: unknown): Response {
   return researchResponse(503, { error: "research_unavailable" });
 }
 
+type ResearchCatalogClip = Awaited<ReturnType<AuthoringResearchCatalog["clip"]>>;
+
+/** Optional enrichment only after the authorized catalog read succeeds. Never cache roster data. */
+async function currentResearchLoggerNames(catalog: AuthoringResearchCatalog, projectId: string,
+  loggerIds: readonly (string | undefined)[]): Promise<Map<string, string>> {
+  if (!catalog.members || !loggerIds.some((id) => id !== undefined)) return new Map();
+  try {
+    return new Map((await catalog.members(projectId)).map(({ userId, displayName }) =>
+      [userId.toLowerCase(), displayName]));
+  } catch {
+    return new Map(); // An unavailable roster must not hide authorized clips.
+  }
+}
+
 /** Project-scoped transcript DTO only: upstream extras never reach the browser. */
-function publicResearchClip(candidate: Awaited<ReturnType<AuthoringResearchCatalog["clip"]>>) {
+// DF-41: the logged note (the Library card's title) and labels, bounded plain text only.
+const plainLabel = (value: unknown, max: number) => typeof value === "string" &&
+  value.trim().length > 0 && value.trim().length <= max && !/\p{Cc}/u.test(value) ? value.trim() : undefined;
+function clipNotesAndTags(candidate: object) {
+  const { notes, tags } = candidate as { notes?: unknown; tags?: unknown };
+  const note = plainLabel(notes, 500);
+  const labels = Array.isArray(tags) && tags.length > 0 && tags.length <= 40 ? tags.map((tag) => plainLabel(tag, 80)) : [];
+  return { ...(note === undefined ? {} : { notes: note }),
+    ...(labels.length && labels.every((tag) => tag !== undefined) ? { tags: labels } : {}) };
+}
+
+function publicResearchClip(candidate: ResearchCatalogClip, names: ReadonlyMap<string, string> = new Map()) {
   const { id, projectId, catalogVideoId, version, createdBy, createdAt, updatedAt,
     englishText, originalText } = candidate;
+  const createdByName = createdBy === undefined ? undefined : boundedResearchMemberName(names.get(createdBy.toLowerCase()));
   const { youtubeVideoId, canonicalUrl, title, channel, sourceLanguage } = candidate.video;
   const { trackId, transcriptVersion, firstSegmentId, lastSegmentId, firstTokenId, lastTokenId,
     transcriptStartMs, transcriptEndMs, exportStartMs, exportEndMs, text, timingPrecision } = candidate.selection;
   return {
     id, projectId, catalogVideoId, version,
     ...(createdBy === undefined ? {} : { createdBy }),
+    ...(createdByName === undefined ? {} : { createdByName }),
     ...(createdAt === undefined ? {} : { createdAt }),
     ...(updatedAt === undefined ? {} : { updatedAt }),
     video: { youtubeVideoId, canonicalUrl, title,
@@ -759,6 +798,7 @@ function publicResearchClip(candidate: Awaited<ReturnType<AuthoringResearchCatal
       ...(lastTokenId === undefined ? {} : { lastTokenId }),
       transcriptStartMs, transcriptEndMs, exportStartMs, exportEndMs, text, timingPrecision },
     englishText, ...(originalText === undefined ? {} : { originalText }),
+    ...clipNotesAndTags(candidate),
   };
 }
 
@@ -767,6 +807,13 @@ export type TransitionEvidenceConfig = Pick<ResearchMediaConfig, "projectId" | "
   /** Trusted host adapter, bound to the exact document being evaluated. Missing
    * facts leave effects unavailable. Never start Resolve to obtain them here. */
   resolveTarget?: (document: ScriptDocumentV2) => TransitionBuildTargetV2 | undefined;
+};
+
+/** A server-owned selection from the existing capture/template system.
+ * No implementation may take these pins from the gesture request. */
+export type YouTubePresentationHostPort = import("./youtube-presentation-projection.js").PresentationReadPort & {
+  save: (projectId: string, input: YouTubePresentationSave) =>
+    ReturnType<ProjectDocumentService["saveYouTubePresentation"]>;
 };
 
 /** Same-origin access to only the single-writer project/document routes. */
@@ -785,6 +832,7 @@ export function createAuthoringHandler(
   // The authenticated saved-document read WITHOUT the host's flush-before-read wrapper. A Library
   // count must never turn a pending live edit into a saved revision as a side effect.
   readSavedHead: (request: Request) => Promise<Response> = projects,
+  youtubePresentation?: YouTubePresentationHostPort,
 ) {
   const resolveTransitionTarget = (document: ScriptDocumentV2) => {
     try {
@@ -826,6 +874,16 @@ export function createAuthoringHandler(
   // Keep the enrolled browser working after host restart. Tie it to the
   // configured identity and port without giving the browser the API token.
   const browserProof = createHmac("sha256", authorization).update(`vera-authoring:${origin}`).digest();
+  const sameOriginBrowser = (request: Request) => {
+    const suppliedOrigin = request.headers.get("origin");
+    return request.headers.get("sec-fetch-site") === "same-origin" &&
+      request.headers.get("x-vera-authoring") === "1" &&
+      (suppliedOrigin === null || suppliedOrigin === origin);
+  };
+  // Transport pre-check for oversized local saves; the ordinary handler
+  // still enforces the same proof and all command/document authorization.
+  const canReadLargeBody = (request: Request) => !trustedAccountBrowser &&
+    sameOriginBrowser(request) && matchesProof(request.headers.get("x-vera-session"), browserProof);
   const footageUndoProof = (projectId: string, originalRevision: number, replacementDigest: string) =>
     createHmac("sha256", authorization).update(JSON.stringify([
       "vera-footage-undo", origin, projectId, originalRevision, replacementDigest,
@@ -848,6 +906,15 @@ export function createAuthoringHandler(
     if (!response.ok) throw new Error("Project visual hold setting is unavailable.");
     const { settings } = await response.json() as { settings: { visualOnlyStillDurationMs?: number } | null };
     return settings?.visualOnlyStillDurationMs ?? LEGACY_VISUAL_HOLD_MS;
+  }
+  async function projectQuotePin(projectId: string): Promise<QuoteTemplatePin> {
+    const options = await projects(new Request(`${origin}/v1/projects/${projectId}/quote-template-options`, { headers: { authorization } }));
+    if (!options.ok) throw new QuoteTemplateUnavailable();
+    const result = await options.json() as { projectId: string; settings: { settings: AuthoringProjectSettingsV1 } | null; choices: SelectableQuoteTemplate[] };
+    if (result.projectId !== projectId || !Array.isArray(result.choices) || !Object.hasOwn(result, "settings") ||
+        (result.settings !== null && !result.settings?.settings)) throw new QuoteTemplateUnavailable();
+    try { return selectNewQuoteTemplatePin(projectId, result.settings?.settings, result.choices); }
+    catch { throw new QuoteTemplateUnavailable(); }
   }
   const handle = async (request: Request): Promise<Response | undefined> => {
     const url = new URL(request.url);
@@ -912,30 +979,38 @@ export function createAuthoringHandler(
     const accountRoute = /^\/projects\/[0-9a-f-]{36}\/(?:access|write-session|members(?:\/[0-9a-f-]{36})?)$/iu.test(path);
 
     const historyRoute = isHistoryBrowserRoute(path, request.method);
-    const accountRestore = trustedAccountBrowser && request.method === "POST" &&
-      /^\/projects\/[0-9a-f-]{36}\/checkpoints\/[0-9a-f-]{36}\/restore$/iu.test(path);
+    const restoreRoute = request.method === "POST" &&
+      /^\/projects\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/checkpoints\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/restore$/iu.test(path);
     const route = PROJECT.exec(path);
+    const countdownRoute = isCountdownBrowserRoute(path, request.method);
     const visualHoldDefault = request.method === "GET" ? VISUAL_HOLD_DEFAULT.exec(path) : null;
     const stillRoute = RESEARCH_STILLS.exec(path);
     const quoteRoute = RESEARCH_QUOTES.exec(path);
     const musicRoute = RESEARCH_MUSIC.exec(path);
     const audioRoute = RESEARCH_AUDIO.exec(path);
     const quotePictureRoute = RESEARCH_QUOTE_PICTURE.exec(path);
-    const researchRoute = stillRoute ?? quoteRoute ?? musicRoute ?? audioRoute ?? quotePictureRoute ?? RESEARCH.exec(path);
-    const researchNumber = stillRoute || quoteRoute || musicRoute || audioRoute
-      ? researchReadNumber(url.searchParams, Boolean(stillRoute?.[3] || quoteRoute?.[3] || audioRoute?.[3]))
-      : null;
+    const clipPictureRoute = RESEARCH_CLIP_PICTURE.exec(path);
+    const libraryCountsRoute = LIBRARY_COUNTS.exec(path);
+    const researchRoute = clipPictureRoute ?? stillRoute ?? quoteRoute ?? musicRoute ?? audioRoute ?? quotePictureRoute ?? libraryCountsRoute ?? RESEARCH.exec(path);
+    const researchNumber = clipPictureRoute ? researchReadNumber(url.searchParams, true)
+      : stillRoute || quoteRoute || musicRoute || audioRoute
+        ? researchReadNumber(url.searchParams, Boolean(stillRoute?.[3] || quoteRoute?.[3] || audioRoute?.[3]))
+        : null;
     const musicWarnings = MUSIC_WARNINGS.test(path);
     const prompterRoute = PROMPTER_EXPORT.exec(path);
     const isPrompterExport = !!prompterRoute && request.method === "POST";
     const sortingRoute = SORTING_TRIAL.exec(path);
     const isSortingTrial = !!sortingRoute && request.method === "POST";
     const isExtrasOperation = EXTRAS.test(path) && request.method === "POST";
+    const isPageAuthoring = /^\/projects\/[0-9a-f-]{36}\/document\/page-authoring\/(?:compare|operations|acquire|job|preview)$/iu.test(path) && request.method === "POST";
     const startsSession = path === "/session" && request.method === "POST";
     const isResearchMedia = path === "/research-media" && request.method === "POST";
+    const isResearchLibraryMedia = path === "/research-library-media" && request.method === "POST";
     const isResearchOverlap = path === "/research-footage-overlap" && request.method === "POST";
+    const isPriorUse = path === "/research-clip-prior-use" && request.method === "POST";
     const isResearchReplace = path === "/research-replace" && request.method === "POST";
     const isResearchReplaceUndo = path === "/research-replace/undo" && request.method === "POST";
+    const isYouTubePresentation = path === "/youtube-presentation" && request.method === "POST";
     const isTrim = path === "/research-trim" && request.method === "POST";
     const isTrimTiming = path === "/research-trim-timing" && request.method === "POST";
     const isCommand = path === "/command" && request.method === "POST";
@@ -953,26 +1028,24 @@ export function createAuthoringHandler(
     const isQuoteBoxEdit = path === "/research-quote-box-edit" && request.method === "POST";
     const isQuoteDisplayDefault = path === "/research-quote-display-default" && request.method === "POST";
     const isProblemReport = reportsProblem && request.method === "POST";
-    const allowed = historyRoute || accountRestore || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
-      (route && (request.method === "GET" || request.method === (route[1] ? "PUT" : "PATCH"))) ||
+    const allowed = countdownRoute || isPageAuthoring || historyRoute || restoreRoute || (accountRoute ? ["GET", "PATCH", "POST"].includes(request.method) : path === "/projects" ? request.method === "POST" :
+      (route && (request.method === "GET" || (route[1] === "/settings" && request.method === "PATCH") ||
+        route[1] !== "/quote-template-options" && request.method === (route[1] ? "PUT" : "PATCH"))) ||
       visualHoldDefault || (musicWarnings && request.method === "GET") ||
       (BUILD_DISPLAY.test(path) && request.method === "GET" && request.body === null) ||
       (researchRoute && request.method === "GET" && request.body === null));
     if ((!allowed && !isProblemReport && !startsSession && !isCommand && !isVisualCommand && !isVisualPreview &&
-        !isResearchMedia && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isTrim && !isTrimTiming &&
+        !isResearchMedia && !isResearchLibraryMedia && !isPriorUse && !isResearchOverlap && !isResearchReplace && !isResearchReplaceUndo && !isYouTubePresentation && !isTrim && !isTrimTiming &&
         !isProjection && !isPrompterExport && !isResearchInsert && !isResearchClipAudio && !isResearchClipAudioPrepare && !isResearchAudio && !isStillInsert && !isQuoteInsert &&
         !isResearchStash && !isQuoteBoxEdit && !isQuoteDisplayDefault && !isSortingTrial && !isExtrasOperation) ||
-        (stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
+        (clipPictureRoute || stillRoute || quoteRoute || musicRoute || audioRoute ? researchNumber === null : url.search && !historyRoute)) {
       return isPrompterExport ? prompterReply({ error: "not_found" }, 404) :
         Response.json({ error: "not_found" }, { status: 404 });
     }
 
     // Cross-origin browser code cannot set this header without a successful
     // CORS preflight. Fetch Metadata also excludes other sites and local ports.
-    const suppliedOrigin = request.headers.get("origin");
-    if (request.headers.get("sec-fetch-site") !== "same-origin" ||
-        request.headers.get("x-vera-authoring") !== "1" ||
-        (suppliedOrigin !== null && suppliedOrigin !== origin)) {
+    if (!sameOriginBrowser(request)) {
       return isPrompterExport ? prompterReply({ error: "same_origin_required" }, 403) :
         Response.json({ error: "same_origin_required" }, { status: 403 });
     }
@@ -983,12 +1056,23 @@ export function createAuthoringHandler(
       return isPrompterExport ? prompterReply({ error: "authoring_browser_required" }, 401) :
         Response.json({ error: "authoring_browser_required" }, { status: 401 });
     }
+    if (restoreRoute && !trustedAccountBrowser) {
+      // Local enrollment is not a live write session. Do not accept a browser
+      // supplied live basis or session; the API applies the durable room guard.
+      if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+        return Response.json({ error: "invalid_request" }, { status: 400 });
+      const body: unknown = await request.clone().json().catch(() => null);
+      if (!record(body) || !exact(body, ["expectedRevision", "clientMutationId"]) ||
+          !Number.isSafeInteger(body.expectedRevision) || Number(body.expectedRevision) < 0 ||
+          !uuid(body.clientMutationId))
+        return Response.json({ error: "invalid_request" }, { status: 400 });
+    }
     if (trustedAccountBrowser) {
       // Even pure command previews must check current membership before computing edits.
       const mutates = request.method !== "GET" && !isProjection && !isPrompterExport && !isVisualPreview;
       if (startsSession) return Response.json({ error: "not_found" }, { status: 404 });
       if (mutates && (isCommand || isVisualCommand || isExtrasOperation || isSortingTrial ||
-          isResearchInsert || isResearchClipAudio || isResearchClipAudioPrepare || isResearchAudio || isStillInsert || isQuoteInsert || isQuoteBoxEdit || isQuoteDisplayDefault)) {
+          isYouTubePresentation || isResearchInsert || isResearchClipAudio || isResearchClipAudioPrepare || isResearchAudio || isStillInsert || isQuoteInsert || isQuoteBoxEdit || isQuoteDisplayDefault)) {
         const body = await request.clone().json().catch(() => null) as { document?: { projectId?: string }; timelineProjectId?: string } | null;
         const projectId = sortingRoute?.[1] ?? /\/projects\/([^/]+)/u.exec(path)?.[1] ??
           body?.document?.projectId ?? body?.timelineProjectId;
@@ -1009,10 +1093,14 @@ export function createAuthoringHandler(
     if (isExtrasOperation && request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
       return Response.json({ error: "invalid_request" }, { status: 400 });
     }
+    if (isResearchLibraryMedia) {
+      if (!research) return researchResponse(503, { error: "research_unavailable" });
+      return handleResearchLibraryMedia(request, research, researchMedia);
+    }
     if (isResearchMedia) {
       if (!researchMedia || !research) return researchResponse(404, { error: "research_media_unconfigured" });
       try {
-        return await handleResearchMedia(request, researchMedia, research, projects, authorization);
+        return await handleResearchMedia(request, researchMedia, research, projects, authorization, youtubePresentation);
       } catch (error) {
         request.signal.throwIfAborted();
         if (error instanceof ProjectAuthError) return researchResponse(error.status, { error: error.code });
@@ -1022,6 +1110,7 @@ export function createAuthoringHandler(
         return researchResponse(503, { error: "research_media_unavailable" });
       }
     }
+    if (isPriorUse) return await handleResearchClipPriorUse(request, research, readSavedHead, authorization);
     if (isResearchOverlap) {
       if (!research) return researchResponse(503, { error: "research_unavailable" });
       // Trimmed occurrences require read-only verification of the exact pinned cut and offset.
@@ -1088,6 +1177,71 @@ export function createAuthoringHandler(
           return researchResponse(403, { error: "You no longer have access to this Library clip." });
         }
         return researchResponse(422, { error: "Verified media for this Library clip is unavailable." });
+      }
+    }
+    if (isYouTubePresentation) {
+      const body: unknown = await request.json().catch(() => null);
+      if (!record(body) || !exact(body, ["timelineProjectId", "expectedRevision", "expectedDigest",
+        "expectedRowEditRevision", "clientMutationId", "command"]) || !uuid(body.timelineProjectId) ||
+        !uuid(body.clientMutationId) || !revision(body.expectedRevision) || !revision(body.expectedRowEditRevision) ||
+        typeof body.expectedDigest !== "string" || !SAVED_DIGEST.test(body.expectedDigest) ||
+        !validYouTubePresentationCommandV2(body.command) || !uuid(body.command.rowId) || !uuid(body.command.payloadId)) {
+        return researchResponse(400, { error: "invalid_youtube_presentation" });
+      }
+      if (!authorizeTimelineProject || !youtubePresentation) return researchResponse(503, { error: "youtube_presentation_unavailable" });
+      const projectId = body.timelineProjectId;
+      const command = body.command;
+      const read = () => projects(new Request(`${origin}/v1/projects/${projectId}/document`, { headers: { authorization } }));
+      const stale = () => researchResponse(409, { error: "youtube_presentation_stale" });
+      const matches = (head: unknown): head is DocumentView => record(head) && head.projectId === projectId &&
+        head.revision === body.expectedRevision && head.digest === body.expectedDigest &&
+        validateScriptDocumentV2(head.document).valid &&
+        (head.document as ScriptDocumentV2).projectId === projectId &&
+        ((head.document as ScriptDocumentV2).rowEditRevision ?? 0) === body.expectedRowEditRevision;
+      try {
+        await authorizeTimelineProject(projectId, "edit_document");
+        const saved = await read();
+        if (!saved.ok) return saved;
+        const head: unknown = await saved.json();
+        if (!matches(head)) return stale();
+        const owner = findYouTubePresentationOwnerV2(head.document, command.rowId, command.payloadId);
+        if (!owner || owner.row.version !== command.expectedRowVersion ||
+            (owner.sequence?.version ?? null) !== command.expectedSequenceVersion ||
+            (owner.slot?.version ?? null) !== command.expectedSlotVersion) return stale();
+        let evidence: TrustedYouTubePresentationV2 | undefined;
+        if (command.edit.kind !== "set_enabled" || command.edit.enabled) {
+          if (!research || !researchMedia || !owner.frameBinding || !owner.selectedSourceRange) {
+            return researchResponse(422, { error: "youtube_presentation_evidence_unavailable" });
+          }
+          const existing = owner.payload.youtubePresentation;
+          const pins = existing ?? await youtubePresentation.selectedPins?.(head.document, command.rowId, command.payloadId);
+          if (!pins) return researchResponse(422, { error: "youtube_presentation_selection_unavailable" });
+          const timing = await readYouTubePresentationTiming(research, researchMedia, head.document,
+            command.rowId, command.payloadId, request.signal);
+          evidence = { documentId: head.document.id, rowEditRevision: body.expectedRowEditRevision,
+            rowId: command.rowId, payloadId: command.payloadId, rowVersion: owner.row.version,
+            sequenceVersion: owner.sequence?.version ?? null, slotVersion: owner.slot?.version ?? null,
+            researchClip: owner.researchClip, frameBinding: owner.frameBinding,
+            selectedSourceRange: owner.selectedSourceRange, capture: pins.capture, template: pins.template, timing };
+        }
+        await authorizeTimelineProject(projectId, "edit_document");
+        const latest = await read();
+        if (!latest.ok) return latest;
+        if (!matches(await latest.json())) return stale();
+        request.signal.throwIfAborted();
+        const result = await youtubePresentation.save(projectId, {
+          expectedRevision: body.expectedRevision, expectedDigest: body.expectedDigest,
+          expectedRowEditRevision: body.expectedRowEditRevision, clientMutationId: body.clientMutationId,
+          command, ...(evidence ? { evidence } : {}),
+        });
+        lastSplit = null;
+        return researchResponse(200, result);
+      } catch (error) {
+        if (error instanceof ProjectAuthError || error instanceof ProjectDocumentError) {
+          return researchResponse(error.status, { error: error.code });
+        }
+        if (error instanceof ResearchReadError) return researchResponse(error.status === 401 ? 403 : error.status, { error: "youtube_presentation_evidence_unavailable" });
+        return researchResponse(422, { error: "youtube_presentation_evidence_unavailable" });
       }
     }
     if (isTrim || isTrimTiming) {
@@ -1308,11 +1462,36 @@ export function createAuthoringHandler(
         return prompterReply({ error: "saved_script_unavailable" }, 503);
       }
     }
+    if (clipPictureRoute && researchNumber !== null) {
+      if (!research) return researchResponse(503, { error: "research_unavailable" });
+      try {
+        const png = await readResearchClipPicture(research, researchMedia,
+          clipPictureRoute[1]!.toLowerCase(), clipPictureRoute[2]!.toLowerCase(),
+          clipPictureRoute[3]!.toLowerCase(), researchNumber, request.signal);
+        return new Response(Buffer.from(png), { headers: { ...RESEARCH_HEADERS,
+          "Content-Type": "image/png", "Cross-Origin-Resource-Policy": "same-origin" } });
+      } catch (error) {
+        if (error instanceof ProjectAuthError) {
+          return researchResponse([401, 403, 404].includes(error.status) ? 403 : 503,
+            { error: [401, 403, 404].includes(error.status) ? "action_not_allowed" : "timeline_authorization_unavailable" });
+        }
+        if (error instanceof ResearchReadError) {
+          if (error.status === 404) return researchResponse(404, { error: "research_clip_picture_unavailable" });
+          if (error.status === 409) return researchResponse(409, { error: "research_clip_changed" });
+          if (error.status === 401 || error.status === 403) {
+            return researchResponse(403, { error: "research_project_forbidden" });
+          }
+        }
+        return researchResponse(503, { error: "research_unavailable" });
+      }
+    }
     if (researchRoute) {
       if (!research) return researchResponse(503, { error: "research_unavailable" });
       const timelineProjectId = researchRoute[1]!;
       const researchProjectId = researchRoute[2];
       const clipId = researchRoute[3];
+      // Bound the thumbnail catalog read below the browser's 12s limit.
+      const thumbnailSignal = quoteRoute?.[3] ? AbortSignal.any([request.signal, AbortSignal.timeout(8_000)]) : undefined;
       // The browser session proves only that this is the local editor. It never
       // substitutes for a fresh Timeline membership/permission check.
       try {
@@ -1323,10 +1502,13 @@ export function createAuthoringHandler(
         }
         return researchResponse(503, { error: "timeline_authorization_unavailable" });
       }
+      if (libraryCountsRoute) return handleLibraryBadgeCounts(request, timelineProjectId, research, readSavedHead,
+        authorization, publicResearchClip);
       try {
         // Independently recheck Research visibility on EVERY catalog/clip read;
         // neither a UUID supplied by the browser nor a previous list is proof.
-        const visible = await research.catalog.projects();
+        const visible = await (thumbnailSignal ? research.catalog.projects(thumbnailSignal) : research.catalog.projects());
+        thumbnailSignal?.throwIfAborted();
         if (quotePictureRoute) {
           if (!research.catalog.retainedQuotePicture) return researchResponse(503, { error: "research_unavailable" });
           const saved = await projects(new Request(`${origin}/v1/projects/${timelineProjectId.toLowerCase()}/document`, {
@@ -1383,19 +1565,25 @@ export function createAuthoringHandler(
             if (!research.catalog.quote || !research.catalog.quoteThumbnail) {
               return researchResponse(503, { error: "research_unavailable" });
             }
-            const quote = await research.catalog.quote(researchProjectId, quoteId);
+            const quote = await research.catalog.quote(researchProjectId, quoteId, thumbnailSignal);
+            thumbnailSignal?.throwIfAborted();
             if (quote.itemId !== quoteId || quote.researchProjectId !== researchProjectId.toLowerCase()) {
               return researchResponse(404, { error: "research_quote_unavailable" });
             }
             if (quote.itemVersion !== researchNumber) return researchResponse(409, { error: "research_quote_changed" });
-            const image = await research.catalog.quoteThumbnail(researchProjectId, quote);
+            const image = await research.catalog.quoteThumbnail(researchProjectId, quote, thumbnailSignal);
+            thumbnailSignal?.throwIfAborted();
             if (!image) return researchResponse(404, { error: "research_quote_picture_unavailable" });
             return new Response(Buffer.from(image.bytes), { headers: { ...RESEARCH_HEADERS,
               "Content-Type": image.mimeType, "Cross-Origin-Resource-Policy": "same-origin" } });
           }
           if (!research.catalog.quotes) return researchResponse(503, { error: "research_unavailable" });
           const { quotes, nextOffset } = await research.catalog.quotes(researchProjectId, researchNumber);
-          return researchResponse(200, { quotes: quotes.map(publicResearchQuote), nextOffset });
+          const names = await currentResearchLoggerNames(research.catalog, researchProjectId, quotes.map(({ logger }) => logger));
+          return researchResponse(200, { quotes: quotes.map((quote) => {
+            const loggerName = quote.logger === undefined ? undefined : boundedResearchMemberName(names.get(quote.logger.toLowerCase()));
+            return { ...publicResearchQuote(quote), ...(loggerName === undefined ? {} : { loggerName }) };
+          }), nextOffset });
         }
         if (stillRoute && researchNumber !== null) {
           const stillId = stillRoute[3];
@@ -1410,12 +1598,13 @@ export function createAuthoringHandler(
           return researchResponse(503, { error: "research_unavailable" });
         }
         if (clipId) {
-          return researchResponse(200, { clip: publicResearchClip(
-            await research.catalog.clip(researchProjectId, clipId),
-          ) });
+          const clip = await research.catalog.clip(researchProjectId, clipId);
+          const names = await currentResearchLoggerNames(research.catalog, researchProjectId, [clip.createdBy]);
+          return researchResponse(200, { clip: publicResearchClip(clip, names) });
         }
-        return researchResponse(200, { clips: (await research.catalog.clips(researchProjectId))
-          .map(publicResearchClip) });
+        const clips = await research.catalog.clips(researchProjectId);
+        const names = await currentResearchLoggerNames(research.catalog, researchProjectId, clips.map(({ createdBy }) => createdBy));
+        return researchResponse(200, { clips: clips.map((clip) => publicResearchClip(clip, names)) });
       } catch (error) {
         // Research's errors and headers can contain user data or credentials.
         if (quoteRoute || quotePictureRoute) return researchQuoteError(error);
@@ -1580,7 +1769,7 @@ export function createAuthoringHandler(
           result = consumePlacedResearchStashAudioV2(document, item.id, body.cueId,
             placeResolvedResearchAudioV2(document, expectedDocumentRevision, body.cueId, item.role, destination, prepared, rate));
         } else if (body.action === "capture_quote") {
-          const snapshot = await resolveResearchQuote(catalog, researchProjectId, body.itemId, body.itemVersion);
+          const snapshot = await resolveResearchQuote(catalog, researchProjectId, body.itemId, body.itemVersion, () => projectQuotePin(body.timelineProjectId));
           result = captureResearchStashItemV2(document, expectedDocumentRevision,
             { ...body.location, id: randomUUID(), kind: "quote", ...snapshot }, body.afterItemId);
         } else if (body.action === "capture_still") {
@@ -1651,7 +1840,7 @@ export function createAuthoringHandler(
         if (!visible.some(({ id }) => id.toLowerCase() === researchProjectId)) {
           return researchResponse(403, { error: "research_project_forbidden" });
         }
-        const { quote, background } = await resolveResearchQuote(research.catalog, researchProjectId, quoteId, quoteVersion);
+        const { quote, background } = await resolveResearchQuote(research.catalog, researchProjectId, quoteId, quoteVersion, () => projectQuotePin(body.timelineProjectId));
         const result = placeResearchQuoteV2(document, quote, background, body.request);
         if (result.ok) lastSplit = null;
         return researchResponse(200, result);
@@ -2361,11 +2550,19 @@ export function createAuthoringHandler(
     const headers = new Headers({ authorization });
     const contentType = request.headers.get("content-type");
     if (contentType) headers.set("content-type", contentType);
-    return await projects(new Request(`${origin}/v1${path}${historyRoute ? url.search : ""}`, {
+    if (countdownRoute) for (const key of COUNTDOWN_FRAME_HEADERS) {
+      const value = request.headers.get(key);
+      if (value !== null) headers.set(key, value);
+    }
+    if (isPageAuthoring && trustedAccountBrowser) {
+      const lease = request.headers.get("x-vera-write-session");
+      if (lease) headers.set("x-vera-write-session", lease);
+    }
+    return await projects(new Request(`${origin}/v1${path}${historyRoute || isPageAuthoring ? url.search : ""}`, {
       method: request.method,
       headers,
       body: request.body ? await request.arrayBuffer() : null,
     }));
   };
-  return { launchCode: launchProof.toString("hex"), handle };
+  return { launchCode: launchProof.toString("hex"), handle, canReadLargeBody };
 }

@@ -48,7 +48,7 @@ function fixture() {
 
 test("saved card identities, cue ordering, ordinal, trim and repeat grouping are occurrence-local", () => {
   const document = fixture();
-  const snapshot = structuredClone(document);
+  const snapshot = globalThis.structuredClone(document);
   const cards = footageOccurrences(document);
   assert.deepEqual(cards.map(c => [c.rowId, c.placementId, c.payloadId, c.kind, c.ordinal, c.selected?.startFrame, c.selected?.endFrame]), [
     ["n", "overlay", "p-overlay", "overlay", 1, 8, 20],
@@ -83,6 +83,20 @@ test("invalid range and binding evidence never presents a selected trim or remot
   }
 });
 
+test("only supported saved card occurrences can carry a comment thread count", () => {
+  const document = fixture();
+  const cards = footageOccurrences(document);
+  const counts = new Map(cards.map((card, index) => [card.key, index + 1]));
+  const counted = footageOccurrences(document, counts);
+  // The two cards in row "w" share a Research clip but remain separate saved
+  // occurrences; a count keyed to one must not leak to the other.
+  assert.deepEqual(counted.map(card => card.commentCount), [0, 2, 3, 4, 5, 6, 7]);
+  for (const invalid of [-1, 0, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "2"]) {
+    assert.ok(footageOccurrences(document, new Map(cards.map(c => [c.key, invalid])))
+      .every(c => c.commentCount === 0));
+  }
+});
+
 test("pinned unresolved footage, missing pin and unselected visual types have distinct ownership", () => {
   const unresolved = payload("p");
   unresolved.pictureKind = "unresolved_visual";
@@ -108,4 +122,19 @@ test("duplicate row or footage placement identities fail closed; stale cue uses 
   // The shared r36 numbering puts a visual with no resolved start after every resolved one.
   assert.equal(footageOccurrences(stale)[0].ordinal, 4);
   assert.deepEqual(footageOccurrences(saved()), []);
+});
+
+test("the real Footage entry resolves card row, placement and payload independently of repeated clip", async () => {
+  const { footageCardForNode, footageSelector, summaryText } = await import("../../packages/project-service-host/browser/next/youtube-footage-entry.js");
+  const document = fixture();
+  const cards = footageOccurrences(document);
+  const node = card => ({ getAttribute: name => ({ "data-z31-row": card.rowId,
+    "data-z31-placement": card.placementId, "data-z31-payload": card.payloadId })[name] });
+  assert.deepEqual(footageSelector(footageCardForNode(document, node(cards[1]))), { payloadId: "p-first" });
+  assert.deepEqual(footageSelector(footageCardForNode(document, node(cards[2]))), { payloadId: "p-later" });
+  assert.deepEqual(footageSelector(footageCardForNode(document, node(cards[4]))), { clipRowId: "w" });
+  assert.equal(footageSelector(footageCardForNode(document, node(cards[0]))), null);
+  assert.equal(footageSelector(footageCardForNode(document, node(cards[5]))), null);
+  assert.equal(footageCardForNode(document, node({ ...cards[1], payloadId: cards[2].payloadId })), null);
+  assert.equal(summaryText({ saved: { enabled: false, frames: [{}], groups: [{}] }, durationSeconds: 4 }), "Kept · 2 items · 4.0 s");
 });

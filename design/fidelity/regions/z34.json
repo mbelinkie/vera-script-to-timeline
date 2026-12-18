@@ -4,7 +4,7 @@
     {
       "id": "s03.dfz-z34-lane-primary.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
@@ -56,7 +56,7 @@
     {
       "id": "s03.dfz-z34-lane-overlay.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",
@@ -108,7 +108,7 @@
     {
       "id": "s03.dfz-z34-lane-footage.default",
       "kind": "region",
-      "status": "pending",
+      "status": "locked",
       "authority": "s03-r29",
       "reference": {
         "design": "s03-r36",

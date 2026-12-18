@@ -132,7 +132,7 @@ test("OC return chip binds r36's labels, presenter picture and framing from save
 });
 
 test("viewer and unknown roles get no editing chrome; only the real role chooses it", () => {
-  for (const role of ["viewer", null]) {
+  for (const role of ["viewer", null, undefined, "unknown"]) {
     const f = fixture();
     const mounted = mount(f, select(role));
     assert.equal(f.root.querySelectorAll("button").length, 0);
@@ -140,7 +140,22 @@ test("viewer and unknown roles get no editing chrome; only the real role chooses
     const chip = f.root.querySelector("[data-z35-return]");
     assert.match(chip.textContent, /↩ OC resumesFraming:Tight/);
     assert.equal(chip.children[1].children[1].getAttribute("aria-label"), "Configured presenter, Tight framing");
-    assert.equal(f.root.querySelectorAll("[data-z35-addzone]").length, 2);
+    const zones = f.root.querySelectorAll("[data-z35-addzone]");
+    assert.equal(zones.length, 2);
+    assert.deepEqual(z35StyleStates(select(role)).map(template => template.name), ["z35-return-viewer", "z35-addzone-viewer"]);
+    for (const viewport of ["1280x800", "1024x768"]) {
+      mounted.resize(viewport);
+      for (const [node, template] of [[chip, "z35-return-viewer"], ...zones.map(zone => [zone, "z35-addzone-viewer"])]) {
+        assert.equal(node.getAttribute("data-df-lift"), template);
+        assert.equal(node.getAttribute("data-df-variant"), viewport);
+        for (const selector of ["button", "a", "input", "select", "textarea", "[tabindex]", "[contenteditable]", "[data-addvisual]", "[data-frame]"]) {
+          assert.equal(node.querySelectorAll(selector).length, 0, role + ": " + selector);
+          if (selector.startsWith("[")) assert.equal(node.hasAttribute(selector.slice(1, -1)), false);
+        }
+      }
+      assert.equal(f.root.querySelector("[data-z35-return]"), chip);
+      assert.deepEqual(f.root.querySelectorAll("[data-z35-addzone]"), zones);
+    }
     mounted.dispose();
   }
   const f = fixture();
@@ -178,6 +193,9 @@ test("non-camera return has r36's type name, ordinal and theme; wide uses saved 
 });
 
 test("r36's return names and themes for every visual type", () => {
+  const unresolved = { kind: "visual", pictureKind: "unresolved_visual" };
+  const wanted = wantedPictureKind => ({ kind: "unresolved_visual", wantedPictureKind });
+  const pin = { researchProjectId: "project", clipId: "clip" };
   const cases = [
     [{ kind: "visual", pictureKind: "clip" }, "↩ Footage 2 resumes", "#6b98b5", "#eef7fc"],
     [{ kind: "visual", pictureKind: "image" }, "↩ Still Image 2 resumes", "#4f9aa3", "#ebf7f8"],
@@ -185,6 +203,18 @@ test("r36's return names and themes for every visual type", () => {
     [{ kind: "visual", pictureKind: "graphic" }, "↩ Graphic 2 resumes", "#9879ad", "#f7f0fa"],
     [{ kind: "visual", pictureKind: "intentional_placeholder" }, "↩ Placeholder 2 resumes", "#8b929e", "#f5f6f7"],
     [{ kind: "visual", pictureKind: "unresolved_visual" }, "↩ Need to Find 2 resumes", "#8b929e", "#f5f6f7"],
+    [{ ...unresolved, researchClip: pin }, "↩ Footage 2 resumes", "#6b98b5", "#eef7fc"],
+    [{ ...unresolved, researchClip: pin, source: wanted("image") }, "↩ Footage 2 resumes", "#6b98b5", "#eef7fc"],
+    [{ ...unresolved, researchClip: { researchProjectId: "project" }, source: wanted("image") }, "↩ Still Image 2 resumes", "#4f9aa3", "#ebf7f8"],
+    [{ ...unresolved, researchClip: { ...pin, clipId: "" } }, "↩ Need to Find 2 resumes", "#8b929e", "#f5f6f7"],
+    [{ ...unresolved, researchClip: { clipId: "clip" } }, "↩ Need to Find 2 resumes", "#8b929e", "#f5f6f7"],
+    [{ ...unresolved, researchClip: { ...pin, researchProjectId: 7 } }, "↩ Need to Find 2 resumes", "#8b929e", "#f5f6f7"],
+    [{ ...unresolved, source: wanted("image") }, "↩ Still Image 2 resumes", "#4f9aa3", "#ebf7f8"],
+    [{ ...unresolved, source: wanted("capture") }, "↩ Web Capture 2 resumes", "#4f9aa3", "#ebf7f8"],
+    [{ ...unresolved, source: wanted("clip") }, "↩ Visual 2 resumes", "#c9ab68", "#fff8e7"],
+    [{ ...unresolved, source: wanted("constructor") }, "↩ Visual 2 resumes", "#c9ab68", "#fff8e7"],
+    [{ kind: "visual", pictureKind: "image", researchQuotePicture: {} }, "↩ Visual 2 resumes", "#c9ab68", "#fff8e7"],
+    [{ kind: "visual", pictureKind: "constructor" }, "↩ Visual 2 resumes", "#c9ab68", "#fff8e7"],
     [{ kind: "undefined" }, "↩ Undefined 2 resumes", "#c9cdd3", "#f5f6f7"],
     [{ kind: "visual", pictureKind: "wall_of_text" }, "↩ Visual 2 resumes", "#c9ab68", "#fff8e7"],
   ];

@@ -1,0 +1,43 @@
+/* r29/r36 stGhostMake, stVisSlot and r33SelMark: transient only. */
+[data-z53-draggable], [data-z53-library] { cursor: grab; }
+[data-z53-source] { outline: 2px solid #c49b50; outline-offset: 1px; }
+[data-z53-ghost] {
+  position: fixed !important;
+  z-index: 10000;
+  pointer-events: none !important;
+  max-height: 200px;
+  overflow: hidden;
+  opacity: .6;
+  outline: 1px solid #c49b50;
+  border-radius: 6px;
+  margin: 0 !important;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 28%);
+  box-sizing: border-box;
+}
+[data-z53-ghost] * { pointer-events: none !important; }
+[data-z53-line], [data-z53-words] {
+  position: fixed;
+  z-index: 9999;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+[data-z53-line] { background: #c49b50; }
+[data-z53-words] { border-radius: 3px; }
+[data-z53-words="avail"] { border: 1.5px dashed #c49b50; background: rgb(196 155 80 / 8%); outline: none; }
+[data-z53-words="on"] { border: 2px solid #c49b50; background: rgb(196 155 80 / 24%); outline: none; }
+[data-z53-attach] {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  margin: 0 0 6px;
+  padding: 0 9px;
+  border: 1px solid #c49b50;
+  border-radius: 999px;
+  background: #fbf3e2;
+  color: #6b4f12;
+  font: 600 11.5px/1 var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+[data-z53-attach]:focus-visible { outline: 2px solid #c49b50; outline-offset: 2px; }
