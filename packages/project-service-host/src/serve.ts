@@ -25,7 +25,7 @@ import type { ResearchMediaConfig } from "./research-media-authoring.js";
 import { createAccountAuthoringHandler, type AccountMode, type BrowserAccountPort } from "./account-session.js";
 import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
   type ProblemReportConfig } from "./problem-reports.js";
-import { listenQaHttp } from "./http.js";
+import { HttpMaintenanceDrain, listenQaHttp } from "./http.js";
 import { catalogIdentity, loadQaIdentity, type VerifiedCatalogIdentityPort } from "./qa-identity.js";
 import { parseQaConfig, type QaConfig, type SharedCatalogConfig } from "./qa-config.js";
 import { applyQaMigrations, verifySharedCatalogStartup } from "./migrate.js";
@@ -171,8 +171,11 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
   let closing: Promise<void> | undefined;
   let hub: CollaborationHub | undefined;
   let idleFailed = false;
+  const drain = shared ? new HttpMaintenanceDrain() : undefined;
   const stop = (): Promise<void> => {
     closing ??= (async () => {
+      drain?.stopAccepting();
+      if (shared) hub?.beginDrain();
       if (server?.listening) {
         await new Promise<void>((resolve) => {
           // Bound shutdown even if a client stops reading an active response.
@@ -187,8 +190,11 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         });
       }
       // Disconnect live editors and write any pending merged text before the pool closes.
-      await hub?.close().catch(() => undefined);
-      await pool?.close();
+      try {
+        await drain?.settled();
+        if (shared) await hub?.close(true);
+        else await hub?.close().catch(() => undefined);
+      } finally { await pool?.close(); }
     })();
     return closing;
   };
@@ -324,8 +330,9 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
           (shared ? Response.json({ error: "not_found" }, { status: 404 }) : await handleApi(request));
       },
       createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host,
-        ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }) }),
-      accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody);
+        ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }),
+        ...(drain && { trackUpgrade: (work) => drain.track(work), isAccepting: () => drain.isAccepting }) }),
+      accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody, drain);
     if (idleFailed) throw new QaStartupRefusal();
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };
   } catch {

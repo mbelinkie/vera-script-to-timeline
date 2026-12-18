@@ -15,7 +15,7 @@ import type { ScriptDocumentV2 } from "@vera/contracts/v2";
 import { harness, longDocumentFor } from "../../project-documents/test/helpers.js";
 import { createAuthoringHandler } from "../src/authoring.js";
 import { prepareTransitionFixture, transitionEvidenceFixture, transitionTargetFixture } from "./transition-evidence-fixture.js";
-import { listenQaHttp, QaHttpRefusal } from "../src/http.js";
+import { HttpMaintenanceDrain, listenQaHttp, QaHttpRefusal } from "../src/http.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
 const closers: Array<() => Promise<void>> = [];
@@ -473,4 +473,37 @@ describe("restricted Node HTTP to Web Request bridge", () => {
       }
     }
   });
+});
+
+it("maintenance drain waits for work after client disconnect and refuses new requests", async () => {
+  const port = await unusedLoopbackPort();
+  const drain = new HttpMaintenanceDrain();
+  let enter!: () => void;
+  let finish!: () => void;
+  const entered = new Promise<void>(resolve => { enter = resolve; });
+  const finishing = new Promise<void>(resolve => { finish = resolve; });
+  const server = await listenQaHttp("127.0.0.1", port, async () => {
+    enter();
+    await finishing;
+    return new Response("done");
+  }, undefined, undefined, drain);
+  const req = nodeRequest({ hostname: "127.0.0.1", port, path: "/", method: "POST" });
+  req.on("error", () => undefined);
+  req.end();
+  try {
+    await entered;
+    req.destroy();
+    drain.stopAccepting();
+    let settled = false;
+    const draining = drain.settled().then(() => { settled = true; });
+    expect((await rawRequest(port, "/")).status).toBe(503);
+    expect(settled).toBe(false);
+    finish();
+    await draining;
+    expect(settled).toBe(true);
+  } finally {
+    finish();
+    await drain.settled();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
 });

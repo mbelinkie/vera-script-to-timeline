@@ -47,6 +47,9 @@ export interface CollaborationSocketDeps {
   /** The exact Host header this listener answers to, e.g. `127.0.0.1:43112`. */
   expectedHost: string;
   browser?: BrowserCollaborationUpgrade;
+  /** Track authentication/ticket redemption even if the socket disconnects. */
+  trackUpgrade?: (work: Promise<void>) => void;
+  isAccepting?: () => boolean;
 }
 
 function bridge(
@@ -136,7 +139,8 @@ export function createCollaborationUpgradeHandler(
   });
   return (request, socket, head) => {
     socket.on("error", () => { socket.destroy(); });
-    void (async () => {
+    const work = (async () => {
+      if (deps.isAccepting?.() === false) { socket.destroy(); return; }
       const target = request.url ?? "";
       const rawPath = PATH.exec(target);
       const browserPath = deps.browser && BROWSER_COLLABORATION_PATH.exec(target);
@@ -185,13 +189,14 @@ export function createCollaborationUpgradeHandler(
         refuse(socket, status, reason);
         return;
       }
-      if (socket.destroyed) { grant?.release(); return; }
+      if (socket.destroyed || deps.isAccepting?.() === false) { grant?.release(); socket.destroy(); return; }
       if (grant) socket.once("close", grant.release);
       const sockets = grant ? browserSockets : rawSockets;
       sockets.handleUpgrade(request, socket, head, (webSocket) => {
         bridge(webSocket, deps.hub, (browserPath ?? rawPath)![1]!, principal, grant);
       });
     })().catch(() => { socket.destroy(); });
+    deps.trackUpgrade?.(work);
   };
 }
 

@@ -836,15 +836,36 @@ export class ProjectCollaborationService {
     });
   }
 
-  /** Stop timers. Pending write-backs are flushed first. */
-  async close(): Promise<void> {
+  /** Stop timers. QA keeps its restart-recovery path; shared maintenance must
+   * positively prove every non-archived durable head was materialized. */
+  async close(strict = false): Promise<void> {
     this.closing = true;
     const pending = [...this.timers.keys()];
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
-    await Promise.all(pending.map((projectId) => this.flush(projectId).catch(() => undefined)));
-    await Promise.allSettled([...this.chains.values()]);
-    for (const room of this.rooms.values()) room.doc.destroy();
-    this.rooms.clear();
+    try {
+      if (strict) {
+        await Promise.allSettled([...this.chains.values()]);
+        const readPending = async () => {
+          const db = await this.pool.connect();
+          try {
+            return (await db.query<{ project_id: string }>(
+              "SELECT h.project_id FROM stt_live_heads h WHERE h.materialization <> 'current'" +
+              (this.auth.sharedCatalog ? " AND NOT EXISTS (SELECT 1 FROM vera_archived_projects a WHERE a.project_id=h.project_id)" : ""),
+            )).rows;
+          } finally { db.release?.(); }
+        };
+        for (const { project_id } of await readPending()) {
+          await this.flush(project_id);
+        }
+        if ((await readPending()).length) throw new Error("Shared maintenance materialization incomplete");
+      } else {
+        await Promise.all(pending.map((projectId) => this.flush(projectId).catch(() => undefined)));
+      }
+      await Promise.allSettled([...this.chains.values()]);
+    } finally {
+      for (const room of this.rooms.values()) room.doc.destroy();
+      this.rooms.clear();
+    }
   }
 }

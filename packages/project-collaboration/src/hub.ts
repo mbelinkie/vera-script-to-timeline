@@ -130,7 +130,10 @@ export class CollaborationConnection {
     }
     this.inbox.push(bytes);
     this.queuedBytes += bytes.byteLength;
-    this.processing ??= this.drain();
+    if (!this.processing) {
+      this.processing = this.drain();
+      this.hub.trackOutbound(this.processing);
+    }
   }
 
   /** Resolves when everything received so far has been handled. */
@@ -477,15 +480,20 @@ export class CollaborationHub {
     for (const projectId of [...this.projects.keys()]) await this.revalidate(projectId);
   }
 
-  async close(): Promise<void> {
+  /** Stop new socket admissions synchronously before draining HTTP work. */
+  beginDrain(): void {
     this.closing = true;
     if (this.timer) clearInterval(this.timer);
     for (const pending of this.pendingLeaseReleases.values()) pending.wake?.();
     for (const project of [...this.projects.values()]) {
       for (const connection of [...project.connections]) connection.close(CLOSE_SERVER_STOPPING, "server_stopping");
     }
+  }
+
+  async close(strict = false): Promise<void> {
+    this.beginDrain();
     await this.sweep;
     while (this.closingWork.size) await Promise.all(this.closingWork);
-    await this.service.close();
+    await this.service.close(strict);
   }
 }
