@@ -11,7 +11,7 @@ type Receipt = SavedProject & { headerContext?: HeaderContext; pictureHeaders?: 
 export type SessionGet = (path: string, options?: { timeoutMs?: number }) => Promise<Response>;
 export function readProjectSession(projectId: string | null, sessionProof: string,
   request: typeof fetch | undefined, options: ReadOptions & { includeHeaderContext: true }):
-  Promise<{ savedProject: Receipt & { headerContext: HeaderContext }; get: SessionGet; actorId: string | null; membershipVersion: number | null }>;
+  Promise<{ savedProject: Receipt & { headerContext: HeaderContext }; get: SessionGet; actorId: string | null; membershipVersion: number | null; accountAccess: { actorId: string; role: HeaderContext["role"]; membershipVersion: number } | null }>;
 export function readProjectSession(projectId: string | null, sessionProof: string,
   request?: typeof fetch, options?: ReadOptions): Promise<{ savedProject: Receipt; get: SessionGet }>;
 export function readProject(projectId: string | null, sessionProof: string,
@@ -19,3 +19,12 @@ export function readProject(projectId: string | null, sessionProof: string,
   Promise<Receipt & { headerContext: HeaderContext }>;
 export function readProject(projectId: string | null, sessionProof: string,
   request?: typeof fetch, options?: ReadOptions): Promise<Receipt>;
+export type ScriptPresenceAccess = {
+  projectId: string;
+  actorId: string;
+  role: "producer" | "editor" | "viewer";
+  membershipVersion: number;
+  csrfToken: string;
+};
+export function readScriptPresenceAccess(projectId: string, expectedActorId: string,
+  request?: typeof fetch, signal?: AbortSignal): Promise<ScriptPresenceAccess | null>;

@@ -99,6 +99,10 @@ test("native range offsets count UTF-16 narration, not cap text, and reject cros
     rowId: "r", text: "😀 one one", selection: { start: 4, end: 9 },
   });
   assert.ok(Object.isFrozen(readSelection(root, selection).target.selection));
+  const collapsed = { ...selection, isCollapsed: true, getRangeAt: () => ({ ...range, endContainer: range.startContainer, endOffset: range.startOffset }) };
+  assert.equal(readSelection(root, collapsed), null);
+  assert.deepEqual(readSelection(root, collapsed, { caret: true }).target.selection, { start: 4, end: 4 });
+
   range.endContainer = child("", "other", other);
   assert.deepEqual(readSelection(root, selection), { bad: "Select words within one row", rect });
   range.startContainer = range.endContainer = child("", "cap", null);
@@ -122,6 +126,13 @@ test("native snap keeps reverse direction and skips decorated cap text", () => {
   selection.anchorNode = a;
   snapSelection(prose, selection, { startOffset: 4, endOffset: 7 });
   assert.deepEqual(calls[1], [b, 0, b, 3]);
+});
+
+test("verified account comment action is independent of local visual writer", () => {
+  for (const opts of [{commentable: true}, {viewer: true, commentable: true}]) {
+    assert.deepEqual(actions(8, 11, opts).filter(item => item.available).map(item => item.key), ["comment"]);
+  }
+  assert.equal(actions(8, 11, {writable:true})[1].available, false);
 });
 
 // A mounted toolbar with native-like focus transfer, including synchronous

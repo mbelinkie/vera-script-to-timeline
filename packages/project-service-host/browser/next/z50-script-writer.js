@@ -52,6 +52,7 @@ function presentationOwner(doc, card) {
 function presentationOf(doc, card) {
   return presentationOwner(doc, card)?.payload.youtubePresentation;
 }
+import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDestination } from "./z54-quote-placement-model.js";
 import { captureSelection, selectionAction } from "./z51-selection-model.js";
 
 const typingWindowMs = 1000;
@@ -123,7 +124,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   let sortingOwner = null;
   const queuedEdits = new Map();
   let saving = null, dirty = false, failure = null, refusal = "", trustedPending = false;
-  let group = null, placementPending = false, undoEpoch = ++historyEpoch;
+  let group = null, placementPending = false, quotePending = false, undoEpoch = ++historyEpoch;
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
   let retryTimer = null, retryUsed = false, disposed = false;
   const undo = [], redo = [];
@@ -255,6 +256,28 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     return result;
   };
 
+  function captureQueuedTarget(target, capture) {
+    if (!target || sortingOwner || restoreLock || blocked()) return Promise.resolve(null);
+    const copy = { rowId: target.rowId, text: target.text, selection: { ...target.selection } };
+    const edit = queuedEdits.get(copy.rowId);
+    if (!edit) return Promise.resolve(capture(document, copy));
+    if (edit.generation !== nonTypingGeneration || edit.after !== copy.text) return Promise.resolve(null);
+    const documentId = document.id;
+    return edit.result.then(result => result.ok && result.row === blockOf(copy.rowId) &&
+      document.id === documentId && !blocked() && !restoreLock && !sortingOwner &&
+      edit.generation === nonTypingGeneration && !queuedEdits.has(copy.rowId)
+      ? capture(document, copy) : null, () => null);
+  }
+
+  // A read-only barrier must not enqueue work or change the typing generation.
+  async function settled() {
+    for (;;) {
+      const tail = queue;
+      await tail;
+      if (saving) await saving;
+      if (tail === queue && !saving) return;
+    }
+  }
   const headNow = () => ({ document, revision, digest });
   const refuse = (message, conflict = false) => {
     refusal = message;
@@ -452,10 +475,13 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
       };
     },
     async presentation(card, signal) {
-      // Wait for the queue, then release it during the read. A late read must
-      // match the still-acknowledged basis and not outlive its panel.
-      if (!await run(acknowledged) || signal?.aborted) return null;
-      return projectPresentation(card, signal);
+      // Observe the existing queue without joining it: presentation refreshes
+      // must not interrupt typing or announce their own saving state.
+      await settled();
+      if (signal?.aborted || !read().writable || read().save !== "saved") return null;
+      const projection = await projectPresentation(card, signal);
+      return !signal?.aborted && read().writable && read().save === "saved" &&
+        matchesPresentationProjection(headNow(), card, projection) ? projection : null;
     },
     togglePresentation(card, projection, enabled, focus) {
       return run(async () => {
@@ -527,7 +553,8 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           if (!response.ok || !result.ok || result.document?.projectId !== projectId ||
               result.document.id !== document.id || same(document, result.document)) return refuse("Trim was not applied.");
           commit({ document, label: "Trim footage", focus }, result.document);
-          return { ok: await acknowledged() };
+          const undoToken = undoEpoch;
+          return await acknowledged() ? { ok: true, undoToken, head: headNow() } : { ok: false };
         } catch { return refuse("Trim was not applied."); }
       });
     },
@@ -583,18 +610,12 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * only for the already queued matching narration edit, not arbitrary future
      * changes. Never form an actionable menu from uncommitted token identities.
      */
-    captureSelection(target) {
-      if (!target || sortingOwner || blocked()) return Promise.resolve(null);
-      const copy = { rowId: target.rowId, text: target.text, selection: { ...target.selection } };
-      const edit = queuedEdits.get(copy.rowId);
-      if (!edit) return Promise.resolve(captureSelection(document, copy));
-      if (edit.generation !== nonTypingGeneration || edit.after !== copy.text) {
-        return Promise.resolve(null);
+    captureSelection(target) { return captureQueuedTarget(target, captureSelection); },
+    captureQuoteTarget(target) {
+      if (target?.kind === "gap") {
+        return Promise.resolve(!blocked() && !restoreLock && !sortingOwner ? captureQuoteTarget(document, target) : null);
       }
-      const documentId = document.id;
-      return edit.result.then(result => result.ok && result.row === blockOf(copy.rowId) &&
-        document.id === documentId && failure !== "conflict" && edit.generation === nonTypingGeneration &&
-        !queuedEdits.has(copy.rowId) ? captureSelection(document, copy) : null, () => null);
+      return captureQueuedTarget(target, captureQuoteTarget);
     },
     /**
      * Tab (`split` at a caret offset), Backspace at a row's start (`join`), or a
@@ -771,6 +792,65 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         changed();
       });
     },
+    /** DF-54: protected quote preparation, then the ordinary revisioned PUT.
+     * One queue, one Undo, and no repeated POST on an ambiguous save. */
+    placeQuote(card, target, { current = () => true, undoFocus = null, after = null } = {}) {
+      const identity = quoteIdentity(card);
+      const snapshot = target && structuredClone(target);
+      if (quotePending || blocked() || !identity || !snapshot) {
+        return Promise.resolve({ ok: false, message: "Choose a current quote and script destination." });
+      }
+      quotePending = true;
+      const result = run(async () => {
+        group = null;
+        refusal = "";
+        if (blocked() || !current()) return { ok: false, message: "Quote placement is no longer current." };
+        if (!await acknowledged()) return refuse("Finish saving the script before placing a quote.");
+        const placement = resolveQuoteTarget(document, snapshot);
+        if (blocked() || !current() || !placement || document.projectId !== projectId)
+          return refuse("Choose a current quote and script destination.");
+        const prior = document;
+        const expectedDocumentRevision = prior.rowEditRevision ?? 0;
+        let next, added;
+        try {
+          const response = await send("/authoring/research-quote-insert", "POST", {
+            timelineProjectId: projectId, document: prior, researchProjectId: identity.projectId,
+            quoteId: identity.itemId, quoteVersion: identity.itemVersion, expectedDocumentRevision, placement,
+          });
+          const prepared = await response.json();
+          next = prepared?.document;
+          if (!response.ok || prepared?.ok !== true) return refuse(prepared?.diagnostics?.[0]?.message || "Quote placement was refused.");
+          if (blocked() || !current() || document !== prior || next?.projectId !== projectId ||
+              next.id !== prior.id || next.schemaVersion !== "script-document/v2" ||
+              !Array.isArray(next.activeDraft?.blocks) || !Array.isArray(next.activeDraft?.supportingItems) ||
+              next.rowEditRevision !== expectedDocumentRevision + 1 || same(prior, next))
+            return refuse("Quote placement is no longer current.");
+          // Verify this is a new occurrence of the exact requested quote.
+          const priorUses = new Set(prior.activeDraft.blocks.flatMap(row =>
+            (row.overlayEvents ?? []).map(event => event.quoteBox?.researchQuoteUseId)));
+          const additions = next.activeDraft.blocks.flatMap(row => (row.overlayEvents ?? [])
+            .filter(event => event.quoteBox && !priorUses.has(event.quoteBox.researchQuoteUseId))
+            .map(event => ({ row, event })));
+          added = additions[0];
+          const box = added?.event.quoteBox;
+          if (additions.length !== 1 || box.researchProjectId !== identity.projectId ||
+              box.researchQuoteId !== identity.itemId || box.researchSourceId !== identity.sourceId ||
+              box.researchQuoteVersion !== identity.itemVersion || !box.researchQuoteUseId ||
+              !matchesQuoteDestination(prior, placement, added.row, added.event, next))
+            return refuse("The prepared quote did not match the requested destination.");
+        } catch {
+          return refuse("Quote placement could not be prepared.");
+        }
+        const focus = after ?? { rowId: added.row.id, offset: 0 };
+        commit({ document: prior, label: placement.kind === "selected_words" ? "Attach quote" : "Insert quote",
+          focus: undoFocus, reverseFocus: focus }, next);
+        // Once PUT starts its outcome belongs to the writer, even if the
+        // dialog closes. The existing retry retains the immutable mutation.
+        if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+        return { ok: true, document, focus, undoToken: undoEpoch };
+      });
+      return result.finally(() => { quotePending = false; changed(); });
+    },
     /**
      * One visual command as one Undo step named `label`: DF-52's bracket drag
      * (set_visual_range) and DF-51's menus (change type, delete, add). The host
@@ -939,13 +1019,6 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
     },
     dispose() { disposed = true; clearRetry(); },
     /** Resolves once every queued edit has run and no save is in flight. */
-    async settled() {
-      for (;;) {
-        const tail = queue;
-        await tail;
-        if (saving) await saving;
-        if (tail === queue && !saving) return;
-      }
-    },
+    settled,
   };
 }

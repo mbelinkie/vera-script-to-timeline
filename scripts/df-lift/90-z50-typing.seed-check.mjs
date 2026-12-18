@@ -535,11 +535,15 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
     assert.equal(await header.getAttribute("data-df-variant"), viewport);
     assert.equal(await retry.count(), retryCount);
     assert.equal(await header.locator("[data-sync]").getAttribute("role"), "status");
+    const dotColor = await header.locator("[data-sync]").evaluate(status =>
+      getComputedStyle(status.parentElement.querySelector(':scope > [aria-hidden="true"]')).backgroundColor);
+    assert.equal(dotColor, { saved: "rgb(111, 191, 138)", saving: "rgb(58, 65, 75)", failed: "rgb(224, 122, 122)" }[save],
+      "DF-61 " + save + " dot at " + viewport);
     assert.equal(await prose.textContent(), save === "saved" && attempts.length === 0 ? row.text : text);
-    return next.evaluate(async () => {
+    return { ...await next.evaluate(async () => {
       const state = (await import("/next/app.js")).currentEdits();
       return { save: state.save, revision: state.revision, digest: state.digest, message: state.message };
-    });
+    }), dotColor };
   };
   const capture = name => header.screenshot({ path: path.join(evidence, "df61-" + viewport + "-" + name + ".png"), timeout: 3000 });
   // Bound a route-entry wait independently of the writer's timeout.

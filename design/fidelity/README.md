@@ -229,6 +229,10 @@ Rule (Producer, 2026-12-15): when CI is green, visual differences in a
 `pending` region do not block a merge. They go on the polish list, and Zodex
 picks them up a few at a time. A `locked` region still blocks.
 
+The [#1706 results for header row 2 and panel tabs](https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-7802634800)
+are on #1591. The [CI run at `2e097828`](https://github.com/mbelinkie/vera-script-to-timeline/actions/runs/50006394399)
+found differences or capture gaps for all eight regions at both viewports, so they remain pending.
+
 Each area has one open issue labelled `polish`. Find a region's issue by its id:
 
 | Issue | Regions |
