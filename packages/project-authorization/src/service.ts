@@ -144,7 +144,7 @@ export class ProjectAuthorizationService {
     );
     if (!eligible.rows[0]) throw denied();
     if (mentionIds.length > 0) {
-      if (!lock || mentionIds.some(id => !validUuid(id))) throw denied();
+      if (!lock || mentionIds.length > 100 || mentionIds.some(id => !validUuid(id))) throw denied();
       const ids = [...new Set([actorId, ...mentionIds])];
       const result = await db.query<CatalogMembershipRow & { user_id: string }>(
         "SELECT user_id,stored_role,generation,admission_generation::text FROM public.lock_authoring_memberships($1,$2::uuid[])",
