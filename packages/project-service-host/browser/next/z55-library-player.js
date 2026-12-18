@@ -352,8 +352,9 @@ export function mountLibraryPlayer(ctx) {
     if (!current.root.isConnected) {
       const replacement = [...list.querySelectorAll("[data-z55-preview]")].find(root => ownedLibraryCard(root) === current.card);
       if (!replacement) { close(false); return; }
+      const keyboardOpener = current.opener === current.root;
       current.root = replacement;
-      current.opener = replacement.querySelector("[data-ftitle]");
+      current.opener = previewOpener(replacement, keyboardOpener);
     }
     if (current.root.closest("[data-z40-hidden], [hidden]")) close(false);
   });

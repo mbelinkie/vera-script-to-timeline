@@ -68,9 +68,19 @@ export default {
       await page.keyboard.press("Shift+Tab");
       await assertNamedFocus(page, { locator: dialog.getByRole("button", { name: "Close the clip player" }),
         role: "button", name: "Close the clip player" }, "Z55 reverse Tab");
+      // The Library replaces card nodes across the two supported sizes. The
+      // same owned clip must retain its original keyboard entry point.
+      const oldCard = await card.elementHandle();
+      try {
+        await page.setViewportSize(size.width === 1280 ? { width: 1024, height: 768 } : { width: 1280, height: 800 });
+        await page.waitForFunction(element => !element.isConnected, oldCard, wait);
+        assert.equal(await dialog.count(), 1);
+        await assertNamedFocus(page, { locator: dialog.getByRole("button", { name: "Close the clip player" }),
+          role: "button", name: "Close the clip player" }, "Z55 resize while focused");
+      } finally { await oldCard.dispose(); }
       await page.keyboard.press("Escape");
       await dialog.waitFor({ state: "detached" });
-      assert.equal(await card.evaluate(el => el.ownerDocument.activeElement === el), true, "Escape restores actual keyboard card stop");
+      assert.equal(await card.evaluate(el => el.ownerDocument.activeElement === el), true, "Escape restores replacement keyboard card stop");
       await page.keyboard.press("Tab");
       await assertNamedFocus(page, { locator: title, role: "button",
         name: "Preview " + await card.getAttribute("data-z41-title") + " at its logged range" }, "Z55 next card stop");
@@ -80,7 +90,12 @@ export default {
       await page.keyboard.press("Escape");
       await dialog.waitFor({ state: "detached" });
       assert.equal(await title.evaluate(el => el.ownerDocument.activeElement === el), true);
-      console.log("DF-81 Z55: native card/title Enter, dialog Tab/Shift+Tab, Escape restores each opener");
+      const resizedCard = await card.elementHandle();
+      try {
+        await page.setViewportSize(size);
+        await page.waitForFunction(element => !element.isConnected, resizedCard, wait);
+      } finally { await resizedCard.dispose(); }
+      console.log("DF-81 Z55: native card/title Enter, dialog Tab/Shift+Tab, resize, Escape restores each opener");
       const nested = card.locator("[data-flabadd]");
       await nested.press("Enter");
       assert.equal(await page.locator(player).count(), 0, "nested label action cannot preview");
