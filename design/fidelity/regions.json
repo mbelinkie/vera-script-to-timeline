@@ -2355,7 +2355,7 @@
     {
       "id": "s03.dfz-next-frame.default",
       "kind": "region",
-      "status": "locked",
+      "status": "pending",
       "authority": "s03-r36",
       "reference": {
         "design": "s03-r36",
