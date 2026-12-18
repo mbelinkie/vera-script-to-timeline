@@ -116,6 +116,15 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(typeof plan.restore, "function", r.id);
       assert.equal(typeof plan.verify, "function", r.id);
       assert.deepEqual(plan.query, {}, r.id);
+    } else if (/^s03\.dfz-z40-library\.(library-(quotes|footage|empty|unavailable)|research-none)$/u.test(r.id)) {
+      // Whole-sidebar state setup and restoration use real catalog receipts;
+      // the fake-page lifecycle is exercised in z40-library.test.mjs.
+      assert.deepEqual(plan.query, {}, r.id);
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.equal(typeof plan.verify, "function", r.id);
+      assert.equal(typeof plan.restore, "function", r.id);
+      await assert.rejects(plan.verify({}), /whole-sidebar (kind|catalog) setup required/);
+      continue;
     } else if (r.id === "s03.dfz-z40-header.library-empty") {
       // Z40's header over the real empty Library (an empty catalog answer; detail in z40-library.test.mjs).
       assert.equal(typeof plan.setup, "function", r.id);
