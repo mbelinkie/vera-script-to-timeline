@@ -65,11 +65,28 @@ controlled transaction (not runtime `CREATE ROLE`; no secrets in SQL or Git):
 
 | Role | Allowed |
 | --- | --- |
-| `vera_catalog_owner` (NOLOGIN) | owns public catalog objects; separate migration capability |
+| `vera_catalog_owner` (NOLOGIN) | owns ordinary public catalog objects (except protected state and lock functions); separate migration capability |
 | `vera_catalog_runtime` (LOGIN) | existing catalog DML and necessary sequence access; no authoring objects, no role/DDL authority |
 | `vera_authoring_owner` (NOLOGIN) | owns stt_authoring schema and objects; migration only through explicit maintenance role |
-| `vera_authoring_runtime` (LOGIN) | schema USAGE, required active Authoring table DML/sequence use/function execution; archived tables read-only; catalog column SELECT and the one lock function |
-| `vera_catalog_lock_owner` (NOLOGIN) | owns only hardened authority lock function; SELECT listed columns and UPDATE(id) on users and UPDATE(user_id) on members solely to permit PostgreSQL row locks; no membership in catalog owner |
+| `vera_authoring_runtime` (LOGIN) | schema USAGE, required active Authoring table DML/sequence use/function execution; archived tables read-only; catalog column SELECT and reviewed lock-only entry points |
+| `vera_catalog_lock_owner` (NOLOGIN) | owns only hardened authority lock functions; SELECT listed columns and UPDATE(id) on users and UPDATE(user_id) on members solely to permit PostgreSQL row locks; no membership in catalog owner |
+| `vera_authority_state_owner` (NOLOGIN) | owns protected authority tables and allocator/permit/receipt functions; no general catalog DML |
+| `vera_authority_journal_broker` (LOGIN) | only CONNECT, public USAGE and register/revoke function EXECUTE |
+| `vera_authority_maintenance` (LOGIN only while fenced) | separately authenticated offline migration/replay/reseed login; SET ROLE to the four NOLOGIN owners, not INHERIT or ADMIN |
+| `vera_authority_candidate` (NOLOGIN by default) | enabled only on isolated staged DB for read-only checks; CONNECT, schema USAGE, SELECT as specified below; no live DB access |
+
+All nine roles have NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
+NOBYPASSRLS NOINHERIT and no database ownership. Only maintenance has role
+memberships, explicit SET OPTION on PG16+ to the four owners; no other
+memberships or grant options. The external cluster operator (not an application
+role or credential) alone provisions roles, fences LOGIN/CONNECT and stops
+verified sessions. Revoke PUBLIC CONNECT/TEMP on the live database; CONNECT
+only for runtime and broker while OPEN, maintenance while CLOSED. Candidate
+has no live CONNECT, even when enabled on a separate staged DB. Catalog
+owner owns public; Authoring owner owns stt_authoring. State/lock owners
+and broker get public USAGE only; temporary CREATE for owner transfer revoked before
+commit. Revoke PUBLIC schema USAGE/CREATE and default PUBLIC function
+EXECUTE; no default grants to logins.
 
 Runtime logins NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS
 NOINHERIT; no membership (including SET ROLE) in privileged roles, no ownership
@@ -80,7 +97,7 @@ catalog SECURITY DEFINER function that runtime could otherwise invoke. Audit
 all existing PUBLIC/default ACLs and role memberships; refuse rather than
 assume revocation of a named grant removes an inherited grant. Grant
 CONNECT on the exact DB, USAGE on public and stt_authoring as required, no
-other application schema usage. No grant on verified emails, invitation,
+other application schema usage. No Authoring runtime grant on verified emails, invitation,
 tombstone, journal, generation clock, admission clock or Research object
 metadata. Authoring runtime may SELECT `users(id, admission_disabled,
 admission_generation, handle, display_name)`, `projects(id)` (and canonical
@@ -105,9 +122,57 @@ GRANT USAGE ON SCHEMA public TO vera_catalog_lock_owner;
 GRANT SELECT (id, admission_disabled, admission_generation), UPDATE (id)
   ON public.users TO vera_catalog_lock_owner;
 GRANT SELECT (id) ON public.projects TO vera_catalog_lock_owner;
+-- When F3 introduces the canonical closure column, grant SELECT on that
+-- exact column only to both Authoring runtime and catalog lock owner;
+-- pin its name, type, predicate and ACL in the reviewed F3 manifest.
 GRANT SELECT (project_id, user_id, role, version), UPDATE (user_id)
   ON public.project_members TO vera_catalog_lock_owner;
 ```
+
+Exact authority-specific object/ACL manifest for the new objects (all in
+public). Every listed function is SECURITY DEFINER with pinned
+`SET search_path = pg_catalog, pg_temp`, fully qualified references,
+no dynamic SQL, no PUBLIC EXECUTE:
+
+| Object/signature | Owner | Non-owner privileges on live DB |
+| --- | --- | --- |
+| `authoring_membership_clock`, `authority_journal_permits`, `authority_journal_receipts`, `authority_enforcement_state` (singleton enforcement flag/epoch) | vera_authority_state_owner | none |
+| `lock_authoring_membership(uuid,uuid)` | vera_catalog_lock_owner | EXECUTE to vera_authoring_runtime |
+| `lock_authoring_memberships(uuid,uuid[])` (phase 2 batch variant, same output plus user_id) | vera_catalog_lock_owner | EXECUTE to vera_authoring_runtime only after phase 2 installation/verification |
+| `register_authority_permit(uuid,bigint,text,jsonb,bigint,timestamptz)` (op, anchored seq/hash, typed actions, epoch, expiry), RETURNS void | vera_authority_state_owner | EXECUTE to vera_authority_journal_broker |
+| `revoke_authority_permit(uuid,bigint)` (op, epoch), RETURNS boolean | vera_authority_state_owner | EXECUTE to vera_authority_journal_broker |
+| `guard_authority_permit()`, `allocate_authoring_membership_generation()`, `record_authority_receipt()`, `check_authority_receipt_set()` (RETURNS trigger) | vera_authority_state_owner | EXECUTE to vera_catalog_owner solely to install pinned triggers |
+| `guard_pilot_member_admission()`, `guard_pilot_invitation_admission()` (RETURNS trigger; hardened by forward migration) | vera_catalog_owner | none |
+
+No additional grants on these objects; the four new trigger functions execute as state owner,
+not invoker, so runtime DML fires them without any protected table access.
+State owner gets SELECT (project_id,user_id,last_version), INSERT
+(project_id,user_id,last_version), UPDATE (last_version) on
+public.revoked_project_member_versions for delete allocation only; no other
+ordinary catalog DML. Permit/receipt functions use OLD/NEW and protected
+rows only. Maintenance accesses protected tables via SET ROLE to owner;
+reseed additionally requires authenticated
+`session_user = 'vera_authority_maintenance'` and closed fence/epoch.
+Candidate gets staged-only SELECT on protected tables and the union of
+the enumerated runtime read allowlists, no other table/column or sequence
+privileges, no function EXECUTE, DML or owner membership; write testing
+uses separate synthetic DB, never candidate credentials.
+Broker register checks unique op, typed exact action set, epoch and expiry;
+revoke conditionally marks an unused pending permit aborted for exact op
+and epoch, returns false for busy (NOWAIT), consumed, committed, missing or
+wrong-epoch permit; no generic SQL or authority DML. One permit per writer
+transaction covers all deny actions and is registered before either clock
+is locked. No runtime login can invoke trigger functions directly. After broker fencing
+maintenance may use the same revoke function as state owner, under CLOSED
+and authoritative no-writer proof; a false result is not abort proof.
+
+Promotion manifest compares exact role attributes/memberships, effective
+CONNECT/USAGE, per-object/per-column grants, owners, signatures, SECURITY
+DEFINER flags, proconfig/search_path, function/trigger digests and default
+ACLs. Existing app table/sequence ACLs remain separately enumerated
+migration-derived allowlists (pin exact synthetic inventory before activation,
+no wildcard future grants); exclude every protected table from catalog
+runtime grants. Any unexpected ACL, ownership or membership refuses promotion.
 
 Column UPDATE is required for `FOR SHARE`, never granted to Authoring runtime;
 only a NOLOGIN, non-inheritable function owner has it. The function contains
@@ -166,7 +231,8 @@ and sets NEW.version on insertion or real role change; runtime version-only
 changes refuse. The sole maintenance reseed path verifies `session_user` is
 the separately authenticated maintenance login (not a runtime-accessible
 role, custom GUC or SET ROLE); it always sets NEW.version from the same
-allocator, never accepts a caller-supplied stamp, including on restore. No-op
+allocator, never accepts a caller-supplied stamp on live DML or reseed; offline dump
+load may restore historical stamps only under CLOSED, never for admission. No-op
 role writes preserve stamp;
 legacy tests that require exact `+1` across unrelated members must assert
 strictly greater instead, preserving stale-command checks. Existing version
@@ -176,14 +242,58 @@ and owner insertion. Delete trigger allocates a generation and records the
 high-water tombstone (retain existing optimistic DELETE precondition and
 revokeMemberRow upsert semantics; keep tombstones monotonic, handle cascades
 explicitly). Never let cascade or TRUNCATE bypass journal or allocator in
-shared mode. Trigger order after `pilot_member_admission` user lock, not before;
-project/user/member locks, durable deny intent/permit where required, then
-the global allocator clock row last. No network or journal I/O while the
-clock row is locked. Ownership transfer locks both
-members before allocating twice. For other transactions touching multiple
-projects/users require deterministic UUID order; deadlock/serialization abort
-is safe, retry only whole idempotent transaction before any externally visible
-effect. Verify migration and PGlite coverage, real PG privilege and concurrency
+shared mode. Canonical lock order (verified baseline Research df8e5e6:
+`0073_pilot_subject_admission.sql` uses FOR UPDATE on user in both BEFORE
+INSERT triggers; `memberWrite` locks actor member before discovering target;
+`grantMember`, `mutateMember`, `swapOwnership` use target user FOR SHARE;
+`lockedPilotPeopleState` locks project then target user FOR UPDATE).
+The forward migration replaces both admission guard functions' user locks
+with **FOR SHARE**, retaining admission checks and pinned search_path.
+FOR SHARE is compatible with Authoring's FOR SHARE, but conflicts with
+account UPDATE including non-key updates (FOR KEY SHARE is insufficient).
+No SHARE-to-UPDATE upgrade: actual disable/enable/delete takes FOR UPDATE
+on target from outset. Preserve existing migration checksum.
+
+For existing project writes: lock all affected projects FOR UPDATE in UUID
+order, then all affected users (actor, target, inviter, closure/cascade
+subjects) in UUID order FOR SHARE, or FOR UPDATE for admission-state
+change/delete, then all affected memberships FOR UPDATE in (project_id,
+user_id) order (FOR SHARE for read-only checks). Discover IDs without row
+locks under project lock and revalidate complete set and authorization,
+before-values, invitation identity and expected versions after locking;
+changed set aborts, no out-of-order acquisition. Refactor memberWrite to
+discover all target IDs before any member lock; mutateMember, swapOwnership,
+grant, invitation create/accept/revoke, governance and self-join reuse
+ordered user locks, never acquire a new user after member locks. Transfer
+takes both users FOR SHARE and both memberships FOR UPDATE before either
+role UPDATE. Creation of a new project UUID has no existing project row to
+lock; creator FOR SHARE before owner INSERT. For changePilotPerson take
+project first, then producer FOR SHARE and target FOR UPDATE in UUID order
+before member locks; revalidate producer, target and other memberships.
+New user insertion has no existing row to lock; concurrent conflict aborts.
+Account-wide disable/delete pre-discovers affected projects and locks them
+first, then target FOR UPDATE and any other users FOR SHARE, rechecks
+complete membership set and aborts if changed. No project acquisition
+after a user lock. Closure takes all affected users FOR SHARE then all
+members FOR UPDATE. Audit all Research paths/cascades including readers
+that subsequently acquire project locks; unconverted authority writers
+refuse shared mode. Deadlock/serialization failure is fail-closed, not a
+substitute for the order; retry only whole idempotent transaction before
+external effects.
+
+After authority locks register one anchored permit for all affected actions
+before either clock write (permit required only for authority-denying actions).
+Alphabetical BEFORE order:
+`a10_pilot_member_admission` / `a10_pilot_invitation_admission` (forward
+rename), `a20_authority_permit`, `a30_authority_allocator`; AFTER ROW
+`a40_authority_receipt` records allocated NEW.version, deferred
+`a50_authority_receipt_set` checks completeness. Apply relative order per
+relation/event. Admission clock before membership clock, both after
+authority and permit locks; no additional authority lock or broker/network
+I/O after either clock. Real PG tests cover grant vs disable, transfer,
+invitation vs disable and closure vs recipient with deterministic barriers
+and stale snapshots. Verify migration and PGlite coverage, real PG privilege
+and concurrency
 coverage separately. If trigger/ceiling compatibility requires a change, return
 to design review rather than shipping an unenforced allocator.
 
@@ -196,10 +306,20 @@ in Research main; project existence is the authority. F3 must either delete
 under its project lock with permanent UUID tombstone (membership cascade
 conflicts with recipient row locks), or introduce the canonical closed marker
 on `projects` and add its predicate to this function and all Research
-authorization/admission paths. In the marker case closure must also update
-all surviving membership generations using the allocator or delete all member
-rows in the same transaction, with the project lock preventing concurrent
-admission. A mere marker write or merely locking unchanged member rows is
+authorization/admission paths. In the marker case closure **must delete every
+membership row**, including
+Owner, in the same transaction as setting the permanent marker; no runtime
+version-only restamp exception. Project lock prevents concurrent admission.
+Prelock all users/members in canonical order; anchor one closure permit
+covering marker plus every member DELETE, use delete allocator/tombstone
+and receipt triggers, and require deferred exact-set check plus zero
+remaining memberships before commit. Invalidate pending invitations and
+refuse join/recreate. Exactly-one-Owner invariant applies only to open
+projects; closed marker requires zero memberships. Hard-delete variant
+uses the same prelocked, permitted member deletions before project DELETE
+and retains permanent UUID tombstone. Maintenance replay uses identical
+deletion semantics, never restamps or revives closed-project members. A mere
+marker write or merely locking unchanged member rows is
 insufficient under stale SERIALIZABLE snapshots. This is mandatory even for
 closure with no connected clients. F2 supplies a synthetic permanent
 closure applier/replay interface; no real promotion with unresolved closure or
@@ -241,7 +361,8 @@ so unrelated recipients do not keep the project authority row hot or starve
 its writer. Project existence is checked in the membership query; closure
 must conflict on the recipient member row as specified above. User lock
 contends with admission disable, member lock contends with role changes and
-DELETE. Test bounded removal latency with continuous awareness and fanout;
+DELETE. Test bounded removal latency with continuous awareness and fanout,
+including a user with many tabs across several projects competing with account disable;
 if a writer can starve even with per-recipient locking and bounded drain
 batches, revise the gate to an independently reviewed writer-priority scheme
 before activation. In a stale SERIALIZABLE transaction a conflicting row change must abort
@@ -251,7 +372,15 @@ mutation, then checks mapped role, person, project and exact generation. Direct
 SQL with no locking is not a write authority. Never acquire a catalog lock while
 holding an Authoring lock that another path can acquire after catalog lock;
 standardize catalog user/member first (Research writers keep project first),
-then Authoring session/document/room/agent rows. Authoring must never acquire
+then Authoring session/document/room/agent rows. Multi-person operations
+use the phase 2 lock-only batch function listed in §1: accepts one project
+and distinct bounded user UUIDs; locks all requested users FOR SHARE in
+UUID order, then memberships FOR SHARE in (project_id,user_id) order;
+returns only admitted members with user ID and same stamps/role as single
+function. Missing/disabled/closed entries absent; caller checks exact
+required set and refuses missing targets before mutation. Never loop over
+the single-pair function after a member lock. Single-pair function remains
+the sole runtime lock entry point in phase 1. Authoring must never acquire
 a project row lock after these locks. Pairing consumption/agent auth must read candidate immutable
 issuer without lock, acquire catalog locks, then lock/re-read offer/agent and
 validate unchanged issuer, token digest, status, generation. Mentions acquire
@@ -319,9 +448,9 @@ event order (including stateVector/status/awareness/roster greeting and all
 update/status pairs). Exactly one drain per connection; a fresh short READ
 COMMITTED transaction per bounded contiguous batch, same lock function, compare
 connection's original stamps, current role and session validity. Never let a
-newer restoreRevision/ackedSeq overtake an older message. On restore, discard
-only obsolete queued data using the existing restore barrier semantics, not
-reorder it; on queue overflow or denial close and require fresh sync. Then
+newer restoreRevision/ackedSeq overtake an older message. On restore preserve
+FIFO and never discard queued frames server-side, including status and refusal
+frames; on queue overflow or denial close and require fresh sync. Then
 synchronously call transport enqueue in FIFO order while locks held and release after enqueue; no async
 transport wait, no deferred send after release, no auto retry after enqueue.
 Removal or demotion either waits for previously authorized enqueue to finish,
@@ -368,7 +497,8 @@ the database boundary, not just in cooperating TS endpoints:
 
 - Separate narrow `vera_authority_journal_broker` LOGIN, no role membership in
   either runtime or migration role, owns no authority tables and can only
-  execute a fixed SECURITY DEFINER permit-registration function. The trusted
+  execute only the fixed SECURITY DEFINER registration and revocation functions
+  listed in §1. The trusted
   host broker has this credential separately from runtime credentials. It
   durably anchors the typed intent first, then registers a one-use permit in
   a protected `public.authority_journal_permits` table (deployment, op UUID,
@@ -401,7 +531,8 @@ the database boundary, not just in cooperating TS endpoints:
   its snapshot and revalidate locked before-values, or refuse; do not bypass
   the trigger. Broker/anchor timeout is bounded and rolls back the writer;
   no allocator DML until permit is visible. The trusted broker serializes
-  registration/revocation; never treat an unanchored or expired permit as valid.
+  registration/revocation (one permit per transaction, NOWAIT revoke as in §1);
+  never treat an unanchored or expired permit as valid.
 - Maintenance replay/reseed uses a separately authenticated login checked via
   `session_user`, while runtime roles cannot connect; it applies only verified
   replay receipts and allocator output, not arbitrary version writes or GUC
@@ -449,9 +580,12 @@ the database boundary, not just in cooperating TS endpoints:
    At initial shared activation record floor >= current max, reserve next range
    before enabling. If near exhaustion, fence and reserve next range or fail
    closed at INT_MAX. Never lower externally anchored ceiling even if SQL
-   transaction fails; wasting numbers is safe. Restore advances generation to
-   at least greatest *reserved* ceiling (not just last observed issued value),
-   reserves fresh range and restamps every surviving membership under fence;
+   transaction fails; wasting numbers is safe. Restore loads historical rows
+   only under CLOSED with no runtime access, raises DB generation and ceiling
+   together to the greatest previously anchored *reserved* ceiling (not just
+   last observed issued value), anchors a fresh higher reservation before
+   raising DB ceiling, restamps every surviving membership under fence and
+   verifies before OPEN;
    old credentials all become invalid, including snapshot-local old agents.
    Preserve legacy archived rows/digests; only live catalog authority reseeded.
 4. Historical promotion: validate encrypted manifest and exact database/object
@@ -501,10 +635,9 @@ backends after graceful drain and verify `pg_stat_activity` has none and
 No runtime may SET ROLE into maintenance. If a backend cannot be stopped or
 there is an unresolved transaction, no snapshot/promotion; never kill another
 unrelated database's job. Maintenance-only credentials, not runtime roles,
-perform snapshot/restore and read-only candidate checks. Candidate testing
-that requires writes uses isolated disposable synthetic DB or a separate
-reviewed candidate role confined to the staged copy, never reopened live
-runtime credentials. Record both role/connection fences and exact DB identity
+perform snapshot/restore and read-only candidate checks. Candidate testing that requires writes uses an isolated disposable synthetic
+DB with synthetic runtime roles, not the read-only staged candidate role or
+reopened live runtime credentials. Record both role/connection fences and exact DB identity
 in drain receipt. Restore login/CONNECT only at verified OPEN under exclusive
 fence, with new epoch and verified release; on partial grant/open failure
 close DB access again, refuse admission and recover. If any drain fails, no
@@ -533,8 +666,19 @@ independent Opus review of a032975a17f58f653781840b6cadde93c5016028 returned
 2 high, 5 medium and 1 low findings (private review log). This revision
 addresses receipt proof/DB enforcement, FIFO and project hot-row locking,
 ownership replay, DB fence, privileged reseed and clock/anchor lock order;
-independent fix check/PASS still required. Inventory remains open as described
-above. On PASS create coordinated Research companion
+the fix-check of f2682842bbb5591b5ea2cc918518bb56587213d2 returned NOT PASS
+(0 high, 3 medium, 5 low). Per Producer re-brief 19:50 UTC this follow-up
+specifies the exact authority principal/ACL/function manifest, canonical
+user/member lock modes/order and mandatory deletion for marker closure.
+The five lows are also addressed in the proposal: no FIFO discard,
+one permit/NOWAIT revoke, pinned trigger ordering and pre-clock permit,
+explicit fenced dump-load order, cross-project user-disable latency test.
+Focused independent check of the three mediums is required; no automatic
+repeat of spent full fix-check. Inventory remains open; Producer deferred
+it for draft publication/final rehearsal, not permission to infer empty
+archive or promote an unidentified DB. Reconcile inventory timing explicitly
+before implementation/signoff under the current phase plan. On PASS create
+coordinated Research companion
 worktree from fresh main (next free migration, currently main ends 0087), and
 record exact companion SHA/order. If PASS unavailable, stop with design-only
 commit, no product code and no automatic phase 2.
