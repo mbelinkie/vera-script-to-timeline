@@ -1,6 +1,7 @@
 /* global document, NodeFilter */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { waitForAsync } from "./wait-async.mjs";
 import { blankNarrationRow } from "../seed-design-script.mjs";
 import { savedLibraryUses } from "../../packages/project-service-host/browser/next/z41-library-data.js";
 
@@ -19,7 +20,7 @@ async function fixture(page, path, method = "GET", body) {
 }
 const state = next => next.evaluate(async () => (await import("/next/app.js")).currentEdits());
 async function savedAfter(next, revision) {
-  await next.waitForFunction(async revision => {
+  await waitForAsync(next, async revision => {
     const app = await import("/next/app.js"), state = app.currentEdits();
     return state.message || state.save === "saved" && state.revision > revision && app.currentProject()?.head.revision === state.revision;
   }, revision, { timeout: 15_000 });
@@ -219,8 +220,9 @@ export default {
       assert.deepEqual((await fixture(page, path)).document, original.document);
       // Authorized footage is copied onto an exact existing word selection.
       const library = next.locator('[data-z53-library][data-z41-script-count="0"]').first();
-      await library.scrollIntoViewIfNeeded();
-      await next.locator(`[data-prose="${selected.id}"]`).scrollIntoViewIfNeeded();
+      // Centre the source inside the Library so its drag surface is clear of the panel controls.
+      await next.locator(`[data-prose="${selected.id}"]`).evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }));
+      await library.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }));
       const clipId = await library.getAttribute("data-z41-card"), projectId = await library.getAttribute("data-z41-project");
       const uses = doc => savedLibraryUses(doc).filter(use => use.clipId === clipId && use.projectId === projectId && use.surface === "script");
       const word = await selectWord(next, selected);

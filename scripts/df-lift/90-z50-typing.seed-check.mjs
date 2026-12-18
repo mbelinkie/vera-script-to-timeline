@@ -95,16 +95,19 @@ export async function typeDuringHeldSplit(next, { caret, timeoutMs = 30_000 } = 
   };
   await next.route(pattern, delaySplit);
   try {
-    // Installing the route yields to the previous Undo's remount. Resolve the
-    // live editable row afterwards, with no await between focus and selection.
-    if (caret) await next.waitForFunction(async ({ rowId, offset }) => {
-      const { placeCaret } = await import("/next/z50-typing.js");
+    // Wait for the previous Undo's saved revision to mount before focusing
+    // the live row. Do not yield between focusing it and placing the caret.
+    if (caret) await waitForAsync(next, async ({ rowId, offset }) => {
+      const { currentEdits, currentProject } = await import("/next/app.js");
+      const { caretOffset, placeCaret } = await import("/next/z50-typing.js");
+      const state = currentEdits();
+      if (state?.save !== "saved" || currentProject()?.head.revision !== state.revision) return false;
       const prose = document.querySelector(`[data-prose="${rowId}"]`);
       if (!prose?.isContentEditable) return false;
       prose.focus();
       placeCaret(prose, offset);
       const selection = document.getSelection();
-      return document.activeElement === prose && selection?.isCollapsed && prose.contains(selection.anchorNode);
+      return document.activeElement === prose && selection?.isCollapsed && caretOffset(prose, selection) === offset;
     }, caret, { timeout: timeoutMs });
     await next.keyboard.press("Tab");
     await Promise.race([observed, new Promise((_, reject) => {
