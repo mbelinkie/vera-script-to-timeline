@@ -194,7 +194,18 @@ export default {
       const waiting = blockOf(head.document, narrated.id).unattachedVisuals.find(v => v.payload.payloadId === last);
       assert.ok(waiting, "the moved card waits on the narrated row");
       assert.deepEqual(wordlessPayloads(blockOf(head.document, wordlessRow.id)).map(p => p.payloadId), ids.slice(0, 2));
-      await next.locator(card(narrated.id, last) + " [data-z53-attach]").waitFor();
+      const attach = next.locator(card(narrated.id, last) + " [data-z53-attach]");
+      await attach.waitFor();
+      assert.equal(await attach.and(next.getByRole("button", { name: "Attach to words", exact: true })).count(), 1);
+      await attach.press("Enter");
+      assert.equal(await attach.getAttribute("aria-pressed"), "true");
+      assert.equal(await attach.textContent(), "Select words in this row");
+      await next.keyboard.press("Escape");
+      assert.equal(await attach.getAttribute("aria-pressed"), null);
+      assert.equal(await attach.textContent(), "Attach to words");
+      assert.equal(await attach.evaluate(node => document.activeElement === node), true);
+      assert.deepEqual(await fixture(page, path), head, "keyboard arm and cancel do not change saved head");
+      console.log("DF-81 Z53: waiting-card Attach to words, Enter arms, Escape cancels");
       // Same-row reorder from actual saved identities, not an ordinal or clip ID.
       const second = next.locator(card(wordlessRow.id, ids[1])), first = next.locator(card(wordlessRow.id, ids[0]));
       await first.evaluate(node => node.scrollIntoView({ block: "center" }));

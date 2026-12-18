@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { commitVerifiedTrim, createTrimModel, trimKey, verifiedDescription, validRange } from "../../packages/project-service-host/browser/next/z55-library-trim-model.js";
 import { createLibraryMediaRead } from "../../packages/project-service-host/browser/next/z55-library-media.js";
-import { previewTarget } from "../../packages/project-service-host/browser/next/z55-library-player.js";
+import { previewTarget, previewOpener } from "../../packages/project-service-host/browser/next/z55-library-player.js";
 
 const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
 const card = { projectId: id(2), clipId: id(3), clipVersion: 5 };
@@ -99,6 +99,13 @@ test("only card body and preview controls activate; nested keyboard actions stay
   assert.equal(previewTarget(nested,root),false);
 });
 
+
+test("keyboard card preview returns to the actual card stop, not the next title button", () => {
+  const title = {};
+  const root = { querySelector: () => title };
+  assert.equal(previewOpener(root, true), root);
+  assert.equal(previewOpener(root, false), title);
+});
 
 test("completed gesture awaits fresh authorization; abandoned or replaced owner never persists", async () => {
   const storage=store(), model=createTrimModel(description,key,storage);

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { selectText } from "./select-text.mjs";
 import { waitForAsync } from "./wait-async.mjs";
 import { savedUses } from "./99-z42-quotes.seed-check.mjs";
+import { assertNamedFocus } from "./z81-focus-order.mjs";
 
 const dialog = "[data-q30dlg]";
 const list = '[role="list"][aria-label="Quotes"][data-z42-state="available"]';
@@ -127,17 +128,32 @@ export default {
         return q;
       };
       const q1 = quote("Q-0031"), q4 = quote("Q-0034"), q2 = quote("Q-0032");
-      await next.locator(card(q1.itemId) + " [data-q30place]").click();
+      const place = next.locator(card(q1.itemId) + " [data-q30place]");
+      await place.press("Enter");
       await next.locator(dialog).waitFor();
       assert.equal(await next.locator(dialog + " [data-q30go]").count(), 0);
+      assert.equal(await next.locator(dialog).and(next.getByRole("dialog", { name: "Place in script", exact: true })).count(), 1);
+      await assertNamedFocus(next, { locator: next.locator(dialog + " [data-q30cancel]"), role: "button", name: "Close" }, "Z54 no destination");
       await next.keyboard.press("Escape");
       await next.locator(dialog).waitFor({ state: "detached" });
+      assert.equal(await place.evaluate(el => el.ownerDocument.activeElement === el), true);
       assert.deepEqual(await head(), original, "closing without a destination must not write");
       await openTarget(next, row, q1.itemId, "invalid");
       await next.locator(dialog + " [data-q30cancel]").click();
       assert.deepEqual(await head(), original, "closing an invalid destination must not write");
       await openTarget(next, row, q1.itemId, "insert");
-      await next.locator(dialog + " [data-q30cancel]").click();
+      // The non-modal dialog starts on Insert, reverse Tab reaches Cancel,
+      // and forward Tab returns to Insert. Never activate it on this route.
+      const go = next.locator(dialog + " [data-q30go]");
+      const cancel = next.locator(dialog + " [data-q30cancel]");
+      await next.keyboard.press("Shift+Tab");
+      await assertNamedFocus(next, { locator: cancel, role: "button", name: "Cancel" }, "Z54 reverse Tab");
+      await next.keyboard.press("Tab");
+      await assertNamedFocus(next, { locator: go, role: "button", name: "Insert quote" }, "Z54 forward Tab");
+      await next.keyboard.press("Escape");
+      await next.locator(dialog).waitFor({ state: "detached" });
+      assert.equal(await place.evaluate(el => el.ownerDocument.activeElement === el), true);
+      console.log("DF-81 Z54: Enter open, no-destination Close, Insert/Cancel focus order, Escape restore");
       assert.deepEqual(await head(), original);
       assert.equal((await current(next)).undo.length, 0);
       await openTarget(next, row, q1.itemId, "insert");

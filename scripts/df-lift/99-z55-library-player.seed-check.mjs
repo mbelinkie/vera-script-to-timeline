@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { writeFile } from "node:fs/promises";
 import { isNextLibraryRead } from "./measure-seed.mjs";
+import { assertNamedFocus } from "./z81-focus-order.mjs";
 
 const player = ".z55-player";
 const wait = { timeout: 120_000 };
@@ -9,8 +10,10 @@ const range = async dialog => ({
   start: Number(await dialog.getAttribute("data-z55-start-frame")),
   end: Number(await dialog.getAttribute("data-z55-end-frame")),
 });
-async function open(page, clipId) {
-  await page.locator('[data-z41-card="' + clipId + '"] [data-ftitle]').click(wait);
+async function open(page, clipId, keyboard = false) {
+  const card = page.locator('[data-z41-card="' + clipId + '"]');
+  if (keyboard) await card.press("Enter", wait);
+  else await card.locator("[data-ftitle]").click(wait);
   const dialog = page.locator(player);
   await dialog.locator("img").waitFor(wait);
   await page.waitForFunction(selector => {
@@ -52,7 +55,36 @@ export default {
       });
       await page.goto(url);
       await page.locator('#next-frame[data-state="ready"]').waitFor(wait);
-      let dialog = await open(page, clip.id);
+      const card = page.locator('[data-z41-card="' + clip.id + '"]');
+      const title = card.locator("[data-ftitle]");
+      let dialog = await open(page, clip.id, true);
+      await assertNamedFocus(page, { locator: dialog, role: "dialog", name: "Clip player" }, "Z55 card Enter");
+      await page.keyboard.press("Tab");
+      await assertNamedFocus(page, { locator: dialog.getByRole("button", { name: "Close the clip player" }),
+        role: "button", name: "Close the clip player" }, "Z55 first Tab");
+      await page.keyboard.press("Tab");
+      await assertNamedFocus(page, { locator: dialog.getByRole("button", { name: "▶ Play" }),
+        role: "button", name: "▶ Play" }, "Z55 second Tab");
+      await page.keyboard.press("Shift+Tab");
+      await assertNamedFocus(page, { locator: dialog.getByRole("button", { name: "Close the clip player" }),
+        role: "button", name: "Close the clip player" }, "Z55 reverse Tab");
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      assert.equal(await card.evaluate(el => el.ownerDocument.activeElement === el), true, "Escape restores actual keyboard card stop");
+      await page.keyboard.press("Tab");
+      await assertNamedFocus(page, { locator: title, role: "button",
+        name: "Preview " + await card.getAttribute("data-z41-title") + " at its logged range" }, "Z55 next card stop");
+      await page.keyboard.press("Enter");
+      await dialog.locator("img").waitFor(wait);
+      await page.waitForFunction(selector => globalThis.document.querySelector(selector)?.hasAttribute("data-z55-frame"), player, wait);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      assert.equal(await title.evaluate(el => el.ownerDocument.activeElement === el), true);
+      console.log("DF-81 Z55: native card/title Enter, dialog Tab/Shift+Tab, Escape restores each opener");
+      const nested = card.locator("[data-flabadd]");
+      await nested.press("Enter");
+      assert.equal(await page.locator(player).count(), 0, "nested label action cannot preview");
+      dialog = await open(page, clip.id);
       const initial = await range(dialog);
       assert.equal(initial.start, 0);
       assert.ok(initial.end > 3, "seed has enough decoded frames to trim");
@@ -75,6 +107,12 @@ export default {
         !globalThis.document.querySelector(selector)?.querySelector("[data-player-trimbtn]").disabled, player, wait);
       const retained = await range(dialog);
       assert.deepEqual(retained, { start: 1, end: initial.end });
+      assert.equal(await inHandle.getAttribute("aria-valuenow"), "1");
+      assert.equal(await inHandle.getAttribute("aria-valuemin"), "0");
+      assert.equal(await inHandle.getAttribute("aria-valuemax"), String(initial.end - 1));
+      const outHandle = dialog.getByRole("slider", { name: "Trim out" });
+      assert.equal(await outHandle.getAttribute("aria-valuemin"), "2");
+      assert.equal(await outHandle.getAttribute("aria-valuenow"), String(initial.end));
       // Begin a real native drag, then cancel via Escape before pointer release.
       const handleBox = await inHandle.boundingBox(), trackBox = await dialog.locator("[data-trimtrack]").boundingBox();
       assert.ok(handleBox && trackBox);
@@ -88,12 +126,14 @@ export default {
       await close(dialog);
       dialog = await open(page, clip.id);
       assert.deepEqual(await range(dialog), retained, "reopen retains completed trim");
-      await dialog.locator("[data-player-trimbtn]").click();
+      await dialog.locator("[data-player-trimbtn]").press("Space");
       await page.waitForFunction(selector => {
         const panel = globalThis.document.querySelector(selector);
         return panel?.getAttribute("data-z55-frame") === "1" && panel.querySelector("img")?.complete;
       }, player, wait);
       assert.equal(await dialog.locator("[data-player-trimbtn]").getAttribute("aria-expanded"), "false");
+      assert.equal(await dialog.getByRole("slider", { name: "Trim in" }).count(), 0);
+      assert.equal(await dialog.getByRole("slider", { name: "Trim out" }).count(), 0);
       await dialog.screenshot({ path: path.join(evidence, "z55-" + viewport + "-collapsed.png") });
       await dialog.getByRole("button", { name: "▶ Play" }).click();
       await page.waitForFunction(selector => {
