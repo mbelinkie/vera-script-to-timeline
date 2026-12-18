@@ -189,7 +189,7 @@ async function readMountedHistory(page: Page, h: Fixture, evidence: Awaited<Retu
       return await received.json() as unknown;
     }), navigate()]);
     await root.waitFor({ state: "visible" });
-    expect(await root.getAttribute("data-z62-history")).toBe("available");
+    await expect.poll(() => root.getAttribute("data-z62-history")).toBe("available");
     expect(await page.locator("#next-frame").getAttribute("data-project-id")).toBe(h.projectId);
     expect(await page.locator("#next-frame").getAttribute("data-revision")).toBe(String(evidence.head.revision));
     expect(observed).toEqual(paths.map(path => "GET " + path));
@@ -305,12 +305,22 @@ it("#896 Chromium rebuilt account History: three roles, paginated read, reload/r
       await context.addCookies([{ name: "qa_account", value: h.cookies[role]!.slice(11),
         url: h.origin, httpOnly: true, sameSite: "Strict" }]);
       const page = await trackPage(context);
-      const first = await readMountedHistory(page, h, evidence, () => page.goto(historyUrl(h)));
+      const first = await readMountedHistory(page, h, evidence, async () => {
+        // #1713 wired the rebuilt toolbar for all three native roles. Open
+        // from the real account shell, without a float parameter or seed mode.
+        await page.goto(h.origin + "/next/?project=" + h.projectId);
+        const opener = page.locator("button[data-r32hist-btn]");
+        await opener.waitFor({ state: "visible" });
+        expect(await opener.isEnabled()).toBe(true);
+        expect(await opener.getAttribute("data-z11-unwired")).toBeNull();
+        expect(await historyRoot(page).count()).toBe(0);
+        await opener.focus();
+        expect(await opener.evaluate(node => node === document.activeElement)).toBe(true);
+        await opener.press("Enter");
+        await page.waitForURL(historyUrl(h));
+      });
       receipts.set(role, first);
       expect(await readMountedHistory(page, h, evidence, () => page.reload())).toEqual(first);
-      // The current toolbar opener is intentionally unwired; use the real URL
-      // entry, then exercise keyboard close and responsive focus in the dialog.
-      expect(await page.locator("[data-r32hist-btn]").getAttribute("data-z11-unwired")).not.toBeNull();
       await assertClosed(page, role === "editor" ? "Enter" : "Escape");
       await page.close();
     }
@@ -361,8 +371,8 @@ it("#896 Chromium rebuilt account History: three roles, paginated read, reload/r
           await page.goto(historyUrl(h));
           const root = historyRoot(page);
           await root.waitFor({ state: "visible" });
+          await expect.poll(() => root.getAttribute("data-z62-history")).toBe("unavailable");
           expect(injected).toBe(1);
-          expect(await root.getAttribute("data-z62-history")).toBe("unavailable");
           expect(await root.innerText()).toContain("History unavailable in this session.");
           expect(await root.locator("[data-z62-revision], [data-r32cp]").count()).toBe(0);
           expect(await root.innerText()).not.toContain("Foreign checkpoint sentinel");
