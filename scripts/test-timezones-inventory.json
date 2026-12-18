@@ -420,6 +420,7 @@
     "scripts/df-lift/z53-card-drag-lifecycle.test.mjs",
     "scripts/df-lift/z53-card-drag.test.mjs",
     "scripts/df-lift/z53-fidelity.test.mjs",
+    "scripts/df-lift/z53-seed-origin.test.mjs",
     "scripts/df-lift/z55-library-trim.test.mjs",
     "scripts/df-lift/z56-sort-actions.test.mjs",
     "scripts/df-lift/z56-sort-bar.test.mjs",
