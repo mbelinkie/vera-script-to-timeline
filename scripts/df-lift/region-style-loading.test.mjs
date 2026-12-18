@@ -14,7 +14,14 @@ const hook = registerHooks({ resolve(specifier, context, nextResolve) {
   if (specifier === "/ev24-lower-third-schema.js") {
     return { url: "data:text/javascript," + encodeURIComponent("export default " + JSON.stringify(schema)), shortCircuit: true };
   }
-  return nextResolve(specifier, context);
+  const resolved = nextResolve(specifier, context);
+  // lift.test.mjs imports all pure tests in one process; earlier tests may
+  // already have loaded the Node (unknown-schema) descriptors. Give just the
+  // two schema-dependent descriptors and their schema a separate module URL.
+  if (/(?:96-z70-dark-panel\.region|98-z72-lower-third\.region|z72-pinned-schema)\.js$/.test(resolved.url)) {
+    return { ...resolved, url: resolved.url + "?region-style-fixture" };
+  }
+  return resolved;
 } });
 let regions;
 try {
