@@ -2872,8 +2872,15 @@ describe("browser authoring over the local project service", () => {
       }
       // Off/on keeps authored IDs; disabled trims carry no consequences.
       await expect.poll(() => toggle.isEnabled()).toBe(true);
+      const enabledPanel = await panel.elementHandle();
       await toggle.uncheck();
       await assertSaved(0, 8, false);
+      // Persistence precedes the toggle's region redraw. Start the synthetic
+      // drag on the replacement panel, not a rail that is about to detach.
+      await expect.poll(() => enabledPanel.evaluate(node => node.isConnected)).toBe(false);
+      await enabledPanel.dispose();
+      await expect.poll(() => toggle.isEnabled()).toBe(true);
+      expect(await toggle.isChecked()).toBe(false);
       const quiet = await propose("out", 1);
       expect(await preview.isHidden()).toBe(true);
       await commit(quiet);
@@ -2883,6 +2890,7 @@ describe("browser authoring over the local project service", () => {
       let releaseEnable: () => void = () => undefined;
       const heldEnable = new Promise<void>(resolve => { releaseEnable = resolve; });
       let enableRequested = false;
+      const disabledPanel = await panel.elementHandle();
       await page.route("**/authoring/youtube-presentation", async route => {
         enableRequested = true;
         await heldEnable;
@@ -2900,6 +2908,10 @@ describe("browser authoring over the local project service", () => {
         await page.unrouteAll({ behavior: "wait" });
       }
       await assertSaved(0, 1);
+      await expect.poll(() => disabledPanel.evaluate(node => node.isConnected)).toBe(false);
+      await disabledPanel.dispose();
+      await expect.poll(() => toggle.isEnabled()).toBe(true);
+      expect(await toggle.isChecked()).toBe(true);
       expect(await notice.isHidden()).toBe(true);
       await panel.getByRole("button", { name: "Reset to logged range" }).click();
       const head = await assertSaved(0, 8);
