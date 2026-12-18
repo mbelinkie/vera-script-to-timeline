@@ -293,8 +293,12 @@ test("Z40 only mounts within an authorized saved project and respects the real s
   assert.equal(shouldMountLibrary(ctx("producer", "panel=stash")), false);
   assert.equal(shouldMountLibrary(ctx("producer", "panel=comments")), false);
   for (const role of ["producer", "editor", "viewer"]) {
-    assert.equal(shouldMountLibrary(ctx(role, "z11-state=stash")), true, "obsolete preview is ignored");
+    assert.equal(shouldMountLibrary(ctx(role, "role=viewer&panel=administrator")), true);
     assert.equal(shouldMountLibrary(ctx(role, "panel=role-viewer")), true);
+    for (const panel of ["stash", "comments"]) {
+      assert.equal(shouldMountLibrary(ctx(role, "role=producer&panel=" + panel)), role === "viewer" && panel === "stash",
+        "the saved role, not a role query, decides whether Library remains mounted");
+    }
   }
   // A Viewer keeps the Library for the Stash but may open Comments (DF-58).
   assert.equal(shouldMountLibrary(ctx("viewer", "panel=stash")), true);

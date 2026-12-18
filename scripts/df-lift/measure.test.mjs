@@ -168,6 +168,11 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.deepEqual(plan.query, { panel: "comments" }, r.id);
       assert.equal(typeof plan.setup, "function", r.id);
       assert.equal(typeof plan.restore, "function", r.id);
+    } else if (/^s03\.dfz-z54-(dialog|target-label)\.quote-(caret|select)$/u.test(r.id)) {
+      assert.deepEqual(plan.query, {}, r.id);
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.equal(typeof plan.verify, "function", r.id);
+      assert.equal(typeof plan.restore, "function", r.id);
     } else if (r.id.startsWith("s03.dfz-z55-player.")) {
       // DF-55: the player is opened by activating the real Library clip title (detail in z55-library-trim.test.mjs).
       assert.equal(typeof plan.setup, "function", r.id);
@@ -201,11 +206,11 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
     }
     if (plan.verify) {
-      const page = { evaluate: async () => r.id.startsWith("s03.dfz-z11-header-row2.") ? "producer" : { head: { document: { rowAudioSpans: [] } } },
+      const page = { evaluate: async () => r.id.startsWith("s03.dfz-z11-header-row2.") ? { role: "producer", mode: "local" } : { head: { document: { rowAudioSpans: [] } } },
         locator: selector => ({ count: async () => 1, getAttribute: async key =>
           r.id.startsWith("s03.dfz-z40-filters.") &&
           selector === '#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])' &&
-          key === "data-z42-state" ? "available" : "wrong", allTextContents: async () => ["wrong"],
+          key === "data-z42-state" ? "available" : "wrong", textContent: async () => "wrong", allTextContents: async () => ["wrong"],
           evaluate: async () => ({ card: null }), waitFor: async () => {}, locator: () => ({ innerText: async () => "wrong" }) }) };
       await assert.rejects(plan.verify({ page, viewport: sizes[0] }), r.id.startsWith("s03.dfz-z32-")
         ? /expected saved occurrence/ : /wrong seeded state/);
@@ -700,9 +705,9 @@ test("Z11 plans prove exact tuple, actual receipt role, selected panel and both 
   const { regions } = await loadFidelityInputs();
   const prefix = "s03.dfz-z11-header-row2.";
   const regionFor = state => regions.regions.find(r => r.id === prefix + state);
-  const fakePage = ({ role = "producer", state = "role-producer", viewport = sizes[0],
+  const fakePage = ({ role = "producer", mode = role === "viewer" ? "account" : "local", state = "role-producer", viewport = sizes[0],
     query = "", selected = "library", width = VIEWPORTS[viewport].width, count = 1, mounted = selected } = {}) => ({
-    evaluate: async () => role,
+    evaluate: async () => ({ role, mode }),
     viewportSize: () => ({ width, height: VIEWPORTS[viewport].height }),
     url: () => "http://localhost/next/?project=seed" + query,
     locator: selector => ({

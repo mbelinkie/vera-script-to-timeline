@@ -8,7 +8,7 @@ import { mountHistory, renderHistory } from "../../packages/project-service-host
 
 const projectId = "12345678-1234-1234-1234-123456789abc";
 const headers = { "X-VERA-Authoring": "1", "X-VERA-Session": "a".repeat(64) };
-const saved = { requestHeaders: headers, project: { projectId }, head: { revision: 4 }, headerContext: { mode: "local" } };
+const saved = { requestHeaders: headers, project: { projectId }, head: { projectId, revision: 4, digest: "sha256:" + "b".repeat(64), document: { projectId, id: projectId } }, headerContext: { mode: "local" } };
 const available = { status: "available", revisions: [
   { revision: 4, actorId: "saved-actor", createdAt: "2026-12-01T00:00:00Z", restoreOrigin: { sourceRevision: 2 } },
   { revision: 3, actorId: "other-actor", createdAt: "2026-11-30T00:00:00Z", restoreOrigin: null },
@@ -18,12 +18,20 @@ const unavailable = { status: "unavailable", revisions: [], reason: "private dia
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { resolve, promise }; };
 
 class Element {
-  constructor(tag) { this.tag = tag; this.attrs = {}; this.style = {}; this.children = []; this.events = []; this.activations = 0; }
+  constructor(tag, document) { this.document = document; this.tag = tag; this.attrs = {}; this.style = {}; this.children = []; this.events = []; this.activations = 0; }
   setAttribute(key, value) { this.attrs[key] = String(value); }
+  getAttribute(key) { return this.attrs[key] ?? null; }
+  hasAttribute(key) { return Object.hasOwn(this.attrs, key); }
+  focus() { if (!this.hasAttribute("disabled")) this.document.activeElement = this; }
+  setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
   removeAttribute(key) { delete this.attrs[key]; }
   append(...nodes) { for (const node of nodes) { node.parent = this; this.children.push(node); } }
   prepend(...nodes) { for (const node of nodes) node.parent = this; this.children.unshift(...nodes); }
-  remove() { if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this); }
+  remove() {
+    if (this.document?.activeElement && this.querySelectorAll("button, input").includes(this.document.activeElement))
+      this.document.activeElement = null;
+    if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this);
+  }
   get textContent() { return (this.text ?? "") + this.children.map(n => n.textContent).join(""); }
   set textContent(value) { this.text = value; this.children = []; }
   querySelectorAll(selector) {
@@ -43,7 +51,7 @@ function fixture(float = "history") {
   const frame = new Element("frame"), disposals = [], resizes = [], requests = [];
   let viewport = "1280x800";
   const document = {
-    createElement: tag => new Element(tag), createElementNS: (_, tag) => new Element(tag),
+    createElement: tag => new Element(tag, document), createElementNS: (_, tag) => new Element(tag, document),
     createTextNode: textContent => ({ textContent }),
     defaultView: {
       location: { href: "http://localhost/next/?project=" + projectId + "&float=history" },
@@ -133,7 +141,7 @@ test("both variants bind only real saved revisions and inert checkpoint controls
   }
 });
 
-test("read promise gates mounting, resize uses latest viewport and cached data; disposal cleans up", async () => {
+test("loading dialog is visible while read gates readiness, resize uses latest viewport and cached data; disposal cleans up", async () => {
   const f = fixture(), pending = deferred();
   let reads = 0, loads = 0, signal;
   const load = async () => {
@@ -148,7 +156,8 @@ test("read promise gates mounting, resize uses latest viewport and cached data; 
   await Promise.resolve();
   assert.equal(reads, 1);
   f.resize("1024x768");
-  assert.equal(f.root(), null);
+  assert.equal(f.root().attrs["data-z62-history"], "loading");
+  assert.match(f.root().textContent, /Loading saved History/);
   pending.resolve(available);
   await ready;
   assert.equal(f.root().attrs["data-df-variant"], "1024x768");
@@ -237,31 +246,139 @@ test("actual lazy owner wires the saved receipt to the two read-only GETs, and c
 test("close removes only the selected History float without a reload or another read", async () => {
   const f = fixture();
   await mountZ62(f.ctx, async () => ({ mountHistory: (...args) => mountHistory(...args, async () => available) }));
+  f.ctx.document.defaultView.location.href += "&panel=stash&stash-view=script#row";
+  f.ctx.params.set("panel", "stash");
+  f.ctx.params.set("stash-view", "script");
   const close = f.root().querySelector("[data-r32hist-close]");
   close.events.find(([name]) => name === "click")[1]();
   assert.equal(f.root(), null);
   assert.equal(f.ctx.params.has("float"), false);
-  assert.equal(new URL(f.ctx.document.defaultView.location.href).searchParams.get("project"), projectId);
+  assert.equal(f.ctx.document.defaultView.location.href, "http://localhost/next/?project=" + projectId + "&panel=stash&stash-view=script#row");
+  assert.equal(f.ctx.params.get("panel"), "stash");
+  assert.equal(f.ctx.params.get("stash-view"), "script");
   f.resize("1024x768");
   assert.equal(f.root(), null);
   assert.deepEqual(f.requests, []);
   f.dispose();
 });
 
-test("writer advancing during a read invalidates the captured saved head", async () => {
-  const f = fixture(), pending = deferred();
-  const receipt = { ...saved, head: { ...saved.head, digest: "digest", document: { projectId, id: projectId } } };
-  f.ctx.savedProject = receipt;
-  let state = { revision: receipt.head.revision, digest: receipt.head.digest, document: receipt.head.document };
-  f.ctx.edits = { state: () => state };
-  const ready = mountZ62(f.ctx, async () => ({
-    mountHistory: (...args) => mountHistory(...args, async () => pending.promise),
-  }));
+function writerFixture(f) {
+  f.ctx.savedProject = { ...saved, headerContext: { mode: "local", role: "editor" } };
+  let state = { ...saved.head, writable: true, save: "saved" };
+  const listeners = new Set();
+  f.ctx.edits = {
+    state: () => state,
+    subscribe: fn => { listeners.add(fn); return () => listeners.delete(fn); },
+  };
+  return patch => { state = { ...state, ...patch }; for (const fn of listeners) fn(); };
+}
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const activate = (node, event = "click") => node.events.find(([name]) => name === event)[1]();
+const newer = revision => ({ ...available, revisions: [{ ...available.revisions[0], revision, actorId: "new-actor-" + revision, actorDisplayName: "Test Author " + revision }] });
+const openWith = (f, read) => mountZ62(f.ctx, async () => ({ mountHistory: (...args) => mountHistory(...args, read) }));
+
+test("acknowledged saves preserve visible History and script focus; superseded reads cannot publish", async () => {
+  const f = fixture(), change = writerFixture(f), reads = [];
+  const ready = openWith(f, (receipt, _, proof, signal, current) => {
+    const held = deferred();
+    reads.push({ receipt, proof, signal, current, held });
+    return held.promise;
+  });
   await Promise.resolve();
-  state = { ...state, revision: state.revision + 1 };
-  pending.resolve(available);
+  assert.equal(f.root().attrs["data-z62-history"], "loading");
+  const script = f.ctx.document.createElement("div");
+  f.ctx.frame.append(script);
+  script.focus();
+  reads[0].held.resolve(available);
   await ready;
+  assert.equal(f.ctx.document.activeElement, script);
+  assert.equal(f.root().attrs["data-z62-history"], "available");
+  const oldSave = f.root().querySelector("[data-r32cp-save]");
+  f.root().scrollTop = 123;
+  change({ save: "saving", document: { ...saved.head.document, title: "Optimistic edit" } });
+  assert.equal(f.root().attrs["data-z62-history"], "stale");
+  assert.match(f.root().textContent, /Last verified: revision 4/);
+  assert.match(f.root().textContent, /Waiting for an acknowledged script save/);
+  assert.equal(f.root().querySelector("[data-r32cp-save]").attrs.disabled, "");
+  assert.equal(f.root().querySelector("[data-r32cp-compare]").attrs.disabled, "");
+  activate(oldSave);
+  assert.equal(f.requests.length, 0);
+  change({ revision: 5, digest: "sha256:" + "c".repeat(64) });
+  assert.equal(reads.length, 1, "writer queue is not settled yet");
+  change({ save: "saved" });
+  assert.equal(reads.length, 2);
+  assert.equal(reads[1].receipt.head.revision, 5);
+  assert.equal(reads[1].receipt.head.digest, "sha256:" + "c".repeat(64));
+  assert.equal(reads[1].receipt.requestHeaders, headers);
+  assert.equal(f.ctx.savedProject.head.revision, 4, "mounted projection never changed");
+  assert.equal(f.root().attrs["data-z62-history"], "stale");
+  change({ save: "saving" });
+  assert.equal(reads[1].signal.aborted, true);
+  assert.equal(reads[1].current(), false);
+  change({ revision: 6, digest: "sha256:" + "d".repeat(64), save: "saved" });
+  assert.equal(reads.length, 3);
+  reads[2].held.resolve(newer(6));
+  await settle();
+  assert.equal(f.root().attrs["data-z62-history"], "available");
+  assert.match(f.root().textContent, /Current: revision 6 · Test Author 6/);
+  assert.equal(f.root().querySelector("[data-r32cp-save]").attrs.disabled, undefined);
+  reads[1].held.resolve(newer(5));
+  await settle();
+  assert.doesNotMatch(f.root().textContent, /Test Author 5/);
+  assert.equal(f.root().scrollTop, 123);
+  assert.equal(f.ctx.document.activeElement, script);
+  change({ save: "saved" });
+  assert.equal(reads.length, 3, "same settled head must not refetch");
+  f.dispose();
+});
+
+test("a cancelled initial read restarts even at the same acknowledged head; denial clears stale rows", async () => {
+  const f = fixture(), change = writerFixture(f), reads = [];
+  const ready = openWith(f, (_, __, ___, signal) => {
+    const held = deferred(); reads.push({ held, signal }); return held.promise;
+  });
+  await Promise.resolve();
+  change({ save: "saving" });
+  assert.ok(reads[0].signal.aborted);
+  change({ save: "saved" });
+  assert.equal(reads.length, 2);
+  reads[1].held.resolve(available);
+  await settle();
+  reads[0].held.resolve(newer(99));
+  await ready;
+  assert.doesNotMatch(f.root().textContent, /Test Author 99/);
+  change({ revision: 5, digest: "sha256:" + "c".repeat(64), save: "saved" });
+  assert.equal(f.root().attrs["data-z62-history"], "stale");
+  reads[2].held.resolve(unavailable);
+  await settle();
+  assert.equal(f.root().attrs["data-z62-history"], "unavailable");
+  assert.doesNotMatch(f.root().textContent, /saved-actor|Real checkpoint/);
+  assert.equal(f.root().querySelector("[data-r32cp-save]").attrs.disabled, "");
+  f.dispose();
+});
+
+test("invalid settled head drops protected rows; closing during refresh ignores late result and reopened owner", async () => {
+  const f = fixture(), change = writerFixture(f), held = deferred();
+  let count = 0;
+  await openWith(f, async () => ++count === 1 ? available : held.promise);
+  change({ document: { ...saved.head.document, id: "foreign" } });
+  assert.equal(f.root().attrs["data-z62-history"], "unavailable");
+  assert.doesNotMatch(f.root().textContent, /saved-actor|Real checkpoint/);
+  change({ document: saved.head.document, revision: 5, digest: "sha256:" + "c".repeat(64) });
+  assert.equal(f.root().attrs["data-z62-history"], "loading");
+  activate(f.root().querySelector("[data-r32hist-close]"));
   assert.equal(f.root(), null);
+  f.dispose();
+  // A new runtime owner can reopen with a new receipt; old results cannot
+  // attach a second panel or replace the new owner's verified rows.
+  f.ctx.params.set("float", "history");
+  await openWith(f, async () => newer(5));
+  held.resolve(newer(99));
+  await settle();
+  assert.match(f.root().textContent, /Test Author 5/);
+  assert.doesNotMatch(f.root().textContent, /Test Author 99/);
+  assert.equal(f.ctx.frame.querySelectorAll("[data-z62-history]").length, 1);
   f.dispose();
 });
 
@@ -307,8 +424,11 @@ test("actual mount binds saved writer controls, retains name on resize, retries 
   assert.equal(input.attrs.disabled,undefined);
   assert.equal(f.root().querySelector("[data-r32cp-save]").attrs.disabled,undefined);
   input.value="Named cut"; activate(input,"input");
+  input.focus(); input.setSelectionRange(1, 4);
   f.resize("1024x768");
   assert.equal(f.root().querySelector("input").value,"Named cut");
+  assert.equal(f.ctx.document.activeElement, f.root().querySelector("input"));
+  assert.deepEqual([f.ctx.document.activeElement.selectionStart, f.ctx.document.activeElement.selectionEnd], [1, 4]);
   assert.equal(calls.length,2);
   state={...state,save:"saving"}; onWriterChange();
   assert.equal(f.root().querySelector("[data-r32cp-save]").attrs.disabled,"");
@@ -404,6 +524,148 @@ test("mounted Restore asks before posting, locks close/edits across resize and r
   assert.equal(reloads,1);
   assert.equal(writer.read().restoreVerified,true);
   assert.equal(writer.read().writable,false);
+  f.dispose();
+});
+
+function pagingFixture(f, count = 125) {
+  const digest = saved.head.digest;
+  const revisions = Array.from({ length: count }, (_, i) => ({
+    revision: count - i - 1, expectedRevision: count-i-1 === 0 ? null : count-i-2,
+    digest, actorId: "actor", clientMutationId: "mutation-" + i,
+    createdAt: "2026-12-01T00:00:00.000Z", restoreOrigin: null,
+  }));
+  const checkpoints = Array.from({ length: count }, (_, i) => ({
+    checkpointId: "12345678-1234-1234-1234-" + (count-i).toString(16).padStart(12, "0"),
+    documentId: projectId, sourceRevision: 0, sourceDigest: digest,
+    name: "Checkpoint " + i, createdBy: "actor", createdAt: "2026-12-01T00:00:00.000Z", approval: null,
+  }));
+  f.ctx.savedProject = { ...saved, head: { ...saved.head, revision: count - 1 } };
+  let intercept;
+  f.ctx.document.defaultView.fetch = async (path, options) => {
+    f.requests.push({ path, options });
+    const url = new URL(path, "http://localhost");
+    const isRevision = url.pathname.endsWith("/history");
+    const all = isRevision ? revisions : checkpoints;
+    const field = isRevision ? "revision" : "checkpointId";
+    const cursor = isRevision ? "beforeRevision" : "beforeCheckpointId";
+    const next = isRevision ? "nextBeforeRevision" : "nextBeforeCheckpointId";
+    const key = isRevision ? "revisions" : "checkpoints";
+    const value = url.searchParams.get(cursor);
+    const start = value === null ? 0 : all.findIndex(r => String(r[field]) === value) + 1;
+    const rows = all.slice(start, start + 20);
+    const body = { projectId, [key]: rows, [next]: start + 20 < all.length ? rows.at(-1)[field] : null };
+    const response = { status: 200, ok: true, json: async () => body };
+    return intercept ? intercept(response, options) : response;
+  };
+  return { revisions, checkpoints, intercept: fn => { intercept = fn; } };
+}
+
+test("mounted read-only history pages both lists independently with guarded controls, exact rows and focus", async () => {
+  const f = fixture(), data = pagingFixture(f);
+  await mountZ62(f.ctx);
+  const more = kind => f.root().querySelector('[data-z62-more="' + kind + '"]');
+  const rows = kind => f.root().querySelectorAll(kind === "revisions" ? "[data-z62-revision]" : "[data-r32cp]");
+  assert.equal(f.requests.length, 10);
+  assert.equal(rows("revisions").length, 100);
+  assert.equal(rows("checkpoints").length, 100);
+  assert.equal(f.root().querySelector("[data-r32cp-save]").attrs.disabled, "");
+  for (const [kind, n, other] of [["checkpoints",120,"revisions"],["revisions",120,"checkpoints"],
+    ["checkpoints",125,"revisions"],["revisions",125,"checkpoints"]]) {
+    const held = deferred();
+    data.intercept(() => held.promise);
+    const button = more(kind), otherButton = more(other), count = f.requests.length, oldOther = rows(other).length;
+    assert.equal(button.tag, "button");
+    assert.equal(button.textContent, "Load more " + kind);
+    assert.equal(button.attrs.disabled, undefined);
+    button.focus();
+    f.root().scrollTop = 123;
+    activate(button);
+    assert.equal(more(kind).attrs.disabled, "");
+    if (more(other)) assert.equal(more(other).attrs.disabled, "");
+    activate(button);
+    if (otherButton) activate(otherButton);
+    assert.equal(f.requests.length, count + 1);
+    // Construct response from the intercepted cursor, not from DOM state.
+    const all = data[kind], field = kind === "revisions" ? "revision" : "checkpointId";
+    const cursor = kind === "revisions" ? "nextBeforeRevision" : "nextBeforeCheckpointId";
+    const page = all.slice(n === 120 ? 100 : 120, n);
+    held.resolve({ ok: true, json: async () => ({ projectId, [kind]: page, [cursor]: n === 120 ? page.at(-1)[field] : null }) });
+    await settle();
+    assert.equal(rows(kind).length, n);
+    assert.equal(rows(other).length, oldOther);
+    assert.equal(f.root().scrollTop, 123);
+    if (n === 120) assert.equal(f.ctx.document.activeElement, more(kind));
+    else assert.equal(more(kind), null);
+    data.intercept(null);
+  }
+  assert.deepEqual(rows("revisions").map(r => r.attrs["data-z62-revision"]), data.revisions.map(r => String(r.revision)));
+  assert.deepEqual(rows("checkpoints").map(r => r.attrs["data-r32cp"]), data.checkpoints.map(r => r.checkpointId));
+  assert.equal(f.requests.length, 14);
+  f.dispose();
+});
+
+test("continuation denial clears both lists, offers explicit reload, and late pages cannot remount after close", async () => {
+  const f = fixture(), data = pagingFixture(f);
+  await mountZ62(f.ctx);
+  const more = kind => f.root().querySelector('[data-z62-more="' + kind + '"]');
+  data.intercept(() => ({ ok: false, status: 403 }));
+  activate(more("revisions"));
+  await settle();
+  assert.equal(f.root().attrs["data-z62-history"], "unavailable");
+  assert.equal(f.root().querySelectorAll("[data-r32cp]").length, 0);
+  assert.equal(f.root().querySelectorAll("[data-z62-revision]").length, 0);
+  assert.match(f.root().textContent, /Older History could not be verified/);
+  data.intercept(null);
+  activate(more("reload"));
+  await settle();
+  assert.equal(f.root().attrs["data-z62-history"], "available");
+  const held = deferred();
+  data.intercept(() => held.promise);
+  activate(more("checkpoints"));
+  const signal = f.requests.at(-1).options.signal;
+  activate(f.root().querySelector("[data-r32hist-close]"));
+  assert.ok(signal.aborted);
+  held.resolve({ ok: true, json: async () => ({ projectId, checkpoints: data.checkpoints.slice(100,120), nextBeforeCheckpointId: data.checkpoints[119].checkpointId }) });
+  await settle();
+  assert.equal(f.root(), null);
+  f.dispose();
+});
+
+test("paging is aborted while a writer saves; late results cannot replace the acknowledged refresh", async () => {
+  const f = fixture(), change = writerFixture(f), data = pagingFixture(f);
+  const receipt = f.ctx.savedProject;
+  change({ revision: 124 });
+  await mountZ62(f.ctx);
+  const more = kind => f.root().querySelector('[data-z62-more="' + kind + '"]');
+  const held = deferred();
+  data.intercept(() => held.promise);
+  activate(more("revisions"));
+  const oldSignal = f.requests.at(-1).options.signal;
+  const script = f.ctx.document.createElement("div");
+  f.ctx.frame.append(script);
+  script.focus();
+  change({ save: "saving" });
+  assert.ok(oldSignal.aborted);
+  assert.equal(f.root().attrs["data-z62-history"], "stale");
+  assert.equal(more("checkpoints").attrs.disabled, "");
+  const count = f.requests.length;
+  activate(more("checkpoints"));
+  assert.equal(f.requests.length, count);
+  // Acknowledging a newer head must reset both cursors and reject the old page.
+  const next = pagingFixture(f, 126);
+  f.ctx.savedProject = receipt;
+  change({ revision: 125, save: "saved" });
+  await settle();
+  assert.equal(f.root().attrs["data-z62-history"], "available");
+  assert.equal(f.root().querySelectorAll("[data-z62-revision]").length, 100);
+  assert.equal(f.root().querySelector("[data-z62-revision]").attrs["data-z62-revision"], "125");
+  assert.equal(f.ctx.document.activeElement, script);
+  held.resolve({ ok: true, json: async () => ({ projectId, revisions: data.revisions.slice(100,120), nextBeforeRevision: 5 }) });
+  await settle();
+  assert.equal(f.root().querySelectorAll("[data-z62-revision]").length, 100);
+  assert.equal(f.root().querySelector("[data-z62-revision]").attrs["data-z62-revision"], "125");
+  assert.equal(f.ctx.document.activeElement, script);
+  assert.equal(next.revisions[0].revision, 125);
   f.dispose();
 });
 
