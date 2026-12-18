@@ -5,7 +5,9 @@ import { test } from "node:test";
 import { chromium } from "playwright";
 import { LAUNCH_ARGS } from "../visual-fidelity-capture.mjs";
 import { enrolledContext, withSeed } from "./measure-seed.mjs";
+import { waitForAsync } from "./wait-async.mjs";
 
+const stepTimeout = 30_000;
 const ready = '#next-frame[data-state="ready"]';
 const states = [
   ["default", {}, [40, 41, 42], [43, 44, 45, 62, 70, 72], "#next-side-panel > [data-fpanel]"],
@@ -66,6 +68,8 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
           const context = await enrolledContext(browser, page);
           try {
             const next = await context.newPage();
+            next.setDefaultTimeout(stepTimeout);
+            next.setDefaultNavigationTimeout(stepTimeout);
             await next.setViewportSize(size);
             const traffic = observe(next, origin);
             await next.goto(address(origin, projectId, query));
@@ -109,6 +113,7 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
             await receipt(next, saved);
             assert.equal(traffic.requests.length, count, "resize/filter did not fetch CSS");
             assert.deepEqual(await sheets(next), installed, "resize/filter did not duplicate or reorder CSS");
+            console.log(`completed cold ${name} ${size.width}x${size.height}`);
           } finally { await context.close(); }
         }
       }
@@ -116,6 +121,9 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
         const context = await enrolledContext(browser, page);
         try {
           const next = await context.newPage();
+          next.setDefaultTimeout(stepTimeout);
+          next.setDefaultNavigationTimeout(stepTimeout);
+          console.log(`starting held stylesheet (${fail ? "error" : "success"})`);
           let requested, release;
           const seen = new Promise(resolve => { requested = resolve; });
           const held = new Promise(resolve => { release = resolve; });
@@ -126,7 +134,7 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
             else await route.continue();
           });
           try {
-            await next.goto(address(origin, projectId, {panel: "stash"}), { waitUntil: "domcontentloaded" });
+            await next.goto(address(origin, projectId, {panel: "stash"}), { waitUntil: "commit" });
             await Promise.race([seen, next.locator('#next-frame[data-state="ready"], #next-frame[data-state="error"]').waitFor({timeout: 30_000}).then(() => { throw Error("frame settled before required stylesheet was requested"); })]);
             assert.equal(await next.locator("#next-frame").getAttribute("data-state"), "loading");
             assert.equal(await next.locator(ready).count(), 0);
@@ -136,6 +144,7 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
             assert.equal(await next.locator("#next-frame").getAttribute("data-project-id"), null);
             assert.equal(await next.evaluate(async () => (await import("/next/app.js")).currentProject() === undefined), true);
           } else await receipt(next, saved);
+          console.log(`completed held stylesheet (${fail ? "error" : "success"})`);
         } finally { await context.close(); }
       }
       // Use a separate synthetic project for a genuine saved edit/undo remount.
@@ -162,6 +171,9 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
       const context = await enrolledContext(browser, page);
       try {
         const next = await context.newPage();
+        next.setDefaultTimeout(stepTimeout);
+        next.setDefaultNavigationTimeout(stepTimeout);
+        console.log("starting saved edit and undo remount");
         const traffic = observe(next, origin);
         await next.setViewportSize({width: 1280, height: 800});
         await next.goto(address(origin, copyId, {float: "music"}));
@@ -186,15 +198,32 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
         }, {id: row.id, text}, {timeout: 15_000});
         await next.keyboard.type(" ahoy");
         await settled(row.text + " ahoy");
+        const edited = await fixture("/authoring/projects/" + copyId + "/document");
+        const editedRow = edited.document.activeDraft.blocks.find(block => block.id === row.id);
+        assert.equal(editedRow.text, row.text + " ahoy");
+        assert.ok(edited.revision > original.revision);
+        const last = editedRow.tokens.at(-1);
+        assert.equal(last.value, "ahoy");
+        // Narration renders whole style runs until a word is individually
+        // requested. A [data-w] selector cannot prove a normal remount.
+        const previousProse = await prose.elementHandle();
         await next.keyboard.press("Escape");
-        await next.waitForFunction(id => [...document.querySelectorAll('[data-prose="' + id + '"] [data-w]')].at(-1)?.textContent === "ahoy", row.id);
+        await next.waitForFunction(el => !el.isConnected, previousProse, {timeout: stepTimeout});
+        await previousProse.dispose();
+        await waitForAsync(next, async ({id, last, text}) => {
+          const { locateWord } = await import("/next/narration-region.js");
+          const mounted = document.querySelector('[data-prose="' + id + '"]');
+          const point = locateWord(mounted, last.id);
+          return mounted?.textContent === text && point?.node.data.slice(point.offset, point.offset + last.value.length) === last.value;
+        }, {id: row.id, last, text: editedRow.text}, {timeout: stepTimeout});
+        console.log("completed saved edit remount");
         await panel.waitFor();
         assert.deepEqual(await sheets(next), installed);
         assert.equal(traffic.requests.length, count, "saved remount did not fetch CSS");
         await next.locator("#next-z11-row2 [data-undo]").click();
         await settled(row.text);
-        await next.waitForFunction(({id, text}) => document.querySelector('[data-prose="' + id + '"]')?.textContent === text, {id: row.id, text: row.text});
-        await next.waitForFunction(() => document.activeElement?.hasAttribute("data-undo"));
+        await next.waitForFunction(({id, text}) => document.querySelector('[data-prose="' + id + '"]')?.textContent === text, {id: row.id, text: row.text}, {timeout: stepTimeout});
+        await next.waitForFunction(() => document.activeElement?.hasAttribute("data-undo"), null, {timeout: stepTimeout});
         await panel.waitFor();
         const restored = await fixture("/authoring/projects/" + copyId + "/document");
         assert.deepEqual(restored.document, original.document);
@@ -202,6 +231,7 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
         assert.equal(traffic.requests.length, count, "undo remount did not fetch CSS");
         assert.deepEqual(traffic.failures, []);
         await Promise.all(traffic.bodies);
+        console.log("completed undo remount");
       } finally { await context.close(); }
       assert.deepEqual(await readSaved(), saved);
     } finally { await browser.close(); }
