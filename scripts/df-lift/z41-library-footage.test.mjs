@@ -1,4 +1,4 @@
-/* global Response */
+/* global Response, structuredClone */
 import { URL, URLSearchParams } from "node:url";
 import { setImmediate } from "node:timers";
 import assert from "node:assert/strict";
