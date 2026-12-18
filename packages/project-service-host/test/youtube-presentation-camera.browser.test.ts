@@ -16,16 +16,16 @@ declare global {
   }
 }
 
-async function mount(page: Page, constrained = false) {
+async function mount(page: Page, size: "full" | "bounded" | "short" = "full") {
   const { head, row, card } = fixture();
   const raster = captureFixture();
   const initial = state();
-  if (constrained) {
+  if (size === "bounded") {
     initial.frames = [{ ...initial.frames[0]!, crop: { x: 0, y: 0, width: 1280 } }];
     initial.groups = [];
   }
   row.payload.youtubePresentation = { ...initial, capture: raster.pin };
-  const fullEvidence: PresentationEvidence = { ...evidence, timing: {
+  const fullEvidence: PresentationEvidence = size === "short" ? evidence : { ...evidence, timing: {
     status: "word", sourceTrackRole: "english_only", sourceBasis: full,
   } };
   const project = () => projectYouTubePresentation(head, card.rowId, card.payloadId, fullEvidence, undefined, raster)!;
@@ -46,7 +46,7 @@ async function mount(page: Page, constrained = false) {
     if (path === "/") await route.fulfill({ contentType: "text/html", body:
       '<!doctype html><meta charset="utf-8">' +
       [...assets.keys()].filter(path => path.endsWith(".css")).map(path => '<link rel="stylesheet" href="' + path + '">').join("") +
-      `<main id="next-page-scroller" style="position:fixed;${constrained ? "top:120px;left:40px;width:620px;height:510px" : "inset:0"}"></main><script type="module" src="/entry.js"></script>` });
+      `<main id="next-page-scroller" style="position:fixed;${size === "full" ? "inset:0" : `top:120px;left:40px;width:620px;height:${size === "short" ? 360 : 510}px`}"></main><script type="module" src="/entry.js"></script>` });
     else if (path === "/entry.js") await route.fulfill({ contentType: "text/javascript", body:
       'import { mountYouTubePresentationEditor } from "' + base + 'youtube-presentation-editor.js"; window.mountCameraEditor = mountYouTubePresentationEditor;' });
     else if (assets.has(path)) await route.fulfill({ contentType: path.endsWith(".css") ? "text/css" : "text/javascript", body: assets.get(path)! });
@@ -140,7 +140,7 @@ it("keeps a full-page-width camera frame editable when the timeline crowds a bou
   const browser = await chromium.launch({ headless: true });
   try {
     const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
-    const { calls, row } = await mount(page, true);
+    const { calls, row } = await mount(page, "bounded");
     const frame = row.payload.youtubePresentation!.frames[0]!;
     await page.getByLabel("Camera lane", { exact: true }).locator(`[data-item-id="${frame.id}"]`).click();
     await page.getByRole("button", { name: "Fit all frames" }).click();
@@ -164,5 +164,32 @@ it("keeps a full-page-width camera frame editable when the timeline crowds a bou
     await expect.poll(() => calls.length).toBe(1);
     await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
     expect(row.payload.youtubePresentation!.frames[0]!.crop.width).toBeLessThan(frame.crop.width);
+  } finally { await browser.close(); }
+});
+
+it("keeps retained camera and highlight items clickable below the pinned words in a short workspace", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+    const { calls, row } = await mount(page, "short");
+    const editor = page.getByRole("dialog", { name: "YouTube presentation editor" });
+    const frame = row.payload.youtubePresentation!.frames[1]!;
+    const camera = editor.getByLabel("Camera lane", { exact: true }).locator(`[data-item-id="${frame.id}"]`);
+    const highlight = editor.getByLabel("Highlight lane", { exact: true }).locator(`[data-item-id="${row.payload.youtubePresentation!.groups[0]!.id}"]`);
+    const scroll = editor.getByLabel("Scroll word timeline");
+    expect(await camera.getAttribute("data-trim-status")).toBe("inactive");
+    await camera.click();
+    expect(await camera.getAttribute("aria-pressed")).toBe("true");
+    expect(await editor.getByLabel("Presentation inspector").textContent()).toContain("Outside the current trim");
+    await highlight.click();
+    expect(await highlight.getAttribute("aria-pressed")).toBe("true");
+    expect(await scroll.evaluate(node => {
+      const strip = node.querySelector(".youtube-timeline__pinned")!.getBoundingClientRect();
+      const bounds = node.getBoundingClientRect();
+      return strip.top >= bounds.top - 1 && bounds.bottom - strip.bottom >= 22;
+    })).toBe(true);
+    expect(calls).toHaveLength(0);
+    await editor.getByRole("button", { name: "Done", exact: true }).click();
+    expect(await editor.count()).toBe(0);
   } finally { await browser.close(); }
 });

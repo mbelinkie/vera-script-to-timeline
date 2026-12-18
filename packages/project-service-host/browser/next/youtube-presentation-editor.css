@@ -1,7 +1,7 @@
 /* A bounded Authoring workspace; the Z12 sidebar and script scroll stay intact. */
 .yt-editor {
   position: fixed; z-index: 121; box-sizing: border-box; display: flex; flex-direction: column;
-  gap: 8px; padding: 10px; overflow: hidden;
+  gap: 8px; padding: 10px; overflow-x: hidden; overflow-y: auto;
   background: #171a20; color: #ececf0; border: 1px solid #41454e;
   font: 13px/1.4 Inter, system-ui, sans-serif; color-scheme: dark;
 }
@@ -33,14 +33,19 @@
 .yt-editor__details { border-top: 1px solid #41454e; padding-top: 10px; overflow-wrap: anywhere; }
 .yt-editor__details p { margin: 0 0 8px; }
 /* Reserve the source canvas before allocating timeline height. A full-width
-   16:9 frame at the 15% minimum zoom is 108px tall; its corners must not
-   be clipped by the source navigation toolbar when the timeline grows. */
-.yt-editor__timeline { flex: 0 1 auto; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.yt-editor__timeline .youtube-timeline { display: flex; flex-direction: column; min-height: 0; }
-.yt-editor__timeline .youtube-timeline__toolbar,
-.yt-editor__timeline .youtube-timeline__choice,
-.yt-editor__timeline .youtube-timeline__status { flex: none; }
-.yt-editor__timeline .youtube-timeline__scroll { flex: 0 1 auto; min-height: 0; max-height: min(220px, 30vh); overflow-y: auto; }
+   16:9 frame at the 15% minimum zoom is 108px tall. The timeline must also
+   retain room below its 60px pinned word strip for a clickable lane row.
+   If both minima cannot fit, scroll the bounded editor instead of clipping
+   either surface. The timeline retains its own horizontal/vertical scroll. */
+.yt-editor__timeline { flex: 0 1 auto; min-width: 0; min-height: min-content; display: flex; flex-direction: column; }
+.yt-editor__timeline .youtube-timeline { display: grid; grid-template-rows: auto auto auto auto; min-height: min-content; }
+.yt-editor__timeline .youtube-timeline:has(.youtube-timeline__scroll:not([hidden])) {
+  grid-template-rows: auto auto auto minmax(112px, 1fr);
+}
+.yt-editor__timeline .youtube-timeline__toolbar { grid-row: 1; }
+.yt-editor__timeline .youtube-timeline__choice { grid-row: 2; }
+.yt-editor__timeline .youtube-timeline__status { grid-row: 3; }
+.yt-editor__timeline .youtube-timeline__scroll { grid-row: 4; min-height: 112px; max-height: min(220px, 30vh); overflow-y: auto; }
 .yt-editor__upper.is-stacked { display: flex; flex-direction: column; gap: 8px; }
 .yt-editor__upper.is-stacked .yt-editor__source { flex: 0 0 280px; }
 .yt-editor__upper.is-stacked .yt-editor__inspector { flex: none; overflow: visible; }
