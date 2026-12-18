@@ -59,7 +59,14 @@ async function sheets(next) {
   }));
 }
 
-test("cold region CSS requests, readiness, filter and resize", { timeout: 300_000 }, async () => {
+// This is a multi-context integration test, not a startup latency threshold.
+// The managed six-CPU runner completed all twelve cold cases, both held-CSS
+// cases and the saved edit/undo assertions just beyond 300 seconds. Allow
+// headroom for the full seeded walkthrough while retaining the 30-second
+// action/navigation/readiness bounds and every assertion.
+test("cold region CSS requests, readiness, filter and resize", { timeout: 600_000 }, async () => {
+  const started = Date.now();
+  const stage = label => console.log(`${label} (+${Date.now() - started}ms)`);
   await withSeed(async ({ page, origin, projectId, saved, readSaved }) => {
     const browser = await chromium.launch({ args: LAUNCH_ARGS });
     try {
@@ -113,7 +120,7 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
             await receipt(next, saved);
             assert.equal(traffic.requests.length, count, "resize/filter did not fetch CSS");
             assert.deepEqual(await sheets(next), installed, "resize/filter did not duplicate or reorder CSS");
-            console.log(`completed cold ${name} ${size.width}x${size.height}`);
+            stage(`completed cold ${name} ${size.width}x${size.height}`);
           } finally { await context.close(); }
         }
       }
@@ -123,7 +130,7 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
           const next = await context.newPage();
           next.setDefaultTimeout(stepTimeout);
           next.setDefaultNavigationTimeout(stepTimeout);
-          console.log(`starting held stylesheet (${fail ? "error" : "success"})`);
+          stage(`starting held stylesheet (${fail ? "error" : "success"})`);
           let requested, release;
           const seen = new Promise(resolve => { requested = resolve; });
           const held = new Promise(resolve => { release = resolve; });
@@ -144,7 +151,7 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
             assert.equal(await next.locator("#next-frame").getAttribute("data-project-id"), null);
             assert.equal(await next.evaluate(async () => (await import("/next/app.js")).currentProject() === undefined), true);
           } else await receipt(next, saved);
-          console.log(`completed held stylesheet (${fail ? "error" : "success"})`);
+          stage(`completed held stylesheet (${fail ? "error" : "success"})`);
         } finally { await context.close(); }
       }
       // Use a separate synthetic project for a genuine saved edit/undo remount.
@@ -173,7 +180,7 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
         const next = await context.newPage();
         next.setDefaultTimeout(stepTimeout);
         next.setDefaultNavigationTimeout(stepTimeout);
-        console.log("starting saved edit and undo remount");
+        stage("starting saved edit and undo remount");
         const traffic = observe(next, origin);
         await next.setViewportSize({width: 1280, height: 800});
         await next.goto(address(origin, copyId, {float: "music"}));
@@ -216,7 +223,7 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
           const point = locateWord(mounted, last.id);
           return mounted?.textContent === text && point?.node.data.slice(point.offset, point.offset + last.value.length) === last.value;
         }, {id: row.id, last, text: editedRow.text}, {timeout: stepTimeout});
-        console.log("completed saved edit remount");
+        stage("completed saved edit remount");
         await panel.waitFor();
         assert.deepEqual(await sheets(next), installed);
         assert.equal(traffic.requests.length, count, "saved remount did not fetch CSS");
@@ -231,9 +238,11 @@ test("cold region CSS requests, readiness, filter and resize", { timeout: 300_00
         assert.equal(traffic.requests.length, count, "undo remount did not fetch CSS");
         assert.deepEqual(traffic.failures, []);
         await Promise.all(traffic.bodies);
-        console.log("completed undo remount");
+        stage("completed undo remount");
       } finally { await context.close(); }
       assert.deepEqual(await readSaved(), saved);
+      stage("verified unchanged original seed");
     } finally { await browser.close(); }
   });
+  stage("completed seed teardown");
 });
