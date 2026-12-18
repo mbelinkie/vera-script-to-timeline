@@ -121,12 +121,13 @@ test("core reader and app expose only core options, not region imports or projec
     } else if (file === "read-project.d.ts") {
       assert.match(source, /type ReadOptions = \{ includeHeaderContext\?: boolean; includePictureHeaders\?: boolean \};/);
     }
-    // DF-50's page-level write controller and writer are not read projections.
+    // DF-50's page-level write controller (including the History blur hold)
+    // and writer are not read projections.
     // Permit only these two exact static imports in app.js, never in the reader.
     // Every other region import (including dynamic imports) remains prohibited.
     const readSource = file === "app.js" ? source
       .replace('import { createScriptWriter } from "./z50-script-writer.js";', "")
-      .replace('import { createEdits, mountUndoKeys, mountWritingInput } from "./z50-typing.js";', "") : source;
+      .replace('import { createEdits, mountHistoryBlur, mountUndoKeys, mountWritingInput } from "./z50-typing.js";', "") : source;
     // The DF-53 writer receives a read-only catalog callback; it neither owns
     // the region nor performs any catalog read or projection in app.js.
     const projectionSource = file === "app.js" ? source.replace(
