@@ -16,7 +16,7 @@ export function sidebarPanel(params) {
 // Viewer chrome follows only the real role. A Viewer may open Comments (DF-58)
 // but never the Stash.
 export function row2Selected(role, requested) {
-  if (role === "viewer") return requested === "comments" ? "viewer-comments" : "role-viewer";
+  if (["viewer", "researcher"].includes(role)) return requested === "comments" ? "viewer-comments" : "role-viewer";
   if (role === "producer" || role === "editor") {
     if (requested === "stash" || requested === "comments") return requested;
     if (role === "producer") return "role-producer";

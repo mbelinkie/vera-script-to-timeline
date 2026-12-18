@@ -66,7 +66,7 @@ export function lowerThirdFields(item, pinned) {
 // There is no saved panel selection yet. Never arbitrarily choose one of
 // multiple occurrences, and never choose a viewer-only editing surface.
 export function selectedLowerThird(receipt, pinned) {
-  if (!receipt?.head?.document || receipt.headerContext?.role === "viewer") return null;
+  if (!receipt?.head?.document || ["viewer", "researcher"].includes(receipt.headerContext?.role)) return null;
   const items = savedLowerThirds(receipt.head.document);
   return items.length === 1 ? lowerThirdFields(items[0], pinned) : null;
 }

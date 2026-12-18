@@ -173,7 +173,8 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
         queryFields(url, []);
         const decision = await deps.authorization.authorizeRequest(requireUuid(access[1]), principal, "view_document");
         return response(200, { actorId: principal.principalId, role: decision.role,
-          membershipVersion: decision.membershipVersion });
+          membershipVersion: decision.membershipVersion,
+          ...(decision.admissionGeneration !== undefined && { admissionGeneration: decision.admissionGeneration }) });
       }
       const members = /^\/v1\/projects\/([^/]+)\/members(?:\/([^/]+))?$/u.exec(path);
       if (members) {
@@ -184,6 +185,7 @@ export function createProjectApiHandler(deps: ProjectApiDependencies): (request:
             members: await deps.authorization.listActiveProjectMembers(projectId, principal) });
         }
         if (request.method === "PATCH" && members[2] !== undefined) {
+          if (deps.authorization.sharedCatalog) throw new ProjectAuthError("action_not_allowed", 403);
           const actorId = requireUuid(members[2]);
           const body = fields(await jsonBody(request), ["role"], ["role"]);
           const role = body.role;

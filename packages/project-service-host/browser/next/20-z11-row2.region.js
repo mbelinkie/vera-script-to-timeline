@@ -71,7 +71,7 @@ export default {
       },
       root => {
         if (edits) { decorateUndo(root, edits); menu.decorate(); }
-        if (saved.headerContext?.role === "viewer" && saved.commentAccount?.active && selected(ctx) === "role-viewer") {
+        if (["viewer", "researcher"].includes(saved.headerContext?.role) && saved.commentAccount?.active && selected(ctx) === "role-viewer") {
           const button = root.querySelector("[data-cmt-view-btn]");
           button?.removeAttribute("data-z11-unwired");
           button?.setAttribute("data-z11-tab", "comments");

@@ -156,7 +156,8 @@ export function createAccountAuthoringHandler(
 ) {
   const handlers = new Map<string, { authorization: string; handler: ReturnType<typeof createAuthoringHandler> }>();
   const assets = createAuthoringHandler(origin, "unused-account-assets", projects);
-  const collaboration = mode.sessions && createBrowserCollaboration(origin, mode, auth);
+  const collaboration = mode.sessions && (!auth.sharedCatalog || mode.scriptPresence !== false) ?
+    createBrowserCollaboration(origin, mode, auth) : undefined;
   let collaborationBundle: Promise<string> | undefined;
   const sameOriginBrowser = (request: Request) => {
     const suppliedOrigin = request.headers.get("origin");
@@ -223,10 +224,11 @@ export function createAccountAuthoringHandler(
     if (!mode.sessions) return reply(503, { mode: "account", error: "account_provider_unavailable" });
     try {
       // Sign-in is unauthenticated but still requires exact origin and a custom header.
-      if (signIn) return await mode.sessions.signIn(request);
+      if (signIn) return auth.sharedCatalog ? reply(403, { error: "action_not_allowed" }) : await mode.sessions.signIn(request);
       const { session, principal } = await verifiedSession(request, origin, mode, auth);
       if (account) return reply(200, { mode: "account", actorId: principal.principalId, csrfToken: session.csrfToken,
-        ...(mode.scriptPresence === false && { scriptPresence: false }) });
+        ...(mode.scriptPresence === false && { scriptPresence: false }),
+        ...(auth.sharedCatalog && { membershipManagedByCatalog: true }) });
       if (!matches(request.headers.get("x-vera-csrf"), session.csrfToken)) {
         return reply(403, { error: "csrf_required" });
       }
@@ -253,7 +255,8 @@ export function createAccountAuthoringHandler(
           method: request.method, headers, body: request.body ? await request.arrayBuffer() : null,
         }));
       }
-      if (ticket) return await collaboration?.issue(request, session.sessionId, principal, ticket[1]!);
+      if (ticket) return collaboration ? await collaboration.issue(request, session.sessionId, principal, ticket[1]!) :
+        reply(503, { error: "collaboration_unavailable" });
       if (url.pathname === "/authoring/session") return reply(404, { error: "not_found" });
       let authorizedRequest = request;
       // A per-setting PATCH is not a script edit. The downstream transaction

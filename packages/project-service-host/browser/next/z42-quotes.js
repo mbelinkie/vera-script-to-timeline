@@ -214,8 +214,8 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
     }
     await Promise.all(Array.from({ length: Math.min(6, entries.length) }, worker));
     if (!current()) { clear(); return; }
-    nodes = entries.map(entry => renderQuoteCard(ctx.document, ctx.viewport(), entry.card, { ...entry, placement: ctx.edits?.writable && saved.headerContext?.role !== "viewer"
-      ? ctx.slots.get("quotePlacement") : null, current: () => current() && ctx.edits?.writable && saved.headerContext?.role !== "viewer" }));
+    nodes = entries.map(entry => renderQuoteCard(ctx.document, ctx.viewport(), entry.card, { ...entry, placement: ctx.edits?.writable && !["viewer", "researcher"].includes(saved.headerContext?.role)
+      ? ctx.slots.get("quotePlacement") : null, current: () => current() && ctx.edits?.writable && !["viewer", "researcher"].includes(saved.headerContext?.role) }));
     list.append(...nodes);
     list.setAttribute("data-z42-state", "available");
   }).catch(() => {

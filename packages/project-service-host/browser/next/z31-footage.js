@@ -8,7 +8,7 @@ import * as wordlessComment from "./z31-footage-wordless-comment.generated.js";
 import * as viewerWordlessComment from "./z31-footage-viewer-wordless-comment.generated.js";
 
 export function footageTemplate(card, role) {
-  const viewer = role === "viewer";
+  const viewer = ["viewer", "researcher"].includes(role);
   if (card.kind !== "visual_only") return viewer ? viewerNarrated : narrated;
   if (card.commentCount > 0) return viewer ? viewerWordlessComment : wordlessComment;
   return viewer ? viewerWordless : wordless;
@@ -81,7 +81,7 @@ export function createFootageCard(document, card, viewport, role) {
     "0.0.1:aria-label": commentMarkerLabel(card),
     "0.0.1.0.0:text": "❝ " + card.commentCount,
   });
-  if (role !== "viewer") {
+  if (!["viewer", "researcher"].includes(role)) {
     const path = standalone && !comments ? "0.0.2" : "0.0.3";
     Object.assign(values, {
       [path + ":data-vmore"]: card.placementId,

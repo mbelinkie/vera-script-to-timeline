@@ -22,14 +22,14 @@ import { createProjectApiHandler, PROJECT_COMMENTS_PATH, ProjectCommentService, 
   PageAuthoringService, type PageAuthoringPort } from "@vera/project-documents";
 
 import type { ResearchMediaConfig } from "./research-media-authoring.js";
-import { createAccountAuthoringHandler, type AccountMode } from "./account-session.js";
+import { createAccountAuthoringHandler, type AccountMode, type BrowserAccountPort } from "./account-session.js";
 import { createProblemReportHandler, PROBLEM_REPORT_API_PATH, problemReportsFromEnvironment,
   type ProblemReportConfig } from "./problem-reports.js";
 import { listenQaHttp } from "./http.js";
-import { loadQaIdentity } from "./qa-identity.js";
-import { parseQaConfig, type QaConfig } from "./qa-config.js";
-import { applyQaMigrations } from "./migrate.js";
-import { createQaPgPool, type QaPgPool } from "./pg-pool.js";
+import { catalogIdentity, loadQaIdentity, type VerifiedCatalogIdentityPort } from "./qa-identity.js";
+import { parseQaConfig, type QaConfig, type SharedCatalogConfig } from "./qa-config.js";
+import { applyQaMigrations, verifySharedCatalogStartup } from "./migrate.js";
+import { createQaPgPool, createSharedCatalogPgPool, type QaPgPool } from "./pg-pool.js";
 import { createAuthoringHandler, DEFAULT_AUTHORING_PORT,
   type AuthoringResearchCatalog, type YouTubePresentationHostPort } from "./authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
@@ -135,7 +135,35 @@ export async function startQaServer(
   config: QaConfig,
   infrastructure: QaHostInfrastructure = {},
 ): Promise<QaRunningServer> {
-  if (config.deploymentMode !== "development-qa" || config.bindHost !== "127.0.0.1" ||
+  if (config.deploymentMode !== "development-qa") throw new QaStartupRefusal();
+  return await startServer(config, infrastructure);
+}
+
+/** Only an explicitly integrated front door can start shared mode. No CLI,
+ * local token or automatic migration path exposes this seam. Phase 3 enables
+ * generation-bound sockets and agents; until then those routes are disabled. */
+export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot"> {
+  readonly verifiedIdentity: VerifiedCatalogIdentityPort;
+  readonly sessions: BrowserAccountPort;
+  readonly countdownRoot: string;
+}
+
+export async function startSharedCatalogServer(config: SharedCatalogConfig,
+  infrastructure: SharedCatalogHostInfrastructure): Promise<QaRunningServer> {
+  if (config.deploymentMode !== "shared-catalog" ||
+      config.databaseUser !== "vera_authoring_runtime" ||
+      !isAbsolute(infrastructure.countdownRoot)) throw new QaStartupRefusal();
+  const identity = catalogIdentity(infrastructure.verifiedIdentity);
+  // The existing browser gateway consumes a trusted session and forwards only
+  // independently verified bearer credentials. Sign-in is front-door-owned.
+  return await startServer(config, { ...infrastructure,
+    accountMode: { identity, sessions: infrastructure.sessions, scriptPresence: false } });
+}
+
+async function startServer(config: QaConfig | SharedCatalogConfig,
+  infrastructure: QaHostInfrastructure): Promise<QaRunningServer> {
+  const shared = config.deploymentMode === "shared-catalog";
+  if (config.bindHost !== "127.0.0.1" ||
       !Number.isSafeInteger(config.port) || config.port < 1024 || config.port > 65535) {
     throw new QaStartupRefusal();
   }
@@ -167,7 +195,8 @@ export async function startQaServer(
   };
   try {
     const checkoutRoots = protectedCheckoutRoots();
-    const qaIdentity = await loadQaIdentity(config.identityFile, checkoutRoots);
+    const qaIdentity = config.deploymentMode === "development-qa" ?
+      await loadQaIdentity(config.identityFile, checkoutRoots) : undefined;
     const accountIdentity = infrastructure.accountMode?.identity;
     // Account cookies are consumed only by the browser gateway and its ticketed upgrade.
     // Raw API and WebSocket identity adapters receive bearer credentials only.
@@ -175,25 +204,32 @@ export async function startQaServer(
       await accountIdentity.authenticate(new Request(request.url, { headers: {
         authorization: request.headers.get("authorization") ?? "",
       } })) } : qaIdentity;
+    if (!identity) throw new QaStartupRefusal();
     const host = `127.0.0.1:${config.port}`;
     const origin = `http://${host}`;
-    const authorization = config.authoringToken === undefined ? undefined :
+    const authorization = config.deploymentMode !== "development-qa" || config.authoringToken === undefined ? undefined :
       `Bearer ${config.authoringToken}`;
-    if (authorization !== undefined) {
+    if (authorization !== undefined && qaIdentity) {
       await qaIdentity.authenticate(new Request(origin, { headers: { authorization } }));
     }
-    pool = (infrastructure.createPool ?? createQaPgPool)(config, () => {
+    const onIdleError = () => {
       idleFailed = true;
       void stop().catch(() => undefined);
-    });
-    await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
+    };
+    if (config.deploymentMode === "shared-catalog") {
+      pool = createSharedCatalogPgPool(config, onIdleError);
+      await verifySharedCatalogStartup(pool, config);
+    } else {
+      pool = (infrastructure.createPool ?? createQaPgPool)(config, onIdleError);
+      await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
+    }
     if (idleFailed) throw new QaStartupRefusal();
-    const auth = new ProjectAuthorizationService(pool);
+    const auth = new ProjectAuthorizationService(pool, config.deploymentMode);
     // Keep the default beside the verified private identity, not in the
     // checkout or a temporary directory. Distinct databases use distinct roots.
     let countdownRoot = infrastructure.countdownRoot;
     if (countdownRoot === undefined) {
-      if (!/^vera_stt_qa_[a-z0-9_]+$/u.test(config.databaseName)) throw new QaStartupRefusal();
+      if (config.deploymentMode !== "development-qa" || !/^vera_stt_qa_[a-z0-9_]+$/u.test(config.databaseName)) throw new QaStartupRefusal();
       countdownRoot = resolve(dirname(realpathSync(config.identityFile)), "countdowns-" + config.databaseName);
       try { mkdirSync(countdownRoot, { mode: 0o700 }); }
       catch (error) {
@@ -217,7 +253,7 @@ export async function startQaServer(
       materializeDelayMs: infrastructure.collaborationMaterializeDelayMs ?? 2_000,
     });
     const live = hub = new CollaborationHub(collaboration);
-    await collaboration.recover();
+    if (!shared) await collaboration.recover();
     const researchChoices = infrastructure.researchChoiceReadPort
       ? new ResearchChoiceReadService(documents, infrastructure.researchChoiceReadPort) : undefined;
     const pagePort = infrastructure.pageAuthoringPort ?? (infrastructure.pageAuthoring ? createPageAuthoringPort(infrastructure.pageAuthoring) : undefined);
@@ -231,6 +267,10 @@ export async function startQaServer(
     const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);
     const route = async (request: Request): Promise<Response> => {
       const path = new URL(request.url).pathname;
+      if (shared && (path.startsWith("/v1/agent") ||
+          /^\/v1\/projects\/[^/]+\/(?:agents|agent-pairing-offers|agent-readiness|builds)(?:\/|$)/u.test(path))) {
+        return Response.json({ error: "service_unavailable" }, { status: 503 });
+      }
       const countdownResponse = await countdown(request);
       if (countdownResponse) return countdownResponse;
       if (path === PROBLEM_REPORT_API_PATH) return problemReports(request);
@@ -277,8 +317,9 @@ export async function startQaServer(
       origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia,
     );
     server = await listenQaHttp(config.bindHost, config.port,
-      async (request) => await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ?? await handleApi(request),
-      createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host,
+      async (request) => await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ??
+        (shared ? Response.json({ error: "not_found" }, { status: 404 }) : await handleApi(request)),
+      shared ? undefined : createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host,
         ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }) }),
       accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody);
     if (idleFailed) throw new QaStartupRefusal();

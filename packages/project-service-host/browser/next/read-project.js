@@ -1,7 +1,7 @@
 const projectIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
 const validMember = (member) => typeof member?.actorId === "string" &&
-  projectIdPattern.test(member.actorId) && ["producer", "editor", "viewer"].includes(member.role) &&
+  projectIdPattern.test(member.actorId) && ["producer", "editor", "researcher", "viewer"].includes(member.role) &&
   Number.isSafeInteger(member.membershipVersion) && member.membershipVersion > 0;
 
 // Re-read just the authenticated Script presence receipt, never the saved

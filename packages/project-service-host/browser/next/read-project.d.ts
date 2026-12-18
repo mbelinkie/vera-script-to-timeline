@@ -1,7 +1,7 @@
 import type { DocumentView, ProjectView } from "@vera/project-documents";
 type HeaderContext = {
   mode: "local" | "account";
-  role: "producer" | "editor" | "viewer" | null;
+  role: "producer" | "editor" | "researcher" | "viewer" | null;
   memberCount: number | null;
 };
 type SavedProject = { project: ProjectView; head: DocumentView };
@@ -22,7 +22,7 @@ export function readProject(projectId: string | null, sessionProof: string,
 export type ScriptPresenceAccess = {
   projectId: string;
   actorId: string;
-  role: "producer" | "editor" | "viewer";
+  role: "producer" | "editor" | "researcher" | "viewer";
   membershipVersion: number;
   csrfToken: string;
 };

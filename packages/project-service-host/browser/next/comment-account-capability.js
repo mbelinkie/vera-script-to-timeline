@@ -7,7 +7,7 @@ const editor = role => role === "producer" || role === "editor";
 const denied = () => Object.assign(new Error("Comment editing access changed."), {status: 403});
 
 export function createCommentAccountCapability({mode, projectId, access, headers, request = fetch, capture = captureSavedCommentAnchor}) {
-  if (mode !== "account" || !uuid(projectId) || !uuid(access?.actorId) || !["producer", "editor", "viewer"].includes(access.role) ||
+  if (mode !== "account" || !uuid(projectId) || !uuid(access?.actorId) || !["producer", "editor", "researcher", "viewer"].includes(access.role) ||
       !Number.isSafeInteger(access.membershipVersion) || access.membershipVersion < 1 ||
       typeof headers?.["X-VERA-CSRF"] !== "string" || !headers["X-VERA-CSRF"]) return null;
   const basis = {...access};
