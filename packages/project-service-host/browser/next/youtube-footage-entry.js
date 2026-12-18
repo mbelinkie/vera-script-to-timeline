@@ -239,12 +239,16 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     if (disposed || basis !== getBasis()) throw new Error("The saved script changed. Reopen this footage.");
     return result;
   };
-  let projection, projectionCard, settledBasis;
+  let projection, projectionCard, settledBasis, toggling;
   // The descriptor and presentation are independent authorized reads. Do not
   // allow a new trim against a remounted (e.g. undone) range before its exact
   // presentation read has settled. A terminal unavailable read still permits
   // ordinary trim; stale results never unlock a different saved basis.
   const canTrim = basis => {
+    // The toggle owns an explicit script redraw after its save. The old
+    // panel must not begin a trim against the new acknowledged basis while
+    // that redraw is still pending (including when the presentation is off).
+    if (toggling) return false;
     const row = basis.document.activeDraft.blocks.find(item => item.id === card.rowId);
     const payload = card.kind === "visual_only" && card.placementId === card.rowId ? row?.payload
       : card.kind === "primary" ? row?.primaryVisualSequence?.slots.find(slot =>
@@ -350,7 +354,7 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
 
   const controls = { entry, toggle, edit, summary };
   paintPresentationControls(controls, null, false);
-  let disposeEditor, owned, toggling, settled = false;
+  let disposeEditor, owned, settled = false;
   const sameSession = () => !disposed && !controller.signal.aborted && edits.footage === selection;
   const current = () => {
     if (!sameSession()) return false;
@@ -380,11 +384,13 @@ export function mountYouTubeFootageEntry({ root, frame, edits, savedProject, req
     const enabled = toggle.checked;
     const attempt = toggling = { enabled };
     refresh();
+    trim.update();
     let result;
     try { result = await edits.togglePresentation(projectionCard, projection, enabled, focus); }
     finally { if (toggling === attempt) toggling = undefined; }
     if (disposed || controller.signal.aborted) return;
     refresh();
+    trim.update();
     if (!result.ok) summary.textContent = result.message;
   });
   const closeEditor = () => {

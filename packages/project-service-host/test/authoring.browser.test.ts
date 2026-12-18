@@ -2872,9 +2872,36 @@ describe("browser authoring over the local project service", () => {
       }
       // Off/on keeps authored IDs; disabled trims carry no consequences.
       await expect.poll(() => toggle.isEnabled()).toBe(true);
-      await toggle.uncheck();
-      await assertSaved(0, 8, false);
+      const beforeDisable = await assertSaved(0, 8);
+      const priorPanel = await panel.elementHandle();
+      let releaseDisable: () => void = () => undefined;
+      const heldDisable = new Promise<void>(resolve => { releaseDisable = resolve; });
+      let disableRequested = false;
+      await page.route("**/authoring/youtube-presentation", async route => {
+        disableRequested = true;
+        await heldDisable;
+        await route.continue();
+      });
+      try {
+        await toggle.uncheck();
+        await expect.poll(() => disableRequested).toBe(true);
+        expect(await toggle.isChecked()).toBe(false);
+        expect(await toggle.isDisabled()).toBe(true);
+        expect(await panel.locator("[data-occurrence-out]").isDisabled()).toBe(true);
+        expect(await read()).toEqual(beforeDisable);
+      } finally {
+        releaseDisable();
+        await page.unrouteAll({ behavior: "wait" });
+      }
+      const disabled = await assertSaved(0, 8, false);
+      expect(disabled.revision).toBe(beforeDisable.revision + 1);
+      // A host receipt precedes the mounted owner's replacement. Exercise the
+      // replacement, not a synthetic press on a disappearing old slider.
+      try {
+        await expect.poll(() => priorPanel.evaluate(el => el.isConnected)).toBe(false);
+      } finally { await priorPanel.dispose(); }
       const quiet = await propose("out", 1);
+      expect(await quiet.inputValue()).toBe("1");
       expect(await preview.isHidden()).toBe(true);
       await commit(quiet);
       await assertSaved(0, 1, false);
