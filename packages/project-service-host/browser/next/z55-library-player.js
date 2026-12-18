@@ -286,7 +286,12 @@ export function mountLibraryPlayer(ctx) {
       const footer = doc.getElementById("next-footer")?.getBoundingClientRect();
       const bottom = Math.min(view.innerHeight, frame.bottom, footer?.top ?? view.innerHeight) - 8;
       const width = Math.min(Math.max(280, geometry.width), right - left);
-      panel.style.maxHeight = Math.max(120, bottom - top) + "px";
+      const frameHeight = Math.max(120, bottom - top);
+      // Match the locked expanded crop at the default sizes without forcing
+      // short content taller or constraining a wider/custom or taller panel.
+      const trimHeight = 543 + Math.max(0, view.innerHeight - 800);
+      panel.style.maxHeight = Math.min(frameHeight,
+        expanded && state.model && !customWidth ? trimHeight : frameHeight) + "px";
       panel.style.width = width + "px";
       panel.style.left = Math.max(left, Math.min(geometry.left, right - width)) + "px";
       panel.style.top = Math.max(top, Math.min(geometry.top, bottom - panel.offsetHeight)) + "px";

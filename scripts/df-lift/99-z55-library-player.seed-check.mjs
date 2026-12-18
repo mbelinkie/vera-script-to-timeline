@@ -80,6 +80,14 @@ export default {
       assert.equal(await dialog.locator("[data-player-trimbtn]").getAttribute("aria-expanded"), "true");
       const expandedGeometry = await geometry(dialog);
       await dialog.screenshot({ path: path.join(evidence, "z55-" + viewport + "-expanded.png") });
+      const transcript = dialog.locator("[data-trbox]");
+      await transcript.scrollIntoViewIfNeeded(wait);
+      assert.ok(await transcript.evaluate(el => {
+        const panel = el.closest(".z55-player");
+        const box = el.getBoundingClientRect(), bounds = panel.getBoundingClientRect();
+        return box.height > 0 && box.bottom > bounds.top && box.top < bounds.bottom;
+      }), "expanded transcript remains reachable by scrolling");
+      await dialog.evaluate(panel => { panel.scrollTop = 0; });
       await dialog.getByRole("button", { name: "▶ Play" }).click();
       await page.waitForFunction(selector => {
         const panel = globalThis.document.querySelector(selector);
@@ -232,13 +240,13 @@ export default {
       }
       assert.deepEqual(unexpected, []);
       assert.deepEqual(errors, []);
-      // The r36 reference is content-sized; the producer corrected the prior
-      // 675/655 target to 543px in both viewports. Do not force a fixed height.
-      // The paired fidelity report checks the actual reference/app heights.
+      // The producer corrected the reference height to 543px at both sizes.
+      // Pin the real seeded clip as well as checking the paired fidelity report.
       const expectedSize = viewport === "1024x768" ? { width: 440 } : { width: 520 };
       const near = (actual, expected, label) => assert.ok(Math.abs(actual - expected) <= 3,
         viewport + " " + label + ": expected " + expected + " ±3px, got " + actual);
       near(expandedGeometry.width, expectedSize.width, "expanded width");
+      near(expandedGeometry.height, 543, "expanded reference height");
       near(expandedGeometry.stageHeight, expandedGeometry.stageWidth * 9 / 16, "expanded video height");
       near(collapsedGeometry.width, expectedSize.width, "collapsed width");
       assert.equal(collapsedGeometry.transcriptHeight, 0, "collapsed transcript takes no space");
