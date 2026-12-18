@@ -5,10 +5,11 @@ import { test } from "node:test";
 import * as populated from "../../packages/project-service-host/browser/next/z44-stash-populated.generated.js";
 import * as empty from "../../packages/project-service-host/browser/next/z44-stash-empty.generated.js";
 import { projectZ44, stashBreakdown, stashName, clipPresentation } from "../../packages/project-service-host/browser/next/z44-stash-model.js";
-import { renderZ44Shell } from "../../packages/project-service-host/browser/next/z44-stash.js";
+import region from "../../packages/project-service-host/browser/next/98-z44-stash.region.js";
+import { renderZ44Shell, z44Elements } from "../../packages/project-service-host/browser/next/z44-stash.js";
 
 class Element {
-  constructor(tag, text = "") { this.tag = tag; this.text = text; this.nodes = []; this.attrs = {}; this.listeners = {}; }
+  constructor(tag, text = "") { this.tag = tag; this.text = text; this.nodes = []; this.attrs = {}; this.listeners = {}; this.style = {}; }
   get localName() { return this.tag; }
   get textContent() { return this.text + this.nodes.map(child => child.textContent).join(""); }
   setAttribute(name, value) { this.attrs[name] = String(value); }
@@ -23,6 +24,13 @@ class Element {
   }
   append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.nodes.push(node); } }
   remove() { if (this.parent) { this.parent.nodes.splice(this.parent.nodes.indexOf(this), 1); this.parent = undefined; } }
+  replaceWith(node) {
+    const parent = this.parent, index = parent.nodes.indexOf(this);
+    node.remove();
+    parent.nodes[index] = node;
+    node.parent = parent;
+    this.parent = undefined;
+  }
   querySelectorAll(selector) {
     const match = node => selector.startsWith("[") ? node.hasAttribute(selector.slice(1, -1)) : node.tag === selector;
     return this.nodes.flatMap(node => [...(match(node) ? [node] : []), ...node.querySelectorAll(selector)]);
@@ -198,4 +206,187 @@ test("a saved row is a short item named by r36's stName, drawn in the note text 
     assert.equal(open.textContent, "Saved row · When the harbor… just after dawn, the old…");
     assert.ok(item.textContent.length < 80, item.textContent.length);
   }
+});
+
+const picture = "data:image/png;base64,iVBORw0KGgo=";
+const timeline = "00000000-0000-4000-8000-000000000001";
+const research = "00000000-0000-4000-8000-000000000002";
+const clipId = "00000000-0000-4000-8000-000000000003";
+const path = "/authoring/research/" + timeline + "/projects/" + research + "/clips/" + clipId + "/picture?version=";
+
+function pictureSample() {
+  const saved = sample();
+  saved.project = { projectId: timeline };
+  const rows = saved.head.document.stash[0].rows;
+  const attachment = rows[2].attachedFootage.clip;
+  attachment.payload = { displayName: "Saved harbor title" };
+  rows[5].payload = { displayName: "Saved pier title" };
+  rows[6].payload = { displayName: " " };
+  for (const [row, version] of [[attachment, 2], [rows[5], 2], [rows[6], 3]]) {
+    Object.assign(row.researchClip, { researchProjectId: research, clipId, clipVersion: version });
+  }
+  return saved;
+}
+const rowThumb = (root, id) => root.querySelectorAll("[data-z44-picture-row]")
+  .find(node => node.getAttribute("data-z44-picture-row") === id);
+
+test("authorized pictures and saved titles render at both sizes; missing or unsafe pictures remain placeholders", () => {
+  for (const viewport of sizes) {
+    const saved = pictureSample(), before = structuredClone(saved);
+    const root = renderZ44Shell(dom, viewport, saved, populated, true,
+      new Map([["attached", picture], ["nested-clip", picture], ["root-clip", "https://example.test/unsafe.png"]]));
+    const foot = root.one("[data-footthumb]");
+    assert.equal(foot.getAttribute("data-footthumb"), "parent");
+    assert.equal(foot.getAttribute("data-z44-picture-row"), "attached");
+    assert.equal(foot.style.backgroundImage, 'url("' + picture + '")');
+    assert.ok(!foot.hasAttribute("data-z44-nothumb"));
+    assert.equal(foot.getAttribute("aria-label"), "Open the attached footage Saved harbor title in the clip player");
+    assert.equal(root.one("[data-foottitle]").textContent, "Saved harbor title0:08 · logged 0:06–0:14");
+    const clips = root.querySelectorAll("[data-clipopen]");
+    assert.deepEqual(clips.map(clip => clip.textContent), ["Saved pier title0:09 · logged 0:00–0:09",
+      "No thumbnailnight.mov0:08 · logged 0:12–0:20"]);
+    assert.equal(clips[0].getAttribute("aria-label"), "Open the clip Saved pier title in the clip player");
+    const thumb = rowThumb(root, "nested-clip");
+    assert.equal(thumb.getAttribute("data-df-node"), "0.1.1.4.2.0.0");
+    assert.equal(thumb.style.backgroundImage, 'url("' + picture + '")');
+    assert.equal(thumb.nodes[0].style.backgroundImage, undefined, "not painted on the overlay");
+    assert.equal(rowThumb(root, "root-clip").style.backgroundImage, undefined);
+    assert.equal(clips[0].fire("click").defaultPrevented, true);
+    const items = root.querySelectorAll("[data-sitem]");
+    assert.deepEqual(items.map(item => item.getAttribute("data-sitem")),
+      ["top-a", "top-b", "parent", "child", "grandchild", "nested-clip", "root-clip"]);
+    assert.deepEqual(items.map(item => item.getAttribute("data-z44-parent")), ["", "", "", "parent", "child", "parent", ""]);
+    assert.match(items[2].getAttribute("aria-label"), /With footage Saved harbor title$/);
+    assert.deepEqual(saved, before);
+    for (const unsafe of ["data:image/svg+xml;base64,AAAA", picture + "\n", picture + '")']) {
+      const fallback = renderZ44Shell(dom, viewport, saved, populated, true, new Map([["attached", unsafe]]));
+      assert.ok(fallback.one("[data-footthumb]").hasAttribute("data-z44-nothumb"), unsafe);
+    }
+  }
+});
+
+test("Openings accounts for the 21 reference-only elements and every saved research item at both sizes", () => {
+  for (const viewport of sizes) {
+    const section = z44Elements(populated.variants[viewport].tree).find(node => node.path === "0.1.1");
+    const omissions = Object.fromEntries(["data-by", "data-unavail", "data-strec"].map(marker =>
+      [marker, z44Elements(section).filter(node => Object.hasOwn(node.attrs ?? {}, marker)).map(node => z44Elements(node).length)]));
+    assert.deepEqual(omissions, { "data-by": [5, 5, 5], "data-unavail": [2], "data-strec": [4] });
+    const saved = sample();
+    saved.head.document.stashResearchItems = [
+      { id: "q", kind: "quote", sectionId: "s1", noteRowId: "parent", quote: { displayText: "A real quote", speakerName: "Reader", citationText: "Page 5" } },
+      { id: "s", kind: "still", sectionId: "s1", noteRowId: null, still: { title: "A real still", credit: "Archive" } },
+      { id: "a", kind: "audio", sectionId: "s2", noteRowId: null, role: "music", source: { researchSelection: { title: "A real track" } } },
+    ];
+    const root = renderZ44Shell(dom, viewport, saved, populated);
+    assert.deepEqual(root.querySelectorAll("[data-z44-research-id]").map(node => [
+      node.getAttribute("data-z44-research-id"), node.textContent]), [
+      ["q", "Quote · A real quote · Reader · Page 5"], ["s", "Still image · A real still · Archive"], ["a", "Music · A real track"]]);
+    assert.equal(root.querySelectorAll("[data-sitem]")[2].one("[data-z44-research-id]").getAttribute("data-z44-research-id"), "q");
+    assert.deepEqual(root.querySelectorAll("[data-sechead]").map(node => node.textContent), ["▾Firsts8", "▾Lasts1"]);
+    for (const marker of Object.keys(omissions)) assert.equal(root.querySelectorAll("[" + marker + "]").length, 0);
+  }
+});
+
+function mountContext(savedProject, query = "panel=stash") {
+  const slot = new Element("div");
+  let resize, defer, viewport = sizes[0];
+  const ctx = { document: dom, savedProject, params: new URLSearchParams(query), edits: { writable: true },
+    viewport: () => viewport, requireSlot: name => { assert.equal(name, "sidePanel"); return slot; },
+    defer: fn => { defer = fn; }, onResize: fn => { resize = fn; } };
+  return { ctx, slot, resize: size => { viewport = size; resize(); }, dispose: () => defer() };
+}
+
+test("region mounts immediately, deduplicates pins, paints the current viewport without replacing menu or clip buttons", async () => {
+  const saved = pictureSample(), calls = [], pending = new Map();
+  saved.pictures = { loadClipPicture: url => {
+    calls.push(url);
+    return new Promise(resolve => pending.set(url, resolve));
+  } };
+  const h = mountContext(saved);
+  const settled = region.mount(h.ctx);
+  assert.deepEqual(calls, [path + "2", path + "3"]);
+  const initial = h.slot.nodes[0];
+  assert.ok(initial.one("[data-footthumb]").hasAttribute("data-z44-nothumb"));
+  h.resize(sizes[1]);
+  const current = h.slot.nodes[0];
+  assert.notEqual(current, initial);
+  const items = current.querySelectorAll("[data-sitem]");
+  const more = items[2].one("[data-more]");
+  more.setAttribute("aria-expanded", "true");
+  const button = items[5].one("[data-clipopen]");
+  pending.get(path + "2")(picture);
+  await Promise.resolve();
+  assert.equal(h.slot.nodes[0], current);
+  current.querySelectorAll("[data-sitem]").forEach((item, index) => assert.equal(item, items[index]));
+  assert.equal(items[2].one("[data-more]"), more);
+  assert.equal(more.getAttribute("aria-expanded"), "true");
+  assert.equal(items[5].one("[data-clipopen]"), button);
+  assert.equal(current.one("[data-footthumb]").style.backgroundImage, 'url("' + picture + '")');
+  assert.equal(rowThumb(current, "nested-clip").style.backgroundImage, 'url("' + picture + '")');
+  assert.ok(initial.one("[data-footthumb]").hasAttribute("data-z44-nothumb"));
+  pending.get(path + "3")(null);
+  await settled;
+  assert.equal(rowThumb(current, "root-clip").style.backgroundImage, undefined);
+  h.resize(sizes[0]);
+  assert.equal(h.slot.nodes[0].one("[data-footthumb]").style.backgroundImage, 'url("' + picture + '")');
+  assert.equal(rowThumb(h.slot.nodes[0], "nested-clip").style.backgroundImage, 'url("' + picture + '")');
+  assert.deepEqual(calls, [path + "2", path + "3"]);
+  h.dispose();
+  assert.equal(h.slot.nodes.length, 0);
+});
+
+test("disposed region ignores late responses and resize; remount with a different receipt is untouched", async () => {
+  const saved = pictureSample(), pending = [];
+  saved.pictures = { loadClipPicture: () => new Promise(resolve => pending.push(resolve)) };
+  const h = mountContext(saved), first = region.mount(h.ctx), old = h.slot.nodes[0];
+  h.dispose();
+  const next = pictureSample();
+  next.pictures = { loadClipPicture: async () => null };
+  h.ctx.savedProject = next;
+  await region.mount(h.ctx);
+  const current = h.slot.nodes[0];
+  for (const resolve of pending) resolve(picture);
+  await first;
+  assert.equal(h.slot.nodes[0], current);
+  assert.ok(current.one("[data-footthumb]").hasAttribute("data-z44-nothumb"));
+  assert.ok(old.one("[data-footthumb]").hasAttribute("data-z44-nothumb"));
+  h.dispose();
+  h.resize(sizes[1]);
+  assert.equal(h.slot.nodes.length, 0);
+});
+
+test("region makes no picture reads for denied/non-Stash/empty/invalid receipts or absent capability", async () => {
+  const invalid = pictureSample();
+  const rows = invalid.head.document.stash[0].rows;
+  for (const row of [rows[2].attachedFootage.clip, rows[5], rows[6]]) row.researchClip.clipVersion = 0;
+  const cases = [
+    [pictureSample(), "panel=library"], [pictureSample(), "panel=stash&stash-view=script"],
+    [pictureSample(), "panel=stash"], [sample(), "panel=stash"], [invalid, "panel=stash"],
+    [{ headerContext: { role: "editor" }, head: { document: { schemaVersion: "script-document/v2" } } }, "panel=stash"],
+  ];
+  cases[2][0].headerContext.role = "viewer";
+  for (const [saved, query] of cases) {
+    const calls = [];
+    saved.pictures = { loadClipPicture: async url => { calls.push(url); return picture; } };
+    await region.mount(mountContext(saved, query).ctx);
+    assert.deepEqual(calls, []);
+  }
+  const h = mountContext(pictureSample());
+  await region.mount(h.ctx);
+  assert.ok(h.slot.nodes[0].one("[data-footthumb]").hasAttribute("data-z44-nothumb"));
+});
+
+test("a rejected picture read does not suppress another authorized picture", async () => {
+  const saved = pictureSample();
+  saved.pictures = { loadClipPicture: async url => {
+    if (url === path + "2") throw Error("read denied");
+    return picture;
+  } };
+  const h = mountContext(saved);
+  await region.mount(h.ctx);
+  const root = h.slot.nodes[0];
+  assert.ok(root.one("[data-footthumb]").hasAttribute("data-z44-nothumb"));
+  assert.equal(rowThumb(root, "nested-clip").style.backgroundImage, undefined);
+  assert.equal(rowThumb(root, "root-clip").style.backgroundImage, 'url("' + picture + '")');
+  assert.equal(root.querySelectorAll("[data-clipopen]")[1].textContent, "night.mov0:08 · logged 0:12–0:20");
 });
