@@ -157,7 +157,7 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
         admissionGeneration !== access.admissionGeneration);
       membershipVersion = access.membershipVersion;
       admissionGeneration = access.admissionGeneration;
-      onAccess({ role, actorId, membershipVersion, admissionGeneration, changed });
+      onAccess({ role, actorId, membershipVersion, ...(admissionGeneration !== undefined && { admissionGeneration }), changed });
       return access;
     } catch (error) {
       if (refreshPending !== pending) return;

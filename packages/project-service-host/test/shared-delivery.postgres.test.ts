@@ -24,7 +24,7 @@ postgres("restricted PostgreSQL delivery orders FIFO enqueue and removal using i
     throw new Error("synthetic PostgreSQL database required");
   }
   const role = "vera1256_test_" + randomUUID().replaceAll("-", "");
-  const admin = new pg.Client({connectionString:url});
+  const admin = new pg.Client({connectionString:url!});
   await admin.connect();
   const projectId = randomUUID(), actorId = randomUUID();
   const principal = {principalKind:"user" as const,principalId:actorId};
@@ -32,9 +32,10 @@ postgres("restricted PostgreSQL delivery orders FIFO enqueue and removal using i
   let writer: pg.Client | undefined;
   const commitArrived = barrier(), allowCommit = barrier();
   let holdCommit = false, deliveryPid = 0;
+  let deliveryStarted: ReturnType<typeof barrier> | undefined;
   let hub: CollaborationHub | undefined;
   try {
-    expect((await admin.query("SELECT count(*)::int AS n FROM pg_tables WHERE schemaname='public'")).rows[0]?.n).toBe(0);
+    expect((await admin.query<{n:number}>("SELECT count(*)::int AS n FROM pg_tables WHERE schemaname='public'")).rows[0]?.n).toBe(0);
     await admin.query(`
       CREATE TABLE public.users(id uuid PRIMARY KEY,admission_disabled boolean NOT NULL DEFAULT false,admission_generation bigint NOT NULL DEFAULT 0);
       CREATE TABLE public.projects(id uuid PRIMARY KEY);
@@ -64,13 +65,14 @@ postgres("restricted PostgreSQL delivery orders FIFO enqueue and removal using i
     await admin.query("INSERT INTO stt_authoring.vera_identity_actors VALUES($1,'vera-catalog',$1::uuid::text,NULL)",[actorId]);
     target.username = role;
     backend = new pg.Pool({connectionString:target.toString(),max:2});
-    writer = new pg.Client({connectionString:url});
+    writer = new pg.Client({connectionString:url!});
     await writer.connect();
-    const writerPid = Number((await writer.query("SELECT pg_backend_pid() AS id")).rows[0]?.id);
+    const writerPid = Number((await writer.query<{id:number}>("SELECT pg_backend_pid() AS id")).rows[0]?.id);
     const pool:SqlPool = {connect:async () => {
       const client = await backend!.connect();
       await client.query("SET search_path TO pg_catalog,stt_authoring,pg_temp");
-      deliveryPid = Number((await client.query("SELECT pg_backend_pid() AS id")).rows[0]?.id);
+      deliveryPid = Number((await client.query<{id:number}>("SELECT pg_backend_pid() AS id")).rows[0]?.id);
+      deliveryStarted?.release();
       return {
         query:async <R>(sql:string,parameters?:readonly unknown[]) => {
           if (holdCommit && sql === "COMMIT") {
@@ -107,7 +109,7 @@ postgres("restricted PostgreSQL delivery orders FIFO enqueue and removal using i
     const waitBlocked = async (pid: number, blocker: number) => {
       const deadline = Date.now()+5000;
       while (Date.now()<deadline) {
-        const row = (await admin.query("SELECT $2::int=ANY(pg_blocking_pids($1)) AS blocked",[pid,blocker])).rows[0];
+        const row = (await admin.query<{blocked:boolean}>("SELECT $2::int=ANY(pg_blocking_pids($1)) AS blocked",[pid,blocker])).rows[0];
         if (row?.blocked === true) return;
         await setImmediate();
       }
@@ -139,8 +141,9 @@ postgres("restricted PostgreSQL delivery orders FIFO enqueue and removal using i
       {send:secondSend,close:secondClose},undefined,current);
     await writer.query("BEGIN");
     await writer.query("DELETE FROM public.project_members WHERE project_id=$1 AND user_id=$2",[projectId,actorId]);
+    deliveryStarted = barrier();
     second.send(messages[4]!);
-    try { await waitBlocked(deliveryPid,writerPid); }
+    try { await deliveryStarted.wait; await waitBlocked(deliveryPid,writerPid); }
     finally { await writer.query("COMMIT"); }
     await second.settled();
     expect(secondSend).not.toHaveBeenCalled();

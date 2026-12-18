@@ -79,7 +79,7 @@ export class ProjectAgentAuthenticationService {
             "FROM stt_project_build_agents a " +
             "JOIN stt_build_pairing_offers o ON o.id=a.pairing_offer_id " +
             "AND o.project_id=a.project_id " +
-            "WHERE a.project_id=$1 AND a.credential_digest=$2" + (lock ? " FOR SHARE OF a" : ""),
+            "WHERE a.project_id=$1 AND a.credential_digest=$2" + (lock ? (options.delivery ? " FOR SHARE OF a" : " FOR UPDATE OF a") : ""),
           [input.projectId, digest],
         );
         const candidate = (await readAgent(false)).rows[0];
