@@ -1,6 +1,8 @@
 /* global document, getComputedStyle */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { URL } from "node:url";
+import { waitForAsync } from "./wait-async.mjs";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 import { seedId } from "../seed-design-script.mjs";
 
@@ -46,6 +48,44 @@ const floating = '[data-f="float"]';
 
 async function ready(next, frame) {
   await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
+}
+// Keep diagnostics local to the owned hook; never log headers or response bodies.
+function navigationDiagnostics(next) {
+  const pending = new Map(), failed = [], httpErrors = [], pageErrors = [];
+  const onRequest = request => {
+    if (request.isNavigationRequest()) {
+      pending.clear();
+      failed.length = httpErrors.length = pageErrors.length = 0;
+    }
+    pending.set(request, { method: request.method(), path: new URL(request.url()).pathname, started: Date.now() });
+  };
+  const onFinished = request => pending.delete(request);
+  const onFailed = request => {
+    const entry = pending.get(request);
+    if (entry) failed.push({ method: entry.method, path: entry.path, failure: request.failure()?.errorText });
+    pending.delete(request);
+  };
+  const onResponse = response => {
+    const entry = pending.get(response.request());
+    if (entry && response.status() >= 400) httpErrors.push({ path: entry.path, status: response.status() });
+  };
+  const onPageError = error => pageErrors.push(error.message);
+  const listeners = [["request", onRequest], ["requestfinished", onFinished], ["requestfailed", onFailed],
+    ["response", onResponse], ["pageerror", onPageError]];
+  for (const [event, listener] of listeners) next.on(event, listener);
+  return {
+    async report(stage, frame) {
+      const state = await next.locator(frame).getAttribute("data-state", { timeout: 1000 }).catch(() => null);
+      const revision = await next.locator(frame).getAttribute("data-revision", { timeout: 1000 }).catch(() => null);
+      console.error("Z71 navigation failure:", JSON.stringify({ stage, path: new URL(next.url()).pathname,
+        state, revision, pending: [...pending.values()].slice(0, 30).map(({ method, path, started }) =>
+          ({ method, path, elapsedMs: Date.now() - started })),
+        failed: failed.slice(-30), httpErrors: httpErrors.slice(-30), pageErrors: pageErrors.slice(-30) }));
+    },
+    dispose() {
+      for (const [event, listener] of listeners) next.off(event, listener);
+    },
+  };
 }
 async function assertClear(next) {
   assert.equal(await next.locator(body).count(), 0);
@@ -113,14 +153,14 @@ async function fixture(page, pathname, method = "GET", body) {
   return result.body;
 }
 async function settledAs(next, rowId, text) {
-  await next.waitForFunction(async ({ rowId, text }) => {
+  await waitForAsync(next, async ({ rowId, text }) => {
     const state = (await import("/next/app.js")).currentEdits();
     return state?.save === "saved" && state.document.activeDraft.blocks.find(row => row.id === rowId)?.text === text;
   }, { rowId, text }, { timeout: 15_000 });
 }
 async function remountedAs(next, oldBody, head) {
   await next.waitForFunction(old => !old.isConnected, oldBody, { timeout: 15_000 });
-  await next.waitForFunction(async revision => (await import("/next/app.js")).currentProject()?.head.revision === revision,
+  await waitForAsync(next, async revision => (await import("/next/app.js")).currentProject()?.head.revision === revision,
     head.revision, { timeout: 15_000 });
   const current = await next.evaluate(async () => (await import("/next/app.js")).currentProject().head);
   assert.equal(current.revision, head.revision);
@@ -194,6 +234,8 @@ export default {
     assert.notEqual(cue.startRowId, cue.timing.timelineOut.blockId);
     cue.timing.timelineOut.edge = "start";
     const path = "/authoring/projects/" + copyId;
+    const diagnostics = navigationDiagnostics(next);
+    let originalError;
     try {
       await fixture(page, "/authoring/projects", "POST", { projectId: copyId, title: copy.title,
         clientRequestId: randomUUID(), document: copy });
@@ -232,11 +274,28 @@ export default {
       assert.deepEqual(restored.document, original.document);
       await remountedAs(next, beforeUndo, restored);
       await assertPanel(next, "1280x800", restored, cueId);
+    } catch (error) {
+      originalError = error;
+      console.error("Z71 afterStates original failure:", error);
+      await diagnostics.report("disposable clone", frame).catch(reportError => console.error("Z71 diagnostic failed:", reportError));
+      throw error;
     } finally {
-      await next.setViewportSize(size);
-      await next.goto(url);
-      await ready(next, frame);
-      await assertClear(next);
+      try {
+        await next.setViewportSize(size);
+        await next.goto(url);
+        await ready(next, frame);
+        await waitForAsync(next, async revision =>
+          (await import("/next/app.js")).currentProject()?.head.revision === revision, saved.revision);
+        assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
+        await assertClear(next);
+      } catch (restoreError) {
+        console.error("Z71 afterStates restoration failure:", restoreError);
+        await diagnostics.report("restore default", frame).catch(reportError => console.error("Z71 diagnostic failed:", reportError));
+        if (originalError) throw new AggregateError([originalError, restoreError], "Z71 afterStates and restoration both failed");
+        throw restoreError;
+      } finally {
+        diagnostics.dispose();
+      }
     }
   },
   async empty({ next, origin, emptyId, frame }) {
