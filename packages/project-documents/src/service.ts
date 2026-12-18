@@ -1251,8 +1251,13 @@ export class ProjectDocumentService {
     return await this.authorized(projectId, principal, "view_history", async (db) => {
       const result = await db.query<CheckpointRow>(
         "SELECT " + CHECKPOINT_COLUMNS + CHECKPOINT_FROM +
-          " WHERE c.project_id=$1 AND ($2::uuid IS NULL OR c.checkpoint_id < $2::uuid)" +
-          " ORDER BY c.checkpoint_id DESC LIMIT $3",
+          // Match the millisecond precision of the public createdAt DTO. Resolve
+          // the UUID cursor within this project; a missing/foreign cursor yields no rows.
+          " WHERE c.project_id=$1 AND ($2::uuid IS NULL OR" +
+          " (date_trunc('milliseconds', c.created_at), c.checkpoint_id) <" +
+          " (SELECT date_trunc('milliseconds', prior.created_at), prior.checkpoint_id" +
+          " FROM stt_document_checkpoints prior WHERE prior.project_id=$1 AND prior.checkpoint_id=$2::uuid))" +
+          " ORDER BY date_trunc('milliseconds', c.created_at) DESC, c.checkpoint_id DESC LIMIT $3",
         [projectId, before, limit + 1],
       );
       const summaries = result.rows.slice(0, limit)

@@ -1,10 +1,10 @@
-import { footageFrameRequest, footageOccurrences } from "./z31-footage-model.js";
+import { footageCommentAnchorId, footageFrameRequest, footageOccurrences } from "./z31-footage-model.js";
 import { footageTemplate, jumpToFootage, mountFootage } from "./z31-footage.js";
 import { matchingCommentView, readCommentReply } from "./z22-data.js";
 import { cardCommentCount } from "../comments-panel.js";
 
 // The shared read validates the entire receipt, but its Z22 projection retains
-// text anchors only. Keep just counts for exact saved standalone card anchors.
+// text anchors only. Keep just counts for exact supported saved card anchors.
 function commentCounts(saved) {
   const evidence = saved.footageCommentCounts;
   return saved.headerContext?.mode === "account" && evidence && evidence.projectId === saved.head.projectId &&
@@ -18,15 +18,16 @@ export default {
   async read(ctx, get, scope) {
     const saved = ctx.savedProject;
     const { head, headerContext } = saved;
-    const reply = await readCommentReply(get, head, headerContext?.mode, scope);
     saved.footageCommentCounts = null;
+    const reply = await readCommentReply(get, head, headerContext?.mode, scope);
     if (!matchingCommentView(reply, head)) return;
     const counts = new Map();
     for (const card of footageOccurrences(head.document)) {
-      if (card.kind !== "visual_only") continue;
+      const cardId = footageCommentAnchorId(card);
+      if (!cardId) continue;
       // Same count as comments-authoring.js paint(): the saved script threads,
       // not a presumed Research discussion merely because a clip is pinned.
-      const count = cardCommentCount(reply, card.rowId, card.payloadId);
+      const count = cardCommentCount(reply, card.rowId, cardId);
       if (count) counts.set(card.key, count);
     }
     saved.footageCommentCounts = { projectId: reply.projectId, documentRevision: reply.documentRevision, counts };

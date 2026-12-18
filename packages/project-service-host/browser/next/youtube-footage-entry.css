@@ -151,3 +151,19 @@
 @media (max-width: 1100px) {
   .occurrence-footage.footage-panel { width: min(440px, calc(100vw - 2rem)); }
 }
+
+[data-youtube-trim-preview] {
+  font-size: .85rem; color: #d4dae2;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+[data-youtube-trim-preview][data-warning],
+[data-youtube-trim-notice][data-warning] > p:first-child { color: #e4bc77; }
+[data-youtube-trim-notice] {
+  display: grid; gap: .45rem; padding: .5rem; border: 1px solid #414854; border-radius: .3rem;
+}
+[data-youtube-trim-notice][data-warning] { border-color: #a28454; }
+[data-youtube-trim-notice][data-all-excluded] > p:first-child { font-weight: 700; }
+[data-youtube-trim-notice] details { color: #d4dae2; }
+[data-youtube-trim-notice] summary { cursor: pointer; }
+[data-youtube-trim-notice] ul { margin: .35rem 0 0; padding-inline-start: 1.3rem; }
+.youtube-trim-actions { display: flex; flex-wrap: wrap; gap: .35rem; }

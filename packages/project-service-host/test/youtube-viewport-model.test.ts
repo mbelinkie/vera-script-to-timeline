@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  anchorAt, center, clampView, clientPoint, fitHorizontal, fitRects, panBy, project,
+  anchorAt, center, clampView, clientPoint, fitHorizontal, fitRects, panBy, project, overlayAppearance,
   rectCenter, rectOnPage, rectUnion, revealRect, resizeView, safeBounds, unproject,
   validPage, validRect, validTransform, zoomAt, wheelPixels, pinchMetrics,
 } from "../browser/next/youtube-viewport-model.js";
@@ -22,6 +22,16 @@ const expectInside = (t: Transform, rect: Rect, b: Bounds, padding = 20) => {
 };
 
 describe("YouTube source viewport coordinates", () => {
+  it("keeps exact trim status independent of selection and hide inactive", () => {
+    const inactive = { trimStatus: "inactive" } as const;
+    expect(overlayAppearance(inactive, false, false)).toEqual({ state: "inactive", trimStatus: "inactive", visible: true });
+    expect(overlayAppearance(inactive, false, true).visible).toBe(false);
+    expect(overlayAppearance(inactive, true, true)).toEqual({ state: "selected", trimStatus: "inactive", visible: true });
+    expect(overlayAppearance({ trimStatus: "clipped" }, false, true)).toEqual({ state: "active", trimStatus: "clipped", visible: true });
+    expect(overlayAppearance({ trimStatus: "active" }, true, true)).toEqual({ state: "selected", trimStatus: "active", visible: true });
+    expect(overlayAppearance({}, true, true)).toEqual({ state: "selected", trimStatus: "unknown", visible: true });
+    expect(overlayAppearance({ inactive: true }, false, false).trimStatus).toBe("inactive");
+  });
   it.each([3, 4])("inverts logical coordinates at %sx after diagonal pan and resize", scale => {
     const logical = Object.freeze({ x: 641.25, y: 1928.5 });
     const t = Object.freeze(anchorAt(logical, { x: 400, y: 270 }, scale, page, bounds)!);

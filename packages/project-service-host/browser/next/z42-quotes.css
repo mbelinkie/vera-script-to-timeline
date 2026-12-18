@@ -11,7 +11,7 @@
   background-size: auto;
 }
 /* The lift captures the focus outline; do not paint it on unfocused controls. */
-[data-z42-card][data-df-family="z42-quote"] [data-z42-unwired]:not(:focus-visible) {
+[data-z42-card][data-df-family="z42-quote"] :is([data-z42-unwired], [data-q30place]):not(:focus-visible) {
   outline: none;
 }
 /* Inert placement/navigation remain focusable; only hover/focus reveals why. */

@@ -53,6 +53,14 @@ export function row2Counts(savedProject, quotes = null, hiddenLibraryCounts = un
   };
 }
 
+// History is a floating panel, not a sidebar tab. An already selected
+// History must not navigate again (including while a restore is pending).
+export function historyAddress(href) {
+  const url = new URL(href);
+  if (url.searchParams.get("float") !== "history") url.searchParams.set("float", "history");
+  return url.href;
+}
+
 const plural = (count, one, many = one + "s") => count + " " + (count === 1 ? one : many);
 
 // Paths come from the settled r36 slot inventory, identical at both sizes.

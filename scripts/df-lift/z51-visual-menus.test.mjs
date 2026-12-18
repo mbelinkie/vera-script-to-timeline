@@ -839,3 +839,44 @@ test("typing redraw is deferred only while focus owns the selected words UI", as
     else globalThis.CSS = prior;
   }
 });
+
+test("quote selection capture waits for the exact queued typing result and copies the live range", async () => {
+  const typed = withRow({ ...selectionRow, text: selectionRow.text + " Again", version: 5,
+    tokens: [...selectionRow.tokens, { id: "real-new-word", value: "Again", startOffset: 25, endOffset: 30 }],
+    primaryVisualSequence: { ...selectionRow.primaryVisualSequence, version: 8 } });
+  let release;
+  const deferEdit = new Promise(resolve => { release = resolve; });
+  const { writer, calls } = selectionWriter({ editResult: typed, deferEdit });
+  const target = { ...selected, text: typed.activeDraft.blocks[0].text, selection: { start: 26, end: 29 } };
+  assert.equal(await writer.captureQuoteTarget(target), null);
+  const edit = writer.edit("r1", selectionRow.text, target.text, { typing: true });
+  const pending = writer.captureQuoteTarget(target);
+  target.selection.start = 0;
+  release();
+  assert.equal((await edit).ok, true);
+  const snapshot = await pending;
+  assert.equal(snapshot.kind, "selected_words");
+  assert.equal(snapshot.startTokenId, "real-new-word");
+  assert.equal(snapshot.endTokenId, "real-new-word");
+  assert.equal(snapshot.sequenceVersion, 8);
+  assert.equal(snapshot.selection.start, 26);
+  await writer.settled();
+  assert.equal(calls.length, 2);
+});
+
+test("quote selection capture refuses an intervening non-typing action", async () => {
+  const typed = withRow({ ...selectionRow, text: selectionRow.text + " Again", version: 5,
+    tokens: [...selectionRow.tokens, { id: "real-new-word", value: "Again", startOffset: 25, endOffset: 30 }],
+    primaryVisualSequence: { ...selectionRow.primaryVisualSequence, version: 8 } });
+  let release;
+  const deferEdit = new Promise(resolve => { release = resolve; });
+  const { writer } = selectionWriter({ editResult: typed, deferEdit });
+  const edit = writer.edit("r1", selectionRow.text, typed.activeDraft.blocks[0].text, { typing: true });
+  const capture = writer.captureQuoteTarget({ ...selected, text: typed.activeDraft.blocks[0].text });
+  const visual = writer.visual("r1", { kind: "delete_visual", blockId: "r1", slotId: "s1" }, "Delete");
+  release();
+  assert.equal((await edit).ok, true);
+  assert.equal(await capture, null);
+  await visual;
+  await writer.settled();
+});
