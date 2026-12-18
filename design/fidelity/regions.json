@@ -3453,7 +3453,7 @@
         "title": "Harbor Lights Explainer",
         "selector": "#z20-script > [data-z20-block=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z20-mount=\"right\"][data-rowid=\"6935a008-6127-5892-81f6-f49e614efb86\"] > [data-z35-addzone=\"6935a008-6127-5892-81f6-f49e614efb86\"]"
       },
-      "note": "Whole add zone including its trailing spacer. Inert highlighted trigger only; action menu portal is outside draft scope."
+      "note": "Whole add zone including its trailing spacer, with the real + Visual trigger focused and the Add a visual menu open. The menu is mounted in a separate portal outside this region's crop; the seeded measurement hook verifies it opens and closes."
     },
     {
       "id": "s03.dfz-z33-graphic.default",
