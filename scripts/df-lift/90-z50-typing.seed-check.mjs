@@ -156,6 +156,24 @@ export function rapidSplitSaved({ index, suffix, length }) {
   return state?.save === "saved" && rows?.length === length + 1 && rows[index + 1]?.text === "q" + suffix;
 }
 
+export async function waitForRapidSplitSaved(next, expected, { timeout = 15_000 } = {}) {
+  // CI #1778 observed the exact saved row and count in the timeout diagnostic.
+  // Poll via host-driven evaluate, not waitForFunction's default rAF polling:
+  // the seed also owns other pages and the writer is not an animation signal.
+  await waitForAsync(next, rapidSplitSaved, expected, { timeout }).catch(async error => {
+    const actual = await next.evaluate(({ index }) => {
+      const state = globalThis.z50Edits?.();
+      const rows = state?.document?.activeDraft?.blocks;
+      return { save: state?.save, message: state?.message, revision: state?.revision,
+        rowCount: rows?.length, source: rows?.[index] && { id: rows[index].id, text: rows[index].text },
+        split: rows?.[index + 1] && { id: rows[index + 1].id, text: rows[index + 1].text },
+        focusedRow: document.activeElement?.getAttribute("data-prose"), visibility: document.visibilityState };
+    }, expected).catch(diagnostic => ({ diagnostic: String(diagnostic) }));
+    throw new Error("Z50 rapid split not settled: expected " + JSON.stringify({ rowCount: expected.length + 1, text: "q" + expected.suffix }) +
+      "; actual " + JSON.stringify(actual), { cause: error });
+  });
+}
+
 // Hold the actual structural POST until the following native key has arrived.
 // Waiting for a new revision or new focus before typing would hide the race.
 async function rapidWriting(next, page, copyId, row, original) {
@@ -164,18 +182,7 @@ async function rapidWriting(next, page, copyId, row, original) {
   const suffix = row.text.slice(at);
   const intercepted = await typeDuringHeldSplit(next, { caret: { rowId: row.id, offset: at, text: row.text } });
   const expected = { index, suffix, length: rowIds(original).length };
-  await next.waitForFunction(rapidSplitSaved, expected, { timeout: 15_000 }).catch(async error => {
-    const actual = await next.evaluate(({ index }) => {
-      const state = globalThis.z50Edits?.();
-      const rows = state?.document?.activeDraft?.blocks;
-      return { save: state?.save, message: state?.message, revision: state?.revision,
-        rowCount: rows?.length, source: rows?.[index] && { id: rows[index].id, text: rows[index].text },
-        split: rows?.[index + 1] && { id: rows[index + 1].id, text: rows[index + 1].text },
-        focusedRow: document.activeElement?.getAttribute("data-prose") };
-    }, expected).catch(diagnostic => ({ diagnostic: String(diagnostic) }));
-    throw new Error("Z50 rapid split not settled: expected " + JSON.stringify({ rowCount: expected.length + 1, text: "q" + suffix }) +
-      "; actual " + JSON.stringify(actual), { cause: error });
-  });
+  await waitForRapidSplitSaved(next, expected);
   assert.equal(intercepted, true);
   let head = await headOf(page, copyId);
   const created = head.document.activeDraft.blocks[index + 1];
@@ -183,7 +190,7 @@ async function rapidWriting(next, page, copyId, row, original) {
   assert.notEqual(created.id, row.id);
   assert.deepEqual(head.document.activeDraft.blocks.slice(0, index), original.document.activeDraft.blocks.slice(0, index));
   assert.deepEqual(head.document.activeDraft.blocks.slice(index + 2), original.document.activeDraft.blocks.slice(index + 1));
-  await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, created.id);
+  await waitForAsync(next, id => document.activeElement?.getAttribute("data-prose") === id, created.id, { timeout: 30_000 });
 
   // Undo the typed q and immediately replace it at the restored caret.
   // No wait for revision, mount, or selection between the two keyboard actions.
@@ -200,7 +207,7 @@ async function rapidWriting(next, page, copyId, row, original) {
   await settledAs(next, row.id, row.text);
   head = await headOf(page, copyId);
   assert.deepEqual(head.document, original.document);
-  await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, row.id);
+  await waitForAsync(next, id => document.activeElement?.getAttribute("data-prose") === id, row.id, { timeout: 30_000 });
 }
 
 // A replacement's explicit target wins over the live caret. A target outside

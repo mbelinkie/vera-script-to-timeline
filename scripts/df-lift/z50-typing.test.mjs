@@ -412,6 +412,52 @@ test("rapid-writing settle guard requires saved state, exact row count and exact
   }
 });
 
+test("rapid-writing settle polls the exact writer state without animation frames", async () => {
+  const { waitForRapidSplitSaved } = await import("./90-z50-typing.seed-check.mjs");
+  const expected = { index: 0, suffix: "two three", length: 2 };
+  const blocks = [{ id: "row", text: "one" }, { id: "new", text: "qtwo three" }, { id: "after", text: "four" }];
+  const before = globalThis.z50Edits;
+  const beforeDocument = globalThis.document;
+  const states = [
+    { save: "saving", document: { activeDraft: { blocks } } },
+    { save: "saved", document: { activeDraft: { blocks: [blocks[0], { ...blocks[1], text: "wtwo three" }, blocks[2]] } } },
+    { save: "saved", document: { activeDraft: { blocks } } },
+  ];
+  let polls = 0, observations = 0;
+  const page = {
+    waitForFunction: async () => assert.fail("writer settle must not depend on page animation frames"),
+    evaluate: async (predicate, arg) => {
+      assert.deepEqual(arg, expected);
+      globalThis.z50Edits = () => states[observations++];
+      return predicate(arg);
+    },
+    waitForTimeout: async ms => { assert.equal(ms, 50); polls += 1; },
+  };
+  try {
+    await waitForRapidSplitSaved(page, expected);
+    assert.equal(observations, 3);
+    assert.equal(polls, 2);
+    // A timeout is still a failure, not a successful diagnostic readback.
+    globalThis.document = { activeElement: null, visibilityState: "hidden" };
+    page.evaluate = async (predicate, arg) => predicate(arg);
+    for (const state of states.slice(0, 2)) {
+      globalThis.z50Edits = () => state;
+      await assert.rejects(waitForRapidSplitSaved(page, expected, { timeout: 0 }), error => {
+        assert.match(error.message, /Z50 rapid split not settled/u);
+        assert.ok(error.message.includes(`"save":"${state.save}"`));
+        assert.ok(error.message.includes(`"text":"${state.document.activeDraft.blocks[1].text}"`));
+        assert.match(error.message, /"visibility":"hidden"/u);
+        return true;
+      });
+    }
+  } finally {
+    if (before === undefined) delete globalThis.z50Edits;
+    else globalThis.z50Edits = before;
+    if (beforeDocument === undefined) delete globalThis.document;
+    else globalThis.document = beforeDocument;
+  }
+});
+
 test("rapid-writing seed releases and drains the held route even when typing fails", async () => {
   const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
   const error = new Error("keyboard failed");
