@@ -1,23 +1,26 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { findDragOrigin } from "./z53-seed-origin.mjs";
+import { findDragOrigin, inspectDragGeometry } from "./z53-seed-origin.mjs";
 
 const rect = (left, top, right, bottom) => ({ left, top, right, bottom, width: right - left, height: bottom - top });
 const inside = (box, x, y) => x >= box.left && x < box.right && y >= box.top && y < box.bottom;
 const viewport = rect(0, 0, 1024, 768);
+const cardSelector = "[data-next-card-slot][data-next-card-payload],[data-z41-card]";
 const interactive = "button,a,input,select,textarea,[contenteditable=true],[role=button],[data-z52-drag]";
 function fixture({ bounds = rect(10, 10, 110, 110), clips = [], library = false, covered = false,
-  control = null, connected = true, hitAt } = {}) {
+  control = null, connected = true, hitAt, nestedCard = false, attributes = {} } = {}) {
   const points = [];
   const other = { closest: () => null };
   const node = {
     isConnected: connected,
+    getAttribute: name => attributes[name] ?? null,
     getBoundingClientRect: () => bounds,
     hasAttribute: name => name === "data-z41-card" && library,
     contains: hit => hit === node || hit === child,
     closest: selector => { assert.equal(selector, interactive); return control === "self" ? node : null; },
   };
   const child = { closest: selector => {
+    if (selector === cardSelector) return nestedCard ? other : node;
     assert.equal(selector, interactive);
     return control === "self" ? node : control;
   } };
@@ -98,4 +101,69 @@ test("no hit test on detached, zero-area or disjoint-clipped geometry", () => {
     assert.equal(findDragOrigin(node, options.clips), null);
     assert.deepEqual(points, []);
   }
+});
+
+test("the live hit must still be the pinned card, not a nested or substituted card", () => {
+  const expected = { "data-z41-card": "clip-a", "data-z41-project": "project-a", "data-z41-version": "1" };
+  const { node } = fixture({ library: true, attributes: expected });
+  assert.ok(inspectDragGeometry(node, { expected }).point);
+  assert.throws(() => inspectDragGeometry(node, { expected: { ...expected, "data-z41-version": "2" } }), /identity changed/);
+  assert.equal(findDragOrigin(fixture({ nestedCard: true }).node), null);
+});
+
+test("clipping uses live ancestor client bounds and independent overflow axes", () => {
+  const { node } = fixture();
+  const ancestor = (box, style, parentElement = null) => ({
+    getBoundingClientRect: () => box, style, parentElement,
+    clientLeft: 2, clientTop: 3, clientWidth: 40, clientHeight: 40,
+    scrollLeft: 4, scrollTop: 8,
+  });
+  const outer = ancestor(rect(0, 103, 100, 160), { overflowX: "visible", overflowY: "hidden" });
+  const inner = ancestor(rect(102, 0, 160, 100), { overflowX: "auto", overflowY: "visible" }, outer);
+  node.parentElement = inner;
+  node.ownerDocument.defaultView = { getComputedStyle: element => element.style };
+  const snapshot = inspectDragGeometry(node);
+  assert.deepEqual(snapshot.source.visible, { left: 104, top: 106, right: 110, bottom: 110 });
+  assert.deepEqual(snapshot.source.ancestors.map(a => a.scroll), [[4, 8], [4, 8]]);
+  assert.ok(snapshot.point && inside(snapshot.source.visible, ...snapshot.point));
+});
+
+test("a hover change invalidates the actual pointer even when another legal origin exists", () => {
+  let hover = false;
+  const { node } = fixture({ hitAt: (x, y, child, other) => hover && x < 85 ? other : child });
+  const pointer = findDragOrigin(node);
+  assert.ok(inspectDragGeometry(node, { pointer }).pointerLegal);
+  hover = true;
+  const snapshot = inspectDragGeometry(node, { pointer });
+  assert.equal(snapshot.pointerLegal, false);
+  assert.ok(snapshot.point && snapshot.point[0] >= 85);
+});
+
+test("the live destination requires the same committed word offsets and an uncovered prose hit", () => {
+  const { node } = fixture();
+  const word = { selector: '[data-prose="row"]', text: "one two three", startOffset: 4, endOffset: 7 };
+  const text = {}, prose = { isConnected: true, textContent: word.text, contains: hit => hit === text,
+    getBoundingClientRect: () => rect(200, 100, 400, 150) };
+  let covered = false;
+  const range = { commonAncestorContainer: text, startContainer: text, endContainer: text,
+    startOffset: 4, endOffset: 7, toString: () => "two",
+    getClientRects: () => [rect(250, 110, 275, 125)] };
+  const doc = node.ownerDocument, originHit = doc.elementFromPoint;
+  doc.querySelector = selector => selector === word.selector ? prose : null;
+  doc.getSelection = () => ({ isCollapsed: false, rangeCount: 1, getRangeAt: () => range });
+  doc.createRange = () => {
+    let end;
+    return { selectNodeContents: () => {}, setEnd: (element, at) => { end = at; }, toString: () => word.text.slice(0, end) };
+  };
+  doc.elementFromPoint = (x, y) => inside(rect(200, 100, 400, 150), x, y) ? (covered ? null : text) : originHit(x, y);
+  const read = () => inspectDragGeometry(node, { word, selected: true });
+  assert.deepEqual(read().wordPoint, [262.5, 117.5]);
+  assert.equal(read().selectionMatches, true);
+  covered = true;
+  assert.equal(read().wordPoint, null);
+  assert.equal(read().selectionMatches, true);
+  covered = false;
+  range.startOffset = 0;
+  assert.equal(read().wordPoint, null);
+  assert.equal(read().selectionMatches, false);
 });
