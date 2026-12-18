@@ -1,12 +1,16 @@
 import { mountYouTubeViewport } from "./youtube-viewport.js";
 import { mountYoutubeTimeline } from "./youtube-timeline.js";
-import { validateTimeline, wordAction } from "./youtube-timeline-model.js";
+import { overlaps, validateTimeline, wordAction } from "./youtube-timeline-model.js";
 import { appliedInspectorWidth, preferredInspectorWidth, selectionFromViewport,
   selectionFromTimeline, viewportSelection, reconcileSelection } from "./youtube-presentation-model.js";
 
 import { anchorAt, anchorIndex, drawHighlight, highlightGeometry, reviseHighlightBox, removeHighlight, highlightTiming, reviseHighlightTiming } from "./youtube-highlight-editor-model.js";
 import { fadeSeconds } from "./youtube-highlight-timing.js";
 import { drawBox } from "./youtube-highlight-box.js";
+import { addCameraFrame, cameraLayout, changeCameraEdge, changeCameraTransition, changeCameraCrop, deleteCameraFrame } from "./youtube-camera-editor-model.js";
+
+import { bounds } from "./youtube-camera-holds.js";
+
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
 
 const cropRect = crop => ({ ...crop, height: crop.width * 9 / 16 });
@@ -25,6 +29,7 @@ export function createPresentationEditorController({ projection, current, publis
     ready = value.resolution?.status === "ready" ? value.resolution : null;
   };
   adopt(projection);
+  let edgeGesture = null, cameraDraft = null;
   let draft = null, transaction = null, locked = false, message = "";
   const base = () => projection.timing.status === "word" ? projection.timing.sourceBasis : null;
   let imageSrc = null, selection = null, pending = null, gesture = null, disposed = false;
@@ -46,55 +51,82 @@ export function createPresentationEditorController({ projection, current, publis
       const edges = { startWordId: words[timing.start].id, endWordId: timing.end === null ? null : words[timing.end].id };
       const existing = timeline.highlights.find(item => item.id === group.id);
       if (existing) return [{ ...existing, edges }];
-      // A legal legacy same-word fade has zero support. Give it a selectable
-      // marker across that word's logged span, never change its authored timing.
-      if (timing.start !== timing.end) return [];
-      const word = words[timing.start];
-      return [{ id: group.id, label: (labelFor(ready?.groups, group.id)?.label ?? "Highlight") + " (same-word)",
-        startSeconds: word.startSeconds, endSeconds: word.endSeconds, edges }];
+      return []; // The host projection supplies the zero-duration marker when present.
     });
     return edgeTimeline = { ...timeline, words, highlights };
   };
   const snapshot = () => {
-    const frames = (imageSrc ? saved?.frames ?? [] : []).map(frame => {
+    const displayedFrames = edgeGesture?.frames ?? cameraDraft ?? saved?.frames ?? [];
+    const layout = base() && saved && timeline && ready ? cameraLayout({ ...saved, frames: displayedFrames }, base()) : null;
+    const holds = layout?.holds.map(h => {
+      const label = labelFor(ready?.frames, h.id);
+      const startSeconds = timeline.words[h.start].startSeconds, endSeconds = timeline.words[h.end].endSeconds;
+      const status = edgeGesture?.frames ? (!overlaps({ startSeconds, endSeconds }, timeline.use) ? "inactive" :
+        startSeconds < timeline.use.startSeconds || endSeconds > timeline.use.endSeconds ? "clipped" : "active") : label?.status;
+      return { id: h.id, label: label?.label, startSeconds, endSeconds, status };
+    }) ?? timeline?.holds;
+    const pair = selection?.kind === "transition" && layout?.pairs.find(p => p.from === selection.from && p.to === selection.to);
+    const edgeControls = [];
+    const ordered = layout?.holds.slice().sort((a,b) => a.start-b.start) ?? [];
+    function edgeControl(id, edge) {
+      const i = ordered.findIndex(h => h.id === id);
+      if (i < 0) return;
+      const h = ordered[i], [min,max] = bounds(ordered[i-1], h, ordered[i+1], timeline.words.length)[edge];
+      edgeControls.push({ id, edge, position: h[edge], min, max, label: labelFor(ready?.frames,id)?.label,
+        word: timeline.words[h[edge]].text });
+    }
+    if (pair) { edgeControl(pair.from, "end"); edgeControl(pair.to, "start"); }
+    else if (selection?.kind === "camera") { edgeControl(selection.id, "start"); edgeControl(selection.id, "end"); }
+    const earlier = pair && holds.find(h => h.id === pair.from), later = pair && holds.find(h => h.id === pair.to);
+    const transition = pair ? { ...pair, fromLabel: earlier.label, toLabel: later.label,
+      duration: pair.canMove ? later.startSeconds - earlier.endSeconds : 0 } : null;
+    const frames = (imageSrc ? displayedFrames : []).map(frame => {
       const label = labelFor(ready?.frames, frame.id);
-      return { id: frame.id, rect: cropRect(frame.crop), label: label?.label, inactive: label ? label.status === "inactive" : undefined, trimStatus: label?.status };
+      const hold = holds?.find(h => h.id === frame.id);
+      const status = hold?.status ?? label?.status;
+      return { id: frame.id, rect: cropRect(frame.crop), label: label?.label, inactive: status === undefined ? undefined : status === "inactive", trimStatus: status };
     });
     const highlights = (imageSrc ? saved?.groups ?? [] : []).flatMap(group => {
       const label = labelFor(ready?.groups, group.id);
       return group.boxes.map(box => ({ id: box.id, rect: box, label: label?.label, inactive: label ? label.status === "inactive" : undefined, trimStatus: label?.status }));
     });
-    const item = selection?.kind === "camera" ? saved.frames.find(frame => frame.id === selection.id)
+    const item = selection?.kind === "camera" ? displayedFrames.find(frame => frame.id === selection.id)
       : selection?.kind === "highlight" ? saved.groups.find(group => group.id === selection.id) : null;
+    let selectedLabel = selection && selection.kind !== "transition"
+      ? labelFor(selection.kind === "camera" ? ready?.frames : ready?.groups, selection.id) : null;
+    if (selection?.kind === "camera" && selectedLabel && edgeGesture?.frames) {
+      const hold = holds.find(h => h.id === selection.id);
+      selectedLabel = { ...selectedLabel, status: hold.status };
+    }
     return {
-      selection, item, pending, preferredWidth: width, busy: !!transaction, locked, message,
+      selection, item, pending, transition, edgeControls, preferredWidth: width, busy: !!transaction, locked, message,
       canUndo: editable() && historyAvailable("undo"), canRedo: editable() && historyAvailable("redo"),
-      selectedLabel: selection && labelFor(selection.kind === "camera" ? ready?.frames : ready?.groups, selection.id),
+      selectedLabel,
       viewport: { pageWidth: projection.pageWidth, pageHeight: projection.pageHeight, imageSrc,
         sourceId: imageSrc ? saved.capture.rasterDigest : undefined, frames, highlights, draftRect: draft,
-        ...viewportSelection(selection, saved), liveRect: imageSrc && projection.staticPreview ? cropRect(projection.staticPreview.crop) : null,
+        ...viewportSelection(selection, saved), liveRect: imageSrc && (selection?.kind === "camera" && item ? cropRect(item.crop) : projection.staticPreview ? cropRect(projection.staticPreview.crop) : null),
         editable: editable(), mode: pending?.kind === "highlight" && commit ? "draw" : "select" },
-      timeline: timeline ? { ...timelineWithEdges(), sourceTimeSeconds: null, playing: false, clockAvailable: false,
-        editable: editable(), selected: selection && { kind: selection.kind, id: selection.id } } : null,
+      timeline: timeline ? { ...timelineWithEdges(), holds, pairs: layout?.pairs, sourceTimeSeconds: null, playing: false, clockAvailable: false,
+        editable: editable(), selected: selection?.kind === "transition" ? selection : selection && { kind: selection.kind, id: selection.id } } : null,
     };
   };
   const change = () => { if (active()) publish(snapshot()); };
   const emit = value => { if (active()) intent({ identity: projection.identity, ...value }); };
   const cancel = () => {
     if (pending?.anchor && (pending.kind === "camera" || !commit)) emit({ type: "cancel-add", kind: pending.kind, anchor: pending.anchor });
-    if (gesture?.target?.kind === "camera") emit({ type: "geometry", selection: gesture.target, sample: { ...gesture.sample, phase: "cancel" } });
-    pending = gesture = draft = null;
+    if (gesture?.target && !commit) emit({ type: "geometry", selection: gesture.target, sample: { ...gesture.sample, phase: "cancel" } });
+    pending = gesture = draft = edgeGesture = cameraDraft = null;
   };
   const select = next => {
     if (!active() || transaction || locked || !saved?.enabled || !imageSrc || !next) return;
     cancel(); selection = next; change();
   };
   const sameTarget = (a, b) => a && b && a.kind === b.kind && a.id === b.id && a.boxId === b.boxId;
-  async function transact(action, nextSelection, expectedGroups) {
+  async function transact(action, nextSelection, expectedAuthored) {
     if (!active() || !editable()) return;
     const token = {};
     const before = projection;
-    transaction = token; pending = gesture = draft = null; message = ""; change();
+    transaction = token; pending = gesture = draft = edgeGesture = cameraDraft = null; message = ""; change();
     let result;
     try { result = await action(before); } catch { result = { ok: false, message: "Presentation save could not be confirmed. Reopen this footage." }; }
     if (!active() || transaction !== token) return;
@@ -109,7 +141,7 @@ export function createPresentationEditorController({ projection, current, publis
         next.pageWidth !== before.pageWidth || next.pageHeight !== before.pageHeight ||
         next.capture.width !== before.capture?.width || next.capture.height !== before.capture?.height ||
         next.resolution?.status !== "ready" || !validateTimeline(next.timeline) ||
-        (expectedGroups && (!same(next.saved.groups, expectedGroups) || !same(next.saved.frames, saved.frames)))) {
+        (expectedAuthored && (!same(next.saved.groups, expectedAuthored.groups) || !same(next.saved.frames, expectedAuthored.frames)))) {
       locked = true;
       message = result?.message || "Presentation changed or refresh failed. Reopen this footage.";
       change(); return;
@@ -117,23 +149,47 @@ export function createPresentationEditorController({ projection, current, publis
     const previous = saved;
     adopt(next);
     selection = reconcileSelection(nextSelection, saved);
-    if (!expectedGroups && !selection) {
+    if (!expectedAuthored && !selection) {
+      const restoredFrame = saved.frames.find(frame => !previous.frames.some(old => old.id === frame.id));
+      if (restoredFrame) selection = reconcileSelection({ kind: "camera", id: restoredFrame.id }, saved);
       const restored = saved.groups.find(group => !previous.groups.some(old => old.id === group.id));
-      if (restored) selection = reconcileSelection({ kind: "highlight", id: restored.id }, saved);
+      if (restored && !selection) selection = reconcileSelection({ kind: "highlight", id: restored.id }, saved);
     }
     change();
   }
   const save = (proposal, label) => {
     if (proposal && commit && !same(proposal.groups, saved.groups)) void transact(before => commit(before, before.saved.frames, proposal.groups, label),
-      proposal.selection, proposal.groups);
+      proposal.selection, { frames: saved.frames, groups: proposal.groups });
+  };
+  const saveCamera = (frames, label, desired = selection) => {
+    if (frames && commit && !same(frames, saved.frames))
+      void transact(before => commit(before, frames, before.saved.groups, label), desired,
+        { frames, groups: saved.groups });
   };
   const timingEdit = (groupId, action) => {
-    if (!active() || !editable() || !commit || pending || gesture ||
+    if (!active() || !editable() || !commit || pending || gesture || edgeGesture ||
         selection?.kind !== "highlight" || selection.id !== groupId || !base()) return;
     save(reviseHighlightTiming(saved, base(), groupId, action, selection.boxId), "Edit highlight timing");
   };
   return {
     snapshot,
+    setEdge(id, edge, position) {
+      if (!active() || !editable() || !commit || !base() || !Number.isSafeInteger(position) || gesture || edgeGesture ||
+          !snapshot().edgeControls.some(c => c.id === id && c.edge === edge)) return;
+      cancel();
+      saveCamera(changeCameraEdge(saved, base(), id, edge, position), "Change camera hold");
+    },
+    setTransition(outgoing) {
+      if (!active() || !editable() || !commit || !base() || selection?.kind !== "transition") return;
+      cancel();
+      saveCamera(changeCameraTransition(saved, base(), selection.from, selection.to, outgoing), "Change camera transition");
+    },
+    deleteCamera() {
+      if (selection?.kind === "camera" && editable() && active()) {
+        cancel();
+        saveCamera(deleteCameraFrame(saved, selection.id), "Delete camera frame", null);
+      }
+    },
     capture(src) {
       if (!active() || transaction || locked || projection.captureStatus !== "ready" || !projection.capture || !saved?.enabled) return;
       imageSrc = src; change();
@@ -144,7 +200,7 @@ export function createPresentationEditorController({ projection, current, publis
         if (!active() || !editable()) return;
         const target = selectionFromViewport(sample.hit, saved);
         if (sample.phase === "start") {
-          if (gesture) return;
+          if (gesture || edgeGesture) return;
           if (!sample.hit && pending?.kind === "highlight" && commit) {
             gesture = { pointerId: sample.pointerId, draw: pending.draw ?? { kind: "new", anchor: pending.anchor }, sample };
           } else {
@@ -159,8 +215,14 @@ export function createPresentationEditorController({ projection, current, publis
         g.sample = sample;
         const terminal = sample.phase === "end" || sample.phase === "cancel";
         if (terminal) gesture = null;
-        if (g.target?.kind === "camera" || !commit) {
+        if (!commit) {
           emit({ type: "geometry", selection: g.target, sample }); return;
+        }
+        if (g.target?.kind === "camera") {
+          const frames = sample.phase === "cancel" ? null : changeCameraCrop(saved, g.target.id, sample);
+          cameraDraft = terminal ? null : frames;
+          if (sample.phase === "end" && frames && !same(frames, saved.frames)) { saveCamera(frames, "Change camera crop"); return; }
+          change(); return;
         }
         const corner = g.role === "body" ? undefined : g.role;
         draft = terminal ? null : g.draw ? drawBox(sample)
@@ -177,6 +239,22 @@ export function createPresentationEditorController({ projection, current, publis
       // Transport requires the later genuine composite clock (#1522).
       onSeek() {}, onPlay() {}, onPause() {},
       onSelect(hit) { select(selectionFromTimeline(hit, selection, saved)); },
+      onHoldEdge(sample) {
+        if (!active() || !editable() || !commit || !base() || !Number.isSafeInteger(sample.position) ||
+            !["start","end"].includes(sample.edge)) return;
+        if (sample.phase === "start") {
+          if (gesture || edgeGesture || selection?.kind !== "camera" || selection.id !== sample.id) return;
+          edgeGesture = { id: sample.id, edge: sample.edge, pointerId: sample.pointerId };
+          return;
+        }
+        if (!edgeGesture || edgeGesture.id !== sample.id || edgeGesture.edge !== sample.edge ||
+            edgeGesture.pointerId !== sample.pointerId) return;
+        if (sample.phase === "cancel") { edgeGesture = null; change(); return; }
+        const candidate = changeCameraEdge(saved, base(), sample.id, sample.edge, sample.position);
+        if (sample.phase === "end") {
+          edgeGesture = null; saveCamera(candidate, "Change camera hold"); change();
+        } else if (sample.phase === "move") { edgeGesture.frames = candidate; change(); }
+      },
       onHighlightEdge({ id, edge, wordId }) {
         if (!["start", "end"].includes(edge) || !base()) return;
         if (wordId === null) {
@@ -195,6 +273,11 @@ export function createPresentationEditorController({ projection, current, publis
         const anchor = anchorAt(base(), ordinal);
         if (!anchor || anchor.text !== timeline.words.find(word => word.id === wordId)?.text) return;
         cancel();
+        if (kind === "camera" && commit) {
+          const id = newId();
+          saveCamera(addCameraFrame(projection, wordId, id), "Add camera frame", { kind: "camera", id });
+          return;
+        }
         pending = { kind, anchor };
         selection = null; change();
         if (kind === "camera" || !commit) emit({ type: "add", ...pending });
@@ -217,11 +300,11 @@ export function createPresentationEditorController({ projection, current, publis
       cancel(); void transact(before => history(before, direction), selection);
     },
     cancel() { if (active() && !transaction) { cancel(); change(); } },
-    hasDraft() { return !!(pending || gesture); },
+    hasDraft() { return !!(pending || gesture || edgeGesture); },
     resize(available) { return appliedInspectorWidth(width, available, MIN_CANVAS, DIVIDER); },
     setWidth(value) { if (active()) width = preferredInspectorWidth(value); return width; },
     done() { if (!active() || transaction) return; cancel(); disposed = true; close(); },
-    dispose() { disposed = true; transaction = pending = gesture = draft = null; },
+    dispose() { disposed = true; transaction = pending = gesture = draft = edgeGesture = cameraDraft = null; },
   };
 }
 
@@ -283,9 +366,14 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       // Camera editing retains the exact versioned intent boundary.
       shell.dispatchEvent(new win.CustomEvent("vera:youtube-presentation-intent", { bubbles: true, detail }));
     } });
+  let lastSelectedCamera = null;
   function render(state) {
     if (disposed) return;
+    shell.setAttribute("aria-busy", String(state.busy));
     viewport?.update(state.viewport);
+    const selectedCamera = state.selection?.kind === "camera" ? state.selection.id : null;
+    if (selectedCamera && selectedCamera !== lastSelectedCamera) viewport?.revealSelection();
+    lastSelectedCamera = selectedCamera;
     sourceStatus.hidden = !!state.viewport.imageSrc;
     timeline?.update(state.timeline);
     undo.disabled = !state.canUndo; redo.disabled = !state.canRedo; done.disabled = state.busy;
@@ -307,6 +395,19 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       make("p", "yt-editor__hint", details, state.pending.kind === "highlight" && commit
         ? "Draw a box on the source page." : "Creating and saving geometry is not available yet.");
       button(details, "Cancel", () => controller.cancel());
+    } else if (state.transition) {
+      const pair = state.transition;
+      make("h3", "yt-editor__heading", details, "Transition " + pair.fromLabel + " → " + pair.toLabel);
+      make("p", "", details, pair.gap + " intervening words · " + pair.duration.toFixed(2) + " s");
+      const choices = make("div", "yt-editor__transition-types", details);
+      for (const [type, label] of [["ease", "Eased"], ["linear", "Linear"], ["cut", "Cut"]]) {
+        const choice = button(choices, label, () => controller.setTransition(type));
+        choice.dataset.action = "transition:" + type;
+        choice.setAttribute("aria-pressed", String(pair.effective === type));
+        choice.disabled = !pair.canMove;
+        choice.setAttribute("aria-disabled", String(!state.viewport.editable || !pair.canMove));
+      }
+      if (!pair.canMove) make("p", "yt-editor__hint", details, "Touching holds cut. Leave at least one word between them to enable moves.");
     } else if (state.item) {
       const item = state.item;
       make("h3", "yt-editor__heading", details, (state.selection.kind === "camera" ? "Camera frame" : "Highlight") +
@@ -325,6 +426,11 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
         make("p", "", details, 'Hold: “' + item.first.text + '” – “' + item.last.text + '”');
         make("p", "", details, "Outgoing: " + item.outgoing);
         make("p", "", details, "Crop: " + item.crop.width + " × " + item.crop.width * 9 / 16);
+        if (commit) {
+          const remove = button(details, "Delete camera frame", () => controller.deleteCamera());
+          remove.dataset.action = "delete:" + item.id;
+          remove.disabled = !state.viewport.editable;
+        }
       } else {
         make("p", "", details, 'On: “' + item.on.text + '”' + (item.off ? ' · Off: “' + item.off.text + '”' : " · Through end"));
         const box = item.boxes.find(value => value.id === state.selection.boxId);
@@ -361,12 +467,22 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
         }
       }
       make("p", "yt-editor__hint", details, state.selection.kind === "camera"
-        ? "Geometry and timing editing is not available yet." : "Select a box to move or resize it.");
+        ? (commit ? "Drag the frame or a corner to change its crop." : "Geometry and timing editing is not available yet.") : "Select a box to move or resize it.");
     } else {
       make("h3", "yt-editor__heading", details, "Presentation");
       make("p", "", details, state.timeline ? "Choose a word to add a camera frame or highlight, or select an existing item."
         : "Verified word timing is unavailable. Saved work is kept.");
       if (!state.viewport.imageSrc) make("p", "yt-editor__hint", details, "An authorized page capture is required to edit.");
+    }
+    for (const c of state.edgeControls) {
+      const row = make("div", "yt-editor__edge", details);
+      make("span", "", row, "Frame " + c.label + " " + c.edge + ": “" + c.word + "” (word " + (c.position+1) + ")");
+      for (const [delta, label] of [[-1, "Earlier"], [1, "Later"]]) {
+        const control = button(row, label, () => controller.setEdge(c.id, c.edge, c.position + delta));
+        control.dataset.action = c.id + ":" + c.edge + ":" + delta;
+        control.setAttribute("aria-label", "Frame " + c.label + " " + c.edge + " " + label.toLowerCase());
+        control.disabled = !state.viewport.editable || c.position + delta < c.min || c.position + delta > c.max;
+      }
     }
     inspector.scrollTop = inspectorTop;
     if (focusedKey) {
