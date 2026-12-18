@@ -55,6 +55,9 @@ async function openSavedDiscussion(page, thread, context, group) {
 // comment writes must not alter another owner's seeded badge/count fixture.
 export async function accountDiscussionSeed({browser,account,projectId,viewports,orphanSeedThread}) {
   const context = await browser.newContext({storageState:account.storageState});
+  // Comment writes and their follow-up reads can take longer than 30s on the
+  // seeded host. Allow those transitions to finish in this signed-in journey.
+  context.setDefaultTimeout(90_000);
   try {
     const page = await context.newPage();
     const address = account.origin+"/next/?project="+projectId;

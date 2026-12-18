@@ -164,7 +164,15 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
   const document = host.ownerDocument;
   let open = null, modal = null, disposed = false, pressed = null, consumed = null;
   const project = edits.state()?.document?.id;
-  const clearPress = () => { pressed = consumed = null; };
+  let release = null, clickTimer = null;
+  const clearPress = () => {
+    globalThis.clearTimeout(clickTimer);
+    clickTimer = null;
+    pressed = consumed = null;
+    const done = release;
+    release = null;
+    void done?.();
+  };
   const liveTrigger = target => {
     const trigger = target.closest?.(selector);
     return trigger && host.contains(trigger) ? trigger : null;
@@ -232,11 +240,14 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     if (trigger) {
       const trailing = fresh(consumed) && consumed.id === trigger.getAttribute("data-more") &&
         event.detail > 0 && (event.pointerId == null || event.pointerId === consumed.pointerId);
+      if (!(trailing && open?.trigger === trigger)) {
+        const same = open?.trigger === trigger;
+        closeMenu(same);
+        if (!same) showMenu(trigger);
+      }
+      // Release only after the menu is open, so the blur refresh carries an
+      // actual menu rather than replacing the trigger mid-gesture.
       clearPress();
-      if (trailing && open?.trigger === trigger) return;
-      const same = open?.trigger === trigger;
-      closeMenu(same);
-      if (!same) showMenu(trigger);
       return;
     }
     clearPress();
@@ -252,6 +263,10 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     clearPress();
     const trigger = liveTrigger(event.target);
     if (trigger && event.button === 0 && event.isPrimary !== false && edits.writable && !pending && !modal) {
+      // Typing blur can redraw the entire Stash between pointerdown and click.
+      // Use the writer's existing gesture hold instead of depending on the
+      // renderer finishing that redraw before the physical click arrives.
+      release = edits.holdBlurRefresh?.();
       pressed = { id: trigger.getAttribute("data-more"), at: performance.now(), pointerId: event.pointerId };
     }
     if (open && !open.menu.contains(event.target) && !open.trigger.contains(event.target)) closeMenu();
@@ -259,7 +274,12 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
   const cancelPress = event => {
     const press = pressed ?? consumed;
     if (!press || (event.pointerId != null && event.pointerId !== press.pointerId)) return;
-    if (event.type === "pointerup" && liveTrigger(event.target)?.getAttribute("data-more") === press.id) return;
+    if (event.type === "pointerup" && liveTrigger(event.target)?.getAttribute("data-more") === press.id) {
+      // A native click normally follows pointerup. Do not hold the writer
+      // indefinitely if the browser suppresses that click.
+      clickTimer = globalThis.setTimeout(clearPress, 0);
+      return;
+    }
     if (consumed && open?.id === consumed.id) closeMenu();
     clearPress();
   };
@@ -300,12 +320,14 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     event.preventDefault();
     entries[at < 0 ? (step === 1 ? 0 : entries.length - 1) : (at + step + entries.length) % entries.length].focus();
   };
+  const windowBlur = () => { clearPress(); closeMenu(); };
   host.addEventListener("click", click);
   document.addEventListener("pointerdown", pointerdown, true);
   document.addEventListener("pointerup", cancelPress, true);
   document.addEventListener("pointercancel", cancelPress, true);
   document.addEventListener("focusin", focusin, true);
   document.defaultView.addEventListener("keydown", keydown, true);
+  document.defaultView.addEventListener("blur", windowBlur);
   onResize(() => {
     clearPress();
     closeMenu();
@@ -342,5 +364,6 @@ export function mountStashPlacement({ host, frame, edits, viewport, onResize }) 
     document.removeEventListener("pointercancel", cancelPress, true);
     document.removeEventListener("focusin", focusin, true);
     document.defaultView.removeEventListener("keydown", keydown, true);
+    document.defaultView.removeEventListener("blur", windowBlur);
   };
 }
