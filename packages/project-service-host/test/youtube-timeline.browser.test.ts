@@ -218,6 +218,18 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
 
       const single = { startSeconds: w[3]!.startSeconds + 0.01, endSeconds: w[3]!.endSeconds - 0.01 };
       await update({ use: single, sourceTimeSeconds: single.endSeconds });
+      const retained = section.locator('[data-item-id="hold"]');
+      const clipped = section.locator('[data-item-id="h1"]');
+      expect(await retained.getAttribute("data-trim-status")).toBe("inactive");
+      expect(await retained.evaluate(node => getComputedStyle(node).borderTopStyle)).toBe("dotted");
+      expect(await clipped.getAttribute("data-trim-status")).toBe("clipped");
+      await retained.click();
+      expect(await retained.getAttribute("aria-pressed")).toBe("true");
+      expect(await events()).toContainEqual(["select", { kind: "camera", id: "hold" }]);
+      await update({ use: state.use, sourceTimeSeconds: w[2]!.startSeconds });
+      expect(await retained.getAttribute("data-trim-status")).toBe("active");
+      expect(await retained.getAttribute("aria-pressed")).toBe("true");
+      await update({ use: single, sourceTimeSeconds: single.endSeconds });
       expect(await word(2).isDisabled()).toBe(true);
       expect(await word(4).isDisabled()).toBe(true);
       expect(await add("highlight").isDisabled()).toBe(true);
