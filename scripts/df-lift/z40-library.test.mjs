@@ -214,6 +214,34 @@ test("Z40 cannot mount without a saved read or overwrite an existing list owner"
   assert.equal(slots.size, 1);
 });
 
+test("Z40 preserves the default entry and pins the five measured pending decisions", () => {
+  const { regions } = JSON.parse(readFileSync(new URL("../../design/fidelity/regions/z40.json", import.meta.url), "utf8"));
+  assert.deepEqual(regions[0], {
+    id: "s03.dfz-z40-library.default",
+    kind: "region",
+    status: "pending",
+    authority: "s03-r30",
+    reference: { design: "s03-r36", entry: "default" },
+    state: "s03.default",
+    viewports: ["1280x800", "1024x768"],
+    design: { selector: "[data-cmt-sidebar]" },
+    app: { state: "next-project", title: "Harbor Lights Explainer", selector: "#next-side-panel" },
+    note: "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements. Stays pending (#1568): the sidebar root is 2 px shorter in the app (610.42 vs 608.42 at 1280x800, 580 vs 578 px captured at 1024x768). That is a box height, not glyph rasterisation, so it is named here and not excepted.",
+  });
+  assert.deepEqual(regions.slice(1).map(({ state, status, note }) => [state, status, note]), [
+    ["s03.library-quotes", "pending",
+      "Whole Library sidebar, Show Quotes on the populated authorized seed; stays pending after Linux measurement (#1753): 1280x800: 340x610 equal raster bounds, 26,680 changed pixels, 2,065 structure differences; 1024x768: 300x580 equal raster bounds, 23,894 changed pixels, 2,072 structure differences. The retained hidden footage/card DOM and filter option inventory differ (145 design vs 352 app elements); the sidebar aria-label also differs. No whole-sidebar exception."],
+    ["s03.library-footage", "pending",
+      "Whole Library sidebar, Show Footage on the populated authorized seed; stays pending after Linux measurement (#1753): 1280x800: 340x610 equal raster bounds, 47,148 changed pixels, 5,873 structure differences; 1024x768: 300x580 equal raster bounds, 31,264 changed pixels, 5,868 structure differences. The retained hidden quote/card DOM and filter option inventory differ (295 design vs 352 app elements); the sidebar aria-label also differs. No whole-sidebar exception."],
+    ["s03.library-empty", "pending",
+      "Whole Library sidebar, confirmed empty authorized clip and quote catalog; stays pending after Linux measurement (#1753): 1280x800: 340x610 equal raster bounds, 1,379 changed pixels, 14 structure differences; 1024x768: 300x580 equal raster bounds, 1,277 changed pixels, 14 structure differences. The app retains hidden controls/list slots (11 design vs 53 app elements), the interior is 10 px shorter at both sizes, and the sidebar aria-label differs. No whole-sidebar exception."],
+    ["s03.library-unavailable", "pending",
+      "Whole Library sidebar, picture-service unavailable, with authorized quotes and footage retained; stays pending after Linux measurement (#1753): 1280x800: 340x610 equal raster bounds, 16,516 changed pixels, 6,093 structure differences; 1024x768: 300x580 equal raster bounds, 9,528 changed pixels, 6,094 structure differences. The card/filter tree differs (375 design vs 355 app elements), the interior height differs, and the sidebar aria-label differs. No whole-sidebar exception."],
+    ["s03.research-none", "pending",
+      "Whole Library sidebar, available authorized catalog with no clips and original quotes retained; stays pending after Linux measurement (#1753): 1280x800: 340x610 equal raster bounds, 92,570 changed pixels, 1,532 structure differences; 1024x768: 300x580 equal raster bounds, 81,818 changed pixels, 1,533 structure differences. The actual zero-clip catalog retains quotes and lacks the reference's dedicated no-footage card; the tree differs (88 design vs 125 app elements). No whole-sidebar exception."],
+  ]);
+});
+
 test("Z40 measurement hook resolves all six whole-sidebar states", async () => {
   const { regions } = JSON.parse(readFileSync(new URL("../../design/fidelity/regions/z40.json", import.meta.url), "utf8"));
   assert.deepEqual(regions.map(region => region.state), ["s03.default", "s03.library-quotes",
