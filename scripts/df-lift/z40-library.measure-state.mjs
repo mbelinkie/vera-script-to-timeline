@@ -1,15 +1,88 @@
+import assert from "node:assert/strict";
 import { assertUnique, verifyTemplate } from "./measure-region.mjs";
+import { receiptOf } from "./z43-library-fixtures.mjs";
 
 // DF-40 measures its own share: the sidebar header and the filter block.
 // The state book reaches Quotes and Footage by clicking the kind, so the app is
 // reached the same way (pointer and focus rest on it in both). The other states
 // change only cards (DF-41 to DF-43) or the editor, never the filter chrome, so
-// the app's All filter block is measured against them. The whole-sidebar Z40
-// draft regions stay unmeasured except the seeded default.
+// the app's All filter block is measured against them. The whole-sidebar kind
+// plans additionally prove that the actual catalog is shown/hidden correctly.
 const kinds = { "s03.library-quotes": "quotes", "s03.library-footage": "footage" };
 const filterStates = new Set(["s03.default", "s03.library-quotes", "s03.library-footage",
   "s03.library-unavailable", "s03.quote-caret", "s03.quote-select"]);
 const header = '#next-side-panel > [data-df-lift="z40-library-header"]';
+const shell = "#next-side-panel [data-fpanel]";
+const kindButton = kind => '#next-side-panel [data-q30kind="' + kind + '"]';
+
+// Do not reload here: a reload after selecting a kind resets Show to All.
+// #1755 moves transient retries into the real app reader; exhaustion must
+// never be accepted as evidence of a selected populated catalog.
+async function availableQuotes(page) {
+  const list = page.locator('#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])');
+  await list.waitFor({ state: "attached", timeout: 30_000 });
+  assert.equal(await list.getAttribute("data-z42-state"), "available", "Z40 quote catalog must settle available");
+}
+
+async function kindEvidence(args, region, kind) {
+  const { page } = args;
+  await availableQuotes(page);
+  await assertUnique(page, region.app.selector, "app");
+  await verifyTemplate({ ...args, selector: shell, template: "z40-library-shell" });
+  await verifyTemplate({ ...args, selector: shell + ' [data-df-family="z40-library-controls"]',
+    template: "z40-library-controls-" + (kind === "all" ? "default" : kind) });
+  const receipt = await receiptOf(page);
+  assert.equal(receipt.libraryStatus, null, "kind capture needs a healthy catalog");
+  assert.equal(receipt.libraryFootage.status, "available");
+  const lists = await page.locator(shell).evaluate(root => {
+    const cards = (selector, id, field) => [...root.querySelectorAll(selector)].map(node => ({
+      id: node.getAttribute(id), text: node.getAttribute(field), visible: node.getClientRects().length > 0,
+    }));
+    return {
+      selected: [...root.querySelectorAll('[data-q30kind][aria-checked="true"]')].map(node => node.getAttribute("data-q30kind")),
+      footage: cards("[data-z41-card]", "data-z41-card", "data-z41-title"),
+      quotes: cards("[data-z42-card]", "data-z42-card", "data-z42-text"),
+      quoteListVisible: root.querySelector('[aria-label="Quotes"]').getClientRects().length > 0,
+    };
+  });
+  assert.deepEqual(lists.selected, [kind], "wrong selected Library kind");
+  for (const name of ["footage", "quotes"]) {
+    const cards = lists[name];
+    assert.ok(cards.length > 0, "seed must retain populated " + name);
+    assert.ok(cards.every(card => card.id && card.text), "seed cards need identities and text");
+    assert.equal(new Set(cards.map(card => card.id)).size, cards.length, "duplicate seed cards");
+    assert.ok(cards.every(card => card.visible === (kind === "all" || kind === name)), "wrong visible " + name);
+  }
+  assert.equal(lists.quoteListVisible, kind !== "footage");
+  assert.deepEqual(lists.footage.map(card => card.id).sort(),
+    receipt.libraryFootage.cards.map(card => card.clipId).sort(), "footage cards must match authorized catalog");
+  const identities = cards => cards.map(({ id, text }) => [id, text]);
+  return { head: receipt.head, projectId: receipt.project.projectId, researchId: receipt.libraryFootage.projectId,
+    footage: identities(lists.footage), quotes: identities(lists.quotes) };
+}
+
+function wholeKind(region, kind) {
+  let before, attempted = false;
+  return {
+    query: {},
+    label: "live seeded Library, Show " + kind + " (whole sidebar)",
+    async setup(args) {
+      before = await kindEvidence(args, region, "all");
+      attempted = true;
+      await args.page.locator(kindButton(kind)).click();
+    },
+    async verify(args) {
+      assert.ok(before, "whole-sidebar kind setup required");
+      assert.deepEqual(await kindEvidence(args, region, kind), before, "kind selection changed saved head or catalog");
+    },
+    async restore(args) {
+      if (!attempted) return;
+      await args.page.locator(kindButton("all")).click();
+      assert.deepEqual(await kindEvidence(args, region, "all"), before, "All did not restore saved head and catalog");
+      attempted = false;
+    },
+  };
+}
 
 // Library: empty is reached as DF-43's seed check reaches it: the same
 // authorized catalog routes answer with an empty catalog, so the header is
@@ -45,6 +118,9 @@ export const stateHook = {
     region.id.startsWith("s03.dfz-z40-filters.") || region.id.startsWith("s03.dfz-z40-header."),
   plan(region) {
     if (region.id.startsWith("s03.dfz-z40-library.")) {
+      if (kinds[region.state] && region.id === "s03.dfz-z40-library." + region.state.slice(4)) {
+        return wholeKind(region, kinds[region.state]);
+      }
       if (region.state !== "s03.default") return null;
       return {
         query: {},

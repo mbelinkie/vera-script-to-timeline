@@ -7,6 +7,7 @@ import * as footage from "../../packages/project-service-host/browser/next/z40-l
 import { renderLibraryControls, renderLibraryHeader, renderLibraryList } from "../../packages/project-service-host/browser/next/z40-library-controls.js";
 import { controlTemplates, mountLibrary, shouldMountLibrary } from "../../packages/project-service-host/browser/next/z40-library.js";
 import { stateHook } from "./z40-library.measure-state.mjs";
+import { resolveState, withMeasurementState } from "./measure-region.mjs";
 
 const walk = node => node.children ? [node, ...node.children.flatMap(walk)] : [];
 const content = node => node.text ?? node.children.map(content).join("");
@@ -213,19 +214,113 @@ test("Z40 cannot mount without a saved read or overwrite an existing list owner"
   assert.equal(slots.size, 1);
 });
 
-test("Z40 measurement hook never fabricates the five nondefault live states", () => {
+test("Z40 measurement hook resolves only the three currently reachable whole-sidebar states", () => {
   const { regions } = JSON.parse(readFileSync(new URL("../../design/fidelity/regions/z40.json", import.meta.url), "utf8"));
   assert.equal(regions.length, 6);
   for (const region of regions) {
     assert.equal(stateHook.matches(region), true);
-    const plan = stateHook.plan(region);
+    const plan = resolveState(region, [stateHook]);
+    assert.equal(region.status, "pending");
+    assert.equal(region.app.selector, "#next-side-panel");
+    assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
     if (region.state === "s03.default") {
       assert.deepEqual(plan.query, {});
       assert.match(plan.label, /seeded Library default/);
       assert.equal(typeof plan.verify, "function");
-    } else assert.equal(plan, null, region.state);
+    } else if (["s03.library-quotes", "s03.library-footage"].includes(region.state)) {
+      assert.deepEqual(plan.query, {});
+      assert.equal(typeof plan.setup, "function");
+      assert.equal(typeof plan.verify, "function");
+      assert.equal(typeof plan.restore, "function");
+      assert.equal(Object.hasOwn(region.app, "unreachable"), false);
+    } else {
+      assert.equal(plan, null, region.state);
+      assert.ok(region.app.unreachable, region.state);
+    }
   }
   assert.equal(stateHook.matches({ id: "s03.dfz-z41-library.default" }), false);
+});
+
+function kindPage(viewport, fault) {
+  let kind = "all";
+  const clicks = [];
+  const page = {
+    evaluate: async () => ({
+      head: { version: fault === "head" && kind !== "all" ? 2 : 1 },
+      project: { projectId: "timeline" }, libraryStatus: null,
+      libraryFootage: { status: "available", projectId: "research", cards: [{ clipId: "f1" }] },
+    }),
+    locator: selector => ({
+      count: async () => 1,
+      waitFor: async options => assert.equal(options.state, "attached"),
+      getAttribute: async name => {
+        if (name === "data-z42-state") return fault === "unavailable" ||
+          (fault === "selected-unavailable" && kind !== "all") ? "unavailable" : "available";
+        if (name === "data-df-variant") return viewport;
+        if (name === "data-df-lift") return selector.includes("data-df-family")
+          ? "z40-library-controls-" + (kind === "all" ? "default" : kind) : "z40-library-shell";
+        assert.fail("unexpected attribute " + name);
+      },
+      evaluate: async () => ({
+        selected: [fault === "wrong-kind" && kind !== "all" ? "all" : kind],
+        footage: [{ id: "f1", text: "Harbor", visible: kind !== "quotes" || fault === "visible" }],
+        quotes: [{ id: "q1", text: "Harbor quote", visible: kind !== "footage" }],
+        quoteListVisible: kind !== "footage",
+      }),
+      click: async () => {
+        const match = /^#next-side-panel \[data-q30kind="(all|quotes|footage)"\]$/u.exec(selector);
+        assert.ok(match, selector);
+        clicks.push(match[1]);
+        if (fault === "restore" && match[1] === "all") return;
+        kind = match[1];
+        if (fault === "click" && kind !== "all") throw new Error("click interrupted");
+      },
+    }),
+    reload: async () => assert.fail("whole-sidebar kind must not reload"),
+  };
+  return { page, clicks, selected: () => kind };
+}
+
+const wholeKindPlan = kind => stateHook.plan({
+  id: "s03.dfz-z40-library.library-" + kind, state: "s03.library-" + kind,
+  app: { selector: "#next-side-panel" },
+});
+
+test("Z40 whole-sidebar kind capture verifies real card visibility and restores All at both sizes", async () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    for (const kind of ["quotes", "footage"]) {
+      const { page, clicks, selected } = kindPage(viewport);
+      await withMeasurementState(wholeKindPlan(kind), { page, viewport }, async () => {
+        assert.equal(selected(), kind);
+      });
+      assert.deepEqual(clicks, [kind, "all"]);
+      assert.equal(selected(), "all");
+    }
+  }
+});
+
+test("Z40 whole-sidebar kind refuses unavailable, wrong selection, wrong visibility or changed receipt and restores after failure", async () => {
+  const viewport = "1280x800";
+  for (const [fault, message] of [
+    ["unavailable", /settle available/], ["selected-unavailable", /settle available/],
+    ["wrong-kind", /wrong selected Library kind/], ["visible", /wrong visible footage/],
+    ["head", /changed saved head or catalog/], ["click", /click interrupted/],
+  ]) {
+    const { page, clicks, selected } = kindPage(viewport, fault);
+    await assert.rejects(withMeasurementState(wholeKindPlan("quotes"), { page, viewport },
+      async () => assert.fail("must not capture wrong state")), message);
+    assert.deepEqual(clicks, fault === "unavailable" ? [] : ["quotes", "all"]);
+    assert.equal(selected(), "all");
+  }
+  const { page, clicks } = kindPage(viewport);
+  await assert.rejects(withMeasurementState(wholeKindPlan("footage"), { page, viewport }, async () => {
+    throw new Error("capture failed");
+  }), /capture failed/);
+  assert.deepEqual(clicks, ["footage", "all"]);
+  const failedRestore = kindPage(viewport, "restore");
+  await assert.rejects(withMeasurementState(wholeKindPlan("footage"), { page: failedRestore.page, viewport },
+    async () => {}), /wrong seeded state\/template/);
+  assert.deepEqual(failedRestore.clicks, ["footage", "all"]);
 });
 
 test("Z40 filter and header regions: every state the design shows them in, reached as the book does", async () => {

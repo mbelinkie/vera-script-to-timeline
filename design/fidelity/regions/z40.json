@@ -45,10 +45,9 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#next-side-panel",
-        "unreachable": "The DF-40 measurement hook captures the whole sidebar only in the seeded default; the Quotes filter chrome is measurable separately, but the whole Quotes card list has no capture plan here."
+        "selector": "#next-side-panel"
       },
-      "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
+      "note": "Whole Library sidebar, Show Quotes on the populated authorized seed; pending final Linux measurement at both viewports."
     },
     {
       "id": "s03.dfz-z40-library.library-footage",
@@ -70,10 +69,9 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#next-side-panel",
-        "unreachable": "The DF-40 measurement hook captures the whole sidebar only in the seeded default; the Footage filter chrome is measurable separately, but the whole Footage card list has no capture plan here."
+        "selector": "#next-side-panel"
       },
-      "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
+      "note": "Whole Library sidebar, Show Footage on the populated authorized seed; pending final Linux measurement at both viewports."
     },
     {
       "id": "s03.dfz-z40-library.library-empty",

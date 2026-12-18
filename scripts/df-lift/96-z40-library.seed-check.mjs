@@ -1,11 +1,13 @@
 /* global document, getComputedStyle */
 import assert from "node:assert/strict";
 import { stateHook } from "./z40-library.measure-state.mjs";
+import { resolveState, withMeasurementState } from "./measure-region.mjs";
 
 const library = "#next-side-panel > [data-fpanel]";
 const controls = '[data-df-family="z40-library-controls"]';
 const listSelectors = ['[data-df-lift="z40-library-quotes-list"]', '[data-df-lift="z40-library-footage-list"]'];
 const states = ["default", "library-quotes", "library-footage", "library-empty", "library-unavailable", "research-none"];
+const reachable = new Set(["s03.default", "s03.library-quotes", "s03.library-footage"]);
 
 async function controlState(panel) {
   return panel.locator(controls).evaluate(root => {
@@ -205,7 +207,8 @@ export default {
       assert.equal(region.status, "pending");
       assert.equal(region.design.selector, "[data-cmt-sidebar]");
       assert.equal(region.app.selector, "#next-side-panel");
-      assert.equal(Boolean(stateHook.plan(region)), region.state === "s03.default");
+      assert.equal(Boolean(resolveState(region, [stateHook])), reachable.has(region.state));
+      assert.equal(Object.hasOwn(region.app, "unreachable"), !reachable.has(region.state));
     }
   },
   async afterLoad({ next, viewport, receipt, saved, requests, origin }) {
@@ -230,9 +233,15 @@ export default {
   async afterResize(_context, _state, handles) {
     for (const handle of handles) await handle.dispose();
   },
-  async perViewportStates({ next, viewport, inputs }) {
-    const region = inputs.regions.regions.find(region => stateHook.matches(region) && region.state === "s03.default");
-    await stateHook.plan(region).verify({ page: next, viewport });
+  async perViewportStates({ next, viewport, inputs, saved }) {
+    const regions = inputs.regions.regions.filter(region =>
+      region.id.startsWith("s03.dfz-z40-library.") && reachable.has(region.state));
+    for (const region of regions) {
+      await withMeasurementState(resolveState(region, [stateHook]), { page: next, viewport }, async () => {});
+      await assertFrame(next, viewport);
+      const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
+      assert.deepEqual(receipt.head, saved);
+    }
   },
   async empty({ next, emptySaved, viewport, requests, origin }) {
     // An authorized empty Script still gets the read-only chrome, not a fabricated empty Library.
