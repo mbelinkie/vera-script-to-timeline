@@ -1,3 +1,4 @@
+/* global URL */
 import assert from "node:assert/strict";
 import { assertUnique, verifyTemplate } from "./measure-region.mjs";
 import { fixtureRoutes, ready, receiptOf } from "./z43-library-fixtures.mjs";

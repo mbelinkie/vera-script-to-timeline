@@ -1,4 +1,4 @@
-/* global document, getComputedStyle */
+/* global document, getComputedStyle, URL */
 import assert from "node:assert/strict";
 import { stateHook } from "./z40-library.measure-state.mjs";
 import { resolveState, withMeasurementState } from "./measure-region.mjs";
@@ -188,6 +188,7 @@ async function assertBehaviour(next, requests) {
 
   const { count, ...state } = await controlState(panel);
   assert.deepEqual(state, defaults);
+  assert.equal(count, expectedCount("all", all, all.footage.length));
   assert.deepEqual(await shown(panel), all);
   assert.equal(next.url(), url);
   assert.equal(requests.length, before, "Library filters perform no request");
