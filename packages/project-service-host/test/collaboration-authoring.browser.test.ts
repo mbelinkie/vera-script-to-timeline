@@ -625,7 +625,8 @@ it("shows verified Script activity on /next/ and shares selections without editi
     await insertAt(editor.page, 0, "Accepted edit. ");
     await expect.poll(label).toBe(name + " edited row 1 · just now");
     await page.setViewportSize({ width: 1024, height: 768 });
-    await page.locator('[data-r32pres][tabindex="0"]').focus();
+    // Resizing replaces the header. Focus the chip in the new layout.
+    await chip.and(page.locator('[data-df-variant="1024x768"] [tabindex="0"]')).focus();
     const tip = chip.getByRole("tooltip", { includeHidden: true });
     expect(await tip.textContent()).toBe(await label());
     await page.keyboard.press("Escape");

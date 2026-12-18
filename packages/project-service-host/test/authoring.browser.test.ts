@@ -2910,8 +2910,9 @@ describe("browser authoring over the local project service", () => {
         releaseDisable();
         const disabled = await assertSaved(0, 8, false);
         expect(disabled.revision).toBe(beforeDisable.revision + 1);
-        // A host receipt precedes the mounted owner's replacement. Exercise the
-        // replacement, not a synthetic press on a disappearing old slider.
+        // The saved head can arrive before the Footage panel remounts. Wait
+        // for the old owner to detach; propose waits for the replacement trim
+        // control to enable even while its presentation projection is held.
         await expect.poll(() => priorPanel.evaluate(el => el.isConnected)).toBe(false);
         await expect.poll(() => offProjectionRequested).toBe(true);
         const quiet = await propose("out", 1);
