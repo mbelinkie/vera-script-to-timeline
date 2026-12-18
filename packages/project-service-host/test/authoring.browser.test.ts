@@ -2916,7 +2916,9 @@ describe("browser authoring over the local project service", () => {
         await expect.poll(() => offProjectionRequested).toBe(true);
         const quiet = await propose("out", 1);
         expect(await quiet.inputValue()).toBe("1");
-        expect(await toggle.isDisabled()).toBe(true);
+        const pendingEntry = panel.locator("[data-youtube-presentation-entry]");
+        expect(await pendingEntry.isHidden()).toBe(true);
+        expect(await pendingEntry.locator('input[type="checkbox"]').isDisabled()).toBe(true);
         expect(await preview.isHidden()).toBe(true);
         expect(await preview.getAttribute("data-warning")).toBeNull();
         expect(pageErrors).toEqual([]);
