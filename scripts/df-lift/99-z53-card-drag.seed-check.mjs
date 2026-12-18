@@ -22,7 +22,9 @@ const state = next => next.evaluate(async () => (await import("/next/app.js")).c
 async function savedAfter(next, revision) {
   await waitForAsync(next, async revision => {
     const app = await import("/next/app.js"), state = app.currentEdits();
-    return state.message || state.save === "saved" && state.revision > revision && app.currentProject()?.head.revision === state.revision;
+    // The redraw can capture the document before the save advances its revision.
+    return state.message || state.save === "saved" && state.revision > revision &&
+      app.currentProject()?.head.document === state.document;
   }, revision, { timeout: 15_000 });
   assert.equal((await state(next)).message, "");
 }

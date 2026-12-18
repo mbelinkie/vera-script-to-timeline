@@ -95,13 +95,13 @@ export async function typeDuringHeldSplit(next, { caret, timeoutMs = 30_000 } = 
   };
   await next.route(pattern, delaySplit);
   try {
-    // Wait for the previous Undo's saved revision to mount before focusing
-    // the live row. Do not yield between focusing it and placing the caret.
+    // The Undo redraw can mount before its PUT returns a revision. Wait for
+    // the mounted document and the save separately before focusing the live row.
     if (caret) await waitForAsync(next, async ({ rowId, offset }) => {
       const { currentEdits, currentProject } = await import("/next/app.js");
       const { caretOffset, placeCaret } = await import("/next/z50-typing.js");
       const state = currentEdits();
-      if (state?.save !== "saved" || currentProject()?.head.revision !== state.revision) return false;
+      if (state?.save !== "saved" || currentProject()?.head.document !== state.document) return false;
       const prose = document.querySelector(`[data-prose="${rowId}"]`);
       if (!prose?.isContentEditable) return false;
       prose.focus();
