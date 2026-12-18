@@ -203,8 +203,9 @@ export class CollaborationConnection {
   /** Browser sockets never acquire a replacement lease in place. */
   async checkBrowserAuthority(): Promise<boolean> {
     if (!this.open) return false;
+    if (!this.hasBrowserAuthority) return true;
     try {
-      await this.browserAuthority?.();
+      if (this.browserAuthority) await this.browserAuthority();
       if (this.authority) await this.hub.service.deliver(this.projectId, this.principal,
         this.authority, () => undefined, this.writeSessionId);
     } catch (error) {
