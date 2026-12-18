@@ -467,7 +467,14 @@ export default {
 
     // Native menu-button activation, wrap, unavailable no-op and same-trigger Escape.
     // Keep the separate pointer checks below; keyboard focus reveals pseudo-copy.
-    const beforeKeyboard = await next.evaluate(async () => (await import("/next/app.js")).currentEdits().document);
+    const keyboardReceipt = () => next.evaluate(async () => {
+      const { document, undo, revision, save } = (await import("/next/app.js")).currentEdits();
+      return { document, undo, revision, save };
+    });
+    const beforeKeyboard = await keyboardReceipt();
+    assert.equal(beforeKeyboard.save, "saved");
+    // Inventory the existing r36 label, not a claim that its action list is
+    // accurate for On Camera (Trim and Stash are absent). Owner naming exception.
     const actionName = "Visual actions: Trim, Change type, Stash, Comment, Delete";
     await trigger.scrollIntoViewIfNeeded();
     await trigger.press("Enter");
@@ -484,8 +491,9 @@ export default {
     assert.equal(await first.evaluate(el => document.activeElement === el), true);
     await next.keyboard.press("Escape");
     await assertNamedFocus(next, { locator: trigger, role: "button", name: actionName }, "Z51 card menu Escape");
-    assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentEdits().document), beforeKeyboard);
+    assert.deepEqual(await keyboardReceipt(), beforeKeyboard);
     console.log("DF-81 Z51: Enter, ArrowUp wrap, Space on unavailable Delete, Home, Escape to original card");
+    console.log("DF-81 pending owner naming exception: On Camera trigger lists Trim and Stash, neither present in its menu");
 
     // On Camera: the model neither changes nor deletes it, so r36's items are shown unwired.
     await trigger.click();
@@ -546,16 +554,23 @@ export default {
     const words = spoken(row);
     await selectText(next, proseOf(next, row), words[0].startOffset, words[0].startOffset);
     await next.keyboard.press("Shift+ArrowRight");
-    await next.locator(toolbar).waitFor();
-    await next.keyboard.press("Tab");
     const visual = next.locator(toolbar + ' [data-cmt-selbtn="visual"]');
+    // The bad-selection status uses the same toolbar shell but has no button.
+    // Do not send D114's write-capable Tab unless a valid selection owns it.
+    await visual.waitFor();
+    assert.equal(await proseOf(next, row).evaluate(el => {
+      const selection = el.ownerDocument.getSelection();
+      return el === el.ownerDocument.activeElement && !!selection && !selection.isCollapsed &&
+        el.contains(selection.anchorNode) && el.contains(selection.focusNode);
+    }), true, "native Tab is safe only while narration has a real noncollapsed selection");
+    await next.keyboard.press("Tab");
     await assertNamedFocus(next, { locator: visual, role: "button", name: "Add visual" }, "Z51 native keyboard selection");
     await next.keyboard.press("Enter");
     await next.locator(menu).waitFor();
     assert.equal(await next.locator(menu + " [role=menuitem]").first().evaluate(el => document.activeElement === el), true);
     await next.keyboard.press("Escape");
     assert.equal(await proseOf(next, row).evaluate(el => document.activeElement === el), true);
-    assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentEdits().document), beforeKeyboard);
+    assert.deepEqual(await keyboardReceipt(), beforeKeyboard);
     console.log("DF-81 Z51: native Shift+Arrow selection, Tab, Enter, Escape to same prose");
     // The native gesture selects actual model words, not fabricated UI state.
     await selectWords(next, row, 1, 2);

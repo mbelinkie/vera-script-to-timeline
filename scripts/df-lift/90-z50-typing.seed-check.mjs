@@ -674,6 +674,12 @@ export default {
       label: "Nothing to undo in this session", disabled: "true", unwired: false });
     assert.ok(await next.locator("#z20-script [data-prose][contenteditable=true]").count() > 0);
     assert.equal(await footNote(next), 0);
+    const keyboardReceipt = () => next.evaluate(async () => {
+      const { document, undo, revision, save } = (await import("/next/app.js")).currentEdits();
+      return { document, undo, revision, save };
+    });
+    const beforeKeyboard = await keyboardReceipt();
+    assert.equal(beforeKeyboard.save, "saved");
     const blocks = saved.document.activeDraft.blocks;
     const row = blocks[blocks.findIndex(block => block.type === "section") + 1];
     assert.equal(row.type, "narration");
@@ -696,6 +702,7 @@ export default {
     await next.keyboard.press("Escape");
     await next.locator("#next-footer .z50-foot-note").waitFor({ state: "detached" });
     assert.equal(await prose.locator.evaluate(element => element === element.ownerDocument.activeElement), false);
+    assert.deepEqual(await keyboardReceipt(), beforeKeyboard, "reverse Tab and Escape leave writer state and undo unchanged");
     assert.deepEqual(await readSaved(), saved, "navigating into and out of narration changes no saved receipt");
   },
   // Typing writes, so it runs on a copy of the seeded script; the seed itself stays unchanged.
