@@ -238,7 +238,7 @@ test("Z10 exact long-sync-failed verification rejects missing, healthy, active o
 });
 
 test("Z10 measurement maps exact registered r3 states, not legacy or arbitrary variants", async () => {
-  const { headerFixtureFor, headerFixtureKeys, setupHeader, restoreHeader, stateHook } =
+  const { headerFixtureFor, headerFixtureKeys, headerRoleAccount, setupHeader, restoreHeader, stateHook } =
     await import("./z10-header.measure-state.mjs");
   const { loadFidelityInputs } = await import("../visual-fidelity.mjs");
   const prefix = "s03.dfz-z10.header-row1.";
@@ -259,6 +259,38 @@ test("Z10 measurement maps exact registered r3 states, not legacy or arbitrary v
     assert.equal(r.state, "tl1104." + ({ "long-sync-failed": "authoring-long-sync-failed", "researcher-long-sync": "authoring-researcher-long-sync" }[fixture] ?? template));
     assert.deepEqual(headerFixtureFor(r), { fixture, template, live: fixture === "role-producer" });
     assert.ok(stateHook.matches(r));
+    const role = headerRoleAccount(r);
+    if (fixture === "made-viewer") {
+      assert.equal(stateHook.plan(r, { role: "viewer" }), null);
+      continue;
+    }
+    if (role) {
+      assert.equal(role, { default: "editor", "role-researcher": "researcher", "role-viewer": "viewer" }[fixture]);
+      assert.equal(stateHook.plan(r), null);
+      for (const wrong of ["producer", "editor", "researcher", "viewer"].filter(value => value !== role)) {
+        assert.equal(stateHook.plan(r, { role: wrong }), null);
+      }
+      const plan = stateHook.plan(r, { role });
+      assert.deepEqual(plan.query, {});
+      assert.equal(plan.setup, undefined);
+      assert.equal(plan.restore, undefined);
+      assert.equal(plan.label, "live seeded " + role + " account");
+      for (const viewport of ["1280x800", "1024x768"]) {
+        const page = { evaluate: async () => ({ mode: "account", role }), locator: selector => {
+          assert.equal(selector, r.app.selector);
+          return { count: async () => 1, getAttribute: async name => name === "data-df-lift" ? "z10-header-" + template : viewport };
+        } };
+        await plan.verify({ page, viewport });
+        await assert.rejects(plan.verify({ page: { ...page, evaluate: async () => ({ mode: "local", role }) }, viewport }), /wrong seeded state/);
+        await assert.rejects(plan.verify({ page: { ...page, evaluate: async () => ({ mode: "account", role: "producer" }) }, viewport }), /wrong seeded state/);
+      }
+      for (const invalid of [{ ...r, authority: "s03-r36" }, { ...r, state: "tl1104.unsupported" },
+        { ...r, app: { ...r.app, selector: "#other" } }, { ...r, reference: { ...r.reference, entry: "other" } }]) {
+        assert.equal(headerRoleAccount(invalid), null);
+        assert.equal(stateHook.plan(invalid, { role }), null);
+      }
+      continue;
+    }
     const plan = stateHook.plan(r);
     assert.deepEqual(plan.query, {});
     assert.equal(plan.restore, restoreHeader);

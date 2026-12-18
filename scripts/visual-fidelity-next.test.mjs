@@ -261,7 +261,7 @@ test("shard planning preserves empty and routed groups and selects hosts from ac
 });
 
 test("the actual Z10, Z20 and Z21 gate fixtures resolve under the producer seed", async () => {
-  const { headerFixtureKeys, headerFixtureFor } = await import("./df-lift/z10-header.measure-state.mjs");
+  const { headerFixtureKeys, headerFixtureFor, headerRoleAccount } = await import("./df-lift/z10-header.measure-state.mjs");
   const { discoverStateHooks } = await import("./df-lift/measure-region.mjs");
   const hooks = await discoverStateHooks();
   const { regions } = await loadFidelityInputs();
@@ -281,7 +281,7 @@ test("the actual Z10, Z20 and Z21 gate fixtures resolve under the producer seed"
     assert.deepEqual(region.viewports, Object.keys(VIEWPORTS), id);
     if (id.startsWith("s03.dfz-z10.")) assert.ok(headerFixtureFor(region), id);
     const resolved = await nextStatePlan(region, hooks);
-    if (id.endsWith(".role-viewer") || id.endsWith(".made-viewer")) {
+    if (headerRoleAccount(region) || id.endsWith(".made-viewer")) {
       assert.deepEqual(resolved, { plan: null,
         reason: `the seeded /next/ cannot reach state ${region.state} yet (no df-lift state hook)` });
     } else {
