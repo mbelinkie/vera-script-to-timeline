@@ -329,7 +329,7 @@ test("Z41 resize assertion waits for the real asynchronous viewport transition, 
 test("refresh only usage counts from saved document, never expand authorized catalog", async () => {
   const { refreshLibraryUses } = await import("../../packages/project-service-host/browser/next/z41-library-data.js");
   const catalog = { status: "available", projectId: a, cards: footageCatalogCards(a, [clip], savedLibraryUses(doc)) };
-  const next = structuredClone(doc);
+  const next = globalThis.structuredClone(doc);
   next.activeDraft.blocks.push(row(pin(a), "new"), row(pin(b, d), "other"));
   const refreshed = refreshLibraryUses(catalog, next);
   assert.deepEqual(refreshed.cards, [{ ...catalog.cards[0], scriptCount: 3 }]);
