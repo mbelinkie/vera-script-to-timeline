@@ -7,6 +7,7 @@ import { screenshotRegion } from "../visual-fidelity-capture.mjs";
 import { assertReceipt, measureReference, recordNextRequests, withViewerSession } from "./measure-seed.mjs";
 import { withMeasurementState } from "./measure-region.mjs";
 import { stateHook } from "./z11-row2.measure-state.mjs";
+import { assertFocusRoute } from "./z81-focus-order.mjs";
 
 const row2States = ["default", "role-producer", "role-viewer", "stash", "comments"];
 const row2Selector = "#next-z11-row2 > [data-topline2]";
@@ -231,8 +232,25 @@ async function checkViewer({ browser, viewer, origin, projectId, saved, readSave
 
 export default {
   id: "z11-row2",
-  async afterLoad({ next, viewport, url }) {
+  async afterLoad({ next, viewport, url, reload }) {
     await assertRow2(next, "default", viewport);
+    await next.mouse.move(1, 1);
+    const stop = (marker, name, disabled) => ({
+      locator: next.locator(row2Selector + " [" + marker + "]"), role: "button", name, disabled, outline: true,
+    });
+    // The seeded Producer's counts are independently checked in assertRow2.
+    // Build's hover/focus-only unavailable hint is exercised there as well.
+    await assertFocusRoute(next, [
+      stop("data-undo", "Nothing to undo in this session", true),
+      stop("data-undomenu", "Show recent actions", false),
+      stop("data-otosort", "Sort rows", false),
+      stop("data-r32hist-btn", "History", false),
+      stop("data-cxbtn", "Show contributions, count unavailable. Shows the contributions bar."),
+      stop("data-foot-btn", "Library, 4 quotes and 10 clips. Closes the library panel."),
+      stop("data-stash-btn", "Stash, 8 items. Opens Stash in the sidebar."),
+      stop("data-cmt-view-btn", "Comments, count unavailable. Opens the sidebar."),
+    ], "Z11 Producer Library toolbar " + viewport + (reload ? " reload" : " initial"));
+    await next.locator(row2Selector + " [data-undo]").evaluate(element => element.blur());
     await assertKeyboardNote(next);
     assert.equal(next.url(), url);
   },

@@ -5,6 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { setTimeout, clearTimeout } from "node:timers";
 import path from "node:path";
 import { waitForAsync } from "./wait-async.mjs";
+import { assertFocusRoute, assertNamedFocus } from "./z81-focus-order.mjs";
 
 const frame = "#next-frame";
 const hint = "Return: paragraph · Tab: split row · Esc: leave text";
@@ -667,12 +668,35 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
 
 export default {
   id: "z50-typing",
-  async afterLoad({ next }) {
+  async afterLoad({ next, saved, viewport, readSaved, reload }) {
     // The seeded session is an enrolled local Producer: Undo is wired and starts empty.
     assert.deepEqual(await undoState(next), { title: "Nothing to undo in this session",
       label: "Nothing to undo in this session", disabled: "true", unwired: false });
     assert.ok(await next.locator("#z20-script [data-prose][contenteditable=true]").count() > 0);
     assert.equal(await footNote(next), 0);
+    const blocks = saved.document.activeDraft.blocks;
+    const row = blocks[blocks.findIndex(block => block.type === "section") + 1];
+    assert.equal(row.type, "narration");
+    const words = row.text.replace(/\[[^\]]*\]/gu, " ").trim().split(/\s+/u);
+    const opening = words.slice(0, 5).join(" ").replace(/[.,;:]+$/u, "") + (words.length > 5 ? "…" : "");
+    const band = next.locator('[data-z20-block="' + row.id + '"]');
+    const prose = { locator: band.locator("[data-prose]"), role: "textbox",
+      name: "Narration, editable: " + opening, outline: true };
+    await next.mouse.move(1, 1);
+    await assertFocusRoute(next, [
+      { locator: band.locator("[data-cmt-addrow]"), role: "button",
+        name: "Start a discussion on the whole row “" + opening + "”", outline: true },
+      prose,
+    ], "Z50 narration entry " + viewport + (reload ? " reload" : " initial"));
+    // Return to prose by Tab from the comment button. Never Tab from prose:
+    // that is D114's split-row command, already covered on a separate copy.
+    await next.keyboard.press("Tab");
+    await assertNamedFocus(next, prose, "Z50 editable narration");
+    assert.equal(await next.locator("#next-footer .z50-foot-note").textContent(), hint);
+    await next.keyboard.press("Escape");
+    await next.locator("#next-footer .z50-foot-note").waitFor({ state: "detached" });
+    assert.equal(await prose.locator.evaluate(element => element === element.ownerDocument.activeElement), false);
+    assert.deepEqual(await readSaved(), saved, "navigating into and out of narration changes no saved receipt");
   },
   // Typing writes, so it runs on a copy of the seeded script; the seed itself stays unchanged.
   async afterStates(context) {
