@@ -354,6 +354,7 @@ export async function serveQaFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
   authoring = false,
 ): Promise<QaRunningServer> {
+  if (env.VERA_STT_MODE === "shared-catalog") throw new QaStartupRefusal();
   const problemReports = problemReportsFromEnvironment(env);
   const countdownRoot = env.VERA_STT_COUNTDOWN_ROOT;
   try {

@@ -346,6 +346,21 @@ it("refreshes only the verified same-actor Script presence receipt", async () =>
   expect(request.mock.calls.every(([, init]) => init?.signal?.aborted)).toBe(true);
 });
 
+it("preserves the verified Researcher admission stamp and rejects missing or malformed catalog stamps", async () => {
+  const projectId = randomUUID(), actorId = randomUUID();
+  const account = { mode: "account", actorId, csrfToken: "fresh", membershipManagedByCatalog: true };
+  const member = { actorId, role: "researcher", membershipVersion: 2 };
+  const request = (stamp: unknown) => vi.fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json(account))
+    .mockResolvedValueOnce(Response.json({ ...member, admissionGeneration: stamp }));
+  expect(await readScriptPresenceAccess(projectId, actorId, request("0"))).toEqual({
+    projectId, ...member, admissionGeneration: "0", csrfToken: "fresh",
+  });
+  for (const stamp of [undefined, null, 0, "-1", "01", "9223372036854775808"]) {
+    expect(await readScriptPresenceAccess(projectId, actorId, request(stamp))).toBeNull();
+  }
+});
+
 it("does not refresh Script presence with invalid identifiers or an invalid account", async () => {
   const projectId = randomUUID(), actorId = randomUUID();
   const valid = { mode: "account", actorId, csrfToken: "fresh" };

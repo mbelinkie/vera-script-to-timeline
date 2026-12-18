@@ -34,7 +34,8 @@ export function createCommentAccountCapability({mode, projectId, access, headers
   }
   async function verify() {
     const current = await send("/access");
-    if (current?.actorId !== basis.actorId || current.role !== basis.role || current.membershipVersion !== basis.membershipVersion) {
+    if (current?.actorId !== basis.actorId || current.role !== basis.role || current.membershipVersion !== basis.membershipVersion ||
+        current.admissionGeneration !== basis.admissionGeneration) {
       dispose();
       throw denied();
     }
