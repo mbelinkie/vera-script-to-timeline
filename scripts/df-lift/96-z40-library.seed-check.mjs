@@ -7,7 +7,6 @@ const library = "#next-side-panel > [data-fpanel]";
 const controls = '[data-df-family="z40-library-controls"]';
 const listSelectors = ['[data-df-lift="z40-library-quotes-list"]', '[data-df-lift="z40-library-footage-list"]'];
 const states = ["default", "library-quotes", "library-footage", "library-empty", "library-unavailable", "research-none"];
-const reachable = new Set(["s03.default", "s03.library-quotes", "s03.library-footage"]);
 
 async function controlState(panel) {
   return panel.locator(controls).evaluate(root => {
@@ -204,11 +203,13 @@ export default {
     const regions = inputs.regions.regions.filter(region => region.id.startsWith("s03.dfz-z40-library."));
     assert.deepEqual(regions.map(region => region.id), states.map(state => "s03.dfz-z40-library." + state));
     for (const region of regions) {
-      assert.equal(region.status, "pending");
+      if (region.state === "s03.default") assert.equal(region.status, "pending");
+      else assert.ok(["pending", "locked"].includes(region.status), region.id);
+      assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
       assert.equal(region.design.selector, "[data-cmt-sidebar]");
       assert.equal(region.app.selector, "#next-side-panel");
-      assert.equal(Boolean(resolveState(region, [stateHook])), reachable.has(region.state));
-      assert.equal(Object.hasOwn(region.app, "unreachable"), !reachable.has(region.state));
+      assert.ok(resolveState(region, [stateHook]), region.id);
+      assert.equal(Object.hasOwn(region.app, "unreachable"), false);
     }
   },
   async afterLoad({ next, viewport, receipt, saved, requests, origin }) {
@@ -233,14 +234,16 @@ export default {
   async afterResize(_context, _state, handles) {
     for (const handle of handles) await handle.dispose();
   },
-  async perViewportStates({ next, viewport, inputs, saved }) {
+  async perViewportStates({ next, viewport, inputs, saved, requests, origin }) {
     const regions = inputs.regions.regions.filter(region =>
-      region.id.startsWith("s03.dfz-z40-library.") && reachable.has(region.state));
+      region.id.startsWith("s03.dfz-z40-library."));
     for (const region of regions) {
-      await withMeasurementState(resolveState(region, [stateHook]), { page: next, viewport }, async () => {});
+      await withMeasurementState(resolveState(region, [stateHook]), { page: next, viewport, saved }, async () => {});
       await assertFrame(next, viewport);
       const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
       assert.deepEqual(receipt.head, saved);
+      assert.equal(receipt.libraryStatus, null);
+      assertReads(requests, origin);
     }
   },
   async empty({ next, emptySaved, viewport, requests, origin }) {

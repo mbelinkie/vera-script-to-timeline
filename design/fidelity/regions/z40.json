@@ -93,10 +93,9 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#next-side-panel",
-        "unreachable": "The DF-40 empty-catalog synthetic setup measures the header only; there is no whole-sidebar empty-state capture plan here."
+        "selector": "#next-side-panel"
       },
-      "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
+      "note": "Whole Library sidebar, confirmed empty authorized clip and quote catalog; pending final Linux measurement at both viewports."
     },
     {
       "id": "s03.dfz-z40-library.library-unavailable",
@@ -118,10 +117,9 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#next-side-panel",
-        "unreachable": "The DF-40 measurement hook has no whole-sidebar unavailable-catalog capture plan; the filter chrome is measured separately."
+        "selector": "#next-side-panel"
       },
-      "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
+      "note": "Whole Library sidebar, picture-service unavailable, with authorized quotes and footage retained; pending final Linux measurement at both viewports."
     },
     {
       "id": "s03.dfz-z40-library.research-none",
@@ -143,10 +141,9 @@
       "app": {
         "state": "next-project",
         "title": "Harbor Lights Explainer",
-        "selector": "#next-side-panel",
-        "unreachable": "The DF-40 measurement hook has no whole-sidebar Research-none capture plan; the saved Script receipt does not establish catalog emptiness."
+        "selector": "#next-side-panel"
       },
-      "note": "Whole Library sidebar; default is the seeded read-only frame. Catalog results and non-default states are not inferred from saved placements."
+      "note": "Whole Library sidebar, available authorized catalog with no clips and original quotes retained; pending final Linux measurement at both viewports."
     }
   ]
 }

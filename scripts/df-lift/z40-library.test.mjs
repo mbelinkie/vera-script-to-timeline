@@ -7,7 +7,7 @@ import * as footage from "../../packages/project-service-host/browser/next/z40-l
 import { renderLibraryControls, renderLibraryHeader, renderLibraryList } from "../../packages/project-service-host/browser/next/z40-library-controls.js";
 import { controlTemplates, mountLibrary, shouldMountLibrary } from "../../packages/project-service-host/browser/next/z40-library.js";
 import { stateHook } from "./z40-library.measure-state.mjs";
-import { resolveState, withMeasurementState } from "./measure-region.mjs";
+import { discoverStateHooks, resolveState, withMeasurementState } from "./measure-region.mjs";
 
 const walk = node => node.children ? [node, ...node.children.flatMap(walk)] : [];
 const content = node => node.text ?? node.children.map(content).join("");
@@ -214,28 +214,29 @@ test("Z40 cannot mount without a saved read or overwrite an existing list owner"
   assert.equal(slots.size, 1);
 });
 
-test("Z40 measurement hook resolves only the three currently reachable whole-sidebar states", () => {
+test("Z40 measurement hook resolves all six whole-sidebar states", async () => {
   const { regions } = JSON.parse(readFileSync(new URL("../../design/fidelity/regions/z40.json", import.meta.url), "utf8"));
-  assert.equal(regions.length, 6);
+  assert.deepEqual(regions.map(region => region.state), ["s03.default", "s03.library-quotes",
+    "s03.library-footage", "s03.library-empty", "s03.library-unavailable", "s03.research-none"]);
+  const hooks = await discoverStateHooks();
   for (const region of regions) {
     assert.equal(stateHook.matches(region), true);
-    const plan = resolveState(region, [stateHook]);
+    const plan = resolveState(region, hooks);
     assert.equal(region.status, "pending");
     assert.equal(region.app.selector, "#next-side-panel");
+    assert.equal(Object.hasOwn(region.app, "unreachable"), false);
     assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
     if (region.state === "s03.default") {
       assert.deepEqual(plan.query, {});
       assert.match(plan.label, /seeded Library default/);
       assert.equal(typeof plan.verify, "function");
-    } else if (["s03.library-quotes", "s03.library-footage"].includes(region.state)) {
+    } else {
       assert.deepEqual(plan.query, {});
       assert.equal(typeof plan.setup, "function");
       assert.equal(typeof plan.verify, "function");
       assert.equal(typeof plan.restore, "function");
-      assert.equal(Object.hasOwn(region.app, "unreachable"), false);
-    } else {
-      assert.equal(plan, null, region.state);
-      assert.ok(region.app.unreachable, region.state);
+      assert.throws(() => resolveState({ ...region, app: { ...region.app,
+        unreachable: "The seed cannot reach this state yet." } }, hooks), /declared unreachable but the seeded app reaches it/);
     }
   }
   assert.equal(stateHook.matches({ id: "s03.dfz-z41-library.default" }), false);
@@ -265,7 +266,8 @@ function kindPage(viewport, fault) {
         selected: [fault === "wrong-kind" && kind !== "all" ? "all" : kind],
         footage: [{ id: "f1", text: "Harbor", visible: kind !== "quotes" || fault === "visible" }],
         quotes: [{ id: "q1", text: "Harbor quote", visible: kind !== "footage" }],
-        quoteListVisible: kind !== "footage",
+        quoteListVisible: kind !== "footage", footageListVisible: true,
+        controlsVisible: true, countVisible: true, count: "", statuses: [], legacyCards: 0,
       }),
       click: async () => {
         const match = /^#next-side-panel \[data-q30kind="(all|quotes|footage)"\]$/u.exec(selector);
@@ -321,6 +323,136 @@ test("Z40 whole-sidebar kind refuses unavailable, wrong selection, wrong visibil
   await assert.rejects(withMeasurementState(wholeKindPlan("footage"), { page: failedRestore.page, viewport },
     async () => {}), /wrong seeded state\/template/);
   assert.deepEqual(failedRestore.clicks, ["footage", "all"]);
+});
+
+const catalogPlan = variant => {
+  const state = { empty: "library-empty", media: "library-unavailable", noClips: "research-none" }[variant];
+  return stateHook.plan({ id: "s03.dfz-z40-library." + state, state: "s03." + state,
+    app: { selector: "#next-side-panel" } });
+};
+
+function catalogPage(viewport, variant, fault) {
+  const url = "https://vera.test/next/?project=timeline";
+  const routes = new Map(), removed = [], navigation = [];
+  const base = "https://vera.test/authoring/research/timeline/projects/research";
+  let current = null, attempts = 0;
+  const status = () => current === "noClips" ? null : current;
+  const hasClips = () => current !== "empty" && current !== "noClips";
+  const page = {
+    url: () => url,
+    evaluate: async () => ({
+      head: { version: current && fault === "head" ? 2 : 1 },
+      project: { projectId: current && fault === "project" ? "foreign" : "timeline" },
+      libraryStatus: current && fault === "receipt-status" ? "denied" : status(),
+      libraryFootage: { status: current && fault === "denied" ? "unavailable" : "available",
+        projectId: current && fault === "research" ? "foreign" : "research",
+        cards: hasClips() ? [{ clipId: "f1" }] : [] },
+    }),
+    route: async (match, handler) => {
+      if (++attempts === 2 && fault === "partial") throw Error("second route refused");
+      routes.set(match, handler);
+    },
+    unroute: async (match, handler) => {
+      assert.equal(routes.get(match), handler, "must remove the original pair");
+      removed.push(match);
+      if (fault === "cleanup" && removed.length === 1) throw Error("unroute refused");
+      routes.delete(match);
+    },
+    goto: async href => {
+      assert.equal(href, url);
+      navigation.push(href);
+      if (fault === "navigation" && navigation.length === 1) throw Error("navigation failed");
+      // Model the three distinct responses, using the actual registered matchers.
+      const paths = ["/clips", "/quotes?offset=0", "/quotes/q1/thumbnail?version=1"];
+      const replies = [];
+      for (const path of paths) {
+        const hits = [...routes].filter(([match]) => match(new URL(base + path)));
+        assert.ok(hits.length <= 1);
+        if (hits.length) await hits[0][1]({ fulfill: async reply => replies.push([path, reply.status, JSON.parse(reply.body)]) });
+      }
+      current = replies.some(([path, code]) => path.includes("/thumbnail") && code === 503) ? "media"
+        : replies.some(([path, code, body]) => path.startsWith("/quotes?") && code === 200 && !body.quotes.length) ? "empty"
+          : replies.some(([path, code, body]) => path === "/clips" && code === 200 && !body.clips.length) ? "noClips" : null;
+      if (navigation.length === 1 && fault !== "partial") assert.equal(current, variant);
+    },
+    locator: selector => ({
+      count: async () => 1,
+      waitFor: async () => {},
+      getAttribute: async name => {
+        if (name === "data-z42-state") return current && fault === "quotes-unavailable" ? "unavailable" : "available";
+        if (name === "data-df-variant") return viewport;
+        if (name === "data-df-lift") return selector.includes("data-z43-status") ? "z43-" + status()
+          : selector.includes("data-df-family") ? "z40-library-controls-default" : "z40-library-shell";
+        assert.fail("unexpected attribute " + name);
+      },
+      evaluate: async () => ({
+        selected: ["all"],
+        footage: hasClips() ? [{ id: "f1", text: "Harbor", visible: true }] : [],
+        quotes: current === "empty" ? [] : [{ id: "q1", text: current && fault === "quote-text" ? "changed" : "Harbor quote", visible: true }],
+        quoteListVisible: current !== "empty", footageListVisible: current !== "empty",
+        controlsVisible: current !== "empty" || fault === "empty-controls",
+        countVisible: current !== "empty", count: current && fault === "count" ? "Library count unavailable" :
+          "1 quote · " + Number(hasClips()) + " clips · 0 used in the script. Click a clip to preview it.",
+        statuses: status() ? [{ status: fault === "rendered-status" ? "wrong" : status(),
+          visible: fault !== "hidden-status", first: true, text: "Status copy" }] : [],
+        legacyCards: current && fault === "legacy-card" ? 1 : 0,
+      }),
+    }),
+  };
+  return { page, routes, removed, navigation, current: () => current };
+}
+
+test("Z40 whole-sidebar catalog variants use real fixture response scopes and restore original catalog at both sizes", async () => {
+  for (const viewport of ["1280x800", "1024x768"]) {
+    for (const variant of ["empty", "media", "noClips"]) {
+      const { page, routes, removed, navigation, current } = catalogPage(viewport, variant);
+      await withMeasurementState(catalogPlan(variant), { page, viewport, saved: { version: 1 } }, async () => {
+        assert.equal(current(), variant);
+        assert.equal(routes.size, variant === "empty" ? 2 : 1);
+      });
+      assert.equal(current(), null);
+      assert.equal(routes.size, 0);
+      assert.equal(removed.length, variant === "empty" ? 2 : 1);
+      assert.equal(navigation.length, 2);
+    }
+  }
+});
+
+test("Z40 catalog plans refuse false receipt, status and card evidence, and restore after failure", async () => {
+  for (const [variant, fault, message] of [
+    ["empty", "receipt-status", /wrong Library receipt status/],
+    ["empty", "empty-controls", /true !== false/],
+    ["media", "head", /changed saved head/],
+    ["media", "project", /changed saved head, project or retained cards/],
+    ["media", "research", /changed saved head, project or retained cards/],
+    ["media", "rendered-status", /wrong rendered Library status/],
+    ["media", "hidden-status", /status card must be visible/],
+    ["media", "quote-text", /changed saved head, project or retained cards/],
+    ["noClips", "denied", /unavailable/],
+    ["noClips", "quotes-unavailable", /settle available/],
+    ["noClips", "legacy-card", /no fabricated no-footage card/],
+    ["noClips", "count", /catalog count must describe/],
+    ["empty", "partial", /second route refused/],
+    ["media", "navigation", /navigation failed/],
+  ]) {
+    const { page, routes, removed, current } = catalogPage("1280x800", variant, fault);
+    await assert.rejects(withMeasurementState(catalogPlan(variant), { page, viewport: "1280x800" },
+      async () => assert.fail("must not capture false state")), message);
+    assert.equal(routes.size, 0);
+    assert.equal(current(), null);
+    assert.equal(removed.length, variant === "empty" && fault !== "partial" ? 2 : 1);
+  }
+  const { page, routes, current } = catalogPage("1280x800", "media");
+  await assert.rejects(withMeasurementState(catalogPlan("media"), { page, viewport: "1280x800" },
+    async () => { throw Error("capture failed"); }), /capture failed/);
+  assert.equal(routes.size, 0);
+  assert.equal(current(), null);
+
+  const failed = catalogPage("1280x800", "empty", "cleanup");
+  await assert.rejects(withMeasurementState(catalogPlan("empty"), { page: failed.page, viewport: "1280x800" },
+    async () => {}), error => error instanceof AggregateError && error.errors.some(e => /unroute refused/.test(e.message)));
+  assert.equal(failed.removed.length, 2, "attempt every exact unroute despite failure");
+  assert.equal(failed.navigation.length, 2, "attempt restoration even after cleanup error");
 });
 
 test("Z40 filter and header regions: every state the design shows them in, reached as the book does", async () => {
