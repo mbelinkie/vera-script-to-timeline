@@ -1,3 +1,4 @@
+import { isAuthoringReadOnly } from "./authoring-role.js";
 import { z20Blocks } from "./z20-model.js";
 import { instantiate as section } from "./z20-section.generated.js";
 import { instantiate as viewerSection } from "./z20-section-viewer.generated.js";
@@ -13,10 +14,9 @@ const quoted = name => "“" + name + "”";
 // "Not available yet" on hover or keyboard focus (z20-row-frame.css) and does nothing.
 const unwired = element => { element.setAttribute("data-z20-unwired", ""); return element; };
 
-// Role is supplied only by a caller with authoritative access information.
-// The current /next/ receipt has no role; its default chrome is purely inert.
+// Role is supplied only from the verified receipt. Missing roles use read-only chrome.
 export function createZ20Block(document, block, viewport, role) {
-  const viewer = role === "viewer";
+  const viewer = isAuthoringReadOnly(role);
   let element;
   if (block.kind === "heading") {
     const values = {

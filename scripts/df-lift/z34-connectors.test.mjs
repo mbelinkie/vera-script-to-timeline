@@ -168,7 +168,7 @@ test("the close cap follows the last word's trailing space, or draws that space 
   mounted.dispose();
   const bare = fixture();
   bare.annotations.dispose();
-  const again = mountConnectors(bare.root, bare.saved, "1280x800");
+  const again = mountConnectors(bare.root, bare.saved, "1280x800", "editor");
   const last = bare.prose.querySelectorAll("[data-w]").at(-1);
   assert.equal(last.getAttribute("data-z34-tail"), "");
   assert.equal(last.nextElementSibling, caps(bare)[1]);
@@ -341,4 +341,12 @@ test("resize retains primary and overlay lanes when their own endpoint was edite
     f.annotations.dispose();
     assert.equal(f.prose.textContent,shown);
   }
+});
+
+test("Researcher and unknown access select the read-only overlay caps", async () => {
+  const { capTemplates } = await import("../../packages/project-service-host/browser/next/z34-connectors.js");
+  for (const role of ["researcher", null, undefined, "unknown"]) {
+    assert.deepEqual(capTemplates(role), capTemplates("viewer"));
+  }
+  assert.notDeepEqual(capTemplates("editor"), capTemplates("viewer"));
 });

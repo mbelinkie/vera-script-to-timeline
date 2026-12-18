@@ -73,12 +73,18 @@ test("Z10 saved receipt never infers roles, presence or roster permission", () =
   for (const role of ["editor", "viewer", "researcher", null, "invented"]) {
     const model = headerModel(receipt({ mode: "account", role, memberCount: 7 }));
     assert.equal(model.memberCount, null);
-    if (!["editor", "viewer"].includes(role)) {
+    if (!["editor", "viewer", "researcher"].includes(role)) {
       assert.equal(model.role, null);
       assert.equal(headerLabels(model).role, "Read only");
     }
   }
-  assert.equal(headerModel(receipt({ role: "viewer" })).saveStatus, "");
+  for (const [role, label] of [["producer", "Producer"], ["editor", "Editor"], ["researcher", "Researcher · read only"], ["viewer", "Viewer · read only"]]) {
+    const model = headerModel(receipt({ mode: "account", role }));
+    assert.equal(model.role, role);
+    assert.equal(headerLabels(model).role, label);
+    assert.equal(model.saveStatus, ["producer", "editor"].includes(role) ? "Saved" : "");
+    assert.equal(headerState(model), "authoring-" + role);
+  }
   assert.equal(headerModel(receipt(undefined)).role, null);
   assert.equal(headerModel(receipt({ role: "producer", memberCount: -1 })).memberCount, null);
   assert.equal(producer.saveStatus, "Saved");
@@ -93,7 +99,7 @@ test("Z10 r3 templates bind saved text, four roles and explicit synthetic states
     ["authoring-editor", base],
     ["authoring-producer", producer],
     ["authoring-viewer", { ...base, role: "viewer", saveStatus: "" }],
-    ["authoring-researcher", { ...base, role: "researcher", saveStatus: "" }],
+    ["authoring-researcher", headerModel(receipt({ mode: "account", role: "researcher" }))],
     ["signin-unavailable-in-app", { ...base, saveStatus: "Offline · changes kept here" }],
     ["signin-reconnect-checking", { ...base, saveStatus: "Checking before saving" }],
     ["authoring-long-name", { ...base, title: title.repeat(12) }],

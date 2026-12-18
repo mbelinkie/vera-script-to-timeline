@@ -268,22 +268,32 @@ test("Z11 reads only real panel addresses, not role queries or invalid panel val
 });
 
 test("Z11 panel selection cannot override the real role or select a hidden panel without an editing role", () => {
-  for (const role of ["producer", "editor", "viewer", undefined, "unknown"]) {
-    const library = role === "producer" ? "role-producer" : role === "viewer" ? "role-viewer" : "default";
+  for (const role of ["producer", "editor", "viewer", "researcher", undefined, null, "unknown", "owner", "administrator"]) {
+    const library = role === "producer" ? "role-producer" : role === "editor" ? "default" : "role-viewer";
     for (const value of [null, "", "library", "default", "role-viewer", "role-producer", "bogus"]) {
       assert.equal(row2Selected(role, value), library, `${role}: ${value}`);
     }
     for (const panel of ["stash", "comments"]) {
-      const expected = ["producer", "editor"].includes(role) ? panel : role === "viewer" && panel === "comments" ? "viewer-comments" : library;
+      const expected = ["producer", "editor"].includes(role) ? panel : ["viewer", "researcher"].includes(role) && panel === "comments" ? "viewer-comments" : library;
       assert.equal(row2Selected(role, panel), expected);
     }
   }
 });
 
 test("Z11 a Viewer can open Comments but never the Stash", () => {
-  assert.equal(row2Selected("viewer", "comments"), "viewer-comments");
-  assert.equal(row2Tab(row2Selected("viewer", "comments")), "comments");
-  assert.equal(row2Selected("viewer", "stash"), "role-viewer");
+  for (const role of ["viewer", "researcher"]) {
+    assert.equal(row2Selected(role, "comments"), "viewer-comments");
+    assert.equal(row2Tab(row2Selected(role, "comments")), "comments");
+    assert.equal(row2Selected(role, "stash"), "role-viewer");
+    for (const size of ["1280x800", "1024x768"]) {
+      const root = renderRow2(fakeDocument, size, row2Selected(role, "stash"), { library: null, comments: null });
+      for (const key of ["data-otosort", "data-undo"]) assert.equal(marker(root, key), undefined);
+      const stash = marker(root, "data-stash-btn");
+      assert.equal(stash.attrs["data-z11-tab"], undefined);
+      assert.equal(stash.attrs["data-z11-unwired"], "");
+      assert.ok(marker(root, "data-r32hist-btn"));
+    }
+  }
   assert.equal(row2Selected("producer", "viewer-comments"), "role-producer");
 });
 
@@ -315,14 +325,16 @@ test("Z11 Stash and Comments pre-read only the count route; Viewer defaults to L
     assert.deepEqual(row2Counts(savedProject, null, savedProject.libraryBadgeCounts).library, { quotes: 0, clips: 0 });
   }
 
-  const viewer = makeSaved("viewer");
-  const viewerPaths = [];
-  await row2Region.read({savedProject:viewer,params:new URLSearchParams("panel=comments")},async path=>{
-    viewerPaths.push(path); return Response.json({quotes:1,clips:2});
-  });
-  assert.deepEqual(viewerPaths,["/authoring/research/00000000-0000-4000-8000-000000000005/library-counts"]);
-  assert.deepEqual(viewer.libraryBadgeCounts,{quotes:1,clips:2});
-  for (const [role, state] of [["producer", null], ["viewer", "stash"], ["viewer", null]]) {
+  for (const role of ["viewer", "researcher"]) {
+    const viewer = makeSaved(role);
+    const viewerPaths = [];
+    await row2Region.read({savedProject:viewer,params:new URLSearchParams("panel=comments")},async path=>{
+      viewerPaths.push(path); return Response.json({quotes:1,clips:2});
+    });
+    assert.deepEqual(viewerPaths,["/authoring/research/00000000-0000-4000-8000-000000000005/library-counts"]);
+    assert.deepEqual(viewer.libraryBadgeCounts,{quotes:1,clips:2});
+  }
+  for (const [role, state] of [["producer", null], ["viewer", "stash"], ["viewer", null], ["researcher", "stash"], ["unknown", "stash"]]) {
     const savedProject = makeSaved(role);
     const paths = [];
     await row2Region.read({ savedProject, params: new URLSearchParams(state ? `panel=${state}` : "") }, async path => {

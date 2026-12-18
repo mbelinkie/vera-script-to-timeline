@@ -173,6 +173,38 @@ it("rejects invalid links without requests, malformed receipts and account error
   }
 });
 
+it("accepts only four verified roles and never reads a roster for read-only members", async () => {
+  const projectId = randomUUID(), actorId = randomUUID(), otherId = randomUUID();
+  const project = { projectId, title: "Synthetic" };
+  const head = { projectId, revision: 0, digest: "sha256:" + "a".repeat(64),
+    document: { projectId, schemaVersion: "script-document/v2", activeDraft: { blocks: [], supportingItems: [] } } };
+  for (const role of ["producer", "editor", "researcher", "viewer", "owner", "administrator", "Researcher", null]) {
+    const access = { actorId, role, membershipVersion: 3 };
+    const request = vi.fn<typeof fetch>((path, init) => {
+      expect(init?.method).toBe("GET");
+      if (typeof path !== "string") throw new Error("Expected a relative URL string");
+      if (path === "/authoring/account") return Promise.resolve(Response.json({ mode: "account", actorId, csrfToken: "synthetic" }));
+      expect(new Headers(init?.headers).get("X-VERA-CSRF")).toBe("synthetic");
+      if (path.endsWith("/access")) return Promise.resolve(Response.json(access));
+      if (path.endsWith("/members")) return Promise.resolve(Response.json({
+        projectId, members: [access, { actorId: otherId, role: "researcher", membershipVersion: 1 }],
+      }));
+      return Promise.resolve(path.endsWith("/document") ? Response.json(head) : Response.json({ project }));
+    });
+    const valid = ["producer", "editor", "researcher", "viewer"].includes(role ?? "");
+    const result = await readProjectSession(projectId, "", request, { includeHeaderContext: true });
+    expect(result.savedProject.headerContext).toEqual({ mode: "account", role: valid ? role : null,
+      memberCount: role === "producer" ? 2 : null });
+    expect(result.savedProject.head).toEqual(head);
+    expect(result.actorId).toBe(valid ? actorId : null);
+    expect(result.membershipVersion).toBe(valid ? 3 : null);
+    expect(result.accountAccess).toEqual(valid ? access : null);
+    expect(request.mock.calls.some(([path]) => typeof path === "string" && path.endsWith("/members"))).toBe(role === "producer");
+    expect(await readScriptPresenceAccess(projectId, actorId, request)).toEqual(valid
+      ? { projectId, ...access, csrfToken: "synthetic" } : null);
+  }
+});
+
 it("keeps optional header context fail-closed on malformed, foreign or refused access and roster replies", async () => {
   const projectId = randomUUID();
   const actorId = randomUUID();
@@ -183,6 +215,8 @@ it("keeps optional header context fail-closed on malformed, foreign or refused a
   for (const reply of [
     Response.json({ ...access, actorId: randomUUID() }),
     Response.json({ ...access, role: "administrator" }),
+    Response.json({ ...access, role: "researcher", actorId: randomUUID() }),
+    Response.json({ ...access, role: "researcher", membershipVersion: 0 }),
     Response.json(access, { status: 403 }),
     Response.json(null),
   ]) {

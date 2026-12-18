@@ -212,7 +212,10 @@ test("viewer variant omits menu and follows only the real role", () => {
   const viewer = graphicTemplate({ headerContext: { role: "viewer" } });
   assert.equal(viewer.name, "z33-graphic-viewer");
   assert.equal(graphicTemplate({ headerContext: { role: "producer" } }).name, "z33-graphic-default");
-  assert.equal(graphicTemplate(undefined).name, "z33-graphic-default");
+  for (const role of ["researcher", "viewer", "unknown", null, undefined]) {
+    assert.equal(graphicTemplate({ headerContext: { role } }), viewer);
+  }
+  assert.equal(graphicTemplate(undefined), viewer);
   const f = fixture();
   const mounted = mount(f, viewer);
   const card = f.first.right.children[2];
@@ -275,7 +278,7 @@ test("registered region uses ordered styles and runtime cleanup/resize hooks", (
   assert.ok(orderedStyles(regions).includes("z33-graphic-base.generated.css"));
   const f = fixture(), cleanups = [], resizes = [];
   let viewport = "1280x800";
-  const ctx = { params: new URLSearchParams(), savedProject: { head: { document: f.saved } },
+  const ctx = { params: new URLSearchParams(), savedProject: { head: { document: f.saved }, headerContext: { role: "producer" } },
     requireSlot(name) { assert.equal(name, "z20Root"); return f.root; },
     viewport: () => viewport, defer: fn => cleanups.push(fn), onResize: fn => resizes.push(fn) };
   assert.equal(region.styleStates(ctx)[0].name, "z33-graphic-default");

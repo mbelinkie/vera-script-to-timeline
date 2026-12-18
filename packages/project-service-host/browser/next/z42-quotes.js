@@ -1,3 +1,4 @@
+import { canEditAuthoring } from "./authoring-role.js";
 import * as article from "./z42-quote-article.generated.js";
 import * as sharedArticle from "./z42-quote-article-shared.generated.js";
 import * as articleUnavailable from "./z42-quote-article-unavailable.generated.js";
@@ -214,8 +215,8 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
     }
     await Promise.all(Array.from({ length: Math.min(6, entries.length) }, worker));
     if (!current()) { clear(); return; }
-    nodes = entries.map(entry => renderQuoteCard(ctx.document, ctx.viewport(), entry.card, { ...entry, placement: ctx.edits?.writable && saved.headerContext?.role !== "viewer"
-      ? ctx.slots.get("quotePlacement") : null, current: () => current() && ctx.edits?.writable && saved.headerContext?.role !== "viewer" }));
+    nodes = entries.map(entry => renderQuoteCard(ctx.document, ctx.viewport(), entry.card, { ...entry, placement: ctx.edits?.writable && canEditAuthoring(saved.headerContext?.role)
+      ? ctx.slots.get("quotePlacement") : null, current: () => current() && ctx.edits?.writable && canEditAuthoring(saved.headerContext?.role) }));
     list.append(...nodes);
     list.setAttribute("data-z42-state", "available");
   }).catch(() => {
