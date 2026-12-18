@@ -1,4 +1,4 @@
-/* global URLSearchParams, EventTarget */
+/* global URLSearchParams, EventTarget, structuredClone */
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
