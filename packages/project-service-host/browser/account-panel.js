@@ -5,7 +5,7 @@ const roleName = (role) => role[0].toUpperCase() + role.slice(1);
 /** No identity credential is stored here. Capabilities are display hints only. */
 export function mountAccountPanel({ root, request, onAccess, onSessionEnded, beforeSignOut }) {
   let catalogManaged = false;
-  let mode = "local", csrfToken = "", actorId, projectId, role, membershipVersion, refreshPending;
+  let mode = "local", csrfToken = "", actorId, projectId, role, membershipVersion, admissionGeneration, refreshPending;
   root.className = "account-panel";
   const status = node("span", "", { role: "status" });
   const member = node("span", "");
@@ -153,9 +153,11 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
       status.textContent = `${roleName(role)}${["viewer", "researcher"].includes(role) ? " · read only" : ""}`;
       manage.hidden = role !== "producer";
       if (manage.hidden && dialog.open) dialog.close();
-      const changed = membershipVersion !== undefined && membershipVersion !== access.membershipVersion;
+      const changed = membershipVersion !== undefined && (membershipVersion !== access.membershipVersion ||
+        admissionGeneration !== access.admissionGeneration);
       membershipVersion = access.membershipVersion;
-      onAccess({ role, actorId, membershipVersion, changed });
+      admissionGeneration = access.admissionGeneration;
+      onAccess({ role, actorId, membershipVersion, admissionGeneration, changed });
       return access;
     } catch (error) {
       if (refreshPending !== pending) return;
@@ -181,7 +183,7 @@ export function mountAccountPanel({ root, request, onAccess, onSessionEnded, bef
       return refresh();
     },
     setProject: async (id) => {
-      if (projectId !== id) { membershipVersion = undefined; refreshPending = undefined; }
+      if (projectId !== id) { membershipVersion = undefined; admissionGeneration = undefined; refreshPending = undefined; }
       projectId = id;
       await refresh();
     },

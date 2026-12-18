@@ -378,6 +378,30 @@ export class ProjectAuthorizationService {
         await this.check(db, projectId, principal, action, sessionId)));
   }
 
+  /** Hold the catalog locks through synchronous outbound enqueue. Never retry
+   * after enqueue, even when COMMIT fails. The callback must not await I/O. */
+  async withAuthorizedDelivery(
+    projectId: string, principal: PrincipalRef, expected: Pick<AuthorizationDecisionRef,
+      "membershipVersion" | "admissionGeneration" | "role">, enqueue: () => void,
+    sessionId?: string,
+  ): Promise<void> {
+    await this.withClient(async (db) => {
+      await this.guard(async () => { await db.query("BEGIN ISOLATION LEVEL READ COMMITTED"); });
+      try {
+        const current = await this.guard(() => this.check(db, projectId, principal,
+          sessionId === undefined ? "view_document" : "edit_document", sessionId, true));
+        if (current.membershipVersion !== expected.membershipVersion ||
+            current.admissionGeneration !== expected.admissionGeneration ||
+            current.role !== expected.role) throw new ProjectAuthError("version_conflict", 409);
+        enqueue();
+        await this.guard(async () => { await db.query("COMMIT"); });
+      } catch (error) {
+        await db.query("ROLLBACK").catch(() => undefined);
+        throw error;
+      }
+    });
+  }
+
   // Same-transaction variant for consumers whose publish transaction runs on
   // the same PostgreSQL database (e.g. the capture commit flow). The check
   // takes FOR SHARE locks on the membership row inside the caller's
@@ -401,15 +425,14 @@ export class ProjectAuthorizationService {
     projectId: string,
     principal: PrincipalRef,
     action: string,
-    operation: (db: SqlClient, actorId: string) => Promise<T>,
+    operation: (db: SqlClient, actorId: string, decision: AuthorizationDecisionRef) => Promise<T>,
     sessionId?: string,
     mentionIds: readonly string[] = [],
   ): Promise<T> {
     return await this.transaction(async (db) => {
-      await this.guard(async () => {
-        await this.check(db, projectId, principal, action, sessionId, true, mentionIds);
-      });
-      return await operation(db, userId(principal));
+      const decision = await this.guard(() =>
+        this.check(db, projectId, principal, action, sessionId, true, mentionIds));
+      return await operation(db, userId(principal), decision);
     });
   }
 

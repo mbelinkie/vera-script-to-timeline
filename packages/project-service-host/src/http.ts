@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
+import { agentResponseDelivery, AgentAuthenticationError } from "@vera/project-builds";
 import { MAX_PROJECT_API_BODY_BYTES, MAX_SCRIPT_SAVE_BODY_BYTES } from "@vera/project-documents";
 
 const SAFE_HEADERS = {
@@ -81,6 +82,24 @@ async function writeWebResponse(out: ServerResponse, response: Response, signal:
   response.headers.forEach((value, key) => {
     if (!HOP_HEADERS.has(key.toLowerCase())) headers.set(key, value);
   });
+  const delivery = agentResponseDelivery(response);
+  if (delivery) {
+    // Fully prepare the trusted JSON response before taking catalog locks.
+    // end() enqueues synchronously; do not await network drain while locked.
+    const bytes = Buffer.from(await response.arrayBuffer());
+    try {
+      await delivery(() => {
+        if (signal.aborted || out.destroyed) return;
+        out.writeHead(response.status, Object.fromEntries(headers));
+        out.end(bytes);
+      });
+    } catch (error) {
+      if (out.headersSent) { out.destroy(); return; }
+      if (error instanceof AgentAuthenticationError) { fail(out, 401, error.code); return; }
+      throw error;
+    }
+    return;
+  }
   out.writeHead(response.status, Object.fromEntries(headers));
   const reader = response.body?.getReader();
   if (!reader) { out.end(); return; }

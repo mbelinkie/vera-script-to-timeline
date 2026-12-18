@@ -1,6 +1,6 @@
 import { Buffer } from "node:buffer";
 
-import type { PrincipalRef } from "@vera/contracts";
+import type { AuthorizationDecisionRef, PrincipalRef } from "@vera/contracts";
 import { validateScriptDocumentV2 } from "@vera/contracts/authoring-v2";
 import { sha256CanonicalJson } from "@vera/contracts/compiler-core";
 import {
@@ -61,7 +61,11 @@ export interface LiveEvent {
 
 export interface AcceptedEdit { actorId: string; rowId: string }
 
+export type LiveAuthority = Readonly<Pick<AuthorizationDecisionRef,
+  "membershipVersion" | "admissionGeneration" | "role">>;
+
 export interface LiveSession {
+  authority?: LiveAuthority;
   actorId: string;
   canEdit: boolean;
   writeSessionId?: string;
@@ -560,6 +564,11 @@ export class ProjectCollaborationService {
   async open(projectIdInput: string, principal: PrincipalRef): Promise<LiveSession> {
     const projectId = requireUuid(projectIdInput);
     const actorId = userId(principal);
+    const decision = this.auth.sharedCatalog
+      ? await this.auth.authorizeRequest(projectId, principal, "view_document") : undefined;
+    const authority = decision && Object.freeze({ role: decision.role,
+      ...(decision.membershipVersion !== undefined && { membershipVersion: decision.membershipVersion }),
+      ...(decision.admissionGeneration !== undefined && { admissionGeneration: decision.admissionGeneration }) });
     const status = await this.serial(projectId, () => this.retry(projectId, async () => {
       const updates: Uint8Array[] = [];
       const result = await this.auth.withAuthorizedMutation(projectId, principal, "view_document", async (db) => {
@@ -579,8 +588,22 @@ export class ProjectCollaborationService {
     } catch (error) {
       if (!(error instanceof ProjectAuthError) || error.code !== "action_not_allowed") throw error;
     }
+    if (authority) {
+      try {
+        await this.deliver(projectId, principal, authority, () => undefined, writeSessionId);
+      } catch (error) {
+        if (writeSessionId !== undefined) await this.closeWriteSession(projectId, writeSessionId);
+        throw error;
+      }
+    }
     return { actorId, canEdit: writeSessionId !== undefined, status,
+      ...(authority && { authority }),
       ...(writeSessionId === undefined ? {} : { writeSessionId }) };
+  }
+
+  async deliver(projectId: string, principal: PrincipalRef, authority: LiveAuthority,
+    enqueue: () => void, writeSessionId?: string): Promise<void> {
+    await this.auth.withAuthorizedDelivery(projectId, principal, authority, enqueue, writeSessionId);
   }
 
   /** Throws unless this person may still see the project. */

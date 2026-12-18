@@ -6,7 +6,8 @@ import { applyProjectAuthorizationMigration, applySharedCatalogMigration,
 import { applyProjectDocumentsMigration, applyProjectCommentsMigration, applyProjectHistoryMigration,
   applyProjectIdeasMigration, applyProjectSubtitleCopiesMigration, ProjectDocumentService,
   ProjectCommentService, createProjectApiHandler } from "@vera/project-documents";
-import { applyProjectBuildsMigration } from "@vera/project-builds";
+import { applyProjectBuildsMigration, ProjectAgentPairingService, ProjectAgentAuthenticationService,
+  AGENT_PROTOCOL_VERSION, createProjectBuildPairingApiHandler, agentResponseDelivery } from "@vera/project-builds";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import { checkedDocument, sha256 } from "../../project-documents/src/model.js";
 import { extrasDocumentFor, initialProject } from "../../project-documents/test/helpers.js";
@@ -204,6 +205,79 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
     await auth.closeWriteSession(oldLease);
     await expect(db.query("UPDATE stt_projects SET title='rewritten' WHERE id=$1",[archive.projectId])).rejects.toThrow();
     await expect(db.query("DELETE FROM vera_identity_actors WHERE id=$1",[old.principalId])).rejects.toThrow();
+    expect(await snapshot()).toBe(archiveDigest);
+
+    // Ticket binds both clocks and the verified browser session; stale
+    // credentials cannot be redeemed after an admission or membership change.
+    const browserOrigin = "https://test.invalid";
+    const ticketAccount = createAccountAuthoringHandler(browserOrigin,{
+      identity,sessions:{session:async () => ({sessionId:"synthetic",authorization:"Bearer test-editor",csrfToken:"x".repeat(32)}),
+        signIn:async () => Response.json({}),signOut:async () => Response.json({})},
+    },auth,api);
+    const ticketPath = browserOrigin+"/authoring/projects/"+projectId+"/collaboration-ticket";
+    const issueTicket = async () => {
+      const access = await auth.authorizeRequest(projectId,editor,"view_document");
+      const result = await ticketAccount.handle(new Request(ticketPath,{method:"POST",
+        headers:{origin:browserOrigin,"sec-fetch-site":"same-origin","x-vera-authoring":"1","x-vera-csrf":"x".repeat(32),
+          "content-type":"application/json"},body:JSON.stringify({actorId:ids.editor,membershipVersion:access.membershipVersion,
+            admissionGeneration:access.admissionGeneration})}));
+      expect(result?.status).toBe(200);
+      return await result!.json() as {ticket:string;bindingId:string};
+    };
+    const redeem = (proof:string) => ticketAccount.browserUpgrade!.redeem(new Request(browserOrigin),projectId,proof);
+    const firstTicket = await issueTicket();
+    const active = await redeem(firstTicket.ticket);
+    await active.assertCurrent();
+    const staleTicket = await issueTicket();
+    await db.query("UPDATE public.users SET admission_generation=admission_generation+1 WHERE id=$1",[ids.editor]);
+    await expect(active.assertCurrent()).rejects.toMatchObject({status:409});
+    await expect(redeem(staleTicket.ticket)).rejects.toMatchObject({status:409});
+    const regrantTicket = await issueTicket();
+    await db.query("DELETE FROM public.project_members WHERE project_id=$1 AND user_id=$2",[projectId,ids.editor]);
+    await expect(redeem(regrantTicket.ticket)).rejects.toMatchObject({status:403});
+    await db.query("INSERT INTO public.project_members VALUES($1,$2,'editor',$3)",[projectId,ids.editor,generation++]);
+    await expect(redeem(regrantTicket.ticket)).rejects.toMatchObject({status:409});
+    const newTicket = await issueTicket();
+    expect(newTicket.bindingId).not.toBe(firstTicket.bindingId);
+    const newGrant = await redeem(newTicket.ticket);
+    await newGrant.assertCurrent();
+    await expect(redeem(newTicket.ticket)).rejects.toMatchObject({status:403});
+    active.release(); newGrant.release();
+
+    // Offer and paired agent retain their issuer's original generation, even
+    // when the same producer is re-invited with the same role.
+    const pairing = new ProjectAgentPairingService(pool,auth);
+    const agents = new ProjectAgentAuthenticationService(pool,auth);
+    const offerInput = {agentLabel:"Synthetic",protocolVersion:AGENT_PROTOCOL_VERSION};
+    const consume = (offerToken:string) => pairing.consumeOffer({projectId,offerToken,protocolVersion:AGENT_PROTOCOL_VERSION,
+      capabilities:["free_package_v1"]});
+    const oldOffer = await pairing.createOffer(projectId,owner,offerInput);
+    const paired = await consume((await pairing.createOffer(projectId,owner,offerInput)).offerToken);
+    await expect(agents.heartbeat(paired)).resolves.toMatchObject({authenticated:true});
+    const pairingApi = createProjectBuildPairingApiHandler({authorization:auth,identity,pairing,agents});
+    const responseBeforeRemoval = await pairingApi(new Request(browserOrigin+"/v1/agent/projects/"+projectId+"/heartbeat",
+      {method:"POST",headers:{authorization:"Bearer "+paired.agentToken,"x-agent-credential-version":"1"}}));
+    expect(responseBeforeRemoval.status).toBe(200);
+    const deliver = agentResponseDelivery(responseBeforeRemoval);
+    expect(deliver).toBeDefined();
+    const enqueue = vi.fn();
+    await deliver!(enqueue);
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    await db.query("DELETE FROM public.project_members WHERE project_id=$1 AND user_id=$2",[projectId,ids.owner]);
+    await expect(agents.heartbeat(paired)).rejects.toMatchObject({status:401});
+    await expect(deliver!(enqueue)).rejects.toMatchObject({status:401});
+    expect(enqueue).toHaveBeenCalledTimes(1);
+    await db.query("INSERT INTO public.project_members VALUES($1,$2,'owner',$3)",[projectId,ids.owner,generation++]);
+    await expect(consume(oldOffer.offerToken)).rejects.toMatchObject({status:401});
+    await expect(agents.pollAssignedJobs(paired)).rejects.toMatchObject({status:401});
+    await expect(pairing.rotateAgent(projectId,owner,paired.agentId)).rejects.toMatchObject({status:404});
+    expect((await pairing.readiness(projectId,researcher)).agents).toEqual([]);
+    const freshAgent = await consume((await pairing.createOffer(projectId,owner,offerInput)).offerToken);
+    await expect(agents.heartbeat(freshAgent)).resolves.toMatchObject({authenticated:true});
+    expect((await pairing.readiness(projectId,researcher)).agents).toHaveLength(1);
+    await db.query("UPDATE public.users SET admission_generation=admission_generation+1 WHERE id=$1",[ids.owner]);
+    await expect(agents.heartbeat(freshAgent)).rejects.toMatchObject({status:401});
+    await expect(pairing.rotateAgent(projectId,owner,freshAgent.agentId)).rejects.toMatchObject({status:404});
     expect(await snapshot()).toBe(archiveDigest);
 
     const signIn = vi.fn(async () => Response.json({url:"/legacy"}));

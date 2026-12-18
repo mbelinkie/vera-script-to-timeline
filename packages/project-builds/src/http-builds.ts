@@ -2,7 +2,8 @@ import {
   ProjectAuthError, type ProjectAuthorizationService, type SuiteIdentityPort,
 } from "@vera/project-authorization";
 
-import { AgentAuthenticationError, type AgentCredentialInput } from "./agent-auth.js";
+import { AgentAuthenticationError, type AgentCredentialInput, type ProjectAgentAuthenticationService } from "./agent-auth.js";
+import { guardedAgentResponse } from "./agent-delivery.js";
 import { BuildInputRefusal } from "./model.js";
 import { BuildServiceError, type ProjectBuildSubmissionService } from "./submission.js";
 import { type ProjectBuildStatusService, type StageProgress } from "./status.js";
@@ -59,6 +60,7 @@ export interface BuildHttpDependencies {
   readonly authorization: ProjectAuthorizationService;
   readonly submissions: ProjectBuildSubmissionService;
   readonly status: ProjectBuildStatusService;
+  readonly agents?: ProjectAgentAuthenticationService;
 }
 
 /** Private backend transport. No request path can grant native write permission. */
@@ -101,17 +103,19 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
         }
       }
       if (agentClaim && request.method === "POST" && request.body === null) {
-        return reply(200, await deps.status.claim(machine(request, agentClaim[1]!), agentClaim[2]!));
+        const credential = machine(request, agentClaim[1]!);
+        return machineReply(credential, 200, await deps.status.claim(credential, agentClaim[2]!));
       }
       if (agentQueue && request.method === "GET" && request.body === null) {
-        return reply(200, { jobIds: await deps.status.pollQueued(machine(request, agentQueue[1]!)) });
+        const credential = machine(request, agentQueue[1]!);
+        return machineReply(credential, 200, { jobIds: await deps.status.pollQueued(credential) });
       }
       if (agentLease) {
         const epoch = Number(agentLease[3]);
         if (!Number.isSafeInteger(epoch)) return invalid();
         const credential = machine(request, agentLease[1]!);
         if (agentLease[4] === "frozen" && request.method === "GET" && request.body === null) {
-          return reply(200, await deps.status.frozenForAgent(credential, agentLease[2]!, epoch));
+          return machineReply(credential, 200, await deps.status.frozenForAgent(credential, agentLease[2]!, epoch));
         }
         if (agentLease[4] === "progress" && request.method === "POST") {
           const fields = object(await body(request), ["status", "stageKey", "receiptDigest", "reasonCode"]);
@@ -122,11 +126,11 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
             status: fields.status as StageProgress["status"],
             stageKey: fields.stageKey as string, receiptDigest: fields.receiptDigest as string | null,
             reasonCode: fields.reasonCode as string | null };
-          return reply(202, { eventId: await deps.status.appendProgress(credential, agentLease[2]!, report) });
+          return machineReply(credential, 202, { eventId: await deps.status.appendProgress(credential, agentLease[2]!, report) });
         }
         if (agentLease[4] === "bar-results" && request.method === "POST") {
           await deps.status.reportBarResults(credential, agentLease[2]!, epoch, await body(request, 512 * 1024));
-          return reply(200, { recorded: true });
+          return machineReply(credential, 200, { recorded: true });
         }
         if (agentLease[4] === "inspect" && request.method === "POST") {
           // Agent may request inspection, but cannot choose an evidence kind or
@@ -135,7 +139,7 @@ export function createProjectBuildHttpHandler(deps: BuildHttpDependencies):
           if (typeof fields.stageKey !== "string" || typeof fields.receiptDigest !== "string") {
             return invalid();
           }
-          return reply(202, { eventId: await deps.status.inspectEvidence(
+          return machineReply(credential, 202, { eventId: await deps.status.inspectEvidence(
             credential, agentLease[2]!, epoch, fields.stageKey, fields.receiptDigest,
           ) });
         }

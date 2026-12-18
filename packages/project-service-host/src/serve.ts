@@ -140,8 +140,7 @@ export async function startQaServer(
 }
 
 /** Only an explicitly integrated front door can start shared mode. No CLI,
- * local token or automatic migration path exposes this seam. Phase 3 enables
- * generation-bound sockets and agents; until then those routes are disabled. */
+ * local token or automatic migration path exposes this seam. */
 export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructure, "accountMode" | "createPool" | "migrate" | "countdownRoot"> {
   readonly verifiedIdentity: VerifiedCatalogIdentityPort;
   readonly sessions: BrowserAccountPort;
@@ -157,7 +156,7 @@ export async function startSharedCatalogServer(config: SharedCatalogConfig,
   // The existing browser gateway consumes a trusted session and forwards only
   // independently verified bearer credentials. Sign-in is front-door-owned.
   return await startServer(config, { ...infrastructure,
-    accountMode: { identity, sessions: infrastructure.sessions, scriptPresence: false } });
+    accountMode: { identity, sessions: infrastructure.sessions } });
 }
 
 async function startServer(config: QaConfig | SharedCatalogConfig,
@@ -242,7 +241,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const agents = new ProjectAgentAuthenticationService(pool, auth);
     const pairing = createProjectBuildPairingApiHandler({ identity, authorization: auth,
       pairing: new ProjectAgentPairingService(pool, auth), agents });
-    const builds = createProjectBuildHttpHandler({ identity, authorization: auth,
+    const builds = createProjectBuildHttpHandler({ identity, authorization: auth, agents,
       submissions: new ProjectBuildSubmissionService(pool, auth, infrastructure.acceptedSources),
       status: new ProjectBuildStatusService(pool, auth, agents, infrastructure.acceptedSources,
         undefined, infrastructure.evidenceInspector) });
@@ -267,10 +266,6 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const problemReports = createProblemReportHandler({ identity, authorization: auth }, infrastructure.problemReports);
     const route = async (request: Request): Promise<Response> => {
       const path = new URL(request.url).pathname;
-      if (shared && (path.startsWith("/v1/agent") ||
-          /^\/v1\/projects\/[^/]+\/(?:agents|agent-pairing-offers|agent-readiness|builds)(?:\/|$)/u.test(path))) {
-        return Response.json({ error: "service_unavailable" }, { status: 503 });
-      }
       const countdownResponse = await countdown(request);
       if (countdownResponse) return countdownResponse;
       if (path === PROBLEM_REPORT_API_PATH) return problemReports(request);
@@ -317,9 +312,18 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       origin, infrastructure.accountMode, auth, handleApi, infrastructure.researchMedia,
     );
     server = await listenQaHttp(config.bindHost, config.port,
-      async (request) => await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ??
-        (shared ? Response.json({ error: "not_found" }, { status: 404 }) : await handleApi(request)),
-      shared ? undefined : createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host,
+      async (request) => {
+        // Shared machine endpoints accept only scoped agent/offer credentials;
+        // other raw user API routes stay behind the front-door browser adapter.
+        const path = new URL(request.url).pathname;
+        if (shared && (path === "/v1/agent-pairing/consume" ||
+            /^\/v1\/agent\/projects\/[^/]+\/(?:jobs(?:\/|$)|heartbeat$|queue$)/u.test(path))) {
+          return await handleApi(request);
+        }
+        return await accountAuthoring?.handle(request) ?? await authoring?.handle(request) ??
+          (shared ? Response.json({ error: "not_found" }, { status: 404 }) : await handleApi(request));
+      },
+      createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host,
         ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }) }),
       accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody);
     if (idleFailed) throw new QaStartupRefusal();

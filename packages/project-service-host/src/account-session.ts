@@ -49,6 +49,7 @@ interface TicketAccess {
   actorId: string;
   projectId: string;
   membershipVersion: number;
+  admissionGeneration?: string;
 }
 interface Ticket extends TicketAccess {
   expiresAt: number;
@@ -74,15 +75,22 @@ function createBrowserCollaboration(origin: string, mode: AccountMode, auth: Pro
   const connections = new Map<string, Set<AbortController>>();
   const assertMembership = async (access: TicketAccess, principal: PrincipalRef): Promise<void> => {
     const current = await auth.authorizeRequest(access.projectId, principal, "view_document");
-    if (current.membershipVersion !== access.membershipVersion) throw new ProjectAuthError("version_conflict", 409);
+    if (current.membershipVersion !== access.membershipVersion ||
+        current.admissionGeneration !== access.admissionGeneration) throw new ProjectAuthError("version_conflict", 409);
   };
   const issue = async (request: Request, sessionId: string, principal: PrincipalRef, projectId: string) => {
-    const input = await request.json().catch(() => null) as { actorId?: unknown; membershipVersion?: unknown } | null;
+    const input = await request.json().catch(() => null) as { actorId?: unknown; membershipVersion?: unknown; admissionGeneration?: unknown } | null;
     const version = input?.membershipVersion;
     if (typeof input?.actorId !== "string" || typeof version !== "number" ||
         !Number.isSafeInteger(version) || version < 1) return reply(400, { error: "invalid_access_snapshot" });
     if (input.actorId !== principal.principalId) throw new ProjectAuthError("version_conflict", 409);
-    const access = { sessionId, actorId: principal.principalId, projectId, membershipVersion: version };
+    const admission = input.admissionGeneration;
+    if (auth.sharedCatalog && (typeof admission !== "string" ||
+        !/^(0|[1-9][0-9]{0,18})$/u.test(admission) || BigInt(admission) > 9223372036854775807n)) {
+      return reply(400, { error: "invalid_access_snapshot" });
+    }
+    const access: TicketAccess = { sessionId, actorId: principal.principalId, projectId, membershipVersion: version,
+      ...(auth.sharedCatalog && typeof admission === "string" && { admissionGeneration: admission }) };
     await assertMembership(access, principal);
 
     const now = Date.now();
@@ -99,7 +107,7 @@ function createBrowserCollaboration(origin: string, mode: AccountMode, auth: Pro
     // This identifier only lets the browser recognize the same binding on
     // reconnect. It is independent of the one-use upgrade credential.
     const bindingId = createHmac("sha256", sessionId)
-      .update(JSON.stringify(["vera-collaboration-v1", access.actorId, projectId, version])).digest("base64url");
+      .update(JSON.stringify(["vera-collaboration-v1", access.actorId, projectId, version, access.admissionGeneration ?? null])).digest("base64url");
     return reply(200, { ticket, bindingId });
   };
   const upgrade: BrowserCollaborationUpgrade = {
@@ -241,7 +249,9 @@ export function createAccountAuthoringHandler(
         return response;
       }
       // Any member may report a problem, so like discussion it needs no write lease.
-      if (comments || history || reportsProblem) {
+      const buildRoute = auth.sharedCatalog &&
+        /^\/v1\/projects\/[^/]+\/(?:agent-pairing-offers|agent-readiness|agents|builds|music-warnings)(?:\/|$)/u.test(apiPath);
+      if (comments || history || reportsProblem || buildRoute) {
         // The comments service checks the operation's current role and lease in
         // the transaction, including on replay. Viewer discussion needs no lease.
         // Checkpoint creation/approval also have their own transactional role checks;

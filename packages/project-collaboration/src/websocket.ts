@@ -66,6 +66,7 @@ function bridge(
   };
   let closed = false;
   let disconnected: (() => void) | undefined;
+  let heartbeatReply: (() => void) | undefined;
   let awaitingPong = false;
   let largestBufferedFrame = 0;
   const cleanup = () => {
@@ -101,7 +102,7 @@ function bridge(
   };
   webSocket.on("pong", () => {
     awaitingPong = false;
-    if (browser && disconnected) send(Uint8Array.of(BROWSER_HEARTBEAT));
+    if (browser) heartbeatReply?.();
   });
   webSocket.on("message", (data, binary) => {
     if (!browser || binary) deliver(bytes(data));
@@ -118,6 +119,7 @@ function bridge(
     if (closed || webSocket.readyState !== WebSocket.OPEN) { connection.disconnected(); return; }
     if (!connection.open) { cleanup(); webSocket.close(1001, "setup_ended"); return; }
     disconnected = () => { connection.disconnected(); };
+    heartbeatReply = () => { connection.sendBytes(Uint8Array.of(BROWSER_HEARTBEAT)); };
     deliver = (data) => { connection.receive(data); };
     for (const data of early) connection.receive(data);
     early.length = 0;
@@ -138,7 +140,7 @@ export function createCollaborationUpgradeHandler(
       const target = request.url ?? "";
       const rawPath = PATH.exec(target);
       const browserPath = deps.browser && BROWSER_COLLABORATION_PATH.exec(target);
-      if ((!rawPath && !browserPath) || request.headers.host !== deps.expectedHost) {
+      if ((!browserPath && (!rawPath || deps.authorization.sharedCatalog)) || request.headers.host !== deps.expectedHost) {
         refuse(socket, 404, "Not Found"); return;
       }
       let grant: BrowserUpgradeGrant | undefined;

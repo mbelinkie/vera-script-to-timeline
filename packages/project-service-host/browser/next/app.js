@@ -27,6 +27,7 @@ let pictures;
 let requestHeaders;
 let actorId;
 let membershipVersion;
+let admissionGeneration;
 let commentAccount;
 let sessionGet;
 let openingComment = false;
@@ -38,7 +39,7 @@ export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 
 function regionReceipt(project) {
-  return { ...project, pictures, requestHeaders, actorId, membershipVersion,
+  return { ...project, pictures, requestHeaders, actorId, membershipVersion, admissionGeneration,
     appearanceSettings, countdownSettings, sortTrial, commentAccount, openComment };
 }
 
@@ -131,6 +132,7 @@ async function start() {
     requestHeaders = { ...pictureHeaders };
     actorId = verifiedActor;
     membershipVersion = verifiedMembershipVersion;
+    admissionGeneration = accountAccess?.admissionGeneration;
     commentAccount = createCommentAccountCapability({mode: project.headerContext?.mode, projectId, access: accountAccess, headers: pictureHeaders});
     addEventListener("pagehide", () => commentAccount?.dispose(), {once: true});
     // Only an enrolled local Editor or Producer writes here; account sessions
@@ -198,6 +200,7 @@ function failProject() {
   requestHeaders = undefined;
   actorId = undefined;
   membershipVersion = undefined;
+  admissionGeneration = undefined;
   commentAccount?.dispose();
   commentAccount = undefined;
   sessionGet = undefined;
