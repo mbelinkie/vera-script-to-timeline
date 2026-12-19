@@ -237,8 +237,8 @@ Each area has one open issue labelled `polish`. Find a region's issue by its id:
 
 | Issue | Regions |
 | --- | --- |
-| #1590 Header | `s03.header-row*`, `s03.dfz-z10*`, `s03.dfz-z11*`, `s03.project-settings`, `s03.view-settings`, `s03.history`, `s03.build`, `s03.undo-menu`, `s03.dfz-z50-undo*` |
-| #1591 Script page | every other `s03.*` region (script, rows, visual cards, menus, footer, `s03.app-window`) |
+| #1590 Header | `s03.header-row*`, `s03.dfz-z10*`, `s03.project-settings`, `s03.view-settings`, `s03.history`, `s03.build`, `s03.undo-menu`, `s03.dfz-z50-undo*` |
+| #1591 Script page | `s03.dfz-z11*`, every other `s03.*` region (script, rows, visual cards, menus, footer, `s03.app-window`) |
 | #1592 Library | `s03.library`, `s03.dfz-z40*` to `s03.dfz-z43*` |
 | #1593 Stash and Extras | `s03.stash`, `s03.dfz-z44*`, `tl1107.*` |
 | #1594 Comments | `s03.comments`, `s03.dfz-z45*`, `s03.dfz-z58*` |
@@ -257,12 +257,36 @@ Whoever locks a region ticks its polish items in the same PR.
 
 ## Running it
 
-CI runs the `Design fidelity` jobs on every full validation: six shards (each
-viewport split three ways by render group), each with its summary in the run
-and a `design-fidelity-<viewport>-<shard>` artifact holding the contact sheets,
-every image and `report.json`. The `r30 versus r36` job uploads
-`design-fidelity-r30-r36`. The `C0 sheet` job combines the shards into the
-`c0-sheet` artifact: open its `index.html`.
+CI's **Validate** workflow produces different downloads depending on the event:
+
+- **Pull request:** when the PR takes the full route and selects the design
+  area (see `scripts/ci-areas.mjs`), the six `Design fidelity` jobs run: each
+  viewport (1280x800 and 1024x768) is split three ways by render group.
+  Open the PR's Validate run and its Artifacts list for
+  `design-fidelity-<viewport>-<shard>` (shards 1–3, retained for 30 days).
+  Each contains the contact sheets, images and `report.json` for that shard,
+  with a summary in the run. Docs-only PRs and PRs that do not select design
+  do not produce these artifacts. The `Design fidelity (r30 versus r36)` and
+  `Design fidelity (C0 sheet)` jobs are skipped on all PR runs, even when
+  the six fidelity shards run.
+- **After merge:** pushes to `main` run the full suite with all areas selected.
+  In the repository's [Actions / Validate](https://github.com/mbelinkie/vera-script-to-timeline/actions/workflows/validate.yml)
+  runs, open the completed push run for the relevant `main` commit.
+  In its Artifacts list, download `design-fidelity-r30-r36` (30 days) for
+  the revision comparison and `c0-sheet` (90 days) for the combined C0
+  sheet. Extract the entire C0 download and open its `index.html`.
+  If the exact merge's pending run was superseded, use a later completed
+  main run with the artifacts if that later snapshot is acceptable; check
+  its commit. Failed or expired runs may not have the needed evidence.
+- **Before merge, if needed:** a contributor with permission to dispatch
+  workflows can open Actions → Validate → Run workflow, select the PR's
+  branch (with this workflow version), and run it manually.
+  The manual event (`workflow_dispatch`) has no inputs and runs the full
+  suite with every area selected, not just these reports. Both report jobs
+  are eligible and the same artifact names appear on that manual run when
+  produced. Manual runs also enforce DF-80 timing budgets that PR and main
+  push runs only report. Prefer the main push run unless pre-merge reports
+  are needed.
 
 Locally, install Inter first (macOS: open `fonts/Inter.ttc`; Linux: copy it to
 `~/.local/share/fonts`, copy `fonts/no-hinting.conf` to

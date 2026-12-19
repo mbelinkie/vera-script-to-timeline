@@ -38,8 +38,31 @@ export function currentProject() { return savedProject; }
 export function currentEdits() { return edits.state(); }
 
 function regionReceipt(project) {
-  return { ...project, pictures, requestHeaders, actorId, membershipVersion,
-    appearanceSettings, countdownSettings, sortTrial, commentAccount, openComment };
+  const receipt = { ...project, pictures, requestHeaders, actorId, membershipVersion,
+    appearanceSettings, countdownSettings, sortTrial, commentAccount, openComment,
+    refreshPresenceAccess(fresh) {
+      // Only the guarded, same-actor presence refresh reaches this callback.
+      // Keep later region receipts current without renewing other capabilities.
+      const context = receipt.headerContext;
+      const changed = context.role !== fresh.role;
+      const headers = { ...receipt.requestHeaders, "X-VERA-CSRF": fresh.csrfToken };
+      if ((context.role === "producer") !== (fresh.role === "producer")) {
+        appearanceSettings?.dispose();
+        countdownSettings?.dispose();
+        const options = { projectId: fresh.projectId, headers, role: fresh.role };
+        appearanceSettings = createAppearanceSettings(options);
+        countdownSettings = createCountdownSettings(options);
+      }
+      membershipVersion = fresh.membershipVersion;
+      requestHeaders = headers;
+      Object.assign(receipt, { membershipVersion, requestHeaders, appearanceSettings, countdownSettings });
+      if (changed) {
+        context.role = fresh.role;
+        // This lightweight refresh does not read the producer roster.
+        context.memberCount = null;
+      }
+    } };
+  return receipt;
 }
 
 async function remount(scriptDocument, restore) {
