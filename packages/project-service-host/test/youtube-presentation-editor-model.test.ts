@@ -18,7 +18,7 @@ import { anchorAt, anchorIndex, drawHighlight, highlightGeometry, reviseHighligh
   highlightTiming, reviseHighlightTiming } from "../browser/next/youtube-highlight-editor-model.js";
 import { addCameraFrame, cameraLayout, changeCameraCrop, changeCameraEdge, changeCameraTransition, deleteCameraFrame } from "../browser/next/youtube-camera-editor-model.js";
 import { evaluateYouTubeCamera } from "@vera/contracts/youtube-presentation-evaluator";
-import { layoutLane, validateTimeline } from "../browser/next/youtube-timeline-model.js";
+import { layoutLane, validateTimeline, wordAction, wordSeek } from "../browser/next/youtube-timeline-model.js";
 import { projectYouTubePresentation, verifiedCapture, type PresentationEvidence } from "../src/youtube-presentation-projection.js";
 import { handleResearchMedia } from "../src/research-media-authoring.js";
 import type { AuthoringResearchAccess } from "../src/authoring.js";
@@ -59,12 +59,12 @@ function state(): YouTubePresentationV2 {
         { id: researchId(990007), x: 100, y: 200, width: 80, height: 90 }] }],
   };
 }
-function fixture() {
+function fixture(selectedRange = { startFrame: 24, endFrame: 60 }) {
   const doc = researchStashFixture().doc;
   const row = createResearchClipOccurrenceV2({
     rowId: researchId(990100), payloadId: researchId(990101), orderKey: "clip-990100", candidate: researchCandidate(),
     frameBinding: { clipId: researchId(710001), clipVersion: 3, mediaReferenceId: researchId(710008),
-      loggedStartFrame: 0, loggedEndFrame: 96 }, selectedRange: { startFrame: 24, endFrame: 60 },
+      loggedStartFrame: 0, loggedEndFrame: 96 }, selectedRange,
   });
   row.payload.audioPolicy = "full";
   doc.activeDraft.blocks = [row];
@@ -550,18 +550,18 @@ describe("mounted presentation parent controller", () => {
     expect(controller.resize(717)).toBe(360);
   });
 
-  function editableSetup() {
-    const { head, row, card } = fixture();
+  function editableSetup(sourceEvidence = evidence, initial = state(), selectedRange?: { startFrame: number; endFrame: number }) {
+    const { head, row, card } = fixture(selectedRange);
     const raster = captureFixture(pins().capture);
-    row.payload.youtubePresentation = { ...state(), capture: raster.pin };
-    const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, raster)!;
+    row.payload.youtubePresentation = { ...initial, capture: raster.pin };
+    const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, sourceEvidence, undefined, raster)!;
     let fresh = projection, live = true, id = 991000;
     const commit = vi.fn((before: typeof projection, frames: YouTubePresentationV2["frames"], groups: YouTubePresentationV2["groups"], label: string): Promise<{ ok: true; projection: typeof projection } | { ok: false; message: string }> => {
       expect(before).toBe(fresh);
       expect(label).toBeTruthy();
       row.payload.youtubePresentation = { ...before.saved!, frames, groups };
       row.version++; head.revision++; head.document.rowEditRevision = (head.document.rowEditRevision ?? 0) + 1;
-      fresh = projectYouTubePresentation(head, card.rowId, card.payloadId, evidence, undefined, raster)!;
+      fresh = projectYouTubePresentation(head, card.rowId, card.payloadId, sourceEvidence, undefined, raster)!;
       return Promise.resolve({ ok: true as const, projection: fresh });
     });
     const intent = vi.fn();
@@ -723,6 +723,34 @@ describe("mounted presentation parent controller", () => {
     expect(controller.snapshot().selection).toBeNull();
   });
 
+  it("rejects a clipped first acoustic onset in both the projection and controller while saving the next word", async () => {
+    const clippedEvidence = { ...wordEvidence, words: wordEvidence.words.map((word, index) =>
+      index === 0 ? { ...word, startMs: 1900, endMs: 2100 } : word) };
+    const basis = presentationTimeBase(clippedEvidence, q(-2), { startFrame: 0, durationFrames: 96 });
+    const sourceEvidence: PresentationEvidence = { footage: { startSeconds: 0, endSeconds: 4 },
+      timing: { status: "word", sourceTrackRole: "english_only", sourceBasis: basis } };
+    const { controller, projection, commit, draw, start } = editableSetup(sourceEvidence,
+      { ...state(), frames: [], groups: [] }, { startFrame: 0, endFrame: 96 });
+    const first = anchor(0).ref.tokenId, next = anchor(1).ref.tokenId;
+    const model = validateTimeline(projection.timeline)!;
+    expect(model.words[0]).toMatchObject({ id: first, startSeconds: 0, onsetSeconds: -0.1 });
+    expect(wordSeek(model, first)).toBe(0);
+    expect(wordAction(model, first, "camera", true)).toBe(true);
+    expect(wordAction(model, first, "highlight", true)).toBe(false);
+    expect(wordAction(model, next, "highlight", true)).toBe(true);
+    const displayed = validateTimeline(controller.snapshot().timeline)!;
+    expect(wordAction(displayed, first, "highlight", true)).toBe(false);
+    expect(wordAction(displayed, next, "highlight", true)).toBe(true);
+    controller.timelineCallbacks.onAdd({ kind: "highlight", wordId: first });
+    expect(controller.snapshot().pending).toBeNull();
+    expect(commit).not.toHaveBeenCalled();
+    start(); draw();
+    expect(commit).toHaveBeenCalledTimes(1);
+    expect(commit.mock.lastCall?.[2]).toEqual([expect.objectContaining({ on: anchor(1) })]);
+    await vi.waitFor(() => expect(controller.snapshot().busy).toBe(false));
+    expect(controller.snapshot().timeline?.highlights).toEqual([expect.objectContaining({ startSeconds: 1 })]);
+    expect(controller.snapshot().locked).toBe(false);
+  });
   it("commits only the terminal draw, appends boxes to the acknowledged group, then removes one or all", async () => {
     const { controller, commit, projection, draw, start } = editableSetup();
     start();
