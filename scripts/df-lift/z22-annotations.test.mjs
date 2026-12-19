@@ -147,9 +147,9 @@ test("Viewer clip cutaway keeps both saved endpoints but omits only its opening 
   }
 });
 
-test("Viewer explicit sequential clips and non-clip cutaways keep both glyphs",()=>{
-  for (const [pictureKind,relation] of [["clip","sequential"],["image","cutaway"],["graphic","cutaway"]]) {
-    const {root,row,saved,prose} = fixture("","viewer",row=>cameraCutaway(row,pictureKind,relation));
+test("Explicit sequential clips and non-clip cutaways keep both glyphs in every role",()=>{
+  for (const role of ["viewer", "editor", "producer"]) for (const [pictureKind,relation] of [["clip","sequential"],["image","cutaway"],["graphic","cutaway"]]) {
+    const {root,row,saved,prose} = fixture("",role,row=>cameraCutaway(row,pictureKind,relation));
     const slot = row.primaryVisualSequence.slots[1];
     const mounted = mountAnnotations(root,saved,"1280x800");
     assert.deepEqual(root.querySelectorAll("[data-z22-cap]").map(node=>[node.dataset.z22Slot,node.dataset.z22Glyph]),
