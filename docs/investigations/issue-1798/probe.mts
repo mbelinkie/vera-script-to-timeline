@@ -120,7 +120,9 @@ async function capture(root: string, fixture: Fixture) {
           const start = performance.now();
           pdf = await page.pdf({ preferCSSPageSize: true, printBackground: true });
           printMilliseconds = Math.round(performance.now() - start);
-        } finally { await style.evaluate(node => node.remove()); }
+        } finally {
+          await style.evaluate(node => { node.parentNode?.removeChild(node); });
+        }
       },
     }));
   assert(pdf && pdf.length <= maxBytes, "PDF exceeds the prototype input limit");
