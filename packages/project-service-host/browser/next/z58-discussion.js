@@ -21,11 +21,19 @@ function byAttribute(element, name) {
 
 const HINT = "⌘↵ posts · Esc closes and keeps your draft";
 
-// A message is r36's message with its body (`cmMsgs`). Saved messages carry no
-// author name or time, so the line that shows them in r36 is left out.
+// A message is r36's message with its body (`cmMsgs`) and only the display
+// labels supplied by the saved message. Omit the metadata row when absent.
 function message(document, viewport, entry) {
   const template = entry.system ? system : person;
   const root = template.instantiate(document, viewport, {}, {shallow: true});
+  if (!entry.system && (entry.authorLabel || entry.timeLabel)) {
+    const meta = template.instantiate(document, viewport, {}, {path: "0.0", shallow: true});
+    if (entry.authorLabel) meta.append(template.instantiate(document, viewport,
+      {"0.0.0.0.0:text": entry.authorLabel}, {path: "0.0.0"}));
+    if (entry.timeLabel) meta.append(template.instantiate(document, viewport,
+      {"0.0.1.0.0:text": entry.timeLabel}, {path: "0.0.1"}));
+    root.append(meta);
+  }
   root.append(template.instantiate(document, viewport, {"0.1.0.0.0:text": entry.body}, {path: "0.1"}));
   return root;
 }
