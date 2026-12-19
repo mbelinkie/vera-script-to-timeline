@@ -258,6 +258,13 @@ test("shard planning preserves empty and routed groups and selects hosts from ac
   assert.deepEqual(appHostsForWork(all), { classic: true, next: true });
   assert.deepEqual(appHostsForWork(all, true), { classic: false, next: false });
   assert.deepEqual(appHostsForWork(plan({ shard: { index: 6, count: 6 } })), { classic: false, next: false });
+
+  const aligned = { id: "aligned", state: "classic", alignPageY: true, design: { selector: "#card" },
+    app: { state: "home", selector: "#card" }, viewports: [wide] };
+  const [withAlignment] = planRenderWork(states, [aligned, ...regions], book, { onlyViewports: [wide] });
+  assert.deepEqual(withAlignment.groups.slice(0, -1), all[0].groups);
+  assert.deepEqual(withAlignment.groups.at(-1).regions, [aligned]);
+  assert.equal(withAlignment.groups.at(-1).routed, true);
 });
 
 test("the actual Z10, Z20 and Z21 gate fixtures resolve under the producer seed", async () => {
