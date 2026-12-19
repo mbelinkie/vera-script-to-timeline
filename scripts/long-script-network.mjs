@@ -164,7 +164,10 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
           await route.fulfill({ status: 503, contentType: "application/json", body });
         } else {
           const before = performance.now();
-          const response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
+          // Playwright's Node relay omits Fetch Metadata. Preserve the real
+          // same-origin browser request just as the existing z50 seed does.
+          const headers = { ...await request.allHeaders(), "sec-fetch-site": "same-origin" };
+          const response = await route.fetch({ headers, maxRedirects: 0, maxRetries: 0 });
           const bytes = await response.body();
           record.serviceMs = performance.now() - before;
           const serverTiming = response.headers()["x-vera-benchmark-handler-ms"];
@@ -184,6 +187,7 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
         }
       } catch (error) {
         errors.push(error.message);
+        console.error(JSON.stringify({ size, rtt, mode, kind, error: error.message }));
         await route.abort().catch(() => {});
       }
     });
@@ -303,6 +307,19 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
     assert.equal(await prose.textContent(), reloadText);
     if (mode !== "conflict") assert.equal(reloadHead.revision, saved.revision);
     return result;
+  } catch (error) {
+    // Report the first real refusal or state divergence, not only a timeout.
+    const state = await page.evaluate(id => {
+      const state = globalThis.networkEdits?.();
+      return state && { save: state.save, revision: state.revision, message: state.message,
+        rows: state.document.activeDraft.blocks.length,
+        text: state.document.activeDraft.blocks.find(b => b.id === id)?.text,
+        visible: document.querySelector(`[data-prose="${id}"]`)?.textContent,
+        inputs: globalThis.networkInputs };
+    }, row.id).catch(() => null);
+    console.error(JSON.stringify({ size, rtt, mode, state, errors,
+      requests: requests.map(({ kind, status, command, expectedRevision, revision }) => ({ kind, status, command, expectedRevision, revision })) }));
+    throw error;
   } finally {
     await page.close();
   }
