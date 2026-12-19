@@ -16,13 +16,17 @@ declare global {
   }
 }
 
-async function mount(page: Page, size: "full" | "bounded" | "short" = "full", trim?: { start: number; end: number; extendFirst?: boolean }) {
+async function mount(page: Page, size: "full" | "bounded" | "short" = "full", trim?: { start: number; end: number; extendFirst?: boolean },
+  options: { cropWidth?: number; outputRaster?: { width: number; height: number }; captureWidth?: number; captureHeight?: number } = {}) {
   const { head, row, card } = fixture();
-  const raster = captureFixture();
+  const raster = captureFixture(options.captureWidth, options.captureHeight);
   const initial = state();
   if (size === "bounded") {
     initial.frames = [{ ...initial.frames[0]!, crop: { x: 0, y: 0, width: 1280 } }];
     initial.groups = [];
+  }
+  if (options.cropWidth !== undefined && initial.frames[0]) {
+    initial.frames[0] = { ...initial.frames[0], crop: { x: 0, y: 0, width: options.cropWidth } };
   }
   if (trim) {
     row.visualOnlyTiming.selectedSourceRange = { startFrame: trim.start, durationFrames: trim.end - trim.start };
@@ -32,7 +36,10 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full", tr
   const fullEvidence: PresentationEvidence = trim ? trimmedEvidence(trim.start, trim.end) : size === "short" ? evidence : { ...evidence, timing: {
     status: "word", sourceTrackRole: "english_only", sourceBasis: full,
   } };
-  const project = () => projectYouTubePresentation(head, card.rowId, card.payloadId, fullEvidence, undefined, raster)!;
+  const project = () => {
+    const projection = projectYouTubePresentation(head, card.rowId, card.payloadId, fullEvidence, undefined, raster)!;
+    return options.outputRaster ? { ...projection, outputRaster: options.outputRaster } : projection;
+  };
   const calls: Parameters<Commit>[] = [];
   const assets = new Map<string, string>();
   const base = "/packages/project-service-host/browser/next/";
@@ -79,6 +86,50 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full", tr
   }, project());
   return { calls, row };
 }
+
+it("warns for the selected 160-unit crop and ignores source-canvas zoom and pan", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const { calls, row } = await mount(page, "full", undefined, { cropWidth: 160,
+      captureWidth: 1920, captureHeight: 4320, outputRaster: { width: 1920, height: 1080 } });
+    const frame = row.payload.youtubePresentation!.frames[0]!;
+    await page.getByLabel("Camera lane", { exact: true }).locator(`[data-item-id="${frame.id}"]`).click();
+    const warning = page.getByLabel("Crop softness warning");
+    await expect.poll(() => warning.isVisible()).toBe(true);
+    expect(await warning.textContent()).toContain("This crop may look soft at 1920 × 1080 output.");
+    expect(await warning.textContent()).toContain("240 × 135 pixels for this frame.");
+    const initialWarning = await warning.textContent();
+
+    const image = page.locator(".yt-viewport__image");
+    const beforeZoom = await image.getAttribute("style");
+    await page.getByRole("button", { name: "Zoom in" }).click();
+    await expect.poll(() => image.getAttribute("style")).not.toBe(beforeZoom);
+    const afterZoom = await image.getAttribute("style");
+    const canvas = page.getByLabel("YouTube source page");
+    const bounds = (await canvas.boundingBox())!;
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    await page.mouse.down({ button: "middle" });
+    await page.mouse.move(bounds.x + bounds.width / 2 - 40, bounds.y + bounds.height / 2 - 20, { steps: 3 });
+    await page.mouse.up({ button: "middle" });
+    await expect.poll(() => image.getAttribute("style")).not.toBe(afterZoom);
+    expect(await warning.textContent()).toBe(initialWarning);
+    expect(calls).toHaveLength(0);
+  } finally { await browser.close(); }
+}, 15_000);
+
+it("clears the warning at a crop with one source pixel per output pixel", async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const { row } = await mount(page, "bounded", undefined, { captureWidth: 1920, captureHeight: 4320,
+      outputRaster: { width: 1920, height: 1080 } });
+    const frame = row.payload.youtubePresentation!.frames[0]!;
+    await page.getByLabel("Camera lane", { exact: true }).locator(`[data-item-id="${frame.id}"]`).click();
+    const warning = page.getByLabel("Crop softness warning");
+    expect(await warning.textContent()).toBe("");
+  } finally { await browser.close(); }
+}, 15_000);
 
 for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
   it(`mounts hold and directed transition edits at ${viewport.width}×${viewport.height}`, async () => {

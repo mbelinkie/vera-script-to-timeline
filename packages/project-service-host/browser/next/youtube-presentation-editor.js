@@ -2,7 +2,7 @@ import { mountYouTubeViewport } from "./youtube-viewport.js";
 import { mountYoutubeTimeline } from "./youtube-timeline.js";
 import { overlaps, validateTimeline, wordAction } from "./youtube-timeline-model.js";
 import { appliedInspectorWidth, preferredInspectorWidth, selectionFromViewport,
-  selectionFromTimeline, viewportSelection, reconcileSelection } from "./youtube-presentation-model.js";
+  selectionFromTimeline, viewportSelection, reconcileSelection, cropResolution } from "./youtube-presentation-model.js";
 
 import { anchorAt, anchorIndex, drawHighlight, highlightGeometry, reviseHighlightBox, removeHighlight, highlightTiming, reviseHighlightTiming } from "./youtube-highlight-editor-model.js";
 import { fadeSeconds } from "./youtube-highlight-timing.js";
@@ -98,13 +98,17 @@ export function createPresentationEditorController({ projection, current, publis
       const hold = holds.find(h => h.id === selection.id);
       selectedLabel = { ...selectedLabel, status: hold.status };
     }
+    const liveRect = imageSrc && (selection?.kind === "camera" && item ? cropRect(item.crop) : projection.staticPreview ? cropRect(projection.staticPreview.crop) : null);
+    const sourceResolution = cropResolution(liveRect, projection.pageWidth, projection.pageHeight,
+      projection.capture, projection.outputRaster);
     return {
       selection, item, pending, transition, edgeControls, preferredWidth: width, busy: !!transaction, locked, message,
+      cropResolution: sourceResolution,
       canUndo: editable() && historyAvailable("undo"), canRedo: editable() && historyAvailable("redo"),
       selectedLabel,
       viewport: { pageWidth: projection.pageWidth, pageHeight: projection.pageHeight, imageSrc,
         sourceId: imageSrc ? saved.capture.rasterDigest : undefined, frames, highlights, draftRect: draft,
-        ...viewportSelection(selection, saved), liveRect: imageSrc && (selection?.kind === "camera" && item ? cropRect(item.crop) : projection.staticPreview ? cropRect(projection.staticPreview.crop) : null),
+        ...viewportSelection(selection, saved), liveRect,
         editable: editable(), mode: pending?.kind === "highlight" && commit ? "draw" : "select" },
       timeline: timeline ? { ...timelineWithEdges(), holds, pairs: layout?.pairs, sourceTimeSeconds: null, playing: false, clockAvailable: false,
         editable: editable(), selected: selection?.kind === "transition" ? selection : selection && { kind: selection.kind, id: selection.id } } : null,
@@ -351,6 +355,9 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
   const previewStatus = make("p", "yt-editor__preview-status", preview, "Capture unavailable");
   previewStatus.setAttribute("role", "status");
   make("p", "yt-editor__hint", inspector, "Static camera preview · playback not available");
+  const cropWarning = make("p", "yt-editor__crop-warning", inspector);
+  cropWarning.setAttribute("role", "status");
+  cropWarning.setAttribute("aria-label", "Crop softness warning");
   const saveStatus = make("p", "yt-editor__hint", inspector);
   saveStatus.setAttribute("role", "status");
   const details = make("section", "yt-editor__details", inspector);
@@ -386,6 +393,11 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       shot.style.top = -100 * crop.y / crop.height + "%";
       shot.hidden = false; previewStatus.hidden = true;
     }
+    const quality = state.cropResolution;
+    const warningText = quality?.warning
+      ? `This crop may look soft at ${Math.round(quality.outputWidth)} × ${Math.round(quality.outputHeight)} output. The capture provides ${Math.round(quality.sourceWidth)} × ${Math.round(quality.sourceHeight)} pixels for this frame.`
+      : "";
+    if (cropWarning.textContent !== warningText) cropWarning.textContent = warningText;
     const focusedKey = details.contains(doc.activeElement) ? doc.activeElement.dataset.action : null;
     const inspectorTop = inspector.scrollTop;
     details.replaceChildren();
