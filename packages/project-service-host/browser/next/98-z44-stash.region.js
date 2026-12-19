@@ -1,3 +1,5 @@
+import * as header from "./z40-library-header.generated.js";
+import { renderSidePanelHeader } from "./z40-library-controls.js";
 import { sidebarPanel } from "./z11-row2-data.js";
 import { renderZ44Shell, z44Template } from "./z44-stash.js";
 
@@ -16,12 +18,16 @@ export default {
   mount(ctx) {
     const template = selected(ctx);
     if (!template) return;
-    let root;
-    ctx.defer(() => root?.remove());
+    let title, root;
+    ctx.defer(() => { title?.remove(); root?.remove(); });
     const render = () => {
       const next = renderZ44Shell(ctx.document, ctx.viewport(), ctx.savedProject, template, Boolean(ctx.edits?.writable));
+      const nextTitle = renderSidePanelHeader(ctx.document, ctx.viewport(), header, "Stash");
+      nextTitle.querySelectorAll("button")[0].setAttribute("data-z40-unwired", "");
+      ctx.requireSlot("sidePanel").append(nextTitle, next);
+      title?.remove();
       root?.remove();
-      ctx.requireSlot("sidePanel").append(next);
+      title = nextTitle;
       root = next;
     };
     render();

@@ -95,7 +95,7 @@ test("Z40 binds the design's chrome; unwired controls are marked, never disabled
     assert.equal(title.attrs["data-df-variant"], viewport);
     assert.match(content(title), /Library/);
     assert.equal(title.querySelector("button").attrs["aria-label"], "Close the sidebar. Drafts are kept.");
-    assert.equal(title.querySelector("button").attrs["data-z40-unwired"], "");
+    assert.equal(title.querySelector("button").attrs["data-z40-unwired"], undefined);
     assert.equal(title.querySelector("button").attrs.disabled, undefined);
     for (const [template, label] of [[quotes, "Quotes"], [footage, "Project footage"]]) {
       const list = renderLibraryList(document, viewport, template, label);
@@ -103,6 +103,18 @@ test("Z40 binds the design's chrome; unwired controls are marked, never disabled
       assert.equal(list.children.length, 0);
     }
   }
+});
+
+test("the two truthful header lifts share one binding factory and identical normalized artifacts", () => {
+  const read = name => readFileSync(new URL("../../packages/project-service-host/browser/next/" + name, import.meta.url), "utf8");
+  for (const ext of ["js", "css"]) {
+    const normalized = name => read(name + ".generated." + ext).replaceAll(name, "side-panel-header");
+    assert.equal(normalized("z40-library-header"), normalized("z45-comments-header"));
+  }
+  assert.match(read("z40-library-controls.js"), /return renderSidePanelHeader\(document, viewport, template, "Library"\)/);
+  assert.match(read("z40-library.js"), /renderLibraryHeader\(ctx.document, viewport, header\)/);
+  assert.match(read("z45-comments.js"), /renderSidePanelHeader\(document, viewport, header, "Comments"\)/);
+  assert.match(read("98-z44-stash.region.js"), /renderSidePanelHeader\(ctx.document, ctx.viewport\(\), header, "Stash"\)/);
 });
 
 test("Z40 binds the chosen kind's tree and the filters' search, sort and usage", () => {
@@ -136,6 +148,7 @@ test("Z40 preserves list mounts and foreign panel children across both breakpoin
   const futureCard = element("article");
   quote.append(futureCard);
   assert.equal(panel.querySelectorAll("[data-cmt-side-close]").length, 1);
+  assert.equal(panel.querySelector("[data-cmt-side-close]").attrs["data-z40-unwired"], "");
   // A close inside a future list belongs to that list, not to the panel owner.
   futureCard.setAttribute("data-cmt-side-close", "1");
   const resize = size => {

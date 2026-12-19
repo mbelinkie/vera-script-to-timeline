@@ -197,6 +197,7 @@ export function mountLibrary(ctx) {
       title = undefined;
     } else {
       const nextTitle = renderLibraryHeader(ctx.document, viewport, header);
+      nextTitle.querySelector("button").setAttribute("data-z40-unwired", "");
       if (title) title.replaceWith(nextTitle);
       else panel.insertBefore(nextTitle, interior.parentNode === panel ? interior : null);
       title = nextTitle;
