@@ -1,3 +1,4 @@
+import { URL } from "node:url";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -350,7 +351,12 @@ test("live hit testing and materialization map edited word and shifted neighbors
     checkHit(prose,node,offset+2,undefined,{y:15});
     assert.equal(locateWord(prose,"1"),null);
     const undo = [];
-    const selection = {isCollapsed:true,anchorNode:node,anchorOffset:offset+2,
+    const selection = {rangeCount:1,anchorNode:node,anchorOffset:offset+2,
+      get isCollapsed() { throw Error("Selection.isCollapsed synchronously lays out dirty prose"); },
+      getRangeAt(i) {
+        assert.equal(i,0);
+        return {collapsed:true,startContainer:this.anchorNode,startOffset:this.anchorOffset};
+      },
       collapse(n,at) { this.anchorNode=n; this.anchorOffset=at; }};
     dom.getSelection = () => selection;
     try {
@@ -391,5 +397,33 @@ test("ambiguous, empty, replaced and foreign live words fail closed", async () =
     corrupt(prose,leaf,node);
     assert.equal(wordElement(prose,"1",[]),null);
     checkHit(prose,node,0,undefined,{element:prose});
+  }
+});
+
+test("materializing and undoing a word never collapse an unrelated or noncollapsed selection", async () => {
+  const {wordElement} = await import("../../packages/project-service-host/browser/next/narration-region.js");
+  for (const kind of ["empty","foreign","expanded"]) {
+    const prose = liveFixture();
+    const {node,offset} = locateWord(prose,"1");
+    const foreign = dom.createTextNode("outside prose");
+    const selection = {
+      rangeCount:kind === "empty" ? 0 : 1,
+      get isCollapsed() { throw Error("Selection.isCollapsed synchronously lays out dirty prose"); },
+      getRangeAt(i) {
+        assert.equal(kind === "empty",false);
+        assert.equal(i,0);
+        return {collapsed:kind !== "expanded",startContainer:kind === "foreign" ? foreign : node,startOffset:offset};
+      },
+      collapse() { assert.fail("must not move unrelated or expanded selection"); },
+    };
+    dom.getSelection = () => selection;
+    try {
+      const undo = [];
+      const shown = prose.textContent;
+      assert.equal(wordElement(prose,"1",undo).textContent,"there");
+      while (undo.length) undo.pop()();
+      assert.equal(prose.textContent,shown);
+      assert.equal(locateWord(prose,"1").node,node);
+    } finally { delete dom.getSelection; }
   }
 });

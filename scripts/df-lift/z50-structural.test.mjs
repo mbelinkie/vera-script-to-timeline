@@ -11,7 +11,7 @@ const doc = (...blocks) => ({ projectId, activeDraft: { blocks } });
 const texts = document => document.activeDraft.blocks.map(block => block.type === "section" ? "§" : block.text);
 
 // A fake Authoring host for the structural commands the writer sends.
-function host({ refuseJoin = false } = {}) {
+function host({ refuseJoin = false, beforeReceipt } = {}) {
   const calls = [];
   let revision = 4;
   const ok = document => ({ ok: true, status: 200, json: async () => ({ ok: true, document }) });
@@ -19,8 +19,11 @@ function host({ refuseJoin = false } = {}) {
     const body = JSON.parse(init.body);
     calls.push({ path, method: init.method, body });
     if (path !== "/authoring/command") {
-      revision += 1;
-      return { ok: true, status: 200, json: async () => ({ revision, digest: "sha256:" + String(revision).repeat(64).slice(0, 64) }) };
+      const savedRevision = ++revision;
+      return { ok: true, status: 200, json: async () => {
+        if (beforeReceipt) await beforeReceipt(savedRevision);
+        return { revision: savedRevision, digest: "sha256:" + String(savedRevision).repeat(64).slice(0, 64) };
+      } };
     }
     const { document, command } = body;
     const blocks = document.activeDraft.blocks.slice();
@@ -55,6 +58,7 @@ function writer(document, options) {
   const w = createScriptWriter({
     projectId, head: { document, revision: 4, digest: "sha256:" + "0".repeat(64) }, headers: {},
     request: fake.request, now: () => 1000, newId: (() => { let n = 0; return () => "id-" + ++n; })(),
+    onChange: options?.onChange,
   });
   return { w, fake };
 }
@@ -70,6 +74,65 @@ test("Tab splits at the caret's word into a new row below and focuses its start"
   assert.equal(undoTitle(w.read()), "Undo Split into new row (Cmd/Ctrl+Z)");
   await w.settled();
   assert.equal(w.read().save, "saved");
+});
+
+test("split and queued typing remain unsaved until both successful PUT bodies acknowledge", { timeout: 2000 }, async () => {
+  const first = Promise.withResolvers(), second = Promise.withResolvers();
+  const firstBody = Promise.withResolvers(), secondBody = Promise.withResolvers();
+  const changes = [];
+  const original = doc(row("r1", "The harbor light"), row("r2", "Next."));
+  const { w, fake } = writer(original, {
+    onChange: state => changes.push(state.save),
+    beforeReceipt: async revision => {
+      if (revision === 5) { firstBody.resolve(); await first.promise; }
+      if (revision === 6) { secondBody.resolve(); await second.promise; }
+    },
+  });
+  const puts = () => fake.calls.filter(call => call.method === "PUT").map(call => call.body);
+  let settled;
+  try {
+    const split = await w.structural("r1", { kind: "split", offset: 11 });
+    assert.equal(split.ok, true);
+    await firstBody.promise;
+    const splitDocument = w.read().document;
+    const { rowId } = split.focus;
+    assert.deepEqual(texts(splitDocument), ["The harbor", "light", "Next."]);
+    const typed = await w.edit(rowId, "light", "qlight", { typing: true });
+    assert.equal(typed.ok, true);
+    const typedDocument = w.read().document;
+    assert.deepEqual(texts(typedDocument), ["The harbor", "qlight", "Next."]);
+    assert.equal(puts().length, 1, "the second PUT cannot overlap the first receipt");
+    assert.deepEqual(puts()[0].document, splitDocument, "the first mutation stays immutable");
+    assert.equal(w.read().revision, 4);
+    assert.equal(w.read().save, "saving");
+    let acknowledged = false;
+    settled = w.settled().then(() => { acknowledged = true; });
+    first.resolve();
+    await secondBody.promise;
+    assert.equal(w.read().revision, 5);
+    assert.equal(w.read().save, "saving", "HTTP 200 headers do not acknowledge the typed document");
+    assert.equal(acknowledged, false);
+    assert.deepEqual(puts().map(body => body.expectedRevision), [4, 5]);
+    assert.notEqual(puts()[0].clientMutationId, puts()[1].clientMutationId);
+    assert.deepEqual(puts()[1].document, typedDocument);
+    assert.ok(!changes.includes("saved"), "no saved notification before the final receipt");
+    second.resolve();
+    await settled;
+    assert.equal(w.read().revision, 6);
+    assert.equal(w.read().digest, "sha256:" + "6".repeat(64));
+    assert.equal(w.read().save, "saved");
+    assert.equal(changes.at(-1), "saved");
+    await w.undo();
+    await w.settled();
+    assert.deepEqual(puts().at(-1).document, splitDocument);
+    await w.undo();
+    await w.settled();
+    assert.deepEqual(puts().at(-1).document, original);
+    assert.deepEqual(w.read().document, original);
+  } finally {
+    first.resolve(); second.resolve();
+    await settled;
+  }
 });
 
 test("Tab inside a word moves the whole word; Tab after the last word adds an empty row below", async () => {

@@ -2942,9 +2942,11 @@ describe("browser authoring over the local project service", () => {
         await page.unrouteAll({ behavior: "wait" });
       }
       await expect.poll(() => toggle.isEnabled()).toBe(true);
+      expect(await toggle.isChecked()).toBe(false);
       let releaseEnable: () => void = () => undefined;
       const heldEnable = new Promise<void>(resolve => { releaseEnable = resolve; });
       let enableRequested = false;
+      const disabledPanel = await panel.elementHandle();
       await page.route("**/authoring/youtube-presentation", async route => {
         enableRequested = true;
         await heldEnable;
@@ -2962,6 +2964,10 @@ describe("browser authoring over the local project service", () => {
         await page.unrouteAll({ behavior: "wait" });
       }
       await assertSaved(0, 1);
+      await expect.poll(() => disabledPanel.evaluate(node => node.isConnected)).toBe(false);
+      await disabledPanel.dispose();
+      await expect.poll(() => toggle.isEnabled()).toBe(true);
+      expect(await toggle.isChecked()).toBe(true);
       expect(await notice.isHidden()).toBe(true);
       await panel.getByRole("button", { name: "Reset to logged range" }).click();
       const head = await assertSaved(0, 8);
