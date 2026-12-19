@@ -332,19 +332,30 @@ export async function screenshotRegion(page, selector, { alignPhase = false } = 
     for (let parent = element; parent && parent !== document.documentElement; parent = parent.parentElement) {
       if (getComputedStyle(parent).position === "fixed") anchor = parent;
     }
-    const original = anchor.getAttribute("style");
+    const style = anchor.style;
+    const hadStyle = anchor.hasAttribute("style");
+    const restore = [];
+    const set = (name, value) => {
+      const original = style.getPropertyValue(name);
+      const priority = style.getPropertyPriority(name);
+      style.setProperty(name, value, "important");
+      restore.push(() => {
+        if (original) style.setProperty(name, original, priority);
+        else style.removeProperty(name);
+      });
+    };
     const computed = getComputedStyle(anchor);
     const { position } = computed;
     const top = position === "static" ? 0 : Number.parseFloat(computed.top);
     const bottom = position === "static" ? NaN : Number.parseFloat(computed.bottom);
-    if (position === "static") anchor.style.setProperty("position", "relative", "important");
+    if (position === "static") set("position", "relative");
     if (Number.isFinite(top) || !Number.isFinite(bottom)) {
-      anchor.style.setProperty("top", `${(top || 0) + dy}px`, "important");
+      set("top", `${(top || 0) + dy}px`);
     }
-    if (Number.isFinite(bottom)) anchor.style.setProperty("bottom", `${bottom - dy}px`, "important");
+    if (Number.isFinite(bottom)) set("bottom", `${bottom - dy}px`);
     return () => {
-      if (original === null) anchor.removeAttribute("style");
-      else anchor.setAttribute("style", original);
+      for (const reset of restore) reset();
+      if (!hadStyle && style.length === 0) anchor.removeAttribute("style");
     };
   }, offset);
   try {
@@ -595,6 +606,7 @@ export async function captureState(page, screenSelector, regions) {
         needsAlignment ? regionSettled.bytes : await screenshotRegion(page, selector);
       captures.set(region.id, {
         base: { stable: regionSettled.stable, bytes, png: wholeScreen ? screen.png : crop ?? PNG.sync.read(bytes), structure: await collectStructure(page, selector) },
+        aligned: Boolean(needsAlignment),
         routes: [],
       });
     } catch (error) {
@@ -744,6 +756,19 @@ export function decideSelfRender({ firstSecond, thirdFirst = null, thirdSecond =
     matched: matchesFirst ? "first" : matchesSecond ? "second" : null,
     keep: matchesFirst ? [0, 2] : matchesSecond ? [1, 2] : [0, 1],
   };
+}
+
+export function compareStateRasters(first, second) {
+  const screen = compareRgba(first.screen.png, second.screen.png);
+  if (!screen.pixelIdentical) return screen;
+  for (const [id, left] of first.captures) {
+    const right = second.captures.get(id);
+    if (!left.aligned && !right?.aligned) continue;
+    if (!left.base || !right?.base) continue; // Region capture failures are reported separately.
+    const region = compareRgba(left.base.png, right.base.png);
+    if (!region.pixelIdentical) return { ...region, region: id };
+  }
+  return screen;
 }
 
 /** #122 evidence images: a 50/50 overlay and a magenta difference mask. */
@@ -1145,14 +1170,14 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     // DFZ G (#1201): the two renders of a state differ, so render a third time and keep the matching pair.
     let retry = null;
     if (group.state && !group.routed && !reachError && renders.length === 2) {
-      const firstSecond = compareRgba(renders[0].screen.png, renders[1].screen.png);
+      const firstSecond = compareStateRasters(renders[0], renders[1]);
       if (decideSelfRender({ firstSecond }).needsRetry) {
         await renderOnce();
         if (!reachError) {
-          const thirdFirst = compareRgba(renders[2].screen.png, renders[0].screen.png);
-          const thirdSecond = compareRgba(renders[2].screen.png, renders[1].screen.png);
+          const thirdFirst = compareStateRasters(renders[2], renders[0]);
+          const thirdSecond = compareStateRasters(renders[2], renders[1]);
           const decision = decideSelfRender({ firstSecond, thirdFirst, thirdSecond });
-          const count = (pixels) => (pixels.geometryMatch ? pixels.changedPixels : "size differs");
+          const count = (pixels) => `${pixels.geometryMatch ? pixels.changedPixels : "size differs"}${pixels.region ? ` (${pixels.region})` : ""}`;
           retry = { state: group.state.id, viewport: viewportName, firstVsSecond: count(firstSecond),
             thirdVsFirst: count(thirdFirst), thirdVsSecond: count(thirdSecond), matched: decision.matched, pass: decision.pass };
           process.stdout.write(`${viewportName} state ${group.state.id}: RETRY first vs second ${retry.firstVsSecond} px; third vs first ${retry.thirdVsFirst} px, vs second ${retry.thirdVsSecond} px: ${decision.pass ? `third render matched the ${decision.matched}` : "no match, failing"}\n`);
