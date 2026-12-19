@@ -4,13 +4,13 @@
 
 The controlled capture runs completed on Chromium 156.0.8078.79 using the public YouTube watch fixture and the same 640 × 1440 CSS layout. The existing watch profile overrides the generic 1920 × 1080 profile to DPR 3, so its PNG is 1920 × 4320. The doubled run used DPR 6 and produced 3840 × 8640. The PDF run printed the same prepared fixture at CSS page geometry (480 × 1080 pt, equivalent to 640 × 1440 CSS px).
 
-| Output | Dimensions / pages | File size | Capture wall time | Browser process-tree peak RSS |
+| Output | Dimensions / pages | File size | Capture wall time | Test worker process-tree peak RSS |
 | --- | --- | ---: | ---: | ---: |
 | PNG, DPR 3 | 1920 × 4320 | 77,360 B | 5,412 ms | 879 MiB |
 | PNG, DPR 6 | 3840 × 8640 | 193,011 B | 9,431 ms | 1,260 MiB |
 | Vector PDF | 1 page, 480 × 1080 pt | 68,666 B | 4,906 ms total, including a 39 ms full-page PDF call | 889 MiB |
 
-The sampled sum of Chromium and descendant process RSS can double-count shared pages. The production worker measures its 512 MiB limit differently. PNG capture time includes the profile's three-second settling interval. The PDF call times start after page preparation. The PDF wall time includes the guarded harness's incidental baseline PNG capture.
+The sampled sum includes the test worker, Chromium, and their child processes. It can double-count shared pages. The production worker measures its 512 MiB limit differently. PNG capture time includes the profile's three-second settling interval. The PDF call time starts after page preparation. The PDF wall time includes the guarded harness's incidental baseline PNG capture.
 
 ## Layout, assets, and text
 
@@ -20,7 +20,7 @@ The PDF preserves selectable text and embeds raster media assets. `pdffonts` fou
 
 At the sampled `H` edge in “Hello.”, the transition spanned 6 pixels for DPR 3, 3 pixels for DPR 6, and 1 pixel for the full-page PDF render. The measurement used the green channel from 10% to 90% of the 216-level background at output y=126. The half-intensity edge was at x=696, x=696, and x=695, respectively. This single edge measures local antialiasing after 8× and 4× enlargement of the native PNG crops.
 
-The median time to produce the 1920 × 1080 text crop from the saved capture was 234 ms for DPR 3 (448, 234, 225 ms), 468 ms for DPR 6 (806, 468, 416 ms), and 177 ms for PDF (177, 197, 176 ms). The timings include decoding and file output, using Pillow Lanczos resize for PNG and Poppler for PDF. These short runs shared the cloud machine with other tests.
+The median time to produce the 1920 × 1080 text crop from the saved capture was 234 ms for DPR 3 (448, 234, 225 ms), 468 ms for DPR 6 (806, 468, 416 ms), and 177 ms for PDF (177, 197, 176 ms). The timings include decoding and file output, using Pillow Lanczos resize for PNG and Poppler for PDF. Fresh render processes reported peak RSS of 54.4 MiB, 150.9 MiB, and 14.9 MiB respectively. These short runs shared the cloud machine with other tests.
 
 ## Editor warning
 
