@@ -314,13 +314,13 @@ function wholePixelClip(box) {
   return { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) };
 }
 
-export async function screenshotRegion(page, selector, { alignPhase = false } = {}) {
+export async function screenshotRegion(page, selector, { alignPageY = false } = {}) {
   const options = { animations: "disabled", caret: "hide", scale: "css" };
   if (!selector) return page.screenshot(options);
   const box = await regionBox(page, selector);
   const offset = Math.round(box.y) - box.y;
   const capture = (bounds) => page.screenshot({ ...options, clip: wholePixelClip(bounds), fullPage: true });
-  if (!alignPhase || offset === 0) return capture(box);
+  if (!alignPageY || offset === 0) return capture(box);
 
   // Offset the page in layout space so Chromium rasterizes the text at the
   // same vertical phase on both sides. Rounding the crop alone only moves the
@@ -386,10 +386,6 @@ function cropFromScreen(screenPng, screenClip, clip) {
 export async function settle(page, selector, options) {
   await page.evaluate(() => document.fonts.ready);
   if (!frozenDesigns.has(page)) await page.clock.runFor(SETTLE_CLOCK_MS);
-  return settlePixels(page, selector, options);
-}
-
-async function settlePixels(page, selector, options) {
   let previous = await screenshotRegion(page, selector, options);
   for (let attempt = 0; attempt < 40; attempt += 1) {
     await page.waitForTimeout(250);
@@ -468,7 +464,7 @@ async function ariaSnapshot(page, selector) {
 async function captureSide(page, region, side, viewport) {
   const selector = side === "design" ? region.design.selector ?? null : region.app.selector ?? null;
   await pauseClock(page);
-  const options = { alignPhase: true };
+  const options = { alignPageY: region.alignPageY === true };
   const settled = await settle(page, selector, options);
   const base = {
     stable: settled.stable,
@@ -589,24 +585,18 @@ export async function captureState(page, screenSelector, regions) {
   await pauseClock(page);
   const settled = await settle(page, screenSelector);
   const screen = { stable: settled.stable, bytes: settled.bytes, png: PNG.sync.read(settled.bytes), structure: null };
-  const screenClip = screenSelector ? wholePixelClip(await regionBox(page, screenSelector)) : null;
   const captures = new Map();
   for (const region of regions) {
     try {
       const selector = region.design.selector ?? null;
-      // Reuse the settled raster when it already has the region's required phase.
+      // Use the settled raster for the whole screen and its contained regions.
       // A second raster can decode a thumbnail differently (#1245).
-      const box = selector ? await regionBox(page, selector) : null;
-      const needsAlignment = box && box.y !== Math.round(box.y);
-      const wholeScreen = !needsAlignment && selector === screenSelector;
-      const crop = !needsAlignment && !wholeScreen && screenClip && box ?
-        cropFromScreen(screen.png, screenClip, wholePixelClip(box)) : null;
-      const regionSettled = needsAlignment ? await settlePixels(page, selector, { alignPhase: true }) : settled;
-      const bytes = wholeScreen ? screen.bytes : crop ? PNG.sync.write(crop) :
-        needsAlignment ? regionSettled.bytes : await screenshotRegion(page, selector);
+      const wholeScreen = selector === screenSelector;
+      const crop = !wholeScreen && screenSelector && selector ? cropFromScreen(screen.png,
+        wholePixelClip(await regionBox(page, screenSelector)), wholePixelClip(await regionBox(page, selector))) : null;
+      const bytes = wholeScreen ? screen.bytes : crop ? PNG.sync.write(crop) : await screenshotRegion(page, selector);
       captures.set(region.id, {
-        base: { stable: regionSettled.stable, bytes, png: wholeScreen ? screen.png : crop ?? PNG.sync.read(bytes), structure: await collectStructure(page, selector) },
-        aligned: Boolean(needsAlignment),
+        base: { stable: settled.stable, bytes, png: wholeScreen ? screen.png : crop ?? PNG.sync.read(bytes), structure: await collectStructure(page, selector) },
         routes: [],
       });
     } catch (error) {
@@ -756,19 +746,6 @@ export function decideSelfRender({ firstSecond, thirdFirst = null, thirdSecond =
     matched: matchesFirst ? "first" : matchesSecond ? "second" : null,
     keep: matchesFirst ? [0, 2] : matchesSecond ? [1, 2] : [0, 1],
   };
-}
-
-export function compareStateRasters(first, second) {
-  const screen = compareRgba(first.screen.png, second.screen.png);
-  if (!screen.pixelIdentical) return screen;
-  for (const [id, left] of first.captures) {
-    const right = second.captures.get(id);
-    if (!left.aligned && !right?.aligned) continue;
-    if (!left.base || !right?.base) continue; // Region capture failures are reported separately.
-    const region = compareRgba(left.base.png, right.base.png);
-    if (!region.pixelIdentical) return { ...region, region: id };
-  }
-  return screen;
 }
 
 /** #122 evidence images: a 50/50 overlay and a magenta difference mask. */
@@ -1013,24 +990,28 @@ function errorLine(error) {
  */
 function renderGroups(viewportName, selectedStates, selectedRegions, book) {
   const groups = [];
+  const alignedRegions = [];
   for (const state of selectedStates.filter((candidate) => candidate.viewports.includes(viewportName))) {
     groups.push({
       key: state.id,
       state,
       side: designSideOf({ state: state.id }, book),
       screen: state.frame ?? null,
-      regions: selectedRegions.filter((region) => region.state === state.id && !region.routes?.length &&
+      regions: selectedRegions.filter((region) => region.state === state.id && !region.alignPageY && !region.routes?.length &&
         !region.design?.setup?.length && region.viewports.includes(viewportName)),
     });
   }
   for (const region of selectedRegions.filter((candidate) => candidate.viewports.includes(viewportName) &&
-    (!candidate.state || candidate.routes?.length || candidate.design?.setup?.length))) {
+    (!candidate.state || candidate.alignPageY || candidate.routes?.length || candidate.design?.setup?.length))) {
     const state = region.state ? book.states.find((candidate) => candidate.id === region.state) : null;
-    // With its own reveal the state's steps may be what draws the region, so wait for the state's screen.
-    const screen = (region.design.setup?.length ? state?.frame : region.design.selector) ?? null;
-    groups.push({ key: region.id, state, side: designSideOf(region, book), screen, regions: [region], routed: true });
+    // Wait for the state screen when setup or phase alignment needs its own capture.
+    const separateAlignment = state && region.alignPageY && !region.routes?.length && !region.design.setup?.length;
+    const screen = ((region.design.setup?.length || separateAlignment) ? state?.frame : region.design.selector) ?? null;
+    const group = { key: region.id, state, side: designSideOf(region, book), screen, regions: [region], routed: true };
+    // Append newly split captures to retain the existing groups' shard indices.
+    (separateAlignment ? alignedRegions : groups).push(group);
   }
-  return groups;
+  return [...groups, ...alignedRegions];
 }
 
 /** Preserve the per-viewport render group order, including empty state groups, for CI shards. */
@@ -1170,14 +1151,14 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     // DFZ G (#1201): the two renders of a state differ, so render a third time and keep the matching pair.
     let retry = null;
     if (group.state && !group.routed && !reachError && renders.length === 2) {
-      const firstSecond = compareStateRasters(renders[0], renders[1]);
+      const firstSecond = compareRgba(renders[0].screen.png, renders[1].screen.png);
       if (decideSelfRender({ firstSecond }).needsRetry) {
         await renderOnce();
         if (!reachError) {
-          const thirdFirst = compareStateRasters(renders[2], renders[0]);
-          const thirdSecond = compareStateRasters(renders[2], renders[1]);
+          const thirdFirst = compareRgba(renders[2].screen.png, renders[0].screen.png);
+          const thirdSecond = compareRgba(renders[2].screen.png, renders[1].screen.png);
           const decision = decideSelfRender({ firstSecond, thirdFirst, thirdSecond });
-          const count = (pixels) => `${pixels.geometryMatch ? pixels.changedPixels : "size differs"}${pixels.region ? ` (${pixels.region})` : ""}`;
+          const count = (pixels) => pixels.geometryMatch ? pixels.changedPixels : "size differs";
           retry = { state: group.state.id, viewport: viewportName, firstVsSecond: count(firstSecond),
             thirdVsFirst: count(thirdFirst), thirdVsSecond: count(thirdSecond), matched: decision.matched, pass: decision.pass };
           process.stdout.write(`${viewportName} state ${group.state.id}: RETRY first vs second ${retry.firstVsSecond} px; third vs first ${retry.thirdVsFirst} px, vs second ${retry.thirdVsSecond} px: ${decision.pass ? `third render matched the ${decision.matched}` : "no match, failing"}\n`);

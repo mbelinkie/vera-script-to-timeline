@@ -5,7 +5,7 @@ import test from "node:test";
 import { chromium } from "playwright";
 import { PNG } from "pngjs";
 
-import { compareStateRasters, decideSelfRender, LAUNCH_ARGS, screenshotRegion } from "./visual-fidelity-capture.mjs";
+import { decideSelfRender, LAUNCH_ARGS, screenshotRegion } from "./visual-fidelity-capture.mjs";
 import { compareRgba } from "./visual-fidelity.mjs";
 
 const same = { pixelIdentical: true, changedPixels: 0, geometryMatch: true };
@@ -25,7 +25,7 @@ test("capture aligns text rasterization while preserving differences within a re
         <div class="card"><div class="line">Harbor Lights: sample footage</div></div>
       `);
       const raw = await screenshotRegion(page, ".card");
-      const aligned = await screenshotRegion(page, ".card", { alignPhase: true });
+      const aligned = await screenshotRegion(page, ".card", { alignPageY: true });
       assert.deepEqual(await screenshotRegion(page, ".card"), raw, "capture restores the original rendering");
       return { raw: PNG.sync.read(raw), aligned: PNG.sync.read(aligned) };
     };
@@ -64,23 +64,6 @@ test("a third render that differs from both fails: still 0 px, no tolerance", ()
   assert.equal(outcome.pass, false);
   assert.equal(outcome.retried, true);
   assert.equal(outcome.matched, null);
-});
-
-test("the state retry requires matching normalized regions as well as matching screens", () => {
-  const pixel = (red) => ({ width: 1, height: 1, data: Buffer.from([red, 0, 0, 255]) });
-  const render = (regionRed) => ({
-    screen: { png: pixel(0) },
-    captures: new Map([["card", { aligned: true, base: { png: pixel(regionRed) } }]]),
-  });
-  const first = render(10);
-  const second = render(20);
-  const third = render(20);
-  const firstSecond = compareStateRasters(first, second);
-  assert.equal(firstSecond.region, "card");
-  assert.equal(decideSelfRender({ firstSecond }).needsRetry, true);
-  assert.deepEqual(decideSelfRender({ firstSecond,
-    thirdFirst: compareStateRasters(third, first), thirdSecond: compareStateRasters(third, second),
-  }).keep, [1, 2]);
 });
 
 test("a whole-screen region uses each independently settled screen, not an extra raster", async () => {

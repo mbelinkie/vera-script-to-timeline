@@ -3337,6 +3337,7 @@
     },
     {
       "id": "s03.dfz-z35-return.default",
+      "alignPageY": true,
       "kind": "region",
       "status": "locked",
       "authority": "s03-r36",
@@ -4351,6 +4352,7 @@
     },
     {
       "id": "s03.dfz-z31-k1.default",
+      "alignPageY": true,
       "kind": "region",
       "status": "pending",
       "authority": "s03-r36",
@@ -4396,6 +4398,7 @@
     },
     {
       "id": "s03.dfz-z31-k2.default",
+      "alignPageY": true,
       "kind": "region",
       "status": "pending",
       "authority": "s03-r36",
