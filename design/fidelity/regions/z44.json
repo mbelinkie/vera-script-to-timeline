@@ -152,8 +152,7 @@
             "target": {
               "selector": "[data-df-lift=\"z44-stash-populated\"] [data-z44-section-index=\"2\"]"
             },
-            "center": true,
-            "viewport": "1280x800"
+            "center": true
           },
           {
             "action": "hover",
