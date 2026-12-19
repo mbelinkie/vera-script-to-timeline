@@ -6,7 +6,7 @@
 // the accepted visible opening mark is not a blanket paragraph exception.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { loadFidelityInputs } from "../visual-fidelity.mjs";
+import { compareRgba, exceptionsFor, loadFidelityInputs } from "../visual-fidelity.mjs";
 
 const APPROVAL = "https://github.com/mbelinkie/vera-script-to-timeline/issues/1143#issuecomment-7573106879";
 const INERT = ["element count", "tag", "style.cursor"];
@@ -64,5 +64,30 @@ test("difference 2, the visible first ⟦1: only the close cap's glyph is masked
     assert.equal(exception.structure, undefined);
     assert.deepEqual(exception.pixels, { rectangles });
     for (const r of rectangles) assert.ok(r.x + r.width <= CAP.width && r.y + r.height <= CAP.height, "inside the cap");
+  }
+});
+
+test("cap approvals apply only to their own region and viewport, never to containing regions or crop size", () => {
+  const open = "s03.dfz-z22-open-cap.default";
+  const close = "s03.dfz-z22-close-cap.default";
+  const capOnly = { exceptions: z22.filter(exception => [open, close].includes(exception.region)) };
+  const empty = { rectangles: [], ignoreProperties: [], sizes: [], ids: [], limits: [] };
+  const image = width => ({ width, height: CAP.height, data: new Uint8Array(width * CAP.height * 4) });
+  for (const viewport of ["1280x800", "1024x768"]) {
+    const openRules = exceptionsFor(inputs.exceptions, open, viewport);
+    const closeRules = exceptionsFor(inputs.exceptions, close, viewport);
+    const maskId = `z22-close-cap-first-row-open-visible-${viewport.split("x")[0]}`;
+    assert.deepEqual(openRules, { ...empty, ignoreProperties: INERT, ids: ["z22-open-cap-inert-mark"] });
+    assert.deepEqual({ ...closeRules, ids: [...closeRules.ids].sort() }, {
+      ...empty, ignoreProperties: INERT, rectangles: byId[maskId].pixels.rectangles,
+      ids: [maskId, "z22-close-cap-inert-mark"].sort(),
+    });
+    for (const rules of [openRules, closeRules]) {
+      assert.equal(compareRgba(image(21), image(22), rules).geometryMatch, false, viewport);
+    }
+    for (const parent of ["s03.dfz-page-scroller.default", "s03.dfz-z20-row-frame.default",
+      "s03.dfz-z22-annotations.default", "s03.dfz-z22-annotations.text-small", "s03.dfz-z22-annotations.thumbs-off"]) {
+      assert.deepEqual(exceptionsFor(capOnly, parent, viewport), empty, `${parent} @ ${viewport}`);
+    }
   }
 });
