@@ -307,6 +307,24 @@ export async function withHeldHistorySave(editor, documentURL, trigger, inspect,
   if (failed) throw failed.reason;
 }
 
+// Deliberately separate the native press and release; locator.click can
+// retry a detached target and conceal the first-click regression.
+async function firstHistoryClick(page, locator) {
+  await locator.scrollIntoViewIfNeeded();
+  const target = await locator.elementHandle();
+  try {
+    const bounds = await target.boundingBox();
+    assert.ok(bounds, "native History target has a visible box");
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    await page.mouse.down();
+    await page.evaluate(() => new Promise(resolve => globalThis.requestAnimationFrame(resolve)));
+    assert.equal(await target.evaluate(el => el.isConnected), true, "first History press must survive until release");
+  } finally {
+    await page.mouse.up();
+    await target.dispose();
+  }
+}
+
 async function exerciseHistory({ next, page, origin, frame, viewport, evidence }) {
   const initial = disposableHistoryDocument();
   const { projectId: id, title } = initial;
@@ -382,9 +400,14 @@ async function exerciseHistory({ next, page, origin, frame, viewport, evidence }
     "acknowledged save and History refresh preserve typing focus and caret");
     assert.equal(await editor.evaluate(async () => (await import("/next/app.js")).currentProject().head.revision),
       original.revision, "the History refresh did not remount the script");
-    // Normal blur is still allowed to remount the script. Keep the same
-    // selected History float and verify the new owner, without navigation.
-    await prose.evaluate(el => el.blur());
+    // The very first native Compare click leaves acknowledged prose focus.
+    // It must act without a preparatory blur or another click.
+    await firstHistoryClick(editor, card.locator("[data-r32cp-compare]"));
+    await comparison.getByText("After: Original later", { exact: true }).waitFor();
+    assert.equal(await editor.evaluate(async () => (await import("/next/app.js")).currentProject().head.revision),
+      original.revision, "comparison keeps the typing remount deferred while History owns focus");
+    // Leaving History now permits normal script reconciliation.
+    await editor.evaluate(() => document.activeElement.blur());
     await editor.waitForFunction(async revision => (await import("/next/app.js")).currentProject().head.revision === revision,
       later.revision, { timeout: 15_000 });
     await editor.locator(selector + '[data-z62-history="available"] [data-z62-revision="' + later.revision + '"]').waitFor();
@@ -507,7 +530,7 @@ async function exerciseOlderHistory({ next, page, origin, frame, viewport }) {
   const editor = await next.context().newPage();
   try {
     await editor.setViewportSize(VIEWPORTS[viewport]);
-    await editor.goto(origin + "/next/?project=" + id + "&float=history");
+    await editor.goto(origin + "/next/?project=" + id + "&panel=comments&float=history#history-proof");
     await ready(editor, frame, saved);
     const root = editor.locator(selector);
     await editor.locator(selector + '[data-z62-history="available"]').waitFor();
@@ -523,26 +546,106 @@ async function exerciseOlderHistory({ next, page, origin, frame, viewport }) {
     };
     await checkRows(100, 100);
     const more = kind => root.getByRole("button", { name: "Load more " + kind, exact: true });
-    for (const [kind, rows, marker] of [
-      ["revisions", revisionRows, "data-z62-revision"],
-      ["checkpoints", checkpointRows, "data-r32cp"],
-    ]) {
-      for (const count of [120, 125]) {
-        await more(kind).click();
-        const last = (kind === "revisions" ? revisions : ids)[count - 1];
-        await root.locator("[" + marker + '="' + last + '"]').waitFor({ state: "attached" });
-        assert.equal(await rows.count(), count);
-        await checkRows(kind === "revisions" ? count : 125, kind === "checkpoints" ? count : 100);
-        if (count === 120) {
-          assert.equal(await more(kind).evaluate(el => el === el.ownerDocument.activeElement), true);
-        }
-      }
-      assert.equal(await more(kind).count(), 0);
-    }
-    await checkRows(125, 125);
-    assert.equal(await root.locator("[data-r32hist-close]").evaluate(el => el === el.ownerDocument.activeElement), true);
+    const writes = [];
+    editor.on("request", req => {
+      if (req.method() !== "GET" && new URL(req.url()).pathname.startsWith(projectPath))
+        writes.push([req.method(), new URL(req.url()).pathname]);
+    });
+    const load = async (kind, count) => {
+      const marker = kind === "revisions" ? "data-z62-revision" : "data-r32cp";
+      const last = (kind === "revisions" ? revisions : ids)[count - 1];
+      await more(kind).click();
+      await root.locator("[" + marker + '="' + last + '"]').waitFor({ state: "attached" });
+      assert.equal(await (kind === "revisions" ? revisionRows : checkpointRows).count(), count);
+    };
+    await load("revisions", 120);
+    await checkRows(120, 100);
+    assert.equal(await more("revisions").evaluate(el => el === el.ownerDocument.activeElement), true);
+    await load("checkpoints", 120);
+    await checkRows(120, 120);
+    assert.equal(await more("checkpoints").evaluate(el => el === el.ownerDocument.activeElement), true);
     assert.deepEqual(await fixtureRequest(page, projectPath + "/document"), saved, "paging is read-only");
-    console.log("Z62 real older History evidence:", JSON.stringify({ viewport, revisions: 125, checkpoints: 125 }));
+    assert.deepEqual(writes, []);
+
+    const rowId = initial.activeDraft.blocks[1].id;
+    const prose = editor.locator('[data-prose="' + rowId + '"]');
+    const input = root.locator("#r32-cp-name");
+    const typeAndSave = async (suffix, expectedRevision, historyOpen = true) => {
+      const before = await prose.textContent();
+      await prose.evaluate(async el => {
+        el.focus();
+        (await import("/next/z50-typing.js")).placeCaret(el, el.textContent.length);
+      });
+      await editor.keyboard.insertText(suffix);
+      await editor.waitForFunction(async ({ rowId, text, revision }) => {
+        const state = (await import("/next/app.js")).currentEdits();
+        return state?.save === "saved" && state.revision === revision &&
+          state.document.activeDraft.blocks.find(row => row.id === rowId)?.text === text;
+      }, { rowId, text: before + suffix, revision: expectedRevision }, { timeout: 15_000 });
+      const receipt = await fixtureRequest(page, projectPath + "/document");
+      assert.equal(receipt.revision, expectedRevision);
+      assert.equal(receipt.document.activeDraft.blocks.find(row => row.id === rowId).text, before + suffix);
+      if (historyOpen) {
+        await editor.locator(selector + '[data-z62-history="available"] [data-z62-revision="' + expectedRevision + '"]').waitFor();
+        revisions.unshift(String(expectedRevision));
+      }
+      assert.equal(await prose.evaluate(el => document.activeElement === el), true);
+      return receipt;
+    };
+    const unsentName = "Unsent older History " + viewport;
+    const first = await typeAndSave(" first", 125);
+    await checkRows(121, 120);
+    await firstHistoryClick(editor, input);
+    assert.equal(await input.evaluate(el => el === document.activeElement), true, "first click focuses the checkpoint input");
+    await editor.keyboard.insertText(unsentName);
+    assert.equal(await input.inputValue(), unsentName);
+    const priorRoot = await root.elementHandle();
+    const scroll = await root.evaluate(el => { el.scrollTop = 240; return el.scrollTop; });
+    assert.ok(scroll > 0, "History has actual nonzero scroll");
+    await input.evaluate(el => el.blur());
+    await editor.waitForFunction(async revision => (await import("/next/app.js")).currentProject().head.revision === revision,
+      first.revision, { timeout: 15_000 });
+    await editor.locator(selector + '[data-z62-history="available"] [data-z62-revision="125"]').waitFor();
+    assert.equal(await priorRoot.evaluate(el => el.isConnected), false, "script remount actually replaced History");
+    await priorRoot.dispose();
+    assert.equal(await input.inputValue(), unsentName, "unsent name survives a real script remount");
+    assert.equal(await root.evaluate(el => el.scrollTop), scroll, "actual scroll survives a real script remount");
+    await checkRows(121, 120);
+
+    await load("revisions", 126);
+    await checkRows(126, 120);
+    assert.equal(await more("revisions").count(), 0);
+    await load("checkpoints", 125);
+    await checkRows(126, 125);
+    assert.equal(await more("checkpoints").count(), 0);
+    assert.equal(await root.locator("[data-r32hist-close]").evaluate(el => el === el.ownerDocument.activeElement), true);
+    const second = await typeAndSave(" second", 126);
+    await checkRows(127, 125);
+    assert.equal(await input.inputValue(), unsentName);
+    assert.equal(await more("revisions").count(), 0);
+    assert.equal(await more("checkpoints").count(), 0);
+    assert.deepEqual(writes, [["PUT", projectPath + "/document"], ["PUT", projectPath + "/document"]]);
+
+    // First click Close after typing; then type with History closed and open
+    // it via the actual row2 control. Preserve unrelated URL state.
+    await firstHistoryClick(editor, root.locator("[data-r32hist-close]"));
+    await root.waitFor({ state: "detached" });
+    await editor.waitForFunction(async revision => (await import("/next/app.js")).currentProject().head.revision === revision,
+      second.revision, { timeout: 15_000 });
+    const closedURL = new URL(editor.url());
+    assert.equal(closedURL.searchParams.has("float"), false);
+    const third = await typeAndSave(" third", 127, false);
+    closedURL.searchParams.set("float", "history");
+    await firstHistoryClick(editor, editor.locator("button[data-r32hist-btn]"));
+    await editor.waitForURL(closedURL.href);
+    await ready(editor, frame, third);
+    assert.equal(await root.count(), 1);
+    assert.equal(await input.inputValue(), "", "a real close does not restore the old draft");
+    assert.deepEqual(writes, Array.from({ length: 3 }, () => ["PUT", projectPath + "/document"]));
+    console.log("Z62 real older History evidence:", JSON.stringify({
+      viewport, firstClick: true, remountScroll: scroll, draftRetained: true, afterFirstSave: 121,
+      afterContinuation: 126, afterSecondSave: 127, checkpoints: 125, row2FirstClick: true,
+    }));
   } finally { await editor.close(); }
 }
 
