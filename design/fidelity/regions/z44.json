@@ -148,6 +148,14 @@
         "selector": "[data-df-lift=\"z44-stash-populated\"] [data-z44-section-index=\"2\"]",
         "setup": [
           {
+            "action": "reveal",
+            "target": {
+              "selector": "[data-df-lift=\"z44-stash-populated\"] [data-z44-section-index=\"2\"]"
+            },
+            "center": true,
+            "viewport": "1280x800"
+          },
+          {
             "action": "hover",
             "target": {
               "selector": "[data-df-lift=\"z44-stash-populated\"] [data-z44-section-index=\"2\"] [data-sechead]"
