@@ -1,3 +1,4 @@
+import { isAuthoringReadOnly } from "./authoring-role.js";
 import { wordElement } from "./narration-region.js";
 import { fullCardTarget, insertRightChrome } from "./z20-card-order.js";
 import { z20Blocks } from "./z20-model.js";
@@ -10,7 +11,7 @@ import * as close from "./z34-overlay-close-default.generated.js";
 import * as viewerOpen from "./z34-overlay-open-role-viewer.generated.js";
 import * as viewerClose from "./z34-overlay-close-role-viewer.generated.js";
 
-export const capTemplates = role => role === "viewer" ? [viewerOpen, viewerClose] : [open, close];
+export const capTemplates = role => isAuthoringReadOnly(role) ? [viewerOpen, viewerClose] : [open, close];
 const exact = (nodes, attr, value) => {
   const matches = [...nodes].filter(node => node.getAttribute(attr) === value);
   return matches.length === 1 ? matches[0] : null;

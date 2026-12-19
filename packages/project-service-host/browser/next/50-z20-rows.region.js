@@ -13,7 +13,7 @@ export default {
     "z20-row-frame.css",
   ],
   mount(ctx) {
-    const { root, dispose } = mountZ20(ctx.requireSlot("rowMount"), ctx.savedProject.head.document);
+    const { root, dispose } = mountZ20(ctx.requireSlot("rowMount"), ctx.savedProject.head.document, ctx.savedProject.headerContext?.role);
     ctx.defer(() => {
       ctx.slots.delete("z20Root");
       dispose();

@@ -98,7 +98,7 @@ it("loads only authorized saved metadata and narration through the real project 
   } finally { await h.db.close(); }
 }, 90_000);
 
-it("uses the real account gateway with CSRF and viewer membership, not a local proof or write lease", async () => {
+it("uses the real account gateway with CSRF and read-only memberships, not a local proof or write lease", async () => {
   const h = await accountFixture();
   try {
     const shell = await fetch(h.origin + "/next/");
@@ -114,21 +114,26 @@ it("uses the real account gateway with CSRF and viewer membership, not a local p
       expect(headers.has("X-VERA-Session")).toBe(false);
       return fetch(h.origin + path, { ...init, headers });
     });
-    const viewer = accountRequest("viewer");
-    expect((await readProject(h.projectId, "", viewer)).head).toEqual(before);
-    expect(viewer.mock.calls.map(([path]) => path)).toEqual([
-      "/authoring/account", "/authoring/projects/" + h.projectId, "/authoring/projects/" + h.projectId + "/document",
-    ]);
-    viewer.mockClear();
-    expect((await readProject(h.projectId, "", viewer, { includeHeaderContext: true })).headerContext)
-      .toEqual({ mode: "account", role: "viewer", memberCount: null });
-    expect(viewer.mock.calls.map(([path]) => path)).toEqual([
-      "/authoring/account", "/authoring/projects/" + h.projectId, "/authoring/projects/" + h.projectId + "/document",
-      "/authoring/projects/" + h.projectId + "/access",
-    ]);
+    await h.addResearcher();
+    for (const role of ["viewer", "researcher"] as const) {
+      const viewer = accountRequest(role);
+      expect((await readProject(h.projectId, "", viewer)).head).toEqual(before);
+      expect(viewer.mock.calls.map(([path]) => path)).toEqual([
+        "/authoring/account", "/authoring/projects/" + h.projectId, "/authoring/projects/" + h.projectId + "/document",
+      ]);
+      viewer.mockClear();
+      expect((await readProject(h.projectId, "", viewer, { includeHeaderContext: true })).headerContext)
+        .toEqual({ mode: "account", role, memberCount: null });
+      expect(viewer.mock.calls.map(([path]) => path)).toEqual([
+        "/authoring/account", "/authoring/projects/" + h.projectId, "/authoring/projects/" + h.projectId + "/document",
+        "/authoring/projects/" + h.projectId + "/access",
+      ]);
+      const session = await readProjectSession(h.projectId, "", viewer, { includeHeaderContext: true });
+      expect(session.accountAccess).toEqual({ actorId: h.actors[role]!.principalId, role, membershipVersion: 1 });
+    }
     const owner = accountRequest("owner");
     const verified = await readProjectSession(h.projectId, "", owner, { includeHeaderContext: true });
-    expect(verified.savedProject.headerContext).toEqual({ mode: "account", role: "producer", memberCount: 3 });
+    expect(verified.savedProject.headerContext).toEqual({ mode: "account", role: "producer", memberCount: 4 });
     expect(verified.accountAccess).toMatchObject({ actorId: h.actors.owner!.principalId, role: "producer",
       membershipVersion: expect.any(Number) as unknown });
     expect(verified.savedProject).not.toHaveProperty("accountAccess");
@@ -173,6 +178,38 @@ it("rejects invalid links without requests, malformed receipts and account error
   }
 });
 
+it("accepts only four verified roles and never reads a roster for read-only members", async () => {
+  const projectId = randomUUID(), actorId = randomUUID(), otherId = randomUUID();
+  const project = { projectId, title: "Synthetic" };
+  const head = { projectId, revision: 0, digest: "sha256:" + "a".repeat(64),
+    document: { projectId, schemaVersion: "script-document/v2", activeDraft: { blocks: [], supportingItems: [] } } };
+  for (const role of ["producer", "editor", "researcher", "viewer", "owner", "administrator", "Researcher", null]) {
+    const access = { actorId, role, membershipVersion: 3 };
+    const request = vi.fn<typeof fetch>((path, init) => {
+      expect(init?.method).toBe("GET");
+      if (typeof path !== "string") throw new Error("Expected a relative URL string");
+      if (path === "/authoring/account") return Promise.resolve(Response.json({ mode: "account", actorId, csrfToken: "synthetic" }));
+      expect(new Headers(init?.headers).get("X-VERA-CSRF")).toBe("synthetic");
+      if (path.endsWith("/access")) return Promise.resolve(Response.json(access));
+      if (path.endsWith("/members")) return Promise.resolve(Response.json({
+        projectId, members: [access, { actorId: otherId, role: "researcher", membershipVersion: 1 }],
+      }));
+      return Promise.resolve(path.endsWith("/document") ? Response.json(head) : Response.json({ project }));
+    });
+    const valid = ["producer", "editor", "researcher", "viewer"].includes(role ?? "");
+    const result = await readProjectSession(projectId, "", request, { includeHeaderContext: true });
+    expect(result.savedProject.headerContext).toEqual({ mode: "account", role: valid ? role : null,
+      memberCount: role === "producer" ? 2 : null });
+    expect(result.savedProject.head).toEqual(head);
+    expect(result.actorId).toBe(valid ? actorId : null);
+    expect(result.membershipVersion).toBe(valid ? 3 : null);
+    expect(result.accountAccess).toEqual(valid ? access : null);
+    expect(request.mock.calls.some(([path]) => typeof path === "string" && path.endsWith("/members"))).toBe(role === "producer");
+    expect(await readScriptPresenceAccess(projectId, actorId, request)).toEqual(valid
+      ? { projectId, ...access, csrfToken: "synthetic" } : null);
+  }
+});
+
 it("keeps optional header context fail-closed on malformed, foreign or refused access and roster replies", async () => {
   const projectId = randomUUID();
   const actorId = randomUUID();
@@ -183,6 +220,8 @@ it("keeps optional header context fail-closed on malformed, foreign or refused a
   for (const reply of [
     Response.json({ ...access, actorId: randomUUID() }),
     Response.json({ ...access, role: "administrator" }),
+    Response.json({ ...access, role: "researcher", actorId: randomUUID() }),
+    Response.json({ ...access, role: "researcher", membershipVersion: 0 }),
     Response.json(access, { status: 403 }),
     Response.json(null),
   ]) {

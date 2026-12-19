@@ -118,11 +118,12 @@ test("Z20 generated shell bindings are literal saved values and stable mounts at
   };
   const title = "<img src=x onerror=alert(1)>";
   for (const viewport of ["1280x800", "1024x768"]) {
-    for (const role of [undefined, "viewer"]) {
+    for (const role of ["producer", "editor", "viewer", "researcher", undefined, null, "unknown"]) {
+      const readOnly = !["producer", "editor"].includes(role);
       const heading = createZ20Block(document, { kind: "heading", id: "h", title, menuTitle: title }, viewport, role);
       assert.equal(heading.attrs["data-z20-block"], "h");
       assert.equal(heading.children[0].children[0].children[0].text, title);
-      assert.equal(heading.children.length, role === "viewer" ? 2 : 3);
+      assert.equal(heading.children.length, readOnly ? 2 : 3);
       const row = createZ20Block(document, { kind: "row", id: "r", type: "direction", sectionId: "h", label: title, name: title }, viewport, role);
       assert.equal(row.attrs["data-z20-row-kind"], "direction");
       // r36 names the band through its controls, not with a label of its own.
@@ -137,8 +138,8 @@ test("Z20 generated shell bindings are literal saved values and stable mounts at
       assert.equal(row.children[1].attrs["data-rowid"], "r");
       const strip = row.children[1].children[0];
       assert.equal(strip.attrs["data-df-variant"], viewport);
-      assert.equal(strip.children.length, role === "viewer" ? 1 : 2);
-      if (role !== "viewer") {
+      assert.equal(strip.children.length, readOnly ? 1 : 2);
+      if (!readOnly) {
         const menu = strip.children[1];
         assert.equal(menu.attrs.type, "button");
         assert.equal(menu.attrs.id, "rm-r");

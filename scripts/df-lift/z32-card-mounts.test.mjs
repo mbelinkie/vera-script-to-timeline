@@ -131,10 +131,10 @@ test("rollback removes owned mounts after publication error without disturbing s
 });
 test("responsive template trees and slots agree, family delta selected only by authorized role", () => {
   const {saved}=fixture();
-  for (const role of ["producer","viewer",null]) {
+  for (const role of ["producer","editor","viewer","researcher",null,"unknown"]) {
     const ctx={savedProject:{head:{document:saved},headerContext:{role}}};
     const templates=region.styleStates(ctx);
-    assert.deepEqual(templates.map(t=>t.name), [role==="producer"?"z32-still-default":"z32-still-viewer"]);
+    assert.deepEqual(templates.map(t=>t.name), [["producer","editor"].includes(role)?"z32-still-default":"z32-still-viewer"]);
     for(const card of z32Rows(saved).flatMap(r=>r.cards)) {
       const t=z32Template(card,role);
       assert.deepEqual(t.variants["1280x800"].tree,t.variants["1024x768"].tree);

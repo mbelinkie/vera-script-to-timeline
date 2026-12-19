@@ -4,7 +4,8 @@ import { test } from "node:test";
 import { loadFidelityInputs, VIEWPORTS } from "../visual-fidelity.mjs";
 import { assertUnique, discoverStateHooks, formatMeasurement, isViewerState, measureCapturedRegion,
   measurePairs, resolveState, revealWhole, selectPairs, unreachableReason, withMeasurementState } from "./measure-region.mjs";
-import { assertReceipt, createFixtureSelector, measureReference } from "./measure-seed.mjs";
+import { assertReceipt, createFixtureSelector, measureReference, requiredRoleAccount, requestedRoleAccounts, withRoleAccountSession } from "./measure-seed.mjs";
+import { headerRoleAccount } from "./z10-header.measure-state.mjs";
 import { stateHook as extrasHook } from "./z68-extras.measure-state.mjs";
 
 const sizes = Object.keys(VIEWPORTS);
@@ -77,8 +78,14 @@ test("all current manifest states resolve through discovered region owners", asy
     const plan = resolveState(r, hooks);
     // Viewer states need a real viewer session; the seeded producer reaches none. Any other
     // state the seed cannot reach is declared in its own manifest entry (`app.unreachable`).
-    if (isViewerState(r) || unreachableReason(r)) {
+    if (isViewerState(r) || headerRoleAccount(r) || unreachableReason(r)) {
       assert.equal(plan, null, r.id);
+      if (headerRoleAccount(r)) {
+        const real = resolveState(r, hooks, { role: headerRoleAccount(r) });
+        assert.ok(real, r.id);
+        assert.equal(real.setup, undefined);
+        assert.equal(typeof real.verify, "function");
+      }
       continue;
     }
     assert.ok(plan, r.id);
@@ -730,5 +737,57 @@ test("Z11 plans prove exact tuple, actual receipt role, selected panel and both 
     assert.equal(resolveState(regionFor("role-producer"), [stateHook], { role: "editor" }), null);
     assert.equal(resolveState(regionFor("stash"), [stateHook], { role: "viewer" }), null);
     assert.equal(resolveState(regionFor("role-viewer"), [stateHook], { role: "producer" }), null);
+  }
+});
+
+test("basic role header fixtures route exact states and reject foreign or stale account evidence", async () => {
+  const { regions } = (await loadFidelityInputs()).regions;
+  const roles = ["editor", "researcher", "viewer"];
+  const selected = ["default", "role-researcher", "role-viewer"].map(suffix =>
+    regions.find(r => r.id === "s03.dfz-z10.header-row1." + suffix));
+  assert.deepEqual(selected.map(requiredRoleAccount), roles);
+  assert.deepEqual(requestedRoleAccounts([...selected, ...selected]), ["editor", "researcher"]);
+  for (const r of selected) {
+    assert.equal(requiredRoleAccount({ ...r, state: "tl1104.invalid" }), null);
+    assert.equal(requiredRoleAccount({ ...r, app: { ...r.app, selector: "#foreign" } }), null);
+  }
+  const projectId = "synthetic-project", origin = "http://127.0.0.1:1234";
+  const saved = { revision: 5, document: { title: "fixture" } };
+  for (const role of roles) {
+    const account = { actorId: "synthetic-" + role, origin: "http://127.0.0.1:1235", storageState: { cookies: [] } };
+    const fixture = { origin, projectId, saved, roles: { [role]: account }, viewer: account };
+    let receipt = { project: { projectId }, head: saved, headerContext: { role, mode: "account" } };
+    let access = { actorId: account.actorId, role, membershipVersion: 1 };
+    const events = [];
+    const probe = {
+      goto: async url => events.push(url),
+      locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? projectId : "5" }),
+      evaluate: async (_fn, argument) => argument === projectId ? access : receipt,
+      close: async () => events.push("page closed"),
+    };
+    const context = { newPage: async () => probe, close: async () => events.push("context closed") };
+    const browser = { newContext: async options => {
+      assert.equal(options.storageState, account.storageState);
+      return context;
+    } };
+    assert.equal(await withRoleAccountSession(browser, fixture, role, async session => {
+      assert.equal(session.context, context);
+      assert.equal(session.origin, account.origin);
+      assert.equal(session.role, role);
+      return "captured";
+    }), "captured");
+    assert.deepEqual(events, [account.origin + "/next/?project=" + projectId, "page closed", "context closed"]);
+    const neverCapture = () => assert.fail("unverified role reached capture");
+    for (const wrong of [{ actorId: "foreign" }, { role: "producer" }, { membershipVersion: 0 }, { membershipVersion: 1.5 }]) {
+      access = { actorId: account.actorId, role, membershipVersion: 1, ...wrong };
+      await assert.rejects(withRoleAccountSession(browser, fixture, role, neverCapture));
+      assert.deepEqual(events.slice(-2), ["page closed", "context closed"]);
+    }
+    access = { actorId: account.actorId, role, membershipVersion: 1 };
+    receipt = { ...receipt, headerContext: { role, mode: "local" } };
+    await assert.rejects(withRoleAccountSession(browser, fixture, role, neverCapture));
+    receipt = { ...receipt, headerContext: { role, mode: "account" }, head: { ...saved, revision: 6 } };
+    await assert.rejects(withRoleAccountSession(browser, fixture, role, neverCapture));
+    await assert.rejects(withRoleAccountSession(browser, { ...fixture, origin: account.origin }, role, neverCapture), /separate seeded/);
   }
 });
