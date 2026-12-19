@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { withViewerSession, recordNextRequests } from "./measure-seed.mjs";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
+import { assertNamedFocus } from "./z81-focus-order.mjs";
 import { setupPending, verifyPending, restorePending } from "./z56-pending-fixture.mjs";
 
 // DF-56 (#1163): Sort rows opens the Sorting list, built from the saved script.
@@ -74,13 +75,14 @@ async function assertCollapse(page) {
   const list = page.locator(body);
   const head = list.locator("[data-ohead]").first();
   const rows = await list.locator('[data-orow][data-z56-section-index="0"]').count();
-  await head.locator("[data-ocollapse]").click();
+  await head.locator("[data-ocollapse]").focus();
+  await page.keyboard.press("Space");
   assert.equal(await list.locator('[data-orow][data-z56-section-index="0"]').count(), 0);
   const shut = list.locator("[data-ohead]").first();
   assert.equal(await shut.locator("[data-ocollapse]").getAttribute("aria-expanded"), "false");
   assert.match(await shut.innerText(), new RegExp(rows + " rows hidden"));
   assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute("data-ocollapse")), true);
-  await shut.locator("[data-ocollapse]").click();
+  await page.keyboard.press("Enter");
   assert.equal(await list.locator('[data-orow][data-z56-section-index="0"]').count(), rows);
 }
 
@@ -195,7 +197,8 @@ export default {
         await next.setViewportSize(size);
         await next.goto(url);
         await ready(next, frame);
-        await next.locator("#next-z11-row2 [data-otosort]").click();
+        await next.locator("#next-z11-row2 [data-otosort]").focus();
+        await next.keyboard.press("Enter");
         await next.waitForURL(/z56-state=sorting/u);
         await ready(next, frame);
         await assertSorting(next, viewport);
@@ -242,8 +245,9 @@ export default {
         assert.match(next.url(), /z56-state=sorting/u);
         await next.waitForFunction(() => !globalThis.sessionStorage.getItem("vera.next.sort-back-focus"));
         await assertSorting(next, viewport);
-        // Explicit Back leaves Sorting, restores the footer and focus.
-        await next.locator("#next-z11-row2 [data-oback]").click();
+        // Explicit keyboard Back leaves Sorting, restores the footer and focus.
+        await next.locator("#next-z11-row2 [data-oback]").focus();
+        await next.keyboard.press("Enter");
         await assertScript(next, url, frame, saved);
         assert.equal(await next.evaluate(() => document.activeElement?.hasAttribute("data-otosort")), true);
         await next.locator("#next-z11-row2 [data-otosort]").click();
@@ -437,16 +441,44 @@ async function assertRealActions({ next, page, origin, saved, frame }) {
 
       const move = async () => {
         await waitEnabled(trialPage, "data-omoveto");
-        await trialPage.locator("[data-omoveto]").click();
+        const trigger = trialPage.locator("[data-omoveto]");
+        const dialog = trialPage.getByRole("dialog", { name: "Move to…", exact: true });
+        const actionCount = actions.length;
+        await trigger.focus();
+        await trialPage.keyboard.press("Enter");
+        await dialog.waitFor();
+        const cancel = dialog.locator("[data-z56-cancel]");
+        await cancel.focus();
+        await trialPage.keyboard.press("Shift+Tab");
+        assert.equal(await dialog.locator("[data-z56-destination]").last().evaluate(el => el === document.activeElement), true);
+        await trialPage.keyboard.press("Tab");
+        await assertNamedFocus(trialPage, { locator: cancel, role: "button", name: "Cancel" }, "Sorting destination cancel");
+        await trialPage.keyboard.press("Escape");
+        await dialog.waitFor({ state: "detached" });
+        assert.equal(await trigger.evaluate(el => el === document.activeElement), true);
+        assert.equal(actions.length, actionCount, "keyboard cancel does not preview");
+        await unchanged();
+        await trigger.focus();
+        await trialPage.keyboard.press("Space");
+        await dialog.waitFor();
         const choice = trialPage.locator(`[data-z56-destination][data-section-id="${destination.id}"][data-before-row-id="${before}"]`);
-        await choice.click();
+        await choice.focus();
+        await trialPage.keyboard.press("Enter");
         await waitOrder(trialPage, projected);
         await waitEnabled(trialPage, "data-oundo");
         await unchanged();
       };
       await move();
-      await trialPage.locator("[data-oback]").click();
-      await trialPage.locator("[data-oreturn]").click();
+      const back = trialPage.locator("[data-oback]");
+      await back.focus();
+      await trialPage.keyboard.press("Enter");
+      const exit = trialPage.getByRole("dialog", { name: "Sorting changes", exact: true });
+      await exit.waitFor();
+      await assertNamedFocus(trialPage, { locator: exit.locator("[data-oreturn]"), role: "button",
+        name: "Return to sorting" }, "Sorting pending exit");
+      await trialPage.keyboard.press("Escape");
+      await exit.waitFor({ state: "detached" });
+      assert.equal(await back.evaluate(el => el === document.activeElement), true);
       await waitOrder(trialPage, projected);
       await unchanged();
       // Explicit discard restores baseline without a PUT, then returns to script.

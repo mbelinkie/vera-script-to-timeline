@@ -4,6 +4,7 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { screenshotRegion } from "../visual-fidelity-capture.mjs";
 import { measureReference } from "./measure-seed.mjs";
+import { assertFocusRoute } from "./z81-focus-order.mjs";
 import { headerFixtureKeys, headerFixtureFor, setupHeader, restoreHeader, syncFixtureIds, syncFixtureFor, setupSyncFixture, verifySyncFixture, verifyLongSyncFailed } from "./z10-header.measure-state.mjs";
 
 const shellSelector = '#next-frame > [data-product-nav="1"]';
@@ -130,7 +131,7 @@ async function assertInertControls(header, live = false, retryExpected = false) 
 
 export default {
   id: "z10-header",
-  async afterLoad({ next, saved, viewport, responses, origin, projectId, receipt, url, requests }) {
+  async afterLoad({ next, saved, viewport, responses, origin, projectId, receipt, url, requests, reload }) {
     await assertHeaderShell(next, viewport);
     const header = next.locator("#next-z10-header [data-topline1]");
     assert.equal(await header.count(), 1);
@@ -150,6 +151,19 @@ export default {
     assert.equal(receipt.headerContext.memberCount, roster.members.length);
     const before = requests.length;
     await assertInertControls(header, true);
+    await next.mouse.move(1, 1);
+    const headerStop = (selector, role, name, disabled) =>
+      ({ locator: header.locator(selector), role, name, disabled });
+    await assertFocusRoute(next, [
+      headerStop("[data-vera-home]", "link", "VERA home", true),
+      headerStop("[data-mode=research]", "link", "Research", true),
+      headerStop("[data-mode=authoring]", "link", "Authoring", true),
+      headerStop("[data-report]", "button", "Report a problem", false),
+      headerStop("[data-gear]", "button", "Project settings", false),
+      headerStop("[data-vs-btn]", "button", "View settings", false),
+      headerStop("[data-acct-btn]", "button", expected.account, false),
+    ], "Z10 saved Producer header " + viewport + (reload ? " reload" : " initial"));
+    await header.locator("[data-vera-home]").evaluate(element => element.blur());
     assert.equal(requests.length, before, "inert controls make no requests");
     assert.equal(next.url(), url);
     assert.equal(await header.count(), 1);
