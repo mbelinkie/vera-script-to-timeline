@@ -58,17 +58,19 @@ export function summarizeRequests(requests) {
   }));
 }
 
-// Same monotonic Chrome trace clock for input and actual renderer Paint. The
-// DOM observation is a separate oracle; a paint of unrelated content alone
-// cannot establish that the typed text was present.
+// Same monotonic Chrome trace clock for input, visible DOM observation and
+// actual renderer Paint. Do not credit a paint before the text is observable.
 export function paintLatencies(events, count) {
   const starts = events.filter(e => /^network-input-\d+$/u.test(e.name));
   assert.equal(starts.length, count, "missing browser input trace marks");
   return Array.from({ length: count }, (_, i) => {
     const start = starts.find(e => e.name === "network-input-" + i);
     assert.ok(start, "missing indexed input");
+    const visible = events.find(e => e.name === "network-visible-" + i && e.pid === start.pid &&
+      e.tid === start.tid && e.ts >= start.ts);
+    assert.ok(visible, "missing visible text trace mark");
     const paint = events.filter(e => e.name === "Paint" && e.pid === start.pid &&
-      e.tid === start.tid && e.ts >= start.ts).sort((a, b) => a.ts - b.ts)[0];
+      e.tid === start.tid && e.ts >= visible.ts).sort((a, b) => a.ts - b.ts)[0];
     assert.ok(paint, "no renderer paint after input");
     return (paint.ts + (paint.dur ?? 0) - start.ts) / 1000;
   });
@@ -198,29 +200,33 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
       globalThis.addEventListener("beforeinput", event => {
         if (event.inputType !== "insertText" || event.target.closest("[data-prose]")?.getAttribute("data-prose") !== id) return;
         const inputs = globalThis.networkInputs;
-        performance.mark("network-input-" + inputs.length);
+        const index = inputs.length;
+        performance.mark("network-input-" + index);
         const text = (inputs.at(-1)?.text ?? original) + event.data;
         const input = { text, at: performance.timeOrigin + performance.now(), visible: false };
         inputs.push(input);
         requestAnimationFrame(() => {
           input.visible = document.querySelector(`[data-prose="${id}"]`)?.textContent.startsWith(text) ?? false;
+          if (input.visible) performance.mark("network-visible-" + index);
         });
       }, true);
     }, { id: row.id, original: row.text });
     await cdp.send("Tracing.start", { categories: "devtools.timeline,blink.user_timing" });
     // Capture failure states continuously, not only after the retry succeeds.
-    await page.evaluate(() => {
+    await page.evaluate(id => {
       globalThis.networkStates = [];
       const tick = () => {
         const state = globalThis.networkEdits();
         const last = globalThis.networkStates.at(-1);
-        if (last?.save !== state.save || last?.revision !== state.revision)
+        const latest = globalThis.networkInputs.at(-1)?.text;
+        if (last?.save !== state.save || last?.revision !== state.revision || last?.latest !== latest)
           globalThis.networkStates.push({ save: state.save, revision: state.revision,
+            latest, text: state.document.activeDraft.blocks.find(b => b.id === id)?.text,
             at: performance.timeOrigin + performance.now() });
         requestAnimationFrame(tick);
       };
       tick();
-    });
+    }, row.id);
     for (const key of burst) {
       await page.keyboard.press(key);
       await delay(40);
@@ -251,6 +257,7 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
       const head = await session.request(routePath);
       assert.equal(head.revision, external.revision);
       assert.equal(head.digest, external.digest);
+      assert.equal(head.document.title, "Concurrent synthetic edit");
       assert.equal(head.document.activeDraft.blocks.find(b => b.id === row.id).text, row.text);
     }
     const complete = new Promise(resolve => cdp.once("Tracing.tracingComplete", resolve));
@@ -261,6 +268,8 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
     assert.equal(inputs.length, burst.length);
     assert.ok(inputs.every((input, i) => input.visible && input.text === row.text + burst.slice(0, i + 1)),
       "optimistic input not visible or edits reordered");
+    assert.ok(states.every(s => s.save !== "saved" || s.latest === undefined || s.text === s.latest),
+      "Saved was shown before the latest typed text entered the writer document");
     // Browser requestfinished is emitted after the response body is received.
     // Allow its event to reach the runner before using the timestamps.
     for (let i = 0; i < 100 && requests.some(r => r.ackAt === null); i++) await delay(10);

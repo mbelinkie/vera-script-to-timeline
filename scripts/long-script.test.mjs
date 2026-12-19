@@ -166,13 +166,17 @@ test("network paint trace stays on renderer thread and requires each mark and pa
   const { paintLatencies } = await import("./long-script-network.mjs");
   const events = [
     { name: "network-input-0", pid: 1, tid: 2, ts: 1000 },
+    { name: "Paint", pid: 1, tid: 2, ts: 1500 },
     { name: "Paint", pid: 1, tid: 3, ts: 2000 },
+    { name: "network-visible-0", pid: 1, tid: 2, ts: 4000 },
     { name: "Paint", pid: 1, tid: 2, ts: 5000, dur: 1000 },
     { name: "network-input-1", pid: 1, tid: 2, ts: 10000 },
+    { name: "network-visible-1", pid: 1, tid: 2, ts: 11000 },
     { name: "Paint", pid: 1, tid: 2, ts: 13000 },
   ];
   assert.deepEqual(paintLatencies(events, 2), [5, 3]);
   assert.throws(() => paintLatencies(events.slice(0, -1), 2), /no renderer paint/);
+  assert.throws(() => paintLatencies(events.filter(e => e.name !== "network-visible-0"), 2), /missing visible text/);
   assert.throws(() => paintLatencies(events, 3), /missing browser input/);
 });
 
@@ -183,6 +187,10 @@ test("network saved head oracle rejects stale receipts, false Saved and lost edi
   const state = { ...head, save: "saved" };
   assert.doesNotThrow(() => assertHead(head, state, 1, "r", "edited"));
   assert.throws(() => assertHead(head, { ...state, revision: 1 }, 1, "r", "edited"));
+  assert.throws(() => assertHead(head, { ...state, digest: "sha256:" + "b".repeat(64) }, 1, "r", "edited"));
+  assert.throws(() => assertHead({ ...head, digest: "invalid" }, { ...state, digest: "invalid" }, 1, "r", "edited"));
+  assert.throws(() => assertHead(head, state, 2, "r", "edited"));
+  assert.throws(() => assertHead(head, { ...state, document: { ...document, title: "different" } }, 1, "r", "edited"));
   assert.throws(() => assertHead(head, { ...state, save: "saving" }, 1, "r", "edited"));
   assert.throws(() => assertHead(head, state, 1, "r", "lost"));
 });
