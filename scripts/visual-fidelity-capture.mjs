@@ -300,23 +300,61 @@ function regionLocator(page, selector) {
   return selector ? page.locator(selector).first() : null;
 }
 
-/** The region's box in whole page pixels. */
-async function regionClip(page, selector) {
-  // Whole-pixel clip: a design frame placed at a half pixel must not gain a row.
+async function regionBox(page, selector) {
   // Page coordinates, since a full-page clip is measured from the document's corner.
   const box = await regionLocator(page, selector).evaluate((element) => {
     const rect = element.getBoundingClientRect();
     return { x: rect.x + window.scrollX, y: rect.y + window.scrollY, width: rect.width, height: rect.height };
   });
   invariant(box.width > 0 && box.height > 0, `region ${selector} has no visible box`);
+  return box;
+}
+
+function wholePixelClip(box) {
   return { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) };
 }
 
-export async function screenshotRegion(page, selector) {
+export async function screenshotRegion(page, selector, { alignPhase = false } = {}) {
   const options = { animations: "disabled", caret: "hide", scale: "css" };
   if (!selector) return page.screenshot(options);
-  const clip = await regionClip(page, selector);
-  return page.screenshot({ ...options, clip, fullPage: true });
+  const box = await regionBox(page, selector);
+  const offset = Math.round(box.y) - box.y;
+  const capture = (bounds) => page.screenshot({ ...options, clip: wholePixelClip(bounds), fullPage: true });
+  if (!alignPhase || offset === 0) return capture(box);
+
+  // Offset the page in layout space so Chromium rasterizes the text at the
+  // same vertical phase on both sides. Rounding the crop alone only moves the
+  // edge of the image. Restore the page before collecting structure or clicking.
+  const restore = await regionLocator(page, selector).evaluateHandle((element, dy) => {
+    // Fixed overlays are positioned against the viewport, which does not move
+    // with the document root. Move their outermost fixed ancestor instead.
+    let anchor = document.documentElement;
+    for (let parent = element; parent && parent !== document.documentElement; parent = parent.parentElement) {
+      if (getComputedStyle(parent).position === "fixed") anchor = parent;
+    }
+    const original = anchor.getAttribute("style");
+    const computed = getComputedStyle(anchor);
+    const { position } = computed;
+    const top = position === "static" ? 0 : Number.parseFloat(computed.top);
+    const bottom = position === "static" ? NaN : Number.parseFloat(computed.bottom);
+    if (position === "static") anchor.style.setProperty("position", "relative", "important");
+    if (Number.isFinite(top) || !Number.isFinite(bottom)) {
+      anchor.style.setProperty("top", `${(top || 0) + dy}px`, "important");
+    }
+    if (Number.isFinite(bottom)) anchor.style.setProperty("bottom", `${bottom - dy}px`, "important");
+    return () => {
+      if (original === null) anchor.removeAttribute("style");
+      else anchor.setAttribute("style", original);
+    };
+  }, offset);
+  try {
+    const aligned = await regionBox(page, selector);
+    invariant(aligned.y === Math.round(box.y) && aligned.x === box.x &&
+      aligned.width === box.width && aligned.height === box.height, `region ${selector} could not be aligned for capture`);
+    return await capture(aligned);
+  } finally {
+    await restore.evaluate((reset) => reset()).finally(() => restore.dispose());
+  }
 }
 
 /** The region's pixels cut from the screen's image, or null when it reaches outside the screen. */
@@ -334,13 +372,17 @@ function cropFromScreen(screenPng, screenClip, clip) {
  * timed toasts, measuring passes and transitions finish the same way every
  * time, then wait until the region paints the same twice running.
  */
-export async function settle(page, selector) {
+export async function settle(page, selector, options) {
   await page.evaluate(() => document.fonts.ready);
   if (!frozenDesigns.has(page)) await page.clock.runFor(SETTLE_CLOCK_MS);
-  let previous = await screenshotRegion(page, selector);
+  return settlePixels(page, selector, options);
+}
+
+async function settlePixels(page, selector, options) {
+  let previous = await screenshotRegion(page, selector, options);
   for (let attempt = 0; attempt < 40; attempt += 1) {
     await page.waitForTimeout(250);
-    const current = await screenshotRegion(page, selector);
+    const current = await screenshotRegion(page, selector, options);
     if (current.equals(previous)) return { stable: true, bytes: current, attempts: attempt + 1 };
     previous = current;
   }
@@ -415,7 +457,8 @@ async function ariaSnapshot(page, selector) {
 async function captureSide(page, region, side, viewport) {
   const selector = side === "design" ? region.design.selector ?? null : region.app.selector ?? null;
   await pauseClock(page);
-  const settled = await settle(page, selector);
+  const options = { alignPhase: true };
+  const settled = await settle(page, selector, options);
   const base = {
     stable: settled.stable,
     bytes: settled.bytes,
@@ -432,7 +475,7 @@ async function captureSide(page, region, side, viewport) {
         if (outcome === "unmapped") break;
         continue;
       }
-      const after = await settle(page, selector);
+      const after = await settle(page, selector, options);
       steps.push({
         outcome,
         stable: after.stable,
@@ -535,20 +578,23 @@ export async function captureState(page, screenSelector, regions) {
   await pauseClock(page);
   const settled = await settle(page, screenSelector);
   const screen = { stable: settled.stable, bytes: settled.bytes, png: PNG.sync.read(settled.bytes), structure: null };
+  const screenClip = screenSelector ? wholePixelClip(await regionBox(page, screenSelector)) : null;
   const captures = new Map();
   for (const region of regions) {
     try {
       const selector = region.design.selector ?? null;
-      // The full-screen region is the settled state itself, and a region inside the
-      // screen is cut from it, never rastered again: a second raster of the same page
-      // can decode a thumbnail differently (#1245), and the self-render tie-break only
-      // checks the screen. Independently rendered states still compare exactly.
-      const wholeScreen = selector === screenSelector;
-      const crop = !wholeScreen && screenSelector && selector ?
-        cropFromScreen(screen.png, await regionClip(page, screenSelector), await regionClip(page, selector)) : null;
-      const bytes = wholeScreen ? screen.bytes : crop ? PNG.sync.write(crop) : await screenshotRegion(page, selector);
+      // Reuse the settled raster when it already has the region's required phase.
+      // A second raster can decode a thumbnail differently (#1245).
+      const box = selector ? await regionBox(page, selector) : null;
+      const needsAlignment = box && box.y !== Math.round(box.y);
+      const wholeScreen = !needsAlignment && selector === screenSelector;
+      const crop = !needsAlignment && !wholeScreen && screenClip && box ?
+        cropFromScreen(screen.png, screenClip, wholePixelClip(box)) : null;
+      const regionSettled = needsAlignment ? await settlePixels(page, selector, { alignPhase: true }) : settled;
+      const bytes = wholeScreen ? screen.bytes : crop ? PNG.sync.write(crop) :
+        needsAlignment ? regionSettled.bytes : await screenshotRegion(page, selector);
       captures.set(region.id, {
-        base: { stable: settled.stable, bytes, png: wholeScreen ? screen.png : crop ?? PNG.sync.read(bytes), structure: await collectStructure(page, selector) },
+        base: { stable: regionSettled.stable, bytes, png: wholeScreen ? screen.png : crop ?? PNG.sync.read(bytes), structure: await collectStructure(page, selector) },
         routes: [],
       });
     } catch (error) {
