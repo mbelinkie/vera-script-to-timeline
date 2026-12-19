@@ -37,6 +37,7 @@ export function mountZ62(ctx, load = () => import("./z62-history.js")) {
 export default {
   id: "z62-history",
   styleOrder: 162,
+  shouldLoadStyles: ctx => Boolean(ctx.savedProject) && requestedFloat(ctx.params) === "history",
   styles: [
     "z62-history.generated.css",
     "z62-checkpoint-label.generated.css",

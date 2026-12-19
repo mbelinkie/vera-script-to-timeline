@@ -7,6 +7,7 @@ export function orderedStyles(regions) {
     if (typeof region.id !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(region.id) || ids.has(region.id)
       || typeof region.mount !== "function"
       || (region.prepare !== undefined && typeof region.prepare !== "function")
+      || (region.shouldLoadStyles !== undefined && typeof region.shouldLoadStyles !== "function")
       || (region.read !== undefined && typeof region.read !== "function")
       || (region.release !== undefined && typeof region.release !== "function")
       || (region.persistOnScriptRemount !== undefined && typeof region.persistOnScriptRemount !== "boolean")) {
@@ -91,20 +92,41 @@ function publishStyles(document, state, files, sources) {
   state.sources = sources;
 }
 
-export function loadStyles(document, files) {
+export function loadStyles(document, files, eligible = files) {
   if (!Array.isArray(files) || !files.length || files.some(file => typeof file !== "string" || !stylePattern.test(file))
     || new Set(files).size !== files.length) throw new Error("Invalid or duplicate CSS");
+  if (!Array.isArray(eligible) || new Set(eligible).size !== eligible.length || eligible.some(file => !files.includes(file))) {
+    throw new Error("Invalid eligible base stylesheet");
+  }
+  const wanted = files.filter(file => eligible.includes(file));
   const existing = styleDocuments.get(document);
   if (existing) {
     if (files.length !== existing.bases.length || files.some((file, i) => file !== existing.bases[i])) {
       throw new Error("Region stylesheet order changed");
     }
-    return existing.ready;
+    // Legacy callers still share the original ready promise. Expand only
+    // after the previous transaction settles, retaining its family deltas.
+    if (wanted.every(file => existing.initial.includes(file))) return existing.ready;
+    const ready = existing.tail.then(async () => {
+      const missing = wanted.filter(file => !existing.sources.has(file));
+      if (!missing.length) return;
+      const ordered = [...existing.files], sources = new Map(existing.sources);
+      for (const file of missing) {
+        const later = existing.bases.slice(existing.bases.indexOf(file) + 1)
+          .find(base => ordered.includes(base));
+        ordered.splice(later ? ordered.indexOf(later) : ordered.length, 0, file);
+      }
+      for (const [file, css] of await fetchStyles(document, missing)) sources.set(file, css);
+      publishStyles(document, existing, ordered, sources);
+    });
+    existing.tail = ready.catch(() => existing.ready);
+    void existing.tail.catch(() => {});
+    return ready;
   }
-  const state = { bases: [...files], files: [], sources: new Map(), owners: new Map(), pending: new Map() };
+  const state = { bases: [...files], initial: wanted, files: [], sources: new Map(), owners: new Map(), pending: new Map() };
   styleDocuments.set(document, state);
-  state.ready = fetchStyles(document, state.bases)
-    .then(entries => publishStyles(document, state, state.bases, new Map(entries)))
+  state.ready = fetchStyles(document, wanted)
+    .then(entries => publishStyles(document, state, wanted, new Map(entries)))
     .catch(error => {
       styleDocuments.delete(document);
       throw error;
@@ -140,6 +162,7 @@ export function loadStateStyleBatch(document, templates) {
     const files = [...state.files], owners = new Map(state.owners), sources = new Map(state.sources);
     const additions = [];
     for (const { base, delta } of requests) {
+      if (!sources.has(base)) throw new Error("Base stylesheet is not loaded: " + base);
       if (owners.has(delta)) {
         if (owners.get(delta) !== base) throw new Error("Conflicting base stylesheet: " + delta);
         continue;
@@ -173,7 +196,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
   // keeps its live DOM, listeners and resize subscription; other owners do not.
   const disposals = new Map();
   const resizes = [];
-  let mounted = false, closed = false, owner, pendingRemount;
+  let mounted = false, closed = false, owner, pendingRemount, allStyles;
   const resize = () => { for (const render of resizes) render(); };
   const ctx = {
     document, frame, compact, params, slots, edits,
@@ -221,11 +244,23 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
     mounted = false;
     cleanOwners();
   }
-  function stateStyles(savedProject) {
+  function withProject(savedProject, action) {
+    const previous = ctx.savedProject;
     ctx.savedProject = savedProject;
-    let templates;
-    try { templates = regions.flatMap(region => region.styleStates?.(ctx) ?? []); }
-    finally { ctx.savedProject = undefined; }
+    try { return action(); }
+    finally { ctx.savedProject = previous; }
+  }
+  function eligibleRegions() {
+    return regions.filter(region => region.shouldLoadStyles === undefined ||
+      (ctx.savedProject != null && region.shouldLoadStyles(ctx)));
+  }
+  function loadBaseStyles(savedProject) {
+    if (!allStyles) throw new Error("Regions not prepared");
+    const files = withProject(savedProject, () => eligibleRegions().flatMap(region => region.styles));
+    return loadStyles(document, allStyles, files);
+  }
+  function stateStyles(savedProject) {
+    const templates = withProject(savedProject, () => eligibleRegions().flatMap(region => region.styleStates?.(ctx) ?? []));
     return loadStateStyleBatch(document, templates);
   }
   function mountOwners(savedProject, scriptOnly = false) {
@@ -268,9 +303,9 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
   }
   return {
     prepare() {
-      const styles = orderedStyles(regions);
+      allStyles = orderedStyles(regions);
       for (const region of regions) region.prepare?.(ctx);
-      return styles;
+      return allStyles;
     },
     // Ordered pre-reads supply data needed by state styles and early mounts.
     // The shared scope is temporary for this load; neither it nor get enters the receipt.
@@ -285,6 +320,7 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
       }
     },
     // Regions name the family templates their live mount will render; load just those deltas.
+    loadBaseStyles,
     loadStateStyles: stateStyles,
     mount(savedProject) {
       if (closed) throw new Error("Regions are closed");
@@ -305,6 +341,10 @@ export function createRegionRuntime({ document, frame, status, compact, params, 
       pendingRemount = token;
       try {
         cleanOwners(true);
+        if (regions.some(region => region.shouldLoadStyles)) {
+          await loadBaseStyles(savedProject);
+          if (pendingRemount !== token) throw new Error("Region remount cancelled");
+        }
         await stateStyles(savedProject);
         if (pendingRemount !== token) throw new Error("Region remount cancelled");
         await mountOwners(savedProject, true);
