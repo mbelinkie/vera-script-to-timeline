@@ -428,7 +428,7 @@ test("measurePairs reports viewer pairs not reachable without opening a page", a
   assert.deepEqual(calls, []);
 });
 
-const referenceRun = async ({ frame = "#frame", stable = true, state = region.state, reveal, app = region.app } = {}) => {
+const referenceRun = async ({ frame = "#frame", stable = true, state = region.state, reveal, app = region.app, setup = [] } = {}) => {
   const calls = [];
   const deps = {
     openDesign: async (_b, _s, _r, _st, side, _v, wait) => { calls.push(["open", side.key, wait]);
@@ -440,10 +440,23 @@ const referenceRun = async ({ frame = "#frame", stable = true, state = region.st
   };
   const result = await measureReference({ browser: { contexts: () => [] }, viewport: sizes[0], page: "app", deps,
     inputs: { states: { states: [{ id: region.state, frame, design: "d" }] } },
-    region: { ...region, state, app, reference: { design: "d", entry: "e" }, design: { selector: "main", setup: [] } },
+    region: { ...region, state, app, reference: { design: "d", entry: "e" }, design: { selector: "main", setup } },
   }).then(value => value, error => error.message);
   return { calls, result };
 };
+
+test("stateless interaction-created crop waits only after design setup", async () => {
+  const setup = [{ action: "click", target: { selector: "#open" } }];
+  const stateless = await referenceRun({ state: null, setup });
+  assert.deepEqual(stateless.calls, [["open", region.id, null], ["settle"],
+    ["reveal", "design", "main"], ["reveal", "app", "#region"], ["measure"], ["still", "design"], ["still", "app"]]);
+  assert.equal(stateless.result, "result");
+  const named = await referenceRun({ setup });
+  assert.deepEqual(named.calls[0], ["open", region.state, "#frame"]);
+  const unstable = await referenceRun({ state: null, setup, stable: false });
+  assert.match(unstable.result, /does not settle/);
+  assert.deepEqual(unstable.calls, [["open", region.id, null], ["settle"]]);
+});
 
 test("every region is revealed whole on both sides around one shared capture", async () => {
   assert.deepEqual(await referenceRun(), { result: "result", calls: [["open", region.state, "#frame"], ["settle"],

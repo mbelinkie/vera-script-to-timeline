@@ -113,8 +113,11 @@ export async function measureReference({ browser, server, inputs, staged, page, 
   const existing = new Set(browser.contexts());
   try {
     const stateFrame = inputs.states.states.find(state => state.id === region.state)?.frame;
+    // Match the gate's routed-region readiness: a stateless interaction may
+    // create the crop itself. Do not wait for it before replaying its setup.
+    const waitSelector = region.design.setup?.length ? stateFrame ?? null : stateFrame ?? region.design.selector;
     const opened = await openDesign(browser, server, inputs.references, staged,
-      side, viewport, stateFrame ?? region.design.selector);
+      side, viewport, waitSelector);
     // openDesign leaves the design clock paused. Settle the state screen (or, with
     // no named state, the crop itself) before scrolling: its startup replay may create the crop or scroll the page, and
     // would otherwise move a revealed crop during the capture's own settle.
