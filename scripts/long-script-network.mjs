@@ -25,6 +25,57 @@ export function requestKind(url, method, projectId) {
   return null;
 }
 
+// Match the browser's actual fetch results to the relay's ordered requests.
+// Both sequences are serial within each endpoint; reject mismatches rather
+// than infer acknowledgments from wall-clock timestamps across processes.
+export function attachBrowserReceipts(requests, browserReceipts) {
+  for (const kind of ["command", "save"]) {
+    const relayed = requests.filter(r => r.kind === kind);
+    const observed = browserReceipts.filter(r => r.kind === kind);
+    assert.equal(relayed.length, observed.length, `missing browser ${kind} receipt`);
+    for (const [i, record] of relayed.entries()) {
+      const receipt = observed[i];
+      assert.equal(record.status, receipt.status, "browser/relay status mismatch");
+      assert.ok(Number.isFinite(receipt.startedAt) && Number.isFinite(receipt.ackAt) && receipt.ackAt >= receipt.startedAt,
+        "invalid browser receipt timing");
+      if (kind === "save" && record.status >= 200 && record.status < 300) {
+        assert.equal(record.revision, receipt.revision, "browser/relay revision mismatch");
+        assert.equal(record.digest, receipt.digest, "browser/relay digest mismatch");
+      }
+      record.startedAt = receipt.startedAt;
+      record.ackAt = receipt.ackAt;
+    }
+  }
+}
+
+// Installed before navigation so the real writer captures the instrumented
+// fetch. No second body read, mock success, or extra JSON parsing in the page.
+export function installReceiptClock(routePath) {
+  const original = globalThis.fetch.bind(globalThis);
+  globalThis.networkReceipts = [];
+  globalThis.fetch = async function (path, options) {
+    const kind = options?.method === "POST" && path === "/authoring/command" ? "command"
+      : options?.method === "PUT" && path === routePath ? "save" : null;
+    if (!kind) return original(path, options);
+    const receipt = { kind, startedAt: performance.now(), status: null, ackAt: null };
+    globalThis.networkReceipts.push(receipt);
+    const response = await original(path, options);
+    receipt.status = response.status;
+    if (!response.ok) receipt.ackAt = performance.now(); // writer need not read a 409/503 body
+    const json = response.json.bind(response);
+    response.json = async () => {
+      const value = await json();
+      receipt.ackAt = performance.now();
+      if (kind === "save" && response.ok) {
+        receipt.revision = value.revision;
+        receipt.digest = value.digest;
+      }
+      return value;
+    };
+    return response;
+  };
+}
+
 // A coalesced PUT can acknowledge several inputs. Never count a failed PUT,
 // an earlier prefix, or an unrelated row as an acknowledgment.
 export function ackLatencies(inputs, requests) {
@@ -93,7 +144,7 @@ async function waitSaved(page, row, text, rows, previousRevision) {
       state.document.activeDraft.blocks.length === rows &&
       state.document.activeDraft.blocks.find(b => b.id === id)?.text === text &&
       document.querySelector(`[data-prose="${id}"]`)?.textContent === text &&
-      { revision: state.revision, digest: state.digest, save: state.save, document: state.document, observedAt: performance.timeOrigin + performance.now() };
+      { revision: state.revision, digest: state.digest, save: state.save, document: state.document, observedAt: performance.now() };
   }, { id: row.id, text, rows, revision: previousRevision }, { timeout: 120_000 });
   try { return await handle.jsonValue(); } finally { await handle.dispose(); }
 }
@@ -108,11 +159,7 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
   const errors = [];
   let injectFailure = mode === "retry" || mode === "conflict";
   let external;
-  const requestRecords = new Map();
-  page.on("requestfinished", request => {
-    const record = requestRecords.get(request);
-    if (record) record.ackAt = Date.now();
-  });
+  await page.addInitScript(installReceiptClock, routePath);
   const cdp = await page.context().newCDPSession(page);
   const events = [];
   cdp.on("Tracing.dataCollected", ({ value }) => events.push(...value));
@@ -138,9 +185,8 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
       const record = { kind, command: data.command?.kind ?? null, requestBytes: body.length,
         responseBytes: 0, serviceMs: null, serverHandlerMs: null, injectedWaitMs: 0, status: 0,
         text: data.document.activeDraft.blocks.find(b => b.id === row.id)?.text,
-        expectedRevision: data.expectedRevision ?? null, startedAt: Date.now(), ackAt: null };
+        expectedRevision: data.expectedRevision ?? null, startedAt: null, ackAt: null };
       requests.push(record);
-      requestRecords.set(request, record);
       const wait = async () => {
         if (!rtt) return;
         const before = performance.now();
@@ -203,12 +249,16 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
         const index = inputs.length;
         performance.mark("network-input-" + index);
         const text = (inputs.at(-1)?.text ?? original) + event.data;
-        const input = { text, at: performance.timeOrigin + performance.now(), visible: false };
+        const input = { text, at: performance.now(), visible: false };
         inputs.push(input);
         requestAnimationFrame(() => {
           input.visible = document.querySelector(`[data-prose="${id}"]`)?.textContent.startsWith(text) ?? false;
           if (input.visible) performance.mark("network-visible-" + index);
         });
+      }, true);
+      globalThis.addEventListener("keydown", event => {
+        if (event.key === "Tab" && globalThis.networkActionAt === undefined)
+          globalThis.networkActionAt = performance.now();
       }, true);
     }, { id: row.id, original: row.text });
     await cdp.send("Tracing.start", { categories: "devtools.timeline,blink.user_timing" });
@@ -222,7 +272,7 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
         if (last?.save !== state.save || last?.revision !== state.revision || last?.latest !== latest)
           globalThis.networkStates.push({ save: state.save, revision: state.revision,
             latest, text: state.document.activeDraft.blocks.find(b => b.id === id)?.text,
-            at: performance.timeOrigin + performance.now() });
+            at: performance.now() });
         requestAnimationFrame(tick);
       };
       tick();
@@ -235,8 +285,9 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
     let saved, drainAt, splitAt;
     if (mode === "normal") {
       // Immediately request a structural action, without waiting for a save.
-      splitAt = Date.now();
       await page.keyboard.press("Tab");
+      splitAt = await page.evaluate(() => globalThis.networkActionAt);
+      assert.ok(Number.isFinite(splitAt), "missing action timestamp");
       saved = await waitSaved(page, row, expected, size + 1, initial.revision);
       drainAt = saved.observedAt;
       const blocks = saved.document.activeDraft.blocks;
@@ -270,11 +321,13 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
       "optimistic input not visible or edits reordered");
     assert.ok(states.every(s => s.save !== "saved" || s.latest === undefined || s.text === s.latest),
       "Saved was shown before the latest typed text entered the writer document");
-    // Browser requestfinished is emitted after the response body is received.
-    // Allow its event to reach the runner before using the timestamps.
-    for (let i = 0; i < 100 && requests.some(r => r.ackAt === null); i++) await delay(10);
     assert.deepEqual(errors, []);
+    attachBrowserReceipts(requests, await page.evaluate(() => globalThis.networkReceipts));
     assert.ok(requests.every(r => r.ackAt !== null && r.status >= 200), "unfinished request");
+    if (drainAt !== undefined) {
+      assert.ok(drainAt >= inputs.at(-1).at && requests.every(r => r.ackAt <= drainAt), "saved observed before receipt");
+      if (splitAt !== undefined) assert.ok(splitAt >= inputs.at(-1).at && drainAt >= splitAt, "invalid action ordering");
+    }
     if (mode === "retry") {
       assert.ok(states.some(s => s.save === "failed"), "transient failure never surfaced");
       assert.equal(requests.filter(r => r.status === 503).length, 1);
@@ -334,16 +387,32 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
   }
 }
 
+export function selectCases(args) {
+  const all = [...NETWORK_DELAYS.map(rtt => [rtt, "normal", SCRIPT_SIZES]), [150, "retry", [300]], [150, "conflict", [300]]];
+  if (!args.length) return all;
+  assert.ok(args.length % 2 === 0, "expected --case SIZE:RTT:MODE");
+  const requested = new Set();
+  for (let i = 0; i < args.length; i += 2) {
+    assert.equal(args[i], "--case", "expected --case SIZE:RTT:MODE");
+    const key = args[i + 1];
+    assert.ok(all.some(([rtt, mode, sizes]) => sizes.some(size => key === `${size}:${rtt}:${mode}`)), "unknown benchmark case");
+    assert.ok(!requested.has(key), "duplicate benchmark case");
+    requested.add(key);
+  }
+  return all.map(([rtt, mode, sizes]) => [rtt, mode, sizes.filter(size => requested.has(`${size}:${rtt}:${mode}`))])
+    .filter(([, , sizes]) => sizes.length);
+}
+
 async function main() {
   const fixture = await import("./long-script.mjs");
   const { AppSession, startHost } = await import("./seed-design-script.mjs");
   const { chromium } = await import("playwright");
   const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   console.log(JSON.stringify({ sha, node: process.version, platform: process.platform,
-    timingNote: "serverHandlerMs is host request-start to response headers (incl. parsing, computation and DB wait, not CPU self time); serviceRoundTripMs includes loopback HTTP/body transfer. Injected wait measured separately. Ack marks browser requestfinished for a valid save receipt; drain includes UI Saved observation." }));
+    timingNote: "serverHandlerMs is host request-start to response headers (incl. parsing, computation and DB wait, not CPU self time); serviceRoundTripMs includes loopback HTTP/body transfer. Injected wait measured separately. Input, action, parsed save receipt and Saved observation use the same browser monotonic clock. Non-success receipt is observed at response status." }));
   const browser = await chromium.launch();
   try {
-    for (const [rtt, mode] of [...NETWORK_DELAYS.map(rtt => [rtt, "normal"]), [150, "retry"], [150, "conflict"]]) {
+    for (const [rtt, mode, sizes] of selectCases(process.argv.slice(2))) {
       const host = await startHost({ NODE_OPTIONS: [process.env.NODE_OPTIONS,
         "--import=" + new URL("./long-script-network-server.mjs", import.meta.url).href].filter(Boolean).join(" ") });
       try {
@@ -351,7 +420,7 @@ async function main() {
         await page.goto(host.origin + "/#launch=" + host.launchCode);
         await page.waitForFunction(() => Boolean(localStorage.getItem("vera.authoring.sessionProof")));
         const session = new AppSession(page, host.origin);
-        for (const size of mode === "normal" ? SCRIPT_SIZES : [300]) {
+        for (const size of sizes) {
           const result = await runCase(browser, host, session, fixture, size, rtt, mode);
           console.log(JSON.stringify({ ...result, typingTargetMiss: result.inputToPaintMs.p95 >= 100 }));
         }
