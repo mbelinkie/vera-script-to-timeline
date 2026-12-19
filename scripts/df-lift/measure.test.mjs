@@ -182,6 +182,18 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(typeof plan.restore, "function");
       assert.equal(plan.label, r.id.endsWith(".saved") ? "live acknowledged writer" : "synthetic scoped save presentation");
       assert.equal(resolveState({ ...r, state: "s03.unsupported" }, hooks), null);
+    } else if (r.id === "s03.dfz-z33-graphic.default") {
+      const focused = [];
+      const page = { locator: selector => ({ nth: index => ({
+        focus: async () => focused.push({ selector, index }),
+      }) }) };
+      for (const viewport of sizes) {
+        focused.length = 0;
+        await plan.setup({ page, viewport });
+        assert.deepEqual(focused, r.app.setup.filter(step => !step.viewport || step.viewport === viewport).map(step => ({
+          selector: step.target.selector, index: step.target.nth ?? 0,
+        })), r.id + " " + viewport);
+      }
     } else if (r.app.selector !== "#next-z10-header [data-topline1]") assert.equal(plan.setup, undefined, r.id);
     if (r.app.selector === "#next-z10-header [data-topline1]") {
       assert.equal(typeof plan.setup, "function");

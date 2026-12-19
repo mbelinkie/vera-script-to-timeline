@@ -557,3 +557,110 @@ test("Z32 gate enrolls only the exact still Viewer and rechecks the capture rece
     assert.equal(closed, before + 18);
   }
 });
+
+test("Z33 gate enrolls only the exact standalone graphic Viewer", async () => {
+  const { captureAccount, viewerCaptureSession } = await import("./visual-fidelity-capture.mjs");
+  const { needsViewer } = await import("./df-lift/measure-seed.mjs");
+  const { stateHook } = await import("./df-lift/z33-graphics.measure-state.mjs");
+  const { regions } = await loadFidelityInputs();
+  const region = regions.regions.find(r => r.id === "s03.dfz-z33-graphic.role-viewer");
+  const normal = regions.regions.find(r => r.id === "s03.dfz-z33-graphic.default");
+  const viewer = { origin: "http://127.0.0.1:41236", actorId: "fixture-viewer", storageState: { cookies: [] } };
+  const app = { ...seeded, viewer };
+  let mode = "account", role = "viewer", head = seeded.saved, closed = 0;
+  const browser = { newContext: async ({ storageState }) => {
+    assert.equal(storageState, viewer.storageState);
+    return { close: async () => closed++, newPage: async () => ({
+      goto: async url => assert.equal(url, viewer.origin + "/next/?project=" + seeded.projectId),
+      locator: () => ({ waitFor: async () => {}, getAttribute: async key => key === "data-project-id" ? seeded.projectId : "119" }),
+      evaluate: async () => ({ project: { projectId: seeded.projectId }, head, headerContext: { mode, role } }),
+      close: async () => closed++,
+    }) };
+  } };
+  const session = r => viewerCaptureSession(browser, app, r);
+  const never = () => assert.fail("must not capture");
+  assert.equal(region.state, undefined);
+  assert.equal(needsViewer(region), true);
+  assert.equal(await captureAccount(app, region, {}), viewer);
+  await assert.rejects(captureAccount({ ...app, viewer: undefined }, region, {}), /separate/);
+  await assert.rejects(captureAccount({ ...app, viewer: { ...viewer, origin: app.origin } }, region, {}), /separate/);
+  await assert.rejects(captureAccount(app, region, { signedIn: true }), /Producer/);
+  assert.deepEqual(await session(region), { role: "viewer" });
+  assert.equal((await captureRegionApp(region, never, [stateHook])).measured, false);
+  for (const wrong of [{ ...region, state: "s03.role-viewer" }, { ...region, state: "s03.default" },
+    { ...region, state: null }, { ...region, id: "s03.dfz-z33-graphic.other.role-viewer" }]) {
+    assert.equal(needsViewer(wrong), false);
+    assert.equal(await session(wrong), undefined);
+    assert.equal(await captureAccount(app, wrong, {}), null);
+    assert.equal((await captureRegionApp(wrong, never, [stateHook], undefined, session)).measured, false);
+  }
+  assert.equal(needsViewer(normal), false);
+  assert.equal((await nextStatePlan(normal, [stateHook], { role: "viewer" })).plan, null);
+  assert.equal((await nextStatePlan({ ...normal, state: "s03.default" }, [stateHook])).plan, null);
+  for (const change of [
+    () => { role = "producer"; }, () => { mode = "local"; },
+    () => { head = { ...seeded.saved, revision: 120 }; },
+  ]) {
+    change();
+    assert.equal((await captureRegionApp(region, never, [stateHook], undefined, session)).captureFailed, true);
+    mode = "account"; role = "viewer"; head = seeded.saved;
+  }
+  assert.equal(closed, 8);
+});
+
+test("Z33 capture rejects wrong receipt and saved occurrence before and after capture", async () => {
+  const { stateHook } = await import("./df-lift/z33-graphics.measure-state.mjs");
+  const { withMeasurementState } = await import("./df-lift/measure-region.mjs");
+  const { regions } = await loadFidelityInputs();
+  for (const viewer of [true, false]) {
+    const region = regions.regions.find(r => r.id === "s03.dfz-z33-graphic." + (viewer ? "role-viewer" : "default"));
+    const rowId = /data-z20-block="([^"]+)"/u.exec(region.app.selector)[1];
+    const occurrenceId = /data-z33-card="([^"]+)"/u.exec(region.app.selector)[1];
+    const session = viewer ? { role: "viewer" } : undefined;
+    for (const viewport of region.viewports) {
+      const event = { id: occurrenceId, payload: { kind: "visual", pictureKind: "graphic", payloadId: "p",
+        source: { kind: "graphic_revision", graphicId: "g", revisionId: "r" } }, lowerThird: { templateRevision: "t" } };
+      const good = { mode: viewer ? "account" : "local", role: viewer ? "viewer" : "producer",
+        rowId, rowType: "narration", rightId: rowId, mount: "right", occurrenceId, slot: occurrenceId,
+        kind: "overlay", event, payload: "p", graphic: "g", revision: "r", templateRevision: "t",
+        controls: viewer ? 0 : 1, editable: false };
+      const template = viewer ? "z33-graphic-viewer" : "z33-graphic-default";
+      const check = async (before = {}, after = {}) => {
+        let result = { ...good, ...before }, captured = false;
+        const page = { locator(selector) {
+          if (!viewer && selector === region.app.setup[0].target.selector) {
+            return { nth: index => {
+              assert.equal(index, 0);
+              return { focus: async () => {} };
+            } };
+          }
+          assert.equal(selector, region.app.selector);
+          return { count: async () => result.count ?? 1,
+            getAttribute: async key => key === "data-df-lift" ? result.template ?? template : result.viewport ?? viewport,
+            evaluate: async () => result };
+        } };
+        const outcome = await captureRegionApp(region, plan => withMeasurementState(plan, { page, viewport }, () => {
+          captured = true;
+          result = { ...good, ...after };
+          return { measured: true, pass: true };
+        }), [stateHook], undefined, () => session);
+        return { outcome, captured };
+      };
+      assert.deepEqual(await check(), { outcome: { measured: true, pass: true }, captured: true });
+      const invalid = [{ rowId: "other" }, { rowType: "visual_only" }, { rightId: "other" },
+        { mount: "left" }, { occurrenceId: "other" }, { slot: "other" }, { kind: "primary" },
+        { event: null }, { event: { ...event, id: "other" } }, { payload: "stale" },
+        { graphic: "stale" }, { revision: "stale" }, { templateRevision: "stale" },
+        { event: { ...event, lowerThird: undefined } }, { count: 2 }, { template: "wrong" }, { viewport: "wrong" },
+        ...(viewer ? [{ mode: "local" }, { role: "producer" }, { controls: 1 }, { editable: true }] : [{ role: "viewer" }])];
+      for (const bad of invalid) {
+        const before = await check(bad);
+        assert.equal(before.outcome.captureFailed, true, JSON.stringify(bad));
+        assert.equal(before.captured, false, JSON.stringify(bad));
+        const after = await check({}, bad);
+        assert.equal(after.outcome.captureFailed, true, JSON.stringify(bad));
+        assert.equal(after.captured, true, JSON.stringify(bad));
+      }
+    }
+  }
+});

@@ -10,6 +10,7 @@ import { isViewerState, measureCapturedRegion, measurePairs, revealWhole, resolv
 import { isZ23AudioVisualOnly } from "./z23-music-brackets.measure-state.mjs";
 import { viewerFraming } from "./z30-on-camera.measure-state.mjs";
 import { isZ32StillViewer } from "./z32-cards.measure-state.mjs";
+import { isZ33GraphicViewer } from "./z33-graphics.measure-state.mjs";
 
 // /next/ sends only same-origin GETs, with one named exception (Producer, 2026-12-08,
 // TL#1289): the read-only first-frame POST behind footage card pictures.
@@ -210,7 +211,7 @@ export function groupSeedPairs(pairs, hooks) {
 // Only explicitly enrolled region/state pairs (#1555, #1561 and #1585 selection) use the separate Viewer session.
 export function needsViewer(region) {
   return isViewerState(region) && (
-    viewerFraming(region) !== null || isZ32StillViewer(region) ||
+    viewerFraming(region) !== null || isZ32StillViewer(region) || isZ33GraphicViewer(region) ||
     (region.state === "s03.role-viewer" &&
       ["s03.dfz-z35-return.role-viewer", "s03.dfz-z35-addzone.role-viewer",
         "s03.dfz-z21-prose.role-viewer", "s03.dfz-z11-header-row2.role-viewer"].includes(region.id)) ||
