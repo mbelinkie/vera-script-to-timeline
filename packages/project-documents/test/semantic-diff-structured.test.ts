@@ -257,6 +257,36 @@ describe("structured History comparison", () => {
     expect(summarizeRevisionChange(root, rootSorted)).toBe("Reordered rows");
   });
 
+  it("summarizes rows reordered within a retained named Draft section", () => {
+    const [a, b, c, d, e, unrelated] = [row(1), row(2), row(3), row(4), row(5), row(6)] as const;
+    const harbor = { ...section(10), title: "Harbor Arrival" };
+    const next = section(11);
+    const before = doc(harbor, a, b, c, d, e, next, unrelated);
+    const after = apply(before, { kind: "move_rows", rowIds: [a.id, b.id],
+      destination: gap(harbor.id, e.id, null) });
+    expect(after.activeDraft.blocks.map(block => block.id)).toEqual([
+      harbor.id, c.id, d.id, e.id, a.id, b.id, next.id, unrelated.id,
+    ]);
+    const changes = compare(before, after);
+    expect(changes.map(change => ({
+      surface: change.surface, entityId: change.entityId,
+      kinds: change.kinds, fields: change.fields,
+    }))).toEqual([
+      { surface: "row", entityId: a.id, kinds: ["moved"], fields: [] },
+      { surface: "row", entityId: b.id, kinds: ["moved"], fields: [] },
+    ]);
+    expect(changes[0]).toMatchObject({
+      before: { area: "draft", parentId: harbor.id, index: 1 },
+      after: { area: "draft", parentId: harbor.id, index: 4 },
+    });
+    expect(changes[1]).toMatchObject({
+      before: { area: "draft", parentId: harbor.id, index: 2 },
+      after: { area: "draft", parentId: harbor.id, index: 5 },
+    });
+    expect(changes.some(change => change.entityId === unrelated.id)).toBe(false);
+    expect(summarizeRevisionChange(before, after)).toBe("Sorted rows in Harbor Arrival");
+  });
+
   it("does not misclassify a stash move as removal/addition, and distinguishes deletion", () => {
     const a = row(1), b = row(2);
     const before = doc(a, b);

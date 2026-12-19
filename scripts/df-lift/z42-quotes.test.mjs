@@ -1,4 +1,4 @@
-/* global setImmediate */
+/* global setImmediate, Response, AbortController, Headers, URLSearchParams, Blob, setTimeout, clearTimeout, URL */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readdir, readFile } from "node:fs/promises";
@@ -146,6 +146,187 @@ test("local and account authentication use only same-origin GET; denied account 
     "a".repeat(64), new AbortController().signal, () => true);
   assert.equal(denied.status, "unavailable");
   assert.equal(calls, 1);
+});
+
+const catalogBase = `/authoring/research/${timeline}/projects`;
+const pageZero = `${catalogBase}/${p}/quotes?offset=0`;
+const pageOne = `${catalogBase}/${p}/quotes?offset=1`;
+const accountPath = "/authoring/account";
+const failed = status => ({ ok: false, status, json: async () => { throw new Error("error body must not be parsed"); } });
+const localAccount = () => ({ ok: false, status: 404, json: async () => ({ mode: "local" }) });
+
+test("authorized retry restarts late-page failure with fresh account and no partial cards", async () => {
+  const calls = [];
+  let attempt = 0;
+  const accountSaved = { ...saved, headerContext: { mode: "account" } };
+  const result = await authorizedQuoteCatalog(accountSaved, async (path, opts) => {
+    calls.push([path, opts.headers]);
+    if (path === accountPath) return response({ mode: "account", csrfToken: "token-" + ++attempt });
+    if (path === catalogBase) return response({ projects });
+    if (path === pageZero) return response({ quotes: [attempt === 1 ? quote : { ...quote, itemVersion: 2 }], nextOffset: 1 });
+    if (path === pageOne) return attempt === 1 ? failed(503) :
+      response({ quotes: [{ ...quote, itemId: second }], nextOffset: null });
+    return failed(403);
+  }, "", new AbortController().signal, () => true);
+  assert.deepEqual(calls.map(([path]) => path), [accountPath, catalogBase, pageZero, pageOne, accountPath, catalogBase, pageZero, pageOne]);
+  assert.equal(result.status, "available");
+  assert.deepEqual(result.cards.map(card => [card.itemId, card.itemVersion]), [[item, 2], [second, 1]]);
+  assert.deepEqual(calls.map(([, headers]) => headers["X-VERA-CSRF"]), [undefined, "token-1", "token-1", "token-1", undefined, "token-2", "token-2", "token-2"]);
+});
+
+test("quote catalog retries only transient GET failures, caps attempts and never reads error bodies", async () => {
+  for (const fault of [() => failed(408), () => failed(429), () => failed(500), () => failed(502),
+    () => failed(503), () => failed(504), () => { throw new TypeError("network"); },
+    () => { throw new DOMException("timeout", "TimeoutError"); }]) {
+    const paths = [];
+    const result = await readQuoteCatalog(async path => {
+      paths.push(path);
+      if (paths.length === 1) return fault();
+      return path === catalogBase ? response({ projects }) : response({ quotes: [quote], nextOffset: null });
+    }, timeline, doc);
+    assert.deepEqual(paths, [catalogBase, catalogBase, pageZero]);
+    assert.equal(result.status, "available");
+  }
+  let reads = 0;
+  const paths = [];
+  const result = await authorizedQuoteCatalog(saved, async path => {
+    paths.push(path);
+    if (paths.length > 6) return failed(403);
+    if (path === accountPath) return localAccount();
+    if (path === catalogBase) return response({ projects });
+    return { ok: false, status: 503, json: async () => { reads++; return {}; } };
+  }, "a".repeat(64), new AbortController().signal, () => true);
+  assert.deepEqual(paths, [accountPath, catalogBase, pageZero, accountPath, catalogBase, pageZero]);
+  assert.deepEqual(result, { status: "unavailable", cards: [] });
+  assert.equal(reads, 0);
+});
+
+test("authorized quote catalog retries interrupted bodies with fresh auth, not invalid JSON", async () => {
+  for (const [pathWithFault, error] of [
+    [accountPath, new TypeError("body interrupted")],
+    [catalogBase, new DOMException("body timed out", "TimeoutError")],
+    [pageOne, new TypeError("body interrupted")],
+    [pageOne, new SyntaxError("malformed JSON")],
+  ]) {
+    const calls = [];
+    let attempt = 0;
+    const result = await authorizedQuoteCatalog(saved, async path => {
+      calls.push(path);
+      if (path === accountPath) attempt++;
+      if (path === pathWithFault && attempt === 1) {
+        return { ok: path !== accountPath, status: path === accountPath ? 404 : 200, json: async () => { throw error; } };
+      }
+      if (path === accountPath) return localAccount();
+      if (path === catalogBase) return response({ projects });
+      if (path === pageZero) return response({ quotes: [attempt === 1 ? quote : { ...quote, itemVersion: 2 }], nextOffset: 1 });
+      return response({ quotes: [{ ...quote, itemId: second }], nextOffset: null });
+    }, "a".repeat(64), new AbortController().signal, () => true);
+    const sequence = [accountPath, catalogBase, pageZero, pageOne];
+    if (error instanceof SyntaxError) {
+      assert.deepEqual(result, { status: "unavailable", cards: [] });
+      assert.deepEqual(calls, sequence);
+    } else {
+      assert.equal(result.status, "available");
+      assert.deepEqual(result.cards.map(card => [card.itemId, card.itemVersion]), [[item, 2], [second, 1]]);
+      assert.deepEqual(calls, [...sequence.slice(0, sequence.indexOf(pathWithFault) + 1), ...sequence]);
+    }
+  }
+});
+
+test("quote account retry is bounded; explicit refusal, malformed and foreign responses are terminal", async () => {
+  for (const [fault, expected] of [
+    [failed(401), [accountPath]], [failed(403), [accountPath]],
+    [failed(503), [accountPath, accountPath]],
+    [response({ mode: "account", csrfToken: "wrong mode" }), [accountPath]],
+  ]) {
+    const paths = [];
+    const result = await authorizedQuoteCatalog(saved, async path => { paths.push(path); return paths.length > 2 ? failed(403) : fault; },
+      "a".repeat(64), new AbortController().signal, () => true);
+    assert.deepEqual(result, { status: "unavailable", cards: [] });
+    assert.deepEqual(paths, expected);
+  }
+  for (const fault of [failed(401), failed(403), failed(404),
+    { ok: true, json: async () => { throw new SyntaxError("bad JSON"); } },
+    response({ quotes: [{ ...quote, itemId: second, researchProjectId: other }], nextOffset: null }),
+    response({ quotes: [quote], nextOffset: 1 }),
+    response({ quotes: [quote], nextOffset: null })]) {
+    const paths = [];
+    const result = await authorizedQuoteCatalog(saved, async path => {
+      paths.push(path);
+      if (path === accountPath) return localAccount();
+      if (path === catalogBase) return response({ projects });
+      if (path === pageZero) return response({ quotes: [quote], nextOffset: 1 });
+      return fault;
+    }, "a".repeat(64), new AbortController().signal, () => true);
+    assert.deepEqual(result, { status: "unavailable", cards: [] });
+    assert.deepEqual(paths, [accountPath, catalogBase, pageZero, pageOne]);
+  }
+  const paths = [];
+  const result = await authorizedQuoteCatalog(saved, async path => {
+    paths.push(path);
+    return paths.length === 1 ? failed(503) : failed(403);
+  }, "a".repeat(64), new AbortController().signal, () => true);
+  assert.deepEqual(paths, [accountPath, accountPath]);
+  assert.deepEqual(result, { status: "unavailable", cards: [] });
+});
+
+test("foreign or malformed early quote page is terminal even if a later page would be transient", async () => {
+  for (const invalid of [{ ...quote, researchProjectId: other }, { ...quote, itemVersion: 0 }, { ...quote, text: "" }]) {
+    const paths = [];
+    const result = await readQuoteCatalog(async path => {
+      paths.push(path);
+      if (path === catalogBase) return response({ projects });
+      if (path === pageZero) return response({ quotes: [invalid], nextOffset: 1 });
+      return failed(503);
+    }, timeline, doc);
+    assert.deepEqual(result, { status: "unavailable", cards: [] });
+    assert.deepEqual(paths, [catalogBase, pageZero]);
+  }
+});
+
+test("quote account recovers with valid enrollment; refusal after a transient page stops immediately", async () => {
+  const paths = [];
+  let attempt = 0, reads = 0;
+  const result = await authorizedQuoteCatalog(saved, async path => {
+    paths.push(path);
+    if (path === accountPath) return ++attempt === 1 ? failed(503) : localAccount();
+    if (path === catalogBase) return response({ projects });
+    return response({ quotes: [quote], nextOffset: null });
+  }, "a".repeat(64), new AbortController().signal, () => true);
+  assert.deepEqual(paths, [accountPath, accountPath, catalogBase, pageZero]);
+  assert.equal(result.status, "available");
+  paths.length = 0;
+  attempt = 0;
+  const denied = await authorizedQuoteCatalog(saved, async path => {
+    paths.push(path);
+    if (path === accountPath) { attempt++; return localAccount(); }
+    if (path === catalogBase) return response({ projects });
+    if (path === pageZero) return response({ quotes: [quote], nextOffset: 1 });
+    return attempt === 1 ? failed(503) : { ok: false, status: 403, json: async () => { reads++; return {}; } };
+  }, "a".repeat(64), new AbortController().signal, () => true);
+  assert.deepEqual(paths, [accountPath, catalogBase, pageZero, pageOne, accountPath, catalogBase, pageZero, pageOne]);
+  assert.deepEqual(denied, { status: "unavailable", cards: [] });
+  assert.equal(reads, 0);
+});
+
+test("quote cancellation or stale ownership during retry backoff prevents any further GET", async () => {
+  for (const cancel of ["abort", "stale"]) {
+    const controller = new AbortController();
+    let live = true;
+    const paths = [];
+    const result = await authorizedQuoteCatalog(saved, async path => {
+      paths.push(path);
+      if (path === accountPath) return localAccount();
+      if (path === catalogBase) return response({ projects });
+      setImmediate(() => { if (cancel === "abort") controller.abort(); else live = false; });
+      return failed(503);
+    }, "a".repeat(64), controller.signal, () => live);
+    // The old implementation settles before the scheduled cancellation; flush it
+    // so this test also verifies that no later request can occur.
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(result, { status: "unavailable", cards: [] });
+    assert.deepEqual(paths, [accountPath, catalogBase, pageZero]);
+  }
 });
 
 test("versioned pictures use the authorized transport, reject invalid media and never publish stale bytes", async () => {
@@ -451,4 +632,29 @@ test("interview attribution uses a comma and retains the complete stored citatio
   assert.equal(node.querySelector("[data-q30cite]").textContent, card.citation);
   const unsafe = renderQuoteCard(dom, "1280x800", card, { picture: "available", pictureUrl: "https://example.com/image" });
   assert.equal(unsafe.querySelector("[data-q30cardpic]").style.backgroundImage, undefined);
+});
+
+test("only the authorized writable placement affordance is bound, including used cards", async () => {
+  for (const [writable, role, expected] of [[true, "owner", true], [true, "viewer", false], [false, "owner", false]]) {
+    const f = fixture(), bound = [];
+    f.ctx.savedProject = { ...saved, headerContext: { role } };
+    f.ctx.edits = { writable };
+    f.ctx.slots.set("quotePlacement", { bind: (...args) => bound.push(args) });
+    await mountLibraryQuotes(f.ctx, async () => catalog);
+    assert.equal(bound.length, expected ? cards.length : 0);
+    for (const node of f.list.querySelectorAll("[data-z42-card]")) {
+      for (const button of node.querySelectorAll("button")) {
+        const enabled = expected && button.getAttribute("data-q30place") !== null;
+        assert.equal(button.getAttribute("aria-disabled"), enabled ? null : "true");
+        assert.equal(button.getAttribute("data-z42-unwired"), enabled ? null : "");
+      }
+    }
+    if (expected) {
+      assert.equal(bound[0][2], cards[0]);
+      assert.equal(bound[0][4](), true);
+      f.ctx.edits.writable = false;
+      assert.equal(bound[0][4](), false);
+    }
+    f.dispose();
+  }
 });

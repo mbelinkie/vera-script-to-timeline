@@ -36,7 +36,7 @@ function pictureCaption(picture, shared) {
   return "Picture unavailable";
 }
 
-export function renderQuoteCard(document, viewport, card, { picture = "unavailable", shared = false, pictureUrl } = {}) {
+export function renderQuoteCard(document, viewport, card, { picture = "unavailable", shared = false, pictureUrl, placement, current = () => false } = {}) {
   const template = quoteTemplate(card, picture, shared);
   const usage = card.useCount === 1 ? "Used once" : "Used " + card.useCount + " times";
   const citation = card.citationParts ?? { before: card.citation, italic: "", after: "" };
@@ -71,7 +71,13 @@ export function renderQuoteCard(document, viewport, card, { picture = "unavailab
   root.setAttribute("draggable", "false");
   root.addEventListener("dragstart", suppress);
   for (const button of root.querySelectorAll("button")) {
-    // Keep keyboard focus and the design appearance without adding placement.
+    if (placement && button.getAttribute("data-q30place") !== null) {
+      button.removeAttribute("aria-disabled");
+      button.setAttribute("draggable", "false");
+      placement.bind(root, button, card, picture, current);
+      continue;
+    }
+    // Keep the other affordances inert.
     button.setAttribute("aria-disabled", "true");
     button.setAttribute("data-z42-unwired", "");
     button.setAttribute("draggable", "false");
@@ -208,7 +214,8 @@ export function mountLibraryQuotes(ctx, read = authorizedQuoteCatalog) {
     }
     await Promise.all(Array.from({ length: Math.min(6, entries.length) }, worker));
     if (!current()) { clear(); return; }
-    nodes = entries.map(entry => renderQuoteCard(ctx.document, ctx.viewport(), entry.card, entry));
+    nodes = entries.map(entry => renderQuoteCard(ctx.document, ctx.viewport(), entry.card, { ...entry, placement: ctx.edits?.writable && saved.headerContext?.role !== "viewer"
+      ? ctx.slots.get("quotePlacement") : null, current: () => current() && ctx.edits?.writable && saved.headerContext?.role !== "viewer" }));
     list.append(...nodes);
     list.setAttribute("data-z42-state", "available");
   }).catch(() => {

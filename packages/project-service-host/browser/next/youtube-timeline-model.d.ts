@@ -9,16 +9,18 @@ export interface TimelineWord extends SourceSpan {
   /** Acoustic player onset, which can precede the first clipped logged hold. */
   readonly onsetSeconds?: number;
 }
+export type TimelineTrimStatus = "active" | "clipped" | "inactive";
 export interface TimelineLaneItem extends SourceSpan {
   readonly id: string;
   readonly label?: string;
+  /** Exact resolver status, when supplied; inactive highlights may have empty support. */
+  readonly status?: TimelineTrimStatus;
   readonly edges?: { readonly startWordId: string; readonly endWordId: string | null };
 }
 export type TimelineKind = "camera" | "highlight";
-export interface TimelineSelection {
-  readonly kind: TimelineKind;
-  readonly id: string;
-}
+import type { CameraHoldPair, CameraHoldEdge } from "./youtube-camera-holds.js";
+export type TimelineSelection = { readonly kind: TimelineKind; readonly id: string } |
+  { readonly kind: "transition"; readonly from: string; readonly to: string };
 /** Parent supplies version-matched evidence. Empty words = unavailable timing.
  * Preserve original word/hold spans when use is trimmed. IDs are lane-local.
  * Holds are the actual camera holds, not connectors. Highlight overlap is legal.
@@ -44,6 +46,7 @@ export interface TimelineState extends TimelineInput {
   readonly clockAvailable: boolean;
   readonly editable?: boolean;
   readonly selected?: TimelineSelection | null;
+  readonly pairs?: readonly CameraHoldPair[];
 }
 export interface ValidatedTimelineState extends TimelineModel {
   readonly sourceTimeSeconds: number | null;
@@ -51,6 +54,7 @@ export interface ValidatedTimelineState extends TimelineModel {
   readonly clockAvailable: boolean;
   readonly editable: boolean;
   readonly selected: TimelineSelection | null;
+  readonly pairs: readonly CameraHoldPair[];
 }
 /** All helpers below take a validated model; revalidate on parent updates. */
 export function validateTimeline(input: unknown): TimelineModel | null;
@@ -76,9 +80,12 @@ export function edgeTarget(model: TimelineModel | null, geometry: TimelineGeomet
   edge: "start" | "end", x: number): { wordId: string | null } | null;
 export function edgePosition(model: TimelineModel | null, geometry: TimelineGeometry | null,
   target: string | null): number | null;
-/** Display-only clipped spans; original lane item remains unchanged. */
-export function layoutLane(items: readonly TimelineLaneItem[], use: SourceSpan, includeRetained?: boolean):
-  { item: TimelineLaneItem; startSeconds: number; endSeconds: number; row: number; retained?: boolean }[];
+/** Display-only spans; excluded items remain at their authored location. */
+export function layoutLane(items: readonly TimelineLaneItem[], use: SourceSpan):
+  { item: TimelineLaneItem; status: TimelineTrimStatus; startSeconds: number; endSeconds: number; row: number }[];
 /** Latch resets only on an observed paused state, never on a noisy clock tick. */
 export function endStopTransition(latched: boolean, state: ValidatedTimelineState | null):
   { latched: boolean; pause: boolean };
+
+export function nearestWordEdge(words: readonly TimelineWord[], geometry: TimelineGeometry | null,
+  x: number, edge: CameraHoldEdge): number | null;

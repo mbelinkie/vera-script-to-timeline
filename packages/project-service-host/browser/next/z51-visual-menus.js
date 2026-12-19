@@ -19,6 +19,7 @@ const KIND_NAME = { undefined: "Visual Undefined", oc: "On Camera", clip: "Foota
 const SHORT_NAME = { clip: "Footage", still: "Still Image", capture: "Web Capture", graphic: "Graphic",
   placeholder: "Placeholder", needfind: "Need to Find", oc: "On Camera", undefined: "Undefined" };
 const ADD_ORDER = ["clip", "oc", "still", "capture", "graphic", "placeholder", "needfind", "undefined"];
+const SELECTION_ADD_ORDER = ["clip", "oc", "still", "capture", "graphic", "placeholder", "needfind"];
 const STASHABLE = ["clip", "still", "capture", "graphic", "placeholder", "needfind"];
 // The types the Authoring host saves without a source picked (authoring.ts visualCommand).
 const CHANGE_TO = { undefined: { type: "visual_undefined" }, placeholder: { type: "onscreen_placeholder" },
@@ -115,9 +116,9 @@ export function addMenu({ wordless }) {
     type === "clip" ? "choose from clips logged in VERA Research" : type === "undefined" ? "choose the type later" : undefined)) };
 }
 
-/** r36 "addsel": the selection heading and the three source-free picks. */
+/** r36 "addsel": the selection heading and the two source-free picks. */
 export function selectionMenu(words, shortcut) {
-  return { label: selectionHeading(words), items: ADD_ORDER.map(type => entry(KIND_NAME[type],
+  return { label: selectionHeading(words), items: SELECTION_ADD_ORDER.map(type => entry(KIND_NAME[type],
     selectionTypeAvailable(type) ? "select:" + type : null, type === "clip" ? shortcut : undefined)) };
 }
 

@@ -348,19 +348,114 @@ function splitRoutePage({ publishRequest = false, typeError = null, sendSplit = 
   return { page, calls, finished: async () => { await pending; assert.equal(routeError, undefined); } };
 }
 
-test("rapid-writing seed observes the actual held route and drains it before removal", async () => {
+test("rapid-writing seed waits for async live caret readiness before native Tab", async () => {
   const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
   const s = splitRoutePage();
-  const caret = { rowId: "row", offset: 4 };
+  const caret = { rowId: "row", offset: 4, text: "one two three" };
   const install = s.page.route;
   s.page.route = async (...args) => { await install(...args); s.calls.push("route"); };
-  s.page.waitForFunction = async (_check, target) => {
+  let observations = 0;
+  s.page.waitForFunction = async () => assert.fail("async caret predicate must be awaited, not passed to waitForFunction");
+  s.page.evaluate = async (check, target) => {
+    assert.equal(check.constructor.name, "AsyncFunction");
     assert.deepEqual(target, caret);
-    s.calls.push("caret");
+    observations += 1;
+    s.calls.push(observations === 1 ? "not-ready" : "caret");
+    return observations > 1;
   };
+  s.page.waitForTimeout = async ms => { assert.equal(ms, 50); s.calls.push("poll"); };
   assert.equal(await typeDuringHeldSplit(s.page, { caret }), true);
   await s.finished();
-  assert.deepEqual(s.calls, ["route", "caret", "Tab", "q", "continue", "unroute"]);
+  assert.deepEqual(s.calls, ["route", "not-ready", "poll", "caret", "Tab", "q", "continue", "unroute"]);
+});
+
+test("rapid-writing seed refuses Tab when async caret readiness never arrives", async () => {
+  const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
+  const s = splitRoutePage();
+  const caret = { rowId: "row", offset: 4, text: "one two three" };
+  s.page.waitForFunction = async () => assert.fail("must await caret readiness");
+  let observations = 0;
+  s.page.evaluate = async (_check, target) => {
+    assert.deepEqual(target, caret);
+    observations += 1;
+    return observations === 1 ? false : { mounted: false, text: "old" };
+  };
+  await assert.rejects(typeDuringHeldSplit(s.page, { caret, timeoutMs: 0 }), /Z50 split caret not ready.*mounted/u);
+  await s.finished();
+  assert.deepEqual(s.calls, ["unroute"]);
+});
+
+test("rapid-writing settle guard requires saved state, exact row count and exact split text", async () => {
+  const { rapidSplitSaved } = await import("./90-z50-typing.seed-check.mjs");
+  const expected = { index: 0, suffix: "two three", length: 2 };
+  const blocks = [{ id: "row", text: "one" }, { id: "new", text: "qtwo three" }, { id: "after", text: "four" }];
+  let state;
+  const before = globalThis.z50Edits;
+  globalThis.z50Edits = () => state;
+  try {
+    const check = (save, rows) => {
+      state = { save, document: { activeDraft: { blocks: rows } } };
+      return rapidSplitSaved(expected);
+    };
+    assert.equal(rapidSplitSaved(expected), false, "missing writer is not settled");
+    assert.equal(check("saved", blocks), true);
+    for (const save of ["saving", "failed", "conflict"]) assert.equal(check(save, blocks), false);
+    for (const text of ["wtwo three", "two three", "qqtwo three", "qtwo three "]) {
+      assert.equal(check("saved", [blocks[0], { ...blocks[1], text }, blocks[2]]), false, text);
+    }
+    assert.equal(check("saved", blocks.slice(0, 2)), false);
+    assert.equal(check("saved", [...blocks, { id: "extra", text: "" }]), false);
+    assert.equal(check("saved", [blocks[0], blocks[2], blocks[1]]), false);
+  } finally {
+    if (before === undefined) delete globalThis.z50Edits;
+    else globalThis.z50Edits = before;
+  }
+});
+
+test("rapid-writing settle polls the exact writer state without animation frames", async () => {
+  const { waitForRapidSplitSaved } = await import("./90-z50-typing.seed-check.mjs");
+  const expected = { index: 0, suffix: "two three", length: 2 };
+  const blocks = [{ id: "row", text: "one" }, { id: "new", text: "qtwo three" }, { id: "after", text: "four" }];
+  const before = globalThis.z50Edits;
+  const beforeDocument = globalThis.document;
+  const states = [
+    { save: "saving", document: { activeDraft: { blocks } } },
+    { save: "saved", document: { activeDraft: { blocks: [blocks[0], { ...blocks[1], text: "wtwo three" }, blocks[2]] } } },
+    { save: "saved", document: { activeDraft: { blocks } } },
+  ];
+  let polls = 0, observations = 0;
+  const page = {
+    waitForFunction: async () => assert.fail("writer settle must not depend on page animation frames"),
+    evaluate: async (predicate, arg) => {
+      assert.deepEqual(arg, expected);
+      globalThis.z50Edits = () => states[observations++];
+      return predicate(arg);
+    },
+    waitForTimeout: async ms => { assert.equal(ms, 50); polls += 1; },
+  };
+  try {
+    await waitForRapidSplitSaved(page, expected);
+    assert.equal(observations, 3);
+    assert.equal(polls, 2);
+    // A timeout is still a failure, not a successful diagnostic readback.
+    globalThis.document = { activeElement: null, visibilityState: "hidden" };
+    page.evaluate = async (predicate, arg) => predicate(arg);
+    for (const state of states.slice(0, 2)) {
+      globalThis.z50Edits = () => state;
+      await assert.rejects(waitForRapidSplitSaved(page, expected, { timeout: 0 }), error => {
+        assert.match(error.message, /Z50 rapid split not settled/u);
+        assert.ok(error.message.includes(`"save":"${state.save}"`));
+        assert.ok(error.message.includes(`"text":"${state.document.activeDraft.blocks[1].text}"`));
+        assert.match(error.message, /"visibility":"hidden"/u);
+        return true;
+      });
+    }
+  } finally {
+    if (before === undefined) delete globalThis.z50Edits;
+    else globalThis.z50Edits = before;
+    if (beforeDocument === undefined) delete globalThis.document;
+    else globalThis.document = beforeDocument;
+  }
 });
 
 test("rapid-writing seed releases and drains the held route even when typing fails", async () => {
@@ -509,6 +604,79 @@ test("explicit Undo or refused typing redraw despite a hold; stale disposal cann
   await again();
   assert.deepEqual(s.draws, [{ text: "before" }, { text: "before" }]);
 });
+
+
+test("trim receipt survives redraw only for exact acknowledged occurrence and history", async () => {
+  const digestAt = n => "sha256:" + n.toString(16).padStart(64, "0");
+  const card = { kind: "visual_only", rowId: "r", placementId: "r", payloadId: "p" };
+  const pin = { researchProjectId: "research", clipId: "clip", clipVersion: 2 };
+  const model = { id: "d", projectId: "project", rowEditRevision: 0, activeDraft: { blocks: [
+    { type: "visual_only", id: "r", version: 1, researchClip: pin, payload: { payloadId: "p" } }
+  ] } };
+  let state = { document: model, revision: 1, digest: digestAt(1), undoEpoch: 10, undo: [],
+    writable: true, save: "saved" };
+  const draws = [];
+  const edits = createEdits({ document: {}, status: {}, remount: async () => draws.push(edits.footage?.trimReceipt) });
+  let refused = false, undoCalled;
+  const writer = {
+    read: () => state, settled: async () => {},
+    trim: async () => {
+      if (refused) return { ok: false };
+      const revision = state.revision + 1;
+      state = { ...state, document: { ...state.document, rowEditRevision: revision - 1 }, revision,
+        digest: digestAt(revision), undoEpoch: state.undoEpoch + 1, undo: [{ label: "Trim footage" }] };
+      edits.changed();
+      return { ok: true, undoToken: state.undoEpoch, head: { document: state.document, revision, digest: state.digest } };
+    },
+    undoAction: async token => {
+      undoCalled = token; state = { ...state, undoEpoch: state.undoEpoch + 1, undo: [] }; edits.changed();
+      return { ok: true };
+    }
+  };
+  const before = () => ({ saved: { enabled: true }, identity: {
+    projectId: "project", documentId: "d", revision: state.revision, digest: state.digest,
+    rowEditRevision: state.document.rowEditRevision, rowId: "r", placementId: "r", payloadId: "p",
+    rowVersion: 1, sequenceVersion: null, slotVersion: null, ...pin
+  } });
+  const command = { kind: "trim_research_clip", clipRowId: "r", edge: "range", startFrame: 1, endFrame: 2 };
+  edits.attach(writer);
+  await edits.openFootage(card, true);
+  const projection = before();
+  assert.equal(await edits.trimFootage(state, command, null, projection), true);
+  const receipt = edits.footage.trimReceipt;
+  assert.equal(draws.at(-1), receipt);
+  assert.equal(receipt.before, projection);
+  assert.equal(receipt.undoToken, state.undoEpoch);
+  refused = true;
+  assert.equal(await edits.trimFootage(state, command, null, before()), false);
+  assert.equal(edits.footage.trimReceipt, receipt);
+  refused = false;
+  await edits.trimFootage(state, command, null, before());
+  const latest = edits.footage.trimReceipt;
+  assert.notEqual(latest.undoToken, receipt.undoToken);
+  assert.equal((await edits.undoTrim(receipt)).ok, false);
+  assert.equal(undoCalled, undefined);
+  assert.equal((await edits.undoTrim(latest)).ok, true);
+  assert.equal(undoCalled, latest.undoToken);
+  assert.equal(edits.footage.trimReceipt, null);
+  await edits.trimFootage(state, command, null, { ...before(), identity: { ...before().identity, payloadId: "other" } });
+  assert.equal(edits.footage.trimReceipt, null);
+  await edits.trimFootage(state, command, null, before());
+  assert.ok(edits.footage.trimReceipt);
+  // The head can stay identical while history is invalidated (e.g. conflict
+  // recovery). Matching the saved document alone must not revive the receipt.
+  const sameHeadReceipt = edits.footage.trimReceipt;
+  state = { ...state, undoEpoch: state.undoEpoch + 1 };
+  edits.changed();
+  assert.equal(edits.footage.trimReceipt, null);
+  assert.equal((await edits.undoTrim(sameHeadReceipt)).ok, false);
+  await edits.trimFootage(state, { ...command, clipRowId: "sibling" }, null, before());
+  assert.equal(edits.footage.trimReceipt, null);
+  await edits.trimFootage(state, command, null, before());
+  assert.ok(edits.footage.trimReceipt);
+  edits.attach(writer);
+  assert.equal(edits.footage.trimReceipt, null);
+  });
 
 test("toast Undo redraw focuses its restored control without scrolling; keyboard Undo keeps navigation", async () => {
   const s = setup();
