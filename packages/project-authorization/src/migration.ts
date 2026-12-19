@@ -47,3 +47,33 @@ export async function applyProjectAuthorizationMigration(
     throw error;
   }
 }
+
+// Shared mode is opt-in: QA keeps the original schema and pinned receipt set.
+export const SHARED_CATALOG_MIGRATION_NAME = "vera_shared_catalog_002";
+const SHARED_SQL = readFileSync(new URL("../migrations/002_shared_catalog.sql", import.meta.url), "utf8");
+export const SHARED_CATALOG_MIGRATION_DIGEST = createHash("sha256").update(SHARED_SQL).digest("hex");
+
+/** Offline only; caller must have moved/created all Authoring objects in its dedicated schema. */
+export async function applySharedCatalogMigration(client: SqlClient): Promise<void> {
+  await client.query("BEGIN");
+  try {
+    await client.query("SELECT pg_advisory_xact_lock($1)", [37_900_001]);
+    const old = await client.query<{ checksum: string; schema_version: number }>(
+      "SELECT encode(checksum,'hex') AS checksum,schema_version FROM stt_authoring.vera_schema_migrations WHERE migration_name=$1",
+      [SHARED_CATALOG_MIGRATION_NAME],
+    );
+    if (old.rows.length) {
+      if (old.rows[0]?.checksum !== SHARED_CATALOG_MIGRATION_DIGEST ||
+          Number(old.rows[0]?.schema_version) !== 2) throw new Error("shared catalog migration checksum mismatch");
+    } else {
+      if (client.exec) await client.exec(SHARED_SQL);
+      else await client.query(SHARED_SQL);
+      await client.query("INSERT INTO stt_authoring.vera_schema_migrations(migration_name,schema_version,checksum) " +
+        "VALUES($1,2,decode($2,'hex'))", [SHARED_CATALOG_MIGRATION_NAME, SHARED_CATALOG_MIGRATION_DIGEST]);
+    }
+    await client.query("COMMIT");
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  }
+}

@@ -2,6 +2,7 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 
+import { agentResponseDelivery, AgentAuthenticationError } from "@vera/project-builds";
 import { MAX_PROJECT_API_BODY_BYTES, MAX_SCRIPT_SAVE_BODY_BYTES } from "@vera/project-documents";
 
 const SAFE_HEADERS = {
@@ -81,6 +82,24 @@ async function writeWebResponse(out: ServerResponse, response: Response, signal:
   response.headers.forEach((value, key) => {
     if (!HOP_HEADERS.has(key.toLowerCase())) headers.set(key, value);
   });
+  const delivery = agentResponseDelivery(response);
+  if (delivery) {
+    // Fully prepare the trusted JSON response before taking catalog locks.
+    // end() enqueues synchronously; do not await network drain while locked.
+    const bytes = Buffer.from(await response.arrayBuffer());
+    try {
+      await delivery(() => {
+        if (signal.aborted || out.destroyed) return;
+        out.writeHead(response.status, Object.fromEntries(headers));
+        out.end(bytes);
+      });
+    } catch (error) {
+      if (out.headersSent) { out.destroy(); return; }
+      if (error instanceof AgentAuthenticationError) { fail(out, 401, error.code); return; }
+      throw error;
+    }
+    return;
+  }
   out.writeHead(response.status, Object.fromEntries(headers));
   const reader = response.body?.getReader();
   if (!reader) { out.end(); return; }
@@ -97,18 +116,37 @@ async function writeWebResponse(out: ServerResponse, response: Response, signal:
   if (!out.destroyed) out.end();
 }
 
+/** Tracks the whole request, including a guarded agent response enqueue after
+ * the handler returns. A closed TCP connection is not a completed DB write. */
+export class HttpMaintenanceDrain {
+  private accepting = true;
+  private readonly pending = new Set<Promise<void>>();
+  stopAccepting(): void { this.accepting = false; }
+  get isAccepting(): boolean { return this.accepting; }
+  track(work: Promise<void>): void {
+    const tracked = work.finally(() => this.pending.delete(tracked));
+    this.pending.add(tracked);
+    void tracked.catch(() => undefined);
+  }
+  async settled(): Promise<void> {
+    while (this.pending.size) await Promise.allSettled([...this.pending]);
+  }
+}
+
 /** No proxy/forwarded URL interpretation, cookies, CORS or client identity headers. */
 export function createQaHttpListener(
   expectedPort: number,
   handler: (request: Request) => Promise<Response>,
   canReadLargeBody?: (request: Request) => boolean | Promise<boolean>,
+  drain?: HttpMaintenanceDrain,
 ): (incoming: IncomingMessage, outgoing: ServerResponse) => void {
   // An enrolled browser can still be a viewer without a write lease. Bound
   // simultaneous enlarged buffers across sessions, through handler completion.
   const maxLargeBodies = 2;
   let largeBodies = 0;
   return (incoming, outgoing) => {
-    void (async () => {
+    if (drain && !drain.isAccepting) { fail(outgoing, 503, "service_unavailable"); return; }
+    const work = (async () => {
       const controller = new AbortController();
       const abort = () => controller.abort();
       const onResponseClose = () => {
@@ -206,6 +244,8 @@ export function createQaHttpListener(
         outgoing.off("close", onResponseClose);
       }
     })();
+    if (drain) drain.track(work);
+    else void work;
   };
 }
 
@@ -217,11 +257,12 @@ export async function listenQaHttp(
   /** Optional WebSocket upgrade handler. Without one, every upgrade is dropped. */
   onUpgrade?: (request: IncomingMessage, socket: Duplex, head: Buffer) => void,
   canReadLargeBody?: (request: Request) => boolean | Promise<boolean>,
+  drain?: HttpMaintenanceDrain,
 ): Promise<Server> {
   if (bindHost !== "127.0.0.1" || !Number.isSafeInteger(port) || port < 1024 || port > 65535) {
     throw new QaHttpRefusal();
   }
-  const server = createServer(createQaHttpListener(port, handler, canReadLargeBody));
+  const server = createServer(createQaHttpListener(port, handler, canReadLargeBody, drain));
   server.headersTimeout = 10_000;
   server.requestTimeout = 15_000;
   server.keepAliveTimeout = 3_000;
@@ -230,7 +271,8 @@ export async function listenQaHttp(
     if (socket.writable) socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
   });
   server.on("upgrade", (request, socket, head) => {
-    if (onUpgrade) onUpgrade(request, socket, head);
+    if (drain && !drain.isAccepting) socket.destroy();
+    else if (onUpgrade) onUpgrade(request, socket, head);
     else socket.destroy();
   });
   server.on("connect", (_request, socket) => { socket.destroy(); });

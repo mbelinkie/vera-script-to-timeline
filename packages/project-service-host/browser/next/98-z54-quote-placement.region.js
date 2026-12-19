@@ -23,7 +23,7 @@ export default {
       for (const mark of marks) mark.removeAttribute("data-z54-provenance");
       for (const restore of undo.reverse()) restore();
     });
-    if (!ctx.edits?.writable || ctx.savedProject.headerContext?.role === "viewer") return;
+    if (!ctx.edits?.writable || ["viewer", "researcher"].includes(ctx.savedProject.headerContext?.role)) return;
     const placement = mountQuotePlacement({ root,
       frame: ctx.frame, edits: ctx.edits, closeOthers: () => ctx.slots.get("closeForQuotePlacement")?.() });
     ctx.slots.set("quotePlacement", placement);

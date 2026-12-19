@@ -9,7 +9,7 @@ export default {
   styles: ["z51-menu.generated.css", "z51-menu-heading.generated.css", "z51-menu-item-meta.generated.css",
     "z51-menu-item.generated.css", "z51-visual-menus.css", ...selectionStyles, "z51-selection-toolbar.css"],
   mount(ctx) {
-    const viewer = ctx.savedProject.headerContext?.role === "viewer";
+    const viewer = ["viewer", "researcher"].includes(ctx.savedProject.headerContext?.role);
     const writable = !!ctx.edits?.writable;
     let toolbar;
     const menus = writable && !viewer ? mountVisualMenus({ root: ctx.requireSlot("z20Root"),

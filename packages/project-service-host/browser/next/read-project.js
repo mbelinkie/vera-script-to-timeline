@@ -1,8 +1,11 @@
 const projectIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const digestPattern = /^sha256:[0-9a-f]{64}$/u;
+const validAdmission = (value) => typeof value === "string" && /^(0|[1-9][0-9]{0,18})$/u.test(value) && BigInt(value) <= 9223372036854775807n;
+const admissionReceipt = (member) => member.admissionGeneration === undefined ? {} : { admissionGeneration: member.admissionGeneration };
 const validMember = (member) => typeof member?.actorId === "string" &&
-  projectIdPattern.test(member.actorId) && ["producer", "editor", "viewer"].includes(member.role) &&
-  Number.isSafeInteger(member.membershipVersion) && member.membershipVersion > 0;
+  projectIdPattern.test(member.actorId) && ["producer", "editor", "researcher", "viewer"].includes(member.role) &&
+  Number.isSafeInteger(member.membershipVersion) && member.membershipVersion > 0 &&
+  (member.admissionGeneration === undefined || validAdmission(member.admissionGeneration));
 
 // Re-read just the authenticated Script presence receipt, never the saved
 // document or a local enrollment. A changed identity cannot inherit a socket.
@@ -33,9 +36,10 @@ export async function readScriptPresenceAccess(projectId, expectedActorId, reque
   if (!response.ok) return null;
   const member = await response.json();
   readSignal.throwIfAborted();
-  if (!validMember(member) || member.actorId !== expectedActorId) return null;
+  if (!validMember(member) || member.actorId !== expectedActorId ||
+      (identity.membershipManagedByCatalog === true && !validAdmission(member.admissionGeneration))) return null;
   return { projectId, actorId: member.actorId, role: member.role,
-    membershipVersion: member.membershipVersion, csrfToken: identity.csrfToken };
+    membershipVersion: member.membershipVersion, ...admissionReceipt(member), csrfToken: identity.csrfToken };
 }
 
 /** Existing account session or local enrollment; never create a lease or write a document. */
@@ -93,11 +97,11 @@ export async function readProjectSession(projectId, sessionProof, request = fetc
     const accessResponse = await get(path + "/access");
     if (accessResponse.ok) {
       const access = await accessResponse.json();
-      if (validMember(access) && (identity.mode === "local" || access.actorId === identity.actorId)) {
+      if (validMember(access) && (identity.membershipManagedByCatalog !== true || validAdmission(access.admissionGeneration)) && (identity.mode === "local" || access.actorId === identity.actorId)) {
         actorId = access.actorId;
         if (identity.mode === "account" && identity.scriptPresence !== false) membershipVersion = access.membershipVersion;
         headerContext.role = access.role;
-        if (identity.mode === "account") accountAccess = {actorId: access.actorId, role: access.role, membershipVersion: access.membershipVersion};
+        if (identity.mode === "account") accountAccess = {actorId: access.actorId, role: access.role, membershipVersion: access.membershipVersion, ...admissionReceipt(access)};
         if (access.role === "producer") {
           const rosterResponse = await get(path + "/members");
           if (rosterResponse.ok) {

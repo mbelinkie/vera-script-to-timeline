@@ -6,7 +6,7 @@ import * as viewerTemplate from "./z33-graphic-viewer.generated.js";
 
 // The viewer template follows only the real access role.
 export function graphicTemplate(receipt) {
-  return receipt?.headerContext?.role === "viewer" ? viewerTemplate : defaultTemplate;
+  return ["viewer", "researcher"].includes(receipt?.headerContext?.role) ? viewerTemplate : defaultTemplate;
 }
 
 // The card (r36 opens its details) and its ⋯ look exactly as designed but are not wired yet.

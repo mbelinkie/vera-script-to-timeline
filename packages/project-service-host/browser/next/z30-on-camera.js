@@ -6,7 +6,7 @@ import * as viewerTight from "./z30-oc-viewer-tight.generated.js";
 import { fullCameraCards } from "./z30-on-camera-data.js";
 import { z20Blocks } from "./z20-model.js";
 
-export const cameraViewer = savedProject => savedProject.headerContext?.role === "viewer";
+export const cameraViewer = savedProject => ["viewer", "researcher"].includes(savedProject.headerContext?.role);
 export const cameraTemplates = viewer => viewer ? [viewerWide, viewerTight] : [wide, tight];
 
 // r36's presenter picture for each framing (SIL_WIDE, SIL_TIGHT and svgUri in S03

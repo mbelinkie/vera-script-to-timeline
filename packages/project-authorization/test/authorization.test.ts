@@ -60,7 +60,7 @@ afterEach(async () => {
 
 describe("closed project permissions", () => {
   it("never grants Research read through STT membership or a link", () => {
-    for (const role of ["producer","editor","viewer","owner",null]) {
+    for (const role of ["producer","editor","researcher","viewer","owner",null]) {
       expect(canPerformProjectAction(role, "read_research")).toBe(false);
       expect(canPerformProjectAction(role, "*")).toBe(false);
     }
@@ -70,7 +70,7 @@ describe("closed project permissions", () => {
     expect(canPerformProjectAction("editor", "preview_build")).toBe(true);
     expect(canPerformProjectAction("editor", "release_build")).toBe(false);
     expect(canPerformProjectAction("producer", "release_build")).toBe(true);
-    expect(canPerformProjectAction("producer", "link_research")).toBe(true);
+    expect(canPerformProjectAction("producer", "link_research")).toBe(false);
     expect(canPerformProjectAction("producer", "read_research")).toBe(false);
     expect(canPerformProjectAction(42, "view_document")).toBe(false);
     expect(canPerformProjectAction("viewer", 42)).toBe(false);

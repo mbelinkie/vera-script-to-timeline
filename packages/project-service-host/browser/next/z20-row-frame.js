@@ -16,7 +16,7 @@ const unwired = element => { element.setAttribute("data-z20-unwired", ""); retur
 // Role is supplied only by a caller with authoritative access information.
 // The current /next/ receipt has no role; its default chrome is purely inert.
 export function createZ20Block(document, block, viewport, role) {
-  const viewer = role === "viewer";
+  const viewer = ["viewer", "researcher"].includes(role);
   let element;
   if (block.kind === "heading") {
     const values = {

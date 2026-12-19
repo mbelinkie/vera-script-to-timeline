@@ -10,7 +10,7 @@ export function createLibraryMediaRead({ requestHeaders, actorId, role, projectI
     const response = await request("/authoring/projects/" + projectId + "/access", { ...options(signal), method: "GET" });
     if (!response.ok) throw new Error("Library access unavailable.");
     const access = await response.json();
-    if (access?.actorId !== actorId || !["producer", "editor", "viewer"].includes(access.role) || access.role !== role ||
+    if (access?.actorId !== actorId || !["producer", "editor", "researcher", "viewer"].includes(access.role) || access.role !== role ||
         !Number.isSafeInteger(access.membershipVersion) || access.membershipVersion < 1) throw new Error("Library access changed.");
     signal.throwIfAborted();
   }

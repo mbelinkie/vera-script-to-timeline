@@ -73,12 +73,14 @@ test("Z10 saved receipt never infers roles, presence or roster permission", () =
   for (const role of ["editor", "viewer", "researcher", null, "invented"]) {
     const model = headerModel(receipt({ mode: "account", role, memberCount: 7 }));
     assert.equal(model.memberCount, null);
-    if (!["editor", "viewer"].includes(role)) {
+    if (!["editor", "viewer", "researcher"].includes(role)) {
       assert.equal(model.role, null);
       assert.equal(headerLabels(model).role, "Read only");
     }
   }
   assert.equal(headerModel(receipt({ role: "viewer" })).saveStatus, "");
+  assert.equal(headerModel(receipt({ role: "researcher" })).role, "researcher");
+  assert.equal(headerModel(receipt({ role: "researcher" })).saveStatus, "");
   assert.equal(headerModel(receipt(undefined)).role, null);
   assert.equal(headerModel(receipt({ role: "producer", memberCount: -1 })).memberCount, null);
   assert.equal(producer.saveStatus, "Saved");
