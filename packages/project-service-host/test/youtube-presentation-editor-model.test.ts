@@ -10,7 +10,7 @@ import type { ResearchWordEvidence } from "@vera/contracts/research-clip-client"
 import type { YouTubePresentationV2 } from "@vera/contracts/v2";
 import { ProjectAuthError } from "@vera/project-authorization";
 import { researchCandidate, researchId, researchOccurrence, researchStashFixture } from "../../contracts/test/issue-367-fixture.js";
-import { appliedInspectorWidth, preferredInspectorWidth, placementSummary, selectionFromViewport,
+import { appliedInspectorWidth, preferredInspectorWidth, placementSummary, selectionFromViewport, cropResolution,
   viewportSelection, selectionFromTimeline, reconcileSelection, presentationReadBody,
   matchesPresentationProjection, toggleBody, setAuthoredBody } from "../browser/next/youtube-presentation-model.js";
 import { createPresentationEditorController, type PresentationEditorIntent } from "../browser/next/youtube-presentation-editor.js";
@@ -218,6 +218,21 @@ describe("YouTube presentation editor placement projection", () => {
     expect(appliedInspectorWidth(520, 1000, 300, 8)).toBe(520);
     expect(appliedInspectorWidth(520, 500, 300, 8)).toBeNull();
   });
+  it("compares the selected page crop with the real output raster", () => {
+    const capture = { width: 1920, height: 4320 };
+    const crop160 = cropResolution({ width: 160, height: 90 }, 1280, 2880, capture, { width: 1920, height: 1080 });
+    expect(crop160).toEqual({ sourceWidth: 240, sourceHeight: 135, outputWidth: 1920, outputHeight: 1080,
+      sourcePixelsPerOutputPixel: 0.125, warning: true });
+
+    const fullPage = cropResolution({ width: 1280, height: 720 }, 1280, 2880, capture, { width: 1920, height: 1080 });
+    expect(fullPage).toEqual({ sourceWidth: 1920, sourceHeight: 1080, outputWidth: 1920, outputHeight: 1080,
+      sourcePixelsPerOutputPixel: 1, warning: false });
+
+    const fullPage4k = cropResolution({ width: 1280, height: 720 }, 1280, 2880, capture, { width: 3840, height: 2160 });
+    expect(fullPage4k).toEqual({ sourceWidth: 1920, sourceHeight: 1080, outputWidth: 3840, outputHeight: 2160,
+      sourcePixelsPerOutputPixel: 0.5, warning: true });
+    expect(cropResolution({ width: 160, height: 90 }, 1280, 2880, capture, undefined)).toBeNull();
+  });
 });
 
 describe("exact reversible trim projections", () => {
@@ -364,7 +379,9 @@ describe("guarded presentation read and immutable capture", () => {
     };
     const authorizeTimelineProject = vi.fn<AuthoringResearchAccess["authorizeTimelineProject"]>(() => Promise.resolve());
     const research = { catalog, authorizeTimelineProject };
-    const projects = vi.fn<(request: Request) => Promise<Response>>(() => Promise.resolve(Response.json(head)));
+    let latest = head;
+    const projects = vi.fn<(request: Request) => Promise<Response>>((request) => Promise.resolve(
+      new URL(request.url).pathname.endsWith("/settings") ? new Response(null, { status: 503 }) : Response.json(latest)));
     const config = { projectId: doc.projectId, cwd: "/not-used", mediaRoot: "/not-used", python: "/not-used" };
     const body = { timelineProjectId: doc.projectId, expectedRevision: 4, expectedDigest: hash,
       expectedRowEditRevision: 0, rowId: row.id, payloadId: row.payload.payloadId, action: "presentation" };
@@ -388,8 +405,12 @@ describe("guarded presentation read and immutable capture", () => {
     expect(ready.status).toBe(200);
     expect(await ready.json()).toMatchObject({ captureStatus: "ready", capture: { pin: raster.pin } });
     expect(readCapture).toHaveBeenCalledWith(expect.objectContaining({ id: doc.id }), row.id, row.payload.payloadId, raster.pin, expect.any(AbortSignal));
-    projects.mockResolvedValueOnce(Response.json(head)).mockResolvedValueOnce(Response.json({ ...head, revision: 5 }));
-    expect((await post(body, { readCapture })).status).toBe(409);
+    const changeHead = () => {
+      latest = { ...head, revision: 5 };
+      return Promise.resolve(raster);
+    };
+    expect((await post(body, { readCapture: changeHead })).status).toBe(409);
+    latest = head;
     // Revocation while the provider was reading cannot release bytes.
     const revoke = vi.fn(() => {
       authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));

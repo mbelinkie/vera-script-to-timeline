@@ -478,13 +478,16 @@ async function handlePresentationRead(request: Request, value: Record<string, un
       // This advisory read uses the same project and authorization as the
       // saved document. A missing format must not block the editor.
       const settingsUrl = new URL(`/v1/projects/${config.projectId}/settings`, request.url);
-      const settings = await projects(new Request(settingsUrl, { headers: { authorization }, signal: request.signal }))
-        .then(async (result): Promise<SettingsView | undefined> => result.ok ? await result.json() as SettingsView : undefined)
+      const outputRaster = await projects(new Request(settingsUrl, { headers: { authorization }, signal: request.signal }))
+        .then(async (result) => {
+          if (!result.ok) return undefined;
+          const settings = await result.json() as SettingsView;
+          if (settings.projectId !== config.projectId || !settings.effective?.videoFormat) return undefined;
+          const { width, height } = videoFormatTimeline(settings.effective.videoFormat);
+          return { width, height };
+        })
         .catch(() => undefined);
-      if (settings?.projectId === config.projectId && settings.effective?.videoFormat) {
-        const { width, height } = videoFormatTimeline(settings.effective.videoFormat);
-        projection.outputRaster = { width, height };
-      }
+      if (outputRaster) projection.outputRaster = outputRaster;
     }
     // Provider reads can be slow. Recheck BOTH authorities and saved basis
     // before releasing any projection or capture bytes.

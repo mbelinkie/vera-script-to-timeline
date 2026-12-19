@@ -7,6 +7,7 @@ import type { YoutubeTimelineCallbacks } from "./youtube-timeline.js";
 import type { TimelineKind, TimelineState } from "./youtube-timeline-model.js";
 import type { HighlightTimingAction } from "./youtube-highlight-editor-model.js";
 import type { EditorSelection } from "./youtube-presentation-model.js";
+import type { CropResolution } from "./youtube-presentation-model.js";
 
 type Anchor = { ref: PresentationWordRef; text: string; ordinal: number };
 type Pending = { kind: TimelineKind; anchor: Anchor };
@@ -34,6 +35,7 @@ type Snapshot = {
   canUndo: boolean;
   canRedo: boolean;
   preferredWidth: number;
+  cropResolution: CropResolution | null;
   transition: (CameraHoldPair & { fromLabel?: string; toLabel?: string; duration: number }) | null;
   edgeControls: { id: string; edge: CameraHoldEdge; position: number; min: number; max: number; label?: string; word: string }[];
   selectedLabel: { label: string; status: string } | null | undefined;
