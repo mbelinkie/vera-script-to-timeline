@@ -1,5 +1,6 @@
-/* global document, localStorage, performance, requestAnimationFrame */
+/* global document, localStorage, performance, requestAnimationFrame, structuredClone */
 import assert from "node:assert/strict";
+import { URL } from "node:url";
 import { Buffer } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
@@ -29,10 +30,17 @@ export function requestKind(url, method, projectId) {
 export function ackLatencies(inputs, requests) {
   return inputs.map(({ at, text }) => {
     const ack = requests.find(r => r.kind === "save" && r.status >= 200 && r.status < 300 &&
+      Number.isSafeInteger(r.revision) && /^sha256:[0-9a-f]{64}$/u.test(r.digest ?? "") &&
       r.ackAt >= at && typeof r.text === "string" && r.text.startsWith(text));
     assert.ok(ack, `no successful save containing input ${text}`);
     return ack.ackAt - at;
   });
+}
+
+export function maxUnacknowledged(inputs, requests) {
+  const latencies = ackLatencies(inputs, requests);
+  return Math.max(...inputs.map(({ at }, i) => inputs.slice(0, i + 1)
+    .filter((input, j) => input.at + latencies[j] > at).length));
 }
 
 export function summarizeRequests(requests) {
@@ -44,6 +52,7 @@ export function summarizeRequests(requests) {
       responseBytes: rows.reduce((n, r) => n + r.responseBytes, 0),
       statuses: rows.map(r => r.status),
       serviceRoundTripMs: served.length ? percentiles(served.map(r => r.serviceMs)) : null,
+      serverHandlerMs: served.length ? percentiles(served.map(r => r.serverHandlerMs)) : null,
       injectedWaitMs: rows.length ? percentiles(rows.map(r => r.injectedWaitMs)) : null,
     }];
   }));
@@ -82,7 +91,7 @@ async function waitSaved(page, row, text, rows, previousRevision) {
       state.document.activeDraft.blocks.length === rows &&
       state.document.activeDraft.blocks.find(b => b.id === id)?.text === text &&
       document.querySelector(`[data-prose="${id}"]`)?.textContent === text &&
-      { revision: state.revision, digest: state.digest, save: state.save, document: state.document };
+      { revision: state.revision, digest: state.digest, save: state.save, document: state.document, observedAt: performance.timeOrigin + performance.now() };
   }, { id: row.id, text, rows, revision: previousRevision }, { timeout: 120_000 });
   try { return await handle.jsonValue(); } finally { await handle.dispose(); }
 }
@@ -97,6 +106,11 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
   const errors = [];
   let injectFailure = mode === "retry" || mode === "conflict";
   let external;
+  const requestRecords = new Map();
+  page.on("requestfinished", request => {
+    const record = requestRecords.get(request);
+    if (record) record.ackAt = Date.now();
+  });
   const cdp = await page.context().newCDPSession(page);
   const events = [];
   cdp.on("Tracing.dataCollected", ({ value }) => events.push(...value));
@@ -120,10 +134,11 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
       const body = request.postDataBuffer();
       const data = JSON.parse(body.toString("utf8"));
       const record = { kind, command: data.command?.kind ?? null, requestBytes: body.length,
-        responseBytes: 0, serviceMs: null, injectedWaitMs: 0, status: 0,
+        responseBytes: 0, serviceMs: null, serverHandlerMs: null, injectedWaitMs: 0, status: 0,
         text: data.document.activeDraft.blocks.find(b => b.id === row.id)?.text,
         expectedRevision: data.expectedRevision ?? null, startedAt: Date.now(), ackAt: null };
       requests.push(record);
+      requestRecords.set(request, record);
       const wait = async () => {
         if (!rtt) return;
         const before = performance.now();
@@ -152,12 +167,21 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
           const response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
           const bytes = await response.body();
           record.serviceMs = performance.now() - before;
+          const serverTiming = response.headers()["x-vera-benchmark-handler-ms"];
+          assert.match(serverTiming ?? "", /^\d+(?:\.\d+)?$/u, "missing fixture server timing");
+          record.serverHandlerMs = Number(serverTiming);
           record.status = response.status();
           record.responseBytes = bytes.length;
           await wait();
+          if (kind === "save" && response.ok()) {
+            const receipt = JSON.parse(bytes.toString("utf8"));
+            assert.ok(Number.isSafeInteger(receipt.revision) && receipt.revision > data.expectedRevision);
+            assert.match(receipt.digest, /^sha256:[0-9a-f]{64}$/u);
+            record.revision = receipt.revision;
+            record.digest = receipt.digest;
+          }
           await route.fulfill({ response, body: bytes });
         }
-        record.ackAt = Date.now();
       } catch (error) {
         errors.push(error.message);
         await route.abort().catch(() => {});
@@ -204,7 +228,7 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
       splitAt = Date.now();
       await page.keyboard.press("Tab");
       saved = await waitSaved(page, row, expected, size + 1, initial.revision);
-      drainAt = Date.now();
+      drainAt = saved.observedAt;
       const blocks = saved.document.activeDraft.blocks;
       assert.equal(blocks[size / 2 + 1].type, "narration");
       assert.equal(blocks[size / 2 + 1].text, "");
@@ -213,7 +237,7 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
       assertHead(await session.request(routePath), saved, size + 1, row.id, expected);
     } else if (mode === "retry") {
       saved = await waitSaved(page, row, expected, size, initial.revision);
-      drainAt = Date.now();
+      drainAt = saved.observedAt;
       assertHead(await session.request(routePath), saved, size, row.id, expected);
     } else {
       await page.waitForFunction(() => globalThis.networkEdits().save === "conflict", null, { timeout: 120_000 });
@@ -233,7 +257,9 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
     assert.equal(inputs.length, burst.length);
     assert.ok(inputs.every((input, i) => input.visible && input.text === row.text + burst.slice(0, i + 1)),
       "optimistic input not visible or edits reordered");
-    await page.unrouteAll({ behavior: "wait" });
+    // Browser requestfinished is emitted after the response body is received.
+    // Allow its event to reach the runner before using the timestamps.
+    for (let i = 0; i < 100 && requests.some(r => r.ackAt === null); i++) await delay(10);
     assert.deepEqual(errors, []);
     assert.ok(requests.every(r => r.ackAt !== null && r.status >= 200), "unfinished request");
     if (mode === "retry") {
@@ -246,6 +272,7 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
     }
     const result = { size, rtt, mode, inputToPaintMs: percentiles(paintLatencies(events, burst.length)),
       editToAckMs: mode === "conflict" ? null : percentiles(ackLatencies(inputs, requests)),
+      maxUnacknowledgedInputs: mode === "conflict" ? null : maxUnacknowledged(inputs, requests),
       backlogDrainMs: drainAt === undefined ? null : drainAt - inputs.at(-1).at,
       immediateActionToSavedMs: splitAt === undefined ? null : drainAt - splitAt,
       requests: summarizeRequests(requests), requestTrace: requests.map(({ text, ...record }) => ({
@@ -265,6 +292,8 @@ async function runCase(browser, host, session, fixture, size, rtt, mode = "norma
       await page.keyboard.press("x");
       saved = await waitSaved(page, row, row.text + "x", size, undone.revision);
     }
+    await page.unrouteAll({ behavior: "wait" });
+    assert.deepEqual(errors, []);
     const reloadHead = await session.request(routePath);
     await page.reload();
     await page.locator('#next-frame[data-state="ready"]').waitFor();
@@ -285,11 +314,12 @@ async function main() {
   const { chromium } = await import("playwright");
   const sha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   console.log(JSON.stringify({ sha, node: process.version, platform: process.platform,
-    timingNote: "serviceRoundTripMs is loopback route.fetch incl. HTTP/body transfer, not pure server CPU; injected wait is measured separately. Ack is successful response delivery, drain includes UI Saved observation." }));
+    timingNote: "serverHandlerMs is host request-start to response headers (incl. parsing, computation and DB wait, not CPU self time); serviceRoundTripMs includes loopback HTTP/body transfer. Injected wait measured separately. Ack marks browser requestfinished for a valid save receipt; drain includes UI Saved observation." }));
   const browser = await chromium.launch();
   try {
     for (const [rtt, mode] of [...NETWORK_DELAYS.map(rtt => [rtt, "normal"]), [150, "retry"], [150, "conflict"]]) {
-      const host = await startHost();
+      const host = await startHost({ NODE_OPTIONS: [process.env.NODE_OPTIONS,
+        "--import=" + new URL("./long-script-network-server.mjs", import.meta.url).href].filter(Boolean).join(" ") });
       try {
         const page = await browser.newPage();
         await page.goto(host.origin + "/#launch=" + host.launchCode);
