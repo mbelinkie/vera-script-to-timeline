@@ -192,7 +192,7 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
     detach() { detachGear?.(); detachGear = undefined; },
     attach(wrap) {
       gear.detach();
-      if (appearanceSettings) detachGear = attachAppearanceGear(wrap, appearanceSettings, receipt.countdownSettings);
+      if (appearanceSettings) detachGear = attachAppearanceGear(wrap, appearanceSettings, receipt.countdownSettings, receipt.backgroundSettings);
     },
   };
   entry.gear = gear;
