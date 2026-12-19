@@ -352,6 +352,7 @@
     "scripts/df-lift/z11-gate.test.mjs",
     "scripts/df-lift/z11-library-counts.test.mjs",
     "scripts/df-lift/z11-row2.test.mjs",
+    "scripts/df-lift/z11-row2-seed-check.test.mjs",
     "scripts/df-lift/z11-selected-tab.test.mjs",
     "scripts/df-lift/z12-accepted.test.mjs",
     "scripts/df-lift/z12-shell.test.mjs",
