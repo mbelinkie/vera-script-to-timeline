@@ -1,6 +1,6 @@
 import { createPageScroller } from "./page-scroller.js";
 import { createBodyRow } from "./body-row.js";
-import { createFooter } from "./footer.js";
+import { createFooter, readRuntimePace, runtimeText } from "./footer.js";
 
 export default {
   id: "z12-shell",
@@ -17,6 +17,10 @@ export default {
     "dfz-footer.generated.css",
     "footer.css",
   ],
+  async read(ctx, get) {
+    const saved = ctx.savedProject;
+    saved.runtimePace = await readRuntimePace(get, saved.project.projectId);
+  },
   mount(ctx) {
     let mounted;
     ctx.defer(() => {
@@ -30,7 +34,8 @@ export default {
       const { root, rowMount } = createPageScroller(ctx.document, viewport, ctx.savedProject, ctx.params);
       const { row, splitter, panel } = createBodyRow(ctx.document, viewport);
       row.append(root, splitter, panel);
-      const footer = createFooter(ctx.document, viewport, ctx.savedProject);
+      const latest = ctx.edits?.state()?.document ?? ctx.savedProject.head.document;
+      const footer = createFooter(ctx.document, viewport, { ...ctx.savedProject, head: { document: latest } });
       if (mounted) {
         const scrollTop = mounted.root.scrollTop;
         // Moving a focused node blurs it. Put focus and the caret back at once, so a
@@ -58,5 +63,20 @@ export default {
     };
     render();
     ctx.onResize(render);
+    if (ctx.edits?.subscribe) ctx.defer(ctx.edits.subscribe(() => {
+      const latest = ctx.edits.state()?.document;
+      if (!latest || !mounted) return;
+      const { main, sub, aria } = runtimeText(latest, ctx.savedProject.runtimePace);
+      const button = mounted.footer.querySelector("[data-r34rt]");
+      const update = (selector, value) => {
+        // Update only the inner span of each lifted text binding; keep the button,
+        // focus, and surrounding status zone intact.
+        const node = button.querySelector(selector).firstElementChild;
+        if (node.textContent !== value) node.textContent = value;
+      };
+      update("[data-r34rt-main]", main);
+      update("[data-r34rt-sub]", sub);
+      button.setAttribute("aria-label", aria);
+    }));
   },
 };
