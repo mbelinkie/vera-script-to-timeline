@@ -1,4 +1,4 @@
-/* global Response */
+/* global Response, structuredClone */
 import { URL, URLSearchParams } from "node:url";
 import { setImmediate } from "node:timers";
 import assert from "node:assert/strict";
@@ -212,6 +212,9 @@ test("Z41 skips full catalogs for hidden Stash and Comments but a real Viewer ke
 class Node {
   constructor(tag){ this.tag=tag; this.attrs={}; this.children=[]; this.props={}; this.style={setProperty:(k,v)=>{this.props[k]=v;}}; }
   setAttribute(k,v){this.attrs[k]=v;}
+  hasAttribute(k){return Object.hasOwn(this.attrs,k);}
+  set title(value){this.setAttribute("title",value);}
+  get title(){return this.attrs.title ?? "";}
   append(...children){for(const c of children){this.children.push(c);c.parent=this;}}
   remove(){if(this.parent){this.parent.children=this.parent.children.filter(c=>c!==this);this.parent=null;}}
   querySelector(selector){return walk(this).find(n=>Object.hasOwn(n.attrs??{},selector.slice(1,-1)))??null;}
@@ -277,6 +280,29 @@ test("only Z40 slot, no duplicate owner, resize replaces owned cards and cleanup
   assert.equal(list.children[1].attrs["data-df-variant"],viewport);
   cleanup[0]();
   assert.deepEqual(list.children,[sentinel]);
+});
+
+test("mounted footage tooltips reflect preview availability in writable and Viewer sessions", () => {
+  const cards = footageCatalogCards(a, [clip, { id: d, projectId: a, version: 1 }]);
+  for (const writable of [true, false]) {
+    const list = new Node("div"), cleanup = [], resizes = [];
+    let viewport = "1280x800";
+    mountLibraryFootage({ document, viewport: () => viewport, slots: new Map([["libraryFootage", list]]),
+      savedProject: { actorId: "synthetic", requestHeaders: {}, libraryFootage: { status: "available", cards } },
+      edits: { writable }, defer: fn => cleanup.push(fn), onResize: fn => resizes.push(fn) });
+    const check = () => {
+      const available = list.children.find(node => node.attrs["data-z41-card"] === c);
+      const unavailable = list.children.find(node => node.attrs["data-z41-card"] === d);
+      assert.equal(available.title, "Preview at its logged range");
+      assert.equal(unavailable.title, writable ? "Preview is not available yet." : "Preview and dragging are not available yet.");
+      for (const node of [available, unavailable]) assert.equal(Object.hasOwn(node.attrs, "data-z53-library"), writable);
+      assert.equal(Object.hasOwn(available.attrs, "data-z55-preview"), true);
+      assert.equal(Object.hasOwn(unavailable.attrs, "data-z55-preview"), false);
+    };
+    check();
+    viewport = "1024x768"; resizes[0](); check();
+    cleanup.forEach(fn => fn());
+  }
 });
 
 test("the thumbnail's focus ring shows only on :focus-visible, not baked into the card at rest", async () => {
