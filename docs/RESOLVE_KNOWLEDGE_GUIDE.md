@@ -1185,6 +1185,8 @@ key labels are not frame coordinates; normalized focus, safe arbitrary geometry,
 reverse direction, contain/background composition, nonlinear easing, native
 in-place trimming and Free import remain unqualified.
 
+**2026-12-18 #1509:** An explicitly imported Fusion graph in Studio 21.2.1 build 7 produced the eased and linear moves, cut, animated inset and overlapping feathered text highlights over two tall page densities. On the denser timeline, reopening shifted MediaIn one frame earlier while timeline trim readback stayed stable. A nearest-frame source binding compensated for that observed normalization. The corrected run reproduced all 50 sampled PNGs exactly after reopen. Keep the fit, source In and frame-rate envelope bounded to the [investigation](investigations/issue-1509-moving-page.md). A 1920×4320 nested control accepted linear Dynamic Zoom and refused explicit start/end property writes.
+
 **Reuse/delta:** #336 should reuse this motion/None/duration/persistence evidence
 and qualify only focus/output mapping and demonstrated composition/ease gaps
 through the normal compiler/package path. Resolve defaults must become explicit
