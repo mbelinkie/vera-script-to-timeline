@@ -348,22 +348,114 @@ function splitRoutePage({ publishRequest = false, typeError = null, sendSplit = 
   return { page, calls, finished: async () => { await pending; assert.equal(routeError, undefined); } };
 }
 
-test("rapid-writing seed observes the actual held route and drains it before removal", async () => {
+test("rapid-writing seed waits for async live caret readiness before native Tab", async () => {
   const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
   const s = splitRoutePage();
-  const caret = { rowId: "row", offset: 4 };
+  const caret = { rowId: "row", offset: 4, text: "one two three" };
   const install = s.page.route;
   s.page.route = async (...args) => { await install(...args); s.calls.push("route"); };
-  let ready = false;
-  s.page.evaluate = async (_check, target) => {
+  let observations = 0;
+  s.page.waitForFunction = async () => assert.fail("async caret predicate must be awaited, not passed to waitForFunction");
+  s.page.evaluate = async (check, target) => {
+    assert.equal(check.constructor.name, "AsyncFunction");
     assert.deepEqual(target, caret);
-    s.calls.push("caret");
-    return ready;
+    observations += 1;
+    s.calls.push(observations === 1 ? "not-ready" : "caret");
+    return observations > 1;
   };
-  s.page.waitForTimeout = async () => { ready = true; };
+  s.page.waitForTimeout = async ms => { assert.equal(ms, 50); s.calls.push("poll"); };
   assert.equal(await typeDuringHeldSplit(s.page, { caret }), true);
   await s.finished();
-  assert.deepEqual(s.calls, ["route", "caret", "caret", "Tab", "q", "continue", "unroute"]);
+  assert.deepEqual(s.calls, ["route", "not-ready", "poll", "caret", "Tab", "q", "continue", "unroute"]);
+});
+
+test("rapid-writing seed refuses Tab when async caret readiness never arrives", async () => {
+  const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
+  const s = splitRoutePage();
+  const caret = { rowId: "row", offset: 4, text: "one two three" };
+  s.page.waitForFunction = async () => assert.fail("must await caret readiness");
+  let observations = 0;
+  s.page.evaluate = async (_check, target) => {
+    assert.deepEqual(target, caret);
+    observations += 1;
+    return observations === 1 ? false : { mounted: false, text: "old" };
+  };
+  await assert.rejects(typeDuringHeldSplit(s.page, { caret, timeoutMs: 0 }), /Z50 split caret not ready.*mounted/u);
+  await s.finished();
+  assert.deepEqual(s.calls, ["unroute"]);
+});
+
+test("rapid-writing settle guard requires saved state, exact row count and exact split text", async () => {
+  const { rapidSplitSaved } = await import("./90-z50-typing.seed-check.mjs");
+  const expected = { index: 0, suffix: "two three", length: 2 };
+  const blocks = [{ id: "row", text: "one" }, { id: "new", text: "qtwo three" }, { id: "after", text: "four" }];
+  let state;
+  const before = globalThis.z50Edits;
+  globalThis.z50Edits = () => state;
+  try {
+    const check = (save, rows) => {
+      state = { save, document: { activeDraft: { blocks: rows } } };
+      return rapidSplitSaved(expected);
+    };
+    assert.equal(rapidSplitSaved(expected), false, "missing writer is not settled");
+    assert.equal(check("saved", blocks), true);
+    for (const save of ["saving", "failed", "conflict"]) assert.equal(check(save, blocks), false);
+    for (const text of ["wtwo three", "two three", "qqtwo three", "qtwo three "]) {
+      assert.equal(check("saved", [blocks[0], { ...blocks[1], text }, blocks[2]]), false, text);
+    }
+    assert.equal(check("saved", blocks.slice(0, 2)), false);
+    assert.equal(check("saved", [...blocks, { id: "extra", text: "" }]), false);
+    assert.equal(check("saved", [blocks[0], blocks[2], blocks[1]]), false);
+  } finally {
+    if (before === undefined) delete globalThis.z50Edits;
+    else globalThis.z50Edits = before;
+  }
+});
+
+test("rapid-writing settle polls the exact writer state without animation frames", async () => {
+  const { waitForRapidSplitSaved } = await import("./90-z50-typing.seed-check.mjs");
+  const expected = { index: 0, suffix: "two three", length: 2 };
+  const blocks = [{ id: "row", text: "one" }, { id: "new", text: "qtwo three" }, { id: "after", text: "four" }];
+  const before = globalThis.z50Edits;
+  const beforeDocument = globalThis.document;
+  const states = [
+    { save: "saving", document: { activeDraft: { blocks } } },
+    { save: "saved", document: { activeDraft: { blocks: [blocks[0], { ...blocks[1], text: "wtwo three" }, blocks[2]] } } },
+    { save: "saved", document: { activeDraft: { blocks } } },
+  ];
+  let polls = 0, observations = 0;
+  const page = {
+    waitForFunction: async () => assert.fail("writer settle must not depend on page animation frames"),
+    evaluate: async (predicate, arg) => {
+      assert.deepEqual(arg, expected);
+      globalThis.z50Edits = () => states[observations++];
+      return predicate(arg);
+    },
+    waitForTimeout: async ms => { assert.equal(ms, 50); polls += 1; },
+  };
+  try {
+    await waitForRapidSplitSaved(page, expected);
+    assert.equal(observations, 3);
+    assert.equal(polls, 2);
+    // A timeout is still a failure, not a successful diagnostic readback.
+    globalThis.document = { activeElement: null, visibilityState: "hidden" };
+    page.evaluate = async (predicate, arg) => predicate(arg);
+    for (const state of states.slice(0, 2)) {
+      globalThis.z50Edits = () => state;
+      await assert.rejects(waitForRapidSplitSaved(page, expected, { timeout: 0 }), error => {
+        assert.match(error.message, /Z50 rapid split not settled/u);
+        assert.ok(error.message.includes(`"save":"${state.save}"`));
+        assert.ok(error.message.includes(`"text":"${state.document.activeDraft.blocks[1].text}"`));
+        assert.match(error.message, /"visibility":"hidden"/u);
+        return true;
+      });
+    }
+  } finally {
+    if (before === undefined) delete globalThis.z50Edits;
+    else globalThis.z50Edits = before;
+    if (beforeDocument === undefined) delete globalThis.document;
+    else globalThis.document = beforeDocument;
+  }
 });
 
 test("rapid-writing seed releases and drains the held route even when typing fails", async () => {
