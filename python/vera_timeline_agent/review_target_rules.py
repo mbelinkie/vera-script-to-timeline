@@ -364,6 +364,14 @@ def resolve_changes(fixture: Mapping[str, Any], future: Mapping[str, Any]) -> Js
             place is None
             or place[1] != item["durationFrames"]
             or (place[0] - item["startFrame"] != row_delta)
+            or any(
+                change.get("after") is not None
+                and change.get("after") != item.get(field)
+                for field, change in observed.get(item_id, {})
+                .get("changes", {})
+                .items()
+                if field in {"sourceStartFrame", "sourceEndFrame"}
+            )
         ):
             music[item["eventId"]] = owner
 
@@ -715,6 +723,15 @@ def outbound_cards(
         for e in fixture["currentManifest"]["events"]
         if e["provenance"].get("sourceId") in offline
     }
+    # A moved bed is still reviewed at its baseline owner, even though its
+    # current event and source provenance have moved to another row.
+    source_rows.update(
+        changes["music"][e["eventId"]]
+        for e in fixture["currentManifest"]["events"]
+        if e["eventId"] in changes["music"]
+        and _is_bed(e)
+        and e["provenance"].get("sourceId") in offline
+    )
     resolve_rows = outbound_resolve_rows(fixture)
     for card in cards:
         rows = set(card["rows"])
