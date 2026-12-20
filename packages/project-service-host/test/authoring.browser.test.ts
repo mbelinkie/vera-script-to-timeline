@@ -3777,9 +3777,11 @@ describe("browser authoring over the local project service", () => {
             row.type === "visual_only" && row.researchClip?.clipId === oldest.id);
         };
         await expect.poll(savedPin).toMatchObject({ researchClip: { clipId: oldest.id, clipVersion: oldest.version } });
+        const placed = await savedPin();
+        expect(placed?.id).toBeTruthy();
         await page.reload();
-        await expect.poll(savedPin).toMatchObject({ researchClip: { clipId: oldest.id, clipVersion: oldest.version } });
-        await expect.poll(() => page.locator('[data-row-kind="visual_only"] .visual-card').count()).toBe(1);
+        await expect.poll(savedPin).toMatchObject({ id: placed!.id, researchClip: { clipId: oldest.id, clipVersion: oldest.version } });
+        await expect.poll(() => page.locator(`[data-row-id="${placed!.id}"][data-row-kind="visual_only"] .visual-card`).count()).toBe(1);
       } finally {
         researchClips = previousClips;
         await page.close();
