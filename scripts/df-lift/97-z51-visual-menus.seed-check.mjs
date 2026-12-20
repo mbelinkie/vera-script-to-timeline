@@ -473,9 +473,9 @@ export default {
     });
     const beforeKeyboard = await keyboardReceipt();
     assert.equal(beforeKeyboard.save, "saved");
-    // Inventory the existing r36 label, not a claim that its action list is
-    // accurate for On Camera (Trim and Stash are absent). Owner naming exception.
-    const actionName = "Visual actions: Trim, Change type, Stash, Comment, Delete";
+    // The trigger names only the three actions in the mounted On Camera menu.
+    const actionName = "Visual actions: Change type, Comment, Delete";
+    assert.equal(await trigger.getAttribute("aria-label"), actionName);
     await trigger.scrollIntoViewIfNeeded();
     await trigger.press("Enter");
     const first = next.locator(menu + " [role=menuitem]").first();
@@ -493,7 +493,6 @@ export default {
     await assertNamedFocus(next, { locator: trigger, role: "button", name: actionName }, "Z51 card menu Escape");
     assert.deepEqual(await keyboardReceipt(), beforeKeyboard);
     console.log("DF-81 Z51: Enter, ArrowUp wrap, Space on unavailable Delete, Home, Escape to original card");
-    console.log("DF-81 pending owner naming exception: On Camera trigger lists Trim and Stash, neither present in its menu");
 
     // On Camera: the model neither changes nor deletes it, so r36's items are shown unwired.
     await trigger.click();
