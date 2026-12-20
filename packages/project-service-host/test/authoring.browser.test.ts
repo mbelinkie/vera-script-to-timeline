@@ -10107,6 +10107,9 @@ describe("browser authoring over the local project service", () => {
         // evidence stale. The other exact clip pair must not acquire an intent.
         await divider(3).getByRole("button", { name: "Add row", exact: true }).click();
         const staleBasis = await waitRevision(before.revision + 10);
+        const secondBlank = staleBasis.document.activeDraft.blocks.find(block => !oldIds.includes(block.id));
+        expect(secondBlank).toMatchObject({ type: "narration", text: "" });
+        await focused(page.locator(`[data-prose="${secondBlank?.id}"]`));
         await other.waitFor();
         await other.click();
         await expect.poll(() => page.locator("#next-status").textContent()).toContain("Prepare current project timing and source evidence");

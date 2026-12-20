@@ -9,7 +9,7 @@ export function mountGapControls(root, savedDocument, edits) {
   const document = root.ownerDocument, view = document.defaultView;
   const bands = new Map([...root.children].map(band => [band.getAttribute("data-rowband"), band]));
   const names = new Map(z20Blocks(savedDocument).map(block => [block.id, block.name]));
-  const surfaces = [], cleanups = [];
+  const surfaces = [], cleanups = [], focusReleases = [];
   let disposed = false, gesture;
   const releasePointer = () => {
     const active = gesture;
@@ -30,6 +30,10 @@ export function mountGapControls(root, savedDocument, edits) {
   const current = () => !disposed && root.isConnected;
   const sync = () => {
     for (const surface of surfaces) surface.hidden = !edits.writable;
+    if (!edits.writable) {
+      releasePointer();
+      for (const release of focusReleases) release();
+    }
   };
   for (const destination of rowGaps(savedDocument.activeDraft.blocks)) {
     const capture = captureGap(savedDocument, destination);
@@ -41,11 +45,12 @@ export function mountGapControls(root, savedDocument, edits) {
     surface.setAttribute("data-z20-gap-from", capture.fromRowId);
     surface.setAttribute("data-z20-gap-to", capture.toRowId);
     surface.setAttribute("role", "group");
-    surface.setAttribute("aria-label", "Script row divider");
+    surface.setAttribute("aria-label", "Script row divider between " + names.get(bound.from.id) + " and " + names.get(bound.to.id));
     surface.className = "z20-gap";
     let focusRelease, busy = false;
     const releaseFocus = () => { const release = focusRelease; focusRelease = undefined; void release?.(); };
-    const onFocus = () => { if (!focusRelease && current()) focusRelease = edits.holdBlurRefresh(); };
+    focusReleases.push(releaseFocus);
+    const onFocus = () => { if (!focusRelease && current() && edits.writable) focusRelease = edits.holdBlurRefresh(); };
     const onBlur = event => { if (!surface.contains(event.relatedTarget)) releaseFocus(); };
     const onDown = event => {
       if (event.button !== 0 || !event.target.closest?.("[data-z20-gap-action]") ||
@@ -93,6 +98,9 @@ export function mountGapControls(root, savedDocument, edits) {
     band.append(surface);
     surfaces.push(surface);
     cleanups.push(() => {
+      surface.removeEventListener("focusin", onFocus);
+      surface.removeEventListener("focusout", onBlur);
+      surface.removeEventListener("pointerdown", onDown);
       releaseFocus(); surface.remove();
     });
   }
