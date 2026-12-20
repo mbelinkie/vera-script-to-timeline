@@ -66,7 +66,11 @@ function savedScript() {
 // Independent oracle: every spoken token takes exactly 1/4 second, stills
 // are one-frame prepared holds, and the footage starts at logical source frame 30.
 // A root stays underneath its cutaway; only the child is visible over that span.
-function dependencies(doc: ScriptDocumentV2, clipStart: number, clipEnd: number) {
+const defaultRate = ratio(24, 1);
+const frameAt = (word: number, rate: typeof defaultRate) => Math.ceil(word * rate.numerator / (4 * rate.denominator));
+
+function dependencies(doc: ScriptDocumentV2, clipStart: number, clipEnd: number, rate = defaultRate) {
+  const clipFrames = frameAt(clipEnd, rate) - frameAt(clipStart, rate);
   const { dependencies: deps } = fixture();
   const row = rowOf(doc);
   const map = deps.narrationTimingMaps[0]!;
@@ -80,8 +84,10 @@ function dependencies(doc: ScriptDocumentV2, clipStart: number, clipEnd: number)
     startTime: ratio(index, 4), audibleEnd: ratio(index + 1, 4), endBasis: "evidenced_audible_end" as const,
   }));
   map.tokens = [timed[0]!, ...timed.slice(1)];
-  deps.timeline.durationFrames = row.tokens.length * 6;
-  deps.tracks = deps.tracks.filter(track => track.id !== "video-overlay");
+  deps.timeline.frameRate = rate;
+  deps.timeline.durationFrames = frameAt(row.tokens.length, rate);
+  const overlayIndex = deps.tracks.findIndex(track => track.id === "video-overlay");
+  if (overlayIndex >= 0) deps.tracks.splice(overlayIndex, 1);
   deps.roles.overlayTrackIds = [];
   deps.tracks.find(track => track.id === "placeholder")!.index = 3;
   deps.tracks.find(track => track.id === "presenter")!.index = 4;
@@ -108,9 +114,13 @@ function dependencies(doc: ScriptDocumentV2, clipStart: number, clipEnd: number)
     binding.originalSource.mediaReferenceId = media;
     binding.originalSource.contentHash = descriptor.sourceSnapshot.contentHash;
     binding.requestedRange.sourceInFrame = descriptor.occurrenceSourceInFrame;
-    binding.requestedRange.duration = isClip ? ratio(clipEnd - clipStart, 4) : ratio(1, 30);
+    binding.requestedRange.duration = isClip ? ratio(clipFrames * rate.denominator, rate.numerator) : ratio(1, 30);
     binding.timeMapping.sourceOrigin = ratio(descriptor.occurrenceSourceInFrame, 30);
-    binding.verification.decodedFrameCount = isClip ? (clipEnd - clipStart) * 6 : 1;
+    binding.targetRate = rate;
+    binding.timeMapping.deliveredRate = rate;
+    binding.verification.decodedFrameRate = rate;
+    binding.verification.videoTimeBase = ratio(rate.denominator, rate.numerator);
+    binding.verification.decodedFrameCount = isClip ? clipFrames : 1;
     binding.verification.deliveredHash = digest(slot.id);
     binding.derivation = { ...binding.derivation!, sourceHash: binding.originalSource.contentHash,
       outputHash: binding.verification.deliveredHash, commandHash: digest(`prepare ${slot.id}`) };
@@ -121,21 +131,23 @@ function dependencies(doc: ScriptDocumentV2, clipStart: number, clipEnd: number)
   return deps;
 }
 
-function check(doc: ScriptDocumentV2, start: number, end: number) {
+function check(doc: ScriptDocumentV2, start: number, end: number, rate = defaultRate) {
+  const frame = (word: number) => frameAt(word, rate);
+  const clipFrames = frame(end) - frame(start);
   const row = rowOf(doc);
   const cards = projectPrimarySequenceV2(doc).rows[0]!.cards.filter(card => card.kind !== "unattached_visual");
   expect(cards.map(card => [card.slotId, card.startTokenIndex, card.endTokenIndexExclusive])).toEqual([
     [stills[0]!.slot, 0, start], [footage.slot, start, end], [stills[0]!.slot, end, 108],
     [stills[1]!.slot, 108, 197], [stills[2]!.slot, 197, row.tokens.length],
   ]);
-  const deps = dependencies(doc, start, end);
+  const deps = dependencies(doc, start, end, rate);
   const plan = resolveMediaRequirementsV2(doc, { timing: deps.narrationTimingMaps, defaults: deps.authoringDefaults,
     sourceDescriptors: deps.occurrenceResolutions, frameRate: deps.timeline.frameRate });
   if (!plan.ok) throw new Error(JSON.stringify(plan.diagnostics));
-  expect(plan.durationFrames).toBe(row.tokens.length * 6);
+  expect(plan.durationFrames).toBe(frame(row.tokens.length));
   const expected = [
-    [stills[0]!.media, 0, 648, 0, 1], [footage.media, start * 6, end * 6, 30, 30 + (end - start) * 7.5],
-    [stills[1]!.media, 648, 1182, 0, 1], [stills[2]!.media, 1182, row.tokens.length * 6, 0, 1],
+    [stills[0]!.media, 0, frame(108), 0, 1], [footage.media, frame(start), frame(end), 30, 30 + Math.ceil(clipFrames * 30 * rate.denominator / rate.numerator)],
+    [stills[1]!.media, frame(108), frame(197), 0, 1], [stills[2]!.media, frame(197), frame(row.tokens.length), 0, 1],
   ];
   expect(plan.requirements.map(item => [item.mediaReferenceId, item.recordRange.startFrame, item.recordRange.endFrame,
     item.requiredSourceRange.startFrame, item.requiredSourceRange.endFrame]).sort((a, b) => Number(a[1]) - Number(b[1]))).toEqual(expected);
@@ -145,8 +157,8 @@ function check(doc: ScriptDocumentV2, start: number, end: number) {
   const events = compiled.manifest.events.filter(event => event.kind === "primary_visual");
   expect(events.map(event => [event.provenance.slotId, event.recordRange.startFrame, event.recordRange.endFrame,
     event.sourceRange?.startFrame, event.sourceRange?.endFrame]).sort((a, b) => Number(a[1]) - Number(b[1]))).toEqual([
-    [stills[0]!.slot, 0, 648, 0, 1], [footage.slot, start * 6, end * 6, 0, (end - start) * 6],
-    [stills[1]!.slot, 648, 1182, 0, 1], [stills[2]!.slot, 1182, row.tokens.length * 6, 0, 1],
+    [stills[0]!.slot, 0, frame(108), 0, 1], [footage.slot, frame(start), frame(end), 0, clipFrames],
+    [stills[1]!.slot, frame(108), frame(197), 0, 1], [stills[2]!.slot, frame(197), frame(row.tokens.length), 0, 1],
   ]);
   const root = events.find(event => event.provenance.slotId === stills[0]!.slot)!;
   const child = events.find(event => event.provenance.slotId === footage.slot)!;
@@ -154,7 +166,7 @@ function check(doc: ScriptDocumentV2, start: number, end: number) {
   expect(child.trackId).toBe("video-child");
   expect(child.sourceTimeMapping?.sourceOrigin).toEqual({ numerator: 1, denominator: 1 });
   expect(compiled.manifest.composition.returns).toEqual([
-    expect.objectContaining({ rootEventId: root.eventId, recordFrame: end * 6, emitsNewSourceEvent: false }),
+    expect.objectContaining({ rootEventId: root.eventId, recordFrame: frame(end), emitsNewSourceEvent: false }),
   ]);
   return deps;
 }
@@ -168,6 +180,15 @@ describe("#1858 Harbor Lights saved visual ranges", () => {
     expect(session.undo().ok).toBe(true);
     check(reload(), 12, 16);
   });
+
+  it.each([ratio(24, 1), ratio(25, 1), ratio(30, 1), ratio(24000, 1001)])(
+    "preserves one-word cutaways and rounds at $numerator/$denominator fps", rate => {
+      const { reload, reselect } = savedScript();
+      check(reload(), 12, 16, rate);
+      reselect(20, 21);
+      check(reload(), 20, 21, rate);
+    },
+  );
 
   it("refuses missing footage and stale ranges, then accepts the same saved document on retry", () => {
     const { reload, session, tokens } = savedScript();
