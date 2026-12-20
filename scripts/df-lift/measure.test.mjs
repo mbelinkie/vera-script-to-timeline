@@ -559,6 +559,27 @@ test("selected Extras fixture is isolated, cached and fails closed", async () =>
   await assert.rejects(assertReceipt(fake({ ...selected, digest: "wrong" }), "selected", selected));
 });
 
+test("measurement readiness timeout identifies receipt stage and frame state without accepting it", async () => {
+  const failure = Error("locator.waitFor: Timeout 30000ms exceeded");
+  for (const stage of ["before state setup", "after state restore"]) {
+    for (const state of ["loading", "error", null, "unexpected"]) {
+      const page = { locator: selector => selector === "#next-frame" ? {
+        getAttribute: async (key, options) => {
+          assert.equal(key, "data-state");
+          assert.equal(options.timeout, 1000);
+          return state;
+        },
+      } : { waitFor: async () => { throw failure; } } };
+      await assert.rejects(assertReceipt(page, "seed", {}, stage), error => {
+        assert.match(error.message, new RegExp(stage));
+        assert.match(error.message, new RegExp("frame state=" + (state === "loading" || state === "error" ? state : "unknown")));
+        assert.equal(error.cause, failure);
+        return true;
+      });
+    }
+  }
+});
+
 test("Extras manifest regions stay pending and only the populated one selects the saved fixture", async () => {
   const { regions } = (await loadFidelityInputs()).regions;
   const hooks = await discoverStateHooks();
