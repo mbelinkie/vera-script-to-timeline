@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { openTypedCopy, readyFrame } from "./typed-bracket-fixture.mjs";
+import { openTypedCopy, readyFrame, liveWordCenter } from "./typed-bracket-fixture.mjs";
 import { waitForAsync } from "./wait-async.mjs";
 import { execFileSync } from "node:child_process";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
@@ -196,6 +196,15 @@ export default {
       const persisted = rowOf(head);
       assert.equal(persisted.text, row.text);
       assert.deepEqual(persisted.tokens, row.tokens);
+      const slots = persisted.primaryVisualSequence.slots;
+      assert.deepEqual(slots.map(s => s.id), [base.id, cutaway.id, returned.id, later.id, last.id]);
+      assert.deepEqual(slots[1].payload, cutaway.payload);
+      assert.equal(slots[1].relation.parentSlotId, base.id);
+      assert.equal(slots[1].boundaryBefore.anchor.tokenId, words[cutStart].id);
+      assert.equal(slots[1].boundaryBefore.anchor.affinity, "before");
+      assert.equal(slots[2].parentSlotId, base.id);
+      const resume = slots[2].inpoint;
+      assert.equal(words.findIndex(w => w.id === resume.tokenId) + (resume.affinity === "after" ? 1 : 0), 50);
       const expectedRanges = [[base, 0, 108], [cutaway, cutStart, 50], [later, 108, 197], [last, 197, words.length]];
       const expectedCaps = expectedRanges.flatMap(([slot, start, end], i) => [
         { row: row.id, slot: slot.id, token: words[start].id, edge: "start", ordinal: i + 1 },
@@ -222,11 +231,25 @@ export default {
       const right = next.locator(`[data-rowid="${row.id}"]`);
       assert.deepEqual(await right.locator(":scope > [data-next-card-slot]").evaluateAll(nodes =>
         nodes.map(n => n.getAttribute("data-next-card-slot"))), [base.id, cutaway.id, returned.id, later.id, last.id]);
-      for (const [slot, start, end] of expectedRanges) {
+      for (const [i, [slot, start, end]] of expectedRanges.entries()) {
         const lane = right.locator(`[data-z34-lane="${slot.id}"]`);
         await lane.waitFor({ state: "attached" });
-        assert.deepEqual(await lane.evaluate(n => [n.dataset.z34Payload, n.dataset.z34Start, n.dataset.z34Last]),
-          [slot.payload.payloadId, words[start].id, words[end - 1].id]);
+        const actual = await lane.evaluate(n => {
+          const cell = n.parentElement, id = n.dataset.z34Lane;
+          const card = [...cell.children].find(c => c.getAttribute("data-next-card-slot") === id);
+          const cap = document.querySelector(`[data-z22-cap="start"][data-z22-slot="${id}"]`);
+          const zoom = cell.currentCSSZoom;
+          const capTop = (cap.getBoundingClientRect().top - cell.getBoundingClientRect().top) / zoom;
+          return { payload: n.dataset.z34Payload, start: n.dataset.z34Start, last: n.dataset.z34Last,
+            ordinal: n.textContent, family: n.dataset.dfLift, width: n.getBoundingClientRect().width,
+            pin: parseFloat(n.style.top), capTop,
+            dotRight: Math.round((n.children[5].getBoundingClientRect().right - card.getBoundingClientRect().left) / zoom) };
+        });
+        assert.deepEqual([actual.payload, actual.start, actual.last, actual.ordinal, actual.family],
+          [slot.payload.payloadId, words[start].id, words[end - 1].id, String(i + 1),
+            slot.id === cutaway.id ? "z34-lane-footage" : "z34-lane-primary"]);
+        assert.ok(actual.width > 0 && actual.pin === Math.round(actual.capTop + 3) && actual.dotRight >= 1,
+          "connector must reach the matching card from the actual cap: " + JSON.stringify(actual));
       }
     };
     const url = origin + "/next/?project=" + copy.id;
@@ -251,6 +274,29 @@ export default {
     await next.locator(readyFrame).waitFor({ timeout: 30_000 });
     const start = next.locator(`[data-z22-cap="start"][data-z22-slot="${cutaway.id}"]`);
     const revision = (await copy.read()).revision;
+    const prose = next.locator(`[data-prose="${row.id}"]`);
+    await start.scrollIntoViewIfNeeded();
+    // Cancel a real pointer preview on the unresolved range without a write.
+    const startBox = await start.boundingBox();
+    assert.ok(startBox && startBox.width > 0);
+    await next.mouse.move(startBox.x + startBox.width / 2, startBox.y + startBox.height / 2);
+    await next.mouse.down();
+    await next.mouse.move(...await liveWordCenter(prose, words[26]), { steps: 4 });
+    const adjacentStart = () => start.evaluate(node => {
+      let after = node.nextElementSibling;
+      while (after && after.dataset.w === undefined) after = after.querySelector("[data-w]") ?? after.nextElementSibling;
+      return after?.dataset.w ?? null;
+    });
+    assert.equal(await adjacentStart(), words[26].id);
+    // The data attribute remains the saved anchor until a committed redraw.
+    assert.equal(await start.getAttribute("data-z22-token"), words[25].id);
+    await next.keyboard.press("Escape");
+    await next.mouse.up();
+    await next.mouse.move(0, 0);
+    assert.equal(await adjacentStart(), words[25].id);
+    assert.equal(await start.getAttribute("data-z22-token"), words[25].id);
+    assert.equal((await copy.read()).revision, revision);
+    assert.deepEqual((await copy.read()).document, original.document);
     await start.focus();
     await next.keyboard.press("ArrowRight");
     await waitForAsync(next, async revision => {
