@@ -6,6 +6,8 @@ import { loadRegions } from "./region-index.mjs";
 import { styleDocument, tick, installStyles } from "./region-style-fixture.mjs";
 import { createRegionRuntime, loadStyles, orderedStyles, assertAggregateSource } from "../../packages/project-service-host/browser/next/region-runtime.js";
 
+import { startLibraryBadgeRead } from "../../packages/project-service-host/browser/next/z11-library-counts.js";
+
 const regions = await loadRegions();
 
 test("current region styles preserve the original independent cascade", async () => {
@@ -229,35 +231,42 @@ test("pre-reads settle in descriptor order before state styles and mount", async
   assert.equal(readScope.size, 0, "raw shared reads are discarded before mount");
 });
 
-test("page readiness waits for a held hidden Library count pre-read before mounting", async () => {
-  const env = fixture(), saved = {}, events = [];
+test("a held optional count allows mounts and script redraws while full readiness waits", async () => {
+  const env = fixture(), events = [];
   let release;
-  const countRegion = {
-    ...descriptor("count", 10, () => { events.push("mount"); }),
-    async read() {
-      events.push("count request");
-      await new Promise(resolve => { release = resolve; });
-      saved.libraryBadgeCounts = { quotes: 0, clips: 0 };
-      events.push("count ready");
-    },
-  };
+  const held = new Promise(resolve => { release = resolve; });
+  const task = startLibraryBadgeRead(() => {
+    events.push("count request");
+    return held;
+  }, "00000000-0000-4000-8000-000000000005", { activeDraft: { blocks: [], supportingItems: [] } });
+  const saved = { head: { revision: 1 }, libraryBadgeRead: task };
+  const countRegion = descriptor("count", 10, ctx => {
+    const receipt = ctx.savedProject;
+    events.push("mount " + receipt.head.revision);
+    ctx.defer(receipt.libraryBadgeRead.subscribe(() => events.push("badge " + receipt.head.revision)));
+  });
   const runtime = createRegionRuntime(env, [countRegion]);
   runtime.prepare();
   let ready = false;
   const startup = (async () => {
-    await runtime.readRegions(saved, async () => Response.json({ quotes: 0, clips: 0 }));
+    await runtime.readRegions(saved, () => assert.fail("no ordered count pre-read"));
     await runtime.loadStateStyles(saved);
-    await runtime.mount(saved);
+    const mounted = runtime.mount(saved);
+    await Promise.all([mounted, task.settled]);
     ready = true;
   })();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(ready, false);
-  assert.deepEqual(events, ["count request"]);
-  release();
+  assert.deepEqual(events, ["count request", "mount 1"]);
+  await runtime.remount({ ...saved, head: { revision: 2 } });
+  assert.equal(ready, false);
+  assert.deepEqual(events, ["count request", "mount 1", "mount 2"]);
+  release(Response.json({ quotes: 0, clips: 0 }));
   await startup;
   assert.equal(ready, true);
-  assert.deepEqual(events, ["count request", "count ready", "mount"]);
-  assert.deepEqual(saved.libraryBadgeCounts, { quotes: 0, clips: 0 });
+  assert.deepEqual(events, ["count request", "mount 1", "mount 2", "badge 2"]);
+  assert.deepEqual(task.counts, { quotes: 0, clips: 0 });
+  runtime.close();
 });
 
 test("script redraw retains only opted-in owners through state styles and closes in reverse order", async () => {

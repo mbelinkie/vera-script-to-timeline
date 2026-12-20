@@ -4,8 +4,9 @@ import { test } from "node:test";
 import { activeCommentCount, libraryCount, row2Bindings, row2Counts, row2OmittedBadges, row2Selected, row2State, row2States, row2Tab, savedStashCount, sidebarPanel, tabAddress, historyAddress } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
 import { mountRow2, renderRow2 } from "../../packages/project-service-host/browser/next/z11-row2.js";
 import row2Region from "../../packages/project-service-host/browser/next/20-z11-row2.region.js";
+import { startHiddenLibraryBadgeRead } from "../../packages/project-service-host/browser/next/z11-library-counts.js";
 
-const base = { schemaVersion: "script-document/v2" };
+const base = { schemaVersion: "script-document/v2", activeDraft: { blocks: [], supportingItems: [] } };
 const saved = {
   ...base,
   stash: [{ rows: [{ id: "note", attachedFootage: { clip: {} } }, { id: "clip" }, { id: "row" }] }],
@@ -287,54 +288,61 @@ test("Z11 a Viewer can open Comments but never the Stash", () => {
   assert.equal(row2Selected("producer", "viewer-comments"), "role-producer");
 });
 
-test("Z11 Stash and Comments pre-read only the count route; Viewer defaults to Library but can open Comments", async () => {
+test("Z11 Stash and Comments start only the count task; Viewer defaults to Library but can open Comments", async () => {
   const makeSaved = (role = "producer") => ({
     project: { projectId: "00000000-0000-4000-8000-000000000005" },
     head: { document: { ...base, projectId: "00000000-0000-4000-8000-000000000005" } },
     headerContext: { role },
   });
-  for (const state of ["stash", "comments"]) {
-    const savedProject = makeSaved();
-    const paths = [];
-    let release;
-    const held = new Promise((resolve) => { release = resolve; });
-    const reading = row2Region.read({ savedProject, params: new URLSearchParams(`panel=${state}`) }, async (path) => {
-      paths.push(path);
-      return await held;
-    });
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.deepEqual(paths, ["/authoring/research/00000000-0000-4000-8000-000000000005/library-counts"]);
-    assert.equal(savedProject.libraryBadgeCounts, null);
-    let settled = false;
-    reading.then(() => { settled = true; });
-    await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(settled, false, `${state} pre-read remains held until the count response`);
-    release(Response.json({ quotes: 0, clips: 0 }));
-    await reading;
-    assert.deepEqual(savedProject.libraryBadgeCounts, { quotes: 0, clips: 0 });
-    assert.deepEqual(row2Counts(savedProject, null, savedProject.libraryBadgeCounts).library, { quotes: 0, clips: 0 });
-  }
-
-  const viewer = makeSaved("viewer");
-  const viewerPaths = [];
-  await row2Region.read({savedProject:viewer,params:new URLSearchParams("panel=comments")},async path=>{
-    viewerPaths.push(path); return Response.json({quotes:1,clips:2});
-  });
-  assert.deepEqual(viewerPaths,["/authoring/research/00000000-0000-4000-8000-000000000005/library-counts"]);
-  assert.deepEqual(viewer.libraryBadgeCounts,{quotes:1,clips:2});
-  for (const [role, state] of [["producer", null], ["viewer", "stash"], ["viewer", null]]) {
+  assert.equal(row2Region.read, undefined, "the count is no longer an ordered pre-read");
+  for (const [role, state] of [["producer", "stash"], ["producer", "comments"], ["viewer", "comments"]]) {
     const savedProject = makeSaved(role);
     const paths = [];
-    await row2Region.read({ savedProject, params: new URLSearchParams(state ? `panel=${state}` : "") }, async path => {
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    const task = startHiddenLibraryBadgeRead(savedProject, new URLSearchParams("panel=" + state), async path => {
       paths.push(path);
-      return Response.json({ quotes: 1, clips: 2 });
+      return held;
     });
-    assert.deepEqual(paths, [], `${role} with ${state ?? "default"} state must keep the visible Library catalog path`);
-    assert.equal(savedProject.libraryBadgeCounts, undefined);
+    assert.deepEqual(paths, ["/authoring/research/00000000-0000-4000-8000-000000000005/library-counts"]);
+    assert.equal(task.counts, null);
+    assert.equal(task.pending, true);
+    let settled = false;
+    void task.settled.then(() => { settled = true; });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(settled, false);
+    release(Response.json({ quotes: 0, clips: 0 }));
+    await task.settled;
+    assert.deepEqual(task.counts, { quotes: 0, clips: 0 });
+  }
+  for (const [role, state] of [["producer", null], ["viewer", "stash"], ["viewer", null]]) {
+    const task = startHiddenLibraryBadgeRead(makeSaved(role), new URLSearchParams(state ? "panel=" + state : ""),
+      () => assert.fail("visible Library must keep its catalog path"));
+    assert.equal(task, undefined);
   }
 });
 
-test("Z11 hidden mount consumes the count projection without fetching quotes and preserves Undo", () => {
+test("Z11 replacing a panel load invalidates the old count without touching the new task", async () => {
+  const projectId = "00000000-0000-4000-8000-000000000005";
+  const project = { project: { projectId }, head: { document: base }, headerContext: { role: "producer" } };
+  const old = Promise.withResolvers();
+  const first = startHiddenLibraryBadgeRead(project, new URLSearchParams("panel=stash"), () => old.promise);
+  let oldUpdates = 0;
+  const unsubscribe = first.subscribe(() => oldUpdates++);
+  unsubscribe();
+  first.cancel();
+  await first.settled;
+  const second = startHiddenLibraryBadgeRead({ ...project }, new URLSearchParams("panel=comments"),
+    () => Response.json({ quotes: 3, clips: 5 }));
+  await second.settled;
+  old.resolve(Response.json({ quotes: 7, clips: 9 }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(oldUpdates, 0);
+  assert.equal(first.counts, null);
+  assert.deepEqual(second.counts, { quotes: 3, clips: 5 });
+});
+
+test("Z11 hidden mount and remount do not await counts; only the live badge changes", async () => {
   const fetches = [], cleanup = [], clickListeners = new Set(), destinations = [];
   const view = {
     location: { href: "http://127.0.0.1:4000/next/?project=00000000-0000-4000-8000-000000000005&panel=stash&float=music#row", assign(href) { destinations.push(href); this.href = href; } },
@@ -349,19 +357,44 @@ test("Z11 hidden mount consumes the count projection without fetching quotes and
     addEventListener(type, fn) { assert.equal(type, "click"); clickListeners.add(fn); },
     removeEventListener(type, fn) { assert.equal(type, "click"); clickListeners.delete(fn); },
   };
-  const compact = { matches: false, addEventListener() {}, removeEventListener() {} };
+  const compact = new EventTarget();
+  compact.matches = false;
   const savedProject = {
     project: { projectId: "00000000-0000-4000-8000-000000000005" },
     head: { document: { ...base, projectId: "00000000-0000-4000-8000-000000000005" } },
-    headerContext: { role: "producer" }, libraryBadgeCounts: { quotes: 0, clips: 0 },
+    headerContext: { role: "producer" },
   };
   const frame = new EventTarget();
   let restoreLocked = false;
-  const result = row2Region.mount({ savedProject, document, compact, frame, edits: { state: () => ({ restoreLocked }) }, params: new URLSearchParams("panel=stash"),
-    requireSlot: () => host, defer: fn => cleanup.push(fn) });
-  assert.equal(result, undefined, "the hidden count was already awaited by the ordered pre-read");
+  const params = new URLSearchParams("panel=stash");
+  let release, requests = 0;
+  const held = new Promise(resolve => { release = resolve; });
+  const task = savedProject.libraryBadgeRead = startHiddenLibraryBadgeRead(savedProject, params, () => {
+    requests++;
+    return held;
+  });
+  const mount = receipt => row2Region.mount({ savedProject: receipt, document, compact, frame,
+    edits: { state: () => ({ restoreLocked }) }, params, requireSlot: () => host, defer: fn => cleanup.push(fn) });
+  const dispose = () => { for (const fn of cleanup.splice(0).reverse()) fn(); };
+  assert.equal(mount(savedProject), undefined, "mount is synchronous while count is held");
+  const oldRoot = host.children[0];
+  assert.equal(marker(oldRoot, "data-fpcount"), undefined);
+  assert.equal(task.pending, true);
+  dispose();
+  const receipt = { ...savedProject };
+  assert.equal(mount(receipt), undefined, "script remount cannot await count");
+  assert.equal(requests, 1);
   assert.equal(fetches.length, 0);
   const root = host.children[0];
+  const focused = marker(root, "data-foot-btn");
+  document.activeElement = focused;
+  assert.equal(marker(root, "data-fpcount"), undefined);
+  release(Response.json({ quotes: 0, clips: 0 }));
+  await task.settled;
+  assert.equal(host.children[0], root, "late badge must not replace row");
+  assert.equal(marker(root, "data-foot-btn"), focused, "focused tab identity retained");
+  assert.equal(document.activeElement, focused);
+  assert.equal(marker(oldRoot, "data-fpcount"), undefined, "disposed row is never updated");
   assert.equal(marker(root, "data-foot-btn").attrs["aria-label"], "Library, empty. Opens the library panel.");
   assert.equal(content(marker(root, "data-fpcount")), "0");
   assert.ok(marker(root, "data-undo"), "the row's Undo control remains mounted");
@@ -383,11 +416,23 @@ test("Z11 hidden mount consumes the count projection without fetching quotes and
   restoreLocked = false;
   clickHistory();
   assert.deepEqual(destinations, [destinations[0], destinations[0]], "closing the float allows reopening");
-  savedProject.commentPanelView = { groups: [{ key: "active", count: 1, items: [] }] };
+  receipt.commentPanelView = { groups: [{ key: "active", count: 1, items: [] }] };
   frame.dispatchEvent(new Event("vera-comments-changed"));
   assert.match(marker(host.children[0], "data-cmt-view-btn").attrs["aria-label"], /1 active/);
   assert.equal(content(marker(host.children[0], "data-fpcount")), "0");
-  for (const dispose of cleanup) dispose();
+  compact.matches = true;
+  compact.dispatchEvent(new Event("change"));
+  assert.equal(content(marker(host.children[0], "data-fpcount")), "0", "resize retains settled count");
+  dispose();
+  assert.equal(mount({ ...receipt }), undefined, "settled count is available on first paint of a new owner");
+  assert.equal(content(marker(host.children[0], "data-fpcount")), "0");
+  assert.equal(requests, 1);
+  const resized = host.children[0];
+  task.cancel();
+  assert.equal(host.children[0], resized, "invalidation changes only the badge");
+  assert.equal(marker(resized, "data-fpcount"), undefined);
+  assert.match(marker(resized, "data-foot-btn").attrs["aria-label"], /count unavailable/);
+  dispose();
   frame.dispatchEvent(new Event("vera-comments-changed"));
   assert.equal(host.children.length, 0);
   assert.equal(clickListeners.size, 0);

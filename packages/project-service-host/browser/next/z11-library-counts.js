@@ -1,5 +1,6 @@
 import { activeResearchProjects, validId } from "./z42-quote-model.js";
 import { savedLibraryUses } from "./z41-library-data.js";
+import { shouldMountLibrary } from "./z40-library.js";
 
 export const LIBRARY_BADGE_COUNTS_TIMEOUT_MS = 60_000;
 
@@ -99,4 +100,10 @@ export function startLibraryBadgeRead(get, projectId, document) {
     if (live) publish(result);
   });
   return handle;
+}
+
+// The role-aware panel selector is shared with the catalog region.
+export function startHiddenLibraryBadgeRead(project, params, get) {
+  if (!project || shouldMountLibrary({ savedProject: project, params }) || !get) return undefined;
+  return startLibraryBadgeRead(get, project.project.projectId, project.head.document);
 }
