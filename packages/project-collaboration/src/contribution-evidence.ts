@@ -217,8 +217,8 @@ function applyLive(doc: Y.Doc, row: LiveRow): void {
   }
 }
 
-// Only retained UTF-16 spans in the very same Y.Text can prove a rekey.
-// Capture deltas during replay rather than pairing equal words by position.
+// Retained spans are necessary for a rekey, but a snapshot fold can synthesize
+// Y.Text edits by matching text. Equal repeated words do not prove identity.
 function observeFold(doc: Y.Doc, before: ScriptDocumentV2) {
   const rows = new Map(before.activeDraft.blocks.map(row => [row.id, row]));
   const stop: (() => void)[] = [];
@@ -256,6 +256,15 @@ function observeFold(doc: Y.Doc, before: ScriptDocumentV2) {
       if (!runs || prior?.type !== "narration" || row.type !== "narration") continue;
       const oldIds = new Set(prior.tokens.map(t => t.id)), newIds = new Set(row.tokens.map(t => t.id));
       if (oldIds.size !== prior.tokens.length || newIds.size !== row.tokens.length) continue;
+      const frequencies = (value: typeof row) => {
+        const counts = new Map<string, number>();
+        for (const token of value.tokens) {
+          const word = value.text.slice(token.startOffset, token.endOffset);
+          counts.set(word, (counts.get(word) ?? 0) + 1);
+        }
+        return counts;
+      };
+      const oldCounts = frequencies(prior), newCounts = frequencies(row);
       const byStart = new Map(row.tokens.map(t => [t.startOffset, t]));
       const rekeys: [string, string][] = [];
       let i = 0;
@@ -264,8 +273,10 @@ function observeFold(doc: Y.Doc, before: ScriptDocumentV2) {
         const run = runs[i];
         if (!run || token.startOffset < run.start || token.endOffset > run.end) continue;
         const next = byStart.get(token.startOffset + run.shift);
+        const word = prior.text.slice(token.startOffset, token.endOffset);
         if (next && !oldIds.has(next.id) && next.endOffset === token.endOffset + run.shift &&
-            prior.text.slice(token.startOffset, token.endOffset) === row.text.slice(next.startOffset, next.endOffset)) {
+            (newIds.has(token.id) || (oldCounts.get(word) === 1 && newCounts.get(word) === 1)) &&
+            word === row.text.slice(next.startOffset, next.endOffset)) {
           rekeys.push([token.id, next.id]);
         }
       }
