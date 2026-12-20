@@ -1,65 +1,12 @@
 import { catalogJson, catalogResponse, retryLibraryRead } from "./library-read-retry.js";
+import { savedLibraryUses } from "./saved-research-uses.js";
+export { savedLibraryUses } from "./saved-research-uses.js";
 
 // The catalog, not a saved placement or design fixture, authorizes each card.
 const validId = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);
 const key = value => value.toLowerCase();
 const text = value => typeof value === "string" ? value.trim() : "";
 const unavailable = () => ({ status: "unavailable", projectId: null, cards: null });
-const same = (a, b) => a === b || Boolean(a && b && typeof a === "object" && typeof b === "object" &&
-  Array.isArray(a) === Array.isArray(b) && Object.keys(a).length === Object.keys(b).length &&
-  Object.keys(a).every(k => Object.hasOwn(b, k) && same(a[k], b[k])));
-
-// Same structural owners as the saved Research usage index, including audio
-// and Stash. An attached owner is counted once if exactly mirrored in primary.
-function exactMirror(row) {
-  const clip = row.attachedFootage?.clip;
-  const slots = row.primaryVisualSequence?.slots;
-  const slot = slots?.length === 1 ? slots[0] : undefined;
-  if (!clip || slot?.kind !== "content" || slot.payload?.kind !== "visual") return false;
-  const p = slot.payload, c = clip.payload, range = clip.visualOnlyTiming?.selectedSourceRange;
-  return c && p.pictureKind === c.pictureKind && p.framingPolicy === c.framingPolicy &&
-    p.audioPolicy === (c.audioPolicy === "quiet" ? "quiet" : "mute") &&
-    same(p.source, c.source) && same(p.researchClip, clip.researchClip) &&
-    same(p.frameBinding, clip.frameBinding) && same(p.selectedSourceRange, range) &&
-    same(p.sourceUsage, range ? { sourceInFrame: range.startFrame } : null);
-}
-
-export function savedLibraryUses(document) {
-  const uses = [];
-  function add(pin, row, placement, surface) {
-    if (!pin) return;
-    uses.push({ projectId: pin.researchProjectId, clipId: pin.clipId, version: pin.clipVersion,
-      rowId: row.id, placementId: placement, surface });
-  }
-  function visit(row, surface) {
-    const visual = (owner, placement) => {
-      const p = owner.payload;
-      if (p && p.pictureKind !== "wall_of_text" && p.source?.kind !== "wall_of_text") {
-        add(owner.researchClip ?? p.researchClip, row, placement, surface);
-      }
-    };
-    if (row.type === "visual_only") {
-      visual(row, row.id);
-      for (const extra of row.additionalVisuals ?? []) visual(extra, extra.payload?.payloadId);
-    } else if (row.type === "narration") {
-      for (const slot of row.primaryVisualSequence?.slots ?? []) {
-        if (slot.kind === "content" && slot.payload?.kind === "visual") visual(slot, slot.id);
-      }
-      for (const overlay of row.overlayEvents ?? []) visual(overlay, overlay.id);
-      for (const loose of row.unattachedVisuals ?? []) visual(loose, loose.slotId);
-      if (row.attachedFootage?.clip && !exactMirror(row)) visual(row.attachedFootage.clip, row.attachedFootage.clip.id);
-    }
-  }
-  const rows = document.activeDraft.blocks;
-  for (const row of rows) visit(row, "script");
-  for (const bundle of document.stash ?? []) for (const row of bundle.rows ?? []) visit(row, "stash");
-  for (const span of document.rowAudioSpans ?? []) {
-    const row = rows.find(r => r.id === span.startRowId && r.type !== "section");
-    if (row) add(span.source?.researchClipAudio?.snapshot, row, span.id, "script");
-  }
-  return uses;
-}
-
 /** Refresh counts from the committed document without expanding catalog authorization. */
 export function refreshLibraryUses(catalog, document) {
   if (catalog?.status !== "available") return catalog;
