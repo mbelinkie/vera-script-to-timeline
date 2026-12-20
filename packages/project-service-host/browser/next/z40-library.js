@@ -87,7 +87,11 @@ export function mountLibrary(ctx) {
     const present = [...footageList.children].filter(node => node.hasAttribute("data-z41-card"));
     if (order.some((node, index) => present[index] !== node)) footageList.append(...order);
     const count = filterBlock.querySelector("[data-fp-count]");
-    const line = catalog?.status === "available" ? plan.count : COUNT_UNAVAILABLE;
+    // A pending quote read can temporarily show clips alone, but a settled
+    // failure cannot claim to be the complete All count.
+    const quotesUnavailable = quoteList.getAttribute("data-z42-state") === "unavailable";
+    const line = catalog?.status !== "available" || (quotesUnavailable && filters.kind === "all")
+      ? COUNT_UNAVAILABLE : plan.count;
     // The line goes in the lifted text span, which the design's structure has.
     const target = count.firstElementChild ?? count;
     if (target.textContent !== line) target.textContent = line;

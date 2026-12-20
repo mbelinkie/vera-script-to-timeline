@@ -99,9 +99,10 @@ function loggerName(value) {
   return name && name.length <= 80 && !validId(name) ? name : null;
 }
 
-export function projectQuoteCards(quotes, document, projectId, allowLegacy = false) {
-  if (!validId(projectId) || !Array.isArray(quotes)) return null;
-  const seen = new Set(), cards = [];
+// Validate each received page before requesting another. The same guard also
+// protects direct projection of a complete catalog, including duplicate IDs.
+export function validQuotePage(quotes, projectId, seen = new Set()) {
+  if (!validId(projectId) || !Array.isArray(quotes)) return false;
   for (const quote of quotes) {
     if (!validId(quote?.itemId) || !validId(quote.researchProjectId) ||
         norm(quote.researchProjectId) !== norm(projectId) || !validId(quote.sourceId) ||
@@ -109,8 +110,16 @@ export function projectQuoteCards(quotes, document, projectId, allowLegacy = fal
         typeof quote.text !== "string" || !quote.text.trim() ||
         [quote.displayText, quote.speakerName, quote.speakerTitle, quote.sourceTitle, quote.citationText]
           .some(value => value != null && typeof value !== "string") ||
-        seen.has(norm(quote.itemId))) return null;
+        seen.has(norm(quote.itemId))) return false;
     seen.add(norm(quote.itemId));
+  }
+  return true;
+}
+
+export function projectQuoteCards(quotes, document, projectId, allowLegacy = false) {
+  if (!validQuotePage(quotes, projectId)) return null;
+  const cards = [];
+  for (const quote of quotes) {
     const uses = quoteUses(document, projectId, quote.itemId, allowLegacy);
     cards.push({
       projectId: norm(projectId), itemId: norm(quote.itemId), sourceId: norm(quote.sourceId),
