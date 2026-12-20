@@ -1,4 +1,4 @@
-import { mountVerifiedFootagePlayer } from "../footage-player.js";
+import { mountLibraryPlayback } from "./z55-library-playback.js";
 import { ownedLibraryCard } from "./z41-library-footage.js";
 import { createLibraryMediaRead } from "./z55-library-media.js";
 import { commitVerifiedTrim, createTrimModel, trimKey, verifiedDescription } from "./z55-library-trim-model.js";
@@ -184,13 +184,11 @@ export function mountLibraryPlayer(ctx) {
         word.classList.toggle("z55-in-range", entry.startFrame < r.end && entry.endFrame > r.start);
       }
     }
-    let playbackBounds;
-    state.transport = mountVerifiedFootagePlayer(media, (action, options) =>
-      read(action === "frame" ? "frame" : "preview", action === "frame" ? options : playbackBounds,
-        AbortSignal.any([options.signal, state.abort.signal])),
+    state.transport = mountLibraryPlayback(media, (action, fields, signal) =>
+      read(action, fields, AbortSignal.any([signal, state.abort.signal])),
       frame => { if (!alive()) return; presented = frame; if (frame !== null) position = frame; draw(); },
       message => { if (alive()) status.textContent = message; },
-      playing => { if (alive()) { play.textContent = playing ? "◼ Pause" : "▶ Play"; play.setAttribute("aria-pressed", String(playing)); } });
+      playing => { if (alive()) { play.textContent = playing ? "◼ Pause" : "▶ Play"; play.setAttribute("aria-pressed", String(playing)); } }, fail);
     function seek(frame) {
       if (!alive() || !state.model || pending || gesture) return;
       const range = expanded ? { start: 0, end: description.totalFrames } : state.model.committed();
@@ -201,8 +199,8 @@ export function mountLibraryPlayer(ctx) {
     function togglePlayback() {
       if (!state.model || pending || gesture || state.transport.toggle()) return;
       const range = expanded ? { start: 0, end: description.totalFrames } : state.model.committed();
-      playbackBounds = { start: position >= range.start && position < range.end - 1 ? position : range.start, end: range.end };
-      void state.transport.load("preview", playbackBounds, description.frameRate).catch(fail);
+      const playbackBounds = { start: position >= range.start && position < range.end - 1 ? position : range.start, end: range.end };
+      void state.transport.load("segment", playbackBounds, description.frameRate).catch(fail);
     }
     async function commit() {
       if (!canTrim || !state.model || pending || !alive()) return;

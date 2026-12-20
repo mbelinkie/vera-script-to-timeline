@@ -71,7 +71,14 @@ export default {
       });
       await page.goto(url);
       await page.locator('#next-frame[data-state="ready"]').waitFor(wait);
+      const described = page.waitForResponse(response => response.url() === origin + "/authoring/research-library-media" &&
+        response.request().postDataJSON()?.action === "describe" && response.ok(), wait);
       let dialog = await open(page, clip.id);
+      const description = await (await described).json();
+      const segmentFrames = Math.ceil(3 * description.frameRate.numerator / description.frameRate.denominator);
+      const firstSegment = (start, end) => ({ startFrame: start, endFrame: Math.min(end, start + segmentFrames) });
+      const exactSegment = (r, start, end) => r.action === "segment" && r.mediaReferenceId === description.mediaReferenceId &&
+        r.startFrame === firstSegment(start, end).startFrame && r.endFrame === firstSegment(start, end).endFrame;
       const initial = await range(dialog);
       assert.equal(initial.start, 0);
       assert.ok(initial.end > 3, "seed has enough decoded frames to trim");
@@ -94,7 +101,7 @@ export default {
         const video = panel?.querySelector("video");
         return video?.videoWidth > 0 && video.currentTime > 0 && Number(panel.getAttribute("data-z55-frame")) > 0;
       }, player, wait);
-      assert.ok(media.some(r => r.action === "preview" && r.startFrame === 0 && r.endFrame === initial.end));
+      assert.ok(media.some(r => exactSegment(r, 0, initial.end)));
       await close(dialog);
       dialog = await open(page, clip.id);
       const inHandle = dialog.getByRole("slider", { name: "Trim in" });
@@ -130,7 +137,7 @@ export default {
         const video = panel?.querySelector("video");
         return video?.videoWidth > 0 && video.currentTime > 0 && panel.hasAttribute("data-z55-frame");
       }, player, wait);
-      assert.ok(media.some(r => r.action === "preview" && r.startFrame === retained.start && r.endFrame === retained.end));
+      assert.ok(media.some(r => exactSegment(r, retained.start, retained.end)));
       await close(dialog);
       await page.reload();
       await page.locator('#next-frame[data-state="ready"]').waitFor(wait);

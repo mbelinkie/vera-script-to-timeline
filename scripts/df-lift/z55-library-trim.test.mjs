@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { commitVerifiedTrim, createTrimModel, trimKey, verifiedDescription, validRange } from "../../packages/project-service-host/browser/next/z55-library-trim-model.js";
 import { createLibraryMediaRead } from "../../packages/project-service-host/browser/next/z55-library-media.js";
+import { mountLibraryPlayback, nextLibrarySegment } from "../../packages/project-service-host/browser/next/z55-library-playback.js";
 import { previewTarget } from "../../packages/project-service-host/browser/next/z55-library-player.js";
 
 const id = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
@@ -61,7 +62,7 @@ test("invalid storage, unavailable storage and timing are honest", () => {
   assert.equal(verifiedDescription(card,{...dto,transcriptTiming:{precision:"cue",entries:[{startFrame:0,endFrame:2,text:"saved"}]}}).transcriptTiming.precision,"cue");
 });
 test("authenticated media read checks actor before and after, cut identity, exact shape and cancellation", async () => {
-  const requests=[]; let accessActor=actorId, role="editor", mediaCut=cut, denied=false;
+  const requests=[]; let accessActor=actorId, role="editor", mediaCut=cut, denied=false, revokeAfterRead=false;
   const request = async (path,init) => {
     requests.push([path,init]); init.signal.throwIfAborted();
     assert.equal(init.headers["X-VERA-Session"],"synthetic");
@@ -71,20 +72,29 @@ test("authenticated media read checks actor before and after, cut identity, exac
     if(denied) return globalThis.Response.json({}, {status:403});
     const body=JSON.parse(init.body);
     assert.deepEqual(body,{timelineProjectId:projectId,researchProjectId:card.projectId,clipId:card.clipId,clipVersion:5,
-      action:body.action,...(body.action==="frame"?{frame:2}:body.action==="preview"?{startFrame:2,endFrame:6}:{})});
+      action:body.action,...(body.action==="frame"?{frame:2}:body.action==="preview"||body.action==="segment"?{startFrame:2,endFrame:6,...(body.action==="segment"?{mediaReferenceId:cut}:{})}:{})});
     if(body.action==="describe") return globalThis.Response.json({...dto,mediaReferenceId:mediaCut});
+    if (revokeAfterRead) accessActor=id(9);
     return new globalThis.Response("synthetic",{headers:{"Content-Type":body.action==="frame"?"image/png":"video/mp4","X-VERA-Library-Cut":mediaCut}});
   };
   const read=createLibraryMediaRead({actorId,role,projectId,card,requestHeaders:{"X-VERA-Session":"synthetic"},request});
   const signal=new globalThis.AbortController().signal;
+  await assert.rejects(read("segment",{start:2,end:6},signal),/cut is unavailable/);
   assert.deepEqual(await read("describe",{},signal),dto);
   assert.equal((await read("frame",{frame:2},signal)).type,"image/png");
   assert.equal((await read("preview",{start:2,end:6},signal)).type,"video/mp4");
-  assert.equal(requests.length,9);
+  assert.equal((await read("segment",{start:2,end:6},signal)).type,"video/mp4");
+  assert.equal(requests.length,12);
+  revokeAfterRead=true;
+  await assert.rejects(read("segment",{start:2,end:6},signal),/access changed/);
+  revokeAfterRead=false; accessActor=actorId;
+  mediaCut=id(9); await assert.rejects(read("segment",{start:2,end:6},signal),/cut changed/);
+  mediaCut=cut;
   mediaCut=id(9); await assert.rejects(read("frame",{frame:2},signal),/cut changed/);
   await assert.rejects(read("describe",{},signal),/cut changed/);
   mediaCut=cut; denied=true; await assert.rejects(read("describe",{},signal),/unavailable/);
   denied=false; accessActor=id(9); await assert.rejects(read("describe",{},signal),/access changed/);
+  await assert.rejects(read("segment",{start:2,end:6},signal),/access changed/);
   accessActor=actorId; role="viewer"; await assert.rejects(read("describe",{},signal),/access changed/);
   role="editor"; const abort=new globalThis.AbortController(); abort.abort();
   await assert.rejects(read("describe",{},abort.signal),{name:"AbortError"});
@@ -161,11 +171,147 @@ test("seed request recorder only admits exact read-only Library media POSTs", as
   const request = (data, path = "/authoring/research-library-media", method = "POST") => ({
     method: () => method, url: () => origin + path, postData: () => JSON.stringify(data),
   });
-  for (const action of [{ action: "describe" }, { action: "frame", frame: 0 }, { action: "preview", startFrame: 2, endFrame: 3 }])
+  for (const action of [{ action: "describe" }, { action: "frame", frame: 0 }, { action: "preview", startFrame: 2, endFrame: 3 }, { action: "segment", startFrame: 2, endFrame: 3, mediaReferenceId: cut }])
     assert.equal(isNextLibraryRead(request({ ...body, ...action }), origin), true);
   for (const action of [{ action: "commit" }, { action: "frame", frame: -1 }, { action: "preview", startFrame: 2, endFrame: 2 },
+    { action: "segment", startFrame: 2, endFrame: 3 }, { action: "segment", startFrame: 2, endFrame: 3, mediaReferenceId: "bad" },
+    { action: "segment", startFrame: 3, endFrame: 3, mediaReferenceId: cut },
     { action: "describe", binding: {} }, { action: "preview", startFrame: 2, endFrame: 3, mediaPath: "bad" }])
     assert.equal(isNextLibraryRead(request({ ...body, ...action }), origin), false);
   assert.equal(isNextLibraryRead(request({ ...body, action: "describe", clipId: "bad" }), origin), false);
   assert.equal(isNextLibraryRead(request({ ...body, action: "describe" }, "/authoring/research-trim"), origin), false);
+});
+
+test("Library segment planner partitions a ten-minute rational-rate range exactly", () => {
+  const rate = { numerator: 24000, denominator: 1001 };
+  const end = 14387;
+  let start = 17, count = 0;
+  while (start < end) {
+    const chunk = nextLibrarySegment(start, end, rate);
+    assert.equal(chunk.start, start);
+    assert.equal(chunk.end, Math.min(start + 72, end));
+    start = chunk.end; count++;
+  }
+  assert.equal(start, end);
+  assert.ok(count > 190);
+  assert.deepEqual(nextLibrarySegment(7, 8, rate), { start: 7, end: 8 });
+  for (const range of [[-1, 10], [2, 2], [0.5, 10]]) {
+    assert.throws(() => nextLibrarySegment(...range, rate), /bounds/);
+  }
+});
+
+function fakePlayback() {
+  const requests = [], frames = [], statuses = [], playing = [], elements = [];
+  let failures = 0;
+  class Element extends EventTarget {
+    paused = true;
+    ended = false;
+    callbacks = new Map();
+    serial = 0;
+    setAttribute() {}
+    removeAttribute() { this.src = ""; }
+    load() {}
+    async decode() {}
+    async play() {
+      this.paused = false;
+      this.dispatchEvent(new Event("play"));
+      this.dispatchEvent(new Event("playing"));
+    }
+    pause() { this.paused = true; this.dispatchEvent(new Event("pause")); }
+    requestVideoFrameCallback(fn) { this.callbacks.set(++this.serial, fn); return this.serial; }
+    cancelVideoFrameCallback(id) { this.callbacks.delete(id); }
+    present(mediaTime) {
+      const callbacks = [...this.callbacks.values()]; this.callbacks.clear();
+      callbacks.forEach(fn => fn(0, { mediaTime }));
+    }
+    finish() { this.ended = true; this.paused = true; this.dispatchEvent(new Event("ended")); }
+  }
+  const mount = { child: null, ownerDocument: { createElement(tag) {
+    const element = new Element(); element.tag = tag; elements.push(element); return element;
+  } }, replaceChildren(child = null) { this.child = child; } };
+  const read = (action, fields, signal) => new Promise((resolve, reject) => {
+    requests.push({ action, fields, signal, resolve: () => resolve(new Blob(["generated"])), reject });
+  });
+  const transport = mountLibraryPlayback(mount, read, f => frames.push(f), s => statuses.push(s),
+    p => playing.push(p), () => failures++);
+  return { requests, frames, statuses, playing, elements, mount, transport, failures: () => failures };
+}
+const flush = async () => { await new Promise(resolve => setImmediate(resolve)); };
+
+test("bounded first request, one future segment, exact continuation and terminal replay", async () => {
+  const f = fakePlayback(), rate = { numerator: 2, denominator: 1 };
+  await f.transport.load("segment", { start: 3, end: 17 }, rate);
+  assert.deepEqual(f.requests.map(r => r.fields), [{ start: 3, end: 9 }]);
+  f.requests[0].resolve(); await flush();
+  assert.deepEqual(f.requests.map(r => r.fields), [{ start: 3, end: 9 }, { start: 9, end: 15 }]);
+  const first = f.mount.child;
+  first.present(2.5); assert.equal(f.frames.at(-1), 8);
+  first.finish();
+  assert.equal(f.statuses.at(-1), "Preparing playback…");
+  assert.equal(f.playing.at(-1), true);
+  assert.equal(f.transport.toggle(), true);
+  f.requests[1].resolve(); await flush();
+  assert.equal(f.mount.child, first, "paused boundary does not auto-start next segment");
+  assert.equal(f.transport.toggle(), true);
+  const second = f.mount.child;
+  assert.notEqual(second, first);
+  assert.equal(first.src, "");
+  second.present(0); assert.equal(f.frames.at(-1), 9);
+  first.dispatchEvent(new Event("error")); assert.equal(f.failures(), 0);
+  assert.deepEqual(f.requests.map(r => r.fields), [{ start: 3, end: 9 }, { start: 9, end: 15 }, { start: 15, end: 17 }]);
+  f.requests[2].resolve(); await flush();
+  assert.equal(f.mount.child, second, "prefetch cannot replace a playing segment");
+  second.finish();
+  const last = f.mount.child;
+  last.present(0); assert.equal(f.frames.at(-1), 15);
+  last.present(0.5); assert.equal(f.frames.at(-1), 16);
+  last.present(1); assert.equal(f.frames.at(-1), 16, "half-open end never presented");
+  last.finish();
+  assert.equal(f.statuses.at(-1), "Playback finished.");
+  assert.equal(f.playing.at(-1), false);
+  assert.equal(f.transport.toggle(), false);
+  assert.equal(f.requests.length, 3);
+  await f.transport.load("segment", { start: 3, end: 17 }, rate);
+  assert.deepEqual(f.requests[3].fields, { start: 3, end: 9 });
+  f.transport.clear();
+});
+
+test("pause while first segment is held, seek/close reject ignored abort and stale media events", async () => {
+  const f = fakePlayback(), rate = { numerator: 2, denominator: 1 };
+  await f.transport.load("segment", { start: 0, end: 20 }, rate);
+  assert.equal(f.transport.toggle(), true);
+  f.requests[0].resolve(); await flush();
+  assert.equal(f.mount.child, null);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.transport.toggle(), true);
+  const old = f.mount.child;
+  const staleFrame = [...old.callbacks.values()][0];
+  const seek = f.transport.load("frame", { start: 7, end: 8 }, rate, 7);
+  assert.equal(f.requests[1].signal.aborted, true);
+  f.requests[1].resolve(); f.requests[2].resolve(); await seek;
+  assert.equal(f.mount.child.tag, "img");
+  assert.equal(f.frames.at(-1), 7);
+  staleFrame(0, { mediaTime: 1 });
+  old.finish();
+  assert.equal(f.frames.at(-1), 7);
+  assert.equal(f.requests.length, 3);
+  await f.transport.load("segment", { start: 7, end: 20 }, rate);
+  f.transport.clear();
+  assert.equal(f.requests[3].signal.aborted, true);
+  f.requests[3].resolve(); await flush();
+  assert.equal(f.mount.child, null);
+  assert.equal(f.failures(), 0);
+});
+
+test("continuation refusal clears verified media, frame and playing intent", async () => {
+  const f = fakePlayback(), rate = { numerator: 2, denominator: 1 };
+  await f.transport.load("segment", { start: 0, end: 20 }, rate);
+  f.requests[0].resolve(); await flush();
+  f.mount.child.present(0);
+  f.requests[1].reject(new Error("access revoked")); await flush();
+  assert.equal(f.failures(), 1);
+  assert.equal(f.mount.child, null);
+  assert.equal(f.frames.at(-1), null);
+  assert.equal(f.playing.at(-1), false);
+  assert.equal(f.transport.toggle(), false);
 });
