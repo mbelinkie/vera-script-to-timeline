@@ -321,3 +321,47 @@ the book asks for is missing from the reports (for example, a lost shard).
 - Table's decision threads and the Claude Design version ids were not available.
 - Linux system fonts differ from the Mac. Only Inter is fixed, so text in another
   family can differ between a Mac run and CI.
+
+## Whole-window composition and review (#1856)
+
+Crop fidelity alone is not whole-window acceptance. The first-batch
+[composition inventory](composition.json) maps the actual Authoring areas and
+workflows to individual governing regions, their existing lock status and an
+outstanding issue. Pending references may later be locked through the normal
+approval path; the inventory grants no approvals, masks or new pixel locks.
+CI compares coverage to the trusted base, refuses disappearing entries and
+lock downgrades, and checks the merged region map in the ordinary root tests.
+
+The existing required Design seed jobs exercise the enrolled synthetic
+Harbor Lights project on the shipped /next/ renderer, including the default
+Script and Sorting screens at both design sizes. Composition checks cover
+header controls, row containment, overlap, body/footer and the adjacent
+Script panes. A temporary displaced Settings control is a negative control;
+it must fail and must be restored before further checks. Seed artifacts
+include actual full-window PNGs and matching JSON (tested SHA, PR head if
+applicable, viewport, role, geometry and visible unwired markers). Geometry
+PASS does not mean image inspection or functional PASS.
+
+For affected UI PRs, the existing PR finish lane must require a separate
+full-window inspection and coverage result on the exact candidate (or an
+explicitly identified tested merge candidate). A source-only reviewer cannot
+provide visual PASS. This requirement applies even when independent code
+review is temporarily waived; do not waive the required CI or mark an
+uninspected image accepted. In the PR comment, link actual PNGs and geometry
+receipts, identify the image-capable reviewer, governing design, renderer,
+role, viewport and result. Include both design sizes and applicable wide and
+narrow/large-text cases. For each affected control/workflow record actual
+action, expected and observed result, saved/reopened/downstream verification
+where relevant, evidence link and PASS, FAIL, BLOCKED or explicitly deferred.
+A missing image, unavailable reviewer, unsupported scenario or missing
+workflow evidence is not PASS; give the exact prerequisite and owning issue.
+A reproducible FAIL needs a deduplicated remediation owner and regression.
+Do not use unrelated UI gaps to hold non-UI PRs.
+
+The inventory is the starting queue, not a completed audit. In particular,
+#1857 owns Harbor Lights ranges and #1858 owns Build; do not duplicate their
+changes. Settings, other menu/dialog entries, Library/Viewer, card/clip
+workflows, responsive/role/classic cases and remaining destination families
+still require independent inspection and a per-control result. Split follow-up
+issues through the ordinary protected workflow and update the inventory with
+their actual issue links; no fabricated follow-up numbers or inferred PASS.
