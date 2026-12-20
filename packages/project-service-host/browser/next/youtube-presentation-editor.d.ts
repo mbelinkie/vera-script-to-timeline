@@ -34,7 +34,7 @@ type Snapshot = {
   canUndo: boolean;
   canRedo: boolean;
   preferredWidth: number;
-  transition: (CameraHoldPair & { fromLabel?: string; toLabel?: string; duration: number }) | null;
+  transition: (CameraHoldPair & { fromLabel?: string; toLabel?: string; status: "active" | "inactive"; duration: number }) | null;
   edgeControls: { id: string; edge: CameraHoldEdge; position: number; min: number; max: number; label?: string; word: string }[];
   selectedLabel: { label: string; status: string } | null | undefined;
   viewport: YouTubeViewportProps;
