@@ -244,8 +244,11 @@ async function runDeleteRangeActions({ next, page, origin, saved: seed, evidence
     await toolbar.waitFor({ state: "detached" });
     await unchanged(head, count);
     await start(a);
-    await next.locator("#next-z11-row2").click({ position: { x: 5, y: 5 } });
+    // Row 2's structural wrapper is display: contents, so it has no
+    // pointer target. Click the visible, non-action project title instead.
+    await next.locator("[data-toptitle]").click();
     await toolbar.waitFor({ state: "detached" });
+    assert.deepEqual(await selected(), []);
     await unchanged(head, count);
 
     await start(c);
