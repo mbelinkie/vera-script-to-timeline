@@ -1,5 +1,9 @@
 /* global document, getComputedStyle, URLSearchParams */
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { openTypedCopy, readyFrame } from "./typed-bracket-fixture.mjs";
+import { waitForAsync } from "./wait-async.mjs";
 import { execFileSync } from "node:child_process";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 
@@ -133,6 +137,131 @@ export default {
       return {count,restored,rejected,rolledBack};
     },viewport);
     assert.deepEqual(result,{count:expected.length,restored:true,rejected:true,rolledBack:true});
+  },
+  async afterStates(context) {
+    const { next, page, origin, saved, report, evidence } = context;
+    const copy = await openTypedCopy(context, { width: 1280, height: 800 });
+    const rowOf = head => head.document.activeDraft.blocks.find(r => r.id === report.allRows.s01);
+    const row = rowOf(copy.head), words = row.tokens.filter(t => t.spoken !== false);
+    assert.match(row.text, /^When the harbor bell sounded just after dawn/);
+    const [first, third, fourth] = row.primaryVisualSequence.slots;
+    assert.equal(row.primaryVisualSequence.slots.length, 3);
+    const clip = report.research.clips.ctk;
+    assert.match(clip.sourceFile, /caretaker-schedule_timed_fixture/);
+    const request = async (path, method, body) => {
+      const result = await page.evaluate(async ({ path, method, body }) => {
+        const response = await globalThis.fetch(path, { method, headers: {
+          "X-VERA-Authoring": "1", "X-VERA-Session": globalThis.localStorage.getItem("vera.authoring.sessionProof") ?? "",
+          "Content-Type": "application/json",
+        }, body: JSON.stringify(body) });
+        return { status: response.status, body: await response.json() };
+      }, { path, method, body });
+      assert.ok(result.status >= 200 && result.status < 300, path + ": " + JSON.stringify(result));
+      return result.body;
+    };
+    // Reconstruct the reported extra cutaway with the ordinary authorized Library
+    // insertion + document save, not a hand-authored bracket or fixture-only model.
+    const placed = await request("/authoring/research-insert", "POST", {
+      timelineProjectId: copy.id, document: copy.head.document,
+      expectedDocumentRevision: copy.head.document.rowEditRevision ?? 0,
+      researchProjectId: report.research.projectId, clipId: clip.id, clipVersion: clip.version,
+      placement: { kind: "selected_words", rowId: row.id, expectedRowVersion: row.version,
+        expectedSequenceVersion: row.primaryVisualSequence.version, startTokenId: words[25].id, endTokenId: words[49].id },
+    });
+    assert.ok(placed.document);
+    await request(`/authoring/projects/${copy.id}/document`, "PUT", {
+      expectedRevision: copy.head.revision, clientMutationId: randomUUID(), document: placed.document,
+    });
+    const original = await copy.read();
+    const [base, cutaway, returned, later, last] = rowOf(original).primaryVisualSequence.slots;
+    assert.deepEqual([base.id, later.id, last.id], [first.id, third.id, fourth.id]);
+    assert.equal(cutaway.payload.researchClip.clipId, clip.id);
+    assert.equal(cutaway.payload.pictureKind, "unresolved_visual");
+    assert.equal(cutaway.payload.frameBinding, undefined);
+    assert.equal(cutaway.relation.parentSlotId, base.id);
+    assert.equal(returned.kind, "return");
+    assert.equal(returned.parentSlotId, base.id);
+    const verifyRow = async (head, cutStart) => {
+      const persisted = rowOf(head);
+      assert.equal(persisted.text, row.text);
+      assert.deepEqual(persisted.tokens, row.tokens);
+      const expectedRanges = [[base, 0, 108], [cutaway, cutStart, 50], [later, 108, 197], [last, 197, words.length]];
+      const expectedCaps = expectedRanges.flatMap(([slot, start, end], i) => [
+        { row: row.id, slot: slot.id, token: words[start].id, edge: "start", ordinal: i + 1 },
+        { row: row.id, slot: slot.id, token: words[end - 1].id, edge: "end", ordinal: i + 1 },
+      ]);
+      assert.deepEqual(order(canonical(head).filter(c => c.row === row.id)), order([...expectedCaps]));
+      const prose = next.locator(`[data-prose="${row.id}"]`);
+      assert.equal(await prose.textContent(), row.text);
+      const observed = await prose.locator("[data-z22-cap]").evaluateAll(nodes => nodes.map(n => {
+        const edge = n.dataset.z22Cap, ordinal = Number(n.dataset.z22Ordinal);
+        let adjacent = edge === "start" ? n.nextElementSibling : n.previousElementSibling;
+        if (edge === "end" && adjacent && adjacent.dataset.w === undefined) adjacent = adjacent.previousElementSibling;
+        const box = n.getBoundingClientRect();
+        return { row: n.closest("[data-prose]").dataset.prose, slot: n.dataset.z22Slot,
+          token: adjacent?.dataset.w, edge, ordinal, valid: n.dataset.z22Token === adjacent?.dataset.w &&
+            box.width > 0 && box.height > 0 && getComputedStyle(n, "::after").content ===
+            JSON.stringify(edge === "start" ? "⟦" + ordinal : ordinal + "⟧") };
+      }));
+      assert.ok(observed.every(c => c.valid));
+      assert.deepEqual(order(observed.map(({ valid, ...cap }) => cap)), order([...expectedCaps]));
+      const right = next.locator(`[data-rowid="${row.id}"]`);
+      assert.deepEqual(await right.locator(":scope > [data-next-card-slot]").evaluateAll(nodes =>
+        nodes.map(n => n.getAttribute("data-next-card-slot"))), [base.id, cutaway.id, returned.id, later.id, last.id]);
+      for (const [slot, start, end] of expectedRanges) {
+        const lane = right.locator(`[data-z34-lane="${slot.id}"]`);
+        await lane.waitFor({ state: "attached" });
+        assert.deepEqual(await lane.evaluate(n => [n.dataset.z34Payload, n.dataset.z34Start, n.dataset.z34Last]),
+          [slot.payload.payloadId, words[start].id, words[end - 1].id]);
+      }
+    };
+    const url = origin + "/next/?project=" + copy.id;
+    for (const size of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }, { width: 1600, height: 1000 }]) {
+      await next.setViewportSize(size);
+      for (const query of ["", "&text=small"]) {
+        await next.goto(url + query);
+        await next.locator(readyFrame).waitFor({ timeout: 30_000 });
+        await verifyRow(await copy.read(), 25);
+        if (!query) {
+          const key = `1857-s01-${size.width}x${size.height}`;
+          const rowBand = next.locator(`[data-rowband="${row.id}"]`);
+          await rowBand.evaluate(n => n.scrollIntoView({ block: "start" }));
+          await next.screenshot({ path: path.join(evidence, key + "-window.png") });
+          await rowBand.screenshot({ path: path.join(evidence, key + "-row.png") });
+        }
+      }
+    }
+    // A real keyboard range edit, persistence on reload, and Undo in the
+    // original editing session. Existing Z52 browser tests cover pointer/cancel.
+    await next.goto(url);
+    await next.locator(readyFrame).waitFor({ timeout: 30_000 });
+    const start = next.locator(`[data-z22-cap="start"][data-z22-slot="${cutaway.id}"]`);
+    const revision = (await copy.read()).revision;
+    await start.focus();
+    await next.keyboard.press("ArrowRight");
+    await waitForAsync(next, async revision => {
+      const app = await import("/next/app.js"), state = app.currentEdits();
+      return state.message || state.save === "saved" && state.revision > revision &&
+        app.currentProject()?.head.document === state.document;
+    }, revision);
+    assert.equal(await next.evaluate(async () => (await import("/next/app.js")).currentEdits().message), "");
+    const edited = await copy.read();
+    await verifyRow(edited, 26);
+    await next.keyboard.press("ControlOrMeta+z");
+    await waitForAsync(next, async revision => {
+      const app = await import("/next/app.js"), state = app.currentEdits();
+      return state.message || state.save === "saved" && state.revision > revision &&
+        app.currentProject()?.head.document === state.document;
+    }, edited.revision);
+    assert.equal(await next.evaluate(async () => (await import("/next/app.js")).currentEdits().message), "");
+    const restored = await copy.read();
+    assert.deepEqual(restored.document, original.document);
+    await next.reload();
+    await next.locator(readyFrame).waitFor({ timeout: 30_000 });
+    await verifyRow(await copy.read(), 25);
+    await next.setViewportSize({ width: 1024, height: 768 });
+    await next.goto(origin + "/next/?project=" + saved.document.projectId);
+    await next.locator(readyFrame).waitFor({ timeout: 30_000 });
   },
   async empty({next}) { assert.equal(await next.locator("[data-z22-cap], [data-z22-highlight]").count(),0); },
   async denied({denied}) { assert.equal(await denied.locator("[data-z22-cap], [data-z22-highlight]").count(),0); },
