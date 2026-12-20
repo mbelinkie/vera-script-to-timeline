@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS, parseLibraryBadgeCounts, readLibraryBadgeCounts, startLibraryBadgeRead, libraryCountScope, settleLibraryLoad } from "../../packages/project-service-host/browser/next/z11-library-counts.js";
+import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS, parseLibraryBadgeCounts, readLibraryBadgeCounts, startLibraryBadgeRead, libraryCountScope, settleLibraryLoad } from "../../packages/project-service-host/browser/next/library-badge-read.js";
 import { readProjectSession } from "../../packages/project-service-host/browser/next/read-project.js";
 
 const timelineId = "00000000-0000-4000-8000-000000000005";

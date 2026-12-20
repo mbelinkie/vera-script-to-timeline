@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { activeCommentCount, libraryCount, row2Bindings, row2Counts, row2OmittedBadges, row2Selected, row2State, row2States, row2Tab, savedStashCount, sidebarPanel, tabAddress, historyAddress } from "../../packages/project-service-host/browser/next/z11-row2-data.js";
 import { mountRow2, renderRow2 } from "../../packages/project-service-host/browser/next/z11-row2.js";
 import row2Region from "../../packages/project-service-host/browser/next/20-z11-row2.region.js";
-import { startHiddenLibraryBadgeRead } from "../../packages/project-service-host/browser/next/z11-library-counts.js";
+import { startHiddenLibraryBadgeRead } from "../../packages/project-service-host/browser/next/library-badge-read.js";
 
 const base = { schemaVersion: "script-document/v2", activeDraft: { blocks: [], supportingItems: [] } };
 const saved = {

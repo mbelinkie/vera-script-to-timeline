@@ -6,7 +6,7 @@ import { loadRegions } from "./region-index.mjs";
 import { styleDocument, tick, installStyles } from "./region-style-fixture.mjs";
 import { createRegionRuntime, loadStyles, orderedStyles, assertAggregateSource } from "../../packages/project-service-host/browser/next/region-runtime.js";
 
-import { startLibraryBadgeRead } from "../../packages/project-service-host/browser/next/z11-library-counts.js";
+import { startLibraryBadgeRead } from "../../packages/project-service-host/browser/next/library-badge-read.js";
 
 const regions = await loadRegions();
 

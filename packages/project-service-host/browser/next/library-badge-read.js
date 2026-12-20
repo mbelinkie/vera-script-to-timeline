@@ -1,6 +1,6 @@
-import { activeResearchProjects, validId } from "./z42-quote-model.js";
-import { savedLibraryUses } from "./z41-library-data.js";
-import { shouldMountLibrary } from "./z40-library.js";
+// Page-owned authorized count task, independent of region rendering.
+import { activeResearchProjects, savedLibraryUses, validId } from "./saved-research-uses.js";
+import { shouldMountLibrary } from "./sidebar-navigation.js";
 
 export const LIBRARY_BADGE_COUNTS_TIMEOUT_MS = 60_000;
 
