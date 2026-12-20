@@ -86,6 +86,27 @@ export async function verifyClipBreakerState(page, state, expectedProjectId) {
   assertMountedClipBreaker(state, mounted);
 }
 
+// Runs inside the actual browser origin. Account-backed hosts require the
+// session's CSRF token even for reads; the enrolled classic host instead
+// returns 404 from /authoring/account and requires its local browser proof.
+export async function readSavedClipBreakerDocument(projectId, request = fetch, storage = localStorage) {
+  const headers = { "X-VERA-Authoring": "1" };
+  const account = await request("/authoring/account", { headers: { ...headers } });
+  if (account.status === 404) {
+    headers["X-VERA-Session"] = storage.getItem("vera.authoring.sessionProof") ?? "";
+  } else {
+    if (!account.ok) throw new Error("Account session read refused: " + account.status);
+    const session = await account.json();
+    if (session.mode !== "account" || typeof session.csrfToken !== "string" || !session.csrfToken.trim()) {
+      throw new Error("Account session proof missing");
+    }
+    headers["X-VERA-CSRF"] = session.csrfToken;
+  }
+  const response = await request("/authoring/projects/" + projectId + "/document", { headers });
+  if (!response.ok) throw new Error("Saved document read refused: " + response.status);
+  return response.json();
+}
+
 export async function openClipBreakerState(page, app, state) {
   requireState(isClipBreakerState(state), "unknown recipe " + state);
   const recipe = recipes[state];
@@ -94,13 +115,7 @@ export async function openClipBreakerState(page, app, state) {
   // Real enrolled owner GET; compare against the creation receipt, never trust a
   // fabricated document or a head from another project.
   await page.goto(app.origin, { waitUntil: "load" });
-  const saved = await page.evaluate(async projectId => {
-    const response = await fetch("/authoring/projects/" + projectId + "/document", {
-      headers: { "X-VERA-Authoring": "1", "X-VERA-Session": localStorage.getItem("vera.authoring.sessionProof") ?? "" },
-    });
-    if (!response.ok) throw new Error("Saved document read refused: " + response.status);
-    return response.json();
-  }, expected.projectId);
+  const saved = await page.evaluate(readSavedClipBreakerDocument, expected.projectId);
   const running = makeSyntheticDisplay(expected, saved);
   const verified = makeSyntheticDisplay(expected, saved, true);
   let ready = false, reads = 0, readyReads = 0;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PNG } from "pngjs";
-import { assertApprovedRevisionFrame, assertMountedClipBreaker, clipBreakerMeasurementFailures, isFixtureBuildRead, makeSyntheticDisplay } from "./clip-breaker-fidelity-state.mjs";
+import { assertApprovedRevisionFrame, assertMountedClipBreaker, clipBreakerMeasurementFailures, isFixtureBuildRead, makeSyntheticDisplay, readSavedClipBreakerDocument } from "./clip-breaker-fidelity-state.mjs";
 import { captureRegionApp, compareCaptures } from "./visual-fidelity-capture.mjs";
 import { loadFidelityInputs, validateRegionMap } from "./visual-fidelity.mjs";
 import { matchingBuild, advanceOffer, stageDisplay } from "../packages/project-service-host/browser/clip-breaker-model.js";
@@ -9,6 +9,48 @@ import { matchingBuild, advanceOffer, stageDisplay } from "../packages/project-s
 const projectId = "11111111-1111-4111-8111-111111111111";
 const expected = { projectId, revision: 0, digest: "fixture-digest" };
 const saved = { document: { projectId }, revision: 0, digest: expected.digest };
+
+test("saved document read uses the real account CSRF or enrolled local proof, never a fallback after refusal", async () => {
+  const documentPath = "/authoring/projects/" + projectId + "/document";
+  const storage = { getItem: key => {
+    assert.equal(key, "vera.authoring.sessionProof");
+    return "local-proof";
+  } };
+  const run = (account, document = { status: 200, ok: true, json: async () => saved }) => {
+    const calls = [];
+    const request = async (path, { headers }) => {
+      calls.push([path, { ...headers }]);
+      return path === "/authoring/account" ? account : document;
+    };
+    return { calls, result: readSavedClipBreakerDocument(projectId, request, storage) };
+  };
+  const account = { status: 200, ok: true, json: async () => ({ mode: "account", csrfToken: "account-proof" }) };
+  for (const [reply, proof] of [[account, { "X-VERA-CSRF": "account-proof" }],
+    [{ status: 404, ok: false }, { "X-VERA-Session": "local-proof" }]]) {
+    const { calls, result } = run(reply);
+    assert.deepEqual(await result, saved);
+    assert.deepEqual(calls, [
+      ["/authoring/account", { "X-VERA-Authoring": "1" }],
+      [documentPath, { "X-VERA-Authoring": "1", ...proof }],
+    ]);
+  }
+  for (const status of [401, 403, 503]) {
+    const { calls, result } = run({ status, ok: false });
+    await assert.rejects(result, /Account session read refused/);
+    assert.equal(calls.length, 1);
+  }
+  for (const session of [{ mode: "local", csrfToken: "account-proof" }, { mode: "account" },
+    { mode: "account", csrfToken: 42 }, { mode: "account", csrfToken: " " }]) {
+    const { calls, result } = run({ ...account, json: async () => session });
+    await assert.rejects(result, /Account session proof missing/);
+    assert.equal(calls.length, 1);
+  }
+  for (const reply of [account, { status: 404, ok: false }]) {
+    const { calls, result } = run(reply, { status: 403, ok: false });
+    await assert.rejects(result, /Saved document read refused: 403/);
+    assert.equal(calls.length, 2);
+  }
+});
 
 test("display fixture binds both running and verified observations to the exact saved receipt and one GET", () => {
   const running = makeSyntheticDisplay(expected, saved);
