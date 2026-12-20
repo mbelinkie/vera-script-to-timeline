@@ -557,8 +557,10 @@ describe("Research GET-only transport", () => {
       catalogPage(Array.from({ length: 51 }, (_, i) => ({ ...researchCandidate(), id: researchId(901000 + i) }))),
       [player],
       catalogPage(rows.map((r, i) => ({ ...r, id: researchId(900200 + i) })), cursor),
-      catalogPage([player], "https://example.invalid"),
+      catalogPage([player], "pageoffset100"),
+      catalogPage(rows.map((r, i) => ({ ...r, id: researchId(902000 + i) })), "https://example.invalid"),
       { ...catalogPage([player]), syncCursor: "124" },
+      { ...catalogPage([player]), syncCursor: "0123" },
       { ...catalogPage([player]), syncCursor: 123 },
       { ...catalogPage([player]), extra: true },
       403, 404, 409,
@@ -579,9 +581,18 @@ describe("Research GET-only transport", () => {
 
   it("rejects an oversized catalog body before JSON parsing", async () => {
     let cancelled = false;
-    const chunk = new Uint8Array(1024 * 1024);
+    const chunk = new Uint8Array(1024 * 1024).fill(32);
+    let chunks = 0;
+    // Valid JSON with leading whitespace, not a never-ending invalid stream.
+    // Without the byte guard the body would parse as an empty catalog.
     const fake = fakeService(() => new Response(new ReadableStream({
-      pull(stream) { stream.enqueue(chunk); },
+      pull(stream) {
+        if (chunks++ < 33) stream.enqueue(chunk);
+        else {
+          stream.enqueue(new TextEncoder().encode(JSON.stringify(catalogPage([]))));
+          stream.close();
+        }
+      },
       cancel() { cancelled = true; },
     })));
     await expect(client(fake.request).clips(PROJECT)).rejects.toThrow("Research returned invalid JSON.");
@@ -600,6 +611,8 @@ describe("Research GET-only transport", () => {
       });
       await expect(client(fake.request)[method](PROJECT, controller.signal)).rejects.toThrow();
       expect(fake.calls).toHaveLength(2);
+      expect(fake.calls[1]?.init?.signal?.aborted).toBe(true);
+      expect(fake.calls[1]?.init?.signal?.reason).toMatchObject({ name: "AbortError" });
     }
   });
 

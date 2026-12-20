@@ -3740,17 +3740,32 @@ describe("browser authoring over the local project service", () => {
         await saveDocumentFixture(page, projectId, seeded.document);
         const count = await appRequest(page, `/authoring/research/${projectId}/library-counts`);
         expect(count.body).toEqual({ quotes: loggedQuotes.length, clips: 502 });
+        // The lifted Library keeps hidden card nodes; check its exact visible
+        // badge, identity and search independently of the classic placement UI.
+        await page.goto(`${origin}/next/?project=${projectId}`);
+        await expect.poll(() => page.locator("#next-frame").getAttribute("data-state"), { timeout: 15_000 }).toBe("ready");
+        await expect.poll(() => page.locator("[data-foot-btn]").getAttribute("aria-label")).toBe(
+          `Library, ${loggedQuotes.length} quotes and 502 clips. Closes the library panel.`);
+        const nextClips = page.locator("[data-z41-card]:not([data-z40-hidden])");
+        await expect.poll(() => nextClips.count(), { timeout: 15_000 }).toBe(502);
+        await page.locator("[data-fp-q]").fill("unique oldest testimony");
+        await expect.poll(() => nextClips.count()).toBe(1);
+        expect(await nextClips.first().getAttribute("data-z41-card")).toBe(oldest.id);
+        expect(await nextClips.first().getAttribute("data-z41-version")).toBe(String(oldest.version));
+        await page.locator("[data-fp-q]").fill("");
+        await expect.poll(() => nextClips.count(), { timeout: 15_000 }).toBe(502);
+
         await page.goto(`${origin}/?project=${projectId}`);
         await page.getByRole("button", { name: "Library", exact: true }).click();
         const search = page.getByRole("searchbox", { name: "Search Library" });
-        const visibleClips = page.locator("[data-z41-card]:not([data-z40-hidden])");
-        await expect.poll(() => visibleClips.count()).toBe(502);
+        const visibleClips = page.locator(".footage-item--clip:visible");
+        await expect.poll(() => visibleClips.count(), { timeout: 15_000 }).toBe(502);
         await search.fill("unique oldest testimony");
         const card = page.getByRole("button", { name: "Choose footage: Oldest archive footage" });
         await card.waitFor();
         await expect.poll(() => visibleClips.count()).toBe(1);
         await search.fill("");
-        await expect.poll(() => visibleClips.count()).toBe(502);
+        await expect.poll(() => visibleClips.count(), { timeout: 15_000 }).toBe(502);
         await search.fill("Oldest archive footage");
         await expect.poll(() => visibleClips.count()).toBe(1);
         await card.click();
