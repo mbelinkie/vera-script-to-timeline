@@ -1,4 +1,5 @@
-import { validId } from "./z42-quote-model.js";
+import { activeResearchProjects, validId } from "./z42-quote-model.js";
+import { savedLibraryUses } from "./z41-library-data.js";
 
 export const LIBRARY_BADGE_COUNTS_TIMEOUT_MS = 60_000;
 
@@ -25,4 +26,77 @@ export async function readLibraryBadgeCounts(get, timelineProjectId, current = (
   } catch {
     return null;
   }
+}
+
+// Count authorization is server-owned. This signature only invalidates a
+// previously requested projection when the saved Script's selection changes.
+export function libraryCountScope(document) {
+  const ids = values => [...new Set(values.map(value =>
+    validId(value) ? value.toLowerCase() : "invalid"))].sort();
+  return JSON.stringify([
+    ids(savedLibraryUses(document).filter(use => use.surface === "script").map(use => use.projectId)),
+    ids(activeResearchProjects(document)),
+  ]);
+}
+
+// One task belongs to an authorized hidden-Library page load, not to a region
+// mount or a writer revision. Consumers read counts on mount and unsubscribe
+// on disposal. Cancellation settles readiness immediately; the bounded GET
+// may finish later, but can never publish again.
+export function startLibraryBadgeRead(get, projectId, document) {
+  const scope = libraryCountScope(document);
+  let live = true, pending = true, counts = null;
+  let resolveSettled, rejectSettled;
+  const settled = new Promise((resolve, reject) => {
+    resolveSettled = resolve;
+    rejectSettled = reject;
+  });
+  // A render failure may precede the page's readiness await. Keep that error
+  // observable through settled without an unhandled rejection in the interim.
+  void settled.catch(() => {});
+  const listeners = new Set();
+  function publish(next) {
+    const wasPending = pending;
+    const changed = counts !== next;
+    counts = next;
+    pending = false;
+    try {
+      if (wasPending || changed) {
+        for (const notify of [...listeners]) {
+          if (listeners.has(notify)) notify();
+        }
+      }
+      if (wasPending) resolveSettled();
+    } catch (error) {
+      if (wasPending) rejectSettled(error);
+      else throw error;
+    }
+  }
+  function cancel() {
+    if (!live) return;
+    live = false;
+    try { publish(null); }
+    finally { listeners.clear(); }
+  }
+  const handle = {
+    get counts() { return counts; },
+    get pending() { return pending; },
+    settled,
+    subscribe(notify) {
+      if (live) listeners.add(notify);
+      return () => listeners.delete(notify);
+    },
+    cancel,
+    checkDocument(next) {
+      if (!live) return;
+      let nextScope;
+      try { nextScope = libraryCountScope(next); }
+      catch { cancel(); return; }
+      if (nextScope !== scope) cancel();
+    },
+  };
+  void readLibraryBadgeCounts(get, projectId, () => live).then(result => {
+    if (live) publish(result);
+  });
+  return handle;
 }
