@@ -1,6 +1,9 @@
 import { once } from "node:events";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
+import type { AdmissionLease } from "./shared-admission-fence.js";
+import { HttpMaintenanceDrain } from "./http-maintenance-drain.js";
+export { HttpMaintenanceDrain } from "./http-maintenance-drain.js";
 
 import { agentResponseDelivery, AgentAuthenticationError } from "@vera/project-builds";
 import { MAX_PROJECT_API_BODY_BYTES, MAX_SCRIPT_SAVE_BODY_BYTES } from "@vera/project-documents";
@@ -116,23 +119,6 @@ async function writeWebResponse(out: ServerResponse, response: Response, signal:
   if (!out.destroyed) out.end();
 }
 
-/** Tracks the whole request, including a guarded agent response enqueue after
- * the handler returns. A closed TCP connection is not a completed DB write. */
-export class HttpMaintenanceDrain {
-  private accepting = true;
-  private readonly pending = new Set<Promise<void>>();
-  stopAccepting(): void { this.accepting = false; }
-  get isAccepting(): boolean { return this.accepting; }
-  track(work: Promise<void>): void {
-    const tracked = work.finally(() => this.pending.delete(tracked));
-    this.pending.add(tracked);
-    void tracked.catch(() => undefined);
-  }
-  async settled(): Promise<void> {
-    while (this.pending.size) await Promise.allSettled([...this.pending]);
-  }
-}
-
 /** No proxy/forwarded URL interpretation, cookies, CORS or client identity headers. */
 export function createQaHttpListener(
   expectedPort: number,
@@ -154,10 +140,15 @@ export function createQaHttpListener(
       };
       incoming.once("aborted", abort);
       outgoing.once("close", onResponseClose);
+      let lease: AdmissionLease | undefined;
       let largeBodyReserved = false;
       let largeBodyBusy = false;
       try {
         if (incoming.aborted || outgoing.destroyed) return;
+        // Admission precedes even body/session authorization and spans the
+        // response delivery callback, including after a client disconnects.
+        if (drain) lease = await drain.acquire(incoming);
+        if (controller.signal.aborted || incoming.aborted || outgoing.destroyed) return;
         const hostHeaders = incoming.rawHeaders.filter((h, i) =>
           i % 2 === 0 && h.toLowerCase() === "host");
         const authHeaders = incoming.rawHeaders.filter((h, i) =>
@@ -242,6 +233,7 @@ export function createQaHttpListener(
         if (largeBodyReserved) largeBodies--;
         incoming.off("aborted", abort);
         outgoing.off("close", onResponseClose);
+        if (drain) await drain.release(lease);
       }
     })();
     if (drain) drain.track(work);

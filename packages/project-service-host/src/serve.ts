@@ -32,6 +32,7 @@ import { applyQaMigrations, verifySharedCatalogStartup } from "./migrate.js";
 import { createQaPgPool, createSharedCatalogPgPool, type QaPgPool } from "./pg-pool.js";
 import { createAuthoringHandler, DEFAULT_AUTHORING_PORT,
   type AuthoringResearchCatalog, type YouTubePresentationHostPort } from "./authoring.js";
+import { SharedAdmissionGate, type AdmissionIdentity, type AdmissionLease } from "./shared-admission-fence.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "./research-quote-picture-cache.js";
 
 export class QaStartupRefusal extends Error {
@@ -145,22 +146,29 @@ export interface SharedCatalogHostInfrastructure extends Omit<QaHostInfrastructu
   readonly verifiedIdentity: VerifiedCatalogIdentityPort;
   readonly sessions: BrowserAccountPort;
   readonly countdownRoot: string;
+  /** Independently provisioned host-private fence, never derived from a request. */
+  readonly admission: { readonly root: string; readonly identity: AdmissionIdentity };
 }
 
 export async function startSharedCatalogServer(config: SharedCatalogConfig,
   infrastructure: SharedCatalogHostInfrastructure): Promise<QaRunningServer> {
   if (config.deploymentMode !== "shared-catalog" ||
       config.databaseUser !== "vera_authoring_runtime" ||
-      !isAbsolute(infrastructure.countdownRoot)) throw new QaStartupRefusal();
+      !isAbsolute(infrastructure.countdownRoot) || !infrastructure.admission ||
+      !isAbsolute(infrastructure.admission.root) ||
+      infrastructure.admission.identity.database.databaseName !== config.databaseName ||
+      infrastructure.admission.identity.database.databaseOid !== config.databaseOid ||
+      infrastructure.admission.identity.database.systemIdentifier !== config.systemIdentifier) throw new QaStartupRefusal();
   const identity = catalogIdentity(infrastructure.verifiedIdentity);
   // The existing browser gateway consumes a trusted session and forwards only
   // independently verified bearer credentials. Sign-in is front-door-owned.
   return await startServer(config, { ...infrastructure,
-    accountMode: { identity, sessions: infrastructure.sessions } });
+    accountMode: { identity, sessions: infrastructure.sessions } }, infrastructure.admission);
 }
 
 async function startServer(config: QaConfig | SharedCatalogConfig,
-  infrastructure: QaHostInfrastructure): Promise<QaRunningServer> {
+  infrastructure: QaHostInfrastructure,
+  admission?: SharedCatalogHostInfrastructure["admission"]): Promise<QaRunningServer> {
   const shared = config.deploymentMode === "shared-catalog";
   if (config.bindHost !== "127.0.0.1" ||
       !Number.isSafeInteger(config.port) || config.port < 1024 || config.port > 65535) {
@@ -171,19 +179,30 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
   let closing: Promise<void> | undefined;
   let hub: CollaborationHub | undefined;
   let idleFailed = false;
-  const drain = shared ? new HttpMaintenanceDrain() : undefined;
+  let started = false;
+  if (shared && !admission) throw new QaStartupRefusal();
+  const gate = admission && new SharedAdmissionGate(admission.root);
+  let startupLease: AdmissionLease | undefined;
+  const drain = gate && admission ? new HttpMaintenanceDrain((incoming) => {
+    const path = (incoming.url ?? "").split("?", 1)[0] ?? "";
+    const agent = path === "/v1/agent-pairing/consume" ||
+      /^\/v1\/agent\/projects\//u.test(path);
+    return gate.admit(admission.identity, "authoring", agent ? "agent" : "http");
+  }) : undefined;
   const stop = (): Promise<void> => {
     closing ??= (async () => {
       drain?.stopAccepting();
       if (shared) hub?.beginDrain();
+      let listenerClosed = true;
       if (server?.listening) {
         await new Promise<void>((resolve) => {
           // Bound shutdown even if a client stops reading an active response.
           const timeout = setTimeout(() => { server?.closeAllConnections(); }, 5_000);
           timeout.unref();
           try {
-            server!.close(() => { clearTimeout(timeout); resolve(); });
+            server!.close((error) => { listenerClosed = !error; clearTimeout(timeout); resolve(); });
           } catch {
+            listenerClosed = false;
             clearTimeout(timeout);
             resolve();
           }
@@ -191,14 +210,20 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       }
       // Disconnect live editors and write any pending merged text before the pool closes.
       try {
-        await drain?.settled();
-        if (shared) await hub?.close(true);
-        else await hub?.close().catch(() => undefined);
+        try { await drain?.settled(); }
+        finally {
+          if (shared) await hub?.close(true);
+          else await hub?.close().catch(() => undefined);
+        }
       } finally { await pool?.close(); }
+      if (shared && !listenerClosed) throw new QaStartupRefusal();
+      // Failed drain or pool close must leave the durable startup lease.
+      await startupLease?.release();
     })();
     return closing;
   };
   try {
+    if (gate && admission) startupLease = await gate.admit(admission.identity, "authoring", "startup");
     const checkoutRoots = protectedCheckoutRoots();
     const qaIdentity = config.deploymentMode === "development-qa" ?
       await loadQaIdentity(config.identityFile, checkoutRoots) : undefined;
@@ -219,7 +244,9 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     }
     const onIdleError = () => {
       idleFailed = true;
-      void stop().catch(() => undefined);
+      // During startup the catch path owns teardown; an early idle error
+      // must not release the startup lease before listen/pool setup settles.
+      if (started) void stop().catch(() => undefined);
     };
     if (config.deploymentMode === "shared-catalog") {
       pool = createSharedCatalogPgPool(config, onIdleError);
@@ -334,6 +361,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
         ...(drain && { trackUpgrade: (work) => drain.track(work), isAccepting: () => drain.isAccepting }) }),
       accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody, drain);
     if (idleFailed) throw new QaStartupRefusal();
+    started = true;
     return { server, stop, ...(authoring && { authoringLaunchCode: authoring.launchCode }) };
   } catch {
     await stop().catch(() => undefined);
