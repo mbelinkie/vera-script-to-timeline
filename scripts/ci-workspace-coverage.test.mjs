@@ -82,9 +82,9 @@ test("main runs coalesce by ref and only PR runs cancel in progress (#1420)", ()
 });
 
 test("timezone checkpoint is independent of Validate and runs only by schedule or manual dispatch", () => {
-  assert.match(workflow, /^on:\n  pull_request:\n  push:\n    branches:\n      - main\n  workflow_dispatch:\n/m);
-  assert.match(workflow, /^permissions:\n  contents: read\n/m);
-  assert.doesNotMatch(workflow, /^  timezones:|npm run test:timezones/m);
+  assert.match(workflow, /^on:\n {2}pull_request:\n {2}push:\n {4}branches:\n {6}- main\n {2}workflow_dispatch:\n/m);
+  assert.match(workflow, /^permissions:\n {2}contents: read\n/m);
+  assert.doesNotMatch(workflow, /^ {2}timezones:|npm run test:timezones/m);
   assert.doesNotMatch(job("result"), /\btimezones\b/);
   const checkpoint = readFileSync(new URL("../.github/workflows/timezones.yml", import.meta.url), "utf8");
   assert.match(checkpoint, /^name: Timezone checkpoint$/m);
@@ -100,17 +100,17 @@ test("timezone checkpoint is independent of Validate and runs only by schedule o
     "  schedule:",
     "    - cron: '17 8 * * *'",
   ].join("\n"));
-  assert.match(checkpoint, /^permissions:\n  contents: read\n\njobs:\n  timezones:\n/m);
+  assert.match(checkpoint, /^permissions:\n {2}contents: read\n\njobs:\n {2}timezones:\n/m);
   const jobs = checkpoint.split("\njobs:\n")[1];
-  assert.deepEqual([...jobs.matchAll(/^  ([\w-]+):/gm)].map(m => m[1]), ["timezones"]);
-  assert.match(jobs, /^    name: Browser-free TypeScript tests \(three time zones\)$/m);
-  assert.match(jobs, /^    runs-on: ubuntu-24\.04$/m);
-  assert.match(jobs, /^    timeout-minutes: 90$/m);
-  assert.match(jobs, /^      - uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\.0\.1\n        with:\n          ref: \$\{\{ github\.sha \}\}\n          persist-credentials: false$/m);
-  assert.match(jobs, /^      - name: Verify checkpoint revision\n        shell: bash\n        env:$/m);
-  assert.match(jobs, /^          EVENT_NAME: \$\{\{ github\.event_name \}\}\n          EVENT_REF: \$\{\{ github\.ref \}\}\n          EVENT_SHA: \$\{\{ github\.sha \}\}\n          EXPECTED_SHA: \$\{\{ inputs\.expected_sha \}\}$/m);
-  assert.match(jobs, /^      - uses: \.\/\.github\/actions\/setup\n      - name: Run browser-free suites in three time zones\n        env:\n          VITEST_MAX_WORKERS: 1\n        run: npm run test:timezones\s*$/m);
-  assert.equal([...jobs.matchAll(/^      - /gm)].length, 4);
+  assert.deepEqual([...jobs.matchAll(/^ {2}([\w-]+):/gm)].map(m => m[1]), ["timezones"]);
+  assert.match(jobs, /^ {4}name: Browser-free TypeScript tests \(three time zones\)$/m);
+  assert.match(jobs, /^ {4}runs-on: ubuntu-24\.04$/m);
+  assert.match(jobs, /^ {4}timeout-minutes: 90$/m);
+  assert.match(jobs, /^ {6}- uses: actions\/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7\.0\.1\n {8}with:\n {10}ref: \$\{\{ github\.sha \}\}\n {10}persist-credentials: false$/m);
+  assert.match(jobs, /^ {6}- name: Verify checkpoint revision\n {8}shell: bash\n {8}env:$/m);
+  assert.match(jobs, /^ {10}EVENT_NAME: \$\{\{ github\.event_name \}\}\n {10}EVENT_REF: \$\{\{ github\.ref \}\}\n {10}EVENT_SHA: \$\{\{ github\.sha \}\}\n {10}EXPECTED_SHA: \$\{\{ inputs\.expected_sha \}\}$/m);
+  assert.match(jobs, /^ {6}- uses: \.\/\.github\/actions\/setup\n {6}- name: Run browser-free suites in three time zones\n {8}env:\n {10}VITEST_MAX_WORKERS: 1\n {8}run: npm run test:timezones\s*$/m);
+  assert.equal([...jobs.matchAll(/^ {6}- /gm)].length, 4);
   assert.ok(jobs.indexOf("- name: Verify checkpoint revision") > jobs.indexOf("actions/checkout@"));
   assert.ok(jobs.indexOf("- name: Verify checkpoint revision") < jobs.indexOf("./.github/actions/setup"));
   assert.doesNotMatch(checkpoint, /^concurrency:|\bneeds:|^\s+if:|chromium:\s*["']?true|continue-on-error|\|\|\s*true|(?:issues|statuses|contents):\s*write/m);
@@ -118,7 +118,7 @@ test("timezone checkpoint is independent of Validate and runs only by schedule o
 
 test("checkpoint revision guard rejects stale manual refs, wrong checkout and non-main schedule", () => {
   const checkpoint = readFileSync(new URL("../.github/workflows/timezones.yml", import.meta.url), "utf8");
-  const block = checkpoint.match(/^      - name: Verify checkpoint revision\n[\s\S]*?^        run: \|\n((?:^ {10}.*\n)+)/m);
+  const block = checkpoint.match(/^ {6}- name: Verify checkpoint revision\n[\s\S]*?^ {8}run: \|\n((?:^ {10}.*\n)+)/m);
   assert.ok(block);
   const shell = block[1].replace(/^ {10}/gm, "");
   const rev = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" });
