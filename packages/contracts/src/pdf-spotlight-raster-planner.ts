@@ -118,13 +118,46 @@ function frameAtOrAfter(clock: RasterClock, at: Rational): number {
   return Number(frame);
 }
 
+/**
+ * Round the exact positive rational to binary64 once (nearest, ties to even).
+ * Converting numerator and denominator separately can round an exact trim or
+ * cut to the wrong side. Valid safe-integer clock components keep all nonzero
+ * quotients in the normal binary64 range.
+ */
+function roundedSeconds(numerator: bigint, denominator: bigint): number {
+  if (numerator === 0n) return 0;
+  let exponent = numerator.toString(2).length - denominator.toString(2).length;
+  if (exponent >= 0 ? numerator < (denominator << BigInt(exponent)) :
+    (numerator << BigInt(-exponent)) < denominator) exponent--;
+  const shift = 52 - exponent;
+  const scaledNumerator = shift >= 0 ? numerator << BigInt(shift) : numerator;
+  const scaledDenominator = shift < 0 ? denominator << BigInt(-shift) : denominator;
+  let significand = scaledNumerator / scaledDenominator;
+  const remainder = scaledNumerator % scaledDenominator;
+  if (2n * remainder > scaledDenominator ||
+    (2n * remainder === scaledDenominator && significand % 2n === 1n)) significand++;
+  return Number(significand) * 2 ** (-shift);
+}
+
+function frameSeconds(clock: RasterClock, frame: number): number {
+  return roundedSeconds(n(clock.in) * n(clock.fps) + BigInt(frame) * d(clock.fps) * d(clock.in),
+    d(clock.in) * n(clock.fps));
+}
+
+/** A number-based evaluator must distinguish the previous sample from a cut or Out. */
+function validateBoundary(clock: RasterClock, at: Rational, firstFrame: number): void {
+  requireValid(firstFrame === 0 || frameSeconds(clock, firstFrame - 1) < at.numerator / at.denominator,
+    "invalid-clock", "Source clock precision cannot distinguish a delivered frame from a cut or Out.");
+}
+
 /** Source seconds for an integer output frame; compute directly, never accumulate a float step. */
 export function rasterFrameSourceSeconds(clock: RasterClock, frame: number): number {
   validateClock(clock);
-  requireValid(Number.isSafeInteger(frame) && frame >= 0 && frame < frameAtOrAfter(clock, clock.out),
+  const frameCount = frameAtOrAfter(clock, clock.out);
+  requireValid(Number.isSafeInteger(frame) && frame >= 0 && frame < frameCount,
     "invalid-clock", "Frame is outside the half-open source trim.");
-  return Number(n(clock.in) * n(clock.fps) + BigInt(frame) * d(clock.fps) * d(clock.in)) /
-    Number(d(clock.in) * n(clock.fps));
+  validateBoundary(clock, clock.out, frameCount);
+  return frameSeconds(clock, frame);
 }
 
 function validRect(rect: RasterRect): boolean {
@@ -218,6 +251,7 @@ export function planPdfSpotlightRaster(input: RasterPlannerInput): RasterPlanRes
     requireValid(sampling === "nearest" || sampling === "bilinear",
       "unsupported-sampling", "Only nearest and bilinear spatial sampling are qualified.");
     const frameCount = frameAtOrAfter(clock, clock.out);
+    validateBoundary(clock, clock.out, frameCount);
     let previous = clock.in;
     const intervals: RasterIntervalPlan[] = [];
     for (const interval of input.intervals) {
@@ -227,6 +261,7 @@ export function planPdfSpotlightRaster(input: RasterPlannerInput): RasterPlanRes
       "invalid-intervals", "Intervals must partition the source trim without gaps or overlap.");
       previous = interval.end;
       const span = { firstFrame: frameAtOrAfter(clock, interval.start), endFrame: frameAtOrAfter(clock, interval.end) };
+      validateBoundary(clock, interval.start, span.firstFrame);
       const count = span.endFrame - span.firstFrame;
       if (interval.kind === "native") {
         requireValid(interval.proof === "monotone-axis-aligned",

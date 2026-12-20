@@ -88,6 +88,17 @@ describe("PDF Spotlight raster admission", () => {
       .toEqual([[0, 3], [3, 4], [4, 24]]);
   });
 
+  it("refuses a clock whose last sample rounds onto Out or a cut", () => {
+    const tooFine: RasterClock = { in: q(1), out: q(3, 2), fps: q(Number.MAX_SAFE_INTEGER) };
+    expect(planPdfSpotlightRaster(input([native(tooFine.in, tooFine.out, geometry(full))],
+      { clock: tooFine }))).toMatchObject({ ok: false, code: "invalid-clock", reason: "Source clock precision cannot distinguish a delivered frame from a cut or Out." });
+    expect(() => rasterFrameSourceSeconds(tooFine, 0)).toThrow(/precision/);
+    const withCut = { ...tooFine, out: q(2) };
+    expect(planPdfSpotlightRaster(input([native(withCut.in, tooFine.out, geometry(full)),
+      native(tooFine.out, withCut.out, geometry(tight))], { clock: withCut })))
+      .toMatchObject({ ok: false, code: "invalid-clock", reason: "Source clock precision cannot distinguish a delivered frame from a cut or Out." });
+  });
+
   it("inverse-projects compositor overscan, uses the larger axis ratio, snaps and clips filter support", () => {
     const source = rect(10.25, 20.25, 100, 50);
     const compositor = rect(20, 30, 200, 200); // x2, y4
@@ -175,6 +186,37 @@ describe("legacy YouTube evaluator fixture adapter (no capture)", () => {
   const frame = (id: string, start: number, end: number, x: number, y: number,
     width: number, outgoing: ResolvedFrame["outgoing"]): ResolvedFrame =>
     ({ id, hold: { startSeconds: start, endSeconds: end }, crop: { x, y, width }, outgoing });
+
+  it("samples a long rational trim and its exact cut consistently with the legacy evaluator", () => {
+    const longClock: RasterClock = { in: q(7200000000003, 1000000000),
+      out: q(7201000000003, 1000000000), fps: q(30000, 1001) };
+    const cut = q(7200100100003, 1000000000); // exactly frame 3
+    const seconds = (time: Rational) => time.numerator / time.denominator;
+    const start = seconds(longClock.in), end = seconds(longClock.out), cutSeconds = seconds(cut);
+    const evaluation: CameraEvaluationInput = { use: { startSeconds: start, endSeconds: end },
+      frames: [frame("wide", start, cutSeconds - 0.01, 0, 0, 1280, "cut"),
+        frame("tight", cutSeconds, end, 600, 300, 160, "linear")] };
+    const at = (time: number) => evaluateYouTubeCamera(evaluation, time).crop.width;
+    const result = plan(input([native(longClock.in, cut, geometry(full)),
+      native(cut, longClock.out, geometry(tight))], { clock: longClock }));
+    expect(result.frameCount).toBe(30);
+    expect(result.intervals.map(({ firstFrame, endFrame }) => [firstFrame, endFrame]))
+      .toEqual([[0, 3], [3, 30]]);
+    expect(rasterFrameSourceSeconds(longClock, 0)).toBe(start);
+    expect(at(rasterFrameSourceSeconds(longClock, 0))).toBe(1280);
+    expect(at(rasterFrameSourceSeconds(longClock, 2))).toBe(1280);
+    expect(rasterFrameSourceSeconds(longClock, 3)).toBe(cutSeconds);
+    expect(at(rasterFrameSourceSeconds(longClock, 3))).toBe(160);
+    const twice = (time: Rational) => q(time.numerator * 2, time.denominator * 2);
+    const equivalent = { in: twice(longClock.in), out: twice(longClock.out), fps: twice(longClock.fps) };
+    for (let i = 0; i < result.frameCount; i++) {
+      const sample = rasterFrameSourceSeconds(longClock, i);
+      expect(rasterFrameSourceSeconds(equivalent, i)).toBe(sample);
+      expect(sample).toBeGreaterThanOrEqual(start);
+      expect(sample).toBeLessThan(end);
+      expect(at(sample)).toBe(i < 3 ? 1280 : 160);
+    }
+  });
 
   it("uses actual trimmed smoothstep evaluation and bounds every rendered frame in both motion directions", () => {
     const trimClock = { in: q(3, 2), out: q(9, 2), fps: q(30000, 1001) };
