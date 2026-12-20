@@ -3743,10 +3743,16 @@ describe("browser authoring over the local project service", () => {
         await page.goto(`${origin}/?project=${projectId}`);
         await page.getByRole("button", { name: "Library", exact: true }).click();
         const search = page.getByRole("searchbox", { name: "Search Library" });
+        const visibleClips = page.locator("[data-z41-card]:not([data-z40-hidden])");
+        await expect.poll(() => visibleClips.count()).toBe(502);
         await search.fill("unique oldest testimony");
         const card = page.getByRole("button", { name: "Choose footage: Oldest archive footage" });
         await card.waitFor();
-        expect(await page.locator(".footage-item").count()).toBe(1);
+        await expect.poll(() => visibleClips.count()).toBe(1);
+        await search.fill("");
+        await expect.poll(() => visibleClips.count()).toBe(502);
+        await search.fill("Oldest archive footage");
+        await expect.poll(() => visibleClips.count()).toBe(1);
         await card.click();
         await page.getByRole("combobox", { name: "Destination gap" }).selectOption({ index: 1 });
         await page.getByRole("button", { name: "Place in script", exact: true }).click();
@@ -3758,6 +3764,7 @@ describe("browser authoring over the local project service", () => {
         await expect.poll(savedPin).toMatchObject({ researchClip: { clipId: oldest.id, clipVersion: oldest.version } });
         await page.reload();
         await expect.poll(savedPin).toMatchObject({ researchClip: { clipId: oldest.id, clipVersion: oldest.version } });
+        await expect.poll(() => page.locator('[data-row-kind="visual_only"] .visual-card').count()).toBe(1);
       } finally {
         researchClips = previousClips;
         await page.close();
