@@ -9,7 +9,7 @@ import { createRegionRuntime, loadStyles } from "./region-runtime.js";
 import { createScriptWriter } from "./z50-script-writer.js";
 import { createEdits, mountUndoKeys, mountWritingInput } from "./z50-typing.js";
 import { createSortingTrial } from "./sorting-trial.js";
-import { startHiddenLibraryBadgeRead } from "./z11-library-counts.js";
+import { settleLibraryLoad, startHiddenLibraryBadgeRead } from "./z11-library-counts.js";
 
 const frame = document.getElementById("next-frame");
 const status = document.getElementById("next-status");
@@ -50,23 +50,19 @@ function endLoad() {
 function beginLoad(project) {
   endLoad();
   const badge = startHiddenLibraryBadgeRead(project, params, badgeGet);
-  project.libraryBadgeRead = badge;
   const load = activeLoad = { badge };
   frame.dataset.state = "loading";
   return load;
 }
-async function finishLoad(load, mounted) {
-  await Promise.all([mounted, load.badge?.settled]);
-  // A count may settle in the gap between disposing and mounting script owners.
-  // Wait for the current redraw to install the latest badge before declaring ready.
-  while (activeLoad === load && load.redraw) await load.redraw;
-  if (activeLoad !== load) return;
-  if (status.textContent === "Loading project…") status.textContent = "";
-  frame.dataset.state = "ready";
+function finishLoad(load, mounted) {
+  return settleLibraryLoad(load, mounted, () => activeLoad, () => {
+    if (status.textContent === "Loading project…") status.textContent = "";
+    frame.dataset.state = "ready";
+  });
 }
 
 function regionReceipt(project) {
-  const receipt = { ...project, pictures, requestHeaders, actorId, membershipVersion,
+  const receipt = { ...project, libraryBadgeRead: activeLoad?.badge, pictures, requestHeaders, actorId, membershipVersion,
     appearanceSettings, countdownSettings, sortTrial, commentAccount, openComment,
     refreshPresenceAccess(fresh) {
       // Only the guarded, same-actor presence refresh reaches this callback.

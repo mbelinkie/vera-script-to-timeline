@@ -107,3 +107,11 @@ export function startHiddenLibraryBadgeRead(project, params, get) {
   if (!project || shouldMountLibrary({ savedProject: project, params }) || !get) return undefined;
   return startLibraryBadgeRead(get, project.project.projectId, project.head.document);
 }
+
+// Full-data readiness belongs to the load, not to the lifetime of any one
+// mounted script receipt. A redraw can begin while counts are outstanding.
+export async function settleLibraryLoad(load, mounted, current, publish) {
+  await Promise.all([mounted, load.badge?.settled]);
+  while (current() === load && load.redraw) await load.redraw;
+  if (current() === load) publish();
+}

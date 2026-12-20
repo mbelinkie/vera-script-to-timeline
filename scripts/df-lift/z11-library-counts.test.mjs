@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS, parseLibraryBadgeCounts, readLibraryBadgeCounts, startLibraryBadgeRead, libraryCountScope } from "../../packages/project-service-host/browser/next/z11-library-counts.js";
+import { LIBRARY_BADGE_COUNTS_TIMEOUT_MS, parseLibraryBadgeCounts, readLibraryBadgeCounts, startLibraryBadgeRead, libraryCountScope, settleLibraryLoad } from "../../packages/project-service-host/browser/next/z11-library-counts.js";
 import { readProjectSession } from "../../packages/project-service-host/browser/next/read-project.js";
 
 const timelineId = "00000000-0000-4000-8000-000000000005";
@@ -205,4 +205,46 @@ test("subscriber failure remains observable by the full readiness waiter", async
   task.subscribe(() => { throw Error("badge render failed"); });
   held.resolve(Response.json({ quotes: 1, clips: 2 }));
   await assert.rejects(task.settled, /badge render failed/u);
+});
+
+
+test("full readiness awaits the actual count task, then the current script redraw", async () => {
+  const held = Promise.withResolvers(), mounted = Promise.withResolvers(), redraw = Promise.withResolvers();
+  const load = { badge: startLibraryBadgeRead(() => held.promise, timelineId, docWith()) };
+  let published = 0;
+  const finished = settleLibraryLoad(load, mounted.promise, () => load, () => published++);
+  mounted.resolve();
+  await turn();
+  assert.equal(published, 0, "mounted regions do not mean settled counts");
+  load.redraw = redraw.promise.finally(() => { load.redraw = undefined; });
+  held.resolve(Response.json({ quotes: 4, clips: 10 }));
+  await load.badge.settled;
+  await turn();
+  assert.equal(published, 0, "the current redraw must install the badge before readiness");
+  redraw.resolve();
+  await finished;
+  assert.equal(published, 1);
+});
+
+test("only the current page load can publish readiness after cancellation or replacement", async () => {
+  const held = Promise.withResolvers(), mounted = Promise.withResolvers();
+  const old = { badge: startLibraryBadgeRead(() => held.promise, timelineId, docWith()) };
+  let current = old;
+  const published = [];
+  const oldFinished = settleLibraryLoad(old, mounted.promise, () => current, () => published.push("old"));
+  current = {};
+  old.badge.cancel();
+  mounted.resolve();
+  await oldFinished;
+  assert.deepEqual(published, [], "an invalidated load must never publish ready");
+  const fresh = Promise.withResolvers();
+  const newFinished = settleLibraryLoad(current, fresh.promise, () => current, () => published.push("new"));
+  await turn();
+  assert.deepEqual(published, [], "visible loads still wait for their mounts");
+  fresh.resolve();
+  await newFinished;
+  held.resolve(Response.json({ quotes: 7, clips: 9 }));
+  await turn();
+  assert.deepEqual(published, ["new"]);
+  assert.equal(old.badge.counts, null);
 });
