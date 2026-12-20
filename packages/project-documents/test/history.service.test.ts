@@ -226,6 +226,35 @@ describe("project-scoped attributed revision history", () => {
       .toMatchObject({ changeSummary: "Edited “Hello”" });
   });
 
+  it("lists the full family emoji in a persisted narration edit summary", async () => {
+    const { service, owner } = await setup();
+    const initial = initialProject();
+    const original = narration();
+    initial.document.activeDraft.blocks = [original];
+    await service.createProject(owner, initial);
+    const text = "Meet the family 👨‍👩‍👧‍👦 today";
+    const first = applyRowEditV2(initial.document, 0, {
+      kind: "edit_narration_text", rowId: original.id, startOffset: 0,
+      endOffset: original.text.length, insertedText: text, editId: randomUUID(),
+    });
+    expect(first.ok).toBe(true);
+    await service.putDocument(initial.projectId, owner, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: first.document,
+    });
+    const second = applyRowEditV2(first.document, first.document.rowEditRevision ?? 0, {
+      kind: "edit_narration_text", rowId: original.id, startOffset: text.length - 5,
+      endOffset: text.length, insertedText: "tomorrow", editId: randomUUID(),
+    });
+    expect(second.ok).toBe(true);
+    const saved = await service.putDocument(initial.projectId, owner, {
+      expectedRevision: 1, clientMutationId: randomUUID(), document: second.document,
+    });
+    const listed = await service.listDocumentRevisions(initial.projectId, owner, { limit: 1 });
+    expect(listed.revisions[0]).toMatchObject({
+      revision: 2, digest: saved.digest, changeSummary: "Edited “" + text + "”",
+    });
+  });
+
   it("reports a saved move_rows edit even when the persisted order keys do not change", async () => {
     const { service, owner } = await setup();
     const initial = initialProject();

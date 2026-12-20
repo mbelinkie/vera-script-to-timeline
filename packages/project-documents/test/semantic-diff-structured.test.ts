@@ -273,6 +273,20 @@ describe("structured History comparison", () => {
     expect(summarizeRevisionChange(before, after)).toBe("Sorted rows in Harbor Arrival");
   });
 
+  it("keeps joined graphemes whole at the existing summary excerpt bound", () => {
+    const family = "👨‍👩‍👧‍👦";
+    for (const [text, excerpt] of [
+      ["Meet the family " + family + " today", "Meet the family " + family + " today"],
+      ["x".repeat(56) + family + " today", "x".repeat(56) + "…"],
+      ["x".repeat(52) + family + " today", "x".repeat(52) + family + "…"],
+      ["x".repeat(61), "x".repeat(59) + "…"],
+    ] as const) {
+      const before = doc({ ...row(1), text });
+      const after = doc({ ...row(1), text: text + " changed" });
+      expect(summarizeRevisionChange(before, after)).toBe("Edited “" + excerpt + "”");
+    }
+  });
+
   it("does not misclassify a stash move as removal/addition, and distinguishes deletion", () => {
     const a = row(1), b = row(2);
     const before = doc(a, b);
