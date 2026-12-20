@@ -148,7 +148,8 @@ test("Clip Breaker needs one stable real measurement for every selected viewport
   assert.deepEqual(clipBreakerMeasurementFailures(work, results), []);
   assert.equal(clipBreakerMeasurementFailures(work, results.slice(0, 1)).length, 1);
   assert.equal(clipBreakerMeasurementFailures(work, [...results, results[0]]).length, 1);
-  for (const app of [{ measured: false, reason: "refused" }, { ...results[0].app, stable: false }]) {
+  for (const app of [{ measured: false, reason: "refused" }, { ...results[0].app, measured: false },
+    { ...results[0].app, stable: false }]) {
     assert.equal(clipBreakerMeasurementFailures(work, [{ ...results[0], app }, results[1]]).length, 1);
   }
   assert.deepEqual(clipBreakerMeasurementFailures(work, [], true), []);
