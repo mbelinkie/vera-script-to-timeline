@@ -672,6 +672,12 @@ def test_long_library_segment_is_exact_and_bounded(
     assert len(commands) == 1 and not Path(commands[0][-1]).exists()
     assert _tree(tmp_path) == before
 
+    # Oversized worker output must not escape as a truncated successful MP4.
+    monkeypatch.setattr(worker, "LIBRARY_SEGMENT_MAX_BYTES", 7)
+    assert _run(monkeypatch, capsys, root, exports, request=request) == (4, "")
+    assert len(commands) == 2 and not Path(commands[1][-1]).exists()
+    assert _tree(tmp_path) == before
+
 
 @pytest.mark.parametrize("cancelled", [False, True])
 def test_library_segment_refuses_changed_or_cancelled_private_copy(

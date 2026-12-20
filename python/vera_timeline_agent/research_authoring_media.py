@@ -45,6 +45,8 @@ def read_cut_clock(
 
 # Internal worker scheduling limit, not a new product trim limit.
 LIBRARY_SEGMENT_SECONDS = 3
+# Match the host's buffered worker ceiling; never publish a partial MP4.
+LIBRARY_SEGMENT_MAX_BYTES = 64 * 1024 * 1024
 
 
 def preview_audio_bounds(
@@ -232,6 +234,11 @@ def resolve(
         else:
             subprocess.run(command, check=True, timeout=90)
         tools.check_cancel()
+        if (
+            action == "library_segment"
+            and output.stat().st_size > LIBRARY_SEGMENT_MAX_BYTES
+        ):
+            raise ValueError("Library segment exceeds verified byte limit")
         with output.open("rb") as stream:
             shutil.copyfileobj(stream, sys.stdout.buffer)
 

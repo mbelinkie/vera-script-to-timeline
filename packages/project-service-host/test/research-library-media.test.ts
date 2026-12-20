@@ -14,6 +14,8 @@ const origin = "http://127.0.0.1:38429";
 const path = "research-library-media";
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB2kAAAAASUVORK5CYII=", "base64");
 const mp4 = Buffer.from("000000186674797069736f6d00000000", "hex");
+const cutId = "00000000-0000-4000-8000-000000000001";
+const segment = { ...identity, action: "segment", startFrame: 2, endFrame: 74, mediaReferenceId: cutId };
 const dirs: string[] = [];
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
@@ -34,7 +36,7 @@ fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(req) + "\\n");
 const mode = ${JSON.stringify(mode)};
 if (mode === "missing") process.exit(3);
 if (mode === "denied") process.exit(5);
-if (mode === "wait") { setTimeout(() => process.exit(4), 10000); }
+if (mode === "wait" || (mode === "wait-segment" && req.action === "library_segment")) { setTimeout(() => process.exit(4), 10000); }
 else if (req.action === "resolve") console.log(JSON.stringify({
   binding: { clipId: req.pin.clipId, clipVersion: mode === "wrong" ? 2 : req.pin.clipVersion,
     mediaReferenceId: "00000000-0000-4000-8000-000000000001", loggedStartFrame: 0, loggedEndFrame: 96 },
@@ -42,7 +44,9 @@ else if (req.action === "resolve") console.log(JSON.stringify({
   descriptor: { privatePath: "/private/fixture" },
 }));
 else if (req.action === "library_frame") process.stdout.write(Buffer.from(${JSON.stringify(png.toString("base64"))}, "base64"));
-else if (req.action === "library_preview") process.stdout.write(Buffer.from(${JSON.stringify(mp4.toString("base64"))}, "base64"));
+else if (req.action === "library_segment" && mode === "changed-cut") process.exit(4);
+else if (req.action === "library_segment" && mode === "corrupt-segment") process.stdout.write("not mp4");
+else if (req.action === "library_preview" || req.action === "library_segment") process.stdout.write(Buffer.from(${JSON.stringify(mp4.toString("base64"))}, "base64"));
 else process.exit(4);
 `, { mode: 0o700 });
   const authorizeTimelineProject = vi.fn((id: string, action?: string) => {
@@ -105,6 +109,89 @@ describe("authorized unplaced Library media", () => {
     expect(commands[4]).toMatchObject({ startFrame: 2, endFrame: 96, rowId: commands[3]?.rowId, payloadId: commands[3]?.payloadId });
     expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(6);
     expect(h.catalog.clip).toHaveBeenCalledTimes(6);
+    await h.assertReadOnly();
+  });
+
+  it("returns exact bounded segments with fresh proof and authority on every read", async () => {
+    const h = await fixture();
+    for (const body of [segment, { ...segment, startFrame: 74, endFrame: 96 }, segment]) {
+      const result = await h.read(body);
+      expect(result.status).toBe(200);
+      expect(result.headers.get("content-type")).toBe("video/mp4");
+      expect(result.headers.get("X-VERA-Library-Cut")).toBe(cutId);
+      expect(result.headers.get("cache-control")).toBe("no-store");
+      expect(result.headers.get("cross-origin-resource-policy")).toBe("same-origin");
+      expect(Buffer.from(await result.arrayBuffer())).toEqual(mp4);
+    }
+    const commands = await h.commands();
+    expect(commands.map(command => command.action)).toEqual(["resolve", "library_segment", "resolve", "library_segment", "resolve", "library_segment"]);
+    for (const [index, startFrame, endFrame] of [[1, 2, 74], [3, 74, 96], [5, 2, 74]] as const) {
+      expect(commands[index]).toMatchObject({ startFrame, endFrame, rowId: commands[index - 1]?.rowId,
+        payloadId: commands[index - 1]?.payloadId, binding: { mediaReferenceId: cutId } });
+    }
+    expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(6);
+    expect(h.catalog.projects).toHaveBeenCalledTimes(6);
+    expect(h.catalog.clip).toHaveBeenCalledTimes(6);
+    await h.assertReadOnly();
+  });
+
+  it("rejects malformed segment schema, stale IDs and invalid bounds before encoding", async () => {
+    const h = await fixture();
+    for (const body of [{ ...segment, binding: {} }, { ...segment, rate: 24 },
+      { ...segment, mediaReferenceId: undefined }, { ...segment, mediaReferenceId: "invalid" },
+      { ...segment, endFrame: 2.5 }, { ...segment, startFrame: "2" }]) {
+      expect((await h.read(body)).status).toBe(400);
+    }
+    expect(await h.commands()).toEqual([]);
+    expect((await h.read({ ...segment, mediaReferenceId: researchId(99) })).status).toBe(409);
+    for (const bounds of [{ startFrame: 2, endFrame: 75 }, { startFrame: -1, endFrame: 1 },
+      { startFrame: 74, endFrame: 74 }, { startFrame: 95, endFrame: 97 }]) {
+      const result = await h.read({ ...segment, ...bounds });
+      expect(result.status).toBe(422);
+      expect(await result.json()).toEqual({ error: "research_library_media_range_invalid" });
+    }
+    expect((await h.commands()).map(command => command.action)).toEqual(Array(5).fill("resolve"));
+    await h.assertReadOnly();
+  });
+
+  it.each(["changed-cut", "corrupt-segment"])("refuses %s worker output", async mode => {
+    const h = await fixture(mode);
+    const result = await h.read(segment);
+    expect(result.status).toBe(422);
+    expect(result.headers.get("X-VERA-Library-Cut")).toBeNull();
+    expect(result.headers.get("content-type")).not.toBe("video/mp4");
+    await h.assertReadOnly();
+  });
+
+  it.each(["version", "pin", "membership", "visibility"] as const)("withholds warm segment bytes after a %s race", async race => {
+    const h = await fixture();
+    expect((await h.read(segment)).status).toBe(200);
+    if (race === "version" || race === "pin") {
+      h.catalog.clip.mockResolvedValueOnce(candidate).mockResolvedValueOnce(race === "version"
+        ? { ...candidate, version: 4 } : { ...candidate, englishText: "changed" });
+    } else if (race === "membership") {
+      h.authorizeTimelineProject.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    } else {
+      h.catalog.projects.mockResolvedValueOnce([{ id: candidate.projectId, name: "Synthetic project" }]).mockResolvedValueOnce([]);
+    }
+    const result = await h.read({ ...segment, startFrame: 74, endFrame: 96 });
+    expect(result.status).toBe(race === "version" || race === "pin" ? 409 : 403);
+    expect(result.headers.get("X-VERA-Library-Cut")).toBeNull();
+    expect(result.headers.get("content-type")).not.toBe("video/mp4");
+    expect((await h.commands()).map(command => command.action)).toEqual(["resolve", "library_segment", "resolve", "library_segment"]);
+    await h.assertReadOnly();
+  });
+
+  it("rechecks authority before even resolving a repeated segment", async () => {
+    const h = await fixture();
+    expect((await h.read(segment)).status).toBe(200);
+    h.authorizeTimelineProject.mockRejectedValueOnce(new ProjectAuthError("action_not_allowed", 403));
+    expect((await h.read(segment)).status).toBe(403);
+    h.catalog.projects.mockResolvedValueOnce([]);
+    expect((await h.read(segment)).status).toBe(403);
+    h.catalog.clip.mockResolvedValueOnce({ ...candidate, version: 4 });
+    expect((await h.read(segment)).status).toBe(409);
+    expect((await h.commands()).map(command => command.action)).toEqual(["resolve", "library_segment"]);
     await h.assertReadOnly();
   });
 
@@ -179,6 +266,22 @@ describe("authorized unplaced Library media", () => {
       controller.abort();
       await rejection;
     }
+    await h.assertReadOnly();
+  });
+
+  it("aborts a segment encoder after resolving its current binding", async () => {
+    const h = await fixture("wait-segment");
+    const controller = new AbortController();
+    const result = h.read(segment, {}, controller.signal);
+    const rejection = expect(result).rejects.toMatchObject({ name: "AbortError" });
+    try {
+      await vi.waitFor(async () => expect((await h.commands()).map(command => command.action))
+        .toEqual(["resolve", "library_segment"]), { timeout: 2000 });
+    } finally {
+      controller.abort();
+      await rejection;
+    }
+    expect(h.catalog.clip).toHaveBeenCalledTimes(1);
     await h.assertReadOnly();
   });
 });

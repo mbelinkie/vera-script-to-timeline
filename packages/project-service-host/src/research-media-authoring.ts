@@ -33,6 +33,8 @@ export interface ResearchMediaConfig {
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const digest = /^sha256:[a-f0-9]{64}$/u;
 const maximumPreviewBytes = 64 * 1024 * 1024;
+// Match the verified worker limit with exact rational arithmetic.
+const librarySegmentSeconds = 3n;
 
 const response = (status: number, body: unknown) =>
   Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
@@ -194,15 +196,18 @@ export async function handleResearchLibraryMedia(
   const value = input as Record<string, unknown>;
   const { timelineProjectId, researchProjectId, clipId, clipVersion, action } = value;
   const keys = ["timelineProjectId", "researchProjectId", "clipId", "clipVersion", "action",
-    ...(action === "frame" ? ["frame"] : action === "preview" ? ["startFrame", "endFrame"] : [])];
+    ...(action === "frame" ? ["frame"] : action === "preview" ? ["startFrame", "endFrame"] :
+      action === "segment" ? ["startFrame", "endFrame", "mediaReferenceId"] : [])];
   if (Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key)) ||
       typeof timelineProjectId !== "string" || !uuid.test(timelineProjectId) ||
       typeof researchProjectId !== "string" || !uuid.test(researchProjectId) ||
       typeof clipId !== "string" || !uuid.test(clipId) ||
       typeof clipVersion !== "number" || !Number.isSafeInteger(clipVersion) || clipVersion < 1 ||
-      (action !== "describe" && action !== "frame" && action !== "preview") ||
+      (action !== "describe" && action !== "frame" && action !== "preview" && action !== "segment") ||
       (action === "frame" && !Number.isSafeInteger(value.frame)) ||
-      (action === "preview" && (!Number.isSafeInteger(value.startFrame) || !Number.isSafeInteger(value.endFrame)))) {
+      ((action === "preview" || action === "segment") &&
+        (!Number.isSafeInteger(value.startFrame) || !Number.isSafeInteger(value.endFrame))) ||
+      (action === "segment" && (typeof value.mediaReferenceId !== "string" || !uuid.test(value.mediaReferenceId)))) {
     return reply(400, { error: "invalid_request" });
   }
   const signal = request.signal;
@@ -226,6 +231,10 @@ export async function handleResearchLibraryMedia(
       return reply(422, { error: "research_library_media_unavailable" });
     }
     signal.throwIfAborted();
+    // The caller's ID is a precondition, never a binding or geometry receipt.
+    if (action === "segment" && value.mediaReferenceId !== binding.mediaReferenceId) {
+      throw new ResearchReadError(409, "The logged clip changed.");
+    }
     let bytes: Buffer | undefined;
     let transcriptTiming: ResearchCutTranscript | null | undefined = null;
     if (action === "describe") {
@@ -238,8 +247,16 @@ export async function handleResearchLibraryMedia(
       if (startFrame < 0 || endFrame <= startFrame || endFrame > binding.loggedEndFrame) {
         return reply(422, { error: "research_library_media_range_invalid" });
       }
+      if (action === "segment") {
+        const denominator = BigInt(rate.denominator);
+        const maximumFrames = (librarySegmentSeconds * BigInt(rate.numerator) + denominator - 1n) / denominator;
+        if (BigInt(endFrame - startFrame) > maximumFrames) {
+          return reply(422, { error: "research_library_media_range_invalid" });
+        }
+      }
       bytes = await runResearchMediaWorker(config, {
-        action: action === "frame" ? "library_frame" : "library_preview", pin, rowId, payloadId, binding, startFrame, endFrame,
+        action: action === "frame" ? "library_frame" : action === "segment" ? "library_segment" : "library_preview",
+        pin, rowId, payloadId, binding, startFrame, endFrame,
       }, undefined, signal);
       const valid = action === "frame"
         ? bytes.length > 8 && bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
