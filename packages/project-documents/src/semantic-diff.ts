@@ -408,8 +408,16 @@ export function summarizeRevisionChange(before: ScriptDocumentV2, after: ScriptD
   const excerpt = (value: unknown): string => {
     if (typeof value !== "string") return "";
     const text = value.replace(/\s+/gu, " ").trim();
-    const chars = Array.from(text);
-    return chars.length > 60 ? chars.slice(0, 59).join("") + "…" : text;
+    if (Array.from(text).length <= 60) return text;
+    // Keep the existing code-point budget, but never split a joined grapheme.
+    let prefix = "", remaining = 59;
+    for (const { segment } of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(text)) {
+      const size = Array.from(segment).length;
+      if (size > remaining) break;
+      prefix += segment;
+      remaining -= size;
+    }
+    return prefix + "…";
   };
   if (rows.length === changes.length && rows.every(change =>
     change.kinds.length === 1 && change.kinds[0] === "moved")) {
