@@ -19,7 +19,7 @@ import { PNG } from "pngjs";
 import { assertReceipt, createFixtureSelector, recordNextRequests } from "./df-lift/measure-seed.mjs";
 import assert from "node:assert/strict";
 import { selectText } from "./df-lift/select-text.mjs";
-import { isClipBreakerState, openClipBreakerState } from "./clip-breaker-fidelity-state.mjs";
+import { assertApprovedRevisionFrame, clipBreakerMeasurementFailures, isClipBreakerState, openClipBreakerState } from "./clip-breaker-fidelity-state.mjs";
 import { revealWhole } from "./df-lift/measure-region.mjs";
 
 import {
@@ -524,6 +524,15 @@ export async function openDesign(browser, server, references, staged, side, view
       await runStep(page, step, "design", viewportName);
       await page.clock.runFor(step.freezeAfterMs ?? STEP_CLOCK_MS);
       if (step.freezeAfterMs !== undefined) frozenDesigns.add(page);
+    }
+  }
+  if (design.id === "clip-breaker-r2" || design.id === "table-card-r3") {
+    try {
+      const frame = page.locator(waitSelector);
+      assertApprovedRevisionFrame(design.id, viewport, await frame.count(), await frame.first().boundingBox());
+    } catch (error) {
+      await context.close();
+      throw error;
     }
   }
   return { context, page, log };
@@ -1052,6 +1061,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
       }
     }
     failures.push(...blockingFailures(results));
+    failures.push(...clipBreakerMeasurementFailures(work, results, skipApp));
     for (const state of stateResults) {
       if (!state.selfCheck.pass) failures.push(`state ${state.state} at ${state.viewport}: ${state.selfCheck.summary}`);
     }

@@ -8,6 +8,24 @@ const recipes = Object.freeze({
   "clip-breaker-ready": { variant: "long", label: "Passage 1", rows: 6, screen: "ready" },
 });
 export const isClipBreakerState = state => Object.hasOwn(recipes, state);
+export function assertApprovedRevisionFrame(design, viewport, count, box) {
+  if (design !== "clip-breaker-r2" && design !== "table-card-r3") return;
+  requireState(count === 1 && box?.width === viewport.width && box?.height === viewport.height,
+    "approved revision must render exactly one primary frame at the selected viewport");
+}
+// #1830 requires actual evidence, not a green report containing capture refusals.
+// Pixel/structure differences on a successfully measured pending region remain
+// report-only. The ordinary pending/locked comparison policy is unchanged.
+export function clipBreakerMeasurementFailures(work, results, skipApp = false) {
+  if (skipApp) return [];
+  return work.flatMap(({ viewportName, groups }) => groups.flatMap(({ regions }) =>
+    regions.filter(region => isClipBreakerState(region.app?.state)).flatMap(region => {
+      const matches = results.filter(result => result.region === region.id && result.viewport === viewportName);
+      const app = matches[0]?.app;
+      return matches.length === 1 && app?.measured === true && app.stable === true
+        ? [] : [`${viewportName} ${region.id}: Clip Breaker measurement incomplete: ${app?.reason ?? "missing, duplicate or unstable capture"}`];
+    })));
+}
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 function requireState(condition, message) {
   if (!condition) throw new Error("Clip Breaker fixture: " + message);

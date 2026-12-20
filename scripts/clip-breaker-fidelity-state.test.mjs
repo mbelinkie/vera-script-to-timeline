@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { PNG } from "pngjs";
-import { assertMountedClipBreaker, isFixtureBuildRead, makeSyntheticDisplay } from "./clip-breaker-fidelity-state.mjs";
+import { assertApprovedRevisionFrame, assertMountedClipBreaker, clipBreakerMeasurementFailures, isFixtureBuildRead, makeSyntheticDisplay } from "./clip-breaker-fidelity-state.mjs";
 import { captureRegionApp, compareCaptures } from "./visual-fidelity-capture.mjs";
 import { loadFidelityInputs, validateRegionMap } from "./visual-fidelity.mjs";
 import { matchingBuild, advanceOffer, stageDisplay } from "../packages/project-service-host/browser/clip-breaker-model.js";
@@ -17,6 +17,12 @@ test("display fixture binds both running and verified observations to the exact 
     { ...saved, document: { projectId: "22222222-2222-4222-8222-222222222222" } },
     { ...saved, revision: 1 }, { ...saved, digest: "wrong" }, { ...saved, digest: "" },
   ]) assert.throws(() => makeSyntheticDisplay(expected, wrong), /wrong saved project receipt/);
+  for (const bad of [{ projectId: "invalid" }, { revision: -1 }, { revision: 0.5 }, { digest: "" }]) {
+    const receipt = { ...expected, ...bad };
+    assert.throws(() => makeSyntheticDisplay(receipt, {
+      document: { projectId: receipt.projectId }, revision: receipt.revision, digest: receipt.digest,
+    }), /wrong saved project receipt/);
+  }
   assert.equal(matchingBuild(running, { ...expected, revision: 1 }), false);
   assert.equal(matchingBuild(running, { ...expected, digest: "wrong" }), false);
   const first = advanceOffer(undefined, running, expected, 0);
@@ -34,6 +40,7 @@ test("display fixture binds both running and verified observations to the exact 
   const req = (method, target) => ({ method: () => method, url: () => target });
   assert.equal(isFixtureBuildRead(req("GET", url), origin, projectId), true);
   for (const wrong of [req("POST", url), req("GET", url + "?extra=1"),
+    req("GET", url + "#extra"), req("GET", url + "/extra"),
     req("GET", url.replace("12345", "12346")), req("GET", url.replace(projectId, "22222222-2222-4222-8222-222222222222"))]) {
     assert.equal(isFixtureBuildRead(wrong, origin, projectId), false);
   }
@@ -52,15 +59,24 @@ test("wrong mounted states cannot be reported as a measured capture", async () =
   assertMountedClipBreaker("clip-breaker-empty", { ...playing, label: "Level 1 · Warm-up", rows: 3 });
   assertMountedClipBreaker("clip-breaker-ready", verified);
   for (const [state, mounted] of [
+    ["unknown", playing],
     ["clip-breaker-offer", { ...offer, offer: false }],
     ["clip-breaker-offer", { ...offer, open: true }],
+    ["clip-breaker-offer", { ...offer, ready: true }],
+    ["clip-breaker-offer", { ...offer, offerProgress: "100" }],
+    ["clip-breaker-long", { ...playing, authoring: false }],
     ["clip-breaker-long", { ...playing, projectId: "wrong" }],
     ["clip-breaker-long", { ...playing, open: false }],
     ["clip-breaker-long", { ...playing, dialog: false }],
     ["clip-breaker-short", playing],
     ["clip-breaker-empty", { ...playing, label: "Warm-up" }],
     ["clip-breaker-long", verified],
+    ["clip-breaker-long", { ...playing, ready: true }],
+    ["clip-breaker-long", { ...playing, inert: true }],
+    ["clip-breaker-long", { ...playing, progress: "100" }],
     ["clip-breaker-ready", playing],
+    ["clip-breaker-ready", { ...verified, ready: false }],
+    ["clip-breaker-ready", { ...verified, heading: "Verified package ready" }],
     ["clip-breaker-ready", { ...verified, inert: false }],
     ["clip-breaker-ready", { ...verified, progress: "28" }],
     ["clip-breaker-ready", { ...verified, actionEnabled: false }],
@@ -72,6 +88,19 @@ test("wrong mounted states cannot be reported as a measured capture", async () =
     assert.equal(result.measured, false, state);
     assert.match(result.reason, /Clip Breaker fixture/);
   }
+});
+
+test("approved revision frames must be unique and exactly the selected size", () => {
+  for (const design of ["clip-breaker-r2", "table-card-r3"]) {
+    for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768 }]) {
+      assertApprovedRevisionFrame(design, viewport, 1, viewport);
+      for (const [count, box] of [[0, null], [2, viewport], [1, { ...viewport, width: viewport.width - 1 }],
+        [1, { ...viewport, height: viewport.height - 1 }]]) {
+        assert.throws(() => assertApprovedRevisionFrame(design, viewport, count, box), /exactly one primary frame/);
+      }
+    }
+  }
+  assertApprovedRevisionFrame("clip-breaker", { width: 1280, height: 800 }, 0, null);
 });
 
 test("all five narrow pending regions have exact recipes and both viewports", async () => {
@@ -108,4 +137,19 @@ test("a genuine one-pixel change in a pending capture is not identical", () => {
   assert.equal(result.pass, false);
   assert.equal(result.pixels.pixelIdentical, false);
   assert.equal(result.pixels.changedPixels, 1);
+});
+
+test("Clip Breaker needs one stable real measurement for every selected viewport, not an exact match", () => {
+  const region = { id: "clip-breaker.r2.offer", app: { state: "clip-breaker-offer" } };
+  const overview = { id: "table-card.r3.main", app: null };
+  const work = ["1280x800", "1024x768"].map(viewportName => ({ viewportName, groups: [{ regions: [region, overview] }] }));
+  const results = work.map(({ viewportName }) => ({ region: region.id, viewport: viewportName,
+    app: { measured: true, stable: true, pass: false, log: { errors: [] } } }));
+  assert.deepEqual(clipBreakerMeasurementFailures(work, results), []);
+  assert.equal(clipBreakerMeasurementFailures(work, results.slice(0, 1)).length, 1);
+  assert.equal(clipBreakerMeasurementFailures(work, [...results, results[0]]).length, 1);
+  for (const app of [{ measured: false, reason: "refused" }, { ...results[0].app, stable: false }]) {
+    assert.equal(clipBreakerMeasurementFailures(work, [{ ...results[0], app }, results[1]]).length, 1);
+  }
+  assert.deepEqual(clipBreakerMeasurementFailures(work, [], true), []);
 });
