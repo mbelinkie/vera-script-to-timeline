@@ -56,6 +56,26 @@ Research's Chromium extension continues using the current user-initiated same-ta
 
 Reuse Timeline #1809 (guarded YouTube capture and shared representation), #1810 (worker), #1811 (YouTube plan), #1812 (native acceptance), #1813 (qualified default/editor). Preserve #1798 and r11 delivery prerequisites and existing ownership. Independent planner work can start using fixture inputs without the capture implementation. Ordinary guarded capture shares the existing worker contract and follows #1809. Timeline reader precedes Research exporter. Timeline selectable PDF text and Research PDF transfer do not require the extreme-motion path to prove selection. One isolated extreme-motion producer owns the sequence artifact and fixtures; ordinary and YouTube integrations consume the same representation.
 
-Acceptance covers 1080p/4K, tight/wide, reverse, eased/interrupted pans and cuts, exact trim and fractional FPS, transformed edge support, maps across browser zoom and DPR, synthetic fonts/print/sticky/iframe/canvas/scroll and registration, fallback and legacy compiler goldens, corruption/revocation/rollback/cancellation/concurrency. Compare selectable text and line geometry with visual glyphs, using Research's existing PDF.js path as precedent. Each affected consumer gets a real entry-point fixture. Native #1812 owns a short authorized synthetic Resolve save/close/reopen with playing inset, independent matte and sound, both delivery modes, relink and an earlier retained Build. Extend that acceptance to ordinary Spotlight and end-to-end Research transfer. Keep defaults off for any unqualified combination. Require independent review (Opus for data, migration, security, concurrency or Resolve writes), required hosted CI and external acceptance where applicable. No private media or live-provider testing is needed for these slices.
+Acceptance covers 1080p/4K, tight/wide, reverse, eased/interrupted pans and cuts, exact trim and fractional FPS, transformed edge support, maps across browser zoom and DPR, synthetic fonts/print/sticky/iframe/canvas/scroll and registration, fallback and legacy compiler goldens, corruption/revocation/rollback/cancellation/concurrency. Compare selectable text and line geometry with visual glyphs, using Research's existing PDF.js path as precedent. Each affected consumer gets a real entry-point fixture. Native #1812 owns a short authorized synthetic YouTube Resolve save/close/reopen with playing inset, independent matte and sound, both delivery modes, relink and an earlier retained Build. Native #1873 owns ordinary Spotlight and end-to-end Research transfer. Keep defaults off for any unqualified combination. Require independent review (Opus for data, migration, security, concurrency or Resolve writes), required hosted CI and external acceptance where applicable. No private media or live-provider testing is needed for these slices.
 
 Chrome API reference: [captureVisibleTab](https://developer.chrome.com/docs/extensions/reference/api/tabs#method-captureVisibleTab).
+
+
+## 8. Work assignments
+
+| Assignment | GitHub issue | Delivery dependency |
+| --- | --- | --- |
+| Camera raster planner | [Timeline #1867](https://github.com/mbelinkie/vera-script-to-timeline/issues/1867) | Independent |
+| Research browser capability fixture | [Research #743](https://github.com/mbelinkie/vera-research-video-clips/issues/743) | Independent |
+| Guarded PDF contract and watch-page capture | [Timeline #1809](https://github.com/mbelinkie/vera-script-to-timeline/issues/1809) | #1798 prototype delivery |
+| Bounded renderer and verified stills | [Timeline #1810](https://github.com/mbelinkie/vera-script-to-timeline/issues/1810) | #1809 |
+| Extreme motion sequence | [Timeline #1870](https://github.com/mbelinkie/vera-script-to-timeline/issues/1870) | Planner and renderer |
+| Ordinary capture adapter | [Timeline #1872](https://github.com/mbelinkie/vera-script-to-timeline/issues/1872) | #1809 |
+| Ordinary Spotlight Build | [Timeline #1871](https://github.com/mbelinkie/vera-script-to-timeline/issues/1871) | Ordinary capture, planner, renderer and sequence |
+| YouTube Build | [Timeline #1811](https://github.com/mbelinkie/vera-script-to-timeline/issues/1811) | #1523, planner, renderer and sequence |
+| Selectable Timeline webpage text | [Timeline #1869](https://github.com/mbelinkie/vera-script-to-timeline/issues/1869) | #1809 |
+| Timeline import and exact attachment | [Timeline #1868](https://github.com/mbelinkie/vera-script-to-timeline/issues/1868) | #1809 |
+| Research PDF publication | [Research #744](https://github.com/mbelinkie/vera-research-video-clips/issues/744) | #85 and Timeline exact attachment |
+| Mac YouTube acceptance | [Timeline #1812](https://github.com/mbelinkie/vera-script-to-timeline/issues/1812) | YouTube Build and #1525 |
+| Qualified YouTube default | [Timeline #1813](https://github.com/mbelinkie/vera-script-to-timeline/issues/1813) | Mac YouTube acceptance, #1522 and selectable text |
+| Mac ordinary and Research acceptance | [Timeline #1873](https://github.com/mbelinkie/vera-script-to-timeline/issues/1873) | Ordinary Build and Research PDF publication |
