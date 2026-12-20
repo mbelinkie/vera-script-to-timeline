@@ -3,22 +3,35 @@
 import { savedStashCount } from "./z11-row2-data.js";
 
 const validId = id => typeof id === "string" && id.length > 0;
+const clipTitleText = (...values) => values.find(value => typeof value === "string" && value.trim().length > 0);
 const text = (...values) => values.find(value => typeof value === "string" && value.length > 0);
 // r36 ST_FMT: whole seconds as m:ss.
 const clock = ms => { const s = Math.max(0, Math.round(ms / 1000)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
 
 // r36's clip lines (stVals `dur`): length, then the logged range. The title is
-// the saved snapshot's own; the snapshot does not certify current source or
-// thumbnail availability, so neither is claimed.
+// the saved placement's label before the source title. The snapshot does not
+// certify current source or thumbnail availability.
 export function clipPresentation(row) {
   const snapshot = row?.researchClip;
   const range = snapshot?.loggedSelection;
   const start = range?.exportStartMs, end = range?.exportEndMs;
   return {
-    title: text(snapshot?.video?.title, row?.payload?.displayName, row?.title) ?? "Saved clip",
+    title: clipTitleText(row?.payload?.displayName, snapshot?.video?.title, row?.title) ?? "Saved clip",
     duration: Number.isFinite(start) && Number.isFinite(end) && end >= start
       ? clock(end - start) + " · logged " + clock(start) + "–" + clock(end) : "Logged range unavailable",
   };
+}
+
+// Only a saved, versioned Research pin can address the authorized picture route.
+export function stashPictureRequest(row, timelineProjectId) {
+  const pin = row?.researchClip;
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
+  const ids = [timelineProjectId, pin?.researchProjectId, pin?.clipId];
+  if (!ids.every(id => typeof id === "string" && id.length === 36 && uuid.test(id)) ||
+      !Number.isSafeInteger(pin?.clipVersion) || pin.clipVersion < 1) return null;
+  const [timeline, project, clip] = ids.map(id => id.toLowerCase());
+  return "/authoring/research/" + timeline + "/projects/" + project +
+    "/clips/" + clip + "/picture?version=" + pin.clipVersion;
 }
 
 function researchPresentation(item) {

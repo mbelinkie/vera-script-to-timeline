@@ -1,6 +1,14 @@
 /* The lifted inline cap's glyph is display chrome, not saved narration text.
    Native inline layout follows the real token edge at every wrap and resize. */
 [data-z22-cap]::after { content: attr(data-z22-glyph); }
+/* Authoring starts use the prose reference's blue monospace glyph, including
+   when Z52 swaps the lifted family for its focused look. Viewer prose has no
+   textbox role. Cursor and pointer capability remain owned by Z52. */
+[data-prose][role="textbox"] [data-z22-cap="start"][data-z22-slot][data-df-node="0"],
+[data-prose][role="textbox"] [data-z22-cap="start"][data-z22-slot][data-df-node="0"]::after {
+  font-family: ui-monospace, Menlo, monospace;
+  color: rgb(36, 79, 105);
+}
 /* Viewer clip-close glyph uses the captured r36 counter style (both sizes in
    z22-clip-cap-close-base.generated.css). Set it on the generated content as
    well as the inert shell so surrounding narration cannot supply body type. */
