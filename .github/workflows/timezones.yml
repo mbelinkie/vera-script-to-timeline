@@ -1,0 +1,64 @@
+name: Timezone checkpoint
+
+# Advisory: final merged chain head or nightly main checkpoint, not every push.
+# See docs/VERIFICATION_POLICY.md.
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full commit SHA that the selected ref must resolve to
+        required: true
+        type: string
+  schedule:
+    - cron: '17 8 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  timezones:
+    name: Browser-free TypeScript tests (three time zones)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify checkpoint revision
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_REF: ${{ github.ref }}
+          EVENT_SHA: ${{ github.sha }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          actual_sha="$(git rev-parse HEAD)"
+          if [[ ! "$EVENT_SHA" =~ ^[0-9a-f]{40}$ || "$actual_sha" != "$EVENT_SHA" ]]; then
+            echo "Checkpoint checkout does not match event SHA" >&2
+            exit 1
+          fi
+          case "$EVENT_NAME" in
+            workflow_dispatch)
+              if [[ ! "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ || "$EXPECTED_SHA" != "$EVENT_SHA" ]]; then
+                echo "Selected ref does not match requested checkpoint SHA" >&2
+                exit 1
+              fi
+              ;;
+            schedule)
+              if [[ "$EVENT_REF" != refs/heads/main ]]; then
+                echo "Scheduled checkpoint is not on main" >&2
+                exit 1
+              fi
+              ;;
+            *)
+              echo "Unexpected checkpoint event" >&2
+              exit 1
+              ;;
+          esac
+          printf 'Timezone checkpoint: %s %s %s\n' "$EVENT_NAME" "$EVENT_REF" "$actual_sha"
+      - uses: ./.github/actions/setup
+      - name: Run browser-free suites in three time zones
+        env:
+          VITEST_MAX_WORKERS: 1
+        run: npm run test:timezones
