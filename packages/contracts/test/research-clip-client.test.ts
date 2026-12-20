@@ -546,6 +546,16 @@ describe("Research GET-only transport", () => {
     const rows = Array.from({ length: 50 }, (_, i) => ({ ...researchCandidate(), id: researchId(900100 + i) }));
     const player = playerResearchCandidate();
     const cursor = "pageoffset50";
+    for (const invalidFirst of [
+      { ...catalogPage([]), syncCursor: "0123" },
+      { ...catalogPage([]), syncCursor: "-1" },
+      { ...catalogPage([]), syncCursor: undefined },
+      catalogPage([], cursor),
+    ]) {
+      const api = client(fakeService(() => Response.json(invalidFirst)).request);
+      await expect(api.clips(PROJECT)).rejects.toThrow();
+      await expect(api.countCandidates(PROJECT)).rejects.toThrow();
+    }
     for (const late of [
       { ...catalogPage([player]), projectId: researchId(900001) },
       catalogPage([{ ...player, projectId: researchId(900002) }]),
