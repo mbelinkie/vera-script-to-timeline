@@ -511,6 +511,7 @@ export class CollaborationHub {
   /** Stop new socket admissions synchronously before draining HTTP work. */
   beginDrain(): void {
     this.closing = true;
+    this.service.beginDrain();
     if (this.timer) clearInterval(this.timer);
     for (const pending of this.pendingLeaseReleases.values()) pending.wake?.();
     for (const project of [...this.projects.values()]) {

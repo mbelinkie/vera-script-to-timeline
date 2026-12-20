@@ -96,6 +96,9 @@ export interface CollaborationOptions {
    */
   materializeDelayMs?: number;
   maxUpdateBytes?: number;
+  /** Required for shared background work; the startup lease covers final drain. */
+  materializerAdmission?: () => Promise<{ release(): Promise<void> }>;
+  onMaterializerUncertain?: () => void;
 }
 
 interface Room {
@@ -171,12 +174,15 @@ export class ProjectCollaborationService {
   private readonly delay: number;
   private readonly maxUpdateBytes: number;
   private closing = false;
+  private readonly background = new Set<Promise<void>>();
+  private readonly materializing = new Set<string>();
+  private uncertainMaterialization = false;
 
   constructor(
     private readonly pool: SqlPool,
     private readonly auth: ProjectAuthorizationService,
     private readonly documents: ProjectDocumentService,
-    options: CollaborationOptions = {},
+    private readonly options: CollaborationOptions = {},
   ) {
     this.delay = options.materializeDelayMs ?? 0;
     this.maxUpdateBytes = options.maxUpdateBytes ?? 1024 * 1024;
@@ -255,14 +261,68 @@ export class ProjectCollaborationService {
   }
 
   private schedule(projectId: string): void {
-    if (this.closing || this.timers.has(projectId)) return;
+    if (this.closing || this.timers.has(projectId) || this.materializing.has(projectId)) return;
     const timer = setTimeout(() => {
       this.timers.delete(projectId);
-      // A failed write-back is tried again; the project stays marked as waiting.
-      void this.flush(projectId).catch(() => { this.schedule(projectId); });
+      if (!this.sharedCatalog) {
+        // QA retains its restart-recovery path.
+        void this.flush(projectId).catch(() => { this.schedule(projectId); });
+        return;
+      }
+      this.materializing.add(projectId);
+      const work = this.runSharedMaterializer(projectId).finally(() => {
+        this.background.delete(work);
+        this.materializing.delete(projectId);
+        if (this.waiting.has(projectId)) this.schedule(projectId);
+      });
+      this.background.add(work);
+      void work.catch(() => undefined);
     }, Math.max(this.delay, 50));
     if (typeof timer === "object") timer.unref();
     this.timers.set(projectId, timer);
+  }
+
+  private async runSharedMaterializer(projectId: string): Promise<void> {
+    if (this.closing) return;
+    if (!this.options.materializerAdmission) {
+      this.markMaterializerUncertain();
+      return;
+    }
+    // A refused acquisition starts no DB work. An ambiguous gate write leaves
+    // its own durable marker/mutex and cannot be mistaken for a drained gate.
+    const lease = await this.options.materializerAdmission().catch(() => undefined);
+    if (!lease) return;
+    try {
+      // A lease acquired before CLOSED is allowed to finish accepted work.
+      const status = await this.flush(projectId);
+      if (!status || status.materialization !== "current") throw new Error("Shared materialization incomplete");
+      await this.verifyMaterialized(status);
+      await lease.release();
+    } catch (error) {
+      // Never release an uncertain write or a failed readback as successful.
+      this.markMaterializerUncertain();
+      throw error;
+    }
+  }
+
+  private markMaterializerUncertain(): void {
+    this.uncertainMaterialization = true;
+    this.beginDrain();
+    this.options.onMaterializerUncertain?.();
+  }
+
+  private async verifyMaterialized(status: LiveStatus): Promise<void> {
+    const db = await this.pool.connect();
+    try {
+      const result = await db.query<{ proven: boolean }>(
+        "SELECT EXISTS (SELECT 1 FROM stt_live_heads h JOIN stt_document_heads d USING(project_id)" +
+        " LEFT JOIN stt_idea_heads i USING(project_id) WHERE h.project_id=$1" +
+        " AND h.materialized_sequence >= $2 AND d.revision >= $3 AND COALESCE(i.revision,0) >= $4" +
+        " AND EXISTS (SELECT 1 FROM stt_document_revisions r WHERE r.project_id=h.project_id AND r.revision=$3)" +
+        " AND ($4=0 OR EXISTS (SELECT 1 FROM stt_idea_revisions r WHERE r.project_id=h.project_id AND r.revision=$4))) AS proven",
+        [status.projectId, status.liveSequence, status.documentRevision, status.ideasRevision]);
+      if (result.rows[0]?.proven !== true) throw new Error("Shared materialization readback incomplete");
+    } finally { db.release?.(); }
   }
 
   // ---- storage steps (all inside one caller transaction) ---------------------
@@ -840,25 +900,38 @@ export class ProjectCollaborationService {
 
   /** Stop timers. QA keeps its restart-recovery path; shared maintenance must
    * positively prove every non-archived durable head was materialized. */
-  async close(strict = false): Promise<void> {
+  beginDrain(): void {
     this.closing = true;
+    // Shared final drain reads durable pending heads under the startup lease.
+    if (this.sharedCatalog) {
+      for (const timer of this.timers.values()) clearTimeout(timer);
+      this.timers.clear();
+    }
+  }
+
+  async close(strict = false): Promise<void> {
+    this.beginDrain();
     const pending = [...this.timers.keys()];
     for (const timer of this.timers.values()) clearTimeout(timer);
     this.timers.clear();
     try {
       if (strict) {
+        while (this.background.size) await Promise.allSettled([...this.background]);
         await Promise.allSettled([...this.chains.values()]);
+        if (this.uncertainMaterialization) throw new Error("Shared background materialization incomplete");
         const readPending = async () => {
           const db = await this.pool.connect();
           try {
             return (await db.query<{ project_id: string }>(
-              "SELECT h.project_id FROM stt_live_heads h WHERE h.materialization <> 'current'" +
+              "SELECT h.project_id FROM stt_live_heads h WHERE (h.materialization <> 'current' OR h.materialized_sequence <> h.live_sequence)" +
               (this.auth.sharedCatalog ? " AND NOT EXISTS (SELECT 1 FROM vera_archived_projects a WHERE a.project_id=h.project_id)" : ""),
             )).rows;
           } finally { db.release?.(); }
         };
         for (const { project_id } of await readPending()) {
-          await this.flush(project_id);
+          const status = await this.flush(project_id);
+          if (!status || status.materialization !== "current") throw new Error("Shared maintenance materialization incomplete");
+          await this.verifyMaterialized(status);
         }
         if ((await readPending()).length) throw new Error("Shared maintenance materialization incomplete");
       } else {

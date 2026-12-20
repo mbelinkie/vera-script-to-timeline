@@ -283,6 +283,10 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     // needs the saved script to be current.
     const collaboration = new ProjectCollaborationService(pool, auth, documents, {
       materializeDelayMs: infrastructure.collaborationMaterializeDelayMs ?? 2_000,
+      ...(gate && admission && drain && {
+        materializerAdmission: () => gate.admit(admission.identity, "authoring", "materializer"),
+        onMaterializerUncertain: () => drain.stopAccepting(),
+      }),
     });
     const live = hub = new CollaborationHub(collaboration);
     if (!shared) await collaboration.recover();

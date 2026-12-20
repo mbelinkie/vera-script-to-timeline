@@ -35,7 +35,7 @@ it("keeps shared socket admission through disconnected setup, write-session rele
   const flushed = vi.fn(() => flushing.promise);
   const hub = new CollaborationHub({
     sharedCatalog: true, open: opened, closeWriteSession: released, flush: flushed,
-    close: () => Promise.resolve(),
+    beginDrain: () => undefined, close: () => Promise.resolve(),
   } as unknown as ProjectCollaborationService, { revalidateIntervalMs: 0 });
   const server = createServer();
   server.listen(0, "127.0.0.1");
@@ -97,7 +97,7 @@ it("refuses strict hub drain when a disconnected shared write session cannot be 
   const hub = new CollaborationHub({
     sharedCatalog: true, open: () => Promise.resolve(session),
     closeWriteSession: () => Promise.reject(new Error("uncertain write session release")),
-    subscribe: () => () => undefined, flush: () => Promise.resolve(status), close: () => Promise.resolve(),
+    subscribe: () => () => undefined, flush: () => Promise.resolve(status), beginDrain: () => undefined, close: () => Promise.resolve(),
   } as unknown as ProjectCollaborationService, { revalidateIntervalMs: 0 });
   const connection = await hub.connect(projectId, principal, { send: () => undefined, close: () => undefined });
   hub.beginDrain();
