@@ -7,6 +7,7 @@ import { captureNarratedCard, captureWordlessCard, captureMoveRow, captureLibrar
 import { captureRowRange, rowActionFor, staleRangeMessage } from "../../packages/project-service-host/browser/next/z57-row-range.js";
 import { captureSavedPlacement } from "../../packages/project-service-host/browser/stash-actions.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
+import { captureGap } from "../../packages/project-service-host/browser/next/z20-gap-model.js";
 import { subscribePresentation, paintPresentationControls } from "../../packages/project-service-host/browser/next/youtube-footage-entry.js";
 
 const projectId = "11111111-2222-4333-8444-555555555555";
@@ -1825,4 +1826,301 @@ test("edits.action forwards guarded intent and publishes only a saved receipt", 
   assert.equal(w.read().save, "saved");
   assert.deepEqual(mounted, [w.read().document]);
   assert.deepEqual(fake.calls.map(call => call.method), ["POST", "PUT"]);
+});
+
+const gapClip = (id, version = 1) => ({ id, version, type: "visual_only",
+  payload: { kind: "visual", pictureKind: "clip", audioPolicy: "mute" } });
+const gapDestination = { sectionId: null, afterRowId: "a", beforeRowId: "b" };
+function gapWriter({ mutate, refuse, beforePost, beforePut, initial, onChange, saveReceipt } = {}) {
+  const document = initial ?? { projectId, id: "doc-gap", schemaVersion: "script-document/v2",
+    rowEditRevision: 17, activeDraft: { blocks: [gapClip("a", 2), gapClip("b", 3)], supportingItems: [] } };
+  let saved = structuredClone(document), revision = 4, count = 0;
+  const calls = [];
+  const w = createScriptWriter({ projectId, head: { document, revision, digest: placementDigest(revision) },
+    headers: { "X-VERA-Session": "gap-proof" }, newId: () => quoteUuid(200 + ++count),
+    scheduleRetry: () => 1, cancelRetry: () => {}, onChange,
+    request: async (path, init) => {
+      const body = JSON.parse(init.body);
+      calls.push({ path, method: init.method, body });
+      if (init.method === "PUT") {
+        const failed = await beforePut?.(body);
+        if (failed) return { ok: false, status: 503 };
+        assert.equal(body.expectedRevision, revision);
+        saved = structuredClone(body.document);
+        revision++;
+        const receipt = { revision, digest: placementDigest(revision) };
+        return { ok: true, json: async () => saveReceipt?.(receipt) ?? receipt };
+      }
+      assert.equal(path, "/authoring/command");
+      const { command, document: prior } = body;
+      await beforePost?.(command);
+      if (refuse?.(command)) return { ok: true, json: async () => ({ ok: false,
+        diagnostics: [{ message: "Trusted evidence unavailable." }] }) };
+      const next = structuredClone(prior);
+      next.rowEditRevision = (prior.rowEditRevision ?? 0) + 1;
+      const blocks = next.activeDraft.blocks;
+      if (command.kind === "create_row") {
+        assert.equal(Object.hasOwn(body, "expectedRowEditRevision"), false);
+        const index = blocks.findIndex(row => row.id === command.destination.beforeRowId);
+        blocks.splice(index, 0, command.row);
+        for (const intent of next.rowTransitions ?? []) {
+          if (intent.fromRowId === command.destination.afterRowId && intent.toRowId === command.destination.beforeRowId)
+            intent.state = "needs_review";
+        }
+      } else if (command.kind === "fixture_change") {
+        command.change === "version" ? blocks[0].version++ : blocks.splice(1, 0, gapClip("x"));
+      } else {
+        assert.deepEqual(prior, saved, "transition must use acknowledged head");
+        assert.equal(body.expectedRowEditRevision, prior.rowEditRevision ?? 0);
+        assert.equal(command.expectedFromVersion, blocks.find(row => row.id === command.fromRowId).version);
+        assert.equal(command.expectedToVersion, blocks.find(row => row.id === command.toRowId).version);
+        if (command.kind === "add_row_transition") {
+          (next.rowTransitions ??= []).push({ id: command.transitionId, fromRowId: command.fromRowId,
+            toRowId: command.toRowId, state: "active", effect: "Cross Dissolve",
+            settings: { durationFrames: 8, alignment: "center" } });
+        } else {
+          assert.equal(command.kind, "remove_row_transition");
+          next.rowTransitions = next.rowTransitions.filter(intent => intent.id !== command.transitionId);
+          if (!next.rowTransitions.length) delete next.rowTransitions;
+        }
+      }
+      mutate?.(next, command);
+      return { ok: true, json: async () => ({ ok: true, document: next }) };
+    },
+  });
+  return { w, calls, document, target: () => captureGap(w.read().document, gapDestination) };
+}
+
+test("exact Add row inserts one blank narration, saves once, and restores directional Undo/Redo focus", async () => {
+  const { w, calls, document, target } = gapWriter();
+  const result = await w.gapAction(target(), "create_row");
+  assert.equal(result.ok, true);
+  const [post, put] = calls;
+  const { command } = post.body;
+  assert.equal(command.kind, "create_row");
+  assert.deepEqual(command.destination, gapDestination);
+  assert.equal(command.row.text, "");
+  assert.equal(command.row.type, "narration");
+  assert.deepEqual(command.row.tokens, []);
+  assert.deepEqual(result.focus, { rowId: command.row.id, offset: 0 });
+  assert.equal(put.method, "PUT");
+  assert.equal(put.body.expectedRevision, 4);
+  assert.deepEqual(put.body.document.activeDraft.blocks.map(row => row.id), ["a", command.row.id, "b"]);
+  assert.deepEqual(w.read().undo, [{ label: "Add row" }]);
+  assert.equal(w.read().save, "saved");
+  const undone = await w.undoAction(result.undoToken);
+  await w.settled();
+  assert.match(undone.focus.selector, /data-z20-gap-from="a".*data-z20-gap-to="b".*add-row/);
+  assert.deepEqual(w.read().document, document);
+  const redone = await w.redo();
+  await w.settled();
+  assert.deepEqual(redone.focus, result.focus);
+  assert.deepEqual(w.read().document, put.body.document);
+  assert.equal(calls.filter(call => call.method === "POST").length, 1);
+  assert.equal(calls.filter(call => call.method === "PUT").length, 3);
+});
+
+test("Add/Remove transition use exact current versions and row revision, save host settings, Undo and Redo", async () => {
+  const { w, calls, document, target } = gapWriter();
+  const result = await w.gapAction(target(), "add_row_transition");
+  assert.equal(result.ok, true);
+  const command = calls[0].body.command;
+  assert.deepEqual(calls[0].body, { document, expectedRowEditRevision: 17, command: {
+    kind: "add_row_transition", transitionId: quoteUuid(201), fromRowId: "a",
+    expectedFromVersion: 2, toRowId: "b", expectedToVersion: 3 } });
+  assert.match(result.focus.selector, /remove-transition/);
+  const added = w.read().document;
+  assert.equal(added.rowTransitions[0].settings.durationFrames, 8);
+  assert.equal(calls.length, 2);
+  assert.equal(w.read().undo.length, 1);
+  const removed = await w.gapAction(target(), "remove_row_transition");
+  assert.equal(removed.ok, true);
+  assert.deepEqual(calls[2].body, { document: added, expectedRowEditRevision: 18,
+    command: { ...command, kind: "remove_row_transition" } });
+  assert.equal(w.read().document.rowTransitions, undefined);
+  assert.match(removed.focus.selector, /add-transition/);
+  assert.deepEqual(w.read().undo, [{ label: "Add transition" }, { label: "Remove transition" }]);
+  const undo = await w.undoAction(removed.undoToken);
+  await w.settled();
+  assert.deepEqual(w.read().document, added);
+  assert.deepEqual(undo.focus, result.focus);
+  const redo = await w.redo();
+  await w.settled();
+  assert.deepEqual(redo.focus, removed.focus);
+  assert.equal(w.read().document.rowTransitions, undefined);
+  assert.equal(calls.filter(call => call.method === "POST").length, 2);
+});
+
+test("queued transition waits for the previous PUT and uses fresh versions without retargeting", async () => {
+  let release, entered;
+  const hold = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  const { w, calls, target } = gapWriter({ beforePut: async body => {
+    if (body.expectedRevision === 4) { entered(); await hold; }
+  } });
+  const capture = target();
+  const change = w.action({ kind: "fixture_change", change: "version" }, "Fixture edit");
+  const transition = w.gapAction(capture, "add_row_transition");
+  await started;
+  try {
+    assert.equal(calls.length, 2);
+    assert.equal(w.read().save, "saving");
+  } finally { release(); }
+  assert.equal((await change).ok, true);
+  assert.equal((await transition).ok, true);
+  assert.equal(calls[2].body.expectedRowEditRevision, 18);
+  assert.equal(calls[2].body.command.expectedFromVersion, 3);
+  assert.equal(calls[2].body.command.expectedToVersion, 3);
+  assert.equal(calls[3].body.expectedRevision, 5);
+});
+
+test("stale pair, expired ownership, restore and sorting refuse without sending divider commands", async () => {
+  for (const kind of ["create_row", "add_row_transition"]) {
+    const { w, calls, target } = gapWriter();
+    const capture = target();
+    const change = w.action({ kind: "fixture_change", change: "insert" }, "Fixture edit");
+    const result = w.gapAction(capture, kind);
+    await change;
+    assert.equal((await result).ok, false);
+    assert.equal(calls.length, 2);
+    assert.equal(w.read().undo.length, 1);
+  }
+  const { w, calls, target } = gapWriter();
+  assert.equal((await w.gapAction(target(), "create_row", { current: () => false })).ok, false);
+  const basis = { projectId, documentId: w.read().document.id, revision: w.read().revision, digest: w.read().digest };
+  const token = {};
+  assert.equal(w.beginRestore(basis, token), true);
+  assert.equal((await w.gapAction(target(), "create_row")).ok, false);
+  assert.equal(w.releaseRestore(token), true);
+  const lease = w.acquireSorting(w.read());
+  assert.ok(lease);
+  assert.equal((await w.gapAction(target(), "add_row_transition")).ok, false);
+  lease.release();
+  assert.equal(calls.length, 0);
+});
+
+test("duplicate click and ownership lost during preparation cannot save or create history", async () => {
+  let release, entered, current = true;
+  const hold = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  const { w, calls, target } = gapWriter({ beforePost: async () => { entered(); await hold; } });
+  const first = w.gapAction(target(), "add_row_transition", { current: () => current });
+  await started;
+  try {
+    assert.equal((await w.gapAction(target(), "add_row_transition")).ok, false);
+    assert.equal(w.beginRestore({ projectId, documentId: w.read().document.id, revision: w.read().revision,
+      digest: w.read().digest }, {}), false);
+    assert.equal(w.acquireSorting(w.read()), null);
+    current = false;
+  } finally { release(); }
+  assert.equal((await first).ok, false);
+  assert.equal(calls.length, 1);
+  assert.equal(w.read().undo.length, 0);
+});
+
+test("host refusal and corrupt divider receipts never PUT or create history", async () => {
+  for (const [kind, options] of [
+    ["add_row_transition", { refuse: () => true }],
+    ["add_row_transition", { mutate: next => next.rowEditRevision++ }],
+    ["add_row_transition", { mutate: next => next.id = "foreign" }],
+    ["add_row_transition", { mutate: next => next.rowTransitions[0].toRowId = "x" }],
+    ["add_row_transition", { mutate: next => next.rowTransitions[0].settings.durationFrames = 24 }],
+    ["add_row_transition", { mutate: next => next.activeDraft.blocks.reverse() }],
+    ["create_row", { mutate: next => next.activeDraft.blocks.reverse() }],
+    ["create_row", { mutate: next => next.activeDraft.blocks[1].text = "not blank" }],
+    ["create_row", { mutate: next => next.activeDraft.supportingItems.push({ id: "unexpected" }) }],
+  ]) {
+    const { w, calls, document, target } = gapWriter(options);
+    const result = await w.gapAction(target(), kind);
+    assert.equal(result.ok, false);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(w.read().document, document);
+    assert.equal(w.read().undo.length, 0);
+    assert.ok(w.read().message);
+  }
+});
+
+test("Add row preserves host-reviewed transition and exact section-local insertion", async () => {
+  const { w, target, document } = gapWriter();
+  assert.equal((await w.gapAction(target(), "add_row_transition")).ok, true);
+  const saved = w.read().document;
+  assert.equal((await w.gapAction(target(), "create_row")).ok, true);
+  assert.deepEqual(w.read().document.rowTransitions, [{ ...saved.rowTransitions[0], state: "needs_review" }]);
+  await w.undo();
+  await w.settled();
+  assert.deepEqual(w.read().document, saved);
+  const initial = { ...document, activeDraft: { ...document.activeDraft,
+    blocks: [gapClip("a"), { id: "section", type: "section" }, gapClip("b")] } };
+  const section = gapWriter({ initial });
+  const destination = { sectionId: "section", afterRowId: null, beforeRowId: "b" };
+  const result = await section.w.gapAction(captureGap(initial, destination), "create_row");
+  assert.equal(result.ok, true);
+  assert.deepEqual(section.calls[0].body.command.destination, destination);
+  assert.deepEqual(section.w.read().document.activeDraft.blocks.map(row => row.id),
+    ["a", "section", result.focus.rowId, "b"]);
+});
+
+test("a wrong saved revision or digest cannot produce a success receipt", async () => {
+  for (const saveReceipt of [receipt => ({ ...receipt, revision: receipt.revision + 1 }),
+    receipt => ({ ...receipt, digest: "not-a-saved-digest" })]) {
+    const { w, target, calls } = gapWriter({ saveReceipt });
+    const result = await w.gapAction(target(), "add_row_transition");
+    assert.equal(result.ok, false);
+    assert.equal(result.committed, true);
+    assert.equal(w.read().save, "conflict");
+    assert.equal(w.read().writable, false);
+    assert.equal((await w.gapAction(target(), "remove_row_transition")).ok, false);
+    assert.equal(calls.length, 2);
+  }
+});
+
+test("failed prior save refuses transition; failed divider PUT retains one immutable mutation for retry", async () => {
+  const blocked = gapWriter({ beforePut: () => true });
+  await blocked.w.action({ kind: "fixture_change", change: "version" }, "Fixture edit");
+  assert.equal((await blocked.w.gapAction(blocked.target(), "add_row_transition")).ok, false);
+  assert.equal(blocked.calls.length, 2);
+  let fail = true;
+  const { w, calls, target } = gapWriter({ beforePut: () => { const result = fail; fail = false; return result; } });
+  const result = await w.gapAction(target(), "add_row_transition");
+  assert.equal(result.ok, false);
+  assert.equal(result.committed, true);
+  assert.equal(w.read().save, "failed");
+  assert.equal(w.read().undo.length, 1);
+  await w.retry();
+  await w.settled();
+  assert.equal(w.read().save, "saved");
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[1].body, calls[2].body);
+});
+
+test("controller publishes saved receipt and focus, refuses IME, discards obsolete writer", async () => {
+  const focused = [], receipts = [], mounts = [];
+  const edits = createEdits({ document: { querySelector: selector => ({ focus: () => focused.push(selector) }) },
+    status: {}, remount: async (model, restore) => { mounts.push(model); await restore(); } });
+  const { w, calls, target } = gapWriter();
+  edits.attach(w);
+  edits.subscribeReceipt(receipt => receipts.push(receipt));
+  edits.composition(true);
+  assert.equal((await edits.gapAction(target(), "add_row_transition")).ok, false);
+  assert.equal(calls.length, 0);
+  assert.equal(receipts.at(-1).kind, "refusal");
+  edits.composition(false);
+  const result = await edits.gapAction(target(), "add_row_transition");
+  assert.equal(result.ok, true);
+  assert.deepEqual(focused, [result.focus.selector]);
+  assert.deepEqual(receipts.at(-1), { kind: "action", message: "Transition added.", undoToken: result.undoToken });
+  assert.equal(mounts.length, 1);
+  let release, entered;
+  const hold = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { entered = resolve; });
+  const old = gapWriter({ beforePost: async () => { entered(); await hold; } });
+  edits.attach(old.w);
+  const pending = edits.gapAction(old.target(), "add_row_transition");
+  await started;
+  edits.attach(w);
+  release();
+  assert.equal((await pending).ok, false);
+  assert.equal(old.calls.length, 1);
+  assert.equal(mounts.length, 1);
+  assert.equal(receipts.length, 2);
 });

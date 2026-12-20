@@ -216,14 +216,16 @@ export function createEdits({ document, status, remount }) {
     }
   };
   const activeRow = () => editableProse(document.activeElement)?.getAttribute("data-prose");
-  const redraw = (focus, focusOptions) => {
+  const redraw = (focus, focusOptions, owner = writer) => {
     pendingBlur = null;
     blurHolds.clear();
     restoreTyping = undefined;
     redraws++;
     remounting = remounting.catch(() => undefined).then(async () => {
+      if (writer !== owner) return;
       const handoff = writing;
       await handoff?.composition?.promise;
+      if (writer !== owner) return;
       // Keep a real input target alive while the script DOM is absent.
       if (handoff && !handoff.cancelled && handoff.owner === writer && document.createElement &&
           (document.activeElement === handoff.source || document.activeElement === handoff.target)) {
@@ -236,8 +238,9 @@ export function createEdits({ document, status, remount }) {
       }
       if (handoff && !handoff.sink && document.activeElement !== handoff.source &&
           document.activeElement !== handoff.target) handoff.cancelled = true;
-      await remount(writer.read().document, async () => {
+      await remount(owner.read().document, async () => {
         await handoff?.composition?.promise;
+        if (writer !== owner) return;
         if (handoff && (handoff.cancelled || handoff.owner !== writer || !writer.read().writable ||
             handoff.sink && document.activeElement !== handoff.sink)) return;
         if (focus?.rowId !== undefined) {
@@ -247,7 +250,8 @@ export function createEdits({ document, status, remount }) {
             prose.focus(focusOptions); placeCaret(prose, focus.offset); return;
           }
         }
-        if (focus?.selector) document.querySelector(focus.selector)?.focus(focusOptions);
+        if (focus?.selector) (document.querySelector(focus.selector) ??
+          (focus.fallbackSelector && document.querySelector(focus.fallbackSelector)))?.focus?.(focusOptions);
       });
       handoff?.sink?.remove();
       if (handoff) handoff.sink = null;
@@ -280,7 +284,7 @@ export function createEdits({ document, status, remount }) {
   };
   const edits = {
     onTypingUndo(restore) { restoreTyping = restore; },
-    attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; receiptSequence += 1; if (footage) footage.trimReceipt = null; writer = next; notify(); },
+    attach(next) { if (writing) { writing.cancelled = true; writing.composition?.resolve(); } writing = null; pendingBlur = null; blurHolds.clear(); receiptSequence += 1; if (footage) footage.trimReceipt = null; writer = next; notify(); },
     hasRetainedInput: () => !!retainedInput || !!writing?.inputs.length,
     writingTarget(target) {
       return writing && (target === writing.sink ||
@@ -478,6 +482,28 @@ export function createEdits({ document, status, remount }) {
       if (result.ok || result.committed) await redraw(result.focus);
       await actionReceipt(owner, sequence, result, target?.kind === "selected_words" ? "Quote attached." : "Quote inserted.");
       return result;
+    },
+    /** #1853: mount-owned exact divider actions; blur must not remount the
+     * old rows before the queued command has a chance to resolve. */
+    async gapAction(capture, kind, options = {}) {
+      const owner = writer, sequence = ++receiptSequence;
+      const current = () => writer === owner && (options.current?.() ?? true);
+      if (!edits.writable || composing || writing || !current()) {
+        const message = "Finish editing the current script before using this divider.";
+        publish({ kind: "refusal", message });
+        return { ok: false, message };
+      }
+      const release = edits.holdBlurRefresh();
+      try {
+        const result = await owner.gapAction(capture, kind, { current });
+        if (writer !== owner) return result;
+        if ((result.ok || result.committed) && current()) await redraw(result.focus, undefined, owner);
+        if (writer === owner) await actionReceipt(owner, sequence, result,
+          kind === "create_row" ? "Row added." : kind === "add_row_transition" ? "Transition added." : "Transition removed.");
+        return result;
+      } finally {
+        if (writer === owner) await release();
+      }
     },
     /** DF-57: one verified saved placement, with separate Undo and Redo focus. */
     async placement(intent, label, { undoFocus = null, after = null } = {}) {
