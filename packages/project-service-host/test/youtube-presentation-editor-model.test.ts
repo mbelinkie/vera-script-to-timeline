@@ -676,6 +676,31 @@ describe("mounted presentation parent controller", () => {
     expect(commit).toHaveBeenCalledTimes(3);
   });
 
+  it("reports the exact trim transition status without changing its authored duration or type", () => {
+    const initial = state();
+    const [a, b] = initial.frames;
+    const selection = { kind: "transition" as const, from: a!.id, to: b!.id };
+    const snapshots = [[60, 96, "inactive"], [0, 60, "inactive"], [0, 96, "active"]] as const;
+    let duration: number | undefined;
+    for (const [startFrame, endFrame, status] of snapshots) {
+      const sourceEvidence: PresentationEvidence = { ...evidence, timing: {
+        status: "word", sourceTrackRole: "english_only",
+        sourceBasis: presentationTimeBase(wordEvidence, offset, { startFrame, durationFrames: endFrame - startFrame }),
+      } };
+      const { controller, projection, commit } = editableSetup(sourceEvidence, initial, { startFrame, endFrame });
+      controller.timelineCallbacks.onSelect(selection);
+      const snapshot = controller.snapshot();
+      expect(snapshot.selection).toEqual(selection);
+      expect(snapshot.transition).toMatchObject({ status, effective: "ease", canMove: true });
+      expect(trimSnapshot(projection)?.find(item => item.kind === "transition")?.status).toBe(status);
+      expect(snapshot.transition!.duration).toBeGreaterThan(0);
+      duration ??= snapshot.transition!.duration;
+      expect(snapshot.transition!.duration).toBe(duration);
+      expect(projection.saved!.frames).toEqual(initial.frames);
+      expect(commit).not.toHaveBeenCalled();
+    }
+  });
+
   it("rejoins actual neighbors using the earlier outgoing and retains source ranks", async () => {
     const { controller, projection, commit } = editableSetup();
     const a = projection.saved!.frames[0]!, b = projection.saved!.frames[1]!;

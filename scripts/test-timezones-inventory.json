@@ -350,6 +350,7 @@
     "scripts/df-lift/z10-row1-tips.test.mjs",
     "scripts/df-lift/z10-save-status.test.mjs",
     "scripts/df-lift/z11-gate.test.mjs",
+    "scripts/df-lift/z11-hidden-count-startup.browser.test.mjs",
     "scripts/df-lift/z11-library-counts.test.mjs",
     "scripts/df-lift/z11-row2.test.mjs",
     "scripts/df-lift/z11-row2-seed-check.test.mjs",

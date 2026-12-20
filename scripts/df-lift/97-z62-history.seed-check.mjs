@@ -28,7 +28,9 @@ const expectedBar = actorId => {
   return ["rgb(196, 155, 80)", "rgb(169, 139, 208)", "rgb(111, 155, 209)"][(hash >>> 0) % 3];
 };
 const summary = row => typeof row.changeSummary === "string" && row.changeSummary.trim() &&
-  row.changeSummary.length <= 160 && !/[\p{Cc}\p{Cf}]/u.test(row.changeSummary) ? row.changeSummary.trim() : "Saved revision";
+  row.changeSummary.length <= 160 &&
+  !/[\p{Cc}\p{Cf}]/u.test(row.changeSummary.replace(/\p{RGI_Emoji_ZWJ_Sequence}/gv, ""))
+  ? row.changeSummary.trim() : "Saved revision";
 
 // Independent oracle from the real HTTP response, never the product reader or
 // renderer. Reject partial/malformed receipts without inventing sample records.
@@ -476,6 +478,46 @@ async function exerciseHistory({ next, page, origin, frame, viewport, evidence }
   } finally { await editor.close(); }
 }
 
+// Persist the exact audit reproduction through the real host, then open a
+// fresh History view. The expected literal is independent of the receipt oracle.
+async function exerciseJoinedSummary({ next, page, origin, frame, viewport }) {
+  const initial = disposableHistoryDocument();
+  const projectPath = "/authoring/projects/" + initial.projectId;
+  const text = "Meet the family 👨‍👩‍👧‍👦 today";
+  const expected = "Edited “" + text + "”";
+  const setText = (row, value) => {
+    row.text = value;
+    row.tokens = Array.from(value.matchAll(/\S+/gu), match => ({
+      id: randomUUID(), value: match[0], startOffset: match.index, endOffset: match.index + match[0].length,
+    }));
+  };
+  setText(initial.activeDraft.blocks[1], text);
+  await fixtureRequest(page, "/authoring/projects", "POST", {
+    projectId: initial.projectId, title: initial.title, clientRequestId: randomUUID(), document: initial,
+  });
+  const before = await fixtureRequest(page, projectPath + "/document");
+  const draft = structuredClone(before.document);
+  setText(draft.activeDraft.blocks[1], text.replace("today", "tomorrow"));
+  draft.activeDraft.blocks[1].version++;
+  await fixtureRequest(page, projectPath + "/document", "PUT", {
+    expectedRevision: before.revision, clientMutationId: randomUUID(), document: draft,
+  });
+  const saved = await fixtureRequest(page, projectPath + "/document");
+  assert.equal(saved.revision, before.revision + 1);
+  const listed = await fixtureRequest(page, projectPath + "/history?limit=20");
+  assert.equal(listed.revisions[0].revision, saved.revision);
+  assert.equal(listed.revisions[0].digest, saved.digest);
+  assert.equal(listed.revisions[0].changeSummary, expected);
+  const editor = await next.context().newPage();
+  try {
+    await editor.setViewportSize(VIEWPORTS[viewport]);
+    await editor.goto(origin + "/next/?project=" + initial.projectId + "&float=history");
+    await ready(editor, frame, saved);
+    await editor.locator(selector + ' [data-z62-revision="' + saved.revision + '"]')
+      .getByText(expected, { exact: true }).waitFor();
+  } finally { await editor.close(); }
+}
+
 // Populate a disposable project through the actual authoring API; exercise
 // only the real mounted controls for continuation, without intercepting reads.
 async function exerciseOlderHistory({ next, page, origin, frame, viewport }) {
@@ -653,6 +695,7 @@ export default {
         assert.ok(!region.app.unreachable, "real saved history is reachable");
         assert.ok(expected.rows.length, "populated Harbor Lights has saved revisions");
         await exerciseHistory(ctx);
+        await exerciseJoinedSummary(ctx);
         await exerciseOlderHistory(ctx);
       }
       verified = true;
