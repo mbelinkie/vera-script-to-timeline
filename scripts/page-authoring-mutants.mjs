@@ -88,6 +88,15 @@ function run(pkg, file, name) {
   if (!named || result.signal || result.error) throw new Error("No terminal named test: " + name);
   return { code: result.status, named };
 }
+function isAssertionKill(id, message) {
+  if (id === "over-strict-acquire" || id === "over-strict-preview") {
+    // The positive tests must reach .resolves and reject specifically because
+    // restoring the old post-await CAS rejects an unrelated saved edit.
+    return /^Error: promise rejected "ProjectDocumentError: version_conflict[^\n]*" instead of resolving\n/.test(message) &&
+      /\bat _Assertion\.__VITEST_RESOLVES__\b/.test(message);
+  }
+  return /AssertionError|promise resolved .*instead of rejecting|expected .* to (?:be|equal|match)/is.test(message);
+}
 let failed = false;
 try {
   for (const [id, pkg, src, from, to, file, name, testPkg = pkg] of rows) {
@@ -99,8 +108,7 @@ try {
     try {
       writeFileSync(path, original.replace(from, () => to));
       const mutated = run(testPkg, file, name);
-      const assertion = mutated.named.failureMessages?.some(message =>
-        /AssertionError|promise resolved .*instead of rejecting|expected .* to (?:be|equal|match)/is.test(message));
+      const assertion = mutated.named.failureMessages?.some(message => isAssertionKill(id, message));
       const killed = mutated.code !== 0 && mutated.named.status === "failed" && assertion;
       console.log(id, killed ? "KILLED" : "NOT KILLED", mutated.named.failureMessages ?? []);
       if (!killed) failed = true;
