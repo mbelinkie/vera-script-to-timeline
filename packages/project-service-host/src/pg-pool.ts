@@ -30,10 +30,15 @@ function createPgPool(
         try {
           // Never consult the login default, public, or an attacker-chosen schema.
           await client.query("SET search_path TO pg_catalog, stt_authoring, pg_temp");
-          const result = await client.query("SELECT current_database() AS db, current_user AS role, session_user AS login");
-          const row = result.rows[0] as { db: string; role: string; login: string } | undefined;
-          if (!row || row.db !== config.databaseName || row.role !== config.databaseUser ||
-              row.login !== config.databaseUser) throw new Error("shared database connection refused");
+          const result = await client.query<{ db: string; role: string; login: string; oid: string; systemIdentifier: string }>(
+            `SELECT d.datname::text AS db, current_user::text AS role, session_user::text AS login,
+               d.oid::text AS oid, c.system_identifier::text AS "systemIdentifier"
+             FROM pg_catalog.pg_database d CROSS JOIN pg_catalog.pg_control_system() c
+             WHERE d.datname=pg_catalog.current_database()`);
+          const row = result.rows[0];
+          if (result.rows.length !== 1 || !row || row.db !== config.databaseName || row.role !== config.databaseUser ||
+              row.login !== config.databaseUser || row.oid !== config.databaseOid ||
+              row.systemIdentifier !== config.systemIdentifier) throw new Error("shared database connection refused");
         } catch (error) { client.release(true); throw error; }
       }
       return {

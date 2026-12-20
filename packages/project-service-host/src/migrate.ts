@@ -220,7 +220,9 @@ async function verifySharedReceipts(db: SqlClient): Promise<readonly QaMigration
 export async function assertSharedDatabaseTarget(db: SqlClient, config: SharedCatalogConfig): Promise<void> {
   const { rows: identities } = await db.query<{ safe: boolean }>(
     "SELECT (current_database()=$1 AND current_user='vera_authoring_runtime' " +
-    "AND session_user=current_user AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole " +
+    "AND session_user=current_user AND (SELECT oid::text FROM pg_catalog.pg_database WHERE datname=current_database())=$2 " +
+    "AND (SELECT system_identifier::text FROM pg_catalog.pg_control_system())=$3 " +
+    "AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole " +
     "OR r.rolreplication OR r.rolbypassrls OR r.rolinherit) AND r.rolcanlogin " +
     "AND NOT EXISTS (SELECT 1 FROM pg_auth_members WHERE member=r.oid) " +
     "AND NOT EXISTS (SELECT 1 FROM pg_database WHERE datname=current_database() AND datdba=r.oid) " +
@@ -230,7 +232,7 @@ export async function assertSharedDatabaseTarget(db: SqlClient, config: SharedCa
     "AND NOT has_schema_privilege('public','CREATE') AND NOT has_schema_privilege('stt_authoring','CREATE') " +
     "AND (SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname='public')='vera_catalog_owner' " +
     "AND (SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname='stt_authoring')='vera_authoring_owner') AS safe " +
-    "FROM pg_roles r WHERE r.rolname=current_user", [config.databaseName],
+    "FROM pg_roles r WHERE r.rolname=current_user", [config.databaseName, config.databaseOid, config.systemIdentifier],
   );
   if (config.deploymentMode !== "shared-catalog" || config.databaseUser !== "vera_authoring_runtime" ||
       identities.length !== 1 || identities[0]?.safe !== true) throw new SharedDatabaseRefusal();

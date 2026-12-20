@@ -43,13 +43,14 @@ it("requires explicit shared database and trusted identity configuration", async
     VERA_STT_SHARED_PORT: "38429", VERA_STT_SOURCE_SHA: sha,
     VERA_STT_SHARED_DATABASE_URL: "postgresql://vera_authoring_runtime:synthetic@127.0.0.1/catalog_synthetic",
   };
-  expect(parseSharedCatalogConfig(env, sha, "catalog_synthetic")).toMatchObject({ databaseUser: "vera_authoring_runtime" });
+  const database = { databaseName: "catalog_synthetic", databaseOid: "16384", systemIdentifier: "7654321098765432100" };
+  expect(parseSharedCatalogConfig(env, sha, database)).toMatchObject({ databaseUser: "vera_authoring_runtime" });
   for (const override of [
     { VERA_STT_MODE: "development-qa" }, { VERA_STT_QA_IDENTITY_FILE: "/tmp/qa" },
     { VERA_STT_SHARED_DATABASE_URL: env.VERA_STT_SHARED_DATABASE_URL + "?options=bad" },
     { VERA_STT_SHARED_DATABASE_URL: env.VERA_STT_SHARED_DATABASE_URL.replace("vera_authoring_runtime","root") },
-  ]) expect(() => parseSharedCatalogConfig({ ...env,...override },sha,"catalog_synthetic")).toThrow();
-  expect(() => parseSharedCatalogConfig(env,sha,"different")).toThrow();
+  ]) expect(() => parseSharedCatalogConfig({ ...env,...override },sha,database)).toThrow();
+  expect(() => parseSharedCatalogConfig(env,sha,{ ...database, databaseName: "different" })).toThrow();
   const personId = randomUUID();
   const identity = catalogIdentity({ async verifyCatalogPerson(req) {
     if (req.headers.get("authorization") !== "Bearer synthetic") throw new Error("unverified");

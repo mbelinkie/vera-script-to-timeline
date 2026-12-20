@@ -1,4 +1,5 @@
 import { isAbsolute, relative, resolve } from "node:path";
+import type { SharedDatabaseIdentity } from "./shared-admission-fence.js";
 
 /** Local, never publicly reachable acceptance mode; not a hosted release. */
 export interface QaConfig {
@@ -100,6 +101,8 @@ export interface SharedCatalogConfig {
   readonly databaseUrl: string;
   readonly databaseName: string;
   readonly databaseUser: "vera_authoring_runtime";
+  readonly systemIdentifier: string;
+  readonly databaseOid: string;
 }
 
 export class SharedCatalogConfigError extends Error {
@@ -107,13 +110,16 @@ export class SharedCatalogConfigError extends Error {
   constructor() { super("invalid shared catalog configuration"); }
 }
 
-/** The database name and source SHA must come from independently verified host configuration. */
+/** The exact cluster/database identity and source SHA come from independently verified host configuration, not the URL. */
 export function parseSharedCatalogConfig(env: NodeJS.ProcessEnv, checkedOutSourceSha: string,
-  expectedDatabaseName: string): SharedCatalogConfig {
+  expectedDatabase: SharedDatabaseIdentity): SharedCatalogConfig {
+  const { databaseName: expectedDatabaseName, systemIdentifier, databaseOid } = expectedDatabase;
   const fail = () => new SharedCatalogConfigError();
   if (env.VERA_STT_MODE !== "shared-catalog" || env.VERA_STT_SHARED_HOST !== "127.0.0.1" ||
       !SHA.test(checkedOutSourceSha) || env.VERA_STT_SOURCE_SHA !== checkedOutSourceSha ||
       !PORT.test(env.VERA_STT_SHARED_PORT ?? "") ||
+      typeof systemIdentifier !== "string" || !/^[1-9][0-9]{0,19}$/u.test(systemIdentifier) || BigInt(systemIdentifier) > 18446744073709551615n ||
+      typeof databaseOid !== "string" || !/^[1-9][0-9]{0,9}$/u.test(databaseOid) || BigInt(databaseOid) > 4294967295n ||
       !SAFE_USER.test(expectedDatabaseName) || QA_DB.test(expectedDatabaseName) ||
       ["postgres", "template0", "template1"].includes(expectedDatabaseName) ||
       Object.keys(env).some(key => key.startsWith("VERA_STT_QA_") && env[key] !== undefined)) throw fail();
@@ -128,5 +134,5 @@ export function parseSharedCatalogConfig(env: NodeJS.ProcessEnv, checkedOutSourc
       url.username !== "vera_authoring_runtime" || !url.password) throw fail();
   return { deploymentMode: "shared-catalog", bindHost: "127.0.0.1", port,
     sourceSha: checkedOutSourceSha, databaseUrl: value, databaseName: expectedDatabaseName,
-    databaseUser: "vera_authoring_runtime" };
+    databaseUser: "vera_authoring_runtime", systemIdentifier, databaseOid };
 }
