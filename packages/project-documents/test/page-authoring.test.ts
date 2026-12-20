@@ -519,11 +519,13 @@ it.each(["acquire", "preview"] as const)("returns the held Page %s response afte
     expect(edit.ok, JSON.stringify(edit.diagnostics)).toBe(true);
     expect(edit.document.activeDraft.blocks[0]).toEqual(head.document.activeDraft.blocks[0]);
     expect((edit.document.activeDraft.blocks[1] as NarrationBlockV2).text).not.toBe(row.text);
-    edit.document.liveContentHash = hash("f");
+    // Acquisition also exercises a save which does not advance the collaboration stamp.
+    edit.document.liveContentHash = kind === "preview" ? hash("f") : head.document.liveContentHash;
     await save(edit.document);
     const saved = await h.service.getDocument(projectId, h.owner);
     expect(saved.revision).toBe(head.revision + 1);
     expect(saved.digest).not.toBe(head.digest);
+    expect(saved.document.liveContentHash).toBe(edit.document.liveContentHash);
     await expect(finish()).resolves.toBe(result);
     expect(capture).toHaveBeenCalledTimes(1);
     expect(capture).toHaveBeenCalledWith(h.editor, {
@@ -564,12 +566,32 @@ it.each(["membership", "write session"] as const)("refuses a held Page preview a
   });
 }, 30_000);
 
-it("refuses a stale initial Page basis without invoking the capture port", async () => {
-  await withHeldCapture("acquire", async ({ h, projectId, head, basis, pages, command, capture }) => {
-    for (const stale of [{ expectedRevision: head.revision + 1 }, { expectedDigest: hash("f") }]) {
-      await expect(pages.capture(projectId, h.editor, { ...basis, ...stale, command })).rejects.toMatchObject({ status: 409 });
-    }
+it.each(["revision", "digest"] as const)("refuses a stale initial Page %s without invoking the capture port", async field => {
+  await withHeldCapture("acquire", async ({ h, projectId, head, basis, pages, command, capture, result }) => {
+    // If a mutant admits the stale request, return immediately so the negative
+    // assertion fails rather than waiting indefinitely on the unused barrier.
+    capture.mockResolvedValue(result);
+    const stale = field === "revision" ? { expectedRevision: head.revision + 1 } : { expectedDigest: hash("f") };
+    await expect(pages.capture(projectId, h.editor, { ...basis, ...stale, command })).rejects.toMatchObject({ status: 409 });
     expect(capture).not.toHaveBeenCalled();
     expect(await h.service.getDocument(projectId, h.owner)).toEqual(head);
+  });
+}, 30_000);
+
+it.each(["view project", "document id", "document project"] as const)("refuses a held Page response with different %s identity", async field => {
+  await withHeldCapture("preview", async ({ h, projectId, head, start, finish }) => {
+    await start();
+    // The real saved-document service validates these identities. Inject a
+    // mismatched authorized-read result only at the defensive service seam.
+    const after = structuredClone(head);
+    if (field === "view project") after.projectId = randomUUID();
+    else if (field === "document id") after.document.id = randomUUID();
+    else after.document.projectId = randomUUID();
+    const read = vi.spyOn(h.service, "getEditableResearchChoiceDocument").mockResolvedValueOnce(after);
+    try {
+      await expect(finish()).rejects.toMatchObject({ status: 409 });
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(await h.service.getDocument(projectId, h.owner)).toEqual(head);
+    } finally { read.mockRestore(); }
   });
 }, 30_000);
