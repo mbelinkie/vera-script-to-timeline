@@ -20,7 +20,7 @@ async function within(promise, ms, message) {
 test("Z11 hidden count does not block saved narration editing but gates full-data readiness", { timeout: 300_000 }, async () => {
   await withSeed(async ({ page, origin, projectId, saved, readSaved }) => {
     const row = saved.document.activeDraft.blocks.find(block =>
-      block.type === "narration" && !block.plainDirection && block.text.length > 20);
+      block.type === "narration" && block.state === "active" && !block.plainDirection && block.text.length > 20);
     assert.ok(row, "generated saved narration");
     const expected = row.text + " countstartup";
     const browser = await chromium.launch({ args: LAUNCH_ARGS });
@@ -45,7 +45,10 @@ test("Z11 hidden count does not block saved narration editing but gates full-dat
             assert.equal(route.request().method(), "GET");
             // Fetch the actual authorized count response; withhold delivery to
             // the application until the saved edit has independent readback.
-            const response = await route.fetch({ timeout: 20_000 });
+            // Playwright route.fetch is not itself a browser request. Preserve the
+            // intercepted session headers and restore the browser's same-origin marker.
+            const response = await route.fetch({ timeout: 20_000,
+              headers: { ...await route.request().allHeaders(), "sec-fetch-site": "same-origin" } });
             assert.equal(response.status(), 200);
             const counts = await response.json();
             assert.deepEqual(counts, { quotes: 4, clips: 10 });
@@ -70,6 +73,7 @@ test("Z11 hidden count does not block saved narration editing but gates full-dat
           await within(observed.promise, 30_000, "authorized count response never entered barrier");
           const prose = next.locator(`[data-prose="${row.id}"]`);
           const ready = next.locator('#next-frame[data-state="ready"]');
+          const row2 = next.locator("#next-z11-row2 > [data-topline2]");
           const badge = next.locator("#next-z11-row2 [data-fpcount]");
           const library = next.locator("#next-z11-row2 [data-foot-btn]");
           await prose.waitFor({ state: "visible", timeout: 15_000 });
@@ -101,6 +105,20 @@ test("Z11 hidden count does not block saved narration editing but gates full-dat
           assert.equal(await prose.evaluate(el => document.activeElement === el), true);
           console.log("Z11 held count: saved revision " + saved.revision + " -> " + written.revision + " before release");
 
+          // A blur-driven script redraw must also finish with the count held.
+          await prose.evaluate(el => el.blur());
+          await waitForAsync(next, async revision => {
+            const { currentProject } = await import("/next/app.js");
+            return currentProject()?.head.revision === revision;
+          }, written.revision, { timeout: 15_000 });
+          await next.setViewportSize({ width: 1024, height: 768 });
+          await row2.and(next.locator('[data-df-variant="1024x768"]')).waitFor();
+          assert.equal(await badge.count(), 0);
+          assert.equal(await ready.count(), 0);
+          assert.equal(await prose.textContent(), expected);
+          await prose.focus();
+          assert.equal(requests, 1);
+
           released = true;
           release.resolve();
           await ready.waitFor({ timeout: 30_000 });
@@ -108,6 +126,9 @@ test("Z11 hidden count does not block saved narration editing but gates full-dat
           assert.match(await library.getAttribute("aria-label"), /^Library, 4 quotes and 10 clips\. /u);
           assert.equal(await prose.textContent(), expected);
           assert.equal(await prose.evaluate(el => document.activeElement === el), true, "badge must not steal narration focus");
+          await next.setViewportSize({ width: 1280, height: 800 });
+          await row2.and(next.locator('[data-df-variant="1280x800"]')).waitFor();
+          assert.equal(await badge.innerText(), "14", "resize retains the authorized badge");
           assert.deepEqual(await readSaved(), written, "badge settlement cannot save or replace the script");
           assert.equal(requests, 1);
           assert.deepEqual(catalogs, []);
@@ -118,6 +139,40 @@ test("Z11 hidden count does not block saved narration editing but gates full-dat
           await next.unroute(pattern, hold);
           const failed = results.find(result => result.status === "rejected");
           if (failed) throw failed.reason;
+        }
+        await next.close();
+        // Both denied and stale HTTP responses must settle without exposing a
+        // count, even if their payload happens to have the shape of a count.
+        for (const status of [403, 409]) {
+          const probe = await context.newPage();
+          const entered = Promise.withResolvers(), unblock = Promise.withResolvers();
+          const requests = [];
+          const refused = async route => {
+            requests.push(route.request().method());
+            entered.resolve();
+            await unblock.promise;
+            await route.fulfill({ status, json: { quotes: 7, clips: 9 } });
+          };
+          await probe.route(pattern, refused);
+          try {
+            await probe.goto(origin + "/next/?project=" + projectId + "&panel=stash", { waitUntil: "commit" });
+            await within(entered.promise, 30_000, "refused count did not enter barrier");
+            const prose = probe.locator(`[data-prose="${row.id}"]`);
+            const ready = probe.locator('#next-frame[data-state="ready"]');
+            await prose.waitFor({ state: "visible", timeout: 15_000 });
+            assert.equal(await prose.evaluate(el => el.isContentEditable), true);
+            assert.equal(await ready.count(), 0);
+            unblock.resolve();
+            await ready.waitFor({ timeout: 30_000 });
+            assert.equal(await probe.locator("#next-z11-row2 [data-fpcount]").count(), 0);
+            assert.match(await probe.locator("#next-z11-row2 [data-foot-btn]").getAttribute("aria-label"), /^Library, count unavailable\. /u);
+            assert.equal(await prose.textContent(), expected);
+            assert.deepEqual(requests, ["GET"]);
+          } finally {
+            unblock.resolve();
+            await probe.unrouteAll({ behavior: "wait" });
+            await probe.close();
+          }
         }
       } finally { await context.close(); }
     } finally { await browser.close(); }

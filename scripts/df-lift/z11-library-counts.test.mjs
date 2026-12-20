@@ -34,7 +34,7 @@ test("Z11 hidden count request is one count-only GET and holds until its respons
   let settled = false;
   reading.then(() => { settled = true; });
   await new Promise((resolve) => setImmediate(resolve));
-  assert.equal(settled, false, "the region pre-read must remain pending while the count GET is held");
+  assert.equal(settled, false, "the count read must remain pending while the count GET is held");
   release(Response.json({ quotes: 0, clips: 0 }));
   assert.deepEqual(await reading, { quotes: 0, clips: 0 });
 });
@@ -150,6 +150,7 @@ test("scope changes cancel pending and settled counts; narration and stash prese
   task.checkDocument(same);
   assert.equal(task.pending, true);
   task.checkDocument(b);
+  assert.equal(task.pending, false, "scope change settles immediately");
   await task.settled;
   task.checkDocument(a);
   held.resolve(Response.json({ quotes: 7, clips: 9 }));
@@ -168,6 +169,18 @@ test("scope changes cancel pending and settled counts; narration and stash prese
   assert.deepEqual(changes, [null]);
 });
 
+test("footage selection is independent of quote project set and invalid IDs remain distinct from no pin", () => {
+  const visual = projectId => ({ type: "visual_only", id: "clip", payload: {
+    pictureKind: "clip", researchClip: { researchProjectId: projectId, clipId: researchA, clipVersion: 1 },
+  } });
+  const quotes = [narration("first", researchA), narration("second", researchB)];
+  const a = docWith([...quotes, visual(researchA)]);
+  const b = docWith([...quotes, visual(researchB)]);
+  assert.notEqual(libraryCountScope(a), libraryCountScope(b), "footage selection changes even with identical quote project set");
+  assert.notEqual(libraryCountScope(docWith([...quotes, visual(null)])), libraryCountScope(docWith(quotes)),
+    "an invalid footprint cannot be normalized away");
+});
+
 test("cancellation settles promptly before response or during JSON, and never resurrects a badge", async () => {
   for (const duringJson of [false, true]) {
     const held = Promise.withResolvers(), parsing = Promise.withResolvers();
@@ -176,6 +189,7 @@ test("cancellation settles promptly before response or during JSON, and never re
     } : held.promise, timelineId, docWith());
     if (duringJson) await parsing.promise;
     task.cancel();
+    assert.equal(task.pending, false, "cancellation settles immediately");
     await task.settled;
     assert.equal(task.pending, false);
     assert.equal(task.counts, null);

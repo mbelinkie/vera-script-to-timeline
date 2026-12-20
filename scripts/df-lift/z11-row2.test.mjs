@@ -315,6 +315,8 @@ test("Z11 Stash and Comments start only the count task; Viewer defaults to Libra
     await task.settled;
     assert.deepEqual(task.counts, { quotes: 0, clips: 0 });
   }
+  assert.equal(startHiddenLibraryBadgeRead(makeSaved(), new URLSearchParams("panel=stash"), undefined), undefined,
+    "an invalidated authorized GET cannot be reused for a fresh hidden load");
   for (const [role, state] of [["producer", null], ["viewer", "stash"], ["viewer", null]]) {
     const task = startHiddenLibraryBadgeRead(makeSaved(role), new URLSearchParams(state ? "panel=" + state : ""),
       () => assert.fail("visible Library must keep its catalog path"));
