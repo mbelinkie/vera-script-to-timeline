@@ -2,6 +2,7 @@ import {
   buildGeometry, clampSource, edgePosition, edgeTarget, endStopTransition, layoutLane, nearestWordEdge, playbackRange, stepWord,
   timeDisplay, timeToX, validateTimelineState, wordAction, wordAt, wordSeek, xToTime,
 } from "./youtube-timeline-model.js";
+import { transitionTrimStatus } from "./youtube-trim-projection.js";
 
 const prefix = "youtube-timeline";
 const px = value => `${value}px`;
@@ -362,8 +363,11 @@ export function mountYoutubeTimeline(root, initialState, callbacks) {
         line.setAttribute("vector-effect", "non-scaling-stroke");
         svg.append(line); node.append(svg);
         node.dataset.from = pair.from; node.dataset.to = pair.to; node.dataset.type = type;
+        const status = transitionTrimStatus(from, to, state.use);
+        node.dataset.trimStatus = status;
         node.setAttribute("aria-label", "Transition " + from.label + " to " + to.label + ": " +
-          ({ ease: "Eased", linear: "Linear", cut: "Gap cut", touching: "Touching cut" })[type]);
+          ({ ease: "Eased", linear: "Linear", cut: "Gap cut", touching: "Touching cut" })[type] +
+          (status === "inactive" ? " · Inactive" : ""));
         const x = timeToX(geometry, start), width = timeToX(geometry, end) - x;
         const hitWidth = Math.max(24, width);
         node.style.left = px(Math.max(hitWidth / 2, Math.min(geometry.width - hitWidth / 2, x + width / 2)));
