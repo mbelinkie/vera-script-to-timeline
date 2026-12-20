@@ -1,0 +1,288 @@
+{
+  "schemaVersion": 1,
+  "areas": [
+    {
+      "id": "header-navigation",
+      "workflow": "Home, Research/Authoring, report, account, project title, presence, save state",
+      "coverage": "geometry",
+      "regions": [
+        {
+          "id": "s03.dfz-z10.header-row1.default",
+          "authority": "tl1104-shell-r3",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z10.header-row1.role-producer",
+          "authority": "tl1104-shell-r3",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z10.header-row1.role-viewer",
+          "authority": "tl1104-shell-r3",
+          "status": "pending"
+        }
+      ],
+      "outstandingIssue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1856",
+      "visualAcceptance": "outstanding"
+    },
+    {
+      "id": "header-settings",
+      "workflow": "Gear, view settings, account and report menus; verify entries and actions",
+      "coverage": "deferred",
+      "regions": [
+        {
+          "id": "s03.dfz-z10.gear-tip.default",
+          "authority": "tl1104-shell-r3",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z10.account-menu.default",
+          "authority": "tl1104-shell-r3",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z10.report-panel.empty",
+          "authority": "tl1104-shell-r3",
+          "status": "pending"
+        }
+      ],
+      "outstandingIssue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1856",
+      "visualAcceptance": "outstanding"
+    },
+    {
+      "id": "script-toolbar",
+      "workflow": "Undo, history, sorting, tabs, script controls and Build availability",
+      "coverage": "geometry",
+      "regions": [
+        {
+          "id": "s03.dfz-z11-header-row2.default",
+          "authority": "s03-r36",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z11-header-row2.role-viewer",
+          "authority": "s03-r36",
+          "status": "pending"
+        }
+      ],
+      "outstandingIssue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1856",
+      "visualAcceptance": "outstanding"
+    },
+    {
+      "id": "script-body",
+      "workflow": "Script sections, rows, editing, persistence, scroll, adjacent panel",
+      "coverage": "geometry",
+      "regions": [
+        {
+          "id": "s03.dfz-page-scroller.default",
+          "authority": "s03-r29",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z20-row-frame.default",
+          "authority": "s03-r29",
+          "status": "pending"
+        }
+      ],
+      "outstandingIssue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1856",
+      "visualAcceptance": "outstanding"
+    },
+    {
+      "id": "footer-build",
+      "workflow": "Footer, runtime, Build and downstream output from saved project",
+      "coverage": "geometry",
+      "regions": [
+        {
+          "id": "s03.dfz-footer.default",
+          "authority": "s03-r36",
+          "status": "locked"
+        }
+      ],
+      "outstandingIssue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1858",
+      "visualAcceptance": "outstanding"
+    },
+    {
+      "id": "sorting",
+      "workflow": "Sort rows, reorder, collapse, return to script, persistence",
+      "coverage": "geometry",
+      "regions": [
+        {
+          "id": "s03.dfz-z56-head.sorting",
+          "authority": "s03-r29",
+          "status": "locked"
+        },
+        {
+          "id": "s03.script-page.sorting",
+          "authority": "s03-r29",
+          "status": "pending"
+        }
+      ],
+      "outstandingIssue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1856",
+      "visualAcceptance": "outstanding"
+    },
+    {
+      "id": "cards-clips",
+      "workflow": "On-camera, footage, still, add/change/trim and drag actions",
+      "coverage": "deferred",
+      "regions": [
+        {
+          "id": "s03.dfz-z30-oc-wide.default",
+          "authority": "s03-r29",
+          "status": "locked"
+        },
+        {
+          "id": "s03.dfz-z32-still.default",
+          "authority": "s03-r29",
+          "status": "locked"
+        },
+        {
+          "id": "s03.dfz-z31-nrq30.default",
+          "authority": "s03-r36",
+          "status": "pending"
+        }
+      ],
+      "outstandingIssue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1856",
+      "visualAcceptance": "outstanding"
+    },
+    {
+      "id": "library",
+      "workflow": "Library quotes/footage/filter/player, empty and unavailable states",
+      "coverage": "deferred",
+      "regions": [
+        {
+          "id": "s03.dfz-z40-library.default",
+          "authority": "s03-r30",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z40-library.library-quotes",
+          "authority": "s03-r30",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z40-library.library-footage",
+          "authority": "s03-r30",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z40-filters.default",
+          "authority": "s03-r30",
+          "status": "locked"
+        }
+      ],
+      "outstandingIssue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1856",
+      "visualAcceptance": "outstanding"
+    },
+    {
+      "id": "viewer",
+      "workflow": "Viewer role refusal, playback, comments and navigation",
+      "coverage": "deferred",
+      "regions": [
+        {
+          "id": "s03.dfz-z20-row-frame.role-viewer",
+          "authority": "s03-r36",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z11-header-row2.role-viewer",
+          "authority": "s03-r36",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z55-player.expanded",
+          "authority": "s03-r30",
+          "status": "pending"
+        }
+      ],
+      "outstandingIssue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1856",
+      "visualAcceptance": "outstanding"
+    },
+    {
+      "id": "menus-dialogs",
+      "workflow": "Add visual, camera, footage, still, change type, quote placement, undo",
+      "coverage": "deferred",
+      "regions": [
+        {
+          "id": "s03.dfz-z51-menu.add-visual",
+          "authority": "s03-r36",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z51-menu.camera-actions",
+          "authority": "s03-r29",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z51-menu.footage-actions",
+          "authority": "s03-r29",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z51-menu.still-actions",
+          "authority": "s03-r29",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z51-menu.change-type",
+          "authority": "s03-r29",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z54-dialog.quote-caret",
+          "authority": "s03-r30",
+          "status": "pending"
+        },
+        {
+          "id": "s03.undo-menu.undo-menu",
+          "authority": "s03-r29",
+          "status": "pending"
+        }
+      ],
+      "outstandingIssue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1856",
+      "visualAcceptance": "outstanding"
+    },
+    {
+      "id": "range-workflow",
+      "workflow": "Source and clip ranges, persisted edits and resulting playback/build",
+      "coverage": "deferred",
+      "regions": [
+        {
+          "id": "s03.dfz-z31-nrq30.default",
+          "authority": "s03-r36",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z55-player.expanded",
+          "authority": "s03-r30",
+          "status": "pending"
+        }
+      ],
+      "outstandingIssue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1857",
+      "visualAcceptance": "outstanding"
+    },
+    {
+      "id": "responsive-and-role",
+      "workflow": "Wide, narrow/large text, Producer, Editor, Viewer, classic vs next",
+      "coverage": "deferred",
+      "regions": [
+        {
+          "id": "s03.dfz-z10.header-row1.long-title",
+          "authority": "tl1104-shell-r3",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z10.header-row1.role-viewer",
+          "authority": "tl1104-shell-r3",
+          "status": "pending"
+        },
+        {
+          "id": "s03.dfz-z31-nrq30.text-small",
+          "authority": "s03-r29",
+          "status": "pending"
+        }
+      ],
+      "outstandingIssue": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1856",
+      "visualAcceptance": "outstanding"
+    }
+  ]
+}

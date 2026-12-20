@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { withViewerSession, recordNextRequests } from "./measure-seed.mjs";
+import { captureComposition } from "./composition-coverage.mjs";
 import { VIEWPORTS } from "../visual-fidelity.mjs";
 import { setupPending, verifyPending, restorePending } from "./z56-pending-fixture.mjs";
 
@@ -189,7 +190,7 @@ export default {
     assert.equal(await sort.getAttribute("data-z11-unwired"), null);
     assert.equal(await sort.getAttribute("data-z56-sort"), "");
   },
-  async afterAllViewports({ next, url, frame, requests, frames, saved, page, origin, projectId, browser, viewer }) {
+  async afterAllViewports({ next, url, frame, requests, frames, saved, page, origin, projectId, browser, viewer, evidence }) {
     try {
       for (const [viewport, size] of Object.entries(VIEWPORTS)) {
         await next.setViewportSize(size);
@@ -199,6 +200,7 @@ export default {
         await next.waitForURL(/z56-state=sorting/u);
         await ready(next, frame);
         await assertSorting(next, viewport);
+        await captureComposition(next, "sorting", viewport, evidence);
         const initialExcerpts = await next.locator(body).locator("[data-otext]").allTextContents();
         await assertCollapse(next);
         await next.waitForLoadState("networkidle");
