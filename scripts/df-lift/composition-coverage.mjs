@@ -25,7 +25,10 @@ export function validateCoverage(manifest, regions) {
     assert.ok(issuePattern.test(area.outstandingIssue), area.id + ": accountable issue required");
     assert.ok(["geometry", "deferred"].includes(area.coverage), area.id + ": invalid coverage status");
     assert.ok(Array.isArray(area.regions) && area.regions.length, area.id + ": regions required");
+    const referenced = new Set();
     for (const ref of area.regions) {
+      assert.ok(!referenced.has(ref.id), area.id + ": duplicate region " + ref.id);
+      referenced.add(ref.id);
       const region = map.get(ref.id);
       assert.ok(region, area.id + ": missing region " + ref.id);
       assert.equal(region.authority, ref.authority, ref.id + ": authority changed");
@@ -123,7 +126,7 @@ export async function measureComposition(page, mode) {
       return { x, y, width, height };
     };
     const one = selector => document.querySelector(selector);
-    const controls = selector => [...one(selector).querySelectorAll("button, a[href], input, select")]
+    const controls = selector => [...one(selector).querySelectorAll("button, a, input, select, [role=button], [role=link]")]
       .filter(element => element.getClientRects().length && getComputedStyle(element).visibility !== "hidden")
       .map(element => ({ name: element.getAttribute("aria-label") || element.textContent.trim() || element.tagName, rect: rect(element) }));
     return {
@@ -134,7 +137,7 @@ export async function measureComposition(page, mode) {
       sortToolbar: rect(one("#next-sort-toolbar")),
       footer: rect(one(mode === "script" ? "#next-footer" : "#next-sort-status")),
       scroller: rect(one("#next-page-scroller")), side: rect(one("#next-side-panel")),
-      unwired: [...document.querySelectorAll("[data-next-unwired], [data-z11-unwired], [data-z56-unwired]")]
+      unwired: [...document.querySelectorAll("[data-next-unwired], [data-z11-unwired], [data-z56-unwired], [data-z40-unwired], [aria-disabled=true]")]
         .filter(element => element.getClientRects().length).map(element => element.getAttribute("aria-label") || element.textContent.trim() || element.tagName),
       controls: { top: controls("[data-topline1]"), toolbar: controls("[data-topline2]") },
     };

@@ -17,6 +17,7 @@ test("coverage cannot disappear, change authority, lose a lock, or silently appr
     [m => m.areas[0].coverage = "deferred", /geometry coverage removed/],
     [m => m.areas[0].regions[0].authority = "other", /authority changed/],
     [m => m.areas[0].regions[0].id = "no-region", /missing region/],
+    [m => m.areas[0].regions.push(m.areas[0].regions[0]), /duplicate region/],
     [m => m.areas[0].visualAcceptance = "passed", /no automatic visual approval/],
   ];
   for (const [mutate, error] of checks) {
