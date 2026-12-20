@@ -276,7 +276,7 @@ test("approved #1108 revisions register every state and preserve legacy overview
     assert.equal(design.source.root, "docs/prototypes/issue-1108/" + folder + "/export");
     assert.equal(design.source.files[entry].sha256, hash);
     const source = await readFile(path.join(REPOSITORY_ROOT, design.source.root, "../SOURCE.md"), "utf8");
-    const approved = Object.fromEntries([...source.matchAll(/^([a-f0-9]{64})  (.+)$/gm)].map((m) => [m[2], m[1]]));
+    const approved = Object.fromEntries([...source.matchAll(/^([a-f0-9]{64}) {2}(.+)$/gm)].map((m) => [m[2], m[1]]));
     assert.ok(Object.keys(approved).length > 10);
     assert.deepEqual(Object.fromEntries(Object.entries(design.source.files).map(([name, lock]) => [name, lock.sha256])), approved);
     const oldDesign = references.designs.find((d) => d.id === legacy);
