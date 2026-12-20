@@ -1,0 +1,111 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { PNG } from "pngjs";
+import { assertMountedClipBreaker, isFixtureBuildRead, makeSyntheticDisplay } from "./clip-breaker-fidelity-state.mjs";
+import { captureRegionApp, compareCaptures } from "./visual-fidelity-capture.mjs";
+import { loadFidelityInputs, validateRegionMap } from "./visual-fidelity.mjs";
+import { matchingBuild, advanceOffer, stageDisplay } from "../packages/project-service-host/browser/clip-breaker-model.js";
+
+const projectId = "11111111-1111-4111-8111-111111111111";
+const expected = { projectId, revision: 0, digest: "fixture-digest" };
+const saved = { document: { projectId }, revision: 0, digest: expected.digest };
+
+test("display fixture binds both running and verified observations to the exact saved receipt and one GET", () => {
+  const running = makeSyntheticDisplay(expected, saved);
+  assert.equal(matchingBuild(running, expected), true);
+  for (const wrong of [
+    { ...saved, document: { projectId: "22222222-2222-4222-8222-222222222222" } },
+    { ...saved, revision: 1 }, { ...saved, digest: "wrong" }, { ...saved, digest: "" },
+  ]) assert.throws(() => makeSyntheticDisplay(expected, wrong), /wrong saved project receipt/);
+  assert.equal(matchingBuild(running, { ...expected, revision: 1 }), false);
+  assert.equal(matchingBuild(running, { ...expected, digest: "wrong" }), false);
+  const first = advanceOffer(undefined, running, expected, 0);
+  assert.equal(advanceOffer(first, running, expected, 2999).offered, false);
+  assert.equal(advanceOffer(first, running, expected, 3000).offered, true);
+  assert.equal(advanceOffer(first, { ...running, leaseEpoch: 2 }, expected, 3000).offered, false);
+  assert.equal(stageDisplay(running).percent, 28);
+  const ready = makeSyntheticDisplay(expected, saved, true);
+  assert.equal(ready.jobId, running.jobId);
+  assert.equal(ready.leaseEpoch, running.leaseEpoch);
+  assert.equal(matchingBuild(ready, expected), true);
+  assert.equal(stageDisplay(ready).percent, 100);
+  const origin = "http://127.0.0.1:12345";
+  const url = origin + "/authoring/projects/" + projectId + "/builds/latest-display";
+  const req = (method, target) => ({ method: () => method, url: () => target });
+  assert.equal(isFixtureBuildRead(req("GET", url), origin, projectId), true);
+  for (const wrong of [req("POST", url), req("GET", url + "?extra=1"),
+    req("GET", url.replace("12345", "12346")), req("GET", url.replace(projectId, "22222222-2222-4222-8222-222222222222"))]) {
+    assert.equal(isFixtureBuildRead(wrong, origin, projectId), false);
+  }
+});
+
+const playing = { expectedProjectId: projectId, projectId, authoring: true, offer: false,
+  open: true, dialog: true, ready: false, offerProgress: "28", label: "Level 1 · Passage 1",
+  rows: 6, inert: false, progress: "28", heading: "", actionEnabled: true };
+const verified = { ...playing, ready: true, heading: "Timeline ready", inert: true, progress: "100" };
+const offer = { ...playing, open: false, dialog: false, offer: true };
+
+test("wrong mounted states cannot be reported as a measured capture", async () => {
+  assertMountedClipBreaker("clip-breaker-offer", offer);
+  assertMountedClipBreaker("clip-breaker-long", playing);
+  assertMountedClipBreaker("clip-breaker-short", { ...playing, label: "Level 1 · Repeating script" });
+  assertMountedClipBreaker("clip-breaker-empty", { ...playing, label: "Level 1 · Warm-up", rows: 3 });
+  assertMountedClipBreaker("clip-breaker-ready", verified);
+  for (const [state, mounted] of [
+    ["clip-breaker-offer", { ...offer, offer: false }],
+    ["clip-breaker-offer", { ...offer, open: true }],
+    ["clip-breaker-long", { ...playing, projectId: "wrong" }],
+    ["clip-breaker-long", { ...playing, open: false }],
+    ["clip-breaker-long", { ...playing, dialog: false }],
+    ["clip-breaker-short", playing],
+    ["clip-breaker-empty", { ...playing, label: "Warm-up" }],
+    ["clip-breaker-long", verified],
+    ["clip-breaker-ready", playing],
+    ["clip-breaker-ready", { ...verified, inert: false }],
+    ["clip-breaker-ready", { ...verified, progress: "28" }],
+    ["clip-breaker-ready", { ...verified, actionEnabled: false }],
+  ]) {
+    const result = await captureRegionApp({ app: { state } }, () => {
+      assertMountedClipBreaker(state, mounted);
+      return { measured: true };
+    });
+    assert.equal(result.measured, false, state);
+    assert.match(result.reason, /Clip Breaker fixture/);
+  }
+});
+
+test("all five narrow pending regions have exact recipes and both viewports", async () => {
+  const { references, regions, states } = await loadFidelityInputs();
+  const narrow = regions.regions.filter(r => r.authority === "clip-breaker-r2" && r.kind === "region");
+  assert.equal(narrow.length, 5);
+  const cases = {
+    offer: ["main", ".clip-breaker-offer"],
+    long: ["play-long-script", "#clip-breaker[open]"],
+    short: ["play-short-script", "#clip-breaker[open]"],
+    empty: ["play-empty-script", "#clip-breaker[open]"],
+    ready: ["timeline-ready", "#clip-breaker[open] .cb-ready-card"],
+  };
+  for (const [recipe, [state, selector]] of Object.entries(cases)) {
+    const region = narrow.find(r => r.app.state === "clip-breaker-" + recipe);
+    assert.ok(region, recipe);
+    assert.equal(region.state, "clip-breaker.r2." + state);
+    assert.equal(region.app.selector, selector);
+    assert.equal(region.status, "pending");
+    assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
+    assert.match(region.design.selector, /^\[data-cb-frame="main"\]/);
+    assert.throws(() => validateRegionMap({ schemaVersion: 1, regions: [{ ...region, authority: "s03-r36" }] }, references, states), /scope of authority/);
+  }
+});
+
+test("a genuine one-pixel change in a pending capture is not identical", () => {
+  const png = new PNG({ width: 2, height: 2 });
+  png.data.fill(255);
+  const changed = new PNG({ width: 2, height: 2 });
+  png.data.copy(changed.data);
+  changed.data[0] = 0;
+  const capture = image => ({ base: { png: image, stable: true, structure: { elements: [] } }, routes: [] });
+  const result = compareCaptures(capture(png), capture(changed));
+  assert.equal(result.pass, false);
+  assert.equal(result.pixels.pixelIdentical, false);
+  assert.equal(result.pixels.changedPixels, 1);
+});

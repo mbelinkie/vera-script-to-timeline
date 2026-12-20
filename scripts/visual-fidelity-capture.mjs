@@ -19,6 +19,7 @@ import { PNG } from "pngjs";
 import { assertReceipt, createFixtureSelector, recordNextRequests } from "./df-lift/measure-seed.mjs";
 import assert from "node:assert/strict";
 import { selectText } from "./df-lift/select-text.mjs";
+import { isClipBreakerState, openClipBreakerState } from "./clip-breaker-fidelity-state.mjs";
 import { revealWhole } from "./df-lift/measure-region.mjs";
 
 import {
@@ -130,9 +131,10 @@ function repositoryUrl(baseUrl, file) {
 }
 
 /** Start the real app; resolves once it prints its origin and launch code. */
-async function startAppHost() {
+async function startAppHost({ clipBreaker = false } = {}) {
   const child = spawn(process.execPath, ["--import", "tsx", APP_HOST], {
     cwd: REPOSITORY_ROOT,
+    env: { ...process.env, VERA_FIDELITY_CLIP_BREAKER: clipBreaker ? "1" : "0" },
     stdio: ["pipe", "pipe", "pipe"],
   });
   const stderr = [];
@@ -603,12 +605,12 @@ async function openApp(browser, appStorage, app, region, viewportName, plan) {
   watchPage(page, log);
   const selectedTraffic = app.selected ? recordNextRequests(page, app.origin) : null;
   try {
-    await openAppState(page, app, region, viewport, viewportName, plan);
+    const clipBreaker = await openAppState(page, app, region, viewport, viewportName, plan);
+    return { context, page, log, selected: app.selected, selectedTraffic, clipBreaker };
   } catch (error) {
     await context.close().catch(() => undefined);
     throw error;
   }
-  return { context, page, log, selected: app.selected, selectedTraffic };
 }
 
 // #1384, #1394: /next/ waits for the visible Library's chained Research reads or, on
@@ -619,7 +621,10 @@ export const NEXT_READY_TIMEOUT_MS = 120_000;
 async function openAppState(page, app, region, viewport, viewportName, plan) {
   await page.setViewportSize({ width: viewport.width, height: viewport.height });
   await installClock(page);
-  if (region.app.state === "new-project") {
+  let clipBreaker;
+  if (isClipBreakerState(region.app.state)) {
+    clipBreaker = await openClipBreakerState(page, app, region.app.state);
+  } else if (region.app.state === "new-project") {
     await page.goto(app.origin, { waitUntil: "load" });
     await page.locator("#new-project-title").fill(region.app.title);
     await page.locator("#new-project-form button[type=submit]").click();
@@ -640,6 +645,8 @@ async function openAppState(page, app, region, viewport, viewportName, plan) {
     throw new Error(`region ${region.id}: unknown app state ${region.app.state}`);
   }
   for (const step of region.app.setup ?? []) await runStep(page, step, "app", viewportName);
+  await clipBreaker?.verify();
+  return clipBreaker;
 }
 
 /**
@@ -1016,7 +1023,8 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
     if (!font.interAvailable) failures.push("the bundled Inter font is not installed for this browser (see design/fidelity/README.md)");
     const hosts = appHostsForWork(work, skipApp);
     if (verification.pass && hosts.classic) {
-      app = await startAppHost();
+      app = await startAppHost({ clipBreaker: work.some(({ groups }) => groups.some(group =>
+        group.regions.some(region => isClipBreakerState(region.app?.state)))) });
       appStorage = await enrollAppStorage(browser, app);
     }
     if (verification.pass && hosts.next) {
@@ -1200,6 +1208,7 @@ export async function runGate({ evidencePath, onlyRegions, onlyStates, onlyViewp
           const { needsViewer, assertReceipt } = await import("./df-lift/measure-seed.mjs");
           if (needsViewer(region)) await assertReceipt(opened.page, regionApp.projectId, regionApp.saved);
           appCapture = await captureSide(opened.page, region, "app", viewportName);
+          await opened.clipBreaker?.verify();
           if (opened.selected) {
             await assertReceipt(opened.page, opened.selected.projectId, opened.selected.saved);
             assert.ok(opened.selectedTraffic.requests.every(req => req.method === "GET" && new URL(req.url).origin === regionApp.origin),
