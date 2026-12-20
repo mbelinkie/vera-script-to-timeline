@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { claimOverlay, releaseOverlay } from "../../packages/project-service-host/browser/next/z64-overlays.js";
 import { createScriptWriter } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
-import { menuPlacement, rowMenuItems, stashCommand, stashReturnLabel } from "../../packages/project-service-host/browser/next/z57-stash-actions.js";
+import { menuPlacement, rowMenuItems, stashCommand, stashReturnLabel, mountRowMenu } from "../../packages/project-service-host/browser/next/z57-stash-actions.js";
 
 const projectId = "11111111-2222-4333-8444-555555555555";
 const onCamera = { id: "seq", version: 1, slots: [{ id: "slot", kind: "content", payload: { kind: "on_camera" } }] };
@@ -17,8 +18,8 @@ test("r36 cmRMVals: an ordinary row offers Stash, audio, Delete row and Select r
     ["delete", "Delete row", "Asks first."],
     ["range", "Select range", "This row starts the range; the next row you choose in this section ends it."],
   ]);
-  // Only Stash is wired in this ticket; the rest say "Not available yet".
-  assert.deepEqual(items.map(item => item.wired), [true, false, false, false]);
+  // Only audio remains unwired.
+  assert.deepEqual(items.map(item => item.wired), [true, false, true, true]);
 });
 
 test("a row with no words names audio from the row's start, and an empty row deletes without asking", () => {
@@ -259,7 +260,7 @@ test("plain direction and visual-only row still use the ordinary action order an
     const items = rowMenuItems(value);
     assert.deepEqual(items.map(item => item.key), ["stash", "music", "delete", "range"]);
     assert.equal(items[1].label, "Add audio starting at this row’s start");
-    assert.equal(items[2].sub, value.type === "visual_only" ? "Asks first." : "Empty row. Undo stays available.");
+    assert.equal(items[2].sub, "Asks first.");
   }
 });
 
@@ -561,5 +562,210 @@ test("cancelled, outside, resized, nonwritable and different-controller presses 
   assert.equal(f.menu(), null);
   f.press(); f.mount({ ...f.edits });
   assert.equal(f.menu(), null);
+  f.dispose();
+});
+
+function draftMenuFixture() {
+  const document = fakeDOM(), host = node(document, "main"), root = node(document, "div");
+  host.append(root);
+  host.getBoundingClientRect = () => ({ top: 0, left: 0 });
+  host.clientWidth = 900; host.scrollTop = 0;
+  const model = { ...doc(row("a", "[pause]"), row("b", "Two"), row("c", "Three"),
+    { id: "section", type: "section", title: "Other" }, row("d", "Four")), id: "draft" };
+  const buttons = {}, bands = {};
+  for (const id of ["a", "b", "c", "d"]) {
+    const band = bands[id] = node(document, "div", { "data-rowband": id });
+    const button = buttons[id] = node(document, "button", { "data-rowmenu": id, "aria-label": "Actions " + id, "aria-haspopup": "menu" });
+    button.getBoundingClientRect = () => ({ bottom: 100, right: 800 });
+    band.append(button); root.append(band);
+  }
+  const calls = [], prompts = [], subscribers = new Set();
+  let accept = true, resolve, resize;
+  document.defaultView.confirm = message => { prompts.push(message); return accept; };
+  const edits = { writable: true, state: () => ({ document: model }),
+    subscribe(fn) { subscribers.add(fn); return () => subscribers.delete(fn); },
+    action(...args) { calls.push(args); return new Promise(done => { resolve = done; }); } };
+  const mount = () => mountRowMenu({ root, scroller: () => host, edits,
+    viewport: () => "1280x800", onResize: fn => { resize = fn; } });
+  let dispose = mount();
+  const menu = () => host.querySelector("[data-cmt-rm]");
+  const toolbar = () => root.querySelector("[data-z57-range]");
+  const click = target => root.fire("click", { target });
+  const open = id => click(buttons[id]);
+  const pick = key => { const m = menu(); m.fire("click", { target: m.querySelector('[data-cmt-rm-item="' + key + '"]') }); };
+  return { document, root, host, model, edits, buttons, bands, calls, prompts, menu, toolbar, click, open, pick,
+    answer: value => { accept = value; },
+    finish: async ok => { resolve({ ok }); await new Promise(done => setImmediate(done)); },
+    start: id => { open(id); pick("range"); },
+    key: (key, target = document.activeElement, extra = {}) => document.fire("keydown", { key, target, ...extra }),
+    action: key => toolbar().querySelector('[data-z57-range-action="' + key + '"]'),
+    selected: () => root.querySelectorAll("[data-z57-range-selected]").map(el => el.getAttribute("data-rowband")),
+    changed: () => { for (const fn of subscribers) fn(); },
+    resize: () => resize(), dispose: () => dispose(),
+    remount: () => { dispose(); dispose = mount(); } };
+}
+
+test("Draft menu routes music to no write, blank delete to guarded delete, and Stash to its original command", async () => {
+  const f = draftMenuFixture();
+  f.open("a"); f.pick("music");
+  assert.ok(f.menu()); assert.equal(f.calls.length, 0);
+  f.pick("delete");
+  assert.equal(f.prompts.length, 0);
+  assert.deepEqual(f.calls[0][0], { kind: "delete_rows", rowIds: ["a"] });
+  assert.deepEqual(f.calls[0][2].rowIntent.rowIds, ["a"]);
+  assert.deepEqual(f.calls[0][2].undoFocus, { selector: "#rm-a" });
+  assert.deepEqual(f.calls[0][2].after, { selector: "#next-z11-row2 [data-undo]" });
+  f.open("b"); assert.equal(f.menu(), null, "in-flight action prevents another dispatch");
+  await f.finish(false);
+  assert.equal(f.document.activeElement, f.buttons.a);
+  f.open("b"); f.pick("stash");
+  assert.equal(f.calls[1][0].kind, "stash_rows");
+  assert.deepEqual(f.calls[1][0].rowIds, ["b"]);
+  assert.equal(f.calls[1][2].rowIntent, undefined);
+  await f.finish(true);
+  f.dispose();
+});
+
+test("populated Delete asks first, cancellation makes no write, and permission or identity loss refuses", async () => {
+  const f = draftMenuFixture();
+  f.answer(false); f.open("b"); f.pick("delete");
+  assert.deepEqual(f.prompts, ["Delete this row?"]);
+  assert.equal(f.calls.length, 0); assert.equal(f.document.activeElement, f.buttons.b);
+  f.answer(true); f.open("b");
+  f.edits.writable = false; f.pick("delete"); assert.equal(f.calls.length, 0);
+  f.dispose();
+  const g = draftMenuFixture();
+  g.open("b"); g.model.id = "different"; g.pick("delete");
+  assert.equal(g.calls.length, 0); g.dispose();
+  const h = draftMenuFixture();
+  h.open("b"); h.document.defaultView.confirm = () => { h.model.activeDraft.blocks[1].text = "changed"; return true; };
+  h.pick("delete"); assert.equal(h.calls.length, 0); h.dispose();
+  const i = draftMenuFixture();
+  i.open("b"); i.pick("delete");
+  assert.deepEqual(i.calls[0][0], { kind: "delete_rows", rowIds: ["b"] });
+  assert.deepEqual(i.prompts, ["Delete this row?"]);
+  await i.finish(true); i.dispose();
+});
+
+test("range refuses crossing, confirms inclusive backwards order, and dispatches one exact Delete group", async () => {
+  const f = draftMenuFixture();
+  f.start("c");
+  assert.deepEqual(f.selected(), ["c"]);
+  assert.equal(f.action("delete").disabled, true);
+  f.action("delete").fire("click"); assert.equal(f.calls.length, 0);
+  f.click(f.bands.d);
+  assert.match(f.toolbar().textContent, /one section/);
+  assert.equal(f.action("stash-group").disabled, true);
+  assert.deepEqual(f.selected(), ["c"]); assert.equal(f.calls.length, 0);
+  f.click(f.bands.a);
+  assert.deepEqual(f.selected(), ["a", "b", "c"]);
+  assert.match(f.toolbar().textContent, /3 rows selected/);
+  assert.equal(f.document.activeElement, f.action("delete"));
+  f.answer(false); f.action("delete").fire("click");
+  assert.equal(f.calls.length, 0); assert.equal(f.document.activeElement, f.buttons.c);
+  f.answer(true); f.start("c"); f.click(f.bands.a);
+  const old = f.action("delete");
+  old.fire("click"); old.fire("click");
+  assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.calls[0][0], { kind: "delete_rows", rowIds: ["a", "b", "c"] });
+  assert.deepEqual(f.calls[0][2].rowIntent.rowIds, ["a", "b", "c"]);
+  assert.deepEqual(f.prompts, ["Delete 3 selected rows?", "Delete 3 selected rows?"]);
+  await f.finish(false); assert.equal(f.document.activeElement, f.buttons.c);
+  f.dispose();
+});
+
+test("keyboard previews without writing; Enter confirms; Stash group uses its own command", async () => {
+  const f = draftMenuFixture();
+  f.start("a");
+  assert.equal(f.document.activeElement, f.buttons.a);
+  assert.equal(f.key("ArrowDown").prevented, true);
+  assert.deepEqual(f.selected(), ["a", "b"]);
+  assert.equal(f.action("stash-group").disabled, true);
+  assert.equal(f.key("Enter").prevented, true);
+  assert.equal(f.action("stash-group").disabled, false);
+  f.action("stash-group").fire("click");
+  const [command, label, options] = f.calls[0];
+  assert.equal(command.kind, "stash_group_rows");
+  assert.deepEqual(command.rowIds, ["a", "b"]);
+  assert.ok(command.bundleId && command.groupId && command.bundleId !== command.groupId);
+  assert.deepEqual([command.sectionId, command.parentRowId, command.afterRowId], [null, null, null]);
+  assert.equal(label, "Stash group");
+  assert.deepEqual(options.rowIntent.rowIds, ["a", "b"]);
+  assert.equal(f.prompts.length, 0);
+  await f.finish(true); f.dispose();
+});
+
+test("range cancels with Escape, outside, resize, overlay replacement, disposal, and stale basis", () => {
+  const f = draftMenuFixture();
+  f.start("a");
+  const old = f.action("delete");
+  assert.equal(f.key("Escape").prevented, true);
+  assert.equal(f.toolbar(), null);
+  assert.equal(f.document.activeElement, f.buttons.a);
+  assert.equal(f.buttons.a.getAttribute("aria-label"), "Actions a");
+  assert.equal(f.buttons.a.getAttribute("aria-haspopup"), "menu");
+  f.start("b"); f.click(f.bands.c);
+  old.fire("click"); assert.equal(f.calls.length, 0, "detached controls cannot dispatch a new range");
+  f.document.fire("pointerdown", { target: f.host });
+  assert.equal(f.toolbar(), null);
+  f.start("a"); f.resize(); assert.equal(f.toolbar(), null);
+  f.start("a");
+  assert.equal(f.buttons.a.hasAttribute("aria-haspopup"), false);
+  const other = () => {};
+  claimOverlay(f.document, other); assert.equal(f.toolbar(), null);
+  releaseOverlay(f.document, other);
+  f.start("a"); f.click(f.bands.b);
+  f.model.activeDraft.blocks[1].text = "changed"; f.changed();
+  assert.match(f.toolbar().textContent, /changed/);
+  assert.equal(f.action("delete").disabled, true);
+  f.action("delete").fire("click"); assert.equal(f.calls.length, 0);
+  f.action("cancel").fire("click");
+  f.start("a"); f.edits.writable = false; f.changed(); assert.equal(f.toolbar(), null);
+  f.edits.writable = true; f.start("a"); f.remount();
+  assert.equal(f.toolbar(), null); assert.deepEqual(f.selected(), []);
+  f.start("a"); f.dispose(); assert.equal(f.toolbar(), null);
+  assert.equal(f.key("ArrowDown", f.buttons.a).prevented, undefined);
+});
+
+test("a single blank range confirms endpoint, offers only Delete row, and does not prompt", async () => {
+  const f = draftMenuFixture();
+  f.start("a"); f.key("Enter");
+  assert.equal(f.action("delete").textContent, "Delete row");
+  assert.equal(f.action("stash-group").disabled, true);
+  f.action("delete").fire("click");
+  assert.equal(f.prompts.length, 0);
+  assert.deepEqual(f.calls[0][0], { kind: "delete_rows", rowIds: ["a"] });
+  await f.finish(true); f.dispose();
+});
+
+test("Draft menu carries an open logical row across typing redraw but not across project identity", () => {
+  const f = draftMenuFixture();
+  let held = 0;
+  f.edits.holdBlurRefresh = () => { held++; return () => { held--; }; };
+  f.document.fire("pointerdown", { target: f.buttons.b, button: 0, pointerId: 1 });
+  assert.equal(held, 1);
+  f.document.fire("pointerup", { target: f.buttons.b, pointerId: 1 });
+  f.open("b");
+  assert.equal(held, 0); assert.ok(f.menu());
+  f.remount(); assert.ok(f.menu());
+  f.model.id = "new-project"; f.remount(); assert.equal(f.menu(), null);
+  f.dispose();
+});
+
+test("range does not intercept typing, IME or global Undo, and late refusal cannot focus a disposed mount", async () => {
+  const f = draftMenuFixture();
+  f.start("b");
+  assert.equal(f.key("z", f.buttons.b, { ctrlKey: true }).prevented, undefined);
+  assert.equal(f.key("ArrowDown", f.buttons.b, { isComposing: true }).prevented, undefined);
+  const prose = node(f.document, "div", { contenteditable: "true" });
+  f.bands.b.append(prose);
+  prose.focus();
+  assert.equal(f.toolbar(), null);
+  assert.equal(f.key("ArrowDown", prose).prevented, undefined);
+  f.open("a"); f.pick("delete");
+  f.remount();
+  f.buttons.c.focus();
+  await f.finish(false);
+  assert.equal(f.document.activeElement, f.buttons.c);
   f.dispose();
 });
