@@ -121,4 +121,15 @@ test("#1857 Harbor Lights s01: still, unresolved footage cutaway, return, two fu
     Object.assign(broken.primaryVisualSequence.slots[1].payload, patch);
     assert.deepEqual(bracketEndpoints(broken), []);
   }
+  for (const breakStructure of [
+    slots => { slots[2].parentSlotId = randomUUID(); },
+    slots => { slots[2].inpoint = null; },
+    slots => { slots[1].boundaryBefore.anchor.tokenId = randomUUID(); },
+    slots => { slots[1].payload.payloadId = slots[0].payload.payloadId; },
+    slots => { slots[1].relation.parentSlotId = slots[3].id; },
+  ]) {
+    const broken = structuredClone(row);
+    breakStructure(broken.primaryVisualSequence.slots);
+    assert.deepEqual(bracketEndpoints(broken), []);
+  }
 });
