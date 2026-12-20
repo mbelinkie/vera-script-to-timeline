@@ -7,17 +7,28 @@ import { waitForAsync } from "./wait-async.mjs";
 import { execFileSync } from "node:child_process";
 import { REPOSITORY_ROOT } from "../visual-fidelity.mjs";
 
-function canonical(saved) {
+function canonical(saved, unresolvedRowId = null) {
   return JSON.parse(execFileSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
     import { readFileSync } from "node:fs";
     import { projectPrimarySequenceV2 } from "@vera/contracts/authoring-v2";
-    const result = projectPrimarySequenceV2(JSON.parse(readFileSync(0, "utf8")));
-    console.log(JSON.stringify(result.rows.flatMap(row => row.renderable ? row.brackets.flatMap(b => {
+    const { document, unresolvedRowId } = JSON.parse(readFileSync(0, "utf8"));
+    const result = projectPrimarySequenceV2(document);
+    // A valid saved word range is visible even when its source cannot Build.
+    // Only the exact synthetic row may have this media-readiness diagnostic.
+    if (unresolvedRowId) {
+      const row = result.rows.find(row => row.blockId === unresolvedRowId);
+      if (!row || row.renderable || !row.diagnostics.length ||
+          row.diagnostics.some(d => d.code !== "RESEARCH_MEDIA_UNRESOLVED") ||
+          row.tokens.some(t => t.hostState === "unresolved")) {
+        throw new Error("Unexpected unresolved row projection: " + JSON.stringify(row?.diagnostics));
+      }
+    }
+    console.log(JSON.stringify(result.rows.flatMap(row => row.renderable || row.blockId === unresolvedRowId ? row.brackets.flatMap(b => {
       const ordinal = row.slots.find(slot => slot.slotId === b.slotId).humanOrdinal;
       return [{row:row.blockId, slot:b.slotId, token:b.startTokenId, edge:"start", ordinal},
               {row:row.blockId, slot:b.slotId, token:b.lastTokenId, edge:"end", ordinal}];
     }) : [])));
-  `], { cwd: REPOSITORY_ROOT, input: JSON.stringify(saved.document), encoding: "utf8" }));
+  `], { cwd: REPOSITORY_ROOT, input: JSON.stringify({ document: saved.document, unresolvedRowId }), encoding: "utf8" }));
 }
 
 const order = items => items.sort((a,b) => (a.row+a.slot+a.edge).localeCompare(b.row+b.slot+b.edge));
@@ -190,12 +201,15 @@ export default {
         { row: row.id, slot: slot.id, token: words[start].id, edge: "start", ordinal: i + 1 },
         { row: row.id, slot: slot.id, token: words[end - 1].id, edge: "end", ordinal: i + 1 },
       ]);
-      assert.deepEqual(order(canonical(head).filter(c => c.row === row.id)), order([...expectedCaps]));
+      assert.deepEqual(order(canonical(head, row.id).filter(c => c.row === row.id)), order([...expectedCaps]));
       const prose = next.locator(`[data-prose="${row.id}"]`);
       assert.equal(await prose.textContent(), row.text);
       const observed = await prose.locator("[data-z22-cap]").evaluateAll(nodes => nodes.map(n => {
         const edge = n.dataset.z22Cap, ordinal = Number(n.dataset.z22Ordinal);
         let adjacent = edge === "start" ? n.nextElementSibling : n.previousElementSibling;
+        while (adjacent?.hasAttribute("data-overlay-cap")) {
+          adjacent = edge === "start" ? adjacent.nextElementSibling : adjacent.previousElementSibling;
+        }
         if (edge === "end" && adjacent && adjacent.dataset.w === undefined) adjacent = adjacent.previousElementSibling;
         const box = n.getBoundingClientRect();
         return { row: n.closest("[data-prose]").dataset.prose, slot: n.dataset.z22Slot,
