@@ -9980,6 +9980,159 @@ describe("browser authoring over the local project service", () => {
     return refresh;
   }
 
+  it.each([{ width: 1280, height: 800 }, { width: 1024, height: 768 }])(
+    "#1853 rebuilt divider restores row and transition actions at $width x $height", async (viewport) => {
+      const origin = `http://127.0.0.1:${config.port}`;
+      const page = await context.newPage();
+      await page.setViewportSize(viewport);
+      const projectId = await createProject(page, origin, "Rebuilt divider fixture");
+      const seeded = multiNarrationDocumentFixture(projectId,
+        ["First clip", "Second clip", "Third clip", "Fourth clip", "Fifth clip"]);
+      prepareTransitionFixture(seeded.document);
+      await saveDocumentFixture(page, projectId, seeded.document);
+      const path = `/authoring/projects/${projectId}/document`;
+      const read = async () => {
+        const response = await appRequest(page, path);
+        expect(response.status).toBe(200);
+        return response.body as SavedDocument;
+      };
+      const before = await read();
+      try {
+        const refresh = await installTransitionEvidence(before);
+        let puts = 0;
+        page.on("request", request => {
+          if (request.method() === "PUT" && new URL(request.url()).pathname === path) puts++;
+        });
+        const frame = page.locator("#next-frame");
+        const ready = async () => {
+          await expect.poll(() => frame.getAttribute("data-state")).toBe("ready");
+        };
+        const waitRevision = async (revision: number) => {
+          await expect.poll(async () => (await read()).revision).toBe(revision);
+          await expect.poll(() => frame.getAttribute("data-revision")).toBe(String(revision));
+          await expect.poll(() => frame.getAttribute("data-save")).toBe("saved");
+          return read();
+        };
+        const divider = (index: number) => page.locator(
+          `[data-z20-gap-from="${seeded.rowIds[index]}"][data-z20-gap-to="${seeded.rowIds[index + 1]}"]`);
+        const chosen = divider(0);
+        const addRow = chosen.getByRole("button", { name: "Add row", exact: true });
+        const addTransition = chosen.getByRole("button", { name: /^Add transition between /u });
+        const remove = chosen.getByRole("button", { name: /^Remove transition /u });
+        const other = divider(2).getByRole("button", { name: /^Add transition between /u });
+        const geometry = () => page.locator("#z20-script > [data-rowband]").evaluateAll(rows =>
+          rows.map(row => ({ id: row.getAttribute("data-rowband"), top: (row as HTMLElement).offsetTop,
+            height: row.getBoundingClientRect().height })));
+        const opacity = (button: Locator) => button.evaluate(node => getComputedStyle(node).opacity);
+        const focused = (button: Locator) => expect.poll(() =>
+          button.evaluate(node => node === document.activeElement)).toBe(true);
+        const undo = () => page.keyboard.press("Control+z");
+        const redo = () => page.keyboard.press("Control+Shift+z");
+        await page.goto(`${origin}/next/?project=${projectId}`);
+        await ready();
+        await addRow.waitFor({ state: "attached" });
+        expect(await chosen.count()).toBe(1);
+        expect(await other.count()).toBe(1);
+        const resting = await geometry();
+        await page.mouse.move(0, 0);
+        expect(await opacity(addRow)).toBe("0");
+        await addRow.hover();
+        await expect.poll(() => opacity(addRow)).toBe("1");
+        await expect.poll(() => opacity(addTransition)).toBe("1");
+        expect(await geometry()).toEqual(resting);
+        await addRow.click();
+        const inserted = await waitRevision(before.revision + 1);
+        const oldIds = before.document.activeDraft.blocks.map(block => block.id);
+        const newBlocks = inserted.document.activeDraft.blocks;
+        const index = oldIds.indexOf(seeded.rowIds[1]!);
+        const blank = newBlocks[index]!;
+        expect(blank).toMatchObject({ type: "narration", text: "", tokens: [] });
+        expect(oldIds).not.toContain(blank.id);
+        expect(newBlocks.map(block => block.id)).toEqual([...oldIds.slice(0, index), blank.id, ...oldIds.slice(index)]);
+        const newProse = page.locator(`[data-prose="${blank.id}"]`);
+        await newProse.waitFor();
+        await focused(newProse);
+        expect(await newProse.evaluate(node => (node as HTMLElement).isContentEditable)).toBe(true);
+        expect(puts).toBe(1);
+        expect(await page.locator(`[data-z20-gap-from="${seeded.rowIds[0]}"][data-z20-gap-to="${blank.id}"] [data-z20-gap-action="add-transition"]`).count()).toBe(0);
+        await undo();
+        const restored = await waitRevision(before.revision + 2);
+        expect(restored.document.activeDraft).toEqual(before.document.activeDraft);
+        await focused(addRow);
+        expect(puts).toBe(2);
+        await redo();
+        expect((await waitRevision(before.revision + 3)).document.activeDraft).toEqual(inserted.document.activeDraft);
+        await focused(newProse);
+        await undo();
+        const transitionBasis = await waitRevision(before.revision + 4);
+        expect(transitionBasis.document.activeDraft).toEqual(before.document.activeDraft);
+        await refresh(transitionBasis);
+        await focused(addRow);
+        // Actual keyboard traversal within the same shared hover surface.
+        await page.keyboard.press("Tab");
+        await focused(addTransition);
+        expect(await opacity(addTransition)).toBe("1");
+        expect(await addTransition.evaluate(node => getComputedStyle(node).outlineStyle)).not.toBe("none");
+        await page.keyboard.press("Enter");
+        const applied = await waitRevision(before.revision + 5);
+        const intent = applied.document.rowTransitions?.[0];
+        expect(intent?.id).toEqual(expect.any(String));
+        expect(applied.document.rowTransitions).toEqual([{ id: intent?.id,
+          fromRowId: seeded.rowIds[0], toRowId: seeded.rowIds[1], effect: "Cross Dissolve",
+          settings: { durationFrames: 12, alignment: "center" }, state: "active" }]);
+        expect(applied.document.activeDraft).toEqual(transitionBasis.document.activeDraft);
+        expect(applied.document.rowEditRevision).toBe((transitionBasis.document.rowEditRevision ?? 0) + 1);
+        await focused(remove);
+        expect(await other.count()).toBe(1);
+        expect(await divider(1).locator('[data-z20-gap-action="add-transition"]').count()).toBe(0);
+        expect(puts).toBe(5);
+        await undo();
+        expect((await waitRevision(before.revision + 6)).document.rowTransitions ?? []).toEqual([]);
+        await focused(addTransition);
+        await redo();
+        expect((await waitRevision(before.revision + 7)).document.rowTransitions).toEqual([intent]);
+        await focused(remove);
+        await page.reload();
+        await ready();
+        await remove.waitFor();
+        expect(await chosen.locator("[data-z20-transition-id]").textContent()).toContain("Cross Dissolve");
+        expect(await chosen.locator("[data-z20-transition-id]").getAttribute("data-z20-transition-id")).toBe(intent?.id);
+        await remove.click();
+        expect((await waitRevision(before.revision + 8)).document.rowTransitions ?? []).toEqual([]);
+        await focused(addTransition);
+        await undo();
+        expect((await waitRevision(before.revision + 9)).document.rowTransitions).toEqual([intent]);
+        await focused(remove);
+        // A genuine unrelated structural edit makes the earlier trusted
+        // evidence stale. The other exact clip pair must not acquire an intent.
+        await divider(3).getByRole("button", { name: "Add row", exact: true }).click();
+        const staleBasis = await waitRevision(before.revision + 10);
+        await other.waitFor();
+        await other.click();
+        await expect.poll(() => page.locator("#next-status").textContent()).toContain("Prepare current project timing and source evidence");
+        expect(await read()).toEqual(staleBasis);
+        expect(puts).toBe(10);
+        // The refused action did not create an Undo entry: the last real
+        // insertion, not a transition, is the next thing Undo removes.
+        await undo();
+        const afterRefusal = await waitRevision(before.revision + 11);
+        expect(afterRefusal.document.activeDraft).toEqual(applied.document.activeDraft);
+        expect(afterRefusal.document.rowTransitions).toEqual([intent]);
+        const accessPattern = `**/authoring/projects/${projectId}/access`;
+        await page.route(accessPattern, route => route.fulfill({ status: 200, contentType: "application/json",
+          body: JSON.stringify({ actorId: randomUUID(), role: "viewer", membershipVersion: 1 }) }));
+        await page.reload();
+        await ready();
+        expect(await page.locator("[data-z20-gap-action]").count()).toBe(0);
+        expect(puts).toBe(11);
+        expect(await read()).toEqual(afterRefusal);
+      } finally {
+        researchMedia = undefined;
+        await page.close();
+        await restartHostAndDatabase();
+      }
+    }, 120_000);
+
   it("#677 transition saves at the chosen divider, reloads, removes and supports session Undo", async () => {
     const origin = `http://127.0.0.1:${config.port}`;
     const page = await context.newPage();
