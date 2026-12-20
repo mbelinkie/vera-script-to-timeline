@@ -10,7 +10,7 @@ import {
   CLOSE_ACCOUNT_SESSION_ENDED, HEARTBEAT_INTERVAL_MS, MAX_BUFFERED_BYTES,
 } from "./browser-socket.js";
 import type { CollaborationClient } from "./client.js";
-import type { CollaborationHub } from "./hub.js";
+import { CollaborationSetupCancelled, type CollaborationHub } from "./hub.js";
 
 const PATH = /^\/v1\/projects\/([a-fA-F0-9-]{36})\/collaboration$/u;
 const MAX_MESSAGE_BYTES = 2 * 1024 * 1024;
@@ -47,15 +47,20 @@ export interface CollaborationSocketDeps {
   /** The exact Host header this listener answers to, e.g. `127.0.0.1:43112`. */
   expectedHost: string;
   browser?: BrowserCollaborationUpgrade;
-  /** Track authentication/ticket redemption even if the socket disconnects. */
+  /** Track authentication, socket lifetime and departure even after disconnect. */
   trackUpgrade?: (work: Promise<void>) => void;
   isAccepting?: () => boolean;
+  /** Durable shared admission wraps authentication, socket lifetime and departure. */
+  withSocketAdmission?: (work: () => Promise<void>) => Promise<void>;
 }
 
 function bridge(
   webSocket: WebSocket, hub: CollaborationHub, projectId: string, principal: PrincipalRef,
   browser?: BrowserUpgradeGrant,
-): void {
+): Promise<void> {
+  let resolveClosed!: () => void;
+  const transportClosed = new Promise<void>((resolve) => { resolveClosed = resolve; });
+  webSocket.once("close", resolveClosed);
   const early: Uint8Array[] = [];
   let earlyBytes = 0;
   let deliver = (data: Uint8Array): void => {
@@ -114,11 +119,12 @@ function bridge(
   webSocket.on("close", cleanup);
   webSocket.on("error", terminate);
   browser?.signedOut.addEventListener("abort", signedOut, { once: true });
-  if (browser?.signedOut.aborted) { signedOut(); return; }
-  void hub.connect(projectId, principal, {
+  if (browser?.signedOut.aborted) { signedOut(); return transportClosed; }
+  const joining = hub.connect(projectId, principal, {
     send,
     close: (code, reason) => { cleanup(); webSocket.close(code, reason); },
-  }, browser?.assertCurrent, () => !closed && webSocket.readyState === WebSocket.OPEN).then((connection) => {
+  }, browser?.assertCurrent, () => !closed && webSocket.readyState === WebSocket.OPEN);
+  void joining.then((connection) => {
     if (closed || webSocket.readyState !== WebSocket.OPEN) { connection.disconnected(); return; }
     if (!connection.open) { cleanup(); webSocket.close(1001, "setup_ended"); return; }
     disconnected = () => { connection.disconnected(); };
@@ -127,6 +133,23 @@ function bridge(
     for (const data of early) connection.receive(data);
     early.length = 0;
   }).catch(() => { cleanup(); webSocket.close(1011, "unavailable"); });
+  return (async () => {
+    await transportClosed;
+    // The setup promise can outlive the TCP connection. A returned connection
+    // must finish its durable disconnect even if no greeting was delivered.
+    const connection = await joining.catch((error: unknown) => {
+      // Ordinary refusal and cancellation before service.open are terminal.
+      // Unknown setup failures could have committed a write session; retain
+      // the durable admission marker rather than treating close as proof.
+      if (error instanceof CollaborationSetupCancelled ||
+          (error instanceof ProjectAuthError && error.status !== 503)) return undefined;
+      throw error;
+    });
+    if (connection) {
+      connection.disconnected();
+      await connection.departed();
+    }
+  })();
 }
 
 /** Keep the bearer upgrade separate from the cookie + one-use browser upgrade. */
@@ -139,8 +162,11 @@ export function createCollaborationUpgradeHandler(
   });
   return (request, socket, head) => {
     socket.on("error", () => { socket.destroy(); });
-    const work = (async () => {
-      if (deps.isAccepting?.() === false) { socket.destroy(); return; }
+    const upgrade = async () => {
+      if (deps.isAccepting?.() === false || (deps.authorization.sharedCatalog && !deps.withSocketAdmission)) {
+        socket.destroy(); return;
+      }
+      if (socket.destroyed) return;
       const target = request.url ?? "";
       const rawPath = PATH.exec(target);
       const browserPath = deps.browser && BROWSER_COLLABORATION_PATH.exec(target);
@@ -192,10 +218,14 @@ export function createCollaborationUpgradeHandler(
       if (socket.destroyed || deps.isAccepting?.() === false) { grant?.release(); socket.destroy(); return; }
       if (grant) socket.once("close", grant.release);
       const sockets = grant ? browserSockets : rawSockets;
+      let lifetime: Promise<void> | undefined;
       sockets.handleUpgrade(request, socket, head, (webSocket) => {
-        bridge(webSocket, deps.hub, (browserPath ?? rawPath)![1]!, principal, grant);
+        lifetime = bridge(webSocket, deps.hub, (browserPath ?? rawPath)![1]!, principal, grant);
       });
-    })().catch(() => { socket.destroy(); });
+      await lifetime;
+    };
+    const work = (deps.withSocketAdmission ? deps.withSocketAdmission(upgrade) : upgrade())
+      .catch(() => { socket.destroy(); });
     deps.trackUpgrade?.(work);
   };
 }

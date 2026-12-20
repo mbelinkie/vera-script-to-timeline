@@ -16,12 +16,14 @@ export interface ConnectionTransport {
 
 export { CLOSE_ACCESS_REMOVED } from "./browser-socket.js";
 export const CLOSE_SERVER_STOPPING = 1001;
+/** Setup was cancelled before any service or database work started. */
+export class CollaborationSetupCancelled extends Error {}
 const MAX_QUEUED_MESSAGES = 64;
 const MAX_QUEUED_BYTES = 4 * 1024 * 1024;
 // Six retries over roughly sixteen seconds, then discard the local tracking.
 const LEASE_RELEASE_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000, 8_000];
 
-interface PendingLeaseRelease { wake: (() => void) | undefined }
+interface PendingLeaseRelease { wake: (() => void) | undefined; work?: Promise<void> }
 
 export interface PresenceEntry { actorId: string; canEdit: boolean; states: unknown[] }
 
@@ -45,6 +47,7 @@ export class CollaborationConnection {
   private readonly outbox: Uint8Array[] = [];
   private outboundBytes = 0;
   private sending: Promise<void> | undefined;
+  private departure: Promise<void> | undefined;
   open = true;
 
   constructor(
@@ -225,6 +228,12 @@ export class CollaborationConnection {
     try { this.transport.close(code, reason); } catch { /* already gone */ }
   }
 
+  /** Wait for in-flight receive/send and durable departure, not just transport closure. */
+  async departed(): Promise<void> {
+    await this.settled();
+    await this.departure;
+  }
+
   /** Call when the transport closed on its own. */
   disconnected(): void {
     if (!this.open) return;
@@ -233,7 +242,8 @@ export class CollaborationConnection {
     this.queuedBytes = 0;
     this.outbox.length = 0;
     this.outboundBytes = 0;
-    this.hub.left(this);
+    this.departure = this.hub.left(this);
+    void this.departure.catch(() => undefined);
   }
 }
 
@@ -255,6 +265,7 @@ export class CollaborationHub {
   private readonly pendingLeaseReleases = new Map<string, PendingLeaseRelease>();
   private sweep: Promise<void> | undefined;
   private closing = false;
+  private uncertainDeparture = false;
 
   constructor(readonly service: ProjectCollaborationService, options: HubOptions = {}) {
     const interval = options.revalidateIntervalMs ?? 5_000;
@@ -280,7 +291,7 @@ export class CollaborationHub {
     projectId: string, principal: PrincipalRef, transport: ConnectionTransport,
     browserAuthority: (() => Promise<void>) | undefined, stillConnected: () => boolean,
   ): Promise<CollaborationConnection> {
-    if (this.closing || !stillConnected()) throw new Error("connection_closed");
+    if (this.closing || !stillConnected()) throw new CollaborationSetupCancelled("connection_closed");
     const session = await this.service.open(projectId, principal);
     const id = session.status.projectId;
     const connection = new CollaborationConnection(this, id, principal, session.actorId,
@@ -353,23 +364,35 @@ export class CollaborationHub {
     if (connection.awarenessIds.size !== before) this.sendRoster(project);
   }
 
-  left(connection: CollaborationConnection): void {
-    this.releaseWriteSession(connection.projectId, connection.writeSessionId);
+  left(connection: CollaborationConnection): Promise<void> {
+    const release = this.releaseWriteSession(connection.projectId, connection.writeSessionId);
     connection.writeSessionId = undefined;
     const project = this.projects.get(connection.projectId);
-    if (!project?.connections.delete(connection)) return;
-    awarenessProtocol.removeAwarenessStates(project.awareness, [...connection.awarenessIds], connection);
-    for (const id of connection.awarenessIds) project.awareness.meta.delete(id);
-    connection.awarenessIds.clear();
-    if (project.connections.size) {
-      this.sendRoster(project);
-    } else {
-      project.unsubscribe();
-      project.awareness.doc.destroy();
-      this.projects.delete(connection.projectId);
-      // The last person left: make sure the saved script holds everything.
-      this.trackClose(this.service.flush(connection.projectId));
+    const removed = project?.connections.delete(connection);
+    if (project && removed) {
+      awarenessProtocol.removeAwarenessStates(project.awareness, [...connection.awarenessIds], connection);
+      for (const id of connection.awarenessIds) project.awareness.meta.delete(id);
+      connection.awarenessIds.clear();
+      if (project.connections.size) {
+        this.sendRoster(project);
+      } else {
+        project.unsubscribe();
+        project.awareness.doc.destroy();
+        this.projects.delete(connection.projectId);
+      }
     }
+    // Shared departures must prove write-session release and write-back, even
+    // when a different socket remains or setup ended before joining presence.
+    const work = this.service.sharedCatalog
+      ? (async () => {
+        await connection.settled();
+        await release;
+        const status = await this.service.flush(connection.projectId);
+        if (!status || status.materialization !== "current") throw new Error("Shared departure materialization incomplete");
+      })().catch((error: unknown) => { this.uncertainDeparture = true; throw error; })
+      : removed && !project!.connections.size ? this.service.flush(connection.projectId).then(() => undefined) : Promise.resolve();
+    this.trackClose(work);
+    return work;
   }
 
   trackOutbound(work: Promise<void>): void { this.trackClose(work); }
@@ -379,13 +402,18 @@ export class CollaborationHub {
     this.closingWork.add(tracked);
   }
 
-  private releaseWriteSession(projectId: string, id: string | undefined): void {
-    if (id === undefined || this.pendingLeaseReleases.has(id)) return;
+  private releaseWriteSession(projectId: string, id: string | undefined): Promise<void> {
+    if (id === undefined) return Promise.resolve();
+    const existing = this.pendingLeaseReleases.get(id);
+    if (existing?.work) return existing.work;
     const pending: PendingLeaseRelease = { wake: undefined };
     this.pendingLeaseReleases.set(id, pending);
-    this.trackClose(this.retryLeaseRelease(projectId, id, pending).finally(() => {
+    const work = this.retryLeaseRelease(projectId, id, pending).finally(() => {
       this.pendingLeaseReleases.delete(id);
-    }));
+    });
+    pending.work = work;
+    this.trackClose(work);
+    return work;
   }
 
   private async retryLeaseRelease(projectId: string, id: string, pending: PendingLeaseRelease): Promise<void> {
@@ -396,11 +424,11 @@ export class CollaborationHub {
       try {
         await this.service.closeWriteSession(projectId, id);
         return;
-      } catch {
-        if (finalAttempt) return;
+      } catch (error) {
+        if (finalAttempt) { if (this.service.sharedCatalog) throw error; return; }
         if (this.closing) continue;
         const delay = LEASE_RELEASE_DELAYS_MS[attempt];
-        if (delay === undefined) return;
+        if (delay === undefined) { if (this.service.sharedCatalog) throw error; return; }
         await new Promise<void>((resolve) => {
           const timer = setTimeout(() => { pending.wake = undefined; resolve(); }, delay);
           timer.unref();
@@ -451,14 +479,14 @@ export class CollaborationHub {
       try {
         const session = await this.service.open(connection.projectId, connection.principal);
         if (!connection.open) {
-          this.releaseWriteSession(connection.projectId, session.writeSessionId);
+          void this.releaseWriteSession(connection.projectId, session.writeSessionId);
           return "gone";
         }
-        this.releaseWriteSession(connection.projectId, connection.writeSessionId);
+        void this.releaseWriteSession(connection.projectId, connection.writeSessionId);
         connection.canEdit = session.canEdit;
         connection.writeSessionId = session.writeSessionId;
       } catch {
-        this.releaseWriteSession(connection.projectId, connection.writeSessionId);
+        void this.releaseWriteSession(connection.projectId, connection.writeSessionId);
         connection.canEdit = false;
         connection.writeSessionId = undefined;
       }
@@ -495,5 +523,6 @@ export class CollaborationHub {
     await this.sweep;
     while (this.closingWork.size) await Promise.all(this.closingWork);
     await this.service.close(strict);
+    if (strict && this.uncertainDeparture) throw new Error("Shared maintenance departure incomplete");
   }
 }

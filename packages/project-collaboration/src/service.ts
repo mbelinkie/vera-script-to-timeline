@@ -182,6 +182,8 @@ export class ProjectCollaborationService {
     this.maxUpdateBytes = options.maxUpdateBytes ?? 1024 * 1024;
   }
 
+  get sharedCatalog(): boolean { return this.auth.sharedCatalog; }
+
   // ---- plumbing ------------------------------------------------------------
 
   /** One operation at a time per project; a failed operation forgets the in-memory copy. */

@@ -358,7 +358,8 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       },
       createCollaborationUpgradeHandler({ identity, authorization: auth, hub: live, expectedHost: host,
         ...(accountAuthoring?.browserUpgrade && { browser: accountAuthoring.browserUpgrade }),
-        ...(drain && { trackUpgrade: (work) => drain.track(work), isAccepting: () => drain.isAccepting }) }),
+        ...(drain && gate && admission && { trackUpgrade: (work) => drain.track(work), isAccepting: () => drain.isAccepting,
+          withSocketAdmission: (work) => drain.socket(() => gate.admit(admission.identity, "authoring", "socket"), work) }) }),
       accountAuthoring?.canReadLargeBody ?? authoring?.canReadLargeBody, drain);
     if (idleFailed) throw new QaStartupRefusal();
     started = true;

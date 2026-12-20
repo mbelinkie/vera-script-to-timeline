@@ -65,3 +65,51 @@ it("refuses terminal drain and further intake after an uncertain durable release
   await expect(drain.acquire(request)).rejects.toThrow();
   expect(drain.isAccepting).toBe(false);
 });
+
+it("holds a durable socket lease through its entire asynchronous departure", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "shared-socket-"));
+  try {
+    const gate = new SharedAdmissionGate(root);
+    const identity: AdmissionIdentity = {
+      deployment: randomUUID(),
+      database: { systemIdentifier: "76543212345", databaseOid: "17890", databaseName: "synthetic" },
+      epoch: 1,
+    };
+    const initial = await gate.initializeClosed(identity, randomUUID());
+    await gate.openVerified(initial, () => Promise.resolve("a".repeat(64)));
+    const drain = new HttpMaintenanceDrain();
+    let entered!: () => void;
+    const admitted = new Promise<void>(resolve => { entered = resolve; });
+    let depart!: () => void;
+    const departure = new Promise<void>(resolve => { depart = resolve; });
+    const work = drain.socket(() => gate.admit(identity, "authoring", "socket"), () => {
+      entered();
+      return departure;
+    });
+    drain.track(work);
+    try {
+      await admitted;
+      const closed = await gate.close(identity, randomUUID());
+      drain.stopAccepting();
+      await expect(gate.assertDrained(closed)).rejects.toThrow();
+      await expect(drain.socket(() => gate.admit(identity, "authoring", "socket"), () => Promise.resolve())).rejects.toThrow();
+      depart();
+      await drain.settled();
+      await gate.assertDrained(closed);
+    } finally { depart(); await work; }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it("never releases an uncertain socket departure as a terminal drain", async () => {
+  const drain = new HttpMaintenanceDrain();
+  let releases = 0;
+  const admit = () => Promise.resolve({ id: "socket", release: () => { releases++; return Promise.resolve(); } });
+  const work = drain.socket(admit, () => Promise.reject(new Error("departure failed")));
+  drain.track(work);
+  await expect(work).rejects.toThrow("departure failed");
+  expect(releases).toBe(0);
+  expect(drain.isAccepting).toBe(false);
+  await expect(drain.settled()).rejects.toThrow();
+});
