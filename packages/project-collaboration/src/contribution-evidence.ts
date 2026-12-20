@@ -267,6 +267,7 @@ function observeFold(doc: Y.Doc, before: ScriptDocumentV2) {
       const oldCounts = frequencies(prior), newCounts = frequencies(row);
       const byStart = new Map(row.tokens.map(t => [t.startOffset, t]));
       const rekeys: [string, string][] = [];
+      const ambiguousRekeys: string[] = [];
       let i = 0;
       for (const token of prior.tokens) {
         while (runs[i] && runs[i]!.end <= token.startOffset) i++;
@@ -274,19 +275,24 @@ function observeFold(doc: Y.Doc, before: ScriptDocumentV2) {
         if (!run || token.startOffset < run.start || token.endOffset > run.end) continue;
         const next = byStart.get(token.startOffset + run.shift);
         const word = prior.text.slice(token.startOffset, token.endOffset);
+        if (next && next.id !== token.id && newIds.has(token.id) &&
+            (oldCounts.get(word)! > 1 || newCounts.get(word)! > 1) &&
+            word === row.text.slice(next.startOffset, next.endOffset)) {
+          ambiguousRekeys.push(token.id);
+        }
         if (next && !oldIds.has(next.id) && next.endOffset === token.endOffset + run.shift &&
-            (newIds.has(token.id) || (oldCounts.get(word) === 1 && newCounts.get(word) === 1)) &&
+            !newIds.has(token.id) && oldCounts.get(word) === 1 && newCounts.get(word) === 1 &&
             word === row.text.slice(next.startOffset, next.endOffset)) {
           rekeys.push([token.id, next.id]);
         }
       }
-      if (!rekeys.length) continue;
+      if (!rekeys.length && !ambiguousRekeys.length) continue;
       const location = { surface: "script" as const, collection: "row", parentId: null, sectionId: null, index };
       const snapshot = (value: typeof row) => ({ value: value.text,
         tokens: value.tokens.map(({ id, startOffset, endOffset }) => ({ id, startOffset, endOffset })) });
       result.push({ semanticId: row.id, targetKind: "script", changeKind: "modified", evidence: {
         kind: "entity", fields: [], before: location, after: location, beforeContentId: null, afterContentId: null,
-        beforeText: snapshot(prior), afterText: snapshot(row), rekeys } });
+        beforeText: snapshot(prior), afterText: snapshot(row), rekeys, ambiguousRekeys } });
     }
     return result;
   } };
