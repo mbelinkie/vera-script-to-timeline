@@ -20,7 +20,7 @@ function caretBoundary(row, offset) {
   const end = before?.startOffset ?? row.text.length;
   if (row.text.slice(offset, end).trim()) return null;
   const prefix = row.text.slice(0, offset).trimEnd();
-  if (prefix && !/[.!?][”"’)]*$/u.test(prefix)) return null;
+  if (prefix && !/[.!?…—][”"’')\]}]*$/u.test(prefix)) return null;
   return { beforeTokenId: before?.id ?? null };
 }
 
