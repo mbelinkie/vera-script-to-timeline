@@ -191,7 +191,7 @@ test("footage stale ownership during backoff or in flight prevents retry or publ
 
 test("core reader and app expose only core options, not region imports or projections", async () => {
   const base = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
-  for (const file of ["read-project.js", "read-project.d.ts", "app.js"]) {
+  for (const file of ["read-project.js", "read-project.d.ts", "app.js", "library-badge-read.js", "saved-research-uses.js", "sidebar-navigation.js"]) {
     const source = await readFile(new URL(file, base), "utf8");
     if (file === "read-project.js") {
       assert.match(source, /request = fetch, \{ includeHeaderContext = false, includePictureHeaders = false \} = \{\}/);
