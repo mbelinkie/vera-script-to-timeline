@@ -272,7 +272,11 @@ it("restores only the exact saved waiting Page after deletion", async () => {
       const candidate = changed.activeDraft.blocks[0] as NarrationBlockV2;
       if (kind === "slot") candidate.unattachedVisuals![0]!.slotId = randomUUID();
       if (kind === "row") candidate.id = randomUUID();
-      if (kind === "identity") candidate.unattachedVisuals![0]!.payload.payloadId = randomUUID();
+      if (kind === "identity") {
+        const payload = candidate.unattachedVisuals![0]!.payload;
+        payload.payloadId = randomUUID();
+        payload.pagePin!.placementId = payload.payloadId;
+      }
       await expect(h.service.putDocument(projectId, h.owner, { expectedRevision: absent.revision,
         clientMutationId: randomUUID(), document: changed })).rejects.toMatchObject({ metadata: { operationCode: "PAGE_COMMAND_REQUIRED" } });
     }
