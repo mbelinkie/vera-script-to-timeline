@@ -166,6 +166,9 @@ export function headerRowTips(host) { return reports.get(host)?.tips; }
 /** Live save-status attachment, separate from synthetic measurement rows. */
 export function headerSaveStatus(host) { return reports.get(host)?.saveStatus; }
 
+// Use the existing mount's row replacement, not a second mount/listener.
+export function refreshHeader(host) { reports.get(host)?.render?.(); }
+
 export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024px)"), appearanceSettings, viewFactory, edits) {
   const model = headerModel(receipt);
   let entry = reports.get(host);
@@ -192,7 +195,8 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
     detach() { detachGear?.(); detachGear = undefined; },
     attach(wrap) {
       gear.detach();
-      if (appearanceSettings) detachGear = attachAppearanceGear(wrap, appearanceSettings, receipt.countdownSettings, receipt.backgroundSettings);
+      const controller = receipt.appearanceSettings ?? appearanceSettings;
+      if (controller) detachGear = attachAppearanceGear(wrap, controller, receipt.countdownSettings, receipt.backgroundSettings);
     },
   };
   entry.gear = gear;
@@ -213,7 +217,7 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
     report.detach();
     account.detach();
     entry.view?.detach();
-    const row = renderHeader(host.ownerDocument, viewport, model);
+    const row = renderHeader(host.ownerDocument, viewport, headerModel(receipt));
     host.replaceChildren(row);
     saveStatus?.attach(row, viewport);
     report.attach(host.querySelector('[data-popwrap="report"]'), viewport);
@@ -222,10 +226,12 @@ export function mountHeader(host, receipt, media = matchMedia("(max-width: 1024p
     gear.attach(host.querySelector('[data-popwrap="settings"]'));
     tips.attach(row, viewport);
   };
+  entry.render = render;
   render();
   report.start();
   media.addEventListener("change", render);
   return () => {
+    if (entry.render === render) delete entry.render;
     media.removeEventListener("change", render);
     saveStatus?.dispose();
     tips.detach();

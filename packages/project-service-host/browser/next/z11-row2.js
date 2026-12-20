@@ -57,6 +57,17 @@ export function mountRow2(host, state, counts, media, openTab, openHistory, deco
   host.addEventListener("click", click);
   return {
     update(next) { current = next; render(); },
+    updateLibrary(library) {
+      current = { ...current, library };
+      // Reuse the exact template and label bindings, but only transplant the
+      // badge. Keep the live button, Undo menu and all other controls intact.
+      const fresh = renderRow2(host.ownerDocument, renderedViewport, state, current);
+      const button = host.children[0].querySelectorAll("[data-foot-btn]")[0];
+      const next = fresh.querySelectorAll("[data-foot-btn]")[0];
+      button.setAttribute("aria-label", next.getAttribute("aria-label"));
+      for (const badge of button.querySelectorAll("[data-fpcount]")) badge.remove();
+      for (const badge of next.querySelectorAll("[data-fpcount]")) button.append(badge);
+    },
     decorate() { decorate(host); },
     stop() {
       media.removeEventListener("change", resize);

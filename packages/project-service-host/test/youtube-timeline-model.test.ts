@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  buildGeometry, clampSource, edgePosition, edgeTarget, overlaps, layoutLane, endStopTransition, playbackRange, stepWord, timeDisplay, timeToX,
+  buildGeometry, clampSource, nearestWordEdge, edgePosition, edgeTarget, overlaps, layoutLane, endStopTransition, playbackRange, stepWord, timeDisplay, timeToX,
   validateTimeline, validateTimelineState, wordAction, wordAt, wordSeek, xToTime,
 } from "../browser/next/youtube-timeline-model.js";
 
@@ -21,6 +21,25 @@ const input = {
 };
 
 describe("YouTube word timeline", () => {
+  it("snaps nearest exact source-word edges independently of trim and validates directed pairs", () => {
+    const model = validateTimeline({ ...input, holds: [
+      { id: "first", startSeconds: 10.5, endSeconds: 11.4 },
+      { id: "last", startSeconds: 14, endSeconds: 15 },
+    ] })!;
+    const g = buildGeometry(model, () => 30)!;
+    expect(nearestWordEdge(model.words, g, -100, "start")).toBe(0);
+    expect(nearestWordEdge(model.words, g, 10000, "end")).toBe(3);
+    expect(nearestWordEdge(model.words, g, timeToX(g, 11.4)!, "start")).toBe(1);
+    expect(nearestWordEdge(model.words, g, timeToX(g, 11.4)!, "end")).toBe(0);
+    const pair = { from: "first", to: "last", gap: 2, canMove: true, effective: "linear" };
+    const selected = { kind: "transition", from: pair.from, to: pair.to };
+    const state = { ...model, pairs: [pair], selected, sourceTimeSeconds: null, playing: false, clockAvailable: false };
+    expect(validateTimelineState(state)?.selected).toEqual(selected);
+    expect(validateTimelineState({ ...state, pairs: [{ ...pair, to: "first" }] })).toBeNull();
+    expect(validateTimelineState({ ...state, selected: { ...selected, to: "missing" } })).toBeNull();
+    expect(validateTimelineState({ ...state, pairs: [{ ...pair, gap: 0, canMove: false }] })).toBeNull();
+  });
+
   it("keeps true word IDs and uses half-open source spans including silence", () => {
     const m = validateTimeline(input)!;
     expect(m).not.toBeNull();
@@ -43,6 +62,19 @@ describe("YouTube word timeline", () => {
     expect(wordAction(m, "c", "camera", false)).toBe(false);
     expect(wordAction(m, "c", "other" as "camera", true)).toBe(false);
     expect(wordAction(m, "unknown", "highlight", true)).toBe(false);
+  });
+
+  it("keeps a clipped logged first word seekable and camera-eligible but refuses its earlier highlight onset", () => {
+    const model = validateTimeline({ footage: { startSeconds: 0, endSeconds: 4 },
+      use: { startSeconds: 0, endSeconds: 4 }, holds: [], words: [
+        { id: "clipped", text: "first", startSeconds: 0, endSeconds: 1, onsetSeconds: -0.1 },
+        { id: "next", text: "next", startSeconds: 1, endSeconds: 4, onsetSeconds: 1 },
+      ] })!;
+    expect(model).not.toBeNull();
+    expect(wordSeek(model, "clipped")).toBe(0);
+    expect(wordAction(model, "clipped", "camera", true)).toBe(true);
+    expect(wordAction(model, "clipped", "highlight", true)).toBe(false);
+    expect(wordAction(model, "next", "highlight", true)).toBe(true);
   });
 
   it("checks the original whole word against retained holds and rechecks stale IDs", () => {

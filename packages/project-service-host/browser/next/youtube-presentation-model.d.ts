@@ -6,7 +6,7 @@ import type { TimelineSelection } from "./youtube-timeline-model.js";
 
 type Head = { document: ScriptDocumentV2; revision: number; digest: string };
 type Card = { rowId: string; payloadId: string; placementId: string; kind: string };
-export type EditorSelection = { kind: "camera"; id: string } | { kind: "highlight"; id: string; boxId: string };
+export type EditorSelection = { kind: "camera"; id: string } | { kind: "highlight"; id: string; boxId: string } | { kind: "transition"; from: string; to: string };
 type ReadBody = { timelineProjectId: string; expectedRevision: number; expectedDigest: string;
   expectedRowEditRevision: number; rowId: string; payloadId: string; action: "presentation" };
 export const DEFAULT_INSPECTOR_WIDTH: number;

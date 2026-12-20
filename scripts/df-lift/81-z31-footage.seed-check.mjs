@@ -216,7 +216,7 @@ export default {
           assert.deepEqual(await cardAppearance(card), resting, "open K2 keeps its resting paint and geometry when the pointer is in the panel");
         }
         await close.click();
-        await panel.waitFor({ state: "hidden" });
+        await panel.waitFor({ state: "detached" });
       } else {
         assert.equal(await next.locator("[data-next-occurrence-footage]:visible").count(), 0);
       }

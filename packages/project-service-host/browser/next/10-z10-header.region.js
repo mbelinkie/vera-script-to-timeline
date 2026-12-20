@@ -1,7 +1,9 @@
 import { createViewSettings } from "./z64-view-settings.js";
 import { mountScriptPresence } from "./z10-presence.js";
 import { mountHeaderShell } from "./header-shell.js";
-import { headerStyleStates, mountHeader, releaseHeader } from "./z10-header.js";
+import { loadStateStyles } from "./region-runtime.js";
+import { waitForPresenceRetry } from "./read-project.js";
+import { headerState, headerTemplate, headerStyleStates, mountHeader, refreshHeader, releaseHeader } from "./z10-header.js";
 
 export default {
   id: "z10-header",
@@ -37,7 +39,23 @@ export default {
     ctx.defer(() => host.replaceChildren());
     ctx.defer(mountHeader(host, ctx.savedProject, ctx.compact, ctx.savedProject.appearanceSettings, reportOpen =>
       createViewSettings({ document: ctx.document, params: ctx.params, reportOpen }), ctx.edits));
-    ctx.defer(mountScriptPresence(host, ctx.savedProject, ctx.compact));
+    const receipt = ctx.savedProject;
+    const document = ctx.document;
+    ctx.defer(mountScriptPresence(host, receipt, ctx.compact, async (fresh, current, signal) => {
+      const changed = receipt.headerContext.role !== fresh.role;
+      if (changed) {
+        const template = headerTemplate(headerState({ role: fresh.role }));
+        // A failed delta is not an access refusal. Retry within this epoch;
+        // the style loader serializes and deduplicates installations.
+        for (let delay = 250; current(); delay = Math.min(delay * 2, 4000)) {
+          try { await loadStateStyles(document, template); break; }
+          catch { await waitForPresenceRetry(signal, delay); }
+        }
+      }
+      if (!current()) return;
+      receipt.refreshPresenceAccess(fresh);
+      if (changed) refreshHeader(host);
+    }));
   },
   // Report a problem outlives remounts; a real teardown ends it.
   release(ctx) { releaseHeader(ctx.requireSlot("header")); },

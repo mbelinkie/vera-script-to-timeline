@@ -6,6 +6,7 @@ export default {
   styleOrder: 40,
   styles: [
     "z21-prose-base.generated.css",
+    "z21-prose.css",
   ],
   styleStates: ctx => [narrationTemplate(ctx.params)],
   mount(ctx) {
