@@ -79,3 +79,4 @@ Chrome API reference: [captureVisibleTab](https://developer.chrome.com/docs/exte
 | Mac YouTube acceptance | [Timeline #1812](https://github.com/mbelinkie/vera-script-to-timeline/issues/1812) | YouTube Build and #1525 |
 | Qualified YouTube default | [Timeline #1813](https://github.com/mbelinkie/vera-script-to-timeline/issues/1813) | Mac YouTube acceptance, #1522 and selectable text |
 | Mac ordinary and Research acceptance | [Timeline #1873](https://github.com/mbelinkie/vera-script-to-timeline/issues/1873) | Ordinary Build and Research PDF publication |
+| Qualified ordinary and Research defaults | [Timeline #1874](https://github.com/mbelinkie/vera-script-to-timeline/issues/1874) | Mac ordinary/Research acceptance and selectable Timeline text |
