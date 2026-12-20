@@ -4,38 +4,77 @@ const validMember = (member) => typeof member?.actorId === "string" &&
   projectIdPattern.test(member.actorId) && ["producer", "editor", "viewer"].includes(member.role) &&
   Number.isSafeInteger(member.membershipVersion) && member.membershipVersion > 0;
 
+// A refresh retry belongs to its caller's lifetime, not to a global poller.
+export function waitForPresenceRetry(signal, delay) {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, delay);
+    function abort() {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }
+    signal?.addEventListener("abort", abort, { once: true });
+  });
+}
+
 // Re-read just the authenticated Script presence receipt, never the saved
 // document or a local enrollment. A changed identity cannot inherit a socket.
 export async function readScriptPresenceAccess(projectId, expectedActorId, request = fetch, signal) {
   if (typeof projectId !== "string" || !projectIdPattern.test(projectId) ||
       typeof expectedActorId !== "string" || !projectIdPattern.test(expectedActorId)) return null;
-  const timeout = AbortSignal.timeout(12_000);
-  const readSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  const headers = { "X-VERA-Authoring": "1" };
-  const get = async (path) => {
-    readSignal.throwIfAborted();
-    const response = await request(path, {
-      method: "GET", headers: { ...headers }, credentials: "same-origin", cache: "no-store",
-      redirect: "error", signal: readSignal,
-    });
-    readSignal.throwIfAborted();
-    return response;
-  };
-  const account = await get("/authoring/account");
-  if (!account.ok) return null;
-  const identity = await account.json();
-  readSignal.throwIfAborted();
-  if (identity?.mode !== "account" || identity.actorId !== expectedActorId ||
-      identity.scriptPresence === false ||
-      typeof identity.csrfToken !== "string" || !identity.csrfToken.trim()) return null;
-  headers["X-VERA-CSRF"] = identity.csrfToken;
-  const response = await get(`/authoring/projects/${projectId}/access`);
-  if (!response.ok) return null;
-  const member = await response.json();
-  readSignal.throwIfAborted();
-  if (!validMember(member) || member.actorId !== expectedActorId) return null;
-  return { projectId, actorId: member.actorId, role: member.role,
-    membershipVersion: member.membershipVersion, csrfToken: identity.csrfToken };
+  // undefined means a transient failure; null is a terminal refusal. Each
+  // attempt starts again at account, with its own deadline and fresh CSRF.
+  async function attempt() {
+    const timeout = AbortSignal.timeout(12_000);
+    const readSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const headers = { "X-VERA-Authoring": "1" };
+    const get = async (path) => {
+      readSignal.throwIfAborted();
+      const response = await request(path, {
+        method: "GET", headers: { ...headers }, credentials: "same-origin", cache: "no-store",
+        redirect: "error", signal: readSignal,
+      });
+      readSignal.throwIfAborted();
+      return response;
+    };
+    async function refusal(response) {
+      if (response.status < 500) return null;
+      // Do not leave the failed attempt's body downloading during backoff.
+      await response.body?.cancel().catch(() => {});
+      return undefined;
+    }
+    try {
+      const account = await get("/authoring/account");
+      if (!account.ok) return await refusal(account);
+      const identity = await account.json();
+      readSignal.throwIfAborted();
+      if (identity?.mode !== "account" || identity.actorId !== expectedActorId ||
+          identity.scriptPresence === false ||
+          typeof identity.csrfToken !== "string" || !identity.csrfToken.trim()) return null;
+      headers["X-VERA-CSRF"] = identity.csrfToken;
+      const response = await get(`/authoring/projects/${projectId}/access`);
+      if (!response.ok) return await refusal(response);
+      const member = await response.json();
+      readSignal.throwIfAborted();
+      if (!validMember(member) || member.actorId !== expectedActorId) return null;
+      return { projectId, actorId: member.actorId, role: member.role,
+        membershipVersion: member.membershipVersion, csrfToken: identity.csrfToken };
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (timeout.aborted || error instanceof TypeError) return undefined;
+      if (error instanceof SyntaxError) return null;
+      throw error;
+    }
+  }
+  for (let delay = 250; ; delay = Math.min(delay * 2, 4000)) {
+    const result = await attempt();
+    signal?.throwIfAborted();
+    if (result !== undefined) return result;
+    await waitForPresenceRetry(signal, delay);
+  }
 }
 
 /** Existing account session or local enrollment; never create a lease or write a document. */

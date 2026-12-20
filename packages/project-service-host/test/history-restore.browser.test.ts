@@ -338,3 +338,82 @@ it("#792 the Library usage index and jump target follow the restored head", asyn
       .toBe(occurrence.id);
   } finally { await browser?.close(); await h.stop(); }
 }, 120_000);
+
+it.each([false, true])("#1804 open Library follows a peer's saved deletion (late old response: %s)", async late => {
+  const h = await accountFixture();
+  let browser: Browser | undefined;
+  let releaseOld!: () => void;
+  let releaseNew!: () => void;
+  const oldDelay = new Promise<void>(resolve => { releaseOld = resolve; });
+  const newDelay = new Promise<void>(resolve => { releaseNew = resolve; });
+  try {
+    const clip = researchCandidate();
+    const saved = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const document = structuredClone(saved.document);
+    const occurrence = researchOccurrence(700, false);
+    document.activeDraft.blocks.push(occurrence);
+    await h.documents.putDocument(h.projectId, h.actors.owner!,
+      { expectedRevision: saved.revision, clientMutationId: randomUUID(), document });
+    const initial = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    browser = await chromium.launch();
+    const owner = await actor(browser, h, "owner", 1280, context => context.route("**/authoring/research/**", route => {
+      const path = new URL(route.request().url()).pathname;
+      return route.fulfill({ json: path.endsWith("/projects") ? { projects: [{ id: clip.projectId, name: "Synthetic Research" }] }
+        : path.endsWith("/clips") ? { clips: [clip] } : path.endsWith("/quotes") ? { quotes: [], nextOffset: null }
+          : { stills: [], items: [], nextOffset: null } });
+    }));
+    const editor = await actor(browser, h, "editor");
+    const requests: number[] = [];
+    await owner.route("**/authoring/research-footage-overlap", async route => {
+      const current = await h.documents.getDocument(h.projectId, h.actors.owner!);
+      const overlap = deriveResearchClipOverlapUsageV2(current.document, clip);
+      const input = route.request().postDataJSON() as { expectedRevision: number; expectedDigest: string };
+      expect(input).toMatchObject({ expectedRevision: current.revision, expectedDigest: current.digest });
+      requests.push(current.revision);
+      if (current.revision === initial.revision && late) await oldDelay;
+      if (current.revision > initial.revision) await newDelay;
+      await route.fulfill({ json: {
+        timelineProjectId: h.projectId, researchProjectId: clip.projectId,
+        basis: { revision: current.revision, digest: current.digest, rowEditRevision: current.document.rowEditRevision ?? 0 },
+        candidates: [{ clipId: clip.id, clipVersion: clip.version, ...overlap }],
+      } });
+    });
+    const library = owner.locator("#footage-panel");
+    const usage = () => library.locator(".footage-item__usage").first().textContent();
+    const jumps = library.getByRole("button", { name: "Jump to use 1" });
+    await owner.getByRole("button", { name: "Library", exact: true }).click();
+    await library.getByLabel("Show used").check();
+    await expect.poll(() => requests, wait).toEqual([initial.revision]);
+    await expect.poll(usage, wait).toBe(late ? "Usage unknown" : "Used 1×");
+    expect(await jumps.count()).toBe(late ? 0 : 1);
+
+    const row = editor.locator(`[data-row-id="${occurrence.id}"]`);
+    await row.hover();
+    await row.locator("[data-row-action-trigger]").click();
+    editor.once("dialog", async dialog => await dialog.accept());
+    await row.getByRole("menuitem", { name: "Delete row" }).click();
+    await expect.poll(async () => (await h.documents.getDocument(h.projectId, h.actors.owner!)).document.activeDraft.blocks
+      .some(block => block.id === occurrence.id), wait).toBe(false);
+    const deleted = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    await expect.poll(() => head(owner), wait).toMatchObject({ revision: deleted.revision, digest: deleted.digest });
+    await expect.poll(usage, wait).toBe("Usage unknown");
+    expect(await jumps.count()).toBe(0);
+    await expect.poll(() => requests, wait).toEqual([initial.revision, deleted.revision]);
+    releaseNew();
+    await expect.poll(usage, wait).toBe("Unused");
+    if (late) {
+      const response = owner.waitForResponse(r => r.url().endsWith("/research-footage-overlap") &&
+        (r.request().postDataJSON() as { expectedRevision: number }).expectedRevision === initial.revision);
+      releaseOld();
+      await (await response).finished();
+      await owner.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+      expect(await usage()).toBe("Unused");
+    }
+    expect(await jumps.count()).toBe(0);
+    expect(await library.isVisible()).toBe(true);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(deleted);
+  } finally {
+    releaseOld(); releaseNew();
+    await browser?.close(); await h.stop();
+  }
+}, 120_000);
