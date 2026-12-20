@@ -470,11 +470,11 @@ def _frame_binding(snapshot: Json, digest: str, frame_count: int) -> Json:
 
 
 def bind_research_cut(
-    row: Json, folder: Path, tools: MediaTools
+    row: Json, folder: Path, tools: MediaTools, *, require_revision: bool = False
 ) -> tuple[Path, MediaInspection, Json]:
     """Bind a standalone occurrence; logged milliseconds never enter frame math."""
     snapshot = row["researchClip"]
-    video, digest = verify_cut(folder, snapshot)
+    video, digest = verify_cut(folder, snapshot, require_revision=require_revision)
     # Research's renderer writes one video and one audio stream, in that order.
     media = inspect_media(
         video, video_stream_index=0, audio_stream_index=1, tools=tools

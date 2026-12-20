@@ -11,12 +11,13 @@ import subprocess
 import sys
 import tempfile
 import threading
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
 from .build_jobs import BuildJobError
 from .build_stage_receipt import hash_file
-from .media_preparation import MediaPreparationError, MediaTools
+from .media_preparation import MediaInspection, MediaPreparationError, MediaTools
 from .music_input import resolve_music_bindings
 from .prep_media_research import ResearchCutAuthorizationError
 from .research_cut_binding import (
@@ -26,7 +27,6 @@ from .research_cut_binding import (
     read_cached_cut_clock,
     research_clip_folder,
     verified_presentation_clock,
-    verify_cut,
 )
 from .research_music import locate_research_music, prepare_clip_audio, prepare_selection
 
@@ -43,6 +43,79 @@ def read_cut_clock(
     print(json.dumps(result))
 
 
+# Internal worker scheduling limit, not a new product trim limit.
+LIBRARY_SEGMENT_SECONDS = 3
+
+
+def preview_audio_bounds(
+    start: int, end: int, rate: Fraction, sample_rate: int
+) -> tuple[int, int]:
+    """Absolute half-open sample boundaries on the verified cut's video clock."""
+    if not 0 <= start < end or rate <= 0 or sample_rate <= 0:
+        raise ValueError("Invalid verified preview interval")
+    return math.ceil(start * sample_rate / rate), math.ceil(end * sample_rate / rate)
+
+
+def preview_command(
+    path: Path,
+    output: Path,
+    media: MediaInspection,
+    start: int,
+    end: int,
+    *,
+    bounded: bool = False,
+) -> list[str]:
+    if media.audio_origin is None or media.audio is None:
+        raise ValueError("Cut has no verified audio clock")
+    if not 0 <= start < end <= len(media.video_frames):
+        raise ValueError("Preview is outside verified frames")
+    if bounded and end - start > math.ceil(media.rate * LIBRARY_SEGMENT_SECONDS):
+        raise ValueError("Library segment exceeds verified frame limit")
+    offset = media.audio_origin - media.pts_origin
+    first, last = preview_audio_bounds(
+        start, end, media.rate, int(media.audio["sample_rate"])
+    )
+    # Align to video frame zero, including silence for a late audio start.
+    audio = (
+        f"asetpts=PTS-STARTPTS+({offset.numerator}/{offset.denominator})/TB,"
+        "aresample=async=1:first_pts=0,"
+        f"atrim=start_sample={first}:end_sample={last},"
+        "asetpts=PTS-STARTPTS"
+    )
+    return [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-nostdin",
+        "-i",
+        str(path),
+        "-vf",
+        f"trim=start_frame={start}:end_frame={end},setpts=PTS-STARTPTS",
+        "-af",
+        audio,
+        "-map",
+        "0:v:0",
+        "-map",
+        "0:a:0",
+        "-c:v",
+        "libx264",
+        "-threads",
+        "1",
+        *(["-preset", "veryfast"] if bounded else []),
+        "-bf",
+        "0",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-fps_mode",
+        "passthrough",
+        "-movflags",
+        "+faststart",
+        str(output),
+    ]
+
+
 def resolve(
     root: Path,
     export_root: Path | None,
@@ -55,16 +128,18 @@ def resolve(
     directory = research_clip_folder(root, pin)
     cut = find_cached_research_cut(directory, pin)
     action = request["action"]
+    require_revision = False
     if (
         cut is None
         and export_root is not None
-        and action in {"resolve", "frame", "library_frame", "library_preview"}
+        and action
+        in {"resolve", "frame", "library_frame", "library_preview", "library_segment"}
     ):
         # Library previews and frame reads may use verified exports without copying.
         materialize = action == "resolve" and request["materialize"]
         revisioned = export_root / f"{directory.parent.name}-v{directory.name}"
         if revisioned.exists() or revisioned.is_symlink():
-            verify_cut(revisioned, pin, require_revision=True)
+            require_revision = True
             cut = (
                 copy_cut(revisioned, pin, directory, require_revision=True)
                 if materialize
@@ -82,7 +157,9 @@ def resolve(
         "researchClip": pin,
         "visualOnlyTiming": {"kind": "visual_only"},
     }
-    source, media, descriptor = bind_research_cut(row, cut, tools)
+    source, media, descriptor = bind_research_cut(
+        row, cut, tools, require_revision=require_revision
+    )
     tools.check_cancel()
     if request["action"] == "resolve":
         timing = {}
@@ -106,12 +183,18 @@ def resolve(
     if not 0 <= start < end <= len(media.video_frames):
         raise ValueError("Preview is outside verified frames")
 
+    if action == "library_segment" and end - start > math.ceil(
+        media.rate * LIBRARY_SEGMENT_SECONDS
+    ):
+        raise ValueError("Library segment exceeds verified frame limit")
+
     # FFmpeg opens only a private copy whose bytes matched the verified cut.
     with tempfile.TemporaryDirectory(prefix="vera-research-preview-") as staging:
         path = Path(staging).resolve(strict=True) / "cut.mp4"
         shutil.copyfile(source, path)
         if hash_file(path) != media.content_hash.removeprefix("sha256:"):
             raise ValueError("Cut changed before preview")
+        tools.check_cancel()
         if action in {"frame", "library_frame"}:
             command = [
                 "ffmpeg",
@@ -134,57 +217,17 @@ def resolve(
                 "pipe:1",
             ]
             if action == "library_frame":
-                sys.stdout.buffer.write(tools.run(command, timeout=90))
+                image = tools.run(command, timeout=90)
+                tools.check_cancel()
+                sys.stdout.buffer.write(image)
             else:
                 subprocess.run(command, check=True, timeout=90)
             return
-        audio_origin = media.audio_origin
-        if audio_origin is None or media.audio is None:
-            raise ValueError("Cut has no verified audio clock")
-        offset = audio_origin - media.pts_origin
-        # aresample first aligns audio to video frame zero, including silence for
-        # a late start. Both boundaries are computed on the decoded frame clock.
-        sample_rate = int(media.audio["sample_rate"])
-        audio = (
-            f"asetpts=PTS-STARTPTS+({offset.numerator}/{offset.denominator})/TB,"
-            "aresample=async=1:first_pts=0,"
-            f"atrim=start_sample={math.ceil(start * sample_rate / media.rate)}:"
-            f"end_sample={math.ceil(end * sample_rate / media.rate)},"
-            "asetpts=PTS-STARTPTS"
-        )
         output = path.with_name("preview.mp4")
-        command = [
-            "ffmpeg",
-            "-v",
-            "error",
-            "-nostdin",
-            "-i",
-            str(path),
-            "-vf",
-            f"trim=start_frame={start}:end_frame={end},setpts=PTS-STARTPTS",
-            "-af",
-            audio,
-            "-map",
-            "0:v:0",
-            "-map",
-            "0:a:0",
-            "-c:v",
-            "libx264",
-            "-threads",
-            "1",
-            "-bf",
-            "0",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-fps_mode",
-            "passthrough",
-            "-movflags",
-            "+faststart",
-            str(output),
-        ]
-        if action == "library_preview":
+        command = preview_command(
+            path, output, media, start, end, bounded=action == "library_segment"
+        )
+        if action in {"library_preview", "library_segment"}:
             tools.run(command, timeout=90)
         else:
             subprocess.run(command, check=True, timeout=90)
@@ -268,6 +311,7 @@ def main() -> int:
                 "read_cut_clock",
                 "library_frame",
                 "library_preview",
+                "library_segment",
             }:
                 cancellation = threading.Event()
                 cancel = cancellation
