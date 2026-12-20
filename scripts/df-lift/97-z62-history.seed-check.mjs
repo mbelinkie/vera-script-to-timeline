@@ -8,6 +8,7 @@ import { VIEWPORTS } from "../visual-fidelity.mjs";
 import { blankNarrationRow } from "../seed-design-script.mjs";
 import { verifyTemplate } from "./measure-region.mjs";
 import { historyRegionId, historySelector as selector, darkSelectors } from "./z62-history.measure-state.mjs";
+import { waitForAsync } from "./wait-async.mjs";
 
 const allFloats = selector + ", " + darkSelectors;
 const historyPath = url => /\/authoring\/projects\/[^/]+\/(?:history|checkpoints)(?:\/|$)/u.test(new URL(url).pathname);
@@ -150,6 +151,19 @@ export function verifySeedCheckpoints(rows) {
 async function ready(next, frame, saved, timeout = 30_000) {
   await next.locator(frame + '[data-state="ready"]').waitFor({ timeout });
   assert.deepEqual(await next.evaluate(async () => (await import("/next/app.js")).currentProject().head), saved);
+}
+
+export async function waitForHistorySave(page, { rowId, text, revision }) {
+  await waitForAsync(page, async ({ rowId, text, revision }) => {
+    const state = (await import("/next/app.js")).currentEdits();
+    return state?.save === "saved" && state.revision === revision &&
+      state.document.activeDraft.blocks.find(row => row.id === rowId)?.text === text;
+  }, { rowId, text, revision }, { timeout: 15_000 });
+}
+
+export async function waitForHistoryRemount(page, revision) {
+  await waitForAsync(page, async revision => (await import("/next/app.js")).currentProject().head.revision === revision,
+    revision, { timeout: 15_000 });
 }
 
 async function noHistory(next, requests = []) {
@@ -408,8 +422,7 @@ async function exerciseHistory({ next, page, origin, frame, viewport, evidence }
       original.revision, "comparison keeps the typing remount deferred while History owns focus");
     // Leaving History now permits normal script reconciliation.
     await editor.evaluate(() => document.activeElement.blur());
-    await editor.waitForFunction(async revision => (await import("/next/app.js")).currentProject().head.revision === revision,
-      later.revision, { timeout: 15_000 });
+    await waitForHistoryRemount(editor, later.revision);
     await editor.locator(selector + '[data-z62-history="available"] [data-z62-revision="' + later.revision + '"]').waitFor();
     assert.equal(editor.url(), target.href);
     await card.locator("[data-r32cp-compare]").click();
@@ -577,11 +590,7 @@ async function exerciseOlderHistory({ next, page, origin, frame, viewport }) {
         (await import("/next/z50-typing.js")).placeCaret(el, el.textContent.length);
       });
       await editor.keyboard.insertText(suffix);
-      await editor.waitForFunction(async ({ rowId, text, revision }) => {
-        const state = (await import("/next/app.js")).currentEdits();
-        return state?.save === "saved" && state.revision === revision &&
-          state.document.activeDraft.blocks.find(row => row.id === rowId)?.text === text;
-      }, { rowId, text: before + suffix, revision: expectedRevision }, { timeout: 15_000 });
+      await waitForHistorySave(editor, { rowId, text: before + suffix, revision: expectedRevision });
       const receipt = await fixtureRequest(page, projectPath + "/document");
       assert.equal(receipt.revision, expectedRevision);
       assert.equal(receipt.document.activeDraft.blocks.find(row => row.id === rowId).text, before + suffix);
@@ -603,8 +612,7 @@ async function exerciseOlderHistory({ next, page, origin, frame, viewport }) {
     const scroll = await root.evaluate(el => { el.scrollTop = 240; return el.scrollTop; });
     assert.ok(scroll > 0, "History has actual nonzero scroll");
     await input.evaluate(el => el.blur());
-    await editor.waitForFunction(async revision => (await import("/next/app.js")).currentProject().head.revision === revision,
-      first.revision, { timeout: 15_000 });
+    await waitForHistoryRemount(editor, first.revision);
     await editor.locator(selector + '[data-z62-history="available"] [data-z62-revision="125"]').waitFor();
     assert.equal(await priorRoot.evaluate(el => el.isConnected), false, "script remount actually replaced History");
     await priorRoot.dispose();
@@ -630,8 +638,7 @@ async function exerciseOlderHistory({ next, page, origin, frame, viewport }) {
     // it via the actual row2 control. Preserve unrelated URL state.
     await firstHistoryClick(editor, root.locator("[data-r32hist-close]"));
     await root.waitFor({ state: "detached" });
-    await editor.waitForFunction(async revision => (await import("/next/app.js")).currentProject().head.revision === revision,
-      second.revision, { timeout: 15_000 });
+    await waitForHistoryRemount(editor, second.revision);
     const closedURL = new URL(editor.url());
     assert.equal(closedURL.searchParams.has("float"), false);
     const third = await typeAndSave(" third", 127, false);
