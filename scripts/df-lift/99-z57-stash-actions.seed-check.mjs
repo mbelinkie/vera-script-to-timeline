@@ -158,11 +158,14 @@ async function runDeleteRangeActions({ next, page, origin, saved: seed, evidence
     for (const id of ids) await next.locator('[data-rowband="' + id + '"]').waitFor({ state: "detached" });
     return head;
   };
-  const undo = async before => {
-    await next.locator("#next-z11-row2 [data-undo]").click();
+  const undo = async (before, fromKeyboard = false) => {
+    if (fromKeyboard) await next.keyboard.press("ControlOrMeta+z");
+    else await next.locator("#next-z11-row2 [data-undo]").click();
     await savedAfter(next, before.revision);
     const head = await read();
     assert.deepEqual(head.document, original.document);
+    if (!fromKeyboard) await next.waitForFunction(() =>
+      document.activeElement?.matches("#next-z11-row2 [data-undo]"));
     return head;
   };
   const redo = async (before, expected) => {
@@ -184,9 +187,12 @@ async function runDeleteRangeActions({ next, page, origin, saved: seed, evidence
     assert.deepEqual((await history()).undo, [{ label: "Delete row" }]);
     assert.equal(writes.length, 2);
     assert.deepEqual(deletedBlank.document.stash, original.document.stash);
-    let head = await undo(deletedBlank);
+    // Keyboard Undo returns to the restored row; toolbar Undo deliberately
+    // retains toolbar focus (including for repeated Undo).
+    let head = await undo(deletedBlank, true);
     await next.waitForFunction(id => document.activeElement?.id === "rm-" + id, blank.id);
     const redone = await redo(head, deletedBlank);
+    await next.waitForFunction(() => document.activeElement?.matches("#next-z11-row2 [data-undo]"));
     head = await undo(redone);
 
     const beforeCancel = writes.length;
