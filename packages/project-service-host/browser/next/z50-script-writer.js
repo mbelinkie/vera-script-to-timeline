@@ -567,7 +567,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
           commit({ document, label: "Trim footage", focus }, result.document);
           const undoToken = undoEpoch;
           if (await acknowledged()) return { ok: true, undoToken, head: headNow() };
-          if (typeof onRetryAcknowledged === "function" && failure === "failed" && pending?.document === result.document &&
+          if (!disposed && typeof onRetryAcknowledged === "function" && failure === "failed" && pending?.document === result.document &&
               document === result.document && undoEpoch === undoToken) {
             pendingTrim = { mutation: pending, document, undoToken, notify: onRetryAcknowledged };
           }

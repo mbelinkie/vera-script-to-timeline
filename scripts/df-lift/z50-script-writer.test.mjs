@@ -822,7 +822,7 @@ test("unattached controller refuses placement; attached controller redraws only 
 
 // The dedicated save has already advanced the host head. The fake enforces
 // the same immutable presentation guard as ordinary document ingress.
-function presentationFixture({ refusedStatus, corruptReceipt, initialState, primary = false, onChange, onPresentation, trimDenied, putDenied } = {}) {
+function presentationFixture({ refusedStatus, corruptReceipt, initialState, primary = false, onChange, onPresentation, trimDenied, putDenied, scheduleRetry, cancelRetry } = {}) {
   const digestAt = rev => "sha256:" + rev.toString(16).padStart(64, "0");
   const pin = { researchProjectId: "research", clipId: "clip", clipVersion: 2 };
   const occurrence = id => ({ type: "visual_only", id, version: 1, state: "active", researchClip: pin,
@@ -910,7 +910,8 @@ function presentationFixture({ refusedStatus, corruptReceipt, initialState, prim
   };
   let serial = 0;
   const w = createScriptWriter({ projectId, head: { document: structuredClone(saved), revision, digest: digestAt(revision) },
-    headers: { "X-VERA-Session": "verified" }, request, onChange, now: () => 1000, newId: () => "id-" + ++serial });
+    headers: { "X-VERA-Session": "verified" }, request, onChange, now: () => 1000, newId: () => "id-" + ++serial,
+    ...(scheduleRetry ? { scheduleRetry, cancelRetry } : {}) });
   return { w, calls, card, state: id => state(w.read().document, id),
     hostState: id => state(saved, id), setDeny: status => { deny = status; }, setBad: value => { bad = value; } };
 }
@@ -1213,6 +1214,21 @@ test("a delayed trim receipt is suppressed after a superseding edit, conflict, o
     if (invalidation === "dispose") assert.equal(calls.filter(c => c.method === "PUT").length, 1);
     w.dispose();
   }
+});
+
+test("automatic replay publishes a single trim acknowledgement without affecting save on observer failure", async () => {
+  let attempt = 0, scheduled, observed = 0;
+  const { w } = presentationFixture({ putDenied: () => ++attempt === 1 ? 503 : 0,
+    scheduleRetry: fn => { scheduled = fn; return 1; }, cancelRetry: () => { scheduled = null; } });
+  const command = { kind: "trim_research_clip", clipRowId: "v1", edge: "range", startFrame: 5, endFrame: 10 };
+  assert.equal((await w.trim(w.read(), command, undefined, () => { observed++; throw new Error("observer failure"); })).ok, false);
+  assert.equal(typeof scheduled, "function");
+  scheduled();
+  await w.settled();
+  assert.equal(observed, 1);
+  assert.equal(w.read().save, "saved");
+  assert.equal(w.read().undo.length, 1);
+  w.dispose();
 });
 
 const replaceLast = (rowId, text) => ({ kind: "edit_narration_text", rowId, startOffset: 0, endOffset: 100, insertedText: text });
