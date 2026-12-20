@@ -509,7 +509,7 @@ describe("Research GET-only transport", () => {
         transcriptAttachment: { ...attachment, endTiming: "derived" } } },
       { ...valid, selection: { ...valid.selection, selectionType: "other" } },
       { ...valid, englishText: undefined }, null,
-      { ...valid, projectId: researchId(710032) },
+      { ...valid, id: researchId(710033), projectId: researchId(710032) },
     ]) {
       const api = client(fakeService(() => Response.json(catalogPage([valid, bad]))).request);
       await expect(api.clips(PROJECT)).rejects.toThrow();
@@ -619,7 +619,17 @@ describe("Research GET-only transport", () => {
         controller.abort();
         return new Promise<Response>(() => {});
       });
-      await expect(client(fake.request)[method](PROJECT, controller.signal)).rejects.toThrow();
+      let watchdog: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const outcome = await Promise.race([
+          client(fake.request)[method](PROJECT, controller.signal).then(
+            () => "resolved", () => "rejected"),
+          new Promise<string>(resolve => { watchdog = setTimeout(() => resolve("stalled"), 1000); }),
+        ]);
+        expect(outcome).toBe("rejected");
+      } finally {
+        clearTimeout(watchdog);
+      }
       expect(fake.calls).toHaveLength(2);
       expect(fake.calls[1]?.init?.signal?.aborted).toBe(true);
       expect(fake.calls[1]?.init?.signal?.reason).toMatchObject({ name: "AbortError" });
