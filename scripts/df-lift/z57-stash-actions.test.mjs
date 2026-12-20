@@ -637,6 +637,10 @@ test("populated Delete asks first, cancellation makes no write, and permission o
   const g = draftMenuFixture();
   g.open("b"); g.model.id = "different"; g.pick("delete");
   assert.equal(g.calls.length, 0); g.dispose();
+  const staleStash = draftMenuFixture();
+  staleStash.open("b"); staleStash.model.id = "different"; staleStash.pick("stash");
+  assert.equal(staleStash.calls.length, 0, "stale menu cannot invoke even the legacy unguarded Stash route");
+  staleStash.dispose();
   const h = draftMenuFixture();
   h.open("b"); h.document.defaultView.confirm = () => { h.model.activeDraft.blocks[1].text = "changed"; return true; };
   h.pick("delete"); assert.equal(h.calls.length, 0); h.dispose();
@@ -652,6 +656,10 @@ test("range refuses crossing, confirms inclusive backwards order, and dispatches
   f.start("c");
   assert.deepEqual(f.selected(), ["c"]);
   assert.equal(f.action("delete").disabled, true);
+  f.action("delete").fire("click"); assert.equal(f.calls.length, 0);
+  // Even if a stale DOM control becomes enabled, an unconfirmed intent must
+  // not dispatch. UI disabled state is not the command guard.
+  f.action("delete").disabled = false;
   f.action("delete").fire("click"); assert.equal(f.calls.length, 0);
   f.click(f.bands.d);
   assert.match(f.toolbar().textContent, /one section/);
@@ -697,8 +705,9 @@ test("keyboard previews without writing; Enter confirms; Stash group uses its ow
 
 test("range cancels with Escape, outside, resize, overlay replacement, disposal, and stale basis", () => {
   const f = draftMenuFixture();
-  f.start("a");
+  f.start("a"); f.click(f.bands.b);
   const old = f.action("delete");
+  assert.equal(old.disabled, false);
   assert.equal(f.key("Escape").prevented, true);
   assert.equal(f.toolbar(), null);
   assert.equal(f.document.activeElement, f.buttons.a);
