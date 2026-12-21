@@ -883,8 +883,10 @@ export default {
     // The redraw hands focus to the same row's first visual, never to the top of the page.
     await waitForAsync(next, async id => {
       const { currentEdits } = await import("/next/app.js");
+      // The ⋯ comes first in the page, but only stands in for a row with no visual.
+      const row = `[data-z20-block="${id}"] `;
       return currentEdits().save === "saved" && document.activeElement ===
-        document.querySelector(`[data-z20-block="${id}"] :is([data-slot], [data-rowmenu])`);
+        (document.querySelector(row + "[data-slot]") ?? document.querySelector(row + "[data-rowmenu]"));
     }, row.id, { timeout: 15_000 });
     // Redrawn from the saved document: the typed word has its own token.
     const last = head.document.activeDraft.blocks.find(block => block.id === row.id).tokens.at(-1);
