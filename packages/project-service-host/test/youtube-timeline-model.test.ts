@@ -64,6 +64,19 @@ describe("YouTube word timeline", () => {
     expect(wordAction(m, "unknown", "highlight", true)).toBe(false);
   });
 
+  it("keeps a clipped logged first word seekable and camera-eligible but refuses its earlier highlight onset", () => {
+    const model = validateTimeline({ footage: { startSeconds: 0, endSeconds: 4 },
+      use: { startSeconds: 0, endSeconds: 4 }, holds: [], words: [
+        { id: "clipped", text: "first", startSeconds: 0, endSeconds: 1, onsetSeconds: -0.1 },
+        { id: "next", text: "next", startSeconds: 1, endSeconds: 4, onsetSeconds: 1 },
+      ] })!;
+    expect(model).not.toBeNull();
+    expect(wordSeek(model, "clipped")).toBe(0);
+    expect(wordAction(model, "clipped", "camera", true)).toBe(true);
+    expect(wordAction(model, "clipped", "highlight", true)).toBe(false);
+    expect(wordAction(model, "next", "highlight", true)).toBe(true);
+  });
+
   it("checks the original whole word against retained holds and rechecks stale IDs", () => {
     const m = validateTimeline({ ...input, holds: [{ id: "after-out", startSeconds: 14.7, endSeconds: 15 }] })!;
     expect(wordAction(m, "d", "camera", true)).toBe(false);

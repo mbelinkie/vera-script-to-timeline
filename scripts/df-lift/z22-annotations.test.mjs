@@ -1,3 +1,4 @@
+import { URL } from "node:url";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -146,9 +147,9 @@ test("Viewer clip cutaway keeps both saved endpoints but omits only its opening 
   }
 });
 
-test("Viewer explicit sequential clips and non-clip cutaways keep both glyphs",()=>{
-  for (const [pictureKind,relation] of [["clip","sequential"],["image","cutaway"],["graphic","cutaway"]]) {
-    const {root,row,saved,prose} = fixture("","viewer",row=>cameraCutaway(row,pictureKind,relation));
+test("Explicit sequential clips and non-clip cutaways keep both glyphs in every role",()=>{
+  for (const role of ["viewer", "editor", "producer"]) for (const [pictureKind,relation] of [["clip","sequential"],["image","cutaway"],["graphic","cutaway"]]) {
+    const {root,row,saved,prose} = fixture("",role,row=>cameraCutaway(row,pictureKind,relation));
     const slot = row.primaryVisualSequence.slots[1];
     const mounted = mountAnnotations(root,saved,"1280x800");
     assert.deepEqual(root.querySelectorAll("[data-z22-cap]").map(node=>[node.dataset.z22Slot,node.dataset.z22Glyph]),
@@ -350,7 +351,12 @@ test("live hit testing and materialization map edited word and shifted neighbors
     checkHit(prose,node,offset+2,undefined,{y:15});
     assert.equal(locateWord(prose,"1"),null);
     const undo = [];
-    const selection = {isCollapsed:true,anchorNode:node,anchorOffset:offset+2,
+    const selection = {rangeCount:1,anchorNode:node,anchorOffset:offset+2,
+      get isCollapsed() { throw Error("Selection.isCollapsed synchronously lays out dirty prose"); },
+      getRangeAt(i) {
+        assert.equal(i,0);
+        return {collapsed:true,startContainer:this.anchorNode,startOffset:this.anchorOffset};
+      },
       collapse(n,at) { this.anchorNode=n; this.anchorOffset=at; }};
     dom.getSelection = () => selection;
     try {
@@ -391,5 +397,61 @@ test("ambiguous, empty, replaced and foreign live words fail closed", async () =
     corrupt(prose,leaf,node);
     assert.equal(wordElement(prose,"1",[]),null);
     checkHit(prose,node,0,undefined,{element:prose});
+  }
+});
+
+test("materializing and undoing a word never collapse an unrelated or noncollapsed selection", async () => {
+  const {wordElement} = await import("../../packages/project-service-host/browser/next/narration-region.js");
+  for (const kind of ["empty","foreign","expanded"]) {
+    const prose = liveFixture();
+    const {node,offset} = locateWord(prose,"1");
+    const foreign = dom.createTextNode("outside prose");
+    const selection = {
+      rangeCount:kind === "empty" ? 0 : 1,
+      get isCollapsed() { throw Error("Selection.isCollapsed synchronously lays out dirty prose"); },
+      getRangeAt(i) {
+        assert.equal(kind === "empty",false);
+        assert.equal(i,0);
+        return {collapsed:kind !== "expanded",startContainer:kind === "foreign" ? foreign : node,startOffset:offset};
+      },
+      collapse() { assert.fail("must not move unrelated or expanded selection"); },
+    };
+    dom.getSelection = () => selection;
+    try {
+      const undo = [];
+      const shown = prose.textContent;
+      assert.equal(wordElement(prose,"1",undo).textContent,"there");
+      while (undo.length) undo.pop()();
+      assert.equal(prose.textContent,shown);
+      assert.equal(locateWord(prose,"1").node,node);
+    } finally { delete dom.getSelection; }
+  }
+});
+
+test("#1857 unresolved Research cutaway keeps exact numbered caps for the entire row", () => {
+  for (const role of ["producer", "editor", "viewer"]) {
+    const {root, prose, row, saved} = fixture("", role, row => {
+      const [base, child] = row.primaryVisualSequence.slots;
+      child.payload = { ...base.payload, payloadId: "00000000-0000-4000-8000-000000009999",
+        pictureKind: "unresolved_visual", source: { kind: "unresolved_visual", description: "No verified media binding" },
+        sourceUsage: null, researchClip: { researchProjectId: "00000000-0000-4000-8000-000000009997",
+          clipId: "00000000-0000-4000-8000-000000009998" } };
+      delete child.payload.frameBinding;
+      delete child.payload.selectedSourceRange;
+    });
+    const [base, child] = row.primaryVisualSequence.slots;
+    const before = JSON.stringify(saved);
+    const mounted = mountAnnotations(root, saved, "1280x800");
+    const caps = root.querySelectorAll("[data-z22-cap]");
+    assert.deepEqual(caps.map(n => [n.dataset.z22Slot, n.dataset.z22Token, n.dataset.z22Glyph]),
+      [[base.id, row.tokens[0].id, "⟦1"], [child.id, row.tokens[1].id, "⟦2"],
+        [child.id, row.tokens[1].id, "2⟧"], [base.id, row.tokens[2].id, "1⟧"]]);
+    assert.ok(caps.filter(n => n.dataset.z22Slot === child.id).every(n => n.dataset.dfFamily.includes("clip")));
+    assert.equal(prose.textContent, row.text);
+    mounted.resize("1024x768");
+    assert.ok(caps.every(n => n.dataset.dfVariant === "1024x768"));
+    mounted.dispose();
+    assert.equal(JSON.stringify(saved), before);
+    assert.equal(prose.textContent, row.text);
   }
 });

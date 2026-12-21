@@ -7,6 +7,8 @@ import { claimOverlay, releaseOverlay } from "./z64-overlays.js";
 
 const key = value => JSON.stringify(value);
 const containsPoint = (r, x, y, pad = 0) => x >= r.left - pad && x <= r.right + pad && y >= r.top - pad && y <= r.bottom + pad;
+const intersects = (rect, viewport) => rect.right >= viewport.left && rect.left < viewport.right &&
+  rect.bottom > viewport.top && rect.top < viewport.bottom;
 const pos = (node, r) => Object.assign(node.style, Object.fromEntries(Object.entries(r).map(([k, v]) => [k, Math.round(v) + "px"])));
 const element = (document, tag, attr, text) => {
   const node = document.createElement(tag);
@@ -15,7 +17,7 @@ const element = (document, tag, attr, text) => {
   return node;
 };
 
-export function quoteGapAt(root, blocks, x, y) {
+export function quoteGapAt(root, blocks, x, y, viewport) {
   let best = null, distance = 15;
   for (const gap of rowGaps(blocks)) {
     // A heading owns the start of its own section; never infer across it.
@@ -24,6 +26,7 @@ export function quoteGapAt(root, blocks, x, y) {
       const band = [...root.querySelectorAll("[data-rowband]")].find(n => n.getAttribute("data-rowband") === id);
       const r = band?.getBoundingClientRect();
       if (!r || !r.height || x < r.left || x > r.right) continue;
+      if (viewport && (r[edge] < viewport.top || r[edge] >= viewport.bottom)) continue;
       const d = Math.abs(y - r[edge]);
       if (d >= distance) continue;
       distance = d;
@@ -108,7 +111,7 @@ export function quoteDialogPosition(card, sidebar, frame, height) {
   return { width, left, top: y };
 }
 
-export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
+export function mountQuotePlacement({ root, frame, scroller, edits, closeOthers }) {
   const document = root.ownerDocument;
   const view = document.defaultView;
   let disposed = false, remembered, active, drag, hold, composing = false;
@@ -124,9 +127,9 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
       .then(snapshot => { hit.snapshot = snapshot; return snapshot; });
     return hit;
   };
-  function cue(hit, snapshot) {
+  function cue(hit, snapshot, viewport) {
     clearCues();
-    if (!hit || !snapshot) return;
+    if (!hit || !snapshot) return false;
     const add = (attr, rect, label) => {
       const node = element(document, "div", attr, label);
       node.setAttribute("aria-hidden", "true");
@@ -134,19 +137,37 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
       document.body.append(node); cues.push(node);
       return node;
     };
-    if (snapshot.kind === "gap") { add("data-z54-gap", hit.rect); return; }
+    if (snapshot.kind === "gap") {
+      const rect = hit.rect;
+      const left = viewport ? Math.max(rect.left, viewport.left) : rect.left;
+      const right = viewport ? Math.min(rect.left + rect.width, viewport.right) : rect.left + rect.width;
+      if (right <= left) return false;
+      const gap = add("data-z54-gap", { ...rect, left, width: right - left });
+      if (viewport) gap.style.clipPath = "inset(" + Math.max(0, viewport.top - rect.top + 3) +
+        "px 0 " + Math.max(0, rect.top + 3 - viewport.bottom) + "px 0)";
+      return true;
+    }
     const prose = hit.prose;
     const row = model().activeDraft.blocks.find(b => b.id === snapshot.rowId);
-    if (!prose?.isConnected || !row) return;
+    if (!prose?.isConnected || !row) return false;
     const p = prose.getBoundingClientRect();
     const rects = quoteTargetRects(prose, row, snapshot);
     const r = rects[0];
-    if (!r && snapshot.kind === "selected_words") return;
+    if (!r && snapshot.kind === "selected_words") return false;
+    // Fixed body cues must not extend into the header or sidebar during drag.
+    const visible = rect => !viewport || intersects(rect, viewport);
+    const clipped = rect => {
+      if (!viewport) return rect;
+      const left = Math.max(rect.left, viewport.left), top = Math.max(rect.top, viewport.top);
+      return { left, top, width: Math.max(0, Math.min(rect.left + rect.width, viewport.right) - left),
+        height: Math.max(0, Math.min(rect.top + rect.height, viewport.bottom) - top) };
+    };
+    if (snapshot.kind === "selected_words" ? !rects.some(visible) : !visible(r ?? p)) return false;
     if (snapshot.kind === "selected_words") {
-      for (const line of rects) add("data-z54-range", { left: line.left - 3, top: line.top - 2, width: line.width + 6, height: line.height + 4 });
+      for (const line of rects.filter(visible)) add("data-z54-range", clipped({ left: line.left - 3, top: line.top - 2, width: line.width + 6, height: line.height + 4 }));
     } else {
       const x = r?.left ?? p.left + 2, y = r?.top ?? p.top + 4, h = r?.height ?? 20;
-      add("data-z54-caret", { left: x - 1.5, top: y - 3, width: 3, height: h + 6 });
+      add("data-z54-caret", clipped({ left: x - 1.5, top: y - 3, width: 3, height: h + 6 }));
     }
     const label = snapshot.kind === "selected_words" ? "Attach quote · narration unchanged" :
       snapshot.beforeTokenId === null ? "Insert quote · at the end" :
@@ -154,8 +175,11 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
     const tag = add("data-z54-tag", { left: 0, top: 0 }, label);
     tag.style.maxWidth = Math.max(120, p.width) + "px";
     const top = r?.top ?? p.top, bottom = rects.at(-1)?.bottom ?? p.bottom;
-    pos(tag, { left: Math.max(p.left, Math.min((r?.left ?? p.left) - (snapshot.kind === "insert" ? 10 : 3), p.right - tag.offsetWidth)),
-      top: top - p.top <= p.bottom - bottom ? p.top - tag.offsetHeight - 2 : p.bottom + 4 });
+    const tagLeft = Math.max(p.left, Math.min((r?.left ?? p.left) - (snapshot.kind === "insert" ? 10 : 3), p.right - tag.offsetWidth));
+    const tagTop = top - p.top <= p.bottom - bottom ? p.top - tag.offsetHeight - 2 : p.bottom + 4;
+    pos(tag, { left: viewport ? Math.max(viewport.left, Math.min(tagLeft, viewport.right - tag.offsetWidth)) : tagLeft,
+      top: viewport ? Math.max(viewport.top, Math.min(tagTop, viewport.bottom - tag.offsetHeight)) : tagTop });
+    return true;
   }
   const native = () => {
     return readSelection(root, document.getSelection(), { caret: true });
@@ -166,6 +190,7 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
     clearCues();
     old?.dialog?.remove();
     if (d) {
+      stopEdge(d);
       d.cardRoot.removeAttribute("data-z54-dragging");
       try { d.cardRoot.releasePointerCapture(d.pointerId); } catch { /* capture already lost */ }
     }
@@ -236,15 +261,30 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
     pos(dialog, quoteDialogPosition(c, bounds, f, dialog.offsetHeight));
     (info.go ?? cancel).focus({ preventScroll: true });
   }
+  function scriptViewport() {
+    if (!scroller?.isConnected || !root.isConnected || !scroller.contains(root)) return null;
+    const rect = scroller.getBoundingClientRect();
+    const left = rect.left + scroller.clientLeft, top = rect.top + scroller.clientTop;
+    return { left, top, right: left + scroller.clientWidth, bottom: top + scroller.clientHeight };
+  }
+  const inside = (r, x, y) => r && x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+  const dragCurrent = d => live() && d.cardRoot.isConnected && d.current() && !!scriptViewport();
   function hitAt(x, y, d) {
+    const viewport = scriptViewport();
+    if (!inside(viewport, x, y)) return null;
+    const under = document.elementFromPoint(x, y);
+    if (under && !scroller.contains(under)) return null;
+    const current = model();
+    if (!current?.activeDraft?.blocks) return null;
     const selected = d.selected;
     if (selected?.snapshot?.kind === "selected_words" && selected.prose?.isConnected &&
-        resolveQuoteTarget(model(), selected.snapshot)) {
-      const row = model().activeDraft.blocks.find(b => b.id === selected.snapshot.rowId);
-      if (quoteTargetRects(selected.prose, row, selected.snapshot).some(r => containsPoint(r, x, y, 3))) return selected;
+        resolveQuoteTarget(current, selected.snapshot)) {
+      const row = current.activeDraft.blocks.find(b => b.id === selected.snapshot.rowId);
+      if (quoteTargetRects(selected.prose, row, selected.snapshot).some(r => intersects(r, viewport) && containsPoint(r, x, y, 3))) return selected;
     }
-    const prose = document.elementFromPoint(x, y)?.closest("[data-prose]");
+    const prose = under?.closest("[data-prose]");
     if (prose && root.contains(prose)) {
+      if (!intersects(prose.getBoundingClientRect(), viewport)) return null;
       const point = document.caretPositionFromPoint?.(x, y);
       let range = document.caretRangeFromPoint?.(x, y);
       if (point) { range = document.createRange(); range.setStart(point.offsetNode, point.offset); range.collapse(true); }
@@ -252,7 +292,67 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
       const selected = readSelection(root, { rangeCount: 1, isCollapsed: true, getRangeAt: () => range }, { caret: true });
       return selected?.prose === prose ? selected : null;
     }
-    return quoteGapAt(root, model().activeDraft.blocks, x, y);
+    return quoteGapAt(root, current.activeDraft.blocks, x, y, viewport);
+  }
+  function snapshotAt(hit, d) {
+    return hit && hit === d.selected ? (resolveQuoteTarget(model(), hit.snapshot) ? hit.snapshot : null) :
+      hit && captureQuoteTarget(model(), hit.target);
+  }
+  function preview(d) {
+    const hit = hitAt(d.clientX, d.clientY, d);
+    let snapshot = snapshotAt(hit, d);
+    // Only a destination whose cue was actually painted is eligible for drop.
+    if (!cue(hit, snapshot, scriptViewport())) snapshot = null;
+    d.snapshot = snapshot;
+    if (!snapshot || snapshot.kind === "gap") {
+      const ghost = element(document, "div", "data-z54-ghost");
+      ghost.setAttribute("aria-hidden", "true");
+      const heading = element(document, "strong", null, snapshot ? "Insert quote as new row" : "Choose a quote destination");
+      const excerpt = element(document, "span", null, "“" + d.card.text.slice(0, 40) + "…”");
+      ghost.append(heading, excerpt);
+      if (!snapshot) ghost.append(element(document, "span", null,
+        "Drop at a sentence boundary or between rows to insert, or on selected words to attach."));
+      document.body.append(ghost); cues.push(ghost);
+      const bounds = frame.getBoundingClientRect();
+      pos(ghost, { left: Math.max(bounds.left + 8, Math.min(d.clientX + 14, bounds.right - 260)),
+        top: Math.max(bounds.top + 8, Math.min(d.clientY + 16, bounds.bottom - ghost.offsetHeight - 8)) });
+    }
+  }
+  function stopEdge(d) {
+    if (d.raf == null) return;
+    view.cancelAnimationFrame(d.raf);
+    d.raf = null;
+  }
+  function edgeDelta(d) {
+    const bounds = scriptViewport();
+    if (!inside(bounds, d.clientX, d.clientY)) return 0;
+    const under = document.elementFromPoint(d.clientX, d.clientY);
+    if (under && !scroller.contains(under)) return 0;
+    const zone = Math.min(48, (bounds.bottom - bounds.top) / 3);
+    const top = d.clientY - bounds.top, bottom = bounds.bottom - d.clientY;
+    const max = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+    const speed = distance => Math.ceil(18 * (1 - distance / zone));
+    if (top < zone && scroller.scrollTop > 0) return -Math.min(scroller.scrollTop, speed(top));
+    if (bottom < zone && scroller.scrollTop < max) return Math.min(max - scroller.scrollTop, speed(bottom));
+    return 0;
+  }
+  function scheduleEdge(d) {
+    if (!edgeDelta(d)) { stopEdge(d); return; }
+    if (d.raf != null) return;
+    const id = view.requestAnimationFrame(() => {
+      if (drag !== d || d.raf !== id) return;
+      d.raf = null;
+      if (!dragCurrent(d)) { close(false); return; }
+      const delta = edgeDelta(d);
+      if (!delta) return;
+      const before = scroller.scrollTop;
+      scroller.scrollTop += delta;
+      // Scroll events may arrive later; refresh the actual moved geometry now.
+      if (scroller.scrollTop === before) return;
+      preview(d);
+      scheduleEdge(d);
+    });
+    d.raf = id;
   }
   function bind(cardRoot, button, card, picture, current) {
     const info = () => ({ cardRoot, button, card, picture, current });
@@ -274,42 +374,29 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
     cardRoot.addEventListener("pointermove", event => {
       const d = drag;
       if (!d || d.cardRoot !== cardRoot || d.pointerId !== event.pointerId) return;
-      if (!live() || !current()) { close(false); return; }
+      if (!dragCurrent(d)) { close(false); return; }
       if (!d.moving && Math.hypot(event.clientX - d.x, event.clientY - d.y) < 5) return;
       if (!d.moving) { d.moving = true; closeOthers(); claimOverlay(document, close); cardRoot.setAttribute("data-z54-dragging", ""); }
       event.preventDefault();
-      const hit = hitAt(event.clientX, event.clientY, d);
-      const snapshot = hit && hit === d.selected ? (resolveQuoteTarget(model(), hit.snapshot) ? hit.snapshot : null) :
-        hit && captureQuoteTarget(model(), hit.target);
-      d.hit = snapshot ? hit : null; d.snapshot = snapshot; cue(hit, snapshot);
-      if (!snapshot || snapshot.kind === "gap") {
-        const ghost = element(document, "div", "data-z54-ghost");
-        ghost.setAttribute("aria-hidden", "true");
-        const heading = element(document, "strong", null, snapshot ? "Insert quote as new row" : "Choose a quote destination");
-        const excerpt = element(document, "span", null, "“" + card.text.slice(0, 40) + "…”");
-        ghost.append(heading, excerpt);
-        if (!snapshot) ghost.append(element(document, "span", null,
-          "Drop at a sentence boundary or between rows to insert, or on selected words to attach."));
-        document.body.append(ghost); cues.push(ghost);
-        const bounds = frame.getBoundingClientRect();
-        pos(ghost, { left: Math.max(bounds.left + 8, Math.min(event.clientX + 14, bounds.right - 260)),
-          top: Math.max(bounds.top + 8, Math.min(event.clientY + 16, bounds.bottom - ghost.offsetHeight - 8)) });
-      }
+      d.clientX = event.clientX; d.clientY = event.clientY;
+      preview(d);
+      scheduleEdge(d);
     });
     cardRoot.addEventListener("pointerup", event => {
       const d = drag;
       if (!d || d.cardRoot !== cardRoot || d.pointerId !== event.pointerId) return;
-      const hit = d.moving && hitAt(event.clientX, event.clientY, d);
-      const snapshot = hit && hit === d.selected ? (resolveQuoteTarget(model(), hit.snapshot) ? hit.snapshot : null) :
-        hit && captureQuoteTarget(model(), hit.target);
-      if (!snapshot || key(snapshot) !== key(d.snapshot) || !live() || !current()) { close(true); return; }
+      // Re-hit independently, without painting a new destination on release.
+      // A target changed since the last displayed preview must fail closed.
+      const snapshot = dragCurrent(d) && d.moving && snapshotAt(hitAt(event.clientX, event.clientY, d), d);
+      if (!snapshot || key(snapshot) !== key(d.snapshot)) { close(true); return; }
       drag = null;
+      stopEdge(d);
       cardRoot.removeAttribute("data-z54-dragging");
       try { cardRoot.releasePointerCapture(d.pointerId); } catch { /* already lost */ }
       active = d; void commit(d, snapshot);
     });
-    for (const type of ["pointercancel", "lostpointercapture"]) cardRoot.addEventListener(type, () => {
-      if (drag?.cardRoot === cardRoot) close(false);
+    for (const type of ["pointercancel", "lostpointercapture"]) cardRoot.addEventListener(type, event => {
+      if (drag?.cardRoot === cardRoot && drag.pointerId === event.pointerId) close(false);
     });
   }
   function track() {
@@ -320,6 +407,9 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
     }
   }
   const down = event => {
+    // Static dialog text and buttons can blur the focused action before click.
+    // Preserve focus for an internal primary press, not for real focus departure.
+    if (active?.dialog?.contains(event.target) && event.button === 0 && event.isPrimary !== false) event.preventDefault();
     if (active && !active.submitted && !active.dialog?.contains(event.target) && !active.cardRoot.contains(event.target)) close(false);
     if (!active && !drag && !event.target.closest?.("[data-z42-card]")) release();
     if (root.contains(event.target) && !event.target.closest?.("[data-prose]")) remembered = undefined;
@@ -341,6 +431,13 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
   const compositionstart = () => { composing = true; remembered = undefined; if (!active?.submitted) close(false); };
   const compositionend = () => { composing = false; track(); };
   const scroll = event => {
+    if (drag?.moving && event.target === scroller) {
+      const d = drag;
+      if (!dragCurrent(d)) { close(false); return; }
+      preview(d);
+      scheduleEdge(d);
+      return;
+    }
     // Bringing Place into view can queue a scroll delivered after the click.
     if (active?.anchor && event?.target?.id === "next-side-panel") {
       const now = active.cardRoot.getBoundingClientRect();
@@ -348,7 +445,10 @@ export function mountQuotePlacement({ root, frame, edits, closeOthers }) {
     }
     if (active && !active.submitted || drag) close(false);
   };
-  const blur = () => { scroll(); if (!active && !drag) release(); };
+  const blur = () => {
+    if (active && !active.submitted || drag) close(false);
+    if (!active && !drag) release();
+  };
   const listeners = { selectionchange: track, keyup: track, mouseup: track, input: track, focusout, pointerdown: down, keydown: keyboard, compositionstart, compositionend };
   for (const [type, listener] of Object.entries(listeners)) document.addEventListener(type, listener, true);
   view.addEventListener("blur", blur); document.addEventListener("scroll", scroll, true);
