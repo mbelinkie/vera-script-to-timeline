@@ -18,8 +18,11 @@ export function seedCheckNames(names) {
   return selected;
 }
 
-// Exact supplemental coverage for a second, independently authorized session.
-const supplements = new Map([["96-z35-viewer.seed-check.mjs", "z35-visual-chrome"]]);
+// Exact supplemental coverage for independent journeys over existing regions.
+const supplements = new Map([
+  ["96-z35-viewer.seed-check.mjs", "z35-visual-chrome"],
+  ["99-panel-atlas.seed-check.mjs", "z44-stash"],
+]);
 
 export function assertSeedOwners(seedNames, browserNames) {
   const names = seedCheckNames(seedNames);
