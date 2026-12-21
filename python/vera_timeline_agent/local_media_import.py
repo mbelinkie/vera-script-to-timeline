@@ -937,7 +937,6 @@ class _RelinkBasis:
     receipt: dict[str, object]
     target_name: str
     completed_mode: CompletedMode
-    probe_hash: object
 
 
 def _relink_basis(
@@ -1005,9 +1004,7 @@ def _relink_basis(
         ):
             raise ImportModelError("content_mismatch")
         _verified_source(source, approval)
-        return _RelinkBasis(
-            receipt, name, cast(CompletedMode, mode), saved.get("probeHash")
-        )
+        return _RelinkBasis(receipt, name, cast(CompletedMode, mode))
 
 
 def relink_local_file(
@@ -1096,8 +1093,6 @@ def relink_local_file(
                 _verify_target(present, approval)
                 decoded = _decoded(decoder, present, approval)
                 _verify_target(present, approval)
-                if decoded.probe_hash != basis.probe_hash:
-                    raise ImportModelError("needs_inspection")
                 record_relink(present)
             else:
                 source = _source_fd(source_root, approval.source_segments, stack)
@@ -1113,8 +1108,6 @@ def relink_local_file(
                     clone,
                     stack,
                 )
-                if decoded.probe_hash != basis.probe_hash:
-                    raise ImportModelError("needs_inspection")
                 # Recorded before publication, so a crash in between can never
                 # leave a published copy that no record vouches for.
                 record_relink(stage)
