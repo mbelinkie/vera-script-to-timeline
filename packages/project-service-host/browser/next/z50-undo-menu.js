@@ -26,7 +26,8 @@ export function renderUndoMenu(document, viewport, labels) {
 /** The ▾ toggles the menu; it closes on a pick, Escape, or a press outside it. */
 export function mountUndoMenu(host, edits, compact) {
   const document = host.ownerDocument;
-  let open = false, renderedLabels = null, renderedSize = null;
+  let open = false, renderedLabels = null, renderedSize = null, releaseBlur = null;
+  let outside = null, outsideTimer = null;
   const caret = () => host.querySelector("[data-undomenu]");
   const decorate = () => {
     const button = caret();
@@ -46,14 +47,25 @@ export function mountUndoMenu(host, edits, compact) {
       button.parentElement.append(renderUndoMenu(document, size, labels));
     }
   };
-  const close = (restore) => {
+  const close = (restore, deferRelease = false) => {
     releaseOverlay(document, close);
     open = false; decorate();
-    if (restore) caret()?.focus();
+    const button = caret();
+    if (restore) button?.focus({ preventScroll: true });
+    const release = releaseBlur;
+    releaseBlur = null;
+    // A pick or outside pointer gesture must finish before a blur refresh.
+    if (deferRelease) return release;
+    void release?.(restore && button ? { selector: "#next-z11-row2 [data-undomenu]", ifActive: button } : undefined);
   };
   const toggle = (next) => {
-    if (!next) { close(false); return; }
-    claimOverlay(document, close); open = true; decorate();
+    if (!next) { close(true); return; }
+    claimOverlay(document, close);
+    // Pointerdown deliberately keeps narration focused until the click arrives.
+    // Transfer focus now, holding the dirty-prose refresh until dismissal or Undo.
+    releaseBlur = edits.holdBlurRefresh();
+    open = true; decorate();
+    caret()?.focus({ preventScroll: true });
   };
   const click = (event) => {
     if (event.target.closest?.("[data-undomenu]")) {
@@ -63,10 +75,31 @@ export function mountUndoMenu(host, edits, compact) {
     }
     const item = event.target.closest?.("[data-undolist] [data-z50-steps]");
     if (!item) return;
-    toggle(false);
-    void edits.undo("menu", Number(item.getAttribute("data-z50-steps")));
+    const release = close(false, true);
+    void edits.undo("menu", Number(item.getAttribute("data-z50-steps"))).finally(() => release?.());
   };
-  const pointerdown = (event) => { if (open && !event.target.closest?.("[data-undolist], [data-undomenu]")) toggle(false); };
+  const finishOutside = () => {
+    if (outsideTimer !== null) document.defaultView.clearTimeout(outsideTimer);
+    outsideTimer = null;
+    const release = outside?.release;
+    outside = null;
+    void release?.();
+  };
+  const pointerdown = (event) => {
+    if (!open || event.target.closest?.("[data-undolist], [data-undomenu]")) return;
+    finishOutside();
+    // Don't replace the newly pressed control before its native click arrives.
+    const release = close(false, true);
+    if (release) outside = { pointerId: event.pointerId, release };
+  };
+  const pointerup = (event) => {
+    if (outside?.pointerId === event.pointerId && outsideTimer === null)
+      outsideTimer = document.defaultView.setTimeout(finishOutside, 0);
+  };
+  const pointercancel = (event) => { if (outside?.pointerId === event.pointerId) finishOutside(); };
+  const focusin = (event) => {
+    if (open && !(caret()?.contains(event.target) || host.querySelector("[data-undolist]")?.contains(event.target))) close(false);
+  };
   const keydown = (event) => {
     if (!open || !(caret()?.contains(event.target) || host.querySelector("[data-undolist]")?.contains(event.target))) return;
     if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(true); return; }
@@ -82,13 +115,22 @@ export function mountUndoMenu(host, edits, compact) {
   };
   host.addEventListener("click", click);
   document.addEventListener("pointerdown", pointerdown, true);
+  document.addEventListener("pointerup", pointerup, true);
+  document.addEventListener("pointercancel", pointercancel, true);
+  document.addEventListener("focusin", focusin);
+  document.defaultView?.addEventListener("blur", finishOutside);
   document.addEventListener("keydown", keydown);
   return {
     decorate,
     stop() {
       close(false);
+      finishOutside();
       host.removeEventListener("click", click);
       document.removeEventListener("pointerdown", pointerdown, true);
+      document.removeEventListener("pointerup", pointerup, true);
+      document.removeEventListener("pointercancel", pointercancel, true);
+      document.removeEventListener("focusin", focusin);
+      document.defaultView?.removeEventListener("blur", finishOutside);
       document.removeEventListener("keydown", keydown);
     },
   };

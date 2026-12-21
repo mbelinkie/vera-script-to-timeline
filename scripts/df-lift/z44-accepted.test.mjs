@@ -33,6 +33,14 @@ test("controls and ending are locked; the blocks that differ in size and the emp
   });
 });
 
+test("locked ending reveals the full section at both viewports without forcing a mismatched hover", () => {
+  const ending = inputs.regions.regions.find(region => region.id === "s03.dfz-z44-stash.ending");
+  assert.equal(ending.status, "locked");
+  assert.deepEqual(ending.viewports, ["1280x800", "1024x768"]);
+  assert.equal(ending.app.selector, '[data-df-lift="z44-stash-populated"] [data-z44-section-index="2"]');
+  assert.deepEqual(ending.app.setup, [{ action: "reveal", target: { selector: ending.app.selector }, center: true }]);
+});
+
 test("stash-frame-offset and ending-pointer-note: pixels only, linked to the Producer's yes", () => {
   assert.deepEqual(z44.map((exception) => exception.id), Object.keys(REGION));
   for (const exception of z44) {

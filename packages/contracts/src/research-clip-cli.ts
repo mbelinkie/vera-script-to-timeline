@@ -188,7 +188,7 @@ export async function runResearchClipCli(
     const projectId = resolveProjectName(projectArg, isResearchId(projectArg) ? [] : await api.projects());
     if (mode === "clips") {
       const clips = await api.clips(projectId);
-      if (clips.length === 0) out("No logged clips in this Research project.\n");
+      if (clips.length === 0) out("No Timeline-supported logged clips in this Research project.\n");
       else for (const clip of clips) out(`${formatLoggedResearchClipV2(clip)}\n`);
       return RESEARCH_CLI_EXIT.ok;
     }
