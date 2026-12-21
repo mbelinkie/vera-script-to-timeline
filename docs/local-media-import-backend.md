@@ -160,6 +160,36 @@ attestations from an import receipt. Frozen public schemas/goldens are
 unchanged. Presenter assets (#43), UI (#85/#377), provider acquisition and
 service endpoints are outside #381.
 
+## Relink a missing project copy (#945)
+
+When the project-owned copy is missing, the writer picks the file again. There
+is no picker screen, HTTP route or host wiring yet; a caller does two steps with
+one new UUID:
+
+1. `relink_local_file(approval, relink_id=UUID, ...)` grants the picked file
+   under the import's own IDs, kind, clip use, SHA-256 and size. It restores the
+   copy at the receipt's locator and original filename.
+2. `ProjectDocumentService.relinkLocalFile` with `clientMutationId` = that UUID
+   saves one revision that keeps the clip's `media_reference`, payload identity
+   and trim. `edit.kind: "undo"` restores the revision before it.
+
+**Match.** Only the receipt's SHA-256 and size identify the file. The picked
+name and location are not trusted or recorded (Producer decision, 2026-12-02).
+Different content gets `content_mismatch`, before even a lock file is created.
+
+**Proof.** Before publishing, the worker writes a private
+`relinks/<importId>.<relinkId>.<hash>.json` naming the exact file (device, inode,
+size, mtime). `createLocalRelinkVerifier` requires that record, so an older valid
+copy cannot stand in for a refused pick, and `--verify-existing` accepts exactly
+that file after reopening. Receipts are never rewritten. New receipts also hold
+`projectRootIdentity` (the project folder, not the original). A project that is
+neither that folder nor already holding the import's asset folder is refused
+with `wrong_project`.
+
+**Never** overwrites a present copy, or moves or deletes media. Undo therefore
+leaves the restored copy in place. A failed step 2 can be retried from step 1.
+Rare robustness cases are in #1016; Research clips are #84.
+
 ## Repeatable focused checks
 
 ```sh
