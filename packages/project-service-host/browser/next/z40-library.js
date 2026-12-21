@@ -6,17 +6,13 @@ import * as controlsQuotes from "./z40-library-controls-quotes.generated.js";
 import * as quotes from "./z40-library-quotes-list.generated.js";
 import * as footage from "./z40-library-footage-list.generated.js";
 import { confirmedEmptyLibrary } from "./z43-library-state-data.js";
-import { row2Selected, sidebarPanel } from "./z11-row2-data.js";
+import { shouldMountLibrary } from "./sidebar-navigation.js";
+export { shouldMountLibrary } from "./sidebar-navigation.js";
 import { COUNT_UNAVAILABLE, renderLibraryControls, renderLibraryHeader, renderLibraryList } from "./z40-library-controls.js";
 import { initialFilters, KINDS, planLibrary, radioKey, SORT_KEY, SORTS, USES } from "./z40-library-filter.js";
 
 // The Show kind picks the lifted control tree: r30 styles the chosen kind.
 export const controlTemplates = Object.freeze({ all: controlsAll, footage: controlsFootage, quotes: controlsQuotes });
-
-export function shouldMountLibrary(ctx) {
-  const selected = row2Selected(ctx.savedProject?.headerContext?.role, sidebarPanel(ctx.params));
-  return Boolean(ctx.savedProject) && selected !== "stash" && selected !== "comments";
-}
 
 function storage(view) {
   try { return view?.localStorage ?? null; } catch { return null; }
@@ -87,7 +83,11 @@ export function mountLibrary(ctx) {
     const present = [...footageList.children].filter(node => node.hasAttribute("data-z41-card"));
     if (order.some((node, index) => present[index] !== node)) footageList.append(...order);
     const count = filterBlock.querySelector("[data-fp-count]");
-    const line = catalog?.status === "available" ? plan.count : COUNT_UNAVAILABLE;
+    // A pending quote read can temporarily show clips alone, but a settled
+    // failure cannot claim to be the complete All count.
+    const quotesUnavailable = quoteList.getAttribute("data-z42-state") === "unavailable";
+    const line = catalog?.status !== "available" || (quotesUnavailable && filters.kind === "all")
+      ? COUNT_UNAVAILABLE : plan.count;
     // The line goes in the lifted text span, which the design's structure has.
     const target = count.firstElementChild ?? count;
     if (target.textContent !== line) target.textContent = line;

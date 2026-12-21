@@ -1,7 +1,7 @@
 /* A bounded Authoring workspace; the Z12 sidebar and script scroll stay intact. */
 .yt-editor {
   position: fixed; z-index: 121; box-sizing: border-box; display: flex; flex-direction: column;
-  gap: 8px; padding: 10px; overflow: hidden;
+  gap: 8px; padding: 10px; overflow-x: hidden; overflow-y: auto;
   background: #171a20; color: #ececf0; border: 1px solid #41454e;
   font: 13px/1.4 Inter, system-ui, sans-serif; color-scheme: dark;
 }
@@ -18,10 +18,10 @@
 .yt-editor__button:focus-visible, .yt-editor__divider:focus-visible { outline: 2px solid #e4c792; outline-offset: -2px; }
 .yt-editor__upper {
   --inspector-width: 360px;
-  display: grid; grid-template-columns: minmax(0, 1fr) 8px var(--inspector-width); grid-template-rows: minmax(180px, 1fr);
-  flex: 1 1 0; min-height: 0; min-width: 0; overflow: auto;
+  display: grid; grid-template-columns: minmax(0, 1fr) 8px var(--inspector-width); grid-template-rows: minmax(236px, 1fr);
+  flex: 1 0 236px; min-height: 0; min-width: 0; overflow: auto;
 }
-.yt-editor__source { display: flex; flex-direction: column; min-width: 0; min-height: 180px; overflow: hidden; }
+.yt-editor__source { display: flex; flex-direction: column; min-width: 0; min-height: 236px; overflow: hidden; }
 .yt-editor__heading { font-size: 13px; margin: 0 0 8px; font-weight: 650; }
 .yt-editor__viewport { flex: 1 1 0; min-height: 0; min-width: 0; border: 1px solid #41454e; }
 .yt-editor__divider { background: #343942; cursor: col-resize; touch-action: none; }
@@ -32,14 +32,26 @@
 .yt-editor__hint { color: #b1b7c1; font-size: 12px; }
 .yt-editor__details { border-top: 1px solid #41454e; padding-top: 10px; overflow-wrap: anywhere; }
 .yt-editor__details p { margin: 0 0 8px; }
-.yt-editor__timeline { flex: none; min-width: 0; }
-.yt-editor__timeline .youtube-timeline__scroll { max-height: min(220px, 30vh); overflow-y: auto; }
+/* Reserve the source canvas before allocating timeline height. A full-width
+   16:9 frame at the 15% minimum zoom is 108px tall. The timeline must also
+   retain room below its 60px pinned word strip for a clickable lane row.
+   If both minima cannot fit, scroll the bounded editor instead of clipping
+   either surface. The timeline retains its own horizontal/vertical scroll. */
+.yt-editor__timeline { flex: 0 1 auto; min-width: 0; min-height: min-content; display: flex; flex-direction: column; }
+.yt-editor__timeline .youtube-timeline { display: grid; grid-template-rows: auto auto auto auto; min-height: min-content; }
+.yt-editor__timeline .youtube-timeline:has(.youtube-timeline__scroll:not([hidden])) {
+  grid-template-rows: auto auto auto minmax(112px, 1fr);
+}
+.yt-editor__timeline .youtube-timeline__toolbar { grid-row: 1; }
+.yt-editor__timeline .youtube-timeline__choice { grid-row: 2; }
+.yt-editor__timeline .youtube-timeline__status { grid-row: 3; }
+.yt-editor__timeline .youtube-timeline__scroll { grid-row: 4; min-height: 112px; max-height: min(220px, 30vh); overflow-y: auto; }
 .yt-editor__upper.is-stacked { display: flex; flex-direction: column; gap: 8px; }
 .yt-editor__upper.is-stacked .yt-editor__source { flex: 0 0 280px; }
 .yt-editor__upper.is-stacked .yt-editor__inspector { flex: none; overflow: visible; }
 .yt-editor__upper.is-stacked .yt-editor__divider { display: none; }
 @media (max-height: 520px) {
-  .yt-editor__upper { flex-basis: 0; }
+  .yt-editor__upper { flex-basis: 236px; }
   .yt-editor__timeline .youtube-timeline__scroll { max-height: 24vh; }
 }
 
@@ -49,3 +61,7 @@
 .yt-editor__timing { display: grid; gap: 6px; margin-bottom: 10px; }
 .yt-editor__fade-label { flex: 1; align-self: center; font-variant-numeric: tabular-nums; }
 .yt-editor__button[aria-disabled="true"] { opacity: .5; cursor: default; }
+
+.yt-editor__transition-types, .yt-editor__edge { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.yt-editor__edge > span { flex-basis: 100%; }
+.yt-editor__transition-types button[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: -2px; }

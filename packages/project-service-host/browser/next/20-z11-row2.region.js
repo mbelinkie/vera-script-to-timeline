@@ -1,6 +1,5 @@
 import { mountRow2, row2StyleStates } from "./z11-row2.js";
-import { row2Counts, row2Selected, sidebarPanel, tabAddress } from "./z11-row2-data.js";
-import { readLibraryBadgeCounts } from "./z11-library-counts.js";
+import { row2Counts, row2Selected, sidebarPanel, tabAddress, historyAddress } from "./z11-row2-data.js";
 import { authorizedQuoteCatalog } from "./z42-catalog.js";
 import { shouldMountLibrary } from "./z40-library.js";
 import { decorateUndo } from "./z50-typing.js";
@@ -19,15 +18,6 @@ export default {
     "z11-row2.css",
   ],
   styleStates: ctx => row2StyleStates(selected(ctx)),
-  async read(ctx, get) {
-    const saved = ctx.savedProject;
-    if (!saved || shouldMountLibrary(ctx)) return;
-    // A hidden Library needs only the badge projection. Unknown remains null;
-    // known zero is retained as a real count pair.
-    saved.libraryBadgeCounts = null;
-    saved.libraryBadgeCounts = await readLibraryBadgeCounts(get, saved.project.projectId,
-      () => ctx.savedProject === saved);
-  },
   prepare(ctx) {
     // Z10 composes both prepared anchors under the lifted product nav.
     ctx.anchor("row2", "div", "next-z11-row2");
@@ -55,13 +45,27 @@ export default {
     let first = true;
     const libraryVisible = shouldMountLibrary(ctx);
     const row = mountRow2(host, selected(ctx), row2Counts(saved, null,
-      libraryVisible ? undefined : saved.libraryBadgeCounts), ctx.compact,
+      libraryVisible ? undefined : (saved.libraryBadgeRead?.counts ?? null)), ctx.compact,
       tab => {
         const go = () => view.location.assign(tabAddress(view.location.href, tab));
         if (sorting) requestSortExit(view, saved, go); else go();
       },
+      () => {
+        const href = view.location.href;
+        const destination = historyAddress(href);
+        if (destination === href || ctx.edits?.state()?.restoreLocked) return;
+        // Use the normal address navigation (including beforeunload for
+        // unacknowledged edits) and the same sorting exit guard as tabs.
+        const go = () => view.location.assign(destination);
+        if (sorting) requestSortExit(view, saved, go); else go();
+      },
       root => {
         if (edits) { decorateUndo(root, edits); menu.decorate(); }
+        if (saved.headerContext?.role === "viewer" && saved.commentAccount?.active && selected(ctx) === "role-viewer") {
+          const button = root.querySelector("[data-cmt-view-btn]");
+          button?.removeAttribute("data-z11-unwired");
+          button?.setAttribute("data-z11-tab", "comments");
+        }
         decorateSortRows(root, saved, sorting, ctx.compact.matches ? "1024x768" : "1280x800");
         const marker = restoreMarker ?? (!sorting ? "data-otosort" : null);
         const button = marker && root.children[0]?.querySelectorAll("[" + marker + "]")[0];
@@ -81,9 +85,24 @@ export default {
       host.addEventListener("click", undo);
       ctx.defer(() => host.removeEventListener("click", undo));
     }
-    // Hidden Stash/Comments already awaited the count-only pre-read above.
+    // Hidden Stash/Comments subscribe to the page-owned count, without returning
+    // its promise to the runtime (which also awaits mounts on script redraw).
     // Keep the existing full quote catalog path only while Library is visible.
-    if (!libraryVisible) return;
+    if (!libraryVisible) {
+      const counts = () => row2Counts(saved, null, saved.libraryBadgeRead?.counts ?? null);
+      ctx.defer(saved.libraryBadgeRead?.subscribe(() => row.updateLibrary(counts().library)) ?? (() => {}));
+      let active = counts().comments;
+      const changed = () => {
+        const next = counts();
+        if (next.comments === active) return;
+        active = next.comments;
+        rememberFocus();
+        row.update(next);
+      };
+      ctx.frame.addEventListener("vera-comments-changed", changed);
+      ctx.defer(() => ctx.frame.removeEventListener("vera-comments-changed", changed));
+      return;
+    }
     // The Library count needs the quote catalog too: the same authorized read
     // Z42 makes. Until it settles (or if it fails) the visible-path count is left out.
     let proof = "";

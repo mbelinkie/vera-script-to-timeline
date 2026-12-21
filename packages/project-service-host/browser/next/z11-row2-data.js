@@ -1,24 +1,5 @@
-// Captured row-two templates. The live selection below follows the saved role and sidebar.
-export const row2States = Object.freeze(["default", "role-producer", "role-viewer", "stash", "comments"]);
-export function row2State(value) {
-  return row2States.includes(value) ? value : "default";
-}
-
-// Only the real sidebar panels can be selected by address. Role templates are
-// never URL-selectable, and the Viewer keeps the existing Library-only surface.
-export function sidebarPanel(params) {
-  const requested = params?.get("panel");
-  return requested === "stash" || requested === "comments" ? requested : "library";
-}
-
-export function row2Selected(role, requested) {
-  if (role === "viewer") return "role-viewer";
-  if (role === "producer" || role === "editor") {
-    if (requested === "stash" || requested === "comments") return requested;
-    if (role === "producer") return "role-producer";
-  }
-  return "default";
-}
+import { row2Tab } from "./sidebar-navigation.js";
+export { row2States, row2State, row2Selected, row2Tab, sidebarPanel, tabAddress } from "./sidebar-navigation.js";
 
 // The locked stCount counts saved rows individually (including group members),
 // notes, clip cards and clips attached to notes. The current product additionally
@@ -33,11 +14,6 @@ export function savedStashCount(document) {
   return outline.length + outline.filter((entry) =>
     entry.kind === "note" && byId.get(entry.rowId)?.attachedFootage?.clip).length +
     (document.stashResearchItems ?? []).length;
-}
-
-// Which sidebar tab each state has open. Viewer chrome opens the Library.
-export function row2Tab(state) {
-  return state === "stash" || state === "comments" ? state : "library";
 }
 
 // The locked r36 Library count is quotes plus logged clips, from the same
@@ -77,12 +53,11 @@ export function row2Counts(savedProject, quotes = null, hiddenLibraryCounts = un
   };
 }
 
-// The address that opens a sidebar tab: the same project, that tab's state.
-export function tabAddress(href, tab) {
+// History is a floating panel, not a sidebar tab. An already selected
+// History must not navigate again (including while a restore is pending).
+export function historyAddress(href) {
   const url = new URL(href);
-  if (tab === "library") url.searchParams.delete("panel");
-  else if (tab === "stash" || tab === "comments") url.searchParams.set("panel", tab);
-  else throw new RangeError("Unknown sidebar tab: " + tab);
+  if (url.searchParams.get("float") !== "history") url.searchParams.set("float", "history");
   return url.href;
 }
 
@@ -92,7 +67,7 @@ const plural = (count, one, many = one + "s") => count + " " + (count === 1 ? on
 // Viewer has fewer controls, so its History, Contributions and tab paths differ.
 // Labels are r36's own wording (fpBtnAria, stashBtnAria, cmViewBtnAria, cxBtnAria).
 export function row2Bindings(state, counts) {
-  const viewer = state === "role-viewer";
+  const viewer = state === "role-viewer" || state === "viewer-comments";
   const tab = row2Tab(state);
   const history = viewer ? "0.1" : "0.3";
   const contributions = viewer ? "0.2" : "0.4";

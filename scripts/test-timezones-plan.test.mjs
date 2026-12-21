@@ -18,13 +18,16 @@ test("timezone plan covers every audited root/workspace file once, or explicitly
   assert.equal(new Set(suites.map(s => s.id)).size, suites.length);
   assert.equal(suites.filter(s => s.kind === "vitest" && !s.expectedTests).length, 10);
   assert.ok(suites.find(s => s.id === "root").files.includes("scripts/long-script.test.mjs"));
-  for (const file of ["scripts/df-lift/premac.test.mjs", "scripts/df-lift/z10-report.test.mjs"]) {
+  for (const file of ["scripts/df-lift/premac.test.mjs", "scripts/df-lift/z10-report.test.mjs",
+    "scripts/df-lift/z54-quote-placement.test.mjs"]) {
     assert.ok(suites.find(s => s.id === "root/lift").files.includes(file));
     assert.ok(!suites.find(s => s.id === "root").files.includes(file));
   }
+  assert.ok(!skipped.some(s => s.file === "scripts/df-lift/z54-quote-placement.test.mjs"));
+  assert.ok(skipped.some(s => s.file === "packages/project-service-host/test/youtube-presentation-camera.browser.test.ts" && !s.test));
   for (const file of ["scripts/design-seed-app.test.mjs", "scripts/df-lift/next-seed.test.mjs",
     "scripts/visual-fidelity.test.mjs", "scripts/visual-fidelity-next.test.mjs", "scripts/visual-fidelity-selfrender.test.mjs",
-    "scripts/df-lift/z31-footage-inventory-gate.test.mjs"]) {
+    "scripts/df-lift/z31-footage-inventory-gate.test.mjs", "scripts/df-lift/z11-hidden-count-startup.browser.test.mjs"]) {
     assert.ok(skipped.some(s => s.file === file && !s.test), file);
   }
 });
@@ -50,7 +53,7 @@ test("mixed host and capture suites select the pure cases, never the known real 
   const lift = suites.find(s => s.id === "root/lift");
   const skipPattern = new RegExp(lift.args[1].slice("--test-skip-pattern=".length), "u");
   const omissions = skipped.filter(s => s.reason === "real Chromium case imported by lift");
-  assert.equal(omissions.length, 6);
+  assert.equal(omissions.length, 7);
   for (const omitted of omissions) assert.ok(skipPattern.test(omitted.test));
   assert.ok(!skipPattern.test("Report a problem picks the r3 state from its data; offline wins over a failure"));
 });
@@ -72,5 +75,5 @@ test("audited discovery includes the two new units without recursion and lists r
   const rootSuite = plan.suites.find(suite => suite.id === "root");
   for (const file of ["scripts/test-timezones-plan.test.mjs", "scripts/test-timezones.test.mjs"]) assert.ok(rootSuite.files.includes(file));
   assert.ok(plan.skipped.some(entry => entry.file.endsWith("design-seed-app.test.mjs")));
-  assert.equal(plan.suites.find(suite => suite.id === "root/lift").expectedExcluded.length, 6);
+  assert.equal(plan.suites.find(suite => suite.id === "root/lift").expectedExcluded.length, 7);
 });

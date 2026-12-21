@@ -112,21 +112,47 @@ export async function typeDuringHeldSplit(next, { caret, timeoutMs = 30_000 } = 
   };
   await next.route(pattern, delaySplit);
   try {
-    // Installing the route yields to the previous Undo's remount. Resolve the
-    // live editable row afterwards, with no await between focus and selection.
-    if (caret) await next.waitForFunction(async ({ rowId, offset }) => {
-      const { placeCaret } = await import("/next/z50-typing.js");
+    // Undo can mount its document before the PUT returns a new revision.
+    // Wait for the saved writer and the same mounted document, not equal
+    // revisions. Resolve the live row after installing the route. In particular,
+    // waitForFunction treats an async predicate's Promise as a truthy result.
+    if (caret) await waitForAsync(next, async ({ rowId, offset, text }) => {
+      const { currentEdits, currentProject } = await import("/next/app.js");
+      const { caretOffset, placeCaret } = await import("/next/z50-typing.js");
+      const state = currentEdits();
+      if (state?.save !== "saved" || !state.writable || currentProject()?.head.document !== state.document) return false;
+      const row = state.document.activeDraft.blocks.find(block => block.id === rowId);
       const prose = document.querySelector(`[data-prose="${rowId}"]`);
-      if (!prose?.isContentEditable) return false;
+      if (row?.text !== text || !prose?.isConnected || !prose.isContentEditable || prose.textContent !== text) return false;
       prose.focus();
       placeCaret(prose, offset);
       const selection = document.getSelection();
-      return document.activeElement === prose && selection?.isCollapsed && prose.contains(selection.anchorNode);
-    }, caret, { timeout: timeoutMs });
+      return prose.isConnected && document.activeElement === prose && selection?.isCollapsed && caretOffset(prose, selection) === offset;
+    }, caret, { timeout: timeoutMs }).catch(async error => {
+      const actual = await next.evaluate(async ({ rowId }) => {
+        const { currentEdits, currentProject } = await import("/next/app.js");
+        const { caretOffset } = await import("/next/z50-typing.js");
+        const state = currentEdits(), project = currentProject();
+        const prose = document.querySelector(`[data-prose="${rowId}"]`);
+        const selection = document.getSelection();
+        return { save: state?.save, message: state?.message, revision: state?.revision,
+          mountedRevision: project?.head.revision, mounted: !!state && project?.head.document === state.document,
+          modelText: state?.document.activeDraft.blocks.find(block => block.id === rowId)?.text,
+          connected: !!prose?.isConnected, editable: !!prose?.isContentEditable, text: prose?.textContent,
+          focusedRow: document.activeElement?.getAttribute("data-prose"), collapsed: selection?.isCollapsed,
+          offset: prose ? caretOffset(prose, selection) : null };
+      }, caret).catch(diagnostic => ({ diagnostic: String(diagnostic) }));
+      throw new Error("Z50 split caret not ready: expected " + JSON.stringify(caret) + "; actual " + JSON.stringify(actual), { cause: error });
+    });
     await next.keyboard.press("Tab");
     await Promise.race([observed, new Promise((_, reject) => {
       timeout = setTimeout(() => reject(new Error("Z50 split_row POST was not intercepted after Tab")), timeoutMs);
     })]);
+    // #1775 guard mutation: in a disposable synthetic checkout, change only
+    // this native q to w; run DF_NEXT_ACCEPTANCE_ONLY=z50 node --test
+    // --test-concurrency=1 scripts/df-lift/next-seed.test.mjs. The exact saved
+    // text check must fail with w + suffix (still expecting q + suffix).
+    // Restore this line before running the clean seed and shard.
     await next.keyboard.type("q");
     return true;
   } finally {
@@ -139,18 +165,41 @@ export async function typeDuringHeldSplit(next, { caret, timeoutMs = 30_000 } = 
   }
 }
 
+// A saved writer alone is not enough: it must contain exactly the split row
+// count and the exact text from the native key, not just the expected suffix.
+export function rapidSplitSaved({ index, suffix, length }) {
+  const state = globalThis.z50Edits?.();
+  const rows = state?.document?.activeDraft?.blocks;
+  return state?.save === "saved" && rows?.length === length + 1 && rows[index + 1]?.text === "q" + suffix;
+}
+
+export async function waitForRapidSplitSaved(next, expected, { timeout = 15_000 } = {}) {
+  // CI #1778 observed the exact saved row and count in the timeout diagnostic.
+  // Poll via host-driven evaluate, not waitForFunction's default rAF polling:
+  // the seed also owns other pages and the writer is not an animation signal.
+  await waitForAsync(next, rapidSplitSaved, expected, { timeout }).catch(async error => {
+    const actual = await next.evaluate(({ index }) => {
+      const state = globalThis.z50Edits?.();
+      const rows = state?.document?.activeDraft?.blocks;
+      return { save: state?.save, message: state?.message, revision: state?.revision,
+        rowCount: rows?.length, source: rows?.[index] && { id: rows[index].id, text: rows[index].text },
+        split: rows?.[index + 1] && { id: rows[index + 1].id, text: rows[index + 1].text },
+        focusedRow: document.activeElement?.getAttribute("data-prose"), visibility: document.visibilityState };
+    }, expected).catch(diagnostic => ({ diagnostic: String(diagnostic) }));
+    throw new Error("Z50 rapid split not settled: expected " + JSON.stringify({ rowCount: expected.length + 1, text: "q" + expected.suffix }) +
+      "; actual " + JSON.stringify(actual), { cause: error });
+  });
+}
+
 // Hold the actual structural POST until the following native key has arrived.
 // Waiting for a new revision or new focus before typing would hide the race.
 async function rapidWriting(next, page, copyId, row, original) {
   const at = row.tokens[2].startOffset;
   const index = rowIds(original).indexOf(row.id);
   const suffix = row.text.slice(at);
-  const intercepted = await typeDuringHeldSplit(next, { caret: { rowId: row.id, offset: at } });
-  await next.waitForFunction(({ index, suffix, length }) => {
-    const state = globalThis.z50Edits();
-    const rows = state.document.activeDraft.blocks;
-    return state.save === "saved" && rows.length === length + 1 && rows[index + 1]?.text === "q" + suffix;
-  }, { index, suffix, length: rowIds(original).length }, { timeout: 15_000 });
+  const intercepted = await typeDuringHeldSplit(next, { caret: { rowId: row.id, offset: at, text: row.text } });
+  const expected = { index, suffix, length: rowIds(original).length };
+  await waitForRapidSplitSaved(next, expected);
   assert.equal(intercepted, true);
   let head = await headOf(page, copyId);
   const created = head.document.activeDraft.blocks[index + 1];
@@ -158,7 +207,7 @@ async function rapidWriting(next, page, copyId, row, original) {
   assert.notEqual(created.id, row.id);
   assert.deepEqual(head.document.activeDraft.blocks.slice(0, index), original.document.activeDraft.blocks.slice(0, index));
   assert.deepEqual(head.document.activeDraft.blocks.slice(index + 2), original.document.activeDraft.blocks.slice(index + 1));
-  await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, created.id);
+  await waitForAsync(next, id => document.activeElement?.getAttribute("data-prose") === id, created.id, { timeout: 30_000 });
 
   // Undo the typed q and immediately replace it at the restored caret.
   // No wait for revision, mount, or selection between the two keyboard actions.
@@ -175,7 +224,7 @@ async function rapidWriting(next, page, copyId, row, original) {
   await settledAs(next, row.id, row.text);
   head = await headOf(page, copyId);
   assert.deepEqual(head.document, original.document);
-  await next.waitForFunction(id => document.activeElement?.getAttribute("data-prose") === id, row.id);
+  await waitForAsync(next, id => document.activeElement?.getAttribute("data-prose") === id, row.id, { timeout: 30_000 });
 }
 
 // A replacement's explicit target wins over the live caret. A target outside
@@ -299,18 +348,50 @@ async function structural(next, page, copyId, row, original) {
   const joined = head.document.activeDraft.blocks.find(block => block.id === row.id).text;
   assert.equal(joined.replace(/\s+/gu, " "), (row.text.slice(0, at) + "q" + row.text.slice(at)).replace(/\s+/gu, " "));
   assert.equal((await undoState(next)).title, "Undo Join to previous row (Cmd/Ctrl+Z)");
-  const afterJoin = head.document;
+
+  // Three more genuine saved actions on the disposable copy give the menu
+  // six real snapshots, without importing earlier-session prototype labels.
+  await caretAt(next, row.id, joined.length);
+  await act(next, () => next.keyboard.press("Enter"));
+  await settledAs(next, row.id, joined + "\n");
+  await act(next, () => next.keyboard.type("x"));
+  await settledAs(next, row.id, joined + "\nx");
+  await caretAt(next, row.id, joined.length + 1);
+  await act(next, () => next.keyboard.press("Backspace"));
+  await settledAs(next, row.id, joined + "x");
+  head = await headOf(page, copyId);
+  const afterSix = head.document;
+  assert.deepEqual(await next.evaluate(() => globalThis.z50Edits().undo.map(entry => entry.label)),
+    ["Split into new row", "Edit narration", "Join to previous row", "Paragraph break", "Edit narration", "Remove paragraph break"]);
 
   // The ▾ menu lists this session's actions, newest first; a pick undoes through it.
   const caret = next.locator("#next-z11-row2 [data-undomenu]");
   assert.equal(await caret.getAttribute("data-z11-unwired"), null);
+  const priorCaret = await caret.elementHandle();
+  assert.equal(await focusedRow(next), row.id);
   await caret.click();
   assert.equal(await caret.getAttribute("aria-expanded"), "true");
+  assert.equal(await caret.evaluate(el => el.ownerDocument.activeElement === el), true);
   const menu = next.locator("#next-z11-row2 [data-undolist][role=menu]");
   assert.equal(await menu.getAttribute("aria-label"), "Recent actions, newest first");
-  assert.deepEqual(await menu.evaluate(list => [...list.children].map(item => item.textContent)),
-    ["Undo through — newest first", "1Join to previous row", "2Edit narration", "3Split into new row"]);
-  await act(next, () => menu.locator("[role=menuitem]").nth(2).click());
+  const entries = ["Undo through — newest first", "1Remove paragraph break", "2Edit narration",
+    "3Paragraph break", "4Join to previous row", "5Edit narration", "6Split into new row"];
+  assert.deepEqual(await menu.evaluate(list => [...list.children].map(item => item.textContent)), entries);
+  assert.deepEqual(await menu.locator("[role=menuitem]").evaluateAll(items => items.map(item => item.getAttribute("data-z50-steps"))),
+    ["1", "2", "3", "4", "5", "6"]);
+  assert.equal(await priorCaret.evaluate(el => el.isConnected), true);
+  await next.keyboard.press("ArrowDown");
+  assert.equal(await menu.locator("[role=menuitem]").first().evaluate(el => el.ownerDocument.activeElement === el), true);
+  await next.keyboard.press("Escape");
+  // Closing releases the dirty-narration blur refresh. Verify focus on the
+  // replacement trigger, not just the briefly focused old DOM node.
+  await next.waitForFunction(el => !el.isConnected && document.activeElement?.hasAttribute("data-undomenu"), priorCaret);
+  await priorCaret.dispose();
+  assert.equal(await menu.count(), 0);
+  assert.equal(await caret.evaluate(el => el.ownerDocument.activeElement === el), true);
+  await caret.click();
+  assert.deepEqual(await menu.evaluate(list => [...list.children].map(item => item.textContent)), entries);
+  await act(next, () => menu.locator("[role=menuitem]").nth(5).click());
   head = await headOf(page, copyId);
   assert.deepEqual(head.document, original.document);
   assert.equal(await next.locator("#next-z11-row2 [data-undolist]").count(), 0);
@@ -319,7 +400,7 @@ async function structural(next, page, copyId, row, original) {
   // Cmd/Ctrl+Shift+Z: Redo returns to before the pick in one step.
   await act(next, () => next.keyboard.press("ControlOrMeta+Shift+z"));
   head = await headOf(page, copyId);
-  assert.deepEqual(head.document, afterJoin);
+  assert.deepEqual(head.document, afterSix);
   assert.equal((await undoState(next)).title, "Undo Split into new row (Cmd/Ctrl+Z)");
 
   // A pasted blank line starts a new row; one line break stays a paragraph break.
@@ -333,7 +414,7 @@ async function structural(next, page, copyId, row, original) {
   head = await headOf(page, copyId);
   const pasted = head.document.activeDraft.blocks;
   const first = pasted.findIndex(block => block.id === row.id);
-  assert.equal(pasted.length, afterJoin.activeDraft.blocks.length + 1);
+  assert.equal(pasted.length, afterSix.activeDraft.blocks.length + 1);
   assert.equal(pasted[first].text, "Fog first.");
   assert.ok(pasted[first + 1].text.startsWith("Then light\nagain."));
   assert.equal((await undoState(next)).title, "Undo Paste as 2 rows (Cmd/Ctrl+Z)");
@@ -520,11 +601,15 @@ async function verifySaveRecovery({ next, page, origin, saved: seed, evidence },
     assert.equal(await header.getAttribute("data-df-variant"), viewport);
     assert.equal(await retry.count(), retryCount);
     assert.equal(await header.locator("[data-sync]").getAttribute("role"), "status");
+    const dotColor = await header.locator("[data-sync]").evaluate(status =>
+      getComputedStyle(status.parentElement.querySelector(':scope > [aria-hidden="true"]')).backgroundColor);
+    assert.equal(dotColor, { saved: "rgb(111, 191, 138)", saving: "rgb(58, 65, 75)", failed: "rgb(224, 122, 122)" }[save],
+      "DF-61 " + save + " dot at " + viewport);
     assert.equal(await prose.textContent(), save === "saved" && attempts.length === 0 ? row.text : text);
-    return next.evaluate(async () => {
+    return { ...await next.evaluate(async () => {
       const state = (await import("/next/app.js")).currentEdits();
       return { save: state.save, revision: state.revision, digest: state.digest, message: state.message };
-    });
+    }), dotColor };
   };
   const capture = name => header.screenshot({ path: path.join(evidence, "df61-" + viewport + "-" + name + ".png"), timeout: 3000 });
   // Bound a route-entry wait independently of the writer's timeout.
@@ -710,6 +795,17 @@ export default {
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
     const prose = next.locator(`[data-prose="${row.id}"]`);
     assert.match(await prose.getAttribute("aria-label"), /^Narration, editable: ./u);
+
+    // A newly opened session on the copy has no actionable earlier history.
+    assert.equal((await undoState(next)).disabled, "true");
+    const undoCaret = next.locator("#next-z11-row2 [data-undomenu]");
+    await undoCaret.click();
+    const emptyMenu = next.locator("#next-z11-row2 [data-undolist]");
+    assert.deepEqual(await emptyMenu.evaluate(list => [...list.children].map(item => item.textContent)),
+      ["Undo through — newest first"]);
+    assert.equal(await emptyMenu.locator("[role=menuitem]").count(), 0);
+    await next.keyboard.press("Escape");
+    assert.equal(await emptyMenu.count(), 0);
 
     // Focus: r36's ring and the footer's keyboard note.
     await prose.focus();

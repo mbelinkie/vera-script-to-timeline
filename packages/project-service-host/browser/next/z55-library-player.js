@@ -130,7 +130,17 @@ export function mountLibraryPlayer(ctx) {
     const buttons = [play, trim, setIn, setOut, clearOut, inHandle, outHandle];
     trim.hidden = !canTrim; controls.hidden = !canTrim;
     trim.setAttribute("aria-expanded", String(expanded));
-    function available(on) { for (const b of buttons) b.disabled = !on || (b !== play && !canTrim); }
+    function available(on) {
+      for (const b of buttons) {
+        // Native disabled blurs a focused trim handle. Only a valid editor's
+        // verification window uses aria-disabled; change/drag still guard pending.
+        const verifyingHandle = !on && pending && state.model && canTrim &&
+          (b === inHandle || b === outHandle);
+        b.disabled = !verifyingHandle && (!on || (b !== play && !canTrim));
+        if (verifyingHandle) b.setAttribute("aria-disabled", "true");
+        else b.removeAttribute("aria-disabled");
+      }
+    }
     available(false);
     function fail() {
       if (!alive()) return;
@@ -276,7 +286,12 @@ export function mountLibraryPlayer(ctx) {
       const footer = doc.getElementById("next-footer")?.getBoundingClientRect();
       const bottom = Math.min(view.innerHeight, frame.bottom, footer?.top ?? view.innerHeight) - 8;
       const width = Math.min(Math.max(280, geometry.width), right - left);
-      panel.style.maxHeight = Math.max(120, bottom - top) + "px";
+      const frameHeight = Math.max(120, bottom - top);
+      // Match the locked expanded crop at the default sizes without forcing
+      // short content taller or constraining a wider/custom or taller panel.
+      const trimHeight = 543 + Math.max(0, view.innerHeight - 800);
+      panel.style.maxHeight = Math.min(frameHeight,
+        expanded && state.model && !customWidth ? trimHeight : frameHeight) + "px";
       panel.style.width = width + "px";
       panel.style.left = Math.max(left, Math.min(geometry.left, right - width)) + "px";
       panel.style.top = Math.max(top, Math.min(geometry.top, bottom - panel.offsetHeight)) + "px";

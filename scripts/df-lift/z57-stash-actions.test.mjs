@@ -179,7 +179,7 @@ test("exact gaps include the boundaries of every section and empty headings; fil
 
 test("note previews copy the selected note, skip checked descendants but include unfinished grandchildren and clips", () => {
   const model = savedFixture();
-  const unchanged = structuredClone(model);
+  const unchanged = globalThis.structuredClone(model);
   const chooser = createPlacementChooser(model, "note");
   assert.equal(chooser.kind, "place_stash_rows");
   assert.equal(chooser.includeEnabled, true);
@@ -236,7 +236,7 @@ test("copy has its own operation, snapshots remain exact across toggles, and his
     m => m.activeDraft.supportingItems = [{ id: "other" }],
     m => m.stashGroups = [],
   ]) {
-    const altered = structuredClone(model); change(altered);
+    const altered = globalThis.structuredClone(model); change(altered);
     assert.throws(() => savedPlacementCommand(altered, intent), /changed/);
     assert.throws(() => savedPlacementCommand(altered, placementIntent(note, "", note.choices[0].key, false)), /changed/);
   }
@@ -427,7 +427,7 @@ test("inline menu, Escape and modal cancel restore the trigger; only a confirmed
   assert.equal(calls[0][0].kind, "duplicate_stash_rows");
   assert.deepEqual(calls[0][2], placementFocus(createPlacementChooser(model, "saved", true)));
   release({ ok: false });
-  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => globalThis.setImmediate(resolve));
   assert.equal(frame.querySelector("[data-place]"), null);
   assert.equal(document.activeElement, trigger);
   edits.writable = false;
@@ -437,7 +437,7 @@ test("inline menu, Escape and modal cancel restore the trigger; only a confirmed
 });
 
 test("duplicate preview counts the complete canonical note branch, including checked descendants", () => {
-  const model = savedFixture(), before = structuredClone(model);
+  const model = savedFixture(), before = globalThis.structuredClone(model);
   const entries = projectZ44(model).sections.flatMap(section => section.entries);
   const root = entries.find(entry => entry.rowId === "note");
   // Same closed-branch semantics as extras-duplicate.test.ts; note roots
@@ -495,6 +495,42 @@ test("first physical Stash press survives remount, trailing click is consumed on
   f.mount();
   assert.equal(f.menu(), null, "Escape cannot resurrect a menu");
   f.dispose();
+});
+
+test("Stash pointer holds the typing blur redraw until the click opens the menu", async () => {
+  const f = remountFixture();
+  let holds = 0, releases = 0, openAtRelease = false;
+  f.edits.holdBlurRefresh = () => {
+    holds++;
+    return () => { holds--; releases++; openAtRelease = !!f.menu(); };
+  };
+  f.press();
+  assert.equal(holds, 1, "a physical press must protect the live trigger before prose blur");
+  f.document.fire("pointerup", { target: f.trigger, pointerId: 1 });
+  assert.equal(holds, 1, "native click still needs the original trigger");
+  f.click();
+  assert.ok(f.menu());
+  assert.equal(holds, 0);
+  assert.equal(releases, 1);
+  assert.equal(openAtRelease, true, "the blur refresh must see the opened menu");
+  f.mount();
+  assert.ok(f.menu(), "the blur redraw carries the opened menu, not an unfinished press");
+  assert.equal(f.document.activeElement.getAttribute("data-sact"), "delete");
+  f.escape();
+  f.press();
+  f.document.fire("pointercancel", { target: f.trigger, pointerId: 1 });
+  assert.equal(holds, 0);
+  f.press();
+  f.document.fire("pointerup", { target: f.trigger, pointerId: 1 });
+  await new Promise(resolve => globalThis.setTimeout(resolve, 10));
+  assert.equal(holds, 0, "a pointerup without a click releases its hold");
+  assert.equal(f.menu(), null);
+  f.press();
+  f.document.defaultView.fire("blur");
+  assert.equal(holds, 0);
+  f.press();
+  f.dispose();
+  assert.equal(holds, 0);
 });
 
 test("cancelled, outside, resized, nonwritable and different-controller presses do not reopen", () => {

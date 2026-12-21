@@ -6,6 +6,10 @@ export interface Transform { readonly scale: number; readonly tx: number; readon
 export const MIN_SCALE: number;
 export const MAX_SCALE: number;
 export const REACH: number;
+export function overlayAppearance(overlay: { inactive?: boolean; trimStatus?: "active" | "clipped" | "inactive" },
+  selected: boolean, hideInactive: boolean): {
+    state: "selected" | "active" | "inactive"; trimStatus: "active" | "clipped" | "inactive" | "unknown"; visible: boolean;
+  };
 export function validPage(page: Page | null | undefined): page is Page;
 export function validRect(rect: Rect | null | undefined): rect is Rect;
 export function rectOnPage(rect: Rect | null | undefined, page: Page | null | undefined): rect is Rect;

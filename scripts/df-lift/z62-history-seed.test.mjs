@@ -1,4 +1,4 @@
-/* global URL */
+/* global URL, setImmediate, structuredClone */
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { execFileSync } from "node:child_process";
@@ -6,7 +6,8 @@ import { loadFidelityInputs, VIEWPORTS } from "../visual-fidelity.mjs";
 import { discoverStateHooks, resolveState, selectPairs } from "./measure-region.mjs";
 import { loadSeedChecks } from "./seed-dispatch.mjs";
 import { historyRegionId, historySelector, darkSelectors } from "./z62-history.measure-state.mjs";
-import { checkpointOracle, historyOracle, fetchRestoreForLostResponse } from "./97-z62-history.seed-check.mjs";
+import { seedHistoryCheckpoints } from "../seed-design-script.mjs";
+import { checkpointOracle, historyOracle, fetchRestoreForLostResponse, verifySeedCheckpoints, withHeldHistorySave } from "./97-z62-history.seed-check.mjs";
 
 test("Z62 owns the complete locked History region and the exact selected measure plan", async () => {
   const inputs = await loadFidelityInputs();
@@ -35,7 +36,7 @@ test("Z62 owns the complete locked History region and the exact selected measure
     assert.deepEqual(plan.query, { float: "history" });
     assert.equal(resolveState({ ...region, state: "s03.default-unknown" }, hooks), null);
     for (const viewport of Object.keys(VIEWPORTS)) {
-      let count = 1, dark = 0, rows = 1, form = 1, transient = 0;
+      let count = 1, dark = 0, rows = 1, form = 1, transient = 0, cards = 2, approved = 1, pending = 1;
       const attrs = { "data-df-lift": "z62-history", "data-df-variant": viewport, "data-z62-history": "available" };
       const page = { locator(selector) {
         if (selector === darkSelectors) return { count: async () => dark };
@@ -43,13 +44,22 @@ test("Z62 owns the complete locked History region and the exact selected measure
         return { count: async () => count, getAttribute: async key => attrs[key],
           locator: selector => {
             if (selector === "[data-z62-revision]") return { count: async () => rows };
+            if (selector === "[data-r32cp]") return { count: async () => cards };
+            if (selector === '[data-z62-approved="true"]') return { count: async () => approved };
+            if (selector === '[data-z62-approved="false"]') return { count: async () => pending };
             if (selector === "[data-r32cp-form]") return { count: async () => form };
             assert.equal(selector, "[data-z62-comparison], [data-z62-restore-confirmation]");
             return { count: async () => transient };
           } };
       } };
       await plan.verify({ page, viewport });
-      dark = 1;
+      cards = 1;
+      await assert.rejects(plan.verify({ page, viewport }), /two real checkpoint cards/);
+      cards = 2; approved = 0;
+      await assert.rejects(plan.verify({ page, viewport }), /one approval/);
+      approved = 1; pending = 0;
+      await assert.rejects(plan.verify({ page, viewport }), /one approval/);
+      pending = 1; dark = 1;
       await assert.rejects(plan.verify({ page, viewport }), /only floating dialog/);
       dark = 0; form = 0;
       await assert.rejects(plan.verify({ page, viewport }), /initial History dialog/);
@@ -76,7 +86,7 @@ const digest = "sha256:" + "b".repeat(64);
 const saved = { projectId, revision: 1, digest };
 const url = "http://localhost:12345/authoring/projects/" + projectId + "/history?limit=20";
 const row = revision => ({ revision, expectedRevision: revision === 0 ? null : revision - 1,
-  actorId: "test-actor-" + revision, clientMutationId: "test-save-" + revision,
+  actorId: "test-actor-" + revision, actorDisplayName: revision === 0 ? "Mira" : "Dana", changeSummary: "Created script", clientMutationId: "test-save-" + revision,
   digest, createdAt: "2026-12-09T12:00:00Z", restoreOrigin: null });
 const body = () => ({ projectId, nextBeforeRevision: null, revisions: [
   { ...row(1), restoreOrigin: { checkpointId: projectId, sourceRevision: 0, sourceDigest: digest } }, row(0),
@@ -88,8 +98,8 @@ const response = (payload, status = 200, target = url) => ({
 test("response oracle uses actual response content rather than product projection or design samples", async () => {
   const actual = await historyOracle([response(null, 200, "http://localhost:12345/next/app.js"), response(body())], url, saved);
   assert.deepEqual(actual, { status: "available", rows: [
-    { revision: "1", text: "Revision 1 · test-actor-1 · 2026-12-09T12:00:00Z", detail: "Restored from revision 0" },
-    { revision: "0", text: "Revision 0 · test-actor-0 · 2026-12-09T12:00:00Z", detail: "Saved revision" },
+    { revision: "1", text: "Revision 1 · Dana · 07:00", bar: "rgb(169, 139, 208)", detail: "Restored from revision 0" },
+    { revision: "0", text: "Revision 0 · Mira · 07:00", bar: "rgb(111, 155, 209)", detail: "Created script" },
   ], nextBeforeRevision: null });
   assert.deepEqual(await historyOracle([response({ ...body(), revisions: [] })], url, saved),
     { status: "available", rows: [], nextBeforeRevision: null });
@@ -168,4 +178,197 @@ test("lost-response setup forwards original enrolled browser headers and returns
   headers["sec-fetch-site"] = "cross-site";
   await assert.rejects(fetchRestoreForLostResponse(route, origin));
   assert.equal(calls.length, 1, "cross-site requests are not rewritten and sent");
+});
+
+test("independent checkpoint oracle validates time then UUID across exclusive pages", async () => {
+  const cpURL = url.replace("history", "checkpoints");
+  const head = { ...saved, document: { id: projectId } };
+  const cp = (n, createdAt) => ({ checkpointId: "12345678-1234-4234-8234-" +
+    n.toString(16).padStart(12, "0"), documentId: projectId, name: "Cut " + n,
+    sourceRevision: 0, sourceDigest: digest, createdBy: projectId, createdAt, approval: null });
+  const newest = "2026-12-03T00:00:00.000Z", tie = "2026-12-02T00:00:00.000Z", old = "2026-12-01T00:00:00.000Z";
+  const ordered = [cp(1, newest), ...Array.from({ length: 20 }, (_, i) => cp(30 - i, tie)), cp(99, old)];
+  const cursor = ordered[19].checkpointId;
+  const first = { projectId, checkpoints: ordered.slice(0, 20), nextBeforeCheckpointId: cursor };
+  const last = { projectId, checkpoints: ordered.slice(20), nextBeforeCheckpointId: null };
+  const oracle = (a, b) => checkpointOracle([response(a, 200, cpURL),
+    response(b, 200, cpURL + "&beforeCheckpointId=" + cursor)], cpURL, head);
+  const actual = await oracle(first, last);
+  assert.deepEqual(actual.rows.map(r => r.id), ordered.map(r => r.checkpointId));
+  assert.equal(actual.nextBeforeCheckpointId, null);
+  for (const checkpoints of [
+    [cp(100, newest)], [cp(100, tie)], [{ ...ordered[0], createdAt: old }],
+    [{ ...ordered[20], createdAt: "bad date" }], [], [...last.checkpoints].reverse(),
+  ]) await assert.rejects(oracle(first, { ...last, checkpoints }));
+  await assert.rejects(oracle({ ...first, checkpoints: [...first.checkpoints].reverse() }, last));
+  await assert.rejects(oracle({ ...first, nextBeforeCheckpointId: ordered[0].checkpointId }, last));
+  await assert.rejects(oracle(first, { ...last, projectId: "foreign" }));
+});
+
+// Model the CI route takeover and duplicate delivery without Chromium timing.
+function heldSavePage({ duplicate = false, publishRequest = true, continueError = null } = {}) {
+  let handler, pending, requestSeen, handled = false, failure;
+  const calls = [];
+  const documentURL = "http://localhost:12345/authoring/projects/p/document";
+  const request = { url: () => documentURL, method: () => "PUT" };
+  const route = { request: () => request, continue: async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    if (handled) throw new Error("route.continue: Route is already handled!");
+    if (continueError) throw continueError;
+    handled = true;
+    calls.push("continue");
+  } };
+  const editor = {
+    route: async (url, fn) => { assert.equal(url, documentURL); handler = fn; },
+    waitForRequest: () => new Promise((resolve, reject) => {
+      if (publishRequest) requestSeen = resolve;
+      else setImmediate(() => reject(new Error("request event not published while held")));
+    }),
+    unroute: async (url, fn) => {
+      assert.equal(url, documentURL);
+      assert.equal(fn, handler);
+      calls.push("unroute");
+      if (pending && !handled) handled = true;
+    },
+  };
+  return {
+    editor, documentURL, calls,
+    trigger: async () => {
+      calls.push("type");
+      const tasks = [handler(route)];
+      if (duplicate) tasks.push(handler(route));
+      pending = Promise.all(tasks).catch(error => { failure = error; });
+      requestSeen?.(request);
+    },
+    inspect: async () => {
+      assert.equal(handled, false, "the actual save remains held during assertions");
+      calls.push("inspect");
+    },
+    finished: async () => { await pending; return failure; },
+  };
+}
+
+test("held History save drains its continuation before removing the route", async () => {
+  const s = heldSavePage();
+  await withHeldHistorySave(s.editor, s.documentURL, s.trigger, s.inspect);
+  assert.equal(await s.finished(), undefined);
+  assert.deepEqual(s.calls, ["type", "inspect", "continue", "unroute"]);
+});
+
+test("held History save observes interception without a separate request event and handles duplicates once", async () => {
+  const s = heldSavePage({ publishRequest: false, duplicate: true });
+  await withHeldHistorySave(s.editor, s.documentURL, s.trigger, s.inspect);
+  assert.equal(await s.finished(), undefined);
+  assert.deepEqual(s.calls, ["type", "inspect", "continue", "unroute"]);
+});
+
+test("held History save releases and drains even when a held-state assertion fails", async () => {
+  const s = heldSavePage();
+  const error = new Error("stale state assertion failed");
+  await assert.rejects(withHeldHistorySave(s.editor, s.documentURL, s.trigger, async () => {
+    await s.inspect();
+    throw error;
+  }), error);
+  assert.equal(await s.finished(), undefined);
+  assert.deepEqual(s.calls, ["type", "inspect", "continue", "unroute"]);
+});
+
+test("held History save surfaces a continuation failure", async () => {
+  const error = new Error("continuation failed");
+  const s = heldSavePage({ continueError: error });
+  await assert.rejects(withHeldHistorySave(s.editor, s.documentURL, s.trigger, s.inspect), error);
+  assert.ok(s.calls.includes("unroute"));
+});
+
+test("checkpoint oracle independently proves both real fixture approvals and names", async () => {
+  const cpURL = url.replace("history", "checkpoints");
+  const rows = [
+    { checkpointId: "ffffffff-ffff-ffff-ffff-ffffffffffff", name: "Cut for Dana",
+      sourceRevision: 1, sourceDigest: digest, documentId: projectId, createdBy: "opaque-jonah",
+      createdByDisplayName: "Jonah Reyes", createdAt: "2026-12-09T12:00:00Z", approval: null },
+    { checkpointId: projectId, name: "Approved review cut", sourceRevision: 0, sourceDigest: digest,
+      documentId: projectId, createdBy: "opaque-dana", createdByDisplayName: "Dana Pell",
+      createdAt: "2026-12-09T11:00:00Z", approval: { approvedBy: "opaque-dana", approvedAt: "2026-12-09T13:00:00Z" },
+      approvedByDisplayName: "Dana Pell" },
+  ];
+  const read = async () => (await checkpointOracle([response({ projectId, checkpoints: rows, nextBeforeCheckpointId: null }, 200, cpURL)],
+    cpURL, { ...saved, document: { id: projectId } })).rows;
+  const actual = await read();
+  assert.deepEqual(actual.map(row => [row.name, row.attribution, row.approval]), [
+    ["Cut for Dana", "Revision 1 · Jonah Reyes · 07:00", "Not approved"],
+    ["Approved review cut", "Revision 0 · Dana Pell · 06:00", "Approved by Dana Pell"],
+  ]);
+  verifySeedCheckpoints(actual);
+  const receipts = rows.map(({ checkpointId, sourceRevision, sourceDigest, createdBy, approval }) =>
+    ({ checkpointId, sourceRevision, sourceDigest, createdBy, approval }));
+  const responseList = [response({ projectId, checkpoints: rows, nextBeforeCheckpointId: null }, 200, cpURL)];
+  const head = { ...saved, document: { id: projectId } };
+  await checkpointOracle(responseList, cpURL, head, receipts);
+  await assert.rejects(checkpointOracle(responseList, cpURL, head, [{ ...receipts[0], sourceDigest: "sha256:" + "a".repeat(64) }, receipts[1]]),
+    /matches immutable seed receipts/);
+  assert.throws(() => verifySeedCheckpoints(actual.slice(0, 1)), /two real checkpoint/);
+  delete rows[1].approvedByDisplayName;
+  assert.throws(() => verifySeedCheckpoints(actual.map((row, i) => i ? { ...row, approval: "Approved by Unknown author" } : row)), /Dana Pell/);
+  assert.equal((await read())[1].approval, "Approved by Unknown author");
+});
+
+test("checkpoint fixture creates immutable cuts as real actors, grants Dana approval role only temporarily", async () => {
+  const people = { jonah: { actorId: "jonah", bearer: "Bearer fixture-jonah" },
+    dana: { actorId: "dana", bearer: "Bearer fixture-dana" } };
+  const head = { projectId, revision: 3, digest, document: { id: projectId } };
+  for (const failApproval of [false, true]) {
+    const savedRows = [], changes = [];
+    let role = "editor", headReads = 0;
+    const session = {
+      origin: "http://localhost:12345",
+      async request(path, method = "GET", body) {
+        assert.ok(path.startsWith("/authoring/projects/" + projectId));
+        if (path.endsWith("/document")) { headReads++; return structuredClone(head); }
+        if (path.includes("/history/")) {
+          const revision = Number(path.split("/").at(-1));
+          return { ...head, revision, attribution: { digest } };
+        }
+        if (path.endsWith("/members")) return { members: [{ actorId: "dana", role }] };
+        if (path.endsWith("/members/dana")) {
+          assert.equal(method, "PATCH");
+          changes.push(body.role);
+          role = body.role;
+          return {};
+        }
+        assert.ok(path.endsWith("/checkpoints?limit=20"));
+        return { projectId, checkpoints: savedRows, nextBeforeCheckpointId: null };
+      },
+    };
+    const request = async (url, options) => {
+      assert.equal(options.method, "POST");
+      const input = JSON.parse(options.body);
+      const actor = options.headers.Authorization === people.jonah.bearer ? "jonah" : "dana";
+      if (url.endsWith("/approve")) {
+        assert.equal(actor, "dana");
+        assert.equal(role, "producer");
+        if (failApproval) return { status: 403 };
+        const approved = savedRows.find(row => row.name === "Approved review cut");
+        assert.ok(url.includes(approved.checkpointId));
+        approved.approval = { approvedBy: actor, approvedAt: "2026-12-09T12:00:00Z" };
+        return { status: 201, json: async () => ({ projectId, checkpointId: approved.checkpointId,
+          ...approved.approval, duplicateDelivery: false }) };
+      }
+      assert.equal(actor, savedRows.length ? "jonah" : "dana");
+      assert.equal(role, "editor");
+      const created = { ...input, projectId, documentId: projectId, document: head.document,
+        sourceDigest: digest, createdBy: actor, approval: null, duplicateDelivery: false };
+      savedRows.unshift(created);
+      return { status: 201, json: async () => structuredClone(created) };
+    };
+    if (failApproval) {
+      await assert.rejects(seedHistoryCheckpoints(session, projectId, people, request), /POST failed \(403\)/);
+    } else {
+      const receipts = await seedHistoryCheckpoints(session, projectId, people, request);
+      assert.deepEqual(receipts.map(row => [row.sourceRevision, row.createdBy, row.approval?.approvedBy ?? null]),
+        [[2, "jonah", null], [1, "dana", "dana"]]);
+      assert.equal(headReads, 2);
+    }
+    assert.deepEqual(changes, ["producer", "editor"]);
+    assert.equal(role, "editor");
+  }
 });

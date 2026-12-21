@@ -199,7 +199,16 @@ test("Extras uses the real Stash address and preserves project, sorting and frag
   assert.equal(viewAddress(original, "script"), script);
   assert.equal(viewAddress(script, "notes"), stash);
   assert.equal(viewAddress(script, "all"), stash);
-  assert.equal(z68View(new URLSearchParams("z11-state=stash&stash-view=script")), null);
+  for (const panel of ["library", "comments", "role-producer", "role-viewer", "administrator"]) {
+    const query = new URLSearchParams("panel=" + panel + "&stash-view=script&role=producer");
+    assert.equal(z68View(query), null, panel);
+    assert.equal(z68Template(sample(), query), null, panel);
+  }
+  const scriptParams = new URL(script).searchParams;
+  assert.equal(z68View(scriptParams), "script");
+  assert.equal(z68Template(sample(), scriptParams), few);
+  scriptParams.set("role", "producer");
+  assert.equal(z68Template(blank("viewer"), scriptParams), null, "address cannot grant editing authority");
 });
 
 test("Restore, ⋯ and text size are not wired yet; the picker and the filter are", () => {
@@ -320,4 +329,13 @@ test("isolated fixture provisioning requires a matching creation and saved head 
   await assert.rejects(provisionZ68Fixture(fake(response => ({ ...response, status: 403 })), { baseProjectId }));
   await assert.rejects(provisionZ68Fixture(fake(response => ({ ...response, body: { ...response.body, digest: "wrong" } })), { baseProjectId }));
   await assert.rejects(provisionZ68Fixture(fake(response => ({ ...response, body: { ...response.body, document: { ...response.body.document, stash: [] } } })), { baseProjectId }));
+});
+
+test("Extras visual-only summaries prefer a saved placement label over the source filename", () => {
+  const saved = sample();
+  saved.head.document.stash.find(bundle => bundle.id === "b-vo").rows[0].payload = { displayName: "Wake close-up" };
+  const visual = projectZ68(saved.head.document).blocks.flatMap(block => block.items).find(item => item.id === "v1");
+  assert.equal(visual.text, "Wake close-up · 0:06");
+  assert.equal(visual.sum, "Visual-only row “Wake close-up”");
+  assert.equal(visual.aria, "From Arrival. Visual-only row “Wake close-up”. After “The ferry comes round the…”");
 });
