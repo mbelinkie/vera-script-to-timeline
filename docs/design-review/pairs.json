@@ -7,7 +7,7 @@
     { "id": "comments", "state": "s03.comments", "steps": [{ "action": "click", "target": { "selector": "[data-cmt-view-btn]" } }] },
     { "id": "history", "state": "s03.history", "steps": [{ "action": "click", "target": { "selector": "[data-r32hist-btn]" } }] },
     { "id": "sorting", "state": "s03.sorting", "steps": "design" },
-    { "id": "view-settings", "state": "s03.view-settings", "steps": "design" },
+    { "id": "view-settings", "state": "s03.view-settings", "steps": [{ "action": "click", "target": { "selector": "[data-vs-btn]" } }] },
     { "id": "header", "state": "tl1104.authoring-producer", "steps": [] }
   ],
   "research": [
