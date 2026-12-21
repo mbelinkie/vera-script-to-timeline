@@ -61,7 +61,7 @@ await signIn.goto(`${appUrl}/sign-in`);
 await signIn.waitForURL((url) => !url.pathname.startsWith("/sign-in"));
 const appHome = signIn.url();
 
-/* One pair is independent of the next, so capture a few at once. */
+/* One at a time: a busy Mac makes the app look slow or blank. */
 const jobs = pairs.flatMap((pair) => sizes.map((size) => ({ pair, size })));
 const failures = [];
 async function capture({ pair, size }) {
@@ -97,7 +97,7 @@ async function capture({ pair, size }) {
     failures.push(`${pair.id} ${size}: ${error.message.split("\n")[0]}`);
   } finally { await left.close(); await right.close(); }
 }
-await Promise.all(Array.from({ length: 3 }, async () => { while (jobs.length) await capture(jobs.shift()); }));
+while (jobs.length) await capture(jobs.shift());
 await browser.close();
 for (const failure of failures) console.error(`NOT CAPTURED ${failure}`);
 process.exitCode = failures.length ? 1 : 0;

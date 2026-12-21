@@ -79,15 +79,16 @@ r14 also has a `web` version of each state for the hosted app.
 
 ## Pilot, December 21
 
-Four screens at both main sizes, plus a few states. The Mac was busy (load 19–34 on 16 cores), so
-treat times as rough.
+Four screens at both main sizes, plus a few states. The Mac was overloaded (load 19–34 on 16
+cores), so rows classed Recheck are not confirmed defects: time them again on a quiet Mac first.
 
 | Screen | Difference | Class | Owner |
 | --- | --- | --- | --- |
 | Script page | 30 px blank band between header and script. PR #1624 added it to match the drawn browser window in r36 | Fix, after question 1 | TL#1768 |
-| Script page | Chrome is blocked for about 20 s while opening. Most of it is `render` in `z34-connectors.js`, which measures and writes row by row | Fix | TL#1149 |
-| Script page | Library, Stash, Comments and Sort rows reload the page: black screen, blocked again, script back at the top | Fix | TL#1856 |
-| Sorting | Empty list for about 34 s, then correct. Library shows beside it although its header offers only Stash and Comments | Fix | TL#1856 |
+| Script page | Chrome is blocked for about 20 s while opening. Most of it is `render` in `z34-connectors.js`, which measures and writes row by row | Recheck | TL#1149 |
+| Script page | Library, Stash, Comments and Sort rows reload the page, and Stash returned the script to the top (seen in the code too). How long the screen stays black: recheck | Fix | TL#1856 |
+| Sorting | Empty list for about 34 s, then correct | Recheck | TL#1856 |
+| Sorting | Library shows beside it although its header offers only Stash and Comments | Fix | TL#1856 |
 | Stash | Opening it from the header scrolls its title and close button out of view. Author and date lines missing | Fix | TL#1856 |
 | Library | No message when a search finds nothing. The approved text is in `noneText`, which nothing calls | Fix | TL#1151 |
 | Sources | First row starts at 351 px, not 167. Text size, Search and Topic take two tall rows in larger type; field bottoms are cut off | Fix | RS#733 |

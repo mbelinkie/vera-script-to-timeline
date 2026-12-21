@@ -36,7 +36,8 @@ node docs/design-review/serve.mjs --designs --design-port 4701 --port 4704 --aut
 node docs/design-review/serve.mjs --designs --design-port 4702 --port 4703 --research <Research worktree>
 ```
 
-Authoring takes about 5 minutes to seed. Each command prints a designs address (every locked design,
+Run one app and one browser at a time, and stop both when done. Leave test and fidelity suites to
+CI. Authoring takes about 5 minutes to seed. Each command prints a designs address (every locked design,
 hash-checked) and an app address that signs in by itself. `/sign-in/viewer` signs in as the Viewer.
 `--mode` picks a Research fixture, such as `home-many` or `library-export`.
 
@@ -50,7 +51,8 @@ hash-checked) and an app address that signs in by itself. `/sign-in/viewer` sign
    node docs/design-review/capture.mjs authoring --app http://localhost:4704 --designs http://localhost:4701 --out <dir> --only stash
    node docs/design-review/capture.mjs research --root <Research worktree> --app http://localhost:4703 --designs http://localhost:4702 --out <dir> --only sources
    ```
-   Add a missing screen to `pairs.json`. An empty or half-loaded app side is a finding: time it.
+   Add a missing screen to `pairs.json`. If the app side is empty or half loaded, check
+   `uptime` and capture again when the load is below the number of cores. Record it only if it repeats.
 3. **Whole screen first.** Write down where the first content row starts on each side. Then check
    layout, spacing, wasted space, missing or extra controls, copy, type size and color.
 4. **Then use it** in Chrome, with the design open in the next tab at the same size: every button and
