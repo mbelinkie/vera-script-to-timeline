@@ -117,8 +117,8 @@ describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted 
     archive = await relocateAuthoringArchive(move);
     await expect(relocateAuthoringArchive(move)).rejects.toThrow();
     await ownAuthoringSchema(admin);
-    await migrateShared(postgres, CATALOG);
-    await migrateShared(postgres, CATALOG);
+    await migrateShared(postgres, identity);
+    await migrateShared(postgres, identity);
 
     for (const who of people) {
       ids[who] = await seedPerson(admin, who);

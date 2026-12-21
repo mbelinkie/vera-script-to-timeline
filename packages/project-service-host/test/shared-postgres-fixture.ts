@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import type { SqlClient } from "@vera/project-authorization";
 import type { SharedDatabaseIdentity } from "../src/shared-admission-fence.js";
-import { applySharedAuthoringMigrations } from "../src/migrate.js";
+import { migrateSharedAuthoring } from "../src/migrate-shared.js";
 import type { DisposablePostgres } from "./disposable-postgres.js";
 
 /** The catalog objects Authoring reads. The two lock functions are the reviewed
@@ -75,7 +74,7 @@ export async function provisionCatalog(admin: pg.Client, database: string): Prom
     ALTER FUNCTION public.lock_authoring_membership(uuid,uuid) OWNER TO vera_catalog_lock_owner;
     ALTER FUNCTION public.lock_authoring_memberships(uuid,uuid[]) OWNER TO vera_catalog_lock_owner;
     REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM PUBLIC;
-    GRANT USAGE ON SCHEMA public TO vera_authoring_runtime,vera_authoring_owner,vera_catalog_lock_owner;
+    GRANT USAGE ON SCHEMA public TO vera_authoring_runtime,vera_catalog_lock_owner;
     GRANT SELECT(id,admission_disabled,admission_generation,handle,display_name) ON public.users TO vera_authoring_runtime;
     GRANT SELECT(id) ON public.projects TO vera_authoring_runtime;
     GRANT SELECT(project_id,user_id,role,version) ON public.project_members TO vera_authoring_runtime;
@@ -100,19 +99,8 @@ export async function ownAuthoringSchema(admin: pg.Client): Promise<void> {
   for (const { sql } of rows) await admin.query(sql);
 }
 
-export async function migrateShared(postgres: DisposablePostgres, database: string): Promise<void> {
-  const client = new pg.Client({ connectionString: postgres.url("vera_authority_maintenance", database) });
-  await client.connect();
-  try {
-    await client.query("SET ROLE vera_authoring_owner");
-    await client.query("SET search_path TO stt_authoring,pg_catalog,pg_temp");
-    await applySharedAuthoringMigrations(sqlClient(client));
-  } finally { await client.end(); }
-}
-
-export function sqlClient(client: pg.Client): SqlClient {
-  return { query: async <R>(sql: string, parameters?: readonly unknown[]) =>
-    ({ rows: (await client.query(sql, parameters ? [...parameters] : undefined)).rows as R[] }) };
+export async function migrateShared(postgres: DisposablePostgres, database: SharedDatabaseIdentity): Promise<void> {
+  await migrateSharedAuthoring(postgres.url("vera_authority_maintenance", database.databaseName), database);
 }
 
 export async function seedPerson(admin: pg.Client, name: string): Promise<string> {
