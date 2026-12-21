@@ -1117,6 +1117,15 @@ the default-zoom PNG were run per rate; the count of whole source frames is
 `floor(samples·n / (48000·d))` (2002, 2000, 1920, 1600 samples per frame),
 covered offline by exact-boundary tests. Rendered audio was not decoded.
 
+**Resolve can hold audio between frames and hide it.** On 2026-12-21, in
+Studio 21.2.0 build 6 at 23.976, 25 and 30 fps, a WAV appended at record frame
+200.25 still sat there after save, close and reopen. `GetStart()` and
+`GetStart(False)` returned 200; `GetStart(True)` returned 200.25. VERA now
+checks A5 start and length with `True`, before the gain and fade writes and
+after reopen. On those saved timelines the check refused the shifted cue and
+accepted the aligned `[0,96)` cue at each rate. The full Builds above ran
+before this check was added.
+
 [#307 / PR #308](https://github.com/mbelinkie/vera-script-to-timeline/pull/308)
 and [#310 / PR #315](https://github.com/mbelinkie/vera-script-to-timeline/pull/315)
 prove contiguous row/run/section operations, Stash exclusion/restore, Undo and

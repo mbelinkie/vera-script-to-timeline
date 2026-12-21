@@ -2224,17 +2224,36 @@ def test_integer_music_rates_verify_reopened_timeline_rate(
 @pytest.mark.parametrize("rate", [(24000, 1001), (25, 1), (30, 1)])
 def test_music_source_time_one_pcm_sample_off_is_refused(rate: tuple[int, int]) -> None:
     sample = Fraction(1, 48_000)
-    for field, drift in (("start_seconds", -sample), ("end_seconds", sample)):
-        first = Fraction(_MUSIC_SOURCE_START * rate[1], rate[0])
-        last = Fraction((_MUSIC_SOURCE_START + _MUSIC_SOURCE_FRAMES) * rate[1], rate[0])
-        base = first if field == "start_seconds" else last
+    first = Fraction(_MUSIC_SOURCE_START * rate[1], rate[0])
+    last = Fraction((_MUSIC_SOURCE_START + _MUSIC_SOURCE_FRAMES) * rate[1], rate[0])
+    for start, end, expected in (
+        (first - sample, None, "event-source-start"),
+        (None, last + sample, "event-source-end"),
+    ):
         adapter, item, view = _music_at_rate(
-            rate, end_exclusive=True, **{field: base + drift}
-        )
-        expected = (
-            "event-source-start" if field == "start_seconds" else "event-source-end"
+            rate, end_exclusive=True, start_seconds=start, end_seconds=end
         )
         assert expected in _verify_music(adapter, item, view)
+
+
+@pytest.mark.parametrize(
+    ("shift", "stretch"), [(0.25, 0.0), (0.0, 0.25), (0.0, -0.001), (0.25, -0.25)]
+)
+@pytest.mark.parametrize("rate", _MUSIC_RATES)
+def test_music_record_range_between_frames_is_refused(
+    rate: tuple[int, int], shift: float, stretch: float
+) -> None:
+    # Resolve rounds these to whole frames unless asked for subframes (#658).
+    adapter, item, view = _music_at_rate(rate, end_exclusive=True)
+    start, duration = item.start, item.duration
+    item.GetStart = lambda subframe=False: start + shift if subframe else start
+    item.GetDuration = lambda subframe=False: (
+        duration + stretch if subframe else duration
+    )
+    with pytest.raises(workflow_v2.WorkflowV2Error, match="between frames"):
+        adapter._configure_native_music(view["events"][0])
+    assert item.properties == {} and item.fades == {}
+    assert _verify_music(adapter, item, view) == ("event-record-range",)
 
 
 @pytest.mark.parametrize("rate", [(24000, 1001), (25, 1), (30, 1)])

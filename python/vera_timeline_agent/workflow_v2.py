@@ -2965,6 +2965,8 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
         if len(matching) != 1:
             raise WorkflowV2Error("native music has no unique source-bound A5 item")
         item = matching[0]
+        if not _music_record_matches(item, record):
+            raise WorkflowV2Error("native music sits between frames before writes")
         start = source_range["startFrame"]
         end = start + source_range["durationFrames"] - 1
         if _music_source_discrepancies(
@@ -3334,6 +3336,10 @@ class PublicResolveAdapter(AcceptedDeliveryAdapter):
                         if (
                             item.GetStart(False) != record["startFrame"]
                             or item.GetDuration(False) != record["durationFrames"]
+                            or (
+                                event["kind"] == "music"
+                                and not _music_record_matches(item, record)
+                            )
                         ):
                             discrepancies.append("event-record-range")
                         source_range = event.get("sourceRange")
@@ -3811,6 +3817,22 @@ def _music_exclusive_end_matches(
             item,
             Fraction(start * rate[1], rate[0]),
             Fraction(end * rate[1], rate[0]),
+        )
+    )
+
+
+def _music_record_matches(item: Any, record: Mapping[str, int]) -> bool:
+    """Check A5 start and length below frame precision.
+
+    Resolve can hold audio between frames, and its default getters round that
+    away: a cue at 200.25 reads 200. The tolerance is far below one 48 kHz
+    sample, which is about 0.0005 frames.
+    """
+    return all(
+        type(value) in (int, float) and abs(value - expected) < 1e-4
+        for value, expected in (
+            (item.GetStart(True), record["startFrame"]),
+            (item.GetDuration(True), record["durationFrames"]),
         )
     )
 
