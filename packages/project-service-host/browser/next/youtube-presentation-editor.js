@@ -1,5 +1,6 @@
 import { mountYouTubeViewport } from "./youtube-viewport.js";
 import { mountYoutubeTimeline } from "./youtube-timeline.js";
+import { transitionTrimStatus } from "./youtube-trim-projection.js";
 import { overlaps, validateTimeline, wordAction } from "./youtube-timeline-model.js";
 import { appliedInspectorWidth, preferredInspectorWidth, selectionFromViewport,
   selectionFromTimeline, viewportSelection, reconcileSelection } from "./youtube-presentation-model.js";
@@ -79,6 +80,7 @@ export function createPresentationEditorController({ projection, current, publis
     else if (selection?.kind === "camera") { edgeControl(selection.id, "start"); edgeControl(selection.id, "end"); }
     const earlier = pair && holds.find(h => h.id === pair.from), later = pair && holds.find(h => h.id === pair.to);
     const transition = pair ? { ...pair, fromLabel: earlier.label, toLabel: later.label,
+      status: transitionTrimStatus(earlier, later, timeline.use),
       duration: pair.canMove ? later.startSeconds - earlier.endSeconds : 0 } : null;
     const frames = (imageSrc ? displayedFrames : []).map(frame => {
       const label = labelFor(ready?.frames, frame.id);
@@ -399,6 +401,8 @@ export function mountYouTubePresentationEditor({ frame, card, projection, curren
       const pair = state.transition;
       make("h3", "yt-editor__heading", details, "Transition " + pair.fromLabel + " → " + pair.toLabel);
       make("p", "", details, pair.gap + " intervening words · " + pair.duration.toFixed(2) + " s");
+      if (pair.status === "inactive") make("p", "yt-editor__hint", details,
+        "Inactive — outside the current trim. Both neighboring holds must overlap the trim for this transition to play. Your authored transition is kept.");
       const choices = make("div", "yt-editor__transition-types", details);
       for (const [type, label] of [["ease", "Eased"], ["linear", "Linear"], ["cut", "Cut"]]) {
         const choice = button(choices, label, () => controller.setTransition(type));

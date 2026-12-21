@@ -12,7 +12,7 @@ import {
 } from "../src/research-clip-cli.js";
 import { validateScriptDocumentV2 } from "../src/authoring-v2-validation.js";
 import type { QuoteBoxV2, ScriptDocumentV2 } from "../src/generated/contracts-v2.js";
-import { researchCandidate, researchId, researchNestedNote, researchNote, researchStashFixture, researchStillFixture, researchOccurrence } from "./issue-367-fixture.js";
+import { playerResearchCandidate, researchCandidate, researchId, researchNestedNote, researchNote, researchStashFixture, researchStillFixture, researchOccurrence } from "./issue-367-fixture.js";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const cliPath = join(root, "packages/contracts/src/research-clip-cli.ts");
@@ -109,7 +109,36 @@ describe("Research clip CLI", () => {
     expect(h.calls.every((call) => (call.init?.headers as Record<string, string>).Authorization === `Bearer ${SECRET}`)).toBe(true);
     const empty = harness({ clips: [] });
     expect(await empty.run("clips", PROJECT)).toBe(0);
-    expect(empty.output).toEqual(["No logged clips in this Research project.\n"]);
+    expect(empty.output).toEqual(["No Timeline-supported logged clips in this Research project.\n"]);
+  });
+
+  it("lists only supported clips, distinguishes all-player results from refusals, and never inserts a player clip", async () => {
+    const supported = researchCandidate();
+    const player = playerResearchCandidate();
+    for (const clips of [[supported, player], [player, supported]]) {
+      const h = harness({ clips });
+      expect(await h.run("clips", PROJECT)).toBe(RESEARCH_CLI_EXIT.ok);
+      expect(h.output).toHaveLength(1);
+      expect(h.output[0]).toContain(`${CLIP} | Frozen research source | Frozen English text`);
+      expect(h.output[0]).not.toContain(player.id);
+      expect(h.errors).toEqual([]);
+    }
+    const allPlayer = harness({ clips: [player] });
+    expect(await allPlayer.run("clips", PROJECT)).toBe(RESEARCH_CLI_EXIT.ok);
+    expect(allPlayer.output).toEqual(["No Timeline-supported logged clips in this Research project.\n"]);
+    expect(allPlayer.errors).toEqual([]);
+    for (const options of [
+      { clips: [supported, { ...player, projectId: researchId(12345) }] },
+      { clips: [supported, { ...player, selection: { ...player.selection, exportEndMs: 0 } }] },
+      { clips: [supported, { ...player, id: supported.id.toUpperCase() }] },
+      { status: 403 },
+    ]) {
+      const h = harness(options);
+      expectSafeFailure(await h.run("clips", PROJECT), h);
+    }
+    const file = makeScript();
+    const detail = harness({ clip: player });
+    expectSafeFailure(await detail.run("add-clip", PROJECT, player.id, file.path, ANCHOR), detail, file);
   });
 
   it("saves frozen clip source fields after the active row; a second use creates a different row", async () => {

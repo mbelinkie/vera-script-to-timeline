@@ -53,6 +53,27 @@ test("maps numbered owners, recipes, seed checks and focused tests without unrel
   ], ids), expected);
 });
 
+test("named lift recipes select their owning seed family without broadening exact owners", () => {
+  const ids = ["z10-header", "z51-visual-menus", "z35-visual-chrome", "z35-viewer", "youtube-footage-entry"];
+  const lift = "scripts/df-lift/";
+  const expected = [
+    { file: lift + "30-z10-header.seed-check.mjs", ids: ["z10-header"] },
+    { file: lift + "96-z35-viewer.seed-check.mjs", ids: ["z35-viewer"] },
+    { file: lift + "regions/youtube-footage-entry.lift.json", ids: ["youtube-footage-entry"] },
+    { file: lift + "regions/z10-presence.lift.json", ids: ["z10-header"] },
+    { file: lift + "regions/z35-chrome.lift.json", ids: ["z35-viewer", "z35-visual-chrome"] },
+    { file: lift + "regions/z35-viewer.lift.json", ids: ["z35-viewer"] },
+    { file: lift + "regions/z51-selection.lift.json", ids: ["z51-visual-menus"] },
+  ];
+  assert.deepEqual(mapChangedFiles([
+    ...expected.map(item => item.file),
+    "docs/z10-presence.lift.json", lift + "z51-selection.lift.json",
+    lift + "regions/nested/z10-presence.lift.json", lift + "regions/z100-presence.lift.json",
+    lift + "regions/other-z51-selection.lift.json", lift + "regions/youtube-other.lift.json",
+    lift + "regions/z51-selection.json", lift + "99-z35-chrome.seed-check.mjs",
+  ], ids), expected);
+});
+
 test("route hygiene matches receiver, pattern, handler and step, or an actual one-shot", () => {
   const file = "scripts/df-lift/90-z50-typing.seed-check.mjs";
   const source = [
