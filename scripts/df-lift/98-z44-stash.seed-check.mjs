@@ -10,7 +10,7 @@ const note = locator => locator.evaluate(node => {
   const host = node.localName === "input" && node.hasAttribute("data-done") ? node.closest("[data-sitem]") :
     node.localName === "input" ? node.closest("label") : node;
   const after = getComputedStyle(host, "::after");
-  return after.display === "none" ? null : after.content;
+  return after.display === "none" || after.content === "none" ? null : after.content;
 });
 
 // Not wired yet (DF-57): r36's look and focus order, no disabled state, nothing
