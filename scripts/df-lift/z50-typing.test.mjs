@@ -918,6 +918,18 @@ test("toast Undo redraw focuses its restored control without scrolling; keyboard
   assert.equal(s.trigger.focusOptions, undefined);
 });
 
+test("toolbar Undo keeps toolbar focus while keyboard Undo returns to the restored row control", async () => {
+  const s = setup();
+  const toolbar = { focus() { s.document.activeElement = this; } };
+  s.document.activeElement = toolbar;
+  const query = s.document.querySelector;
+  s.document.querySelector = selector => selector === "#next-z11-row2 [data-undo]" ? toolbar : query(selector);
+  await s.edits.undo("button");
+  assert.equal(s.document.activeElement, toolbar);
+  await s.edits.undo("keyboard");
+  assert.equal(s.document.activeElement, s.trigger);
+});
+
 test("Undo key reaches history from the controller's own hidden input but not from other fields", () => {
   const handlers = {};
   const doc = { addEventListener: (name, fn) => { handlers[name] = fn; }, removeEventListener() {}, activeElement: null };

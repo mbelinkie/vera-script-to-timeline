@@ -215,7 +215,20 @@ export function pageRestorationState(document: unknown, id: string): unknown {
     if (occurrence.owners.some(owner => typeof owner.id !== "string")) return null;
     return { location: occurrence.location, owners: occurrence.owners.map(owner => owner.id),
       intent: protectedIntent(occurrence.payload) };
-  } catch { return null; }
+  } catch {
+    // Waiting visuals are valid saved occurrences, but are deliberately not
+    // addressable by Page commands. Prove their stable row/slot identity here
+    // without expanding the command target lookup to parked or copied Pages.
+    try {
+      const matches = (document as ScriptDocumentV2).activeDraft.blocks.flatMap(row => row.type === "narration"
+        ? (row.unattachedVisuals ?? []).filter(item => item.payload.payloadId === copies[0]!.payloadId)
+          .map(item => ({ row, item })) : []);
+      if (matches.length !== 1) return null;
+      const { row, item } = matches[0]!;
+      if (typeof row.id !== "string" || typeof item.slotId !== "string") return null;
+      return { location: "unattached", owners: [row.id, item.slotId], intent: protectedIntent(item.payload) };
+    } catch { return null; }
+  }
 }
 
 type CueOwner = { row: NarrationBlockV2 | VisualOnlyBlockV2; ownerId: string; payload: Visual };
