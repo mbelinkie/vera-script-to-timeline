@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
+import { URL, URLSearchParams } from "node:url";
 
 test("Z21 generated captures contain repeatable normal, on-camera and direction text at both sizes", async () => {
   const base = new URL("../../packages/project-service-host/browser/next/", import.meta.url);
@@ -34,5 +35,16 @@ test("Z21 generated captures contain repeatable normal, on-camera and direction 
         assert.ok(declarations.includes(`font-style: ${style};`), selector);
       }
     }
+  }
+});
+
+test("Z21 prose state selection preserves lifted identities and small precedence", async () => {
+  const { narrationTemplate } = await import("../../packages/project-service-host/browser/next/narration-region.js");
+  for (const [query, state] of [["", "default"], ["thumbs=0", "thumbs-off"],
+    ["text=small", "text-small"], ["thumbs=0&text=small", "text-small"]]) {
+    const template = narrationTemplate(new URLSearchParams(query));
+    assert.equal(template.name, "z21-prose-" + state);
+    assert.equal(template.family, "z21-prose");
+    assert.deepEqual(Object.keys(template.variants), ["1280x800", "1024x768"]);
   }
 });

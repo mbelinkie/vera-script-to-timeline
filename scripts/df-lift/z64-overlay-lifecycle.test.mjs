@@ -245,7 +245,16 @@ test("the real Undo owner and View owner replace each other without dispatching 
   caret.setAttribute("data-undomenu", "1");
   host.append(caret); root.append(host);
   let labels = ["First", "Second"], calls = [];
+  let holds = 0, releases = 0;
   const edits = { state: () => ({ undo: labels.map(label => ({ label })) }),
+    holdBlurRefresh() {
+      assert.equal(holds, 0, "opening Undo must not leak an earlier hold");
+      holds++;
+      return () => {
+        assert.equal(holds, 1, "release the current Undo hold exactly once");
+        holds--; releases++;
+      };
+    },
     undo: (...args) => calls.push(args) };
   const view = createViewSettings({ document, params: new URLSearchParams() });
   view.attach(wrap, "1280x800");
@@ -256,16 +265,20 @@ test("the real Undo owner and View owner replace each other without dispatching 
   assert.equal(wrap.querySelector("[data-r33view-pop]"), null);
   assert.equal(host.querySelectorAll("[data-undolist]").length, 1);
   assert.equal(document.activeElement, host.querySelector("[data-z50-steps]"));
+  assert.equal(holds, 1);
   undo.decorate();
   assert.equal(document.activeElement, host.querySelector("[data-z50-steps]"));
   labels = ["First", "Second", "Third"];
   undo.decorate();
   assert.equal(host.querySelector("[data-undolist]"), null);
   assert.equal(document.activeElement, caret);
+  assert.deepEqual([holds, releases], [0, 1]);
   fire(host, "click", caret, { detail: 0 });
+  assert.equal(holds, 1);
   fire(wrap, "click", button);
   assert.equal(host.querySelector("[data-undolist]"), null);
   assert.equal(wrap.querySelectorAll("[data-r33view-pop]").length, 1);
+  assert.deepEqual([holds, releases], [0, 2]);
   // When Undo takes ownership, the closed View capture must not swallow Escape.
   fire(host, "click", caret, { detail: 0 });
   const entry = host.querySelector("[data-z50-steps]");
@@ -275,8 +288,10 @@ test("the real Undo owner and View owner replace each other without dispatching 
   assert.ok(bubble.prevented && bubble.stopped);
   assert.equal(host.querySelector("[data-undolist]"), null);
   assert.equal(document.activeElement, caret);
+  assert.deepEqual([holds, releases], [0, 3]);
   assert.deepEqual(calls, []);
   undo.stop();
+  assert.deepEqual([holds, releases], [0, 3]);
   view.dispose();
   assert.equal(document.listeners.size, 0);
 });

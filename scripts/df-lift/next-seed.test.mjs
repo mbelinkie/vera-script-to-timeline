@@ -340,6 +340,6 @@ test("real seeded Harbor Lights loads read-only in next at both locked sizes", {
         }
       } finally { await context.close(); }
     } finally { await browser.close(); await server.close(); }
-  }, { viewer: loadedChecks.some(check => ["z35-viewer", "z30-on-camera", "z21-narration", "z32-cards", "z33-graphics", "z56-sorting", "z11-row2"].includes(check.id)) });
+  }, { viewer: loadedChecks.some(check => ["z35-viewer", "z30-on-camera", "z21-narration", "z32-cards", "z33-graphics", "z56-sorting", "z11-row2", "z57-stash-actions"].includes(check.id)) });
   console.log("Seeded next inventory:", JSON.stringify(report.inventory));
 });

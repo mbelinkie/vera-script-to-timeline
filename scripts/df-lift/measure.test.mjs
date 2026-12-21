@@ -99,7 +99,16 @@ test("all current manifest states resolve through discovered region owners", asy
     } else if (r.id.startsWith("s03.dfz-z40-filters.") && ["s03.library-quotes", "s03.library-footage"].includes(r.state)) {
       // Z40 Quotes and Footage are reached by clicking the Show kind, as the state book does.
       const clicked = [];
-      const page = { locator: selector => ({ click: async () => { clicked.push(selector); } }) };
+      const settled = '#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])';
+      const page = { locator: selector => ({
+        waitFor: async () => assert.equal(selector, settled),
+        getAttribute: async key => {
+          assert.equal(selector, settled);
+          assert.equal(key, "data-z42-state");
+          return "available";
+        },
+        click: async () => { clicked.push(selector); },
+      }) };
       await plan.setup({ page });
       await plan.restore({ page });
       const kind = r.state.slice("s03.library-".length);
@@ -116,6 +125,15 @@ test("all current manifest states resolve through discovered region owners", asy
       assert.equal(typeof plan.restore, "function", r.id);
       assert.equal(typeof plan.verify, "function", r.id);
       assert.deepEqual(plan.query, {}, r.id);
+    } else if (/^s03\.dfz-z40-library\.(library-(quotes|footage|empty|unavailable)|research-none)$/u.test(r.id)) {
+      // Whole-sidebar state setup and restoration use real catalog receipts;
+      // the fake-page lifecycle is exercised in z40-library.test.mjs.
+      assert.deepEqual(plan.query, {}, r.id);
+      assert.equal(typeof plan.setup, "function", r.id);
+      assert.equal(typeof plan.verify, "function", r.id);
+      assert.equal(typeof plan.restore, "function", r.id);
+      await assert.rejects(plan.verify({}), /whole-sidebar (kind|catalog) setup required/);
+      continue;
     } else if (r.id === "s03.dfz-z40-header.library-empty") {
       // Z40's header over the real empty Library (an empty catalog answer; detail in z40-library.test.mjs).
       assert.equal(typeof plan.setup, "function", r.id);
@@ -210,7 +228,10 @@ test("all current manifest states resolve through discovered region owners", asy
     }
     if (plan.verify) {
       const page = { evaluate: async () => r.id.startsWith("s03.dfz-z11-header-row2.") ? { role: "producer", mode: "local" } : { head: { document: { rowAudioSpans: [] } } },
-        locator: () => ({ count: async () => 1, getAttribute: async () => "wrong", textContent: async () => "wrong", allTextContents: async () => ["wrong"],
+        locator: selector => ({ count: async () => 1, getAttribute: async key =>
+          r.id.startsWith("s03.dfz-z40-filters.") &&
+          selector === '#next-side-panel [aria-label="Quotes"][data-z42-state]:not([data-z42-state="loading"])' &&
+          key === "data-z42-state" ? "available" : "wrong", textContent: async () => "wrong", allTextContents: async () => ["wrong"],
           evaluate: async () => ({ card: null }), waitFor: async () => {}, locator: () => ({ innerText: async () => "wrong" }) }) };
       await assert.rejects(plan.verify({ page, viewport: sizes[0] }), r.id.startsWith("s03.dfz-z32-")
         ? /expected saved occurrence/ : /wrong seeded state/);
