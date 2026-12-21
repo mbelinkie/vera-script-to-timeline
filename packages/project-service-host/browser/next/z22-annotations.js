@@ -1,5 +1,5 @@
 import { verifyWords, wordElement } from "./narration-region.js";
-import { visualOrdinals } from "./z20-card-order.js";
+import { isFootage, visualOrdinals } from "./z20-card-order.js";
 import { bracketEndpoints, commentRanges, joinedBracketSlots } from "./z22-data.js";
 import { z20Blocks } from "./z20-model.js";
 import * as open from "./z22-cap-open-default.generated.js";
@@ -128,7 +128,7 @@ export function mountAnnotations(root, saved, size) {
         // r36 draws no caps for Visual Undefined (isBroll): it has no number.
         if (slot?.payload?.kind === "undefined") continue;
         const ordinal = ordinals.get(bracket.slotId);
-        const isClip = slot?.payload?.pictureKind === "clip";
+        const isClip = isFootage(slot?.payload);
         for (const [edge, token, index] of [["start", bracket.startTokenId, 0], ["end", bracket.lastTokenId, 1]]) {
           const anchor = anchors.get(token) ?? byId.get(token);
           if (!anchor || ordinal === undefined) throw new Error("Z22 unresolved cap identity");
@@ -141,7 +141,7 @@ export function mountAnnotations(root, saved, size) {
           // This is presentation policy, not an inferred timing estimate.
           if (saved.headerContext?.role === "viewer" && edge === "start" &&
               slot?.kind === "content" && slot.relation?.kind === "cutaway" &&
-              slot.payload?.kind === "visual" && isClip) node.dataset.z22Glyph = "";
+              slot.payload?.kind === "visual" && slot.payload.pictureKind === "clip") node.dataset.z22Glyph = "";
           if (edge === "start" && joined.has(bracket.slotId)) node.dataset.z22Join = "";
           if (edge === "start") anchor.before(node);
           else if (trailingGap(anchor)) trailingGap(anchor).after(node);

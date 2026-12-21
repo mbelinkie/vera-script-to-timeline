@@ -1,3 +1,4 @@
+import { mountGapControls } from "./z20-gap-controls.js";
 import { mountZ20 } from "./z20-row-frame.js";
 
 export default {
@@ -14,7 +15,10 @@ export default {
   ],
   mount(ctx) {
     const { root, dispose } = mountZ20(ctx.requireSlot("rowMount"), ctx.savedProject.head.document);
+    const disposeGaps = ctx.savedProject.headerContext?.role !== "viewer"
+      ? mountGapControls(root, ctx.savedProject.head.document, ctx.edits) : () => {};
     ctx.defer(() => {
+      disposeGaps();
       ctx.slots.delete("z20Root");
       dispose();
     });

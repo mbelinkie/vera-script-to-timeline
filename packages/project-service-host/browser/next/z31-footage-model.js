@@ -11,7 +11,7 @@ const clipKey = pin => identity(pin?.researchProjectId) && identity(pin?.clipId)
 
 // Source frame rate and media descriptors are not in the authorized saved
 // receipt. Never translate frames into seconds using a project/default fps.
-function selectedRange(payload, pin, binding, range) {
+export function selectedRange(payload, pin, binding, range) {
   const end = range?.startFrame + range?.durationFrames;
   if (payload.pictureKind !== "clip" || payload.source?.kind !== "media_reference" ||
       !identity(payload.source.mediaReferenceId) ||
@@ -27,7 +27,7 @@ function selectedRange(payload, pin, binding, range) {
 
 // The receipt's own rate: the logged frames against the logged milliseconds of this
 // clip version (never a project or default fps). Null when either is missing.
-function selectedSeconds(selected, pin, binding) {
+export function selectedSeconds(selected, pin, binding) {
   const ms = pin?.loggedSelection?.exportEndMs - pin?.loggedSelection?.exportStartMs;
   const frames = binding?.loggedEndFrame - binding?.loggedStartFrame;
   if (!selected || !binding || !(ms > 0) || !(frames > 0)) return null;
@@ -73,6 +73,14 @@ function narratedOwners(row, document) {
   ];
 }
 
+// Match the saved comment attachment contract, not the media-frame selector.
+// Narrated content and waiting cards use slot identity; overlays are unsupported.
+export function footageCommentAnchorId({ kind, placementId, payloadId }) {
+  if (kind === "visual_only") return payloadId;
+  if (kind === "primary" || kind === "unattached") return placementId;
+  return null;
+}
+
 // The saved script surface only. Attached hidden owners, Stash and audio are
 // never card sources. Each placement owns its own range, even for one pin.
 export function footageOccurrences(document, commentCounts = new Map()) {
@@ -92,7 +100,8 @@ export function footageOccurrences(document, commentCounts = new Map()) {
     const title = text(payload.displayName) || text(pin?.video?.title) ||
       text(payload.source?.description) || "Footage";
     const transcript = text(pin?.englishText) || text(pin?.loggedSelection?.text) || title;
-    const comments = kind === "visual_only" ? commentCounts.get(key) : 0;
+    const comments = footageCommentAnchorId({ kind, placementId: id, payloadId: payload.payloadId })
+      ? commentCounts.get(key) : 0;
     cards.push({
       key, rowId: row.id, rowType: row.type, rowName: names.get(row.id) ?? null, placementId: id, payloadId: payload.payloadId,
       kind, cue, ordinal, cutaway, title, transcript, selected, clipKey: clipKey(pin),

@@ -45,10 +45,41 @@ async function assertCards(next, viewport, expected) {
     text: node.querySelector("[data-q30excerpt]").textContent,
     speaker: node.querySelector("[data-q30who]").textContent,
     citation: node.querySelector("[data-q30cite]").textContent,
+    responsive: (() => {
+      if (!["z42-quote-book", "z42-quote-interview"].includes(node.getAttribute("data-df-lift"))) return null;
+      const metadata = node.querySelector('[data-df-node="0.2.0"]');
+      const cue = node.querySelector("[data-q30pictext]");
+      const italic = node.querySelector("[data-q30cite] i");
+      const overflow = [];
+      const root = node.getBoundingClientRect();
+      // Check the card, not the viewport: the Library is a scrolling list.
+      // Allow rounding of fractional line boxes, but not clipped/wrapped-away text.
+      const outside = (inner, outer) => inner.left < outer.left - 2 || inner.right > outer.right + 2 ||
+        inner.top < outer.top - 2 || inner.bottom > outer.bottom + 2;
+      for (const field of node.querySelectorAll('[data-df-node="0.0"], [data-df-node="0.0.1"], [data-df-node="0.2"], [data-q30cardpic], [data-q30excerpt], [data-q30who], [data-q30cite], [data-q30pictext], [data-df-node="0.2.0"], [data-q30place]')) {
+        const path = field.getAttribute("data-df-node");
+        const box = field.getBoundingClientRect();
+        if (!field.getClientRects().length || outside(box, root) ||
+            field.scrollWidth > field.clientWidth + 2 || field.scrollHeight > field.clientHeight + 2) overflow.push(path);
+      }
+      for (const field of [node.querySelector("[data-q30excerpt]"), node.querySelector("[data-q30who]"),
+        node.querySelector("[data-q30cite]"), cue, metadata]) {
+        if (!field.textContent.trim()) continue;
+        const range = node.ownerDocument.createRange();
+        range.selectNodeContents(field);
+        const lines = [...range.getClientRects()].filter(rect => rect.width > 0 && rect.height > 0);
+        if (!lines.length || lines.some(rect => outside(rect, field.getBoundingClientRect()))) {
+          overflow.push(field.getAttribute("data-df-node") + ":text");
+        }
+      }
+      return { metadata: metadata.textContent, cue: cue.textContent, italic: italic.textContent, overflow };
+    })(),
     uses: Number(node.getAttribute("data-z42-use-count")),
     variant: node.getAttribute("data-df-variant"), picture: node.getAttribute("data-z42-picture"),
     owner: node.parentElement.getAttribute("aria-label"),
-    inert: [...node.querySelectorAll("button")].every(b => !b.disabled && b.getAttribute("aria-disabled") === "true" && !b.draggable),
+    controls: [...node.querySelectorAll("button")].every(b => !b.disabled && !b.draggable &&
+      (b.hasAttribute("data-q30place") ? b.getAttribute("aria-disabled") === null && !b.hasAttribute("data-z42-unwired") :
+        b.getAttribute("aria-disabled") === "true" && b.hasAttribute("data-z42-unwired"))),
     pictureDecoded: await (async () => {
       const span = node.querySelector("[data-q30cardpic]");
       const background = span.style.backgroundImage;
@@ -70,7 +101,7 @@ async function assertCards(next, viewport, expected) {
     unsafe: !!node.querySelector("video, audio, iframe, a[href], [draggable=true]"),
   }))));
   assert.deepEqual(actual, expected.map(card => ({ ...card, variant: viewport,
-    pictureDecoded: card.picture === "available", extraImage: false, owner: "Quotes", inert: true, unsafe: false })));
+    pictureDecoded: card.picture === "available", extraImage: false, owner: "Quotes", controls: true, unsafe: false })));
 }
 export default {
   id: "z42-quotes",
@@ -127,9 +158,29 @@ export default {
         assert.equal(q.citationText, "Reyes, Tom. Personal interview. 12 Oct. 2026.",
           "the seeded interview includes both parts of the r36 citation");
       }
+      // Use the authorized synthetic catalog as the content oracle, not the
+      // rendered card or the design's sample labels and heights.
+      let responsive = null;
+      if (q.sourceKind === "offline" && !identity.uses &&
+          ((q.sourceSubtype === "book" && identity.picture === "available") ||
+            (q.sourceSubtype === "interview" && identity.picture === "missing"))) {
+        const date = Number.isFinite(Date.parse(q.createdAt)) ? new Intl.DateTimeFormat("en-GB", {
+          day: "numeric", month: "short", timeZone: "UTC",
+        }).format(new Date(q.createdAt)) : "";
+        const name = q.loggerName?.trim();
+        const citation = Array.from(q.citationText || "");
+        const span = q.italicSpan;
+        responsive = {
+          metadata: [q.sourceSubtype === "book" ? "Book" : "Interview",
+            name ? "Logged by " + name : date ? "Logged" : "", date].filter(Boolean).join(" · "),
+          cue: q.sourceSubtype === "book" ? "Picture · book source" : "No picture · placing it adds a Need to Find background",
+          italic: span ? citation.slice(span.start, span.end).join("") : "",
+          overflow: [],
+        };
+      }
       return { id: q.itemId, project: q.researchProjectId, source: q.sourceId, version: q.itemVersion,
         text: q.displayText || q.text, speaker: [q.speakerName, q.speakerTitle].filter(Boolean).join(q.sourceKind === "offline" && q.sourceSubtype === "interview" ? ", " : " · "),
-        citation: q.citationText || "", uses: identity.uses, picture: identity.picture };
+        citation: q.citationText || "", responsive, uses: identity.uses, picture: identity.picture };
     });
     assert.equal(new Set(state.expected.map(q => q.source)).size, 3, "two saved quotes share a source, not an identity");
     await assertCards(next, viewport, state.expected);
@@ -152,12 +203,19 @@ export default {
     await allFilter.click();
     assert.equal(await allFilter.getAttribute("aria-checked"), "true");
     const before = requests.length, url = next.url();
-    await next.locator(selector + " button").evaluateAll(nodes => nodes.forEach(node => {
+    await next.locator(selector + " button:not([data-q30place])").evaluateAll(nodes => nodes.forEach(node => {
       node.click();
       const win = node.ownerDocument.defaultView;
       for (const key of ["Enter", " "]) node.dispatchEvent(new win.KeyboardEvent("keydown", { key, bubbles: true }));
       node.dispatchEvent(new win.Event("dragstart", { bubbles: true, cancelable: true }));
     }));
+    // The Place affordance is now intentionally wired; exercise cancellation,
+    // not an actual write, in Z42's card-only check.
+    await next.locator(selector + " [data-q30place]").first().click();
+    const placement = next.locator("[data-q30dlg]");
+    await placement.waitFor({ state: "visible" });
+    await placement.locator("[data-q30cancel]").click();
+    await placement.waitFor({ state: "detached" });
     assert.equal(next.url(), url);
     assert.equal(requests.length, before);
     assert.deepEqual(receipt.head, saved);

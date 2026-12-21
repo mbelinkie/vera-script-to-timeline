@@ -33,12 +33,14 @@ export const stateHook = {
       async verify({ page, viewport }) {
         const receipt = await page.evaluate(async () => (await import("/next/app.js")).currentProject()?.headerContext ?? null);
         if (state === "role-viewer") {
-          if (receipt?.mode !== "account") throw new Error("Z11 Viewer requires an account receipt");
+          if (receipt?.mode !== "account") throw new Error("wrong seeded state: Z11 Viewer requires an account receipt");
           if (receipt.role !== "viewer") throw new Error("wrong seeded state: Z11 requires a real Viewer receipt");
         }
-        const actual = receipt?.role;
+        const context = receipt;
+        const actual = context?.role;
         const wrong = () => new Error("wrong seeded state: expected " + state + " with actual role and sidebar " + panel);
-        if (!roles.includes(actual) || (role !== undefined && actual !== role)) throw wrong();
+        if (!roles.includes(actual) || (role !== undefined && actual !== role) ||
+            (state === "role-viewer" && context?.mode !== "account")) throw wrong();
         const expected = state === "default" && actual === "producer" ? "role-producer" : state;
         await verifyTemplate({ page, viewport, selector, template: "z11-row2-" + expected });
         const size = page.viewportSize();

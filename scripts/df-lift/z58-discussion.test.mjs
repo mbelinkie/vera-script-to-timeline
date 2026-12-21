@@ -1,10 +1,13 @@
 // DF-58 (#1165): a saved discussion opened from the Comments list, in r36's
 // discussion view (S03 Comment Discussion r32), with a real reply.
+/* global structuredClone, Response */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { discussionView, openableThreads, replyRequest, discussionPictureRequest } from "../../packages/project-service-host/browser/next/z58-discussion-model.js";
+import { discussionView, openableThreads, replyRequest, discussionPictureRequest, initialDiscussionFocus } from "../../packages/project-service-host/browser/next/z58-discussion-model.js";
 import { commentPanelView } from "../../packages/project-service-host/browser/next/z45-comments-model.js";
 import { renderDiscussion, paintDiscussionPicture } from "../../packages/project-service-host/browser/next/z58-discussion.js";
+import { stateHook } from "./z58-discussion.measure-state.mjs";
+import { canFocusReopen, restoredDiscussionFocus } from "../../packages/project-service-host/browser/next/98-z58-discussion.region.js";
 import { postReply, readDiscussions } from "../../packages/project-service-host/browser/next/z58-discussion-state.js";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
@@ -38,6 +41,81 @@ const threads = [text, done,
   thread("deleted", {kind: "block", blockId: "gone"}, {resolved: true}),
 ];
 const raw = {projectId, documentRevision: 4, commentRevision: 9, threads};
+
+test("Z58 deliberate open focuses Reply except for an actionable empty resolved discussion", () => {
+  const open = discussionView(raw, head, "text");
+  const resolved = discussionView(raw, head, "done");
+  const composer = "data-cmt-composer", reopen = "data-cmt-resolve";
+  for (const [view, draft, canReopen, expected] of [
+    [null, "", true, null],
+    [open, "", true, composer],
+    [open, "draft", true, composer],
+    [resolved, "", true, reopen],
+    [resolved, "  ", true, reopen],
+    [resolved, "draft", true, composer],
+    [resolved, "", false, composer],
+    [resolved, "", undefined, composer],
+    [{...resolved, creating: true}, "", true, composer],
+  ]) assert.equal(initialDiscussionFocus(view, draft, canReopen), expected);
+});
+
+test("Z58 Reopen focus requires an actual enabled and wired control", () => {
+  const status = (disabled, attrs) => ({disabled,
+    getAttribute: key => attrs[key] ?? null, hasAttribute: key => key in attrs});
+  assert.equal(canFocusReopen(null), false);
+  assert.equal(canFocusReopen(status(false, {"aria-disabled": "false"})), true);
+  assert.equal(canFocusReopen(status(true, {"aria-disabled": "false"})), false);
+  assert.equal(canFocusReopen(status(false, {"aria-disabled": "true"})), false);
+  assert.equal(canFocusReopen(status(false, {"data-z58-unwired": ""})), false);
+});
+
+test("Z58 ordinary rerender restores tracked controls without stealing external focus", () => {
+  const body = {isConnected: true}, inside = {isConnected: true}, outside = {isConnected: true};
+  const disconnected = {isConnected: false};
+  const node = {contains: active => active === inside};
+  for (const place of ["data-cmt-composer", "data-cmt-close", "data-cmt-resolve"]) {
+    for (const active of [null, body, disconnected, inside]) {
+      assert.equal(restoredDiscussionFocus(active, body, node, place), place);
+    }
+    assert.equal(restoredDiscussionFocus(outside, body, node, place), null);
+  }
+  for (const active of [null, body, disconnected, inside, outside]) {
+    assert.equal(restoredDiscussionFocus(active, body, node, null), null);
+  }
+});
+
+test("Z58 measurement preserves natural open and resolved focus, verifying rather than setting it", async () => {
+  for (const state of ["open", "reply", "resolved"]) {
+    const clicks = [];
+    let active = state === "resolved" ? "[data-cmt-resolve]" : "[data-cmt-composer]";
+    let draft = "";
+    const locator = selector => ({
+      locator, first: () => locator(selector),
+      click: async () => {
+        clicks.push(selector);
+        if (selector === "[data-cmt-msgs]") active = null;
+      },
+      fill: async value => { draft = value; },
+      waitFor: async () => {},
+      innerText: async () => state === "resolved" ? "Reopen" : "Resolve",
+      inputValue: async () => draft,
+      evaluate: async fn => {
+        const element = {ownerDocument: {}};
+        element.ownerDocument.activeElement = active === selector ? element : null;
+        return fn(element);
+      },
+    });
+    const page = {locator};
+    const plan = stateHook.plan({id: "s03.dfz-z58-discussion." + state});
+    await plan.setup({page});
+    assert.equal(clicks.includes("[data-cmt-msgs]"), state === "reply");
+    await plan.verify({page});
+    if (state !== "reply") {
+      active = null;
+      await assert.rejects(plan.verify({page}), /natural discussion focus/);
+    }
+  }
+});
 
 test("Z58 opens all validated saved thread kinds, including resolved orphans", () => {
   assert.deepEqual([...openableThreads(raw, head)], threads.map(thread => thread.id));
@@ -114,6 +192,40 @@ test("Z58 shows a discussion in r36's words from the saved thread only", () => {
   assert.deepEqual(discussionView(odd, head, "text").entries, [{system: false, body: "First"}, {system: false, body: "Second @someone"}]);
   assert.deepEqual(raw, original);
   assert.doesNotMatch(JSON.stringify(discussionView(raw, head, "text")), /actor/);
+});
+
+function attributedThread() {
+  return {...done, messages: [
+    {...msg("a1", "Same"), actorId: "opaque", authorLabel: "  @one  ", timeLabel: "Tue 09:02"},
+    {...msg("a2", "Same"), actorId: "opaque", authorLabel: "@two", timeLabel: null},
+    {...msg("a3", "Same"), authorLabel: 17, timeLabel: " Thu 09:10 "},
+    {...msg("a4", "Same"), authorLabel: " \t ", timeLabel: {}},
+  ], history: [
+    {kind: "create", actorId: "not-a-label"}, {kind: "resolve", actorId: "not-a-label", authorLabel: "Not a message", timeLabel: "Never"},
+    {kind: "reopen", actorId: "not-a-label"}, {kind: "reply", actorId: "not-a-label"},
+    {kind: "reply", actorId: "not-a-label"}, {kind: "reply", actorId: "not-a-label"}, {kind: "resolve", actorId: "not-a-label"},
+  ]};
+}
+
+test("Z58 keeps optional attribution on the exact message, including history fallback", () => {
+  const thread = attributedThread();
+  const view = {...raw, threads: [thread, text]};
+  const before = structuredClone(view);
+  const people = [
+    {system: false, body: "Same", authorLabel: "@one", timeLabel: "Tue 09:02"},
+    {system: false, body: "Same", authorLabel: "@two"},
+    {system: false, body: "Same", timeLabel: "Thu 09:10"},
+    {system: false, body: "Same"},
+  ];
+  assert.deepEqual(discussionView(view, head, "done").entries, [people[0], {system: true, body: "Resolved."},
+    {system: true, body: "Reopened."}, ...people.slice(1), {system: true, body: "Resolved."}]);
+  assert.deepEqual(discussionView(view, head, "text").entries, discussionView(raw, head, "text").entries);
+  for (const history of [undefined, thread.history.slice(0, 3), [...thread.history, {kind: "reply", actorId: "extra"}]]) {
+    assert.deepEqual(discussionView({...view, threads: [{...thread, history}]}, head, "done").entries, people);
+  }
+  assert.deepEqual(discussionView({...view, threads: [{...thread, messages: [...thread.messages].reverse()}]}, head, "done")
+    .entries.filter(entry => !entry.system), [...people].reverse());
+  assert.deepEqual(view, before);
 });
 
 test("Z58 builds an exact reply operation against the saved comment revision, or none", () => {
@@ -258,6 +370,30 @@ test("Z58 renders the lifted parts with real data at both sizes", () => {
     for (const button of walk(typed).filter(n => n.tag === "button")) {
       assert.equal(button.attrs.type, "button");
       assert.ok(Object.keys(button.attrs).every(k => !/^on|^href$|^formaction$/u.test(k)));
+    }
+  }
+});
+
+test("Z58 renders only supplied person metadata in the lifted slots at both sizes", () => {
+  const thread = attributedThread();
+  thread.messages[0].authorLabel = "<img src=x onerror=alert(1)>";
+  for (const viewport of ["1280x800", "1024x768"]) {
+    for (const [resolved, draft] of [[false, ""], [false, "A reply"], [true, ""]]) {
+      const saved = {...thread, resolved, history: resolved ? thread.history : thread.history.slice(0, -1)};
+      const view = discussionView({...raw, threads: [saved]}, head, "done");
+      // The receipt-only entry is intentionally body-only until a verified read.
+      view.entries.push({system: false, body: "Same"});
+      const root = renderDiscussion(doc, viewport, view, draft);
+      const people = walk(root).filter(n => n.attrs?.["data-df-lift"] === "z58-message-person");
+      assert.deepEqual(people.map(words), [["<img src=x onerror=alert(1)>", "Tue 09:02", "Same"],
+        ["@two", "Same"], ["Thu 09:10", "Same"], ["Same"], ["Same"]]);
+      assert.deepEqual(people.map(n => n.children.map(child => child.attrs["data-df-node"])),
+        [["0.0", "0.1"], ["0.0", "0.1"], ["0.0", "0.1"], ["0.1"], ["0.1"]]);
+      assert.deepEqual(people.slice(0, 3).map(n => n.children[0].children.map(child => child.attrs["data-df-node"])),
+        [["0.0.0", "0.0.1"], ["0.0.0"], ["0.0.1"]]);
+      assert.ok(!walk(root).some(n => n.tag === "img" || Object.keys(n.attrs ?? {}).some(key => /^on/u.test(key))));
+      const system = walk(root).filter(n => n.attrs?.["data-df-lift"] === "z58-message-system");
+      assert.deepEqual(system.map(words), resolved ? [["Resolved."], ["Reopened."], ["Resolved."]] : [["Resolved."], ["Reopened."]]);
     }
   }
 });

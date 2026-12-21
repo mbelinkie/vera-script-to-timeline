@@ -12,6 +12,7 @@ import {
   ProjectAuthError,
   ProjectAuthorizationService,
   ProjectSerializationConflictError,
+  normalizeTrustedDisplayName,
   type SqlClient,
   type SqlPool,
 } from "@vera/project-authorization";
@@ -702,14 +703,6 @@ export interface ProjectQuoteTemplates {
 /** Host-owned, project-scoped lookup of verified Timeline actor IDs. No identity inference. */
 export type HistoryAuthorNames = (projectId: string, actorIds: readonly string[]) => ReadonlyMap<string, string>;
 
-function verifiedDisplayName(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const name = value.trim();
-  if (!name || name.length > 100 || /[\p{Cc}\p{Cf}]/u.test(name) ||
-      /@|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/iu.test(name)) return undefined;
-  return name;
-}
-
 export interface ProjectCountdownVerifier {
   verify(projectId: string, actorId: string | undefined,
     reference: NonNullable<AuthoringProjectSettingsV2["wallOfTextCountdown"]>): boolean | Promise<boolean>;
@@ -724,13 +717,17 @@ export class ProjectDocumentService {
     private readonly historyAuthorNames?: HistoryAuthorNames,
   ) {}
 
-  private historyNames(projectId: string, actorIds: readonly string[]): ReadonlyMap<string, string> {
+  private async historyNames(db: SqlClient, projectId: string,
+    actorIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const ids = [...new Set(actorIds)];
+    // Default uses the already authorized transaction; SQL/authorization failures
+    // must propagate. The explicit synthetic override retains its optional semantics.
+    if (!this.historyAuthorNames) return await this.auth.historyAuthorNamesInTransaction(db, projectId, ids);
     try {
-      const ids = [...new Set(actorIds)];
-      const supplied = this.historyAuthorNames?.(projectId, ids);
+      const supplied = this.historyAuthorNames(projectId, ids);
       const names = new Map<string, string>();
       for (const id of ids) {
-        const name = verifiedDisplayName(supplied?.get(id));
+        const name = normalizeTrustedDisplayName(supplied.get(id));
         if (name && name !== id) names.set(id, name);
       }
       return names;
@@ -1251,13 +1248,18 @@ export class ProjectDocumentService {
     return await this.authorized(projectId, principal, "view_history", async (db) => {
       const result = await db.query<CheckpointRow>(
         "SELECT " + CHECKPOINT_COLUMNS + CHECKPOINT_FROM +
-          " WHERE c.project_id=$1 AND ($2::uuid IS NULL OR c.checkpoint_id < $2::uuid)" +
-          " ORDER BY c.checkpoint_id DESC LIMIT $3",
+          // Match the millisecond precision of the public createdAt DTO. Resolve
+          // the UUID cursor within this project; a missing/foreign cursor yields no rows.
+          " WHERE c.project_id=$1 AND ($2::uuid IS NULL OR" +
+          " (date_trunc('milliseconds', c.created_at), c.checkpoint_id) <" +
+          " (SELECT date_trunc('milliseconds', prior.created_at), prior.checkpoint_id" +
+          " FROM stt_document_checkpoints prior WHERE prior.project_id=$1 AND prior.checkpoint_id=$2::uuid))" +
+          " ORDER BY date_trunc('milliseconds', c.created_at) DESC, c.checkpoint_id DESC LIMIT $3",
         [projectId, before, limit + 1],
       );
       const summaries = result.rows.slice(0, limit)
         .map((row) => checkpointSummary(verifiedCheckpoint(projectId, row)));
-      const names = this.historyNames(projectId, summaries.flatMap(row =>
+      const names = await this.historyNames(db, projectId, summaries.flatMap(row =>
         [row.createdBy, ...(row.approval ? [row.approval.approvedBy] : [])]));
       const checkpoints: CheckpointHistoryEntry[] = summaries.map(row => {
         const createdByDisplayName = names.get(row.createdBy);
@@ -1397,17 +1399,20 @@ export class ProjectDocumentService {
       // Verify both snapshots before deriving any presentation data.
       const snapshots = result.rows.map(row => verifiedRevision(projectId, row));
       const displayed = snapshots.slice(0, limit);
-      const names = this.historyNames(projectId, displayed.map(row => row.attribution.actorId));
-      const revisions: DocumentHistoryEntry[] = displayed.map((row, index) => {
+      const verifiedEntries = displayed.map((row, index) => {
         const previous = snapshots[index + 1];
         if (row.revision > 0 && (!previous || previous.revision !== row.revision - 1 ||
             previous.document.id !== row.document.id)) throw unavailable();
         if (row.revision === 0 && previous) throw unavailable();
-        const actorDisplayName = names.get(row.attribution.actorId);
         const changeSummary = row.attribution.restoreOrigin
           ? "Restored from revision " + row.attribution.restoreOrigin.sourceRevision
           : previous ? summarizeRevisionChange(previous.document, row.document) : "Created script";
-        return { ...row.attribution, changeSummary, ...(actorDisplayName ? { actorDisplayName } : {}) };
+        return { ...row.attribution, changeSummary };
+      });
+      const names = await this.historyNames(db, projectId, verifiedEntries.map(row => row.actorId));
+      const revisions: DocumentHistoryEntry[] = verifiedEntries.map(row => {
+        const actorDisplayName = names.get(row.actorId);
+        return { ...row, ...(actorDisplayName ? { actorDisplayName } : {}) };
       });
       return { projectId, revisions, nextBeforeRevision: result.rows.length > limit ?
         (revisions[revisions.length - 1]?.revision ?? null) : null };

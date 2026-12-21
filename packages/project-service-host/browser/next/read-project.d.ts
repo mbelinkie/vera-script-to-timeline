@@ -19,3 +19,12 @@ export function readProject(projectId: string | null, sessionProof: string,
   Promise<Receipt & { headerContext: HeaderContext }>;
 export function readProject(projectId: string | null, sessionProof: string,
   request?: typeof fetch, options?: ReadOptions): Promise<Receipt>;
+export type ScriptPresenceAccess = {
+  projectId: string;
+  actorId: string;
+  role: "producer" | "editor" | "viewer";
+  membershipVersion: number;
+  csrfToken: string;
+};
+export function readScriptPresenceAccess(projectId: string, expectedActorId: string,
+  request?: typeof fetch, signal?: AbortSignal): Promise<ScriptPresenceAccess | null>;

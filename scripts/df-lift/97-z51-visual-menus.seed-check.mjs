@@ -544,12 +544,12 @@ export default {
     assert.deepEqual((await shown(next)).items, [
       ["Footage", "unwired"], ["On Camera", "unwired"], ["Still Image", "unwired"],
       ["Web Capture", "unwired"], ["Graphic", "unwired"], ["Onscreen Placeholder", "select:placeholder"],
-      ["Need to Find", "select:needfind"], ["Visual Undefined", "select:undefined"]]);
+      ["Need to Find", "select:needfind"]]);
     await next.locator(menu + " [data-z51-unwired]").nth(1).click();
     assert.equal(await next.locator(menu).count(), 1);
     await next.keyboard.press("Home");
     await next.keyboard.press("End");
-    assert.equal(await next.evaluate(() => document.activeElement?.textContent), "Visual Undefined");
+    assert.equal(await next.evaluate(() => document.activeElement?.textContent), "Need to Find");
     await next.keyboard.press("Escape");
     assert.equal(await next.locator(menu).count(), 0);
     await selectWords(next, row, 1, 1);

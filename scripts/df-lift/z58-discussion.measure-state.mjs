@@ -15,8 +15,10 @@ export const stateHook = {
         if (state === "resolved") await page.locator('[data-cmt-grp="res"]').click();
         await page.locator('[data-cmt-group="' + group + '"] [data-cmt-item]').first().click();
         await page.locator("[data-z58-discussion]").waitFor();
-        if (state === "reply") await page.locator("[data-cmt-composer]").fill(draft);
-        await page.locator("[data-cmt-msgs]").click();
+        if (state === "reply") {
+          await page.locator("[data-cmt-composer]").fill(draft);
+          await page.locator("[data-cmt-msgs]").click();
+        }
       },
       async verify({page}) {
         const panel = page.locator("[data-z58-discussion]");
@@ -24,6 +26,11 @@ export const stateHook = {
           throw Error("wrong seeded state: saved discussion status");
         if (await panel.locator("[data-cmt-composer]").inputValue() !== (state === "reply" ? draft : ""))
           throw Error("wrong seeded state: discussion draft");
+        if (state !== "reply") {
+          const control = state === "resolved" ? "[data-cmt-resolve]" : "[data-cmt-composer]";
+          if (!await panel.locator(control).evaluate(element => element === element.ownerDocument.activeElement))
+            throw Error("wrong seeded state: natural discussion focus " + control);
+        }
       },
       async restore({page}) {
         if (state === "reply") await page.locator("[data-cmt-discard]").click();

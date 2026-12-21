@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { addMenu, cardMenu, menuAction, mountVisualMenus, placeMenu, selectionMenu, typeMenu, visualOf } from "../../packages/project-service-host/browser/next/z51-visual-menus.js";
 import { createEdits } from "../../packages/project-service-host/browser/next/z50-typing.js";
-import { captureSelection, resolveSelection, selectionHeading } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
+import { captureSelection, resolveSelection, selectionHeading, selectionAction, selectionTypeAvailable } from "../../packages/project-service-host/browser/next/z51-selection-model.js";
 import { createScriptWriter, undoTitle } from "../../packages/project-service-host/browser/next/z50-script-writer.js";
 
 // DF-51 (#1158): the visual menus of S03 r29 as carried in r36 (baseVals menuItems).
@@ -274,7 +274,7 @@ function selectionWriter({ initial = selectionDoc, editResult, deferEdit, refuse
   return { writer, calls, allocated: () => n };
 }
 
-test("selection capture snaps partial repeated words, skips directions and produces the r36 menu", () => {
+test("selection capture snaps partial repeated words, skips directions and produces the r36 heading", () => {
   const input = globalThis.structuredClone(selected);
   const snap = captureSelection(selectionDoc, input);
   assert.ok(Object.isFrozen(snap) && Object.isFrozen(snap.selection));
@@ -282,11 +282,6 @@ test("selection capture snaps partial repeated words, skips directions and produ
   const words = resolveSelection(selectionDoc, snap);
   assert.deepEqual(words, { startTokenId: "second", endTokenId: "last", startOffset: 14, endOffset: 24, first: "fog", last: "rolls." });
   assert.equal(selectionHeading(words), "Add a visual on “fog” … “rolls”");
-  assert.deepEqual(items(selectionMenu(words, "Ctrl+Shift+F")), [
-    ["Footage", "Ctrl+Shift+F", null], ["On Camera", null, null], ["Still Image", null, null],
-    ["Web Capture", null, null], ["Graphic", null, null], ["Onscreen Placeholder", null, "select:placeholder"],
-    ["Need to Find", null, "select:needfind"], ["Visual Undefined", null, "select:undefined"],
-  ]);
   const one = captureSelection(selectionDoc, { ...selected, selection: { start: 2, end: 3 } });
   assert.equal(selectionHeading(resolveSelection(selectionDoc, one)), "Add a visual on “😀Fog”");
   const across = captureSelection(selectionDoc, { ...selected, selection: { start: 7, end: 16 } });
@@ -299,10 +294,52 @@ test("selection capture snaps partial repeated words, skips directions and produ
   assert.equal(captureSelection(withRow({ ...selectionRow, tokens: selectionRow.tokens.map(t => ({ ...t, id: undefined })) }), selected), null);
 });
 
+for (const [shape, range, heading] of [
+  ["multiple", selected.selection, "Add a visual on “fog” … “rolls”"],
+  ["single", { start: 2, end: 3 }, "Add a visual on “😀Fog”"],
+]) test("selected visual menu ends at Need to Find for " + shape + " words", () => {
+  const snapshot = captureSelection(selectionDoc, { ...selected, selection: range });
+  const words = resolveSelection(selectionDoc, snapshot);
+  assert.ok(words);
+  const menu = selectionMenu(words, "Ctrl+Shift+F");
+  assert.equal(menu.label, heading);
+  assert.deepEqual(items(menu), [
+    ["Footage", "Ctrl+Shift+F", null], ["On Camera", null, null], ["Still Image", null, null],
+    ["Web Capture", null, null], ["Graphic", null, null], ["Onscreen Placeholder", null, "select:placeholder"],
+    ["Need to Find", null, "select:needfind"],
+  ]);
+});
+
+const invalidSelectedTypes = ["undefined", undefined, null, "unknown", "clip", "visual_undefined", "__proto__", "constructor"];
+
+test("removed or unknown selected type cannot resolve or allocate IDs", () => {
+  const snapshot = captureSelection(selectionDoc, selected);
+  for (const type of invalidSelectedTypes) {
+    assert.equal(selectionTypeAvailable(type), false, String(type));
+    assert.equal(selectionAction(type, selectionDoc, snapshot, () => {
+      assert.fail("invalid selected type allocated an ID");
+    }), null, String(type));
+  }
+});
+
+test("removed or unknown selected intent cannot allocate IDs, send a command or save", async () => {
+  for (const type of invalidSelectedTypes) {
+    const { writer, calls, allocated } = selectionWriter();
+    const snapshot = await writer.captureSelection(selected);
+    assert.ok(snapshot);
+    const result = await writer.visual("r1", { kind: "selected_words_visual", snapshot, type });
+    await writer.settled();
+    assert.equal(result.ok, false, String(type));
+    assert.equal(calls.length, 0);
+    assert.equal(allocated(), 0);
+    assert.deepEqual(writer.read().undo, []);
+    assert.equal(writer.read().document, selectionDoc);
+  }
+});
+
 for (const [type, visualType, label] of [
   ["placeholder", "onscreen_placeholder", "Add Placeholder on selected words"],
   ["needfind", "need_to_find", "Add Need to Find on selected words"],
-  ["undefined", "visual_undefined", "Add Undefined on selected words"],
 ]) test("selected " + type + " sends exact IDs and sequence version, saves once and undoes exactly", async () => {
   const { writer, calls } = selectionWriter();
   const snapshot = await writer.captureSelection(selected);
@@ -790,6 +827,7 @@ test("one menu owner keeps the detached selection rect and dispatches only guard
   assert.equal(frame.children[0].style.top, "136px");
   assert.equal(frame.children[0].attrs["aria-label"], "Add a visual on “fog” … “rolls”");
   const items = frame.children[0].querySelectorAll("[role=menuitem]");
+  assert.equal(items.length, 7);
   listeners.get("click")({ target: items[0], detail: 1 });
   assert.deepEqual(calls, []);
   owner.openSelection(trigger);
@@ -838,4 +876,45 @@ test("typing redraw is deferred only while focus owns the selected words UI", as
     if (prior === undefined) delete globalThis.CSS;
     else globalThis.CSS = prior;
   }
+});
+
+test("quote selection capture waits for the exact queued typing result and copies the live range", async () => {
+  const typed = withRow({ ...selectionRow, text: selectionRow.text + " Again", version: 5,
+    tokens: [...selectionRow.tokens, { id: "real-new-word", value: "Again", startOffset: 25, endOffset: 30 }],
+    primaryVisualSequence: { ...selectionRow.primaryVisualSequence, version: 8 } });
+  let release;
+  const deferEdit = new Promise(resolve => { release = resolve; });
+  const { writer, calls } = selectionWriter({ editResult: typed, deferEdit });
+  const target = { ...selected, text: typed.activeDraft.blocks[0].text, selection: { start: 26, end: 29 } };
+  assert.equal(await writer.captureQuoteTarget(target), null);
+  const edit = writer.edit("r1", selectionRow.text, target.text, { typing: true });
+  const pending = writer.captureQuoteTarget(target);
+  target.selection.start = 0;
+  release();
+  assert.equal((await edit).ok, true);
+  const snapshot = await pending;
+  assert.equal(snapshot.kind, "selected_words");
+  assert.equal(snapshot.startTokenId, "real-new-word");
+  assert.equal(snapshot.endTokenId, "real-new-word");
+  assert.equal(snapshot.sequenceVersion, 8);
+  assert.equal(snapshot.selection.start, 26);
+  await writer.settled();
+  assert.equal(calls.length, 2);
+});
+
+test("quote selection capture refuses an intervening non-typing action", async () => {
+  const typed = withRow({ ...selectionRow, text: selectionRow.text + " Again", version: 5,
+    tokens: [...selectionRow.tokens, { id: "real-new-word", value: "Again", startOffset: 25, endOffset: 30 }],
+    primaryVisualSequence: { ...selectionRow.primaryVisualSequence, version: 8 } });
+  let release;
+  const deferEdit = new Promise(resolve => { release = resolve; });
+  const { writer } = selectionWriter({ editResult: typed, deferEdit });
+  const edit = writer.edit("r1", selectionRow.text, typed.activeDraft.blocks[0].text, { typing: true });
+  const capture = writer.captureQuoteTarget({ ...selected, text: typed.activeDraft.blocks[0].text });
+  const visual = writer.visual("r1", { kind: "delete_visual", blockId: "r1", slotId: "s1" }, "Delete");
+  release();
+  assert.equal((await edit).ok, true);
+  assert.equal(await capture, null);
+  await visual;
+  await writer.settled();
 });
