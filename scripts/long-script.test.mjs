@@ -1,6 +1,7 @@
 import { Buffer } from "node:buffer";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 import { longScript, createPayload, savePayload, seedLongScript, metrics, check, WORDS_PER_ROW } from "./long-script.mjs";
 
 test("all fixtures have exact sizes, unique tokens, correct offsets and bounded save envelopes", () => {
@@ -114,4 +115,147 @@ test("report mode lists an over-budget timing instead of failing, and still enfo
   assert.deepEqual(check({ ...healthy, first: 2283 }, "report"), ["first exceeded 2000 ms at 600 rows (2283 ms)"]);
   assert.throws(() => check({ ...healthy, first: 2283 }), /first exceeded 2000 ms/);
   assert.throws(() => check({ ...healthy, preserved: false, first: 200 }, "report"), /Undo replaced an unchanged row/);
+});
+
+test("network diagnostic uses nearest-rank p50/p95 and rejects missing measurements", async () => {
+  const { percentiles, NETWORK_DELAYS, SCRIPT_SIZES } = await import("./long-script-network.mjs");
+  assert.deepEqual(NETWORK_DELAYS, [0, 50, 150]);
+  assert.deepEqual(SCRIPT_SIZES, [300, 600]);
+  assert.deepEqual(percentiles([9, 1, 4, 2]), { count: 4, p50: 2, p95: 9, max: 9 });
+  assert.throws(() => percentiles([]));
+  assert.throws(() => percentiles([NaN]));
+});
+
+test("coalesced save acknowledges prefixes but failed and stale saves do not", async () => {
+  const { ackLatencies, maxUnacknowledged } = await import("./long-script-network.mjs");
+  const receipt = { revision: 2, digest: "sha256:" + "a".repeat(64) };
+  const inputs = [{ at: 100, text: "ab" }, { at: 110, text: "abc" }];
+  const requests = [
+    { kind: "save", status: 200, ackAt: 90, text: "abc" },
+    { kind: "command", status: 200, ackAt: 120, text: "abc" },
+    { kind: "save", status: 503, ackAt: 130, text: "abc" },
+    { kind: "save", status: 200, ackAt: 150, text: "abc", ...receipt },
+  ];
+  assert.deepEqual(ackLatencies(inputs, requests), [50, 40]);
+  assert.equal(maxUnacknowledged(inputs, requests), 2);
+  assert.throws(() => ackLatencies(inputs, [{ ...requests.at(-1), digest: "invalid" }]), /no successful save/);
+  assert.throws(() => ackLatencies(inputs, requests.slice(0, -1)), /no successful save/);
+  assert.throws(() => ackLatencies(inputs, [{ ...requests.at(-1), text: "ab" }]), /no successful save/);
+});
+
+test("browser receipt clock observes parsed successes and unread conflicts on one timeline", async () => {
+  const { attachBrowserReceipts, installReceiptClock } = await import("./long-script-network.mjs");
+  const route = "/authoring/projects/p/document";
+  const digest = `sha256:${"a".repeat(64)}`;
+  let now = 10, reads = 0;
+  const responses = [
+    { status: 200, ok: true, async json() { reads++; now = 40; return { revision: 2, digest }; } },
+    { status: 409, ok: false, async json() { throw new Error("conflict body should not be read"); } },
+  ];
+  const sandbox = { performance: { now: () => now }, fetch: async () => { now += 5; return responses.shift(); } };
+  runInNewContext(`(${installReceiptClock.toString()})(${JSON.stringify(route)})`, sandbox);
+  const success = await sandbox.fetch(route, { method: "PUT" });
+  assert.equal(sandbox.networkReceipts[0].ackAt, null, "headers alone are not a valid save ack");
+  assert.deepEqual(await success.json(), { revision: 2, digest });
+  now = 50;
+  await sandbox.fetch(route, { method: "PUT" });
+  assert.equal(reads, 1);
+  const observed = Array.from(sandbox.networkReceipts, r => ({ ...r }));
+  assert.deepEqual(observed, [
+    { kind: "save", status: 200, startedAt: 10, ackAt: 40, revision: 2, digest },
+    { kind: "save", status: 409, startedAt: 50, ackAt: 55 },
+  ]);
+  const records = [{ kind: "save", status: 200, revision: 2, digest }, { kind: "save", status: 409 }];
+  attachBrowserReceipts(records, observed);
+  assert.deepEqual(records, observed);
+  assert.throws(() => attachBrowserReceipts(records, observed.slice(0, 1)), /missing browser save/);
+  for (const [change, error] of [[{ status: 201 }, /status mismatch/], [{ revision: 3 }, /revision mismatch/],
+    [{ digest: "bad" }, /digest mismatch/], [{ ackAt: null }, /invalid browser receipt/], [{ ackAt: 5 }, /invalid browser receipt/]]) {
+    assert.throws(() => attachBrowserReceipts(records, [{ ...observed[0], ...change }, observed[1]]), error);
+  }
+});
+
+test("network request metrics separate bytes, real service and injected waits", async () => {
+  const { summarizeRequests, requestKind } = await import("./long-script-network.mjs");
+  assert.equal(requestKind("http://localhost/authoring/command", "POST", "p"), "command");
+  assert.equal(requestKind("http://localhost/authoring/projects/p/document", "PUT", "p"), "save");
+  assert.equal(requestKind("http://localhost/authoring/projects/p/document", "GET", "p"), null);
+  assert.equal(requestKind("http://localhost/authoring/projects/q/document", "PUT", "p"), null);
+  const metrics = summarizeRequests([
+    { kind: "save", status: 503, requestBytes: 10, responseBytes: 2, serviceMs: null, injectedWaitMs: 50 },
+    { kind: "save", status: 200, requestBytes: 10, responseBytes: 5, serviceMs: 12, serverHandlerMs: 8, injectedWaitMs: 51 },
+  ]);
+  assert.equal(metrics.save.count, 2);
+  assert.equal(metrics.save.requestBytes, 20);
+  assert.equal(metrics.save.responseBytes, 7);
+  assert.deepEqual(metrics.save.statuses, [503, 200]);
+  assert.equal(metrics.save.serviceRoundTripMs.p95, 12);
+  assert.equal(metrics.save.serverHandlerMs.p95, 8);
+  assert.equal(metrics.save.injectedWaitMs.p95, 51);
+  assert.equal(metrics.command.serviceRoundTripMs, null);
+});
+
+test("network paint trace stays on renderer thread and requires each mark and paint", async () => {
+  const { paintLatencies } = await import("./long-script-network.mjs");
+  const events = [
+    { name: "network-input-0", pid: 1, tid: 2, ts: 1000 },
+    { name: "Paint", pid: 1, tid: 2, ts: 1500 },
+    { name: "Paint", pid: 1, tid: 3, ts: 2000 },
+    { name: "network-visible-0", pid: 1, tid: 2, ts: 4000 },
+    { name: "Paint", pid: 1, tid: 2, ts: 5000, dur: 1000 },
+    { name: "network-input-1", pid: 1, tid: 2, ts: 10000 },
+    { name: "network-visible-1", pid: 1, tid: 2, ts: 11000 },
+    { name: "Paint", pid: 1, tid: 2, ts: 13000 },
+  ];
+  assert.deepEqual(paintLatencies(events, 2), [5, 3]);
+  assert.throws(() => paintLatencies(events.slice(0, -1), 2), /no renderer paint/);
+  assert.throws(() => paintLatencies(events.filter(e => e.name !== "network-visible-0"), 2), /missing visible text/);
+  assert.throws(() => paintLatencies(events, 3), /missing browser input/);
+});
+
+test("network saved head oracle rejects stale receipts, false Saved and lost edits", async () => {
+  const { assertHead } = await import("./long-script-network.mjs");
+  const document = { activeDraft: { blocks: [{ id: "r", text: "edited" }] } };
+  const head = { revision: 2, digest: "sha256:" + "a".repeat(64), document };
+  const state = { ...head, save: "saved" };
+  assert.doesNotThrow(() => assertHead(head, state, 1, "r", "edited"));
+  assert.throws(() => assertHead(head, { ...state, revision: 1 }, 1, "r", "edited"));
+  assert.throws(() => assertHead(head, { ...state, digest: "sha256:" + "b".repeat(64) }, 1, "r", "edited"));
+  assert.throws(() => assertHead({ ...head, digest: "invalid" }, { ...state, digest: "invalid" }, 1, "r", "edited"));
+  assert.throws(() => assertHead(head, state, 2, "r", "edited"));
+  assert.throws(() => assertHead(head, { ...state, document: { ...document, title: "different" } }, 1, "r", "edited"));
+  assert.throws(() => assertHead(head, { ...state, save: "saving" }, 1, "r", "edited"));
+  assert.throws(() => assertHead(head, state, 1, "r", "lost"));
+});
+
+test("fixture server timing instruments only command and save and preserves response", async () => {
+  const { instrumentRequest } = await import("./long-script-network-server.mjs");
+  for (const [method, url, measured] of [
+    ["POST", "/authoring/command", true], ["PUT", "/authoring/projects/p/document", true],
+    ["GET", "/authoring/projects/p/document", false], ["POST", "/elsewhere", false],
+  ]) {
+    let time = 20;
+    const headers = {};
+    const response = { setHeader(k, v) { headers[k] = v; }, writeHead(status, originalHeaders) {
+      assert.equal(this, response);
+      assert.equal(status, 201);
+      assert.deepEqual(originalHeaders, { original: "yes" });
+      return this;
+    } };
+    instrumentRequest({ request: { method, url }, response }, () => time);
+    time = 33.5;
+    assert.equal(response.writeHead(201, { original: "yes" }), response);
+    assert.equal(headers["x-vera-benchmark-handler-ms"], measured ? "13.500" : undefined);
+  }
+});
+
+
+test("network case selector preserves the default matrix and supports targeted reproduction", async () => {
+  const { selectCases } = await import("./long-script-network.mjs");
+  assert.equal(selectCases([]).reduce((sum, [, , sizes]) => sum + sizes.length, 0), 8);
+  assert.deepEqual(selectCases(["--case", "300:150:conflict", "--case", "600:150:normal"]),
+    [[150, "normal", [600]], [150, "conflict", [300]]]);
+  assert.throws(() => selectCases(["--case", "600:150:conflict"]), /unknown/);
+  assert.throws(() => selectCases(["--case"]), /expected/);
+  assert.throws(() => selectCases(["--case", "300:150:conflict", "--case", "300:150:conflict"]), /duplicate/);
 });
