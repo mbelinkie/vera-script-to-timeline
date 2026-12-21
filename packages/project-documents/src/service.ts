@@ -3,6 +3,9 @@ import { assertPageWrites, editPage, pageOccurrence, pageRestorationState, pageC
 import { randomUUID } from "node:crypto";
 
 import { applyRowEditV2, validYouTubePresentationCommandV2, previewSecondaryTimingReconcileV2, type TrustedYouTubePresentationV2, type YouTubePresentationCommandV2 } from "@vera/contracts/authoring-v2";
+import {
+  LOCAL_FILE_RELINK_MESSAGES, relinkLocalFileV2, type LocalFileFingerprintV2, type LocalFileRelinkV2,
+} from "@vera/contracts/authoring-v2-local-relink";
 import { replaceResearchClipV2, type VerifiedFootageReplacementV2 } from "@vera/contracts/research-clip-replacement";
 import { selectNewQuoteTemplatePin, type SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import type { TemplateLibraryService } from "@vera/contracts/template-library";
@@ -334,6 +337,29 @@ export interface FootageReplacementSave {
   clientMutationId: string;
   edit: { kind: "replace"; verified: VerifiedFootageReplacementV2 } |
     { kind: "undo"; originalRevision: number };
+}
+/** Host port (#945): what the trusted import worker's private records prove about one pick. */
+export interface LocalFileRelinkVerifier {
+  /**
+   * The receipt's SHA-256 and size, and those of the project copy now at the
+   * receipt's locator, but only if the worker restored or reused that copy for
+   * exactly this `relinkId`. Null otherwise, including after a refused pick.
+   */
+  confirm(projectId: string, mediaReferenceId: string, relinkId: string):
+    Promise<{ expected: LocalFileFingerprintV2; measured: LocalFileFingerprintV2 } | null>;
+}
+
+/**
+ * Host-only (#945). The worker's `relink_local_file` runs first, with this
+ * `clientMutationId` as its relink ID. Undo names the revision before the
+ * relink and repeats the same relink request.
+ */
+export interface LocalFileRelinkSave {
+  expectedRevision: number;
+  expectedDigest: string;
+  clientMutationId: string;
+  edit: { kind: "relink"; relink: LocalFileRelinkV2 } |
+    { kind: "undo"; originalRevision: number; relink: LocalFileRelinkV2 };
 }
 /** Internal host port only: never parsed from public API JSON. */
 export interface YouTubePresentationSave {
@@ -715,6 +741,7 @@ export class ProjectDocumentService {
     private readonly quoteTemplates?: ProjectQuoteTemplates,
     private readonly countdownVerifier?: ProjectCountdownVerifier,
     private readonly historyAuthorNames?: HistoryAuthorNames,
+    private readonly localRelinks?: LocalFileRelinkVerifier,
   ) {}
 
   private async historyNames(db: SqlClient, projectId: string,
@@ -2186,6 +2213,85 @@ export class ProjectDocumentService {
         const replacement = await this.selectRevision(db, projectId, originalRevision + 1);
         if (replacement.digest !== priorHead.digest) throw conflict();
         nextDocument = (await this.selectRevision(db, projectId, originalRevision)).document;
+      }
+      const next = checkedDocument(nextDocument, projectId, current.document_id);
+      const receipt = await this.appendDocumentHead(db, projectId, current, priorHead.document,
+        expected, actor, mutationId, requestDigest, next);
+      return { ...receipt, document: next.document };
+    });
+  }
+
+  /**
+   * Relink a clip whose project copy went missing (#945): one revision, so one
+   * Undo, with the clip's identity and trim unchanged. Undo restores the saved
+   * original; it never deletes the restored project copy.
+   */
+  async relinkLocalFile(
+    projectIdInput: string, principal: PrincipalRef, input: LocalFileRelinkSave,
+  ): Promise<MutationReceipt & { document: ScriptDocumentV2 }> {
+    const projectId = requireUuid(projectIdInput);
+    const mutationId = requireUuid(input.clientMutationId);
+    const expected = requireRevision(input.expectedRevision);
+    const { edit } = input;
+    const relinkDigest = (revision: number, digest: string): string =>
+      fingerprint({ operation: "local_file_relink", revision, digest, relink: edit.relink });
+    const requestDigest = edit.kind === "relink" ? relinkDigest(expected, input.expectedDigest)
+      : fingerprint({ operation: "local_file_relink_undo", ...input });
+    // Hashing a large copy must not hold the document lock, nor run for a stranger.
+    await this.authorized(projectId, principal, "edit_document", () => Promise.resolve());
+    if (!this.localRelinks) throw unavailable();
+    const proof = edit.kind === "relink"
+      ? await this.localRelinks.confirm(projectId, edit.relink.mediaReferenceId, mutationId) : null;
+    return await this.authorized(projectId, principal, "edit_document", async (db, actor) => {
+      await this.assertNoForeignMutation(db, projectId, actor, mutationId, "edit_document");
+      const prior = await db.query<MutationRow>(
+        "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions " +
+          "WHERE project_id=$1 AND actor_id=$2 AND client_mutation_id=$3",
+        [projectId, actor, mutationId],
+      );
+      if (prior.rows[0]) {
+        if (prior.rows[0].request_digest !== requestDigest) throw reused();
+        const saved = await this.selectRevision(db, projectId, int(prior.rows[0].revision));
+        if (saved.digest !== prior.rows[0].content_digest) throw unavailable();
+        return { projectId, clientMutationId: mutationId, revision: saved.revision, digest: saved.digest,
+          document: saved.document, duplicateDelivery: true };
+      }
+      const head = await db.query<HeadRow>(
+        "SELECT document_id,revision::text,document_json,content_digest " +
+          "FROM stt_document_heads WHERE project_id=$1 FOR UPDATE", [projectId],
+      );
+      if (!head.rows[0]) throw missing();
+      const current = head.rows[0];
+      if (sha256(current.document_json) !== current.content_digest) throw unavailable();
+      const priorHead = viewDocument(projectId, current);
+      if (priorHead.revision !== expected || priorHead.digest !== input.expectedDigest) throw conflict();
+
+      let nextDocument: ScriptDocumentV2;
+      if (edit.kind === "relink") {
+        if (!proof) {
+          throw new ProjectDocumentError("content_mismatch", 409, { message: LOCAL_FILE_RELINK_MESSAGES.not_restored });
+        }
+        const result = relinkLocalFileV2(priorHead.document, edit.relink, proof.expected, proof.measured);
+        if (!result.ok) {
+          if (result.code === "content_mismatch") {
+            throw new ProjectDocumentError("content_mismatch", 409, { message: result.message });
+          }
+          throw conflict({ reason: result.code, message: result.message });
+        }
+        nextDocument = result.document;
+      } else {
+        // The head must be exactly the saved result of this relink request. It may
+        // be a later revision with the same bytes (relink A, relink B, undo B).
+        const originalRevision = requireRevision(edit.originalRevision);
+        if (originalRevision >= expected) throw conflict();
+        const original = await this.selectRevision(db, projectId, originalRevision);
+        const relinked = await db.query<MutationRow>(
+          "SELECT request_digest,revision::text,content_digest FROM stt_document_revisions " +
+            "WHERE project_id=$1 AND revision=$2", [projectId, originalRevision + 1],
+        );
+        if (relinked.rows[0]?.content_digest !== priorHead.digest ||
+            relinked.rows[0].request_digest !== relinkDigest(originalRevision, original.digest)) throw conflict();
+        nextDocument = original.document;
       }
       const next = checkedDocument(nextDocument, projectId, current.document_id);
       const receipt = await this.appendDocumentHead(db, projectId, current, priorHead.document,
