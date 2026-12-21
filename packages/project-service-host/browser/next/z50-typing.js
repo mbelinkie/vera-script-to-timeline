@@ -16,6 +16,20 @@ const editableProse = (target) => {
   return prose?.isContentEditable ? prose : null;
 };
 
+// The control the writer has tabbed on to in the script, found again in the redrawn row by
+// its place among that row's controls and its name.
+function sameRowControl(document) {
+  const active = document.activeElement;
+  const id = active?.closest?.("[data-z20-block]")?.getAttribute("data-z20-block");
+  if (!id) return null;
+  const controls = () => [...document.querySelectorAll(`[data-z20-block="${CSS.escape(id)}"] :is(button, [tabindex="0"])`)];
+  const index = controls().indexOf(active), name = active.getAttribute("aria-label");
+  return { ifActive: active, options: { preventScroll: true }, find: () => {
+    const next = controls()[index];
+    return next?.getAttribute("aria-label") === name ? next : null;
+  } };
+}
+
 /** The caret's offset in the row's saved text. Caps and other non-text marks have no text. */
 export function caretOffset(prose, selection) {
   if (!selection?.rangeCount || !prose.contains(selection.focusNode)) return null;
@@ -250,6 +264,10 @@ export function createEdits({ document, status, remount }) {
             prose.focus(focusOptions); placeCaret(prose, focus.offset); return;
           }
         }
+        // A control taking focus back never takes it from where the writer has gone since.
+        const active = document.activeElement;
+        if (focus?.ifActive && active && active !== focus.ifActive && active !== document.body) return;
+        if (focus?.find) { focus.find()?.focus?.(focusOptions); return; }
         if (focus?.selector) (document.querySelector(focus.selector) ??
           (focus.fallbackSelector && document.querySelector(focus.fallbackSelector)))?.focus?.(focusOptions);
       });
@@ -269,8 +287,9 @@ export function createEdits({ document, status, remount }) {
         selectionControl(document.activeElement) || writer.read().restoreLocked) return;
     pendingBlur = null;
     if (typedSinceMount) {
-      const focus = pending.focus;
-      await redraw(focus?.ifActive && focus.ifActive !== document.activeElement ? null : focus, focus?.options);
+      let focus = pending.focus;
+      if (focus?.ifActive && focus.ifActive !== document.activeElement) focus = sameRowControl(document);
+      await redraw(focus, focus?.options);
     }
   };
   // A second Undo/Redo waits for the first one's remount; otherwise it can hit the disposed writer and vanish.

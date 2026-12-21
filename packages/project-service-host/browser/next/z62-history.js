@@ -428,7 +428,12 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
       if (focus === target && range.length === 2 && range.every(Number.isInteger)) focus.setSelectionRange?.(...range);
     } else returnFocus = undefined;
     // r36 r32HistToggle: opening History moves focus into its dialog.
-    if (arriving) { arriving = false; root.focus?.({ preventScroll: true }); }
+    // Never out of something the writer has already reached on the new page.
+    if (arriving) {
+      arriving = false;
+      const active = ctx.document.activeElement;
+      if (!active || active === ctx.document.body) root.focus?.({ preventScroll: true });
+    }
   }
   ctx.defer(session.subscribe(render));
   ctx.defer(restore.subscribe(render));
