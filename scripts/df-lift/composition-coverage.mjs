@@ -165,14 +165,33 @@ export async function captureComposition(page, mode, viewport, evidence) {
 // Negative control on the actual renderer, not a design or geometry fixture.
 // A control shifted beyond the window can still leave every other crop intact.
 export async function proveCompositionNegativeControl(page) {
-  assertComposition(await measureComposition(page, "script"));
-  const style = await page.addStyleTag({ content:
-    "#next-z10-header [data-gear] { transform: translateX(2000px) !important; }" });
+  const baseline = await measureComposition(page, "script");
+  assertComposition(baseline);
+  const gear = page.locator("#next-z10-header [data-gear]");
+  assert.equal(await gear.count(), 1, "exactly one Project settings control");
+  const original = await gear.evaluate(element => ({
+    value: element.style.getPropertyValue("transform"),
+    priority: element.style.getPropertyPriority("transform"),
+    name: element.getAttribute("aria-label"),
+  }));
+  const before = await gear.boundingBox();
+  assert.ok(before && original.name === "Project settings");
   try {
+    // Set one test-only CSSOM property, like the existing font proof.
+    // No injected stylesheet or changes to the renderer's CSP.
+    await gear.evaluate(element => element.style.setProperty("transform", "translateX(2000px)", "important"));
     const broken = await measureComposition(page, "script");
-    assert.throws(() => assertComposition(broken), /clipped control/u);
+    const moved = await gear.boundingBox();
+    assert.ok(moved && moved.x > right(broken.top) && moved.x > before.x,
+      "negative control actually moved beyond its header");
+    assert.throws(() => assertComposition(broken), error =>
+      error.message === "top: clipped control " + original.name);
   } finally {
-    await style.evaluate(element => element.remove());
+    await gear.evaluate((element, original) => {
+      if (original.value) element.style.setProperty("transform", original.value, original.priority);
+      else element.style.removeProperty("transform");
+    }, original);
   }
+  assert.deepEqual(await gear.boundingBox(), before, "negative control restored geometry");
   assertComposition(await measureComposition(page, "script"));
 }
