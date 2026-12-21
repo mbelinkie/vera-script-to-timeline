@@ -339,7 +339,7 @@ test("a pause holds across a late segment and seek or close reject ignored abort
   assert.equal(f.failures(), 0);
 });
 
-test("a refused read, refused media and an unsupported browser each clear playback once", async () => {
+test("a refused read, append or element each clear playback once", async () => {
   const rate = { numerator: 2, denominator: 1 };
   for (const refusal of ["read", "append", "element"]) {
     const f = fakePlayback();
@@ -357,9 +357,20 @@ test("a refused read, refused media and an unsupported browser each clear playba
     assert.equal(f.transport.toggle(), false);
     assert.equal(f.requests.length, 2);
   }
-  const f = fakePlayback();
+});
+
+test("a browser without MediaSource plays one whole verified range", async () => {
+  const f = fakePlayback(), rate = { numerator: 2, denominator: 1 };
   f.Source.isTypeSupported = () => false;
-  await f.transport.load("segment", { start: 0, end: 20 }, rate);
-  assert.equal(f.failures(), 1);
-  assert.equal(f.requests.length, 0);
+  await f.transport.load("segment", { start: 3, end: 23 }, rate);
+  assert.deepEqual(f.requests.map(r => [r.action, r.fields]), [["preview", { start: 3, end: 23 }]]);
+  assert.equal(f.transport.toggle(), true);
+  f.requests[0].resolve(); await flush();
+  assert.equal(f.mount.child.paused, true, "a pause holds while the range loads");
+  assert.equal(f.transport.toggle(), true);
+  f.mount.child.present(1); await flush();
+  assert.equal(f.frames.at(-1), 5);
+  assert.equal(f.requests.length, 1);
+  assert.equal(f.sources.length, 0);
+  assert.equal(f.failures(), 0);
 });

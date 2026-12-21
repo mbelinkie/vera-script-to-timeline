@@ -107,19 +107,27 @@ export function mountLibraryPlayback(mount, read, onFrame, onStatus, onPlaying, 
     } catch { fail(op); }
     finally { op.filling = false; }
   }
+  // Without MediaSource there is no shared timeline to append to, so wait for
+  // one response that holds the whole range.
+  async function playWhole(op) {
+    try {
+      const blob = await read("preview", { start: op.start, end: op.end }, op.controller.signal);
+      if (!live(op)) return;
+      op.url = URL.createObjectURL(blob);
+      op.video.src = op.url;
+      mount.replaceChildren(op.video);
+      if (op.wanted) startVideo(op);
+    } catch { fail(op); }
+  }
   function playRange(op) {
-    if (!Source?.isTypeSupported?.(LIBRARY_SEGMENT_TYPE)) { fail(op); return; }
+    const segmented = Source?.isTypeSupported?.(LIBRARY_SEGMENT_TYPE);
     const video = doc.createElement("video");
     op.video = video;
-    op.source = new Source();
-    op.opened = settled(op, op.source, "sourceopen");
-    op.opened.catch(() => {});
-    op.url = URL.createObjectURL(op.source);
     video.playsInline = true;
     video.setAttribute("aria-label", "Logged cut video");
     const on = (event, act) => video.addEventListener(event, () => { if (live(op)) act(); });
     on("error", () => fail(op));
-    on("timeupdate", () => { void fill(op); });
+    on("timeupdate", () => { if (segmented) void fill(op); });
     on("waiting", () => { if (op.wanted) onStatus("Preparing playback…"); });
     on("playing", () => { if (op.wanted) onStatus(""); });
     on("play", () => {
@@ -147,9 +155,14 @@ export function mountLibraryPlayback(mount, read, onFrame, onStatus, onPlaying, 
       op.callback = video.requestVideoFrameCallback(presented);
     };
     if (video.requestVideoFrameCallback) op.callback = video.requestVideoFrameCallback(presented);
-    video.src = op.url;
     onPlaying(true);
     onStatus("Preparing playback…");
+    if (!segmented) { void playWhole(op); return; }
+    op.source = new Source();
+    op.opened = settled(op, op.source, "sourceopen");
+    op.opened.catch(() => {});
+    op.url = URL.createObjectURL(op.source);
+    video.src = op.url;
     startVideo(op);
     void fill(op);
   }

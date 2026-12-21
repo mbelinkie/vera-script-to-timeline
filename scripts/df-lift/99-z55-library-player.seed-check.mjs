@@ -154,6 +154,40 @@ export default {
       dialog = await open(page, clip.id);
       assert.deepEqual(await range(dialog), retained, "reload retains personal trim");
 
+      // A continuation refused while a finished trim is still being verified
+      // stops playback, but the trim's own fresh verification decides its fate.
+      const mediaRoute = origin + "/authoring/research-library-media";
+      const gate = () => { let open; return { opened: new Promise(resolve => { open = resolve; }), open: () => open() }; };
+      const continuation = gate(), verification = gate();
+      const interfere = async route => {
+        const body = route.request().postDataJSON();
+        if (body.action === "segment" && body.startFrame > retained.start) {
+          await continuation.opened;
+          await route.fulfill({ status: 503, json: { error: "research_library_media_unavailable" } });
+          return;
+        }
+        if (body.action === "describe") await verification.opened;
+        await route.continue();
+      };
+      await page.route(mediaRoute, interfere);
+      try {
+        await dialog.getByRole("button", { name: "▶ Play" }).click();
+        await dialog.locator("video").waitFor(wait);
+        await dialog.getByRole("slider", { name: "Trim in" }).press("ArrowRight");
+        const refused = page.waitForResponse(response => response.url() === mediaRoute && response.status() === 503, wait);
+        continuation.open();
+        await refused;
+        await dialog.locator("video").waitFor({ state: "detached", ...wait });
+        verification.open();
+        await verifiedRange(page, { start: retained.start + 1, end: retained.end });
+      } finally {
+        continuation.open(); verification.open();
+        await page.unroute(mediaRoute, interfere);
+      }
+      dialog = await ready(page);
+      await dialog.getByRole("slider", { name: "Trim in" }).press("ArrowLeft");
+      await verifiedRange(page, retained);
+
       // Focus once: locator.press would refocus the handle and hide a native
       // disabled-button blur between verification rounds.
       const keyboardHandle = dialog.getByRole("slider", { name: "Trim in" });
