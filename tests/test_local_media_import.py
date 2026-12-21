@@ -7,6 +7,7 @@ import errno
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import threading
 import uuid
@@ -19,6 +20,8 @@ from vera_timeline_agent import local_media_import as engine
 from vera_timeline_agent.local_media_import import (
     import_local_media,
     reconcile_inspected_import,
+    relink_local_file,
+    reverify_materialized_source,
 )
 from vera_timeline_agent.local_media_import_model import (
     ClipUse,
@@ -659,3 +662,437 @@ def test_replay_rechecks_current_permission(
     _run(approval, state)
     _refuse("permission_denied", _run, approval, state, authorize=lambda _: False)
     assert _dest(approval, project).read_bytes() == DATA
+
+
+# --- #945: relink a moved local file by content hash -----------------------
+# Synthetic bytes only. Nothing is uploaded or deleted: a "missing" project
+# copy is simulated by moving the synthetic file aside in the temp folder.
+
+Fixture = tuple[LocalImportApproval, Path, Path, Path]
+RELINK = _uuid(945)
+
+
+def _relink(approval: LocalImportApproval, state: Path, relink_id: str = RELINK) -> str:
+    return relink_local_file(
+        approval,
+        relink_id=relink_id,
+        state_root=state,
+        authorize=lambda _: True,
+        decoder=FakeDecoder(),
+        clone=lambda _src, _dst: False,
+    ).status
+
+
+def _reverify(approval: LocalImportApproval, state: Path) -> str:
+    return reverify_materialized_source(
+        approval, state_root=state, authorize=lambda _: True, decoder=FakeDecoder()
+    ).project_relative_locator
+
+
+def _lose_project_copy(approval: LocalImportApproval, project: Path) -> Path:
+    """The project copy goes missing; keep it aside rather than deleting it."""
+    lost = project.parent / "aside"
+    lost.mkdir(exist_ok=True)
+    kept = lost / "project-copy"
+    os.rename(_dest(approval, project), kept)
+    return kept
+
+
+def _found_again(
+    approval: LocalImportApproval, tmp: Path, name: str, data: bytes
+) -> LocalImportApproval:
+    """Operator grant for the file the writer picked in a different folder."""
+    root = tmp / "MOVED_ORIGINAL_CANARY"
+    (root / "elsewhere").mkdir(parents=True, exist_ok=True)
+    (root / "elsewhere" / name).write_bytes(data)
+    return dataclasses.replace(
+        approval,
+        source_root_id="writer_picked",
+        source_root=root,
+        source_segments=("elsewhere", name),
+    )
+
+
+def _tree(path: Path) -> dict[str, bytes | None]:
+    return {
+        str(p.relative_to(path)): p.read_bytes() if p.is_file() else None
+        for p in sorted(path.rglob("*"))
+    }
+
+
+def test_moved_original_restores_missing_copy_and_survives_reopen(
+    fixture: Fixture,
+) -> None:
+    approval, state, source, project = fixture
+    assert _run(approval, state).status == "completed"
+    receipt_before = (state / "receipts" / f"{approval.import_id}.json").read_bytes()
+    # The writer moved the original, and the project copy went missing.
+    moved = _found_again(approval, source.parents[2], "renamed.png", DATA)
+    source.rename(source.parent / "moved-away.png")
+    _lose_project_copy(approval, project)
+    with pytest.raises(ImportModelError) as missing:
+        _reverify(approval, state)
+    assert missing.value.code == "needs_inspection"
+
+    assert _relink(moved, state) == "relinked"
+
+    target = _dest(approval, project)  # receipt locator, original name
+    assert target.read_bytes() == DATA
+    assert (Path(str(moved.source_root)) / "elsewhere" / "renamed.png").exists()
+    # The receipt is untouched and nothing records where the file was found.
+    assert (state / "receipts" / f"{approval.import_id}.json").read_bytes() == (
+        receipt_before
+    )
+    private = json.dumps(
+        [json.loads(p.read_text()) for p in (state / "relinks").iterdir()]
+    )
+    assert "MOVED_ORIGINAL_CANARY" not in private
+    assert "renamed" not in private and "elsewhere" not in private
+    # Reopen: fresh read-only verification and replay of the original import.
+    assert _reverify(approval, state) == approval.project_relative_locator
+    assert _run(approval, state).status == "duplicate"
+
+
+def test_same_name_different_content_is_refused_and_nothing_changes(
+    fixture: Fixture,
+) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    impostor = b"\x89PNG\r\n\x1a\n" + b"different bytes, same name!!" * 32
+    assert len(impostor) == len(DATA)
+    wrong = _found_again(approval, source.parents[2], "still.png", impostor)
+    # Not even the project's lock file may be created by a refusal.
+    (project / ".vera-local-import.lock").rename(project.parent / "aside" / "lock")
+    project_before, state_before = _tree(project), _tree(state)
+    with pytest.raises(ImportModelError) as refused:
+        _relink(wrong, state)
+    assert refused.value.code == "content_mismatch"
+    assert CANARY not in json.dumps(refused.value.to_portable_dict())
+    shorter = _found_again(approval, source.parents[2], "still.png", DATA[:-1])
+    with pytest.raises(ImportModelError) as size:
+        _relink(shorter, state)
+    assert size.value.code == "content_mismatch"
+    assert _tree(project) == project_before
+    assert _tree(state) == state_before
+    assert not _dest(approval, project).exists()
+
+
+def test_receipt_fingerprint_is_the_only_identity(
+    fixture: Fixture,
+) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    found = _found_again(approval, source.parents[2], "still.png", DATA)
+    # A grant claiming a different expected hash cannot bypass the receipt.
+    other = b"\x89PNG\r\n\x1a\n" + b"x" * 200
+    claimed = dataclasses.replace(
+        _found_again(approval, source.parents[2], "other.png", other),
+        expected_content_hash=_sha(other),
+        expected_size_bytes=len(other),
+    )
+    for grant, code in (
+        (claimed, "content_mismatch"),
+        (
+            dataclasses.replace(found, asset_id=found.import_id[:-1] + "9"),
+            "import_conflict",
+        ),
+    ):
+        with pytest.raises(ImportModelError) as refused:
+            _relink(grant, state)
+        assert refused.value.code == code
+    assert not _dest(approval, project).exists()
+    assert _relink(found, state) == "relinked"
+
+
+def test_present_project_copy_is_never_overwritten(
+    fixture: Fixture,
+) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    found = _found_again(approval, source.parents[2], "still.png", DATA)
+    before = _tree(project)
+    with pytest.raises(ImportModelError) as refused:
+        _relink(found, state)
+    assert refused.value.code == "publication_conflict"
+    assert _tree(project) == before
+
+
+def test_other_replacement_bytes_still_need_inspection(
+    fixture: Fixture,
+) -> None:
+    """Only the exact relinked file is trusted, not any same-bytes copy."""
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    assert _relink(_found_again(approval, source.parents[2], "a.png", DATA), state) == (
+        "relinked"
+    )
+    target = _dest(approval, project)
+    aside = project.parent / "aside" / "relinked-copy"
+    os.rename(target, aside)
+    shutil.copyfile(aside, target)
+    os.chmod(target, 0o600)
+    with pytest.raises(ImportModelError) as refused:
+        _reverify(approval, state)
+    assert refused.value.code == "needs_inspection"
+
+
+def test_clip_relink_keeps_receipt_trim(tmp_path: Path) -> None:
+    source_root = tmp_path / CANARY
+    (source_root / "good").mkdir(parents=True)
+    (source_root / "good" / "ferry.mov").write_bytes(VIDEO)
+    project = tmp_path / "project"
+    project.mkdir()
+    state = tmp_path / "state"
+    state.mkdir(mode=0o700)
+    approval = LocalImportApproval(
+        project_id="00000000-0000-4000-8000-000000000001",
+        import_id="00000000-0000-4000-8000-000000000002",
+        asset_id="00000000-0000-4000-8000-000000000003",
+        media_reference_id="00000000-0000-4000-8000-000000000004",
+        source_root_id="trusted_operator",
+        source_root=source_root,
+        project_root=project,
+        source_segments=("good", "ferry.mov"),
+        expected_content_hash=_sha(VIDEO),
+        expected_size_bytes=len(VIDEO),
+        max_size_bytes=100000,
+        minimum_free_bytes=0,
+        kind="clip",
+        clip_use=ClipUse(12, 20, 2, 2),
+    )
+    assert _run(approval, state).status == "completed"
+    _lose_project_copy(approval, project)
+    found = _found_again(approval, tmp_path, "ferry.mov", VIDEO)
+    retrimmed = dataclasses.replace(found, clip_use=ClipUse(10, 20, 2, 2))
+    with pytest.raises(ImportModelError) as refused:
+        _relink(retrimmed, state)
+    assert refused.value.code == "import_conflict"
+    execution = relink_local_file(
+        found,
+        relink_id=RELINK,
+        state_root=state,
+        authorize=lambda _: True,
+        decoder=FakeDecoder(),
+        clone=lambda _src, _dst: False,
+    )
+    assert execution.status == "relinked"
+    portable = execution.to_portable_dict()
+    assert portable["requestedClipUse"] == {
+        "startFrame": 12,
+        "endFrame": 20,
+        "handleBeforeFrames": 2,
+        "handleAfterFrames": 2,
+    }
+    assert portable["projectRelativeLocator"] == approval.project_relative_locator
+    assert _reverify(approval, state) == approval.project_relative_locator
+
+
+def test_relink_requires_trusted_approval(fixture: Fixture) -> None:
+    approval, state, _source, _project = fixture
+    # A truthy non-True answer is not permission either.
+    for authorize in (lambda _: False, cast(Any, lambda _: 1)):
+        with pytest.raises(ImportModelError) as refused:
+            relink_local_file(
+                approval,
+                relink_id=RELINK,
+                state_root=state,
+                authorize=authorize,
+                decoder=FakeDecoder(),
+            )
+        assert refused.value.code == "permission_denied"
+    with pytest.raises(ImportModelError) as unknown:
+        _relink(approval, state)  # nothing was ever imported
+    assert unknown.value.code == "incomplete_attempt"
+
+
+def test_oversized_impostor_is_a_content_mismatch_not_a_size_limit(
+    fixture: Fixture,
+) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    # Same name, but larger than the approval's maximum: still the wrong file.
+    huge = b"\x89PNG\r\n\x1a\n" + b"z" * (approval.max_size_bytes + 1)
+    wrong = _found_again(approval, source.parents[2], "still.png", huge)
+    project_before, state_before = _tree(project), _tree(state)
+    with pytest.raises(ImportModelError) as refused:
+        _relink(wrong, state)
+    assert refused.value.code == "content_mismatch"
+    assert _tree(project) == project_before
+    assert _tree(state) == state_before
+
+
+def test_relink_keeps_the_approvals_free_space_reserve(fixture: Fixture) -> None:
+    approval, state, source, project = fixture
+    reserved = dataclasses.replace(approval, minimum_free_bytes=1000)
+    assert _run(reserved, state).status == "completed"
+    _lose_project_copy(reserved, project)
+    found = _found_again(reserved, source.parents[2], "still.png", DATA)
+    project_before, state_before = _tree(project), _tree(state)
+
+    def relink(free: int) -> engine.ImportExecution:
+        return relink_local_file(
+            found,
+            relink_id=RELINK,
+            state_root=state,
+            authorize=lambda _: True,
+            decoder=FakeDecoder(),
+            clone=lambda _src, _dst: False,
+            free_bytes=lambda _fd: free,
+        )
+
+    # The copy fits, but would leave the volume below the reserve.
+    with pytest.raises(ImportModelError) as refused:
+        relink(len(DATA) + 999)
+    assert refused.value.code == "insufficient_space"
+    assert _tree(project) == project_before
+    assert _tree(state) == state_before
+    assert relink(len(DATA) + 1000).status == "relinked"
+
+
+def test_unjournaled_present_copy_is_still_a_publication_conflict(
+    fixture: Fixture,
+) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    found = _found_again(approval, source.parents[2], "still.png", DATA)
+    target = _dest(approval, project)
+    # Correct bytes placed by someone else are not a publication this relink made.
+    target.write_bytes(DATA)
+    os.chmod(target, 0o600)
+    before = _tree(project)
+    with pytest.raises(ImportModelError) as refused:
+        _relink(found, state)
+    assert refused.value.code == "publication_conflict"
+    assert _tree(project) == before
+
+
+def test_relink_into_an_adjacent_workspace_is_refused(fixture: Fixture) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    other = project.parent / "adjacent_workspace"
+    other.mkdir()
+    found = dataclasses.replace(
+        _found_again(approval, source.parents[2], "still.png", DATA),
+        project_root=other,
+    )
+    project_before, other_before, state_before = (
+        _tree(project),
+        _tree(other),
+        _tree(state),
+    )
+    _refuse("wrong_project", _relink, found, state)
+    assert _tree(other) == other_before == {}
+    assert _tree(project) == project_before
+    assert _tree(state) == state_before
+    assert not list(other.rglob("*"))
+
+
+@pytest.mark.parametrize("crash_before_rename", [True, False])
+def test_interrupted_relink_can_be_retried(
+    fixture: Fixture, monkeypatch: pytest.MonkeyPatch, crash_before_rename: bool
+) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    found = _found_again(approval, source.parents[2], "still.png", DATA)
+    rename = engine._rename_exclusive
+
+    def crash(directory: int, src: str, dst: str) -> None:
+        if dst != approval.display_name:
+            return rename(directory, src, dst)
+        if not crash_before_rename:
+            rename(directory, src, dst)
+        raise OSError(errno.EIO, "interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, "_rename_exclusive", crash)
+        _refuse("io_failure", _relink, found, state)
+    assert _dest(approval, project).exists() is not crash_before_rename
+    assert _relink(found, state) == "relinked"
+    assert _reverify(approval, state) == approval.project_relative_locator
+    before = _tree(state), _tree(project)
+    assert _relink(found, state) == "relinked"  # an idempotent retry adds nothing
+    assert (_tree(state), _tree(project)) == before
+
+
+def test_each_successful_pick_is_recorded_and_a_wrong_pick_is_not(
+    fixture: Fixture,
+) -> None:
+    """The document edit relies on a record for *its own* request ID."""
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    found = _found_again(approval, source.parents[2], "still.png", DATA)
+    _relink(found, state)
+    second, third = _uuid(946), _uuid(947)
+    assert _relink(found, state, second) == "relinked"
+    wrong = _found_again(approval, source.parents[2], "wrong.png", DATA + b"!")
+    _refuse("content_mismatch", _relink, wrong, state, third)
+    recorded = {
+        json.loads(p.read_text())["relinkId"] for p in (state / "relinks").iterdir()
+    }
+    assert recorded == {RELINK, second}
+    _refuse("invalid_approval", _relink, found, state, "../escape")
+
+
+def test_receipt_from_before_the_project_record_still_relinks(
+    fixture: Fixture,
+) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    path = state / "receipts" / f"{approval.import_id}.json"
+    receipt = json.loads(path.read_text())
+    info = project.stat()
+    assert receipt.pop("projectRootIdentity") == [info.st_dev, info.st_ino]
+    path.write_text(json.dumps(receipt))
+    _lose_project_copy(approval, project)
+    found = _found_again(approval, source.parents[2], "still.png", DATA)
+    other = project.parent / "adjacent_workspace"
+    other.mkdir()
+    elsewhere = dataclasses.replace(found, project_root=other)
+    _refuse("wrong_project", _relink, elsewhere, state)
+    assert _relink(found, state) == "relinked"
+
+
+def test_whole_media_folder_missing_is_recreated_in_the_recorded_project(
+    fixture: Fixture,
+) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    (project / "Media").rename(project.parent / "Media-aside")
+    found = _found_again(approval, source.parents[2], "still.png", DATA)
+    assert _relink(found, state) == "relinked"
+    assert _reverify(approval, state) == approval.project_relative_locator
+
+
+def test_picked_file_changed_during_decode_is_not_published(
+    fixture: Fixture,
+) -> None:
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    found = _found_again(approval, source.parents[2], "still.png", DATA)
+
+    class Swapping(FakeDecoder):
+        def decode(self, fd: int, kind: str) -> DecodedMediaFacts:
+            (found.source_root / "elsewhere" / "still.png").write_bytes(b"changed")
+            return super().decode(fd, kind)
+
+    _refuse(
+        "content_mismatch",
+        relink_local_file,
+        found,
+        relink_id=RELINK,
+        state_root=state,
+        authorize=lambda _: True,
+        decoder=Swapping(),
+        clone=lambda _src, _dst: False,
+    )
+    assert not _dest(approval, project).exists()
+    assert not (state / "relinks").exists()
