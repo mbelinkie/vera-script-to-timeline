@@ -10,6 +10,7 @@
 
 import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
 import { savedPlacementCommand } from "../stash-actions.js";
+import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { presentationReadBody, matchesPresentationProjection, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
 
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
@@ -742,11 +743,24 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * One whole-row action from a menu (DF-57's Stash): the model's own command,
      * saved as one Undo step named `label`. Undo returns focus to `focus`.
      */
-    action(command, label, focus, reverseFocus) {
+    action(command, label, focus, reverseFocus, rowIntent) {
+      // Capture the caller's command before any earlier queued operation yields.
+      // The only existing /next/ whole-row caller is single Stash; deletion and
+      // group Stash must always carry the exact captured active-Draft intent.
+      const guarded = guardedRowAction(command) || rowIntent !== undefined;
+      if (guarded) {
+        command = structuredClone(command);
+        rowIntent = structuredClone(rowIntent);
+      }
       return run(async () => {
         group = null;
         refusal = "";
         if (blocked()) return { ok: false, message: blockedMessage() };
+        if (guarded && !matchesRowAction(document, rowIntent, command)) {
+          refusal = staleRangeMessage;
+          changed();
+          return { ok: false, message: refusal };
+        }
         let next;
         try {
           next = await apply(document, command);

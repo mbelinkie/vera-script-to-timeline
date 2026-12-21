@@ -14,8 +14,9 @@ export default {
     "z20-row-frame.css",
   ],
   mount(ctx) {
-    const { root, dispose } = mountZ20(ctx.requireSlot("rowMount"), ctx.savedProject.head.document);
-    const disposeGaps = ctx.savedProject.headerContext?.role !== "viewer"
+    const role = ctx.savedProject.headerContext?.role;
+    const { root, dispose } = mountZ20(ctx.requireSlot("rowMount"), ctx.savedProject.head.document, role);
+    const disposeGaps = role !== "viewer"
       ? mountGapControls(root, ctx.savedProject.head.document, ctx.edits) : () => {};
     ctx.defer(() => {
       disposeGaps();

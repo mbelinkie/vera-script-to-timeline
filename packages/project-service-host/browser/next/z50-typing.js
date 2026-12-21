@@ -459,10 +459,10 @@ export function createEdits({ document, status, remount }) {
       });
     },
     /** A whole-row action (DF-57): redraw every region, then focus `after`. */
-    async action(command, label, { undoFocus = null, after = null } = {}) {
+    async action(command, label, { undoFocus = null, after = null, rowIntent } = {}) {
       if (!writer || writer.read().restoreLocked) return { ok: false };
       const owner = writer, sequence = ++receiptSequence;
-      const result = await owner.action(command, label, undoFocus, after);
+      const result = await owner.action(command, label, undoFocus, after, rowIntent);
       if (owner !== writer) return result;
       if (result.ok) await redraw(after);
       const message = command.kind === "stash_rows" && label.startsWith("Stash ")
