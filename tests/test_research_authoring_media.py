@@ -632,8 +632,11 @@ def test_long_library_segment_is_exact_and_bounded(
     }
     before = _tree(tmp_path)
     commands: list[list[str]] = []
+    counted = b"72\n"
 
     def encode(_tools: MediaTools, args: list[str], *, timeout: float) -> bytes:
+        if args[0] == "ffprobe":
+            return counted
         assert timeout == 90
         assert (
             args[args.index("-vf") + 1]
@@ -673,10 +676,16 @@ def test_long_library_segment_is_exact_and_bounded(
     assert len(commands) == 1 and not Path(commands[0][-1]).exists()
     assert _tree(tmp_path) == before
 
+    # An encoder that lost or repeated a frame would shift every later one.
+    counted = b"71\n"
+    assert _run(monkeypatch, capsys, root, exports, request=request) == (4, "")
+    counted = b"72\n"
+    commands.clear()
+
     # Oversized worker output must not escape as a truncated successful MP4.
     monkeypatch.setattr(worker, "LIBRARY_SEGMENT_MAX_BYTES", 7)
     assert _run(monkeypatch, capsys, root, exports, request=request) == (4, "")
-    assert len(commands) == 2 and not Path(commands[1][-1]).exists()
+    assert len(commands) == 1 and not Path(commands[0][-1]).exists()
     assert _tree(tmp_path) == before
 
 

@@ -34,12 +34,18 @@ const fs = require("node:fs");
 const req = JSON.parse(fs.readFileSync(0, "utf8"));
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(req) + "\\n");
 const mode = ${JSON.stringify(mode)};
+const cut = fs.existsSync(${JSON.stringify(join(cwd, "replaced"))}) ? "replaced" : "original";
+const stale = req.receipt && req.receipt.cut !== cut;
 if (mode === "missing") process.exit(3);
 if (mode === "denied") process.exit(5);
 if (mode === "wait" || (mode === "wait-segment" && req.action === "library_segment")) { setTimeout(() => process.exit(4), 10000); }
+else if (stale && req.action !== "resolve") process.exit(6);
+else if (req.action === "resolve" && req.receipt && !stale) console.log(JSON.stringify({ receiptCurrent: true }));
 else if (req.action === "resolve") console.log(JSON.stringify({
+  ...(mode.startsWith("receipt") && req.includeReceipt ? { receipt: { cut } } : {}),
   binding: { clipId: req.pin.clipId, clipVersion: mode === "wrong" ? 2 : req.pin.clipVersion,
-    mediaReferenceId: "00000000-0000-4000-8000-000000000001", loggedStartFrame: 0, loggedEndFrame: 96 },
+    mediaReferenceId: cut === "replaced" && mode === "receipt" ? "00000000-0000-4000-8000-000000000002" :
+      "00000000-0000-4000-8000-000000000001", loggedStartFrame: 0, loggedEndFrame: 96 },
   sourceFrameMap: { decodedPackageFrameCount: 96, decodedPackageFrameRate: { numerator: 24000, denominator: 1001 } },
   descriptor: { privatePath: "/private/fixture" },
 }));
@@ -79,7 +85,9 @@ else process.exit(4);
     expect(projects).not.toHaveBeenCalled();
     expect(catalog.clips).not.toHaveBeenCalled();
   };
-  return { read, request, catalog, authorizeTimelineProject, commands, assertReadOnly, sessionProof };
+  // The worker sees a different, equally verified package from now on.
+  const replaceCut = () => writeFile(join(cwd, "replaced"), "");
+  return { read, request, catalog, replaceCut, authorizeTimelineProject, commands, assertReadOnly, sessionProof };
 }
 
 describe("authorized unplaced Library media", () => {
@@ -135,9 +143,56 @@ describe("authorized unplaced Library media", () => {
     await h.assertReadOnly();
   });
 
+  it("fully inspects a cut once, then re-verifies its bytes and authority for every read", async () => {
+    const h = await fixture("receipt");
+    const describe = { ...identity, action: "describe" };
+    const first = await (await h.read(describe)).json() as object;
+    expect(JSON.stringify(first)).not.toContain("receipt");
+    expect((await h.read({ ...identity, action: "frame", frame: 90 })).status).toBe(200);
+    for (let startFrame = 0; startFrame < 96; startFrame += 24) {
+      expect((await h.read({ ...segment, startFrame, endFrame: startFrame + 24 })).status).toBe(200);
+    }
+    expect(await (await h.read(describe)).json()).toEqual(first);
+    const commands = await h.commands();
+    expect(commands.map(command => command.action))
+      .toEqual(["resolve", "library_frame", ...Array<string>(4).fill("library_segment"), "resolve"]);
+    // Every read after the proof hands the worker a receipt to re-verify.
+    expect(commands.map(command => (command.receipt as { cut: string } | undefined)?.cut))
+      .toEqual([undefined, ...Array<string>(6).fill("original")]);
+    expect(h.authorizeTimelineProject).toHaveBeenCalledTimes(14);
+    expect(h.catalog.clip).toHaveBeenCalledTimes(14);
+    await h.assertReadOnly();
+  });
+
+  it("refuses a replaced cut mid-playback and never reuses a receipt for another pin", async () => {
+    const h = await fixture("receipt");
+    expect((await h.read(segment)).status).toBe(200);
+    await h.replaceCut();
+    const refused = await h.read({ ...segment, startFrame: 74, endFrame: 96 });
+    expect(refused.status).toBe(409);
+    expect(refused.headers.get("content-type")).not.toBe("video/mp4");
+    expect((await h.commands()).map(command => command.action))
+      .toEqual(["resolve", "library_segment", "library_segment", "resolve"]);
+    // A changed catalog pin at the same version must be proved from scratch.
+    h.catalog.clip.mockImplementation(() => Promise.resolve({ ...structuredClone(candidate), englishText: "changed" }));
+    expect((await h.read({ ...identity, action: "describe" })).status).toBe(200);
+    expect((await h.commands()).at(-1)?.receipt).toBeUndefined();
+    await h.assertReadOnly();
+  });
+
+  it("keeps playing when only the package manifest was rewritten around the same cut", async () => {
+    const h = await fixture("receipt-same-cut");
+    expect((await h.read(segment)).status).toBe(200);
+    await h.replaceCut();
+    expect((await h.read({ ...segment, startFrame: 74, endFrame: 96 })).status).toBe(200);
+    expect((await h.commands()).map(command => command.action))
+      .toEqual(["resolve", "library_segment", "library_segment", "resolve", "library_segment"]);
+    await h.assertReadOnly();
+  });
+
   it("rejects malformed segment schema, stale IDs and invalid bounds before encoding", async () => {
     const h = await fixture();
-    for (const body of [{ ...segment, binding: {} }, { ...segment, rate: 24 },
+    for (const body of [{ ...segment, binding: {} }, { ...segment, rate: 24 }, { ...segment, receipt: { cut: "original" } },
       { ...segment, mediaReferenceId: undefined }, { ...segment, mediaReferenceId: "invalid" },
       { ...segment, endFrame: 2.5 }, { ...segment, startFrame: "2" }]) {
       expect((await h.read(body)).status).toBe(400);

@@ -1,40 +1,43 @@
-// A segment is an independently verified MP4. Keep at most the current video
-// and one future blob; never let an old request or media event publish a frame.
+// Each segment is an independently verified fragmented MP4. They are appended to
+// one media timeline, so playback crosses their boundaries without a new element.
+const SEGMENT_SECONDS = 3n;
+// Released media is bounded: stop reading once this much waits to be played,
+// and drop what has already been played.
+const AHEAD_SECONDS = 6;
+const BEHIND_SECONDS = 6;
+// Browsers round timestamps to microseconds. Far below a frame, this keeps the
+// first and last frames while still trimming encoder priming and padding.
+const EDGE_SECONDS = 1e-4;
+export const LIBRARY_SEGMENT_TYPE = 'video/mp4; codecs="avc1.640033,mp4a.40.2"';
+
 export function nextLibrarySegment(start, end, rate) {
   if (![start, end, rate?.numerator, rate?.denominator].every(Number.isSafeInteger) ||
       start < 0 || end <= start || rate.numerator <= 0 || rate.denominator <= 0) {
     throw new Error("Invalid Library playback bounds.");
   }
   const denominator = BigInt(rate.denominator);
-  const maximum = (3n * BigInt(rate.numerator) + denominator - 1n) / denominator;
+  const maximum = (SEGMENT_SECONDS * BigInt(rate.numerator) + denominator - 1n) / denominator;
   const remaining = BigInt(end - start);
   return { start, end: start + Number(maximum < remaining ? maximum : remaining) };
 }
 
-export function mountLibraryPlayback(mount, read, onFrame, onStatus, onPlaying, onFailure) {
+export function mountLibraryPlayback(mount, read, onFrame, onStatus, onPlaying, onFailure, Source = globalThis.MediaSource) {
   const doc = mount.ownerDocument;
   let current;
   const live = op => current === op && !op.controller.signal.aborted;
-  function release(op) {
-    const video = op.video;
-    op.video = null;
-    if (video) {
-      if (op.callback !== undefined) video.cancelVideoFrameCallback?.(op.callback);
-      video.pause();
-      video.removeAttribute("src");
-      video.load();
-    }
-    op.callback = undefined;
-    if (op.url) URL.revokeObjectURL(op.url);
-    op.url = null;
-  }
+  const seconds = (op, frame) => (frame - op.start) * op.rate.denominator / op.rate.numerator;
   function clear() {
-    const old = current;
+    const op = current;
     current = null;
-    if (old) {
-      old.controller.abort();
-      old.next = null;
-      release(old);
+    if (op) {
+      op.controller.abort();
+      if (op.video) {
+        if (op.callback !== undefined) op.video.cancelVideoFrameCallback?.(op.callback);
+        op.video.pause();
+        op.video.removeAttribute("src");
+        op.video.load();
+      }
+      if (op.url) URL.revokeObjectURL(op.url);
     }
     mount.replaceChildren();
     onPlaying(false);
@@ -46,98 +49,117 @@ export function mountLibraryPlayback(mount, read, onFrame, onStatus, onPlaying, 
     onFailure();
   }
   function startVideo(op) {
-    const video = op.video;
-    if (!live(op) || !op.wanted || !video || video.ended) return;
     const attempt = {};
     op.playAttempt = attempt;
-    void video.play().catch(() => {
-      if (!live(op) || op.video !== video || !op.wanted || op.playAttempt !== attempt) return;
+    void op.video.play().catch(() => {
+      if (!live(op) || !op.wanted || op.playAttempt !== attempt) return;
       op.wanted = false;
       onPlaying(false);
       onStatus("Press Play again to start playback.");
     });
   }
-  function requestNext(op, start) {
-    if (!live(op) || op.next || start >= op.end) return;
-    const bounds = nextLibrarySegment(start, op.end, op.rate);
-    const next = { bounds, blob: null };
-    op.next = next;
-    void (async () => {
-      try {
-        const blob = await read("segment", bounds, op.controller.signal);
-        if (!live(op) || op.next !== next) return;
-        next.blob = blob;
-        advance(op);
-      } catch { fail(op); }
-    })();
+  // A torn-down source never reports completion, so the abort must also settle this.
+  const settled = (op, target, event) => new Promise((resolve, reject) => {
+    const { signal } = op.controller;
+    signal.throwIfAborted();
+    target.addEventListener(event, resolve, { once: true, signal });
+    target.addEventListener("error", () => reject(new Error("The browser refused verified media.")), { once: true, signal });
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+  async function append(op, bounds, bytes) {
+    const { buffer } = op;
+    const from = seconds(op, bounds.start), to = seconds(op, bounds.end);
+    buffer.timestampOffset = from;
+    // The window end must always exceed its start while both move forward.
+    buffer.appendWindowEnd = to + EDGE_SECONDS;
+    buffer.appendWindowStart = Math.max(0, from - EDGE_SECONDS);
+    let done = settled(op, buffer, "updateend");
+    buffer.appendBuffer(bytes);
+    await done;
+    const played = op.video.currentTime - BEHIND_SECONDS;
+    if (played <= 0) return;
+    done = settled(op, buffer, "updateend");
+    buffer.remove(0, played);
+    await done;
   }
-  function advance(op) {
-    if (!live(op) || !op.wanted || (op.video && !op.video.ended)) return;
-    if (!op.next?.blob) {
-      onStatus("Preparing playback…");
-      return;
-    }
-    const { bounds, blob } = op.next;
-    op.next = null;
-    release(op);
-    onFrame(null);
-    const element = doc.createElement("video");
-    op.video = element;
-    op.url = URL.createObjectURL(blob);
-    element.playsInline = true;
-    element.setAttribute("aria-label", "Logged cut video");
-    const owns = () => live(op) && op.video === element;
-    element.addEventListener("error", () => { if (owns()) fail(op); });
-    element.addEventListener("ended", () => {
-      if (!owns()) return;
-      if (bounds.end === op.end) {
-        op.finished = true;
-        op.wanted = false;
-        onPlaying(false);
-        onStatus("Playback finished.");
-      } else {
-        requestNext(op, bounds.end);
-        advance(op);
+  // One read at a time. A paused or slow player keeps at most the bounded
+  // lookahead, so a revoked or changed cut releases nothing further.
+  async function fill(op) {
+    if (!live(op) || op.filling) return;
+    op.filling = true;
+    try {
+      while (op.cursor < op.end && seconds(op, op.cursor) - op.video.currentTime < AHEAD_SECONDS) {
+        const bounds = nextLibrarySegment(op.cursor, op.end, op.rate);
+        const blob = await read("segment", bounds, op.controller.signal);
+        const bytes = await blob.arrayBuffer();
+        await op.opened;
+        if (!live(op)) return;
+        if (!op.buffer) {
+          op.source.duration = seconds(op, op.end);
+          op.buffer = op.source.addSourceBuffer(LIBRARY_SEGMENT_TYPE);
+        }
+        await append(op, bounds, bytes);
+        if (!live(op)) return;
+        op.cursor = bounds.end;
+        if (op.cursor === op.end) op.source.endOfStream();
+        if (bounds.start === op.start) mount.replaceChildren(op.video);
       }
+    } catch { fail(op); }
+    finally { op.filling = false; }
+  }
+  function playRange(op) {
+    if (!Source?.isTypeSupported?.(LIBRARY_SEGMENT_TYPE)) { fail(op); return; }
+    const video = doc.createElement("video");
+    op.video = video;
+    op.source = new Source();
+    op.opened = settled(op, op.source, "sourceopen");
+    op.opened.catch(() => {});
+    op.url = URL.createObjectURL(op.source);
+    video.playsInline = true;
+    video.setAttribute("aria-label", "Logged cut video");
+    const on = (event, act) => video.addEventListener(event, () => { if (live(op)) act(); });
+    on("error", () => fail(op));
+    on("timeupdate", () => { void fill(op); });
+    on("waiting", () => { if (op.wanted) onStatus("Preparing playback…"); });
+    on("playing", () => { if (op.wanted) onStatus(""); });
+    on("play", () => {
+      // The browser's own media keys may resume; a stale event is still paused.
+      if (op.wanted || video.paused) return;
+      op.wanted = true;
+      onPlaying(true);
     });
-    element.addEventListener("play", () => {
-      if (!owns()) return;
-      if (!op.wanted) { element.pause(); return; }
-      onStatus("");
-    });
-    element.addEventListener("playing", () => {
-      if (owns() && op.wanted) requestNext(op, bounds.end);
-    });
-    element.addEventListener("pause", () => {
-      if (!owns() || element.ended || !element.paused || !op.wanted) return;
+    on("pause", () => {
+      if (video.ended || !video.paused || !op.wanted) return;
       op.wanted = false;
       onPlaying(false);
       onStatus("Paused.");
     });
-    element.addEventListener("seeking", () => { if (owns()) onFrame(null); });
+    on("ended", () => {
+      op.finished = true;
+      op.wanted = false;
+      onPlaying(false);
+      onStatus("Playback finished.");
+    });
     const presented = (_now, { mediaTime }) => {
-      if (!owns()) return;
-      const frame = bounds.start + Math.round(mediaTime * op.rate.numerator / op.rate.denominator);
-      if (frame >= bounds.start && frame < bounds.end && !element.seeking) onFrame(frame);
-      op.callback = element.requestVideoFrameCallback(presented);
+      if (!live(op)) return;
+      const frame = op.start + Math.round(mediaTime * op.rate.numerator / op.rate.denominator);
+      if (frame >= op.start && frame < op.end) onFrame(frame);
+      op.callback = video.requestVideoFrameCallback(presented);
     };
-    element.src = op.url;
-    mount.replaceChildren(element);
-    if (element.requestVideoFrameCallback) op.callback = element.requestVideoFrameCallback(presented);
+    if (video.requestVideoFrameCallback) op.callback = video.requestVideoFrameCallback(presented);
+    video.src = op.url;
+    onPlaying(true);
+    onStatus("Preparing playback…");
     startVideo(op);
+    void fill(op);
   }
   async function load(action, bounds, rate, frame) {
     clear();
     onFrame(null);
-    const op = { controller: new AbortController(), wanted: action !== "frame",
-      end: bounds.end, rate: { ...rate }, finished: false };
+    const op = { controller: new AbortController(), wanted: true, finished: false, filling: false,
+      start: bounds.start, cursor: bounds.start, end: bounds.end, rate: { ...rate } };
     current = op;
-    if (action !== "frame") {
-      onPlaying(true);
-      onStatus("Preparing playback…");
-      requestNext(op, bounds.start);
-      return;
-    }
+    if (action !== "frame") { playRange(op); return; }
     onStatus("Loading frame…");
     try {
       const blob = await read("frame", { frame }, op.controller.signal);
@@ -155,17 +177,16 @@ export function mountLibraryPlayback(mount, read, onFrame, onStatus, onPlaying, 
   }
   function toggle() {
     const op = current;
-    if (!op || op.finished) return false;
-    // Frame-only operations are not playback, even while their image loads.
-    if (!op.video && !op.next) return false;
+    // A single frame is not playback, even while its image loads.
+    if (!op?.video || op.finished) return false;
     op.wanted = !op.wanted;
     onPlaying(op.wanted);
-    if (!op.wanted) {
+    if (op.wanted) startVideo(op);
+    else {
       op.playAttempt = null;
-      op.video?.pause();
+      op.video.pause();
       onStatus("Paused.");
-    } else if (op.video && !op.video.ended) startVideo(op);
-    else advance(op);
+    }
     return true;
   }
   return { clear, load, toggle };
