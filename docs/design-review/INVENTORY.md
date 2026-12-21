@@ -84,7 +84,7 @@ cores), so rows classed Recheck are not confirmed defects: time them again on a 
 
 | Screen | Difference | Class | Owner |
 | --- | --- | --- | --- |
-| Script page | 30 px blank band between header and script. PR #1624 added it to match the drawn browser window in r36 | Fix, after question 1 | TL#1768 |
+| Script page | 30 px blank band between header and script. PR #1624 added it to match the drawn browser window in r36 | Fix: the Producer decided on December 21, 2026 to remove it | TL#1768 |
 | Script page | Chrome is blocked for about 20 s while opening. Most of it is `render` in `z34-connectors.js`, which measures and writes row by row | Recheck | TL#1149 |
 | Script page | Library, Stash, Comments and Sort rows reload the page, and Stash returned the script to the top (seen in the code too). How long the screen stays black: recheck | Fix | TL#1856 |
 | Sorting | Empty list for about 34 s, then correct | Recheck | TL#1856 |
@@ -104,8 +104,8 @@ Comments needs an account session in the seed first (TL#1658).
 
 ## Producer questions
 
-1. **Remove the 30 px blank band in Authoring?** Recommend yes. It copies a browser window drawn in
-   the mock-up, not the app.
+1. **Remove the 30 px blank band in Authoring?** Answered December 21, 2026: remove it. It copies a
+   browser window drawn in the mock-up, not the app. The fix is with TL#1768.
 2. **Research Library's Topic, Export status and Logger filters are not in r14. Keep them?**
    Recommend yes, in one compact row at the design's type size, with Text size moved into View settings.
 3. **Item codes (Q-0010, RC-0131) are in r14, but Research has none. Build them?** Recommend leaving
