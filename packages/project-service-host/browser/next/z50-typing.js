@@ -270,7 +270,7 @@ export function createEdits({ document, status, remount }) {
     pendingBlur = null;
     if (typedSinceMount) {
       const focus = pending.focus;
-      await redraw(focus?.ifActive && focus.ifActive !== document.activeElement ? null : focus);
+      await redraw(focus?.ifActive && focus.ifActive !== document.activeElement ? null : focus, focus?.options);
     }
   };
   // A second Undo/Redo waits for the first one's remount; otherwise it can hit the disposed writer and vanish.
@@ -595,6 +595,20 @@ export function decorateUndo(root, edits) {
   button.setAttribute("aria-label", title);
 }
 
+// r36 r11ProseKey (decision 140): Escape leaves the narration for the row's first
+// visual, or its ⋯, so Tab continues through that row. The page may redraw once
+// the typing settles; the same control in the new page then takes focus.
+function leaveForVisual(prose, edits) {
+  const row = `[data-z20-block="${CSS.escape(prose.getAttribute("data-prose"))}"]`;
+  const selector = row + " [data-slot]", fallbackSelector = row + " [data-rowmenu]";
+  const document = prose.ownerDocument;
+  const release = edits.holdBlurRefresh();
+  prose.blur();
+  const target = document.querySelector(selector) ?? document.querySelector(fallbackSelector);
+  target?.focus({ preventScroll: true });
+  void release(target && { selector, fallbackSelector, ifActive: target, options: { preventScroll: true } });
+}
+
 /** Native typing in the script's narration rows. */
 export function mountTyping(root, edits, footer) {
   const document = root.ownerDocument;
@@ -697,7 +711,7 @@ export function mountTyping(root, edits, footer) {
   const keydown = (event) => {
     const prose = editableProse(event.target);
     if (event.defaultPrevented || event.isComposing || composing) return;
-    if (prose && event.key === "Escape") { event.preventDefault(); prose.blur(); return; }
+    if (prose && event.key === "Escape") { event.preventDefault(); leaveForVisual(prose, edits); return; }
     if (prose && !edits.writable && ["Tab", "Backspace", "Delete", "Enter"].includes(event.key)) { event.preventDefault(); return; }
     const plain = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey && !event.isComposing && !composing;
     const range = prose && plain && (event.key === "Tab" || event.key === "Backspace") ? selectionOffsets(prose, document.getSelection()) : null;

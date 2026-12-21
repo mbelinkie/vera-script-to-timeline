@@ -7,3 +7,11 @@
   margin-block: 0;
   flex: 0 0 var(--titlebar-h);
 }
+/* r36 and TL1104 r3 both draw one page-wide ring: ":focus-visible { outline: 2px solid gold }".
+   Every lifted node carries the design's resting "outline-style: none", which hid it. A region
+   sheet that states the control's own style-focus loads later and wins. Narration and range
+   marks have designed focus looks of their own (z21, z52). */
+#next-frame [data-df-node]:focus-visible:not([data-prose], [data-cap]) {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}

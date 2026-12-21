@@ -796,7 +796,10 @@ export default {
     assert.equal(await next.locator("#next-footer .z50-foot-note").textContent(), hint);
     await next.keyboard.press("Escape");
     await next.locator("#next-footer .z50-foot-note").waitFor({ state: "detached" });
-    assert.equal(await prose.locator.evaluate(element => element === element.ownerDocument.activeElement), false);
+    // r36 decision 140: Escape moves to the row's first visual, so Tab continues there.
+    const firstVisual = `[data-z20-block="${row.id}"] [data-slot]`;
+    assert.equal(await next.locator(firstVisual).first().evaluate(element =>
+      element === document.activeElement && getComputedStyle(element).outlineStyle), "solid");
     assert.deepEqual(await keyboardReceipt(), beforeKeyboard, "reverse Tab and Escape leave writer state and undo unchanged");
     assert.deepEqual(await readSaved(), saved, "navigating into and out of narration changes no saved receipt");
   },
@@ -877,6 +880,12 @@ export default {
     await next.keyboard.press("Escape");
     await next.locator("#next-footer .z50-foot-note").waitFor({ state: "detached" });
     await next.waitForFunction(id => !document.activeElement?.closest?.(`[data-prose="${id}"]`), row.id);
+    // The redraw hands focus to the same row's first visual, never to the top of the page.
+    await waitForAsync(next, async id => {
+      const { currentEdits } = await import("/next/app.js");
+      return currentEdits().save === "saved" && document.activeElement ===
+        document.querySelector(`[data-z20-block="${id}"] :is([data-slot], [data-rowmenu])`);
+    }, row.id, { timeout: 15_000 });
     // Redrawn from the saved document: the typed word has its own token.
     const last = head.document.activeDraft.blocks.find(block => block.id === row.id).tokens.at(-1);
     assert.equal(last.value,"x");

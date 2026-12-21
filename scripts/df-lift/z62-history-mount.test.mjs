@@ -504,6 +504,13 @@ test("mounted Restore asks before posting, locks close/edits across resize and r
   assert.equal(writes.length,0);
   click("[data-z62-restore-cancel]");
   assert.equal(f.root().querySelector("[data-z62-restore-confirm]"),null);
+  const restoreButton = () => f.root().querySelector("[data-r32cp-restore]");
+  assert.equal(f.ctx.document.activeElement,restoreButton(),"Cancel returns to that checkpoint's Restore");
+  click("[data-r32cp-restore]");
+  f.root().events.find(([name])=>name==="keydown")[1]({key:"Escape",preventDefault() {}});
+  assert.equal(f.root().querySelector("[data-z62-restore-confirm]"),null,"Escape cancels only the confirmation");
+  assert.equal(f.ctx.document.activeElement,restoreButton());
+  assert.equal(writes.length,0);
   click("[data-r32cp-restore]");
   const first = click("[data-z62-restore-confirm]");
   await new Promise(resolve=>setImmediate(resolve));

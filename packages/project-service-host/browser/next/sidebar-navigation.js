@@ -42,3 +42,22 @@ export function shouldMountLibrary(ctx) {
   const selected = row2Tab(row2Selected(ctx.savedProject?.headerContext?.role, sidebarPanel(ctx.params)));
   return Boolean(ctx.savedProject) && selected !== "stash" && selected !== "comments";
 }
+
+// Opening a tab or History from the keyboard loads a new address. The arriving
+// page puts focus back where the design's single page would have left it, once,
+// and only at the exact address that was opened.
+// A keyboard or screen-reader press reports no pointer. A real pointer press keeps
+// the plain page load, as the design draws no ring for it.
+export const pressedWithoutPointer = (event) => !event?.pointerType;
+const arrivalKey = (target) => "vera.next.arrival-focus." + target;
+export function rememberArrival(view, target, destination) {
+  try { view.sessionStorage.setItem(arrivalKey(target), destination); } catch { /* Navigation still works. */ }
+}
+export function takeArrival(view, target) {
+  try {
+    const destination = view.sessionStorage.getItem(arrivalKey(target));
+    if (destination === null || destination === undefined) return false;
+    view.sessionStorage.removeItem(arrivalKey(target));
+    return destination === view.location.href;
+  } catch { return false; }
+}

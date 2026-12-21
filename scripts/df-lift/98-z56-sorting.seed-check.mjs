@@ -201,6 +201,8 @@ export default {
         await next.keyboard.press("Enter");
         await next.waitForURL(/z56-state=sorting/u);
         await ready(next, frame);
+        await assertNamedFocus(next, { locator: next.locator("#next-z11-row2 [data-oback]"), role: "button",
+          name: "← Back to script", outline: true }, "Sorting entry");
         await assertSorting(next, viewport);
         const initialExcerpts = await next.locator(body).locator("[data-otext]").allTextContents();
         await assertCollapse(next);

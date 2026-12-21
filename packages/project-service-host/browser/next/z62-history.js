@@ -1,6 +1,7 @@
 import { instantiate } from "./z62-history.generated.js";
 import { instantiate as checkpointLabel } from "./z62-checkpoint-label.generated.js";
 import { instantiate as checkpointControls } from "./z62-checkpoint-controls.generated.js";
+import { takeArrival } from "./sidebar-navigation.js";
 import { authorColor, displayAuthor, localShortTime } from "./author-presentation.js";
 import { acknowledgedHistoryBasis, readHistory, readHistoryContinuation } from "./z62-history-data.js";
 import { comparisonBasis, savedBasis, compareSaved, createCheckpointSession, createRestoreSession } from "./z62-history-actions.js";
@@ -193,6 +194,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
   const state = () => ctx.edits?.state();
   const request = (path, options) => ctx.document.defaultView.fetch(path, options);
   let basis = mounted, activeBasis = null, resultBasis = null, pendingRead = null, basisEpoch = 0;
+  let arriving = takeArrival(ctx.document.defaultView, "history");
   let hadWriter = false, waiting = false, needsRefresh = true, pendingPage = null, pageFailed = false;
   const clear = () => { anchor?.remove(); anchor = undefined; };
   const cancelRead = () => {
@@ -285,6 +287,15 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     controller.abort();
     cancelRead();
     clear();
+    // r36 r32HistClose: the History button takes focus back.
+    ctx.frame.querySelector("[data-r32hist-btn]")?.focus({ preventScroll: true });
+  };
+  // r36 r32CancelConfirm: focus returns to that checkpoint's Restore button.
+  const cancelRestore = () => {
+    const index = result.checkpoints?.indexOf(restoreSelection) ?? -1;
+    restoreSelection = undefined;
+    render();
+    anchor?.querySelectorAll("[data-r32cp-restore]")[index]?.focus({ preventScroll: true });
   };
   function render() {
     const oldRoot = anchor?.querySelector("[data-z62-history]");
@@ -371,7 +382,7 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
       });
     }
     root.querySelector("[data-z62-restore-cancel]")?.addEventListener("click", () => {
-      if (attached()) { restoreSelection = undefined; render(); }
+      if (attached()) cancelRestore();
     });
     root.querySelector("[data-z62-restore-confirm]")?.addEventListener("click", async () => {
       const selected = restore.snapshot().pending?.checkpoint ?? restoreSelection;
@@ -382,7 +393,9 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
     });
     root.querySelector("[data-r32hist-close]").addEventListener("click", close);
     root.addEventListener("keydown", event => {
-      if (event.key === "Escape") { event.preventDefault(); close(); }
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      if (restoreSelection && !restore.snapshot().pending) cancelRestore(); else close();
     });
     // The locked dialog lives in a zero-height first child of its frame.
     anchor = ctx.document.createElement("div");
@@ -414,7 +427,8 @@ export async function mountHistory(ctx, mounted, current, controller, read = rea
       focus.focus?.({ preventScroll: true });
       if (focus === target && range.length === 2 && range.every(Number.isInteger)) focus.setSelectionRange?.(...range);
     } else returnFocus = undefined;
-
+    // r36 r32HistToggle: opening History moves focus into its dialog.
+    if (arriving) { arriving = false; root.focus?.({ preventScroll: true }); }
   }
   ctx.defer(session.subscribe(render));
   ctx.defer(restore.subscribe(render));

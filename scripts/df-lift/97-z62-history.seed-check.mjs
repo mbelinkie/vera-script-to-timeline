@@ -688,6 +688,16 @@ export default {
       await next.locator(selector).waitFor({ state: "detached" });
       await noHistory(next, requests.slice(before));
       assert.equal(new URL(next.url()).searchParams.has("float"), false);
+      // r36: closing returns to the History button; opening it moves into the dialog.
+      const button = next.locator("#next-z11-row2 [data-r32hist-btn]");
+      assert.equal(await button.evaluate(el => el === document.activeElement), true);
+      await next.keyboard.press("Enter");
+      await next.waitForURL(address => address.searchParams.get("float") === "history");
+      await ready(next, frame, saved, 90_000);
+      assert.equal(await next.locator(selector).evaluate(el => el === document.activeElement), true);
+      await next.keyboard.press("Escape");
+      await next.locator(selector).waitFor({ state: "detached" });
+      assert.equal(await button.evaluate(el => el === document.activeElement), true);
       if (expected.status === "unavailable") {
         assert.ok(region.app.unreachable?.includes(expected.reason),
           "Declare populated History unreachable using real evidence: " + expected.reason);

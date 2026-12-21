@@ -153,7 +153,7 @@ export default {
     await assertInertControls(header, true);
     await next.mouse.move(1, 1);
     const headerStop = (selector, role, name, disabled) =>
-      ({ locator: header.locator(selector), role, name, disabled });
+      ({ locator: header.locator(selector), role, name, disabled, outline: true });
     await assertFocusRoute(next, [
       headerStop("[data-vera-home]", "link", "VERA home", true),
       headerStop("[data-mode=research]", "link", "Research", true),
