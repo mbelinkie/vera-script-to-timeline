@@ -294,6 +294,14 @@ jobs:
         env:
           DF_NEXT_SEED_SHARD: ${{ matrix.part }}
         run: node --test --test-concurrency=1 scripts/df-lift/next-seed.test.mjs
+      - name: Preserve synthetic Authoring stress evidence (#1879)
+        if: ${{ always() && matrix.part != 'app' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: authoring-content-stress-${{ strategy.job-index }}
+          path: out/df-lift/next-seeded/authoring-content-stress-1879
+          if-no-files-found: ignore
+          retention-days: 30
 
   df-lift-drift:
     # DF-05 (#1136): every checked-in df-lift output (browser/next/*.generated.*)
