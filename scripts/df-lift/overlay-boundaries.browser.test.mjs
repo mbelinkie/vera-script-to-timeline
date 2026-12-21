@@ -1,7 +1,8 @@
 /* global document, window, requestAnimationFrame */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { chromium } from "playwright";
@@ -88,7 +89,13 @@ async function dragTo(page, header, x, y) {
 
 test('actual synthetic Authoring overlay boundary sweep', { timeout: 300_000 }, async () => {
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: REPOSITORY_ROOT, encoding: 'utf8' }).trim();
-  const evidence = path.join(process.env.DF_OVERLAY_EVIDENCE_DIR ?? path.join(REPOSITORY_ROOT, 'out', 'df-lift', 'overlay-boundaries'), sha);
+  // Managed focused-check receipts preserve the log, not arbitrary checkout
+  // artifacts. Keep these synthetic screenshots in a private, uniquely named
+  // Linux-local directory outside the disposable checkout and log its path.
+  const evidenceRoot = process.env.DF_OVERLAY_EVIDENCE_DIR ?? (process.env.VERA_GATE_EXECUTION
+    ? await mkdtemp(path.join(os.tmpdir(), 'vera-overlay-evidence-'))
+    : path.join(REPOSITORY_ROOT, 'out', 'df-lift', 'overlay-boundaries'));
+  const evidence = path.join(evidenceRoot, sha);
   await mkdir(evidence, { recursive: true });
   console.log('Overlay evidence:', evidence);
   const records = [];

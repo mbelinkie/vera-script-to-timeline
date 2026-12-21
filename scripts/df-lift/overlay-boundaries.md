@@ -23,7 +23,11 @@ structural tests as image acceptance. Quote placement (#1747), settings
 Stash/Extras/Comments (#1877) remain with their owners. Native OS select menus
 and unwired controls are outside this browser overlay sweep.
 
-Artifacts default to `out/df-lift/overlay-boundaries/<SHA>/`. Set
+Artifacts default to `out/df-lift/overlay-boundaries/<SHA>/`. In a managed
+Conductor run (`VERA_GATE_EXECUTION` set), the default instead uses a private
+unique Linux-local temporary directory outside the disposable checkout. The
+focused log prints its exact path; preserve those files in the ticket's
+evidence folder before scratch cleanup and independent visual review. Set
 `DF_OVERLAY_EVIDENCE_DIR` to a writable, durable evidence parent in the
 managed test environment (or preserve the directory before the disposable
 checkout is removed). Each observation retains exact SHA, viewport, synthetic
