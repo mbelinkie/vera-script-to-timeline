@@ -6,7 +6,7 @@ import {
 } from "../src/research-clip-client.js";
 import { MAX_RESEARCH_AUDIO_BYTES } from "../src/research-music-records.js";
 import { snapshotResearchCandidateV2 } from "../src/authoring-v2-research-snapshot.js";
-import { researchCandidate, researchId } from "./issue-367-fixture.js";
+import { noSpeechResearchCandidate, playerResearchCandidate, researchCandidate, researchId } from "./issue-367-fixture.js";
 
 const SECRET = "private-dev-credential-do-not-print";
 const PROJECT = researchId(710002);
@@ -445,32 +445,85 @@ describe("Research GET-only transport", () => {
       .toBe(true);
   });
 
-  it("reads transcript clips for counting and marks a player-marked clip unsupported alone (#919)", async () => {
+  it("keeps the supported list and reports player-marked overlap as unsupported (#1832)", async () => {
     const valid = researchCandidate();
-    const player = { ...valid, id: researchId(710030), version: 4, selection: { selectionType: "player_time_range",
-      sourceStartMs: 1200, sourceEndMs: 1800, exportStartMs: 1000, exportEndMs: 2000, origin: "manual_player",
-      speechStatus: "no_speech" } };
-    const api = client(fakeService(() => Response.json([valid, player])).request);
-    expect(await api.countCandidates(PROJECT)).toEqual([
-      { kind: "transcript", candidate: valid }, { kind: "unsupported", clipId: player.id, clipVersion: 4 },
-    ]);
-    // The ordinary clip list still refuses what it cannot read.
-    await expect(api.clips(PROJECT)).rejects.toThrow("Research returned an invalid logged clip.");
-    for (const bad of [{ ...player, projectId: researchId(710031) }, { ...player, id: "nope" }, { ...player, version: 0 },
-      { ...valid, selection: { selectionType: "other" } }, null]) {
-      await expect(client(fakeService(() => Response.json([bad])).request).countCandidates(PROJECT)).rejects.toThrow();
+    const explicit = { ...valid, selection: { ...valid.selection, selectionType: "transcript_range" } };
+    const player = playerResearchCandidate();
+    const noSpeech = { ...noSpeechResearchCandidate(), id: researchId(710031) };
+    const speech = { ...player, id: researchId(710032), selection: { ...player.selection, speechStatus: "speech" } };
+    const attached = { ...speech, id: researchId(710033), selection: { ...speech.selection,
+      transcriptAttachment: { ...valid.selection, transcriptStartMs: 1300, transcriptEndMs: 1700,
+        exportStartMs: 1000, exportEndMs: 2000, selectionType: "transcript_range" } } };
+    for (const rows of [[valid, player], [player, explicit], [noSpeech, speech, attached], [player], []]) {
+      const api = client(fakeService(() => Response.json(rows)).request);
+      const supported = rows.filter(row => row === valid || row === explicit);
+      expect(await api.clips(PROJECT)).toEqual(supported);
+      expect(await api.countCandidates(PROJECT)).toEqual(rows.map(row =>
+        row === valid || row === explicit ? { kind: "transcript", candidate: row } :
+          { kind: "unsupported", clipId: row.id, clipVersion: row.version }));
     }
-    await expect(client(fakeService(() => Response.json([{ ...valid, projectId: researchId(710032) }])).request)
-      .countCandidates(PROJECT)).rejects.toThrow("Research returned a clip from another project.");
-    await expect(client(fakeService(() => Response.json({})).request).countCandidates(PROJECT))
-      .rejects.toThrow("Research returned an invalid clip list.");
-    await expect(api.countCandidates("../x")).rejects.toThrow("Research project ID must be a UUID");
+    for (const row of [player, noSpeech, speech, attached,
+      { ...valid, selection: { ...valid.selection, selectionType: "player_time_range" } },
+      { ...valid, selection: { ...valid.selection, selectionType: "other" } }]) {
+      await expect(client(fakeService(() => Response.json(row)).request).clip(PROJECT, row.id))
+        .rejects.toThrow("Research returned an invalid logged clip.");
+    }
+  });
+
+  it("fails the entire list and count on malformed, foreign, unknown or duplicate rows", async () => {
+    const valid = researchCandidate();
+    const player = playerResearchCandidate();
+    const noSpeech = noSpeechResearchCandidate();
+    const attachment = { ...valid.selection, transcriptStartMs: 1300, transcriptEndMs: 1700,
+      exportStartMs: 1000, exportEndMs: 2000 };
+    for (const bad of [
+      { ...player, projectId: researchId(710031) },
+      { ...player, id: "nope" }, { ...player, version: 0 },
+      { ...player, catalogVideoId: "nope" },
+      { ...player, video: { ...player.video, canonicalUrl: "not a URL" } },
+      { ...player, id: valid.id.toUpperCase() },
+      { ...player, selection: { ...player.selection, sourceEndMs: 1 } },
+      { ...player, selection: { ...player.selection, exportStartMs: 1300 } },
+      { ...player, selection: { ...player.selection, exportEndMs: 1700 } },
+      { ...player, selection: { ...player.selection, sourceStartMs: 1.5 } },
+      { ...player, selection: { ...player.selection, origin: "other" } },
+      { ...player, selection: { ...player.selection, speechStatus: "unknown" } },
+      { ...player, selection: { ...player.selection, speechStatus: "no_speech" } },
+      { ...noSpeech, selection: { ...noSpeech.selection, speechStatus: "speech" } },
+      { ...noSpeech, selection: { ...noSpeech.selection, noSpeechAttestation: {
+        ...noSpeech.selection.noSpeechAttestation, actor: { ...noSpeech.selection.noSpeechAttestation.actor, handle: "!!" },
+      } } },
+      { ...noSpeech, selection: { ...noSpeech.selection, noSpeechAttestation: {
+        ...noSpeech.selection.noSpeechAttestation, attestedAt: "not a timestamp",
+      } } },
+      { ...player, selection: { ...player.selection, trackId: valid.selection.trackId } },
+      { ...player, selection: { ...player.selection, transcriptAttachment: attachment } },
+      { ...player, selection: { ...player.selection, speechStatus: "speech",
+        transcriptAttachment: { ...attachment, transcriptStartMs: 1100 } } },
+      { ...player, selection: { ...player.selection, speechStatus: "speech",
+        transcriptAttachment: { ...attachment, exportEndMs: 2100 } } },
+      { ...player, selection: { ...player.selection, speechStatus: "speech",
+        transcriptAttachment: { ...attachment, endTiming: "derived" } } },
+      { ...valid, selection: { ...valid.selection, selectionType: "other" } },
+      { ...valid, englishText: undefined }, null,
+      { ...valid, projectId: researchId(710032) },
+    ]) {
+      const api = client(fakeService(() => Response.json([valid, bad])).request);
+      await expect(api.clips(PROJECT)).rejects.toThrow();
+      await expect(api.countCandidates(PROJECT)).rejects.toThrow();
+    }
+    for (const rows of [[player, { ...player, id: player.id.toUpperCase() }], [valid, valid], {}]) {
+      const api = client(fakeService(() => Response.json(rows)).request);
+      await expect(api.clips(PROJECT)).rejects.toThrow();
+      await expect(api.countCandidates(PROJECT)).rejects.toThrow();
+    }
   });
 
   it("refuses invalid IDs before sending a request", async () => {
     const fake = fakeService(() => Response.json([]));
     const api = client(fake.request);
     await expect(api.clips("../another-project")).rejects.toThrow("Research project ID must be a UUID");
+    await expect(api.countCandidates("../another-project")).rejects.toThrow("Research project ID must be a UUID");
     await expect(api.clip(PROJECT, "not-a-uuid")).rejects.toThrow("Research project and clip IDs");
     await expect(api.clip("bad-id", CLIP)).rejects.toThrow("Research project and clip IDs");
     expect(fake.calls).toHaveLength(0);

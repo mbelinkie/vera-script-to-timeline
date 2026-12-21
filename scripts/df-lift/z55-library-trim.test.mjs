@@ -132,6 +132,32 @@ test("completed gesture awaits fresh authorization; abandoned or replaced owner 
   assert.deepEqual(createTrimModel(description,key,storage).range(),{start:0,end:5});
 });
 
+test("completed pending trim persists exactly once; fresh readback sees it only after verification", async () => {
+  const storage = store(), original = createTrimModel(description, key, storage);
+  original.begin(); original.update("start", 1); original.commit();
+  const previous = { start: 1, end: 8 }, completed = { start: 1, end: 6 };
+  original.begin(); original.update("end", completed.end);
+  let finish;
+  const read = (action, fields, signal) => {
+    assert.equal(action, "describe"); assert.deepEqual(fields, {}); assert.equal(signal.aborted, false);
+    return new Promise(resolve => { finish = resolve; });
+  };
+  const saving = commitVerifiedTrim({ read, card, description, model: original,
+    signal: new globalThis.AbortController().signal, isCurrent: () => true });
+  assert.deepEqual(original.range(), completed);
+  assert.deepEqual(original.committed(), previous);
+  assert.equal(storage.writes(), 1, "pending draft does not persist prematurely");
+  assert.deepEqual(createTrimModel(description, key, storage).range(), previous);
+  finish(dto);
+  assert.equal(await saving, true);
+  assert.equal(storage.writes(), 2, "verified edit adds exactly one write");
+  assert.deepEqual(original.committed(), completed);
+  const reopened = createTrimModel(description, key, storage);
+  assert.deepEqual(reopened.range(), completed);
+  assert.deepEqual(reopened.committed(), completed);
+  assert.equal(storage.writes(), 2, "readback is read-only");
+});
+
 test("seed request recorder only admits exact read-only Library media POSTs", async () => {
   const { isNextLibraryRead } = await import("./measure-seed.mjs");
   const origin = "http://127.0.0.1:12345";

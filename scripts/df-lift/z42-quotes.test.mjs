@@ -148,6 +148,187 @@ test("local and account authentication use only same-origin GET; denied account 
   assert.equal(calls, 1);
 });
 
+const catalogBase = `/authoring/research/${timeline}/projects`;
+const pageZero = `${catalogBase}/${p}/quotes?offset=0`;
+const pageOne = `${catalogBase}/${p}/quotes?offset=1`;
+const accountPath = "/authoring/account";
+const failed = status => ({ ok: false, status, json: async () => { throw new Error("error body must not be parsed"); } });
+const localAccount = () => ({ ok: false, status: 404, json: async () => ({ mode: "local" }) });
+
+test("authorized retry restarts late-page failure with fresh account and no partial cards", async () => {
+  const calls = [];
+  let attempt = 0;
+  const accountSaved = { ...saved, headerContext: { mode: "account" } };
+  const result = await authorizedQuoteCatalog(accountSaved, async (path, opts) => {
+    calls.push([path, opts.headers]);
+    if (path === accountPath) return response({ mode: "account", csrfToken: "token-" + ++attempt });
+    if (path === catalogBase) return response({ projects });
+    if (path === pageZero) return response({ quotes: [attempt === 1 ? quote : { ...quote, itemVersion: 2 }], nextOffset: 1 });
+    if (path === pageOne) return attempt === 1 ? failed(503) :
+      response({ quotes: [{ ...quote, itemId: second }], nextOffset: null });
+    return failed(403);
+  }, "", new AbortController().signal, () => true);
+  assert.deepEqual(calls.map(([path]) => path), [accountPath, catalogBase, pageZero, pageOne, accountPath, catalogBase, pageZero, pageOne]);
+  assert.equal(result.status, "available");
+  assert.deepEqual(result.cards.map(card => [card.itemId, card.itemVersion]), [[item, 2], [second, 1]]);
+  assert.deepEqual(calls.map(([, headers]) => headers["X-VERA-CSRF"]), [undefined, "token-1", "token-1", "token-1", undefined, "token-2", "token-2", "token-2"]);
+});
+
+test("quote catalog retries only transient GET failures, caps attempts and never reads error bodies", async () => {
+  for (const fault of [() => failed(408), () => failed(429), () => failed(500), () => failed(502),
+    () => failed(503), () => failed(504), () => { throw new TypeError("network"); },
+    () => { throw new DOMException("timeout", "TimeoutError"); }]) {
+    const paths = [];
+    const result = await readQuoteCatalog(async path => {
+      paths.push(path);
+      if (paths.length === 1) return fault();
+      return path === catalogBase ? response({ projects }) : response({ quotes: [quote], nextOffset: null });
+    }, timeline, doc);
+    assert.deepEqual(paths, [catalogBase, catalogBase, pageZero]);
+    assert.equal(result.status, "available");
+  }
+  let reads = 0;
+  const paths = [];
+  const result = await authorizedQuoteCatalog(saved, async path => {
+    paths.push(path);
+    if (paths.length > 6) return failed(403);
+    if (path === accountPath) return localAccount();
+    if (path === catalogBase) return response({ projects });
+    return { ok: false, status: 503, json: async () => { reads++; return {}; } };
+  }, "a".repeat(64), new AbortController().signal, () => true);
+  assert.deepEqual(paths, [accountPath, catalogBase, pageZero, accountPath, catalogBase, pageZero]);
+  assert.deepEqual(result, { status: "unavailable", cards: [] });
+  assert.equal(reads, 0);
+});
+
+test("authorized quote catalog retries interrupted bodies with fresh auth, not invalid JSON", async () => {
+  for (const [pathWithFault, error] of [
+    [accountPath, new TypeError("body interrupted")],
+    [catalogBase, new DOMException("body timed out", "TimeoutError")],
+    [pageOne, new TypeError("body interrupted")],
+    [pageOne, new SyntaxError("malformed JSON")],
+  ]) {
+    const calls = [];
+    let attempt = 0;
+    const result = await authorizedQuoteCatalog(saved, async path => {
+      calls.push(path);
+      if (path === accountPath) attempt++;
+      if (path === pathWithFault && attempt === 1) {
+        return { ok: path !== accountPath, status: path === accountPath ? 404 : 200, json: async () => { throw error; } };
+      }
+      if (path === accountPath) return localAccount();
+      if (path === catalogBase) return response({ projects });
+      if (path === pageZero) return response({ quotes: [attempt === 1 ? quote : { ...quote, itemVersion: 2 }], nextOffset: 1 });
+      return response({ quotes: [{ ...quote, itemId: second }], nextOffset: null });
+    }, "a".repeat(64), new AbortController().signal, () => true);
+    const sequence = [accountPath, catalogBase, pageZero, pageOne];
+    if (error instanceof SyntaxError) {
+      assert.deepEqual(result, { status: "unavailable", cards: [] });
+      assert.deepEqual(calls, sequence);
+    } else {
+      assert.equal(result.status, "available");
+      assert.deepEqual(result.cards.map(card => [card.itemId, card.itemVersion]), [[item, 2], [second, 1]]);
+      assert.deepEqual(calls, [...sequence.slice(0, sequence.indexOf(pathWithFault) + 1), ...sequence]);
+    }
+  }
+});
+
+test("quote account retry is bounded; explicit refusal, malformed and foreign responses are terminal", async () => {
+  for (const [fault, expected] of [
+    [failed(401), [accountPath]], [failed(403), [accountPath]],
+    [failed(503), [accountPath, accountPath]],
+    [response({ mode: "account", csrfToken: "wrong mode" }), [accountPath]],
+  ]) {
+    const paths = [];
+    const result = await authorizedQuoteCatalog(saved, async path => { paths.push(path); return paths.length > 2 ? failed(403) : fault; },
+      "a".repeat(64), new AbortController().signal, () => true);
+    assert.deepEqual(result, { status: "unavailable", cards: [] });
+    assert.deepEqual(paths, expected);
+  }
+  for (const fault of [failed(401), failed(403), failed(404),
+    { ok: true, json: async () => { throw new SyntaxError("bad JSON"); } },
+    response({ quotes: [{ ...quote, itemId: second, researchProjectId: other }], nextOffset: null }),
+    response({ quotes: [quote], nextOffset: 1 }),
+    response({ quotes: [quote], nextOffset: null })]) {
+    const paths = [];
+    const result = await authorizedQuoteCatalog(saved, async path => {
+      paths.push(path);
+      if (path === accountPath) return localAccount();
+      if (path === catalogBase) return response({ projects });
+      if (path === pageZero) return response({ quotes: [quote], nextOffset: 1 });
+      return fault;
+    }, "a".repeat(64), new AbortController().signal, () => true);
+    assert.deepEqual(result, { status: "unavailable", cards: [] });
+    assert.deepEqual(paths, [accountPath, catalogBase, pageZero, pageOne]);
+  }
+  const paths = [];
+  const result = await authorizedQuoteCatalog(saved, async path => {
+    paths.push(path);
+    return paths.length === 1 ? failed(503) : failed(403);
+  }, "a".repeat(64), new AbortController().signal, () => true);
+  assert.deepEqual(paths, [accountPath, accountPath]);
+  assert.deepEqual(result, { status: "unavailable", cards: [] });
+});
+
+test("foreign or malformed early quote page is terminal even if a later page would be transient", async () => {
+  for (const invalid of [{ ...quote, researchProjectId: other }, { ...quote, itemVersion: 0 }, { ...quote, text: "" }]) {
+    const paths = [];
+    const result = await readQuoteCatalog(async path => {
+      paths.push(path);
+      if (path === catalogBase) return response({ projects });
+      if (path === pageZero) return response({ quotes: [invalid], nextOffset: 1 });
+      return failed(503);
+    }, timeline, doc);
+    assert.deepEqual(result, { status: "unavailable", cards: [] });
+    assert.deepEqual(paths, [catalogBase, pageZero]);
+  }
+});
+
+test("quote account recovers with valid enrollment; refusal after a transient page stops immediately", async () => {
+  const paths = [];
+  let attempt = 0, reads = 0;
+  const result = await authorizedQuoteCatalog(saved, async path => {
+    paths.push(path);
+    if (path === accountPath) return ++attempt === 1 ? failed(503) : localAccount();
+    if (path === catalogBase) return response({ projects });
+    return response({ quotes: [quote], nextOffset: null });
+  }, "a".repeat(64), new AbortController().signal, () => true);
+  assert.deepEqual(paths, [accountPath, accountPath, catalogBase, pageZero]);
+  assert.equal(result.status, "available");
+  paths.length = 0;
+  attempt = 0;
+  const denied = await authorizedQuoteCatalog(saved, async path => {
+    paths.push(path);
+    if (path === accountPath) { attempt++; return localAccount(); }
+    if (path === catalogBase) return response({ projects });
+    if (path === pageZero) return response({ quotes: [quote], nextOffset: 1 });
+    return attempt === 1 ? failed(503) : { ok: false, status: 403, json: async () => { reads++; return {}; } };
+  }, "a".repeat(64), new AbortController().signal, () => true);
+  assert.deepEqual(paths, [accountPath, catalogBase, pageZero, pageOne, accountPath, catalogBase, pageZero, pageOne]);
+  assert.deepEqual(denied, { status: "unavailable", cards: [] });
+  assert.equal(reads, 0);
+});
+
+test("quote cancellation or stale ownership during retry backoff prevents any further GET", async () => {
+  for (const cancel of ["abort", "stale"]) {
+    const controller = new AbortController();
+    let live = true;
+    const paths = [];
+    const result = await authorizedQuoteCatalog(saved, async path => {
+      paths.push(path);
+      if (path === accountPath) return localAccount();
+      if (path === catalogBase) return response({ projects });
+      setImmediate(() => { if (cancel === "abort") controller.abort(); else live = false; });
+      return failed(503);
+    }, "a".repeat(64), controller.signal, () => live);
+    // The old implementation settles before the scheduled cancellation; flush it
+    // so this test also verifies that no later request can occur.
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(result, { status: "unavailable", cards: [] });
+    assert.deepEqual(paths, [accountPath, catalogBase, pageZero]);
+  }
+});
+
 test("versioned pictures use the authorized transport, reject invalid media and never publish stale bytes", async () => {
   const controller = new AbortController(), calls = [];
   let active = true, image = () => new Response(Uint8Array.of(1, 2, 3), { headers: { "content-type": "image/webp" } });
@@ -254,6 +435,70 @@ test("all real lifted shapes preserve text and inert focusable controls at both 
   }
 });
 
+test("quote metadata renders only real source, logger and UTC short date at both sizes", () => {
+  const cases = [
+    [{ sourceKind: "web_page", loggerName: " Dana Pell ", createdAt: "2026-11-19T23:30:00-02:00" }, "Web page · Logged by Dana Pell · 20 Nov", "available"],
+    [{ sourceKind: "offline", sourceSubtype: "book", loggerName: "Dana Pell", createdAt: "2026-11-19T12:00:00Z" }, "Book · Logged by Dana Pell · 19 Nov", "available"],
+    [{ sourceKind: "offline", sourceSubtype: "interview", loggerName: "Dana Pell", createdAt: "2026-11-19T12:00:00Z" }, "Interview · Logged by Dana Pell · 19 Nov", "missing"],
+    [{ sourceKind: "offline", sourceSubtype: "book", createdAt: "2026-11-19T12:00:00Z", loggerName: other }, "Book · Logged · 19 Nov", "available"],
+    [{ sourceKind: "offline", sourceSubtype: "interview", loggerName: "Dana Pell", createdAt: "invalid" }, "Interview · Logged by Dana Pell", "missing"],
+    [{ sourceKind: "web_page" }, "Web page", "unavailable"],
+    [{ sourceKind: "offline", sourceSubtype: "book" }, "Book", "unavailable"],
+    [{ sourceKind: "offline", sourceSubtype: "interview" }, "Interview", "missing"],
+    [{}, "Research quote", "unavailable"],
+  ];
+  for (const viewport of ["1280x800", "1024x768"]) for (const [fields, expected, picture] of cases) {
+    const [card] = projectQuoteCards([{ ...quote, itemId: second, logger: other, ...fields }], doc, p);
+    const node = renderQuoteCard(dom, viewport, card, { picture });
+    const metadata = node.querySelectorAll("[data-df-node]").find(child => child.getAttribute("data-df-node") === "0.2.0.0");
+    assert.equal(metadata.textContent, expected);
+    assert.equal(node.getAttribute("data-z42-card"), second);
+    for (const identity of [second, other, source, p]) assert.ok(!node.textContent.includes(identity));
+    assert.doesNotMatch(node.textContent, /Q-\d+/u);
+  }
+});
+
+test("structured title alone is italic; plain and invalid-span citations stay literal at both sizes", () => {
+  const citationText = "A😀 <Book>. End & more";
+  for (const viewport of ["1280x800", "1024x768"]) {
+    for (const [sourceKind, sourceSubtype, picture] of [
+      ["web_page", undefined, "available"], ["offline", "book", "available"], ["offline", "interview", "missing"],
+    ]) {
+      for (const [italicSpan, before, italic, after] of [
+        [{ start: 3, end: 9 }, "A😀 ", "<Book>", ". End & more"],
+        [undefined, citationText, "", ""],
+        [{ start: 3, end: 999 }, citationText, "", ""],
+      ]) {
+        const [card] = projectQuoteCards([{ ...quote, itemId: second, sourceKind, sourceSubtype, citationText, italicSpan }], doc, p);
+        const node = renderQuoteCard(dom, viewport, card, { picture });
+        const citation = node.querySelector("[data-q30cite]");
+        assert.equal(citation.textContent, citationText);
+        const parts = citation.children.filter(child => child.tag !== "#text");
+        assert.deepEqual(parts.map(child => child.textContent), [before, italic, after]);
+        assert.deepEqual(citation.querySelectorAll("i").map(child => child.textContent), [italic]);
+        assert.equal(node.querySelector("[data-q30excerpt]").textContent, quote.displayText);
+        assert.equal(node.querySelector("[data-q30who]").textContent, sourceSubtype === "interview" ? "Speaker, Keeper" : "Speaker · Keeper");
+      }
+    }
+  }
+});
+
+test("book and interview picture cues describe actual content without changing other card families", () => {
+  for (const viewport of ["1280x800", "1024x768"]) for (const [kind, picture, useCount, expected] of [
+    ["book", "available", 0, "Picture · book source"],
+    ["interview", "missing", 0, "No picture · placing it adds a Need to Find background"],
+    ["book", "missing", 0, "No picture available"],
+    ["book", "unavailable", 0, "Picture unavailable"],
+    ["interview", "unavailable", 0, "Picture unavailable"],
+    ["interview", "available", 0, "Picture"],
+    ["book", "available", 1, "Picture"],
+    ["interview", "missing", 1, "No picture available"],
+  ]) {
+    const node = renderQuoteCard(dom, viewport, { ...cards[0], presentationKind: kind, useCount }, { picture });
+    assert.equal(node.querySelector("[data-q30pictext]").textContent, expected, viewport + " " + kind + " " + picture + " used=" + useCount);
+  }
+});
+
 test("real family selection, metadata, Unicode italic citation and distinct media cues", () => {
   const variants = [
     ["article", "available", false, 0, "article"],
@@ -284,8 +529,10 @@ test("real family selection, metadata, Unicode italic citation and distinct medi
     assert.equal(node.querySelector("[data-q30cardpic]").style.backgroundImage,
       pictureUrl ? 'url("blob:fake-picture")' : undefined);
     assert.equal(node.querySelector("[data-q30pictext]").textContent,
-      picture === "available" ? shared ? "Picture · same article source" : "Picture" :
-        picture === "missing" ? "No picture available" : "Picture unavailable");
+      expected === "book" ? "Picture · book source" :
+        expected === "interview" ? "No picture · placing it adds a Need to Find background" :
+          picture === "available" ? shared ? "Picture · same article source" : "Picture" :
+            picture === "missing" ? "No picture available" : "Picture unavailable");
     assert.equal(node.querySelectorAll("button").length, useCount > 0 ? 2 : 1);
     if (useCount) assert.equal(node.querySelector("[data-q30used]").textContent, useCount === 1 ? "Used once" : "Used 2 times");
   }
@@ -454,7 +701,7 @@ test("interview attribution uses a comma and retains the complete stored citatio
 });
 
 test("only the authorized writable placement affordance is bound, including used cards", async () => {
-  for (const [writable, role, expected] of [[true, "owner", true], [true, "viewer", false], [false, "owner", false]]) {
+  for (const [writable, role, expected] of [[true, "producer", true], [true, "editor", true], [true, "viewer", false], [true, "researcher", false], [true, "owner", false], [false, "producer", false], [false, "editor", false]]) {
     const f = fixture(), bound = [];
     f.ctx.savedProject = { ...saved, headerContext: { role } };
     f.ctx.edits = { writable };

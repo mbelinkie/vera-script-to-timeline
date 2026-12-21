@@ -32,6 +32,7 @@ import { applyProjectAuthorizationMigration, ProjectAuthorizationService, type S
 import { applyProjectBuildsMigration } from "@vera/project-builds";
 import { applyProjectCollaborationMigration } from "@vera/project-collaboration";
 import {
+  ProjectDocumentService,
   applyProjectCommentsMigration,
   applyProjectDocumentsMigration,
   applyProjectHistoryMigration,
@@ -48,6 +49,7 @@ import type { ResearchMediaConfig } from "../src/research-media-authoring.js";
 import { readRetainedResearchQuotePicture, retainResearchQuotePicture } from "../src/research-quote-picture-cache.js";
 import { startQaServer, type QaHostInfrastructure } from "../src/serve.js";
 import { createPresentationSeed } from "./youtube-presentation-seed-fixture.js";
+import { seedClipBreakerFixtures } from "./clip-breaker-fidelity-fixture.js";
 import { unusedLoopbackPort } from "./loopback-port.js";
 
 /* The host speaks PostgreSQL through this pool port; serialize PGlite's single session. */
@@ -207,6 +209,9 @@ async function main(): Promise<void> {
     ...(researchMedia ? { researchMedia } : {}), ...presentationSeed?.infrastructure });
   if (!host.authoringLaunchCode) throw new Error("the host did not issue an authoring launch code");
   const auth = new ProjectAuthorizationService(pool);
+  const clipBreakerFixtures = process.env.VERA_FIDELITY_CLIP_BREAKER === "1"
+    ? await seedClipBreakerFixtures(new ProjectDocumentService(pool, auth),
+      await auth.resolveActor({ issuer, subject: "fidelity-gate-owner" })) : undefined;
   const fixtureNames: Record<string, string> = historyProject ?
     JSON.parse(process.env.VERA_FIDELITY_HISTORY_NAMES ?? "{}") as Record<string, string> : {};
   if (historyProject && fixtureNames.owner) {
@@ -302,6 +307,7 @@ async function main(): Promise<void> {
   process.stdout.write(`FIDELITY_APP_READY ${JSON.stringify({
     origin: `http://127.0.0.1:${config.port}`,
     launchCode: host.authoringLaunchCode,
+    ...(clipBreakerFixtures ? { clipBreakerFixtures } : {}),
     ...(presentationSeed ? { presentationDocument: presentationSeed.document } : {}),
   })}\n`);
 }

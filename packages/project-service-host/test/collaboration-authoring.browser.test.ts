@@ -625,7 +625,8 @@ it("shows verified Script activity on /next/ and shares selections without editi
     await insertAt(editor.page, 0, "Accepted edit. ");
     await expect.poll(label).toBe(name + " edited row 1 · just now");
     await page.setViewportSize({ width: 1024, height: 768 });
-    await page.locator('[data-r32pres][tabindex="0"]').focus();
+    // Resizing replaces the header. Focus the chip in the new layout.
+    await chip.and(page.locator('[data-df-variant="1024x768"] [tabindex="0"]')).focus();
     const tip = chip.getByRole("tooltip", { includeHidden: true });
     expect(await tip.textContent()).toBe(await label());
     await page.keyboard.press("Escape");
@@ -754,7 +755,7 @@ it("shows exact /next/ presence labels for a selected row and visual", async () 
   }
 }, 90_000);
 
-it("reconnects /next/ presence after a role change that retains Script access", async () => {
+it.each(["ordinary", "one 503", "one CSS 503"] as const)("reconnects /next/ presence after a role change that retains Script access (%s)", async failure => {
   const h = await accountFixture();
   const browser = await chromium.launch();
   try {
@@ -781,6 +782,19 @@ it("reconnects /next/ presence after a role change that retains Script access", 
     expect(ticketBodies).toEqual([{ actorId, membershipVersion: 1 }]);
     let navigations = 0;
     editor.page.on("framenavigated", frame => { if (frame === editor.page.mainFrame()) navigations += 1; });
+    const roleChip = editor.page.locator("[data-topline1] [data-chip]");
+    const sync = editor.page.locator("[data-topline1] [data-sync]");
+    expect(await roleChip.getAttribute("aria-label")).toBe("Your role: Editor");
+    expect(await sync.textContent()).toBe("Saved");
+    let refreshAttempts = 0, styleAttempts = 0;
+    if (failure === "one CSS 503") await editor.page.route("**/z10-header-authoring-viewer.generated.css", async route => {
+      if (++styleAttempts === 1) await route.fulfill({ status: 503, body: "" });
+      else await route.continue();
+    });
+    if (failure === "one 503") await editor.page.route(`**/authoring/projects/${h.projectId}/access`, async route => {
+      if (++refreshAttempts === 1) await route.fulfill({ status: 503, json: {} });
+      else await route.continue();
+    });
 
     expect((await h.request(`/authoring/projects/${h.projectId}/members/${actorId}`, "owner", {
       method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role: "viewer" }),
@@ -796,6 +810,21 @@ it("reconnects /next/ presence after a role change that retains Script access", 
     ]);
     await expect.poll(() => serverSockets.size).toBe(1);
     await expect.poll(label).toBe(name + " is present");
+    if (failure === "one 503") expect(refreshAttempts).toBe(2);
+    if (failure === "one CSS 503") expect(styleAttempts).toBe(2);
+    const assertViewer = async () => {
+      await expect.poll(() => roleChip.getAttribute("aria-label")).toBe("Your role: Viewer, read only");
+      expect(await sync.textContent()).toBe("");
+      expect(await editor.page.locator("[data-topline1]").getAttribute("data-df-lift")).toBe("z10-header-authoring-viewer");
+      expect(await editor.page.evaluate("import('/next/app.js').then(app => app.currentProject().headerContext.role)")).toBe("viewer");
+    };
+    await assertViewer();
+    for (const size of [{ width: 1024, height: 768 }, { width: 1280, height: 800 }]) {
+      await editor.page.setViewportSize(size);
+      await expect.poll(() => editor.page.locator("[data-topline1]").getAttribute("data-df-variant"))
+        .toBe(`${size.width}x${size.height}`);
+      await assertViewer();
+    }
     await editor.page.bringToFront();
     await editor.page.locator("[data-rowband] [data-leftcell]").first().click();
     await expect.poll(label).toBe(name + " selected row 1");
@@ -823,6 +852,73 @@ it("reconnects /next/ presence after a role change that retains Script access", 
     expect(refreshes).toBe(0);
     expect(ticketBodies).toEqual([{ actorId, membershipVersion: 1 }, { actorId, membershipVersion: 2 }]);
     expect(editor.opened()).toBe(2);
+    expect(navigations).toBe(0);
+    expect(editor.errors).toEqual([]);
+    expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
+  } finally {
+    await browser.close();
+    await h.stop();
+  }
+}, 90_000);
+
+it("refreshes /next/ presence and Producer-only settings authority on promotion and demotion", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch();
+  try {
+    const actorId = h.actors.editor!.principalId;
+    const serverSockets = actorSockets(h, "editor");
+    const editor = await trackedPage(await actorContext(browser, h, "editor"));
+    const observer = await trackedPage(await actorContext(browser, h, "viewer"));
+    const { page } = editor;
+    const url = `${h.origin}/next/?project=${h.projectId}`;
+    const before = await h.documents.getDocument(h.projectId, h.actors.owner!);
+    const ticketBodies: unknown[] = [];
+    let settingsWrites = 0, navigations = 0;
+    page.on("request", request => {
+      if (request.url().endsWith("/collaboration-ticket")) ticketBodies.push(request.postDataJSON());
+      if (request.url().endsWith("/settings") && request.method() === "PATCH") settingsWrites += 1;
+    });
+    await page.goto(url);
+    await page.locator('#next-frame[data-state="ready"]').waitFor();
+    await observer.page.goto(url);
+    await observer.page.locator('#next-frame[data-state="ready"]').waitFor();
+    await expect.poll(() => observer.page.locator("[data-r32pres]").getAttribute("aria-label"))
+      .toBe("Member " + actorId.slice(0, 8) + " is present");
+    page.on("framenavigated", frame => { if (frame === page.mainFrame()) navigations += 1; });
+    const roleChip = page.locator("[data-topline1] [data-chip]");
+    const gear = page.locator("[data-topline1] [data-gear]");
+    const panel = page.locator("#highlight-appearance-dialog");
+    const dim = panel.getByLabel("Dim (%)");
+    const change = (role: "producer" | "viewer") => h.request(`/authoring/projects/${h.projectId}/members/${actorId}`, "owner", {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ role }),
+    });
+    await page.bringToFront();
+    await gear.click();
+    await expect.poll(() => panel.textContent()).toContain("Read only");
+    await expect.poll(() => dim.inputValue()).not.toBe("");
+    expect(await dim.isDisabled()).toBe(true);
+    expect((await change("producer")).status).toBe(200);
+    await expect.poll(() => ticketBodies).toEqual([{ actorId, membershipVersion: 1 }, { actorId, membershipVersion: 2 }]);
+    await expect.poll(() => roleChip.getAttribute("aria-label")).toBe("Your role: Producer");
+    await expect.poll(() => serverSockets.size).toBe(1);
+    await gear.click();
+    await expect.poll(() => dim.isEnabled()).toBe(true);
+    // Leave the producer panel open: demotion must retire its writable controller.
+    expect((await change("viewer")).status).toBe(200);
+    await expect.poll(() => ticketBodies).toEqual([
+      { actorId, membershipVersion: 1 }, { actorId, membershipVersion: 2 }, { actorId, membershipVersion: 3 },
+    ]);
+    await expect.poll(() => roleChip.getAttribute("aria-label")).toBe("Your role: Viewer, read only");
+    await expect.poll(() => serverSockets.size).toBe(1);
+    await gear.click();
+    await expect.poll(() => panel.textContent()).toContain("Read only");
+    await expect.poll(() => dim.inputValue()).not.toBe("");
+    expect(await dim.isDisabled()).toBe(true);
+    expect(await panel.getByRole("button", { name: "Save", exact: true }).isDisabled()).toBe(true);
+    expect(await page.evaluate("import('/next/app.js').then(app => app.currentProject().headerContext)")).toMatchObject({ role: "viewer", memberCount: null });
+    expect(editor.opened()).toBe(3);
+    expect(editor.sockets.size).toBe(1);
+    expect(settingsWrites).toBe(0);
     expect(navigations).toBe(0);
     expect(editor.errors).toEqual([]);
     expect(await h.documents.getDocument(h.projectId, h.actors.owner!)).toEqual(before);
@@ -918,6 +1014,8 @@ it.each(["stale version", "wrong actor", "denied access"] as const)(
       });
       expect(refreshes).toBe(1);
       expect(accountRefreshes).toBe(1);
+      expect(await page.locator("[data-topline1] [data-chip]").getAttribute("aria-label")).toBe("Your role: Editor");
+      expect(await page.evaluate("import('/next/app.js').then(app => app.currentProject().headerContext.role)")).toBe("editor");
       expect(editor.tickets()).toBe(1);
       expect(editor.opened()).toBe(1);
       expect(editor.sockets.size).toBe(0);
@@ -930,7 +1028,7 @@ it.each(["stale version", "wrong actor", "denied access"] as const)(
     }
   }, 90_000);
 
-it("cancels a deferred /next/ presence refresh on pagehide and resumes with only the current epoch", async () => {
+it.each(["access", "role CSS"] as const)("cancels a deferred /next/ presence refresh on pagehide and resumes with only the current epoch (%s)", async stage => {
   const h = await accountFixture();
   const browser = await chromium.launch();
   const held = gate();
@@ -948,11 +1046,12 @@ it("cancels a deferred /next/ presence refresh on pagehide and resumes with only
     await page.goto(`${h.origin}/next/?project=${h.projectId}`);
     await page.locator('#next-frame[data-state="ready"]').waitFor();
     await expect.poll(() => serverSockets.size).toBe(1);
-    const path = `**/authoring/projects/${h.projectId}/access`;
+    const path = stage === "access" ? `**/authoring/projects/${h.projectId}/access`
+      : "**/z10-header-authoring-viewer.generated.css";
     let refreshes = 0;
     await page.route(path, async route => {
       if (++refreshes !== 1) { await route.continue(); return; }
-      const response = await route.fetch(); // Capture the superseded version 2 receipt.
+      const response = await route.fetch(); // Hold either version 2 access or its role stylesheet.
       held.release();
       try {
         await released.promise;
@@ -967,9 +1066,10 @@ it("cancels a deferred /next/ presence refresh on pagehide and resumes with only
     expect((await change("viewer")).status).toBe(200);
     const request = await firstRefresh;
     await held.promise;
-    const cancelled = page.waitForEvent("requestfailed", candidate => candidate === request);
+    const cancelled = stage === "access"
+      ? page.waitForEvent("requestfailed", candidate => candidate === request) : undefined;
     await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })));
-    await cancelled;
+    if (cancelled) await cancelled;
     await expect.poll(() => serverSockets.size).toBe(0);
     expect(editor.tickets()).toBe(1);
     expect((await change("editor")).status).toBe(200);
@@ -981,7 +1081,12 @@ it("cancels a deferred /next/ presence refresh on pagehide and resumes with only
     await page.evaluate(async () => {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     });
-    expect(refreshes).toBe(2);
+    expect(refreshes).toBe(stage === "access" ? 2 : 1);
+    await page.setViewportSize({ width: 1024, height: 768 });
+    await expect.poll(() => page.locator("[data-topline1]").getAttribute("data-df-variant")).toBe("1024x768");
+    expect(await page.locator("[data-topline1] [data-chip]").getAttribute("aria-label")).toBe("Your role: Editor");
+    expect(await page.locator("[data-topline1] [data-sync]").textContent()).toBe("Saved");
+    expect(await page.evaluate("import('/next/app.js').then(app => app.currentProject().headerContext.role)")).toBe("editor");
     expect(ticketBodies).toEqual([{ actorId, membershipVersion: 1 }, { actorId, membershipVersion: 3 }]);
     expect(editor.opened()).toBe(2);
     expect(editor.sockets.size).toBe(1);

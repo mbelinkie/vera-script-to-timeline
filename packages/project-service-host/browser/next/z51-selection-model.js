@@ -5,7 +5,6 @@ import { captureSelectedDrop, selectedDropPlacement } from "../visual-selection.
 const types = Object.freeze({
   placeholder: ["onscreen_placeholder", "Placeholder"],
   needfind: ["need_to_find", "Need to Find"],
-  undefined: ["visual_undefined", "Undefined"],
 });
 
 /** Capture only a committed row matching the exact live prose and selection. */

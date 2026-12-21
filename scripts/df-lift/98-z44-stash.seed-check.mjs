@@ -90,11 +90,13 @@ async function assertPopulated(next, saved, viewport) {
     assert.equal(item.kind, entry.kind);
     assert.equal(item.parent, entry.parentRowId ?? "");
     assert.equal(item.level, level);
-    const footage = row.attachedFootage?.clip?.researchClip.video.title;
-    assert.equal(item.label, entry.kind === "clip" ? "Clip: " + row.researchClip.video.title :
+    const title = clip => [clip.payload?.displayName, clip.researchClip?.video?.title, clip.title]
+      .find(value => typeof value === "string" && value.trim()) ?? "Saved clip";
+    const footage = row.attachedFootage?.clip ? title(row.attachedFootage.clip) : null;
+    assert.equal(item.label, entry.kind === "clip" ? "Clip: " + title(row) :
       "Note: " + row.text + (footage ? ". With footage " + footage : ""));
     assert.equal(item.checked, entry.kind === "note" && row.stashChecklist?.completed === true);
-    if (row.attachedFootage?.clip) assert.ok(item.attachment.includes(row.attachedFootage.clip.researchClip.video.title));
+    if (row.attachedFootage?.clip) assert.ok(item.attachment.includes(footage));
     else assert.equal(item.attachment, null);
   }
   const counts = { [document.stashSections[0].id]: 6, [document.stashSections[1].id]: 0 };

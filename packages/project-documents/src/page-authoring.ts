@@ -215,7 +215,20 @@ export function pageRestorationState(document: unknown, id: string): unknown {
     if (occurrence.owners.some(owner => typeof owner.id !== "string")) return null;
     return { location: occurrence.location, owners: occurrence.owners.map(owner => owner.id),
       intent: protectedIntent(occurrence.payload) };
-  } catch { return null; }
+  } catch {
+    // Waiting visuals are valid saved occurrences, but are deliberately not
+    // addressable by Page commands. Prove their stable row/slot identity here
+    // without expanding the command target lookup to parked or copied Pages.
+    try {
+      const matches = (document as ScriptDocumentV2).activeDraft.blocks.flatMap(row => row.type === "narration"
+        ? (row.unattachedVisuals ?? []).filter(item => item.payload.payloadId === copies[0]!.payloadId)
+          .map(item => ({ row, item })) : []);
+      if (matches.length !== 1) return null;
+      const { row, item } = matches[0]!;
+      if (typeof row.id !== "string" || typeof item.slotId !== "string") return null;
+      return { location: "unattached", owners: [row.id, item.slotId], intent: protectedIntent(item.payload) };
+    } catch { return null; }
+  }
 }
 
 type CueOwner = { row: NarrationBlockV2 | VisualOnlyBlockV2; ownerId: string; payload: Visual };
@@ -426,6 +439,16 @@ function verifyRevision(value: unknown, key: ResearchPageKey): PageRevision {
 function checkBasis(head: DocumentView, input: PageBasis) {
   if (head.revision !== input.expectedRevision || head.digest !== input.expectedDigest) throw stale();
 }
+/** Capture returns evidence only; unrelated rows may advance the saved head. */
+function checkCaptureTarget(before: DocumentView, target: Occurrence, after: DocumentView) {
+  if (before.projectId !== after.projectId || before.document.id !== after.document.id ||
+      before.document.projectId !== after.document.projectId) throw stale();
+  const current = pageOccurrence(after.document, target.payload.payloadId);
+  // Owners are the actual saved row/sequence/slot/event objects, not just
+  // their version stamps. Comparing their full structure also detects changes
+  // to timing, payload or additional-visual location without a version bump.
+  if (!isDeepStrictEqual(target.owners, current.owners)) throw stale();
+}
 function checkPin(p: Visual, expected: PinExpectation) {
   const pin = p.pagePin;
   if (!pin || pin.revision !== expected.revision || pin.revisionHash !== expected.revisionHash ||
@@ -535,10 +558,11 @@ export class PageAuthoringService {
     if (!this.port.capture) throw unavailable();
     const head = await this.documents.getEditableResearchChoiceDocument(projectId, principal, input.writeSessionId);
     checkBasis(head, input);
-    const p = pageOccurrence(head.document, input.occurrenceId).payload;
+    const target = pageOccurrence(head.document, input.occurrenceId);
     const result = await this.port.capture(principal, { projectId, kind: "draft_occurrence", resourceId: head.document.id,
-      resourceVersionDigest: head.document.liveContentHash, occurrenceId: p.payloadId }, input.command);
-    checkBasis(await this.documents.getEditableResearchChoiceDocument(projectId, principal, input.writeSessionId), input);
+      resourceVersionDigest: head.document.liveContentHash, occurrenceId: target.payload.payloadId }, input.command);
+    const after = await this.documents.getEditableResearchChoiceDocument(projectId, principal, input.writeSessionId);
+    checkCaptureTarget(head, target, after);
     return result;
   }
   async compare(projectId: string, principal: PrincipalRef, input: PageBasis & { target: ResearchPageKey }) {

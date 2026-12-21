@@ -31,9 +31,11 @@ function loggedMetadata(card) {
     card.loggerName ? "Logged by " + card.loggerName : date ? "Logged" : "", date].filter(Boolean).join(" · ");
 }
 
-function pictureCaption(picture, shared) {
-  if (picture === "available") return shared ? "Picture · same article source" : "Picture";
-  if (picture === "missing") return "No picture available";
+function pictureCaption(picture, shared, template) {
+  if (picture === "available") return shared ? "Picture · same article source" :
+    template === book ? "Picture · book source" : "Picture";
+  if (picture === "missing") return template === interview ?
+    "No picture · placing it adds a Need to Find background" : "No picture available";
   return "Picture unavailable";
 }
 
@@ -47,7 +49,7 @@ export function renderQuoteCard(document, viewport, card, { picture = "unavailab
     "0.0.1.2.0.0:text": citation.before,
     "0.0.1.2.1.0.0:text": citation.italic,
     "0.0.1.2.2.0:text": citation.after,
-    "0.1.0.0:text": pictureCaption(picture, shared),
+    "0.1.0.0:text": pictureCaption(picture, shared, template),
     "0.2.0.0.0:text": loggedMetadata(card),
     "0.2.1.0.0:text": usage,
   };

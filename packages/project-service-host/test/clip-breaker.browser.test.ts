@@ -150,3 +150,40 @@ it("Chromium: approved wall layouts fit both sizes; reduced motion and typed wal
     }
   } finally { await browser.close(); }
 }, 120_000);
+
+// Exercise the same saved-project fixture and capture recipes used by the gate.
+it("Chromium: real saved Clip Breaker fidelity states at both viewports", async () => {
+  const h = await accountFixture();
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const { seedClipBreakerFixtures } = await import("./clip-breaker-fidelity-fixture.js");
+    const { openClipBreakerState } = await import("../../../scripts/clip-breaker-fidelity-state.mjs");
+    const clipBreakerFixtures = await seedClipBreakerFixtures(h.documents, h.actors.owner!);
+    for (const [width, height] of [[1024, 768], [1280, 800]] as const) {
+      for (const state of ["offer", "long", "short", "empty", "ready"]) {
+        const context = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" });
+        try {
+          await context.addCookies([{ name: "qa_account", value: h.cookies.owner!.slice(11),
+            url: h.origin, httpOnly: true, sameSite: "Strict" }]);
+          const page = await context.newPage();
+          const errors: string[] = [];
+          page.on("pageerror", error => errors.push(error.message));
+          const capture = await openClipBreakerState(page, { origin: h.origin, clipBreakerFixtures }, "clip-breaker-" + state);
+          await capture.verify();
+          if (state !== "offer") {
+            const dialog = page.locator("#clip-breaker");
+            expect((await dialog.boundingBox())?.width).toBe(982);
+            await page.keyboard.press("Escape");
+            await expect.poll(() => dialog.isVisible()).toBe(false);
+            await expect(capture.verify()).rejects.toThrow(/wrong mounted wall/);
+          } else {
+            await page.getByRole("button", { name: /Play while you wait/ }).click();
+            await page.locator("#clip-breaker[open]").waitFor({ state: "visible" });
+            await expect(capture.verify()).rejects.toThrow(/offer not mounted/);
+          }
+          expect(errors).toEqual([]);
+        } finally { await context.close(); }
+      }
+    }
+  } finally { await browser.close(); await h.stop(); }
+}, 120_000);
