@@ -66,6 +66,70 @@ describe("bounded sequential S03 comments", () => {
     expect(document).toEqual(createCommentStateV2(document).document);
   });
 
+  it("creates ordinary, citation and production-note comments and refuses replies only on citations", () => {
+    const { document, anchors } = fixture();
+    let state = createCommentStateV2(document);
+    state = apply(state, create(anchors[0]!, 0));
+    state = apply(state, { ...create(anchors[0]!, 1), type: "ordinary" });
+    state = apply(state, { ...create(anchors[1]!, 2), type: "citation" });
+    state = apply(state, { ...create(anchors[2]!, 3), type: "productionNote" });
+    expect(state.threads.map((thread) => thread.type)).toEqual(["ordinary", "ordinary", "citation", "productionNote"]);
+    const reply = (n: number): CommentOperationV2 => ({ id: `reply-${n}`, actorId, kind: "reply", threadId: `thread-${n}`,
+      messageId: `reply-message-${n}`, body: "Reply", mentionActorIds: [] });
+    for (const n of [0, 1, 3]) state = apply(state, reply(n));
+    expect(applyCommentOperationV2(state, state.revision, reply(2)))
+      .toEqual({ ok: false, state, error: "Citation comments do not accept replies." });
+    state = apply(state, { id: "resolve", actorId, kind: "resolve", threadId: "thread-2" });
+    state = apply(state, { id: "reopen", actorId, kind: "reopen", threadId: "thread-2" });
+    expect(applyCommentOperationV2(state, state.revision, reply(2)).ok).toBe(false);
+    expect(state.threads.map((thread) => thread.messages.length)).toEqual([2, 2, 1, 2]);
+    expect(deserializeCommentStateV2(serializeCommentStateV2(state))).toEqual(state);
+  });
+
+  it("refuses unknown types and a type on any operation except create", () => {
+    const { document, anchors } = fixture();
+    const initial = createCommentStateV2(document);
+    for (const type of ["note", "production note", "Citation", "", null, undefined, 1, ["citation"]]) {
+      expect(applyCommentOperationV2(initial, 0, { ...create(anchors[0]!, 0), type } as unknown as CommentOperationV2))
+        .toMatchObject({ ok: false, state: initial });
+    }
+    const state = apply(initial, create(anchors[0]!, 0));
+    const base = { id: "next", actorId, threadId: "thread-0", type: "citation" };
+    for (const op of [
+      { ...base, kind: "reply", messageId: "reply", body: "Reply", mentionActorIds: [] },
+      { ...base, kind: "resolve" },
+      { ...base, kind: "reattach", anchor: anchors[0] },
+    ]) {
+      expect(applyCommentOperationV2(state, 1, op as unknown as CommentOperationV2))
+        .toMatchObject({ ok: false, error: "Unsupported operation fields." });
+    }
+  });
+
+  it("loads comments saved before types existed as ordinary and saves them back byte-identically", () => {
+    const { document, anchors } = fixture();
+    const saved = JSON.stringify({ schemaVersion: "authoring-comments/v1", initialDocument: document, operations: [
+      { id: "create-0", actorId, kind: "create", threadId: "thread-0", messageId: "message-0", body: "Old comment",
+        mentionActorIds: [], anchor: anchors[0] },
+      { id: "reply-0", actorId, kind: "reply", threadId: "thread-0", messageId: "reply-0", body: "Old reply", mentionActorIds: [] },
+    ] });
+    const state = deserializeCommentStateV2(saved);
+    expect(state.threads).toMatchObject([{ id: "thread-0", type: "ordinary", messages: [{}, {}] }]);
+    expect(serializeCommentStateV2(state)).toBe(saved);
+  });
+
+  it.each(["citation", "productionNote"] as const)("stales and reattaches a %s without changing its type", (type) => {
+    const { document, first, second, anchors } = fixture();
+    let state = apply(createCommentStateV2(document), { ...create(anchors[0]!, 0), type });
+    const stashed = applyRowEditV2(document, 0, { kind: "stash_rows", rowIds: [first.id], bundleId: id(500) });
+    expect(stashed.ok).toBe(true);
+    state = apply(state, { id: "stash", actorId, kind: "replace_document", document: stashed.document });
+    expect(state.threads[0]).toMatchObject({ type, attachment: { status: "stale" } });
+    state = apply(state, { id: "reattach", actorId, kind: "reattach", threadId: "thread-0", anchor: {
+      kind: "text", blockId: second.id, startTokenId: id(201), endTokenId: id(202) } });
+    expect(state.threads[0]).toMatchObject({ type, attachment: { status: "attached", quotedText: "other row" } });
+    expect(deserializeCommentStateV2(serializeCommentStateV2(state))).toEqual(state);
+  });
+
   it("round-trips live selection evidence without using a saved snapshot to infer CRDT identity", () => {
     const { document, first, anchors } = fixture();
     const anchor = anchors[0]!;
