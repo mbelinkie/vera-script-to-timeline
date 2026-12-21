@@ -14,6 +14,7 @@ import pytest
 from issue177_package_fixture import make_package_case
 from vera_timeline_agent import three_way_compare_cli as cli
 from vera_timeline_agent.build_compiler_bridge import BridgeOutput
+from vera_timeline_agent.readback_timeline_cli import _load_readback_package
 from vera_timeline_agent.row_timeline_map import make_row_timeline_map
 from vera_timeline_agent.v2_package import _compiler_hash
 from vera_timeline_agent.workflow_v2 import load_verified_package_v2
@@ -166,7 +167,12 @@ def test_attested_synthetic_build_compares_without_resolve(
     case: dict[str, Any],
 ) -> None:
     first = _run(case)
-    assert first["inboundReview"] == {"cards": [], "offline": [], "canReconcile": False}
+    assert first["inboundReview"] == {
+        "cards": [],
+        "offline": [],
+        "cannotTell": [],
+        "canReconcile": False,
+    }
     outbound = first["outboundReviewInput"]
     assert outbound["resolveChangedRows"] == []
     assert outbound["offlineSourceIds"] == ["missing-source"]
@@ -188,6 +194,38 @@ def test_build_into_an_existing_project_can_be_compared(case: dict[str, Any]) ->
     result = _run(case)
 
     assert {row["state"] for row in result["rows"]} == {"unchanged"}
+
+
+def test_missing_package_media_can_be_compared(
+    case: dict[str, Any], tmp_path: Path
+) -> None:
+    package = _load_readback_package(case["output"])
+    source = package.root / package.view["sources"][0]["path"]
+    otio = next(package.root.glob("Builds/*/timeline.otio"))
+    extra = source.parent / "extra.mov"
+    away = source.rename(tmp_path / "media")
+    try:
+        assert {row["state"] for row in _run(case)["rows"]} == {"unchanged"}
+        with pytest.raises(ValueError, match="inventory changed"):
+            _load_readback_package(case["output"])  # every other caller
+
+        source.write_bytes(away.read_bytes() + b"changed")
+        with pytest.raises(ValueError, match="inventory changed"):
+            _run(case)
+        source.unlink()
+        extra.write_bytes(b"extra")
+        with pytest.raises(ValueError, match="inventory changed"):
+            _run(case)
+        extra.unlink()
+        otio.rename(tmp_path / "otio")
+        with pytest.raises(ValueError, match="inventory changed"):
+            _run(case)
+    finally:
+        # The verified package is shared by this module.
+        extra.unlink(missing_ok=True)
+        away.replace(source)
+        if (tmp_path / "otio").exists():
+            (tmp_path / "otio").rename(otio)
 
 
 @pytest.mark.slow

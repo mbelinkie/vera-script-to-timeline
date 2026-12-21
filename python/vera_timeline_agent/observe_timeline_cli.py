@@ -13,6 +13,7 @@ from .build_jobs import NeedsAction
 from .build_timeline_once import _external_resolve, exclusive_resolve_build
 from .readback_timeline_cli import _load_readback_package, _read_saved_row_map
 from .row_timeline_map import (
+    LATER_FRAMING,
     SCHEMA_VERSION_V2,
     observe_item_details,
     validate_saved_row_map,
@@ -102,6 +103,16 @@ def _read_items(
     return current
 
 
+def _source_length(item: Mapping[str, Any]) -> int:
+    """Source frames used, for either end that Resolve 21.2 reports.
+
+    The end is the frame after the last one used, except on a clip that reaches
+    the end of its media. There it is the last frame itself.
+    """
+    length: int = item["sourceEndFrame"] - item["sourceStartFrame"]
+    return length + 1 if length == item["durationFrames"] - 1 else length
+
+
 def _item_change(
     before: Mapping[str, Any], after: Mapping[str, Any] | None
 ) -> dict[str, Any]:
@@ -119,7 +130,7 @@ def _item_change(
         result["offline"] = True
     old, new = before.get("framing", {}), after.get("framing", {})
     common = old.keys() & new.keys()
-    if old.keys() != new.keys():
+    if (old.keys() ^ new.keys()) - (LATER_FRAMING - old.keys() if old else set()):
         unknown.append("framing")
     if any(old[key] != new[key] for key in common):
         changes["framing"] = {
@@ -132,8 +143,7 @@ def _item_change(
         and "mediaId" not in changes
         and not any(key in unknown for key in _SOURCE_RANGE)
         and after["durationFrames"] - before["durationFrames"]
-        == (after["sourceEndFrame"] - after["sourceStartFrame"])
-        - (before["sourceEndFrame"] - before["sourceStartFrame"])
+        == _source_length(after) - _source_length(before)
     ):
         statuses.append("trimmed")
     if (
@@ -153,6 +163,8 @@ def _item_change(
         )
     ):
         statuses.append("moved")
+    if "framing" in changes:
+        statuses.append("reframed")
     if unknown or (
         changes
         and (
@@ -219,7 +231,7 @@ def observe_output(
     root = _regular_absolute(output.absolute(), "build output", directory=True)
     if read_record(root) is not None:
         # An in-place update folder (#104) composes its baseline.
-        baseline = load_baseline(root)
+        baseline = load_baseline(root, allow_missing_media=True)
         with exclusive_resolve_build():
             return observe_current(
                 resolve_factory()
@@ -237,7 +249,7 @@ def observe_output(
         )
     if saved.get("schemaVersion") != SCHEMA_VERSION_V2:
         raise ValueError("unrecognized Resolve baseline format")
-    package = _load_readback_package(root)
+    package = _load_readback_package(root, allow_missing_media=True)
     validate_saved_row_map(package.manifest, package.view, saved)
     if saved["timelineName"] != package.attestation["timelineName"]:
         raise ValueError("baseline timeline name differs from the verified build")
