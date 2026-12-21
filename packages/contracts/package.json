@@ -41,7 +41,8 @@
     "./page-revision": "./src/page-revision.ts",
     "./transition-menu-v2": "./src/transition-menu-v2.ts",
     "./highlight-appearance": "./src/highlight-appearance.ts",
-    "./youtube-presentation-evaluator": "./src/youtube-presentation-evaluator.ts"
+    "./youtube-presentation-evaluator": "./src/youtube-presentation-evaluator.ts",
+    "./pdf-spotlight-raster-planner": "./src/pdf-spotlight-raster-planner.ts"
   },
   "scripts": {
     "lint": "eslint src test --max-warnings=0",

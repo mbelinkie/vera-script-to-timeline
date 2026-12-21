@@ -1,3 +1,4 @@
+/* global URL, URLSearchParams, Response */
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
@@ -305,6 +306,25 @@ test("Z43 fixture variants intercept only exact authorized seed reads and both q
     assert.equal(responses[0].status, status);
   }
   assert.throws(() => fixtureRoutes(origin, t, r, "fabricated"), /Unknown Z43 fixture/);
+});
+
+test("Z43 noClips answers only the exact enrolled clip route and leaves all quote reads intact", async () => {
+  const origin = "https://vera.test", base = "/authoring/research/" + t + "/projects/" + r;
+  const routes = fixtureRoutes(origin, t.toUpperCase(), r.toUpperCase(), "noClips");
+  assert.equal(routes.length, 1);
+  const [[match, handler]] = routes;
+  assert.equal(match(new URL(base + "/clips", origin)), true);
+  for (const url of [
+    origin + base + "/clips?offset=0", origin + base + "/clips/extra", origin + base + "/quotes",
+    origin + base + "/quotes?offset=0", origin + base + "/quotes?offset=50",
+    origin + base + "/quotes/" + q + "/thumbnail?version=1",
+    origin + base.replace(t, s) + "/clips", origin + base.replace(r, s) + "/clips",
+    "https://other.test" + base + "/clips",
+  ]) assert.equal(match(new URL(url)), false, url);
+  let response;
+  await handler({ fulfill: async reply => { response = reply; } });
+  assert.equal(response.status, 200);
+  assert.deepEqual(JSON.parse(response.body), { clips: [] });
 });
 
 test("measurement setup installs isolated routes and restores the default on capture or setup failure", async () => {

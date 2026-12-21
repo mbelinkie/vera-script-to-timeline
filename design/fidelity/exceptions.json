@@ -2,6 +2,70 @@
   "schemaVersion": 1,
   "exceptions": [
     {
+      "id": "z30-oc-wide-action-name-1280x800",
+      "region": "s03.dfz-z30-oc-wide.default",
+      "viewport": "1280x800",
+      "difference": "One structure difference, zero changed pixels: r36 \"Visual actions: Trim, Change type, Stash, Comment, Delete\"; app \"Visual actions: Change type, Comment, Delete\".",
+      "reason": "DF-81 #1173: the mounted On Camera menu has Change type, Comment and Delete, not Trim or Stash. Producer approved only this measured name property in the locked Wide/Tight regions at both sizes; runtime name remains explicitly tested. PR #1793, region owner #1591.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-7914000912"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:2 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z30-oc-wide-action-name-1024x768",
+      "region": "s03.dfz-z30-oc-wide.default",
+      "viewport": "1024x768",
+      "difference": "One structure difference, zero changed pixels: r36 \"Visual actions: Trim, Change type, Stash, Comment, Delete\"; app \"Visual actions: Change type, Comment, Delete\".",
+      "reason": "DF-81 #1173: the mounted On Camera menu has Change type, Comment and Delete, not Trim or Stash. Producer approved only this measured name property in the locked Wide/Tight regions at both sizes; runtime name remains explicitly tested. PR #1793, region owner #1591.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-7914000912"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:2 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z30-oc-tight-action-name-1280x800",
+      "region": "s03.dfz-z30-oc-tight.default",
+      "viewport": "1280x800",
+      "difference": "One structure difference, zero changed pixels: r36 \"Visual actions: Trim, Change type, Stash, Comment, Delete\"; app \"Visual actions: Change type, Comment, Delete\".",
+      "reason": "DF-81 #1173: the mounted On Camera menu has Change type, Comment and Delete, not Trim or Stash. Producer approved only this measured name property in the locked Wide/Tight regions at both sizes; runtime name remains explicitly tested. PR #1793, region owner #1591.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-7914000912"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:2 aria.aria-label"
+        ]
+      }
+    },
+    {
+      "id": "z30-oc-tight-action-name-1024x768",
+      "region": "s03.dfz-z30-oc-tight.default",
+      "viewport": "1024x768",
+      "difference": "One structure difference, zero changed pixels: r36 \"Visual actions: Trim, Change type, Stash, Comment, Delete\"; app \"Visual actions: Change type, Comment, Delete\".",
+      "reason": "DF-81 #1173: the mounted On Camera menu has Change type, Comment and Delete, not Trim or Stash. Producer approved only this measured name property in the locked Wide/Tight regions at both sizes; runtime name remains explicitly tested. PR #1793, region owner #1591.",
+      "approval": {
+        "by": "Producer",
+        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1591#issuecomment-7914000912"
+      },
+      "structure": {
+        "ignoreProperties": [
+          "div>div:0>button:2 aria.aria-label"
+        ]
+      }
+    },
+    {
       "id": "z30-wide-card-subpixel-1280",
       "region": "s03.dfz-z30-oc-wide.default",
       "viewport": "1280x800",
@@ -220,27 +284,6 @@
         "ignoreProperties": [
           "div>div:1>span:0 box.x",
           "div>div:1>span:0 box.y"
-        ]
-      }
-    },
-    {
-      "id": "z35-subpixel-row-1024",
-      "region": "s03.dfz-z35-return.default",
-      "viewport": "1024x768",
-      "difference": "Edge and glyph antialiasing across the chip, 1937 px, with every visible element box matching r36: the chip sits at page y 927.37 in r36 and on a different fraction in the app.",
-      "reason": "The chip's fractional position comes from the footage card and rows above it (other regions). PR #1379, named exception z35-subpixel-row. At 1280x800 the chip is 0 px, so no mask there.",
-      "approval": {
-        "by": "Producer",
-        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1150#issuecomment-7573108071"
-      },
-      "pixels": {
-        "rectangles": [
-          {
-            "x": 0,
-            "y": 9,
-            "width": 226,
-            "height": 53
-          }
         ]
       }
     },
@@ -1017,117 +1060,6 @@
         "ignoreProperties": [
           "div aria.aria-label",
           "div>div:1>span:0 aria.aria-label"
-        ]
-      }
-    },
-    {
-      "id": "z31-k1-page-phase-text-1280x800",
-      "region": "s03.dfz-z31-k1.default",
-      "viewport": "1280x800",
-      "difference": "748 differing pixels in one text band; exact one-pixel vertical shift gives zero differences in Linux CI run 49732931329.",
-      "reason": "#1662 authorizes named page-phase text-band exceptions; #1576 owns the gate fix. No corner, edge, duration or structure waiver.",
-      "approval": {
-        "by": "Producer",
-        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7725850848"
-      },
-      "pixels": {
-        "rectangles": [
-          {
-            "x": 129,
-            "y": 203,
-            "width": 140,
-            "height": 13
-          }
-        ]
-      }
-    },
-    {
-      "id": "z31-k1-page-phase-text-1024x768",
-      "region": "s03.dfz-z31-k1.default",
-      "viewport": "1024x768",
-      "difference": "Eight measured text bands in Linux CI run 49732931329; each independently matches exactly after a one-pixel vertical shift.",
-      "reason": "#1662 authorizes named page-phase text-band exceptions; #1576 owns the gate fix. No corner, edge, duration or structure waiver.",
-      "approval": {
-        "by": "Producer",
-        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7725850848"
-      },
-      "pixels": {
-        "rectangles": [
-          {
-            "x": 12,
-            "y": 72,
-            "width": 181,
-            "height": 16
-          },
-          {
-            "x": 11,
-            "y": 95,
-            "width": 170,
-            "height": 15
-          },
-          {
-            "x": 12,
-            "y": 118,
-            "width": 180,
-            "height": 16
-          },
-          {
-            "x": 12,
-            "y": 141,
-            "width": 178,
-            "height": 16
-          },
-          {
-            "x": 12,
-            "y": 188,
-            "width": 187,
-            "height": 13
-          },
-          {
-            "x": 11,
-            "y": 211,
-            "width": 154,
-            "height": 13
-          },
-          {
-            "x": 11,
-            "y": 234,
-            "width": 155,
-            "height": 15
-          },
-          {
-            "x": 12,
-            "y": 257,
-            "width": 169,
-            "height": 16
-          }
-        ]
-      }
-    },
-    {
-      "id": "z31-k2-page-phase-text-1024x768",
-      "region": "s03.dfz-z31-k2.default",
-      "viewport": "1024x768",
-      "difference": "Two measured text bands in Linux CI run 49732931329; each independently matches exactly after a one-pixel vertical shift.",
-      "reason": "#1662 authorizes named page-phase text-band exceptions; #1576 owns the gate fix. No corner, edge, duration or structure waiver.",
-      "approval": {
-        "by": "Producer",
-        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1146#issuecomment-7725850848"
-      },
-      "pixels": {
-        "rectangles": [
-          {
-            "x": 11,
-            "y": 95,
-            "width": 182,
-            "height": 13
-          },
-          {
-            "x": 12,
-            "y": 211,
-            "width": 143,
-            "height": 16
-          }
         ]
       }
     },

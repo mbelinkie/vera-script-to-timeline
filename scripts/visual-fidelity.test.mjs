@@ -234,7 +234,105 @@ test("the committed references, region map and exception list are valid and ever
   assert.ok(regions.regions.length > 0);
   const result = await verifyReferences(references);
   assert.deepEqual(result.problems, []);
-  for (const id of ["s03-r36", "s03-r30", "s03-r29", "table-card", "clip-breaker"]) assert.ok(result.checked.includes(id), id);
+  for (const id of ["s03-r36", "s03-r30", "s03-r29", "table-card", "clip-breaker", "table-card-r3", "clip-breaker-r2"]) assert.ok(result.checked.includes(id), id);
+});
+
+// #1830: retain the historical 1280 references separately from the approved
+// two-size revisions. Only the primary app frame, never the review copy, counts.
+test("approved #1108 revisions register every state and preserve legacy overviews", async () => {
+  const { references, states: book, regions } = await loadFidelityInputs();
+  const viewports = ["1280x800", "1024x768"];
+  const families = [
+    {
+      legacy: "clip-breaker", revision: "r2", folder: "clipbreaker-1024-r2",
+      entry: "TL1108 Clip Breaker 1024 r2.dc.html",
+      hash: "f24d6acbd03e182d19889f994df98a0fee4e81896b63756e46964ebce6ebe496",
+      frame: '[data-cb-frame="main"] [data-cb-app="1"]',
+      screens: { main: "main", "play-long-script": "play-long", "play-short-script": "play-short",
+        "play-empty-script": "play-empty", "timeline-ready": "timeline-ready" },
+    },
+    {
+      legacy: "table-card", revision: "r3", folder: "table-1024-r3",
+      entry: "TL1108 Table 1024 r3.dc.html",
+      hash: "1c7ef51fd57605f18a775e29d072c82acf1ec8e9829c57ab8bd3656ec4db7f89",
+      frame: '[data-tl1108-frame="main"] [data-tl1108-app="1"] > div',
+      screens: { main: "main", paste: "paste", saved: "saved", edit: "edit", groups: "groups",
+        refuse: "refuse", expanded: "expanded", pick: "pick", unticked: "unticked" },
+    },
+  ];
+  for (const family of families) {
+    const { legacy, revision, folder, entry, hash, frame, screens } = family;
+    const id = legacy + "-" + revision;
+    const design = references.designs.find((d) => d.id === id);
+    assert.ok(design, id + " is registered");
+    assert.equal(design.role, "feature");
+    assert.deepEqual(design.carries, []);
+    assert.deepEqual(design.viewports, viewports);
+    assert.equal(design.accepted.by, "Producer");
+    assert.equal(design.accepted.on, "2026-12-09");
+    assert.equal(design.accepted.link, "https://github.com/mbelinkie/vera-script-to-timeline/issues/1108");
+    assert.deepEqual(design.entries, { default: entry });
+    assert.equal(design.source.kind, "repo-files");
+    assert.equal(design.source.root, "docs/prototypes/issue-1108/" + folder + "/export");
+    assert.equal(design.source.files[entry].sha256, hash);
+    const source = await readFile(path.join(REPOSITORY_ROOT, design.source.root, "../SOURCE.md"), "utf8");
+    const approved = Object.fromEntries([...source.matchAll(/^([a-f0-9]{64}) {2}(.+)$/gm)].map((m) => [m[2], m[1]]));
+    assert.ok(Object.keys(approved).length > 10);
+    assert.deepEqual(Object.fromEntries(Object.entries(design.source.files).map(([name, lock]) => [name, lock.sha256])), approved);
+    const oldDesign = references.designs.find((d) => d.id === legacy);
+    assert.deepEqual(oldDesign.viewports, ["1280x800"]);
+    assert.deepEqual(book.states.filter((s) => s.design === id).map((s) => s.id).sort(),
+      Object.keys(screens).map((name) => legacy + "." + revision + "." + name).sort());
+    for (const [name, screen] of Object.entries(screens)) {
+      const oldId = legacy + "." + name;
+      const old = book.states.find((s) => s.id === oldId);
+      assert.equal(old.design, legacy);
+      assert.equal(old.governing, legacy);
+      assert.equal(old.frame, null);
+      assert.deepEqual(old.viewports, ["1280x800"]);
+      const oldOverview = regions.regions.find((r) => r.id === oldId);
+      assert.equal(oldOverview.kind, "overview");
+      assert.equal(oldOverview.status, "pending");
+      assert.equal(oldOverview.app, null);
+      assert.deepEqual(oldOverview.viewports, ["1280x800"]);
+      const stateId = legacy + "." + revision + "." + name;
+      const state = book.states.find((s) => s.id === stateId);
+      assert.equal(state.entry, "default");
+      assert.equal(state.governing, id);
+      assert.equal(state.frame, frame);
+      assert.equal(state.query, "?screen=" + screen + "&viewport=1024");
+      assert.deepEqual(state.viewports, viewports);
+      assert.deepEqual(state.viewportSetup, {
+        "1280x800": [{ action: "click", target: { role: "button", name: "1280 × 800" } }],
+      });
+      assert.deepEqual(state.setup, []);
+      const overview = regions.regions.find((r) => r.id === stateId);
+      assert.equal(overview.kind, "overview");
+      assert.equal(overview.status, "pending");
+      assert.equal(overview.authority, id);
+      assert.equal(overview.state, stateId);
+      assert.deepEqual(overview.reference, { design: id, entry: "default" });
+      assert.deepEqual(overview.viewports, viewports);
+      assert.equal(overview.design.selector, null);
+      assert.equal(overview.app, null);
+      const map = (change) => ({ schemaVersion: 1, regions: [{ ...overview, ...change }] });
+      assert.throws(() => validateRegionMap(map({ authority: "s03-r36" }), references, book), /scope of authority/);
+      assert.throws(() => validateRegionMap(map({ state: oldId }), references, book), /renders/);
+      assert.throws(() => validateRegionMap(map({ status: "locked" }), references, book), /never be locked/);
+    }
+  }
+});
+
+test("page-Y alignment is opt-in and requires paired selectors", async () => {
+  const inputs = await loadFidelityInputs();
+  const optedIn = inputs.regions.regions.filter((region) => region.alignPageY === true).map((region) => region.id).sort();
+  assert.deepEqual(optedIn, ["s03.dfz-z31-k1.default", "s03.dfz-z31-k2.default", "s03.dfz-z35-return.default"]);
+  const invalid = JSON.parse(JSON.stringify(inputs.regions));
+  invalid.regions.find((region) => region.id === optedIn[0]).app.selector = undefined;
+  assert.throws(() => validateRegionMap(invalid, inputs.references, inputs.states), /alignPageY needs design and app selectors/);
+  const invalidValue = JSON.parse(JSON.stringify(inputs.regions));
+  invalidValue.regions.find((region) => region.id === optedIn[0]).alignPageY = "true";
+  assert.throws(() => validateRegionMap(invalidValue, inputs.references, inputs.states), /alignPageY must be a boolean/);
 });
 
 test("the hash check fails on a tampered design file", async (t) => {
