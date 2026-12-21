@@ -161,7 +161,7 @@ export async function assertContentStress({ next, page, origin, projectId, saved
           // A displaced control must be rejected by the SAME geometry assertion.
           const handle = rows.first().locator("[data-ohandle]");
           const prior = await handle.evaluate(node => {
-            const old = node.getAttribute("style");
+            const old = { value: node.style.getPropertyValue("transform"), priority: node.style.getPropertyPriority("transform"), hadStyle: node.hasAttribute("style") };
             node.style.setProperty("transform", "translateX(2000px)", "important");
             return old;
           });
@@ -171,8 +171,8 @@ export async function assertContentStress({ next, page, origin, projectId, saved
           } finally {
             await handle.evaluate((node, value) => {
               node.style.removeProperty("transform");
-              if (value === null) node.removeAttribute("style");
-              else if (value !== node.getAttribute("style")) throw Error("unexpected style after mutation restoration");
+              if (value.value) node.style.setProperty("transform", value.value, value.priority);
+              if (!value.hadStyle && !node.style.length) node.removeAttribute("style");
             }, prior);
           }
           assert.deepEqual(geometryFailures(await snapshot(trial, sorting)), []);
