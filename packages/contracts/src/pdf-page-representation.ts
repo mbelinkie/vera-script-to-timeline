@@ -99,7 +99,7 @@ function close(a: number, b: number): boolean {
   return Number.isFinite(a) && Math.abs(a - b) <= 1e-7;
 }
 function canonical(value: unknown): string {
-  if (value === null || typeof value !== "object") return JSON.stringify(value) as string;
+  if (value === null || typeof value !== "object") return JSON.stringify(value);
   const object = value as Record<string, unknown>;
   return "{" + Object.keys(object).sort().map(key =>
     JSON.stringify(key) + ":" + canonical(object[key])).join(",") + "}";

@@ -80,7 +80,7 @@ export async function captureQualifiedPdfObservation(
   let style: Awaited<ReturnType<Page["addStyleTag"]>> | undefined;
   let printed: Buffer | undefined;
   let before: Layout;
-  let printMilliseconds = 0;
+  let printMilliseconds: number;
   try {
     before = await layout(page, selectors);
     if (before.scrollX !== 0 || before.scrollY !== 0 ||

@@ -49,7 +49,8 @@ describe("immutable PDF representation", () => {
     }
     expect(() => verifyPdfPagePin(m, p, Buffer.from(bytes).fill(0))).toThrow();
     expect(() => verifyPdfPagePin(m, p, bytes.subarray(1))).toThrow();
-    const { pdf: _pdf, ...base } = m;
+    const { pdf, ...base } = m;
+    void pdf;
     const fallback = { ...base, outcome: "raster_only", reason: "scope_unproven" };
     expect(wire(fallback)).toBe(true);
     expect(readPdfPageManifest(fallback)).toEqual(fallback);
