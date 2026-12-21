@@ -124,6 +124,8 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           chromium: "true"
+      - name: Install Poppler for synthetic PDF qualification tests
+        run: sudo apt-get install --yes -q --no-install-recommends -o Acquire::Retries=3 poppler-utils
       - name: Contracts, TypeScript lint, types and tests
         run: |
           export VITEST_MAX_WORKERS=1
