@@ -46,6 +46,9 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             await page.locator('#next-frame[data-state="ready"]').waitFor();
             expect(await page.locator("[data-chip]").innerText()).toBe(label);
             expect(await page.locator("[data-prose][contenteditable]").count()).toBe(0);
+            const note = page.locator("#next-side-panel > :first-child[data-r32ro-note]");
+            expect(await page.locator("[data-r32ro-note]").count()).toBe(readOnly ? 1 : 0);
+            if (readOnly) expect(await note.innerText()).toContain("You can browse, preview and comment.");
             if (readOnly) {
               expect(await page.locator("[data-undo],[data-otosort],[data-cmt-stash]").count()).toBe(0);
               expect(await page.locator("[data-stash-btn]").getAttribute("data-z11-unwired")).not.toBeNull();
@@ -63,10 +66,17 @@ it("DF-60 mounts all four roles and keeps the read-only History and comments usa
             await history.locator("[data-r32hist-close]").click();
             await page.goto(address + "&panel=comments");
             await page.locator('#next-frame[data-state="ready"]').waitFor();
+            expect(await note.count()).toBe(readOnly ? 1 : 0);
             await page.locator(`[data-cmt-item="${threadId}"]`).click();
+            expect(await note.count()).toBe(readOnly ? 1 : 0);
             expect(await page.locator("[data-cmt-msgs]").innerText()).toContain("Review note");
             expect(await page.locator("[data-cmt-resolve]").getAttribute("aria-disabled")).toBe(readOnly ? "true" : "false");
           }
+          await page.setViewportSize({ width: 1280, height: 800 });
+          await page.locator('[data-chip]').waitFor();
+          expect(await page.locator('#next-side-panel > :first-child[data-r32ro-note][data-df-variant="1280x800"]').count())
+            .toBe(readOnly ? 1 : 0);
+          expect(await page.locator("[data-r32ro-note]").count()).toBe(readOnly ? 1 : 0);
           expect(unexpected).toEqual([]);
         } finally { await page.context().close(); }
       }
