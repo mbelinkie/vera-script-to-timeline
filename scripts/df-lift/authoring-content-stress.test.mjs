@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { geometryFailures, stressDocument, stressSizes } from "./authoring-content-stress.mjs";
 
 const box = (left, top, right, bottom) => ({ left, top, right, bottom });
-const baseline = () => ({ panel: box(0, 0, 300, 200), items: [
+const baseline = () => ({ viewport: box(0, 0, 300, 200), frame: box(0, 0, 300, 200),
+  scrollport: box(0, 0, 300, 200), panel: box(0, 0, 300, 200), items: [
   { name: "offscreen row", box: box(10, 300, 290, 350), controls: [
     { name: "select", box: box(10, 305, 30, 325) },
     { name: "move", box: box(40, 305, 60, 325) },
@@ -31,6 +32,22 @@ test("geometry rejects owner overflow, overlap and missing controls", () => {
   missing.items[0].controls = [];
   assert.match(geometryFailures(missing).join(), /missing controls/);
   assert.deepEqual(geometryFailures({ panel: box(0, 0, 0, 0), items: [] }), ["panel has no geometry"]);
+});
+
+test("geometry rejects a wholly displaced panel even when its controls fit", () => {
+  const viewport = box(0, 0, 1152, 784);
+  const displaced = { viewport, frame: viewport, scrollport: box(954, 100, 1265, 750),
+    panel: box(954, 100, 1265, 750), items: [
+      { name: "card", box: box(960, 120, 1255, 200), controls: [
+        { name: "action", box: box(1195, 130, 1240, 160) },
+      ] },
+    ] };
+  assert.match(geometryFailures(displaced).join(), /panel outside viewport/);
+  const tall = { ...baseline(), viewport, frame: viewport, scrollport: box(0, 0, 300, 200) };
+  tall.panel = box(0, -100, 300, 900);
+  assert.deepEqual(geometryFailures(tall), []);
+  assert.match(geometryFailures({ ...tall, frame: box(0, 0, 1280, 800) }).join(), /frame outside viewport/);
+  assert.match(geometryFailures({ ...tall, scrollport: box(0, 0, 300, 800) }).join(), /scrollport outside viewport/);
 });
 
 test("synthetic dense/short/empty documents have fresh IDs and accurate token offsets", () => {

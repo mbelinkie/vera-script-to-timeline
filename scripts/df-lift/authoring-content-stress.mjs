@@ -36,12 +36,21 @@ export function stressDocument(projectId, count, id = randomUUID) {
 
 // A scrolling row/card can legitimately be outside the visible Y range.
 // Its controls must still fit within the owner and the panel horizontally.
-export function geometryFailures({ panel, items }, epsilon = 1.5) {
+export function geometryFailures({ viewport, frame, scrollport, panel, items }, epsilon = 1.5) {
   const failures = [];
   const nonzero = box => box && box.right > box.left && box.bottom > box.top;
   const insideX = (a, b) => a.left >= b.left - epsilon && a.right <= b.right + epsilon;
   const insideY = (a, b) => a.top >= b.top - epsilon && a.bottom <= b.bottom + epsilon;
   if (!nonzero(panel)) return ["panel has no geometry"];
+  if (!nonzero(viewport)) return ["viewport has no geometry"];
+  if (!nonzero(frame) || !insideX(frame, viewport) || !insideY(frame, viewport)) failures.push("frame outside viewport");
+  if (!nonzero(scrollport) || !insideX(scrollport, viewport) || !insideY(scrollport, viewport)) failures.push("scrollport outside viewport");
+  if (nonzero(frame) && nonzero(scrollport) && (!insideX(scrollport, frame) || !insideY(scrollport, frame))) failures.push("scrollport outside frame");
+  // The document/card stack may extend vertically inside its scrollport, but
+  // horizontal displacement is never permitted, including for empty panels.
+  if (!insideX(panel, viewport)) failures.push("panel outside viewport");
+  if (nonzero(frame) && !insideX(panel, frame)) failures.push("panel outside frame");
+  if (nonzero(scrollport) && !insideX(panel, scrollport)) failures.push("panel outside scrollport");
   for (const { name, box, controls } of items) {
     if (!nonzero(box) || !insideX(box, panel)) failures.push(name + ": owner outside panel");
     if (!controls.length) failures.push(name + ": missing controls");
@@ -62,18 +71,22 @@ export function geometryFailures({ panel, items }, epsilon = 1.5) {
   return failures;
 }
 
-const sorting = { panel: "#next-sort-body", items: "[data-ohead], [data-orow]",
+const scriptPanel = { panel: "#next-narration", scrollport: "#next-page-scroller" };
+const sorting = { panel: "#next-sort-body", scrollport: "#next-page-scroller", items: "[data-ohead], [data-orow]",
   controls: "[data-osechandle], [data-ocollapse], [data-ogutter], [data-ohandle]" };
-const library = { panel: "#next-side-panel [data-fpanel]", items: "[data-z41-card]",
+const library = { panel: "#next-side-panel [data-fpanel]", scrollport: "#next-side-panel", items: "[data-z41-card]",
   controls: "[data-ftitle], [data-flabadd], [data-flabrm], [data-flabfilter]" };
 
 async function snapshot(page, config) {
-  return page.locator(config.panel).evaluate((panel, { items, controls }) => {
+  return page.locator(config.panel).evaluate((panel, { scrollport, items, controls }) => {
     const box = node => {
+      if (!node) return null;
       const { left, right, top, bottom } = node.getBoundingClientRect();
       return { left, right, top, bottom };
     };
-    return { panel: box(panel), items: [...panel.querySelectorAll(items)].map((node, i) => ({
+    return { viewport: { left: 0, top: 0, right: globalThis.innerWidth, bottom: globalThis.innerHeight },
+      frame: box(document.getElementById("next-frame")), scrollport: box(document.querySelector(scrollport)),
+      panel: box(panel), items: (items ? [...panel.querySelectorAll(items)] : []).map((node, i) => ({
       name: "item " + i, box: box(node),
       controls: [...node.querySelectorAll(controls)].map((control, j) => ({
         name: control.getAttribute("aria-label") || "control " + j, box: box(control),
@@ -138,11 +151,14 @@ export async function assertContentStress({ next, page, origin, projectId, saved
           const script = trial.locator("#next-doc-body");
           const observed = await script.evaluate(node => ({
             zoom: Number(getComputedStyle(node).zoom), width: node.clientWidth, scrollWidth: node.scrollWidth,
+            left: node.getBoundingClientRect().left, right: node.getBoundingClientRect().right,
           }));
-          const errors = [];
+          const measured = await snapshot(trial, scriptPanel);
+          const errors = geometryFailures(measured);
           if (Math.abs(observed.zoom - (zoom === "small" ? 0.8 : 1)) > 0.01) errors.push("wrong supported script zoom");
           if (observed.scrollWidth > observed.width + 2) errors.push("script content overflows horizontally");
-          await capture("script-" + state + "-" + zoom, size, observed, "document content fits at requested zoom", errors);
+          if (observed.left < measured.panel.left - 1.5 || observed.right > measured.panel.right + 1.5) errors.push("script content outside page horizontally");
+          await capture("script-" + state + "-" + zoom, size, { ...observed, ...measured }, "document content fits at requested zoom within viewport and frame", errors);
         }
         if (!count) continue; // no invented empty Sorting entry; existing empty seed checks remain.
         await trial.goto(url + "&z56-state=sorting");
@@ -154,30 +170,38 @@ export async function assertContentStress({ next, page, origin, projectId, saved
         const errors = geometryFailures(measured);
         const last = rows.last().locator("[data-ohandle]");
         await capture("sorting-" + state, size, { rows: count, ...measured },
-          "section and row controls remain contained and separate", errors);
+          "frame, scrolling panel and row controls remain contained and separate", errors);
         if (errors.length === 0) await hitAfterScroll(last);
-        if (state === "dense" && size.width === 1152 && errors.length === 0) {
+        if (state === "dense" && [1280, 1152].includes(size.width) && errors.length === 0) {
           // Mutate only this private page using CSSOM (no inline stylesheet/CSP bypass).
           // A displaced control must be rejected by the SAME geometry assertion.
           const handle = rows.first().locator("[data-ohandle]");
-          const prior = await handle.evaluate(node => {
-            const old = { value: node.style.getPropertyValue("transform"), priority: node.style.getPropertyPriority("transform"), hadStyle: node.hasAttribute("style") };
-            node.style.setProperty("transform", "translateX(2000px)", "important");
-            return old;
-          });
-          try {
-            assert.ok(geometryFailures(await snapshot(trial, sorting)).some(error => error.includes("clipped or collapsed")),
-              "negative control must detect a displaced row handle");
-          } finally {
-            await handle.evaluate((node, value) => {
-              node.style.removeProperty("transform");
-              if (value.value) node.style.setProperty("transform", value.value, value.priority);
-              if (!value.hadStyle && !node.style.length) node.removeAttribute("style");
-            }, prior);
-          }
+          const displace = async (target, expectedError) => {
+            const prior = await target.evaluate(node => {
+              const old = { value: node.style.getPropertyValue("transform"), priority: node.style.getPropertyPriority("transform"), hadStyle: node.hasAttribute("style") };
+              node.style.setProperty("transform", "translateX(2000px)", "important");
+              return old;
+            });
+            try {
+              const mutated = await snapshot(trial, sorting);
+              const detected = geometryFailures(mutated);
+              assert.ok(detected.some(error => error.includes(expectedError)),
+                "negative control must detect " + expectedError);
+              return { mutated, detected };
+            } finally {
+              await target.evaluate((node, value) => {
+                node.style.removeProperty("transform");
+                if (value.value) node.style.setProperty("transform", value.value, value.priority);
+                if (!value.hadStyle && !node.style.length) node.removeAttribute("style");
+              }, prior);
+            }
+          };
+          const rowHandle = await displace(handle, "clipped or collapsed");
           assert.deepEqual(geometryFailures(await snapshot(trial, sorting)), []);
-          await writeFile(path.join(dir, "negative-control.json"), JSON.stringify({ sha, state: "sorting-dense", viewport: size,
-            mutation: "translate row handle 2000px", detected: true, restored: true }, null, 2) + "\n");
+          const wholePanel = await displace(trial.locator(sorting.panel), "panel outside viewport");
+          assert.deepEqual(geometryFailures(await snapshot(trial, sorting)), []);
+          await writeFile(path.join(dir, "negative-control-" + size.width + ".json"), JSON.stringify({ sha, state: "sorting-dense", viewport: size,
+            mutation: "translate row handle and whole panel separately 2000px", rowHandle, wholePanel, detected: true, restored: true }, null, 2) + "\n");
         }
         assert.deepEqual(await fixture(page, "/authoring/projects/" + id + "/document"), receipt);
       }
@@ -205,11 +229,11 @@ export async function assertContentStress({ next, page, origin, projectId, saved
       const probes = trial.locator('[data-z41-card^="1879-synthetic-"]');
       assert.equal(await probes.count(), 8);
       assert.equal(await probes.last().getAttribute("data-z41-media"), "unavailable");
+      await probes.first().scrollIntoViewIfNeeded();
       const measured = await snapshot(trial, library);
       const errors = geometryFailures(measured);
-      await probes.first().scrollIntoViewIfNeeded();
       await capture("library-dense-missing-media", size, measured,
-        "long title and label controls remain contained, missing media remains explicit", errors);
+        "frame, scrolling panel, long title and label controls remain contained, missing media remains explicit", errors);
       if (!errors.length) await hitAfterScroll(probes.last().locator("[data-flabadd]"));
     }
     assert.deepEqual(await readSaved(), saved, "shared seed remains unchanged");
