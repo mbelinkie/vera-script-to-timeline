@@ -177,6 +177,41 @@ describe("project-scoped attributed revision history", () => {
       .toEqual(await service.listDocumentRevisions(initial.projectId, viewer));
   });
 
+  it("looks up only displayed verified actors, tolerates directory failures and preserves authorization", async () => {
+    const { service, owner, editor, viewer, pool, auth } = await setup();
+    const initial = initialProject();
+    await service.createProject(owner, initial);
+    await auth.changeMembership(initial.projectId, owner, editor.principalId, "editor");
+    await auth.changeMembership(initial.projectId, owner, viewer.principalId, "viewer");
+    const saved = await service.putDocument(initial.projectId, editor, {
+      expectedRevision: 0, clientMutationId: randomUUID(), document: { ...initial.document, title: "Peer update" },
+    });
+    const lookup = vi.fn((issuer: string, subject: string) => {
+      if (issuer !== "https://trusted.suite.test") return undefined;
+      if (subject === "owner") throw new Error("directory unavailable");
+      return subject === "editor" ? "Editor Example" : "Unrelated Viewer";
+    });
+    const namedAuth = new ProjectAuthorizationService(pool, {
+      authenticate: () => Promise.resolve({ issuer: "https://trusted.suite.test", subject: "viewer" }),
+      displayNameFor: lookup,
+    });
+    const named = new ProjectDocumentService(pool, namedAuth);
+    const page = await named.listDocumentRevisions(initial.projectId, viewer, { limit: 1 });
+    expect(page.revisions[0]).toMatchObject({ actorId: editor.principalId, actorDisplayName: "Editor Example", digest: saved.digest });
+    expect(lookup.mock.calls).toEqual([["https://trusted.suite.test", "editor"]]);
+    const genesis = await named.listDocumentRevisions(initial.projectId, viewer, { beforeRevision: 1 });
+    expect(genesis.revisions[0]).not.toHaveProperty("actorDisplayName");
+    expect(genesis.revisions[0]?.actorId).toBe(owner.principalId);
+    const calls = lookup.mock.calls.length;
+    await expect(named.listDocumentRevisions(randomUUID(), viewer)).rejects.toMatchObject({ status: 403 });
+    expect(lookup).toHaveBeenCalledTimes(calls);
+    const overridden = new ProjectDocumentService(pool, namedAuth, undefined, undefined,
+      () => new Map([[editor.principalId, "Synthetic Override"]]));
+    expect((await overridden.listDocumentRevisions(initial.projectId, viewer)).revisions[0]?.actorDisplayName)
+      .toBe("Synthetic Override");
+    expect(lookup).toHaveBeenCalledTimes(calls);
+  });
+
   it("compares two authorized, checked saved snapshots, not caller-supplied JSON", async () => {
     const { service, owner } = await setup();
     const projectId = randomUUID();
