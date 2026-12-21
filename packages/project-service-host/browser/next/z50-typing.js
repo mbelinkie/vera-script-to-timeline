@@ -24,7 +24,7 @@ function sameRowControl(document) {
   if (!id) return null;
   const controls = () => [...document.querySelectorAll(`[data-z20-block="${CSS.escape(id)}"] :is(button, [tabindex="0"])`)];
   const index = controls().indexOf(active), name = active.getAttribute("aria-label");
-  return { ifActive: active, options: { preventScroll: true }, find: () => {
+  return { ifActive: active, find: () => {
     const next = controls()[index];
     return next?.getAttribute("aria-label") === name ? next : null;
   } };
@@ -252,6 +252,8 @@ export function createEdits({ document, status, remount }) {
       }
       if (handoff && !handoff.sink && document.activeElement !== handoff.source &&
           document.activeElement !== handoff.target) handoff.cancelled = true;
+      // A redraw with no target of its own keeps the script control that has focus now.
+      const target = focus ?? sameRowControl(document);
       await remount(owner.read().document, async () => {
         await handoff?.composition?.promise;
         if (writer !== owner) return;
@@ -266,10 +268,10 @@ export function createEdits({ document, status, remount }) {
         }
         // A control taking focus back never takes it from where the writer has gone since.
         const active = document.activeElement;
-        if (focus?.ifActive && active && active !== focus.ifActive && active !== document.body) return;
-        if (focus?.find) { focus.find()?.focus?.(focusOptions); return; }
+        if (target?.ifActive && active && active !== target.ifActive && active !== document.body) return;
+        if (target?.find) { target.find()?.focus?.({ preventScroll: true }); return; }
         if (focus?.selector) (document.querySelector(focus.selector) ??
-          (focus.fallbackSelector && document.querySelector(focus.fallbackSelector)))?.focus?.(focusOptions);
+          (focus.fallbackSelector && document.querySelector(focus.fallbackSelector)))?.focus?.(focus.options ?? focusOptions);
       });
       handoff?.sink?.remove();
       if (handoff) handoff.sink = null;
@@ -287,9 +289,8 @@ export function createEdits({ document, status, remount }) {
         selectionControl(document.activeElement) || writer.read().restoreLocked) return;
     pendingBlur = null;
     if (typedSinceMount) {
-      let focus = pending.focus;
-      if (focus?.ifActive && focus.ifActive !== document.activeElement) focus = sameRowControl(document);
-      await redraw(focus, focus?.options);
+      const focus = pending.focus;
+      await redraw(focus?.ifActive && focus.ifActive !== document.activeElement ? null : focus);
     }
   };
   // A second Undo/Redo waits for the first one's remount; otherwise it can hit the disposed writer and vanish.
