@@ -1838,6 +1838,29 @@ def test_music_rate_admission_requires_the_measured_picture_profile(
     assert admitted is (rate == (24, 1) or (prepared and not has_video))
 
 
+@pytest.mark.parametrize("rate", _MUSIC_RATES)
+@pytest.mark.parametrize("kind", ["still_credit", "quote_box", "lower_third"])
+def test_music_rate_admission_refuses_an_unmeasured_graphic(
+    rate: tuple[int, int], kind: str
+) -> None:
+    view = {
+        "sources": [
+            {"id": "picture", "kind": "still"},
+            {"id": "graphic", "kind": "still"},
+            {"id": "bed", "kind": "audio"},
+        ],
+        "events": [
+            {"kind": "still_frame", "sourceId": "picture"},
+            {"kind": kind, "sourceId": "graphic"},
+            {"kind": "music", "sourceId": "bed"},
+        ],
+    }
+    admitted = workflow_v2._native_music_rate_qualified(
+        rate, view, frozenset({"picture"})
+    )
+    assert admitted is (rate == (24, 1))
+
+
 @pytest.mark.parametrize("rate", [(30000, 1001), (50, 1), (60, 1)])
 def test_music_rate_admission_refuses_every_other_rate(rate: tuple[int, int]) -> None:
     view = {
@@ -1908,6 +1931,32 @@ def test_music_at_25_fps_build_reaches_resolve_only_on_the_measured_build(
     if not verified:
         # The guard is prewrite: the rejected build reaches no other adapter call.
         assert adapter.calls == ["connected_facts"]
+        with pytest.raises(NeedsAction, match=r"needs measured Studio 21\.2 build 6"):
+            build_timeline_once._require_workflow_status(result, "verified")
+
+
+def test_music_at_25_fps_without_a_measured_picture_tells_the_user_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        workflow_v2, "_native_otio_has_unqualified_plain_stills", lambda _view: False
+    )
+    case, _, _ = _music_package_case(tmp_path)
+    case.build()
+    attestation = attest_package_v2(case.project_root, tmp_path / "music-att.json")
+    adapter = _FakeAdapter()
+    result = workflow_v2.run_workflow_delivery_v2(
+        object(),
+        attestation,
+        sha256(attestation),
+        action="build",
+        authorize_new_nonproduction=True,
+        external_scripting="None",
+        adapter_factory=lambda _resolve: adapter,
+    )
+    assert adapter.calls == []
+    with pytest.raises(NeedsAction, match="requires a measured Studio profile"):
+        build_timeline_once._require_workflow_status(result, "verified")
 
 
 @pytest.mark.parametrize(

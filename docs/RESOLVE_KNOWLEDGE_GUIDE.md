@@ -1108,7 +1108,7 @@ deleted afterwards. The verifier accepts the exclusive source end only when the
 independent source times match that exact rational mapping, at 100% speed.
 
 **Admitted:** `workflow_v2._native_music_rate_qualified` admits 23.976, 25 and
-30 fps music only beside prepared stills (no video clips) on Studio **21.2.0
+30 fps music only beside prepared stills (no video, credit or other graphic) on Studio **21.2.0
 build 6**; 24 fps keeps its earlier #574/#576 profile. **Not measured, so
 refused before any write:** those rates with moving picture or other build, 29.97
 (also refused by #597's normal-Build gate), existing projects, stereo, looping

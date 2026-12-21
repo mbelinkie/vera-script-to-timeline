@@ -3786,11 +3786,19 @@ def _native_music_rate_qualified(
     if rate == (24, 1):
         return True
     sources = {source["id"]: source for source in view["sources"]}
-    has_video = any(
-        sources.get(event.get("sourceId"), {}).get("kind") == "video"
+    # Every picture must be a prepared still: no video, credit or other graphic.
+    unmeasured_picture = any(
+        kind != "audio"
+        and (kind != "still" or event["sourceId"] not in prepared_stills)
         for event in cast(list[Mapping[str, Any]], view["events"])
+        if "sourceId" in event
+        for kind in [sources.get(event["sourceId"], {}).get("kind")]
     )
-    return rate in _NATIVE_STILL_MUSIC_RATES and bool(prepared_stills) and not has_video
+    return (
+        rate in _NATIVE_STILL_MUSIC_RATES
+        and bool(prepared_stills)
+        and not unmeasured_picture
+    )
 
 
 def _native_music_build_qualified(
@@ -4455,7 +4463,8 @@ _FIXED_GUARD_REFUSALS = frozenset(
         "a picture treatment lacks a qualified native mapping",
         "direct native transitions cannot mix with whole-timeline OTIO import",
         "native OTIO mixed plain-still composition is unqualified",
-        "native music requires measured 24 fps Studio qualification",
+        "native music at this frame rate needs measured Studio 21.2 build 6",
+        "native music at this frame rate requires a measured Studio profile",
         "this image motion profile requires the measured Studio 21.2 build",
         "72-frame image motion requires the measured Studio 21.2 build",
         "native OTIO treatment lacks qualification on this Studio build",
