@@ -1123,8 +1123,14 @@ Studio 21.2.0 build 6 at 23.976, 25 and 30 fps, a WAV appended at record frame
 `GetStart(False)` returned 200; `GetStart(True)` returned 200.25. VERA now
 checks A5 start and length with `True`, before the gain and fade writes and
 after reopen. On those saved timelines the check refused the shifted cue and
-accepted the aligned `[0,96)` cue at each rate. The full Builds above ran
-before this check was added.
+accepted the aligned `[0,96)` cue at each rate.
+
+The three full Builds were then repeated with this check, on the same build
+and fixture recipe. Each passed, and a separate readback after another reopen
+matched the figures above at every rate: V1 and A5 `[0.0,96.0)` below frame
+precision, source frames 24 to 120, exact source seconds, −12 dB and 6/6
+fades. Resolve had to be on the Edit page first: a freshly started Resolve
+opens on the Media page, where the Build stops before creating anything.
 
 [#307 / PR #308](https://github.com/mbelinkie/vera-script-to-timeline/pull/308)
 and [#310 / PR #315](https://github.com/mbelinkie/vera-script-to-timeline/pull/315)
