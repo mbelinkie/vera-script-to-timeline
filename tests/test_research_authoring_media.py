@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 import vera_timeline_agent.research_cut_binding as binder
 from vera_timeline_agent import research_authoring_media as worker
+from vera_timeline_agent.media_preparation import MediaPreparationError, MediaTools
 from vera_timeline_agent.research_cut_binding import Json, cut_identity
 
 CLIP_ID = "d3e55d4a-72a9-4900-92a0-033d184a7cc8"
@@ -632,7 +633,7 @@ def test_long_library_segment_is_exact_and_bounded(
     before = _tree(tmp_path)
     commands: list[list[str]] = []
 
-    def encode(_tools: worker.MediaTools, args: list[str], *, timeout: float) -> bytes:
+    def encode(_tools: MediaTools, args: list[str], *, timeout: float) -> bytes:
         assert timeout == 90
         assert (
             args[args.index("-vf") + 1]
@@ -654,7 +655,7 @@ def test_long_library_segment_is_exact_and_bounded(
         Path(args[-1]).write_bytes(b"fake mp4")
         return b""
 
-    monkeypatch.setattr(worker.MediaTools, "run", encode)
+    monkeypatch.setattr(MediaTools, "run", encode)
     for bad in (
         {"endFrame": 14400},
         {"endFrame": 80},
@@ -718,8 +719,8 @@ def test_library_segment_refuses_changed_or_cancelled_private_copy(
         pytest.fail("Cancelled or unverified private copy reached FFmpeg")
 
     monkeypatch.setattr(shutil, "copyfile", copy)
-    monkeypatch.setattr(worker.MediaTools, "run", unexpected)
-    error = worker.MediaPreparationError if cancelled else ValueError
+    monkeypatch.setattr(MediaTools, "run", unexpected)
+    error = MediaPreparationError if cancelled else ValueError
     with pytest.raises(error):
         worker.resolve(
             root,
