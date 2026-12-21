@@ -135,8 +135,11 @@ async function sweep(adapter, compact) {
         repeated += seen.repeated;
         for (const problem of seen.found) fail(`${where} ${side}`, problem);
         if (id.startsWith("C") && !id.startsWith("CR")) {
+          // Inbound compares script (older) with Resolve (newer); outbound is the
+          // reverse. C17 changes both sides, so its views match by name instead.
           const age = (adapter === "i123") === (side === "SCRIPT") ? "older" : "newer";
-          rowsByReview[adapter][`${size[0]} ${name ?? id} ${age}`] = seen.rows;
+          const key = id === "C17" ? `C17${name?.[3] ?? "a"} ${side}` : `${name?.split(" ")[0] ?? id} ${age}`;
+          rowsByReview[adapter][`${size[0]} ${key}`] = seen.rows;
         }
       }
     }
@@ -204,6 +207,7 @@ async function inspection(adapter, id) {
     const want = pointed[at.index];
     const same = shown.length === want.length && shown.every((v, i) => v === want[i] || (at.music && v === plain[i]));
     if (!same) fail(where, `mark ${at.index + 1} shows different things by pointer and keyboard`);
+    if (at.music && String(shown) === String(plain)) fail(where, `music mark ${at.index + 1} shows nothing by keyboard`);
     if (!at.ring) fail(where, `mark ${at.index + 1} has no visible focus ring`);
   }
   if (pointed.every((seen) => String(seen) === String(plain))) fail(where, "pointing at marks shows nothing");
@@ -236,8 +240,9 @@ try {
   const inspections = Promise.all([inspection("i123", "C10"), inspection("s05", "C12"), inspection("i123", "C09")]);
   await Promise.all([sweep("i123", false), sweep("i123", true), sweep("s05", false), sweep("s05", true), inspections]);
   let pairs = 0;
-  for (const [key, rows] of Object.entries(rowsByReview.i123)) {
-    if (!(key in rowsByReview.s05)) continue;
+  for (const key of new Set([...Object.keys(rowsByReview.i123), ...Object.keys(rowsByReview.s05)])) {
+    if (key.includes("C17b")) continue; // C17b is inbound only
+    const rows = rowsByReview.i123[key];
     pairs += 1;
     if (rows !== rowsByReview.s05[key]) fail(key, "rows differ between the two reviews");
   }

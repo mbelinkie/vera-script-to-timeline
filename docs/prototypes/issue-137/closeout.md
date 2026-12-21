@@ -1,6 +1,6 @@
 # #137 closeout: what is proved about r14, and what is left
 
-Checked on December 21, 2026 against `main` at `962a5edc`. r14 is unchanged, and the
+Checked on December 21, 2026 against `main` at `b4aa25be`. r14 is unchanged, and the
 Producer's December 10 approval stands. **#137 can't close yet:** four criteria
 have something left, listed at the end.
 
@@ -23,7 +23,7 @@ r14 loads React from unpkg.com. Offline, pass `--react FOLDER` with the two Reac
   the rebuild. The steps were recorded from r14 after approval, so they reproduce it but
   aren't how Claude Design made it.
 - **Browser check:** 234 screens pass, covering both reviews, both sizes and both views in
-  each example's default state. All 80 shared pairs have identical rows. A copy of r14
+  each example's default state. All 84 shared pairs have identical rows. A copy of r14
   with an editable row and with focusable former rows was refused.
 - **r14's own checks:** 380 screens, including every controlled state, with no repeated
   IDs, clipping, collisions or connector conflicts.
@@ -35,13 +35,13 @@ r14 loads React from unpkg.com. Offline, pass `--react FOLDER` with the two Reac
 | --- | --- | --- |
 | Accepted sources pinned and unchanged | Met | `derive_r14.py` checks #125 r29 (commit `21c3bd7b`), #135 and #140 |
 | One checked transformation, with source, step and output hashes | Met | `derive_r14.py` and `r14-from-r29.json` |
-| One corpus, registry, row path and harness for both reviews | Met | 31 registered examples; 80 matching pairs. The Producer retired I04, I05, O04 and O06, and I06 became C18. |
+| One corpus, registry, row path and harness for both reviews | Met | 31 registered examples; 84 matching pairs. The Producer retired I04, I05, O04 and O06, and I06 became C18. |
 | Identities stay unique when a row appears twice | Met | 24 repeated rows, no repeated IDs |
 | C12 connector lanes at both sizes | Met | No lane conflicts in r14's own checks |
 | Every smoke case renders | Met | All live cases. "Preserved as-is" (I04) and timeline bounds only (I05) are retired. |
 | No editor controls; former rows can't take focus | Met | 234 screens, 40 former rows |
 | Footer usable through the full scroll; nothing overlaps or overflows | Met | Both checks, both sizes |
-| Pointer and keyboard match, focus stays visible, nothing changes | **One gap** | 41 marks and cards match and change nothing. Focus is lost for two Tab presses beside a clip with an approximate start (r7 in C12). |
+| Pointer and keyboard match, focus stays visible, nothing changes | **One gap** | 41 marks and cards match and change nothing. (Pointing at a music mark also lights the clip words around it.) Focus is lost for two Tab presses beside a clip with an approximate start (r7 in C12). |
 | Filenames, hashes, checks and a Producer checklist | Met | This page and the [README](README.md) |
 | Producer accepts the foundation | Met | [December 10](https://github.com/mbelinkie/vera-script-to-timeline/issues/137#issuecomment-7591094319) |
 | Decision matrix for limits and removed controls | Met | Next section |
@@ -83,6 +83,7 @@ Nothing here needs a new approval. To look at r14 yourself:
    - queue a Resolve correction for "Keep current script";
    - take the cut words out of the script when C02 is accepted;
    - remember outbound skips (O02);
+   - carry out most outbound changes, or give each its own result and retry (#593 is open);
    - detect unverified program audio, unclear presenter visibility, a conflict it can't
      bound, or Resolve changing again during a review.
 
