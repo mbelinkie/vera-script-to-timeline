@@ -1,6 +1,7 @@
-/* global document, getComputedStyle */
+/* global document, getComputedStyle, URL */
 import assert from "node:assert/strict";
 import { stateHook } from "./z40-library.measure-state.mjs";
+import { resolveState, withMeasurementState } from "./measure-region.mjs";
 
 const library = "#next-side-panel > [data-fpanel]";
 const controls = '[data-df-family="z40-library-controls"]';
@@ -187,6 +188,7 @@ async function assertBehaviour(next, requests) {
 
   const { count, ...state } = await controlState(panel);
   assert.deepEqual(state, defaults);
+  assert.equal(count, expectedCount("all", all, all.footage.length));
   assert.deepEqual(await shown(panel), all);
   assert.equal(next.url(), url);
   assert.equal(requests.length, before, "Library filters perform no request");
@@ -202,10 +204,13 @@ export default {
     const regions = inputs.regions.regions.filter(region => region.id.startsWith("s03.dfz-z40-library."));
     assert.deepEqual(regions.map(region => region.id), states.map(state => "s03.dfz-z40-library." + state));
     for (const region of regions) {
-      assert.equal(region.status, "pending");
+      if (region.state === "s03.default") assert.equal(region.status, "pending");
+      else assert.ok(["pending", "locked"].includes(region.status), region.id);
+      assert.deepEqual(region.viewports, ["1280x800", "1024x768"]);
       assert.equal(region.design.selector, "[data-cmt-sidebar]");
       assert.equal(region.app.selector, "#next-side-panel");
-      assert.equal(Boolean(stateHook.plan(region)), region.state === "s03.default");
+      assert.ok(resolveState(region, [stateHook]), region.id);
+      assert.equal(Object.hasOwn(region.app, "unreachable"), false);
     }
   },
   async afterLoad({ next, viewport, receipt, saved, requests, origin }) {
@@ -230,9 +235,17 @@ export default {
   async afterResize(_context, _state, handles) {
     for (const handle of handles) await handle.dispose();
   },
-  async perViewportStates({ next, viewport, inputs }) {
-    const region = inputs.regions.regions.find(region => stateHook.matches(region) && region.state === "s03.default");
-    await stateHook.plan(region).verify({ page: next, viewport });
+  async perViewportStates({ next, viewport, inputs, saved, requests, origin }) {
+    const regions = inputs.regions.regions.filter(region =>
+      region.id.startsWith("s03.dfz-z40-library."));
+    for (const region of regions) {
+      await withMeasurementState(resolveState(region, [stateHook]), { page: next, viewport, saved }, async () => {});
+      await assertFrame(next, viewport);
+      const receipt = await next.evaluate(async () => (await import("/next/app.js")).currentProject());
+      assert.deepEqual(receipt.head, saved);
+      assert.equal(receipt.libraryStatus, null);
+      assertReads(requests, origin);
+    }
   },
   async empty({ next, emptySaved, viewport, requests, origin }) {
     // An authorized empty Script still gets the read-only chrome, not a fabricated empty Library.
