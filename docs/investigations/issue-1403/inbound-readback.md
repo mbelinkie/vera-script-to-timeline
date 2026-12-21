@@ -18,15 +18,37 @@ unsupported media can leave availability unknown. Framing compares only
 inspector values readable both at build time and on observation. Rebuild
 to establish a framing baseline if the original map lacks one.
 
-## Native acceptance still required
+A clip whose zoom, crop, scaling or Dynamic Zoom changed has the status
+`reframed`. Older row maps lack scaling and Dynamic Zoom, so changes to
+those cannot be reported for them. `inboundReview.cannotTell` lists added
+clips whose timing Resolve would not give; they make no card. Prepared files
+missing from the package's `Media` folder no longer stop the review. Changed
+or extra package files still do.
 
-On Resolve 21.2, build a disposable synthetic timeline with narration, two
-sections and a local video. Trim a clip, move a passage, add a visual and
-change another clip's zoom. Save, close and reopen. Check the original UIDs,
-one card per edit, no downstream ripple cards and the zoom before/after.
-Repeat with the disposable source temporarily unavailable. Check that the
-clip stays present and its UID appears in the offline list. Restore the
-source. No render or audio comparison is needed.
+## Native acceptance (#1553)
+
+Run on 2026-12-21 with generated 24 fps media: nine narrated rows, two
+sections, and one video per row. VERA built with Resolve Studio 21.2.0 build
+6 into an open disposable project. Edits went through the scripting API, not
+the mouse. The project was saved, closed and reopened before each review.
+
+| Edit | Result after reopen |
+| --- | --- |
+| Trim narration and picture on one row, closing the gap | one edited-row card |
+| Zoom 1.0 to 1.25 on another | one card showing both values |
+| Add a visual on V2 over a third | one card |
+| Move a two-row passage | one card for both rows |
+| None on the other four rows, which only slid | no cards |
+
+All 18 original UIDs survived. With three source files moved away, their
+clips stayed present, exactly their UIDs were listed as offline and the four
+cards did not change. Restoring the files emptied the offline list.
+
+A second timeline covered the review follow-ups. Scaling and Dynamic Zoom
+each gave one card, and accepting them wrote a script that passes the v2
+schema. Three touching clips across V1 and V2 in a gap gave one new row.
+An added clip with unreadable timing has only a unit test: Resolve did not
+produce one. Edits by hand in the Resolve window were not tested.
 
 ## Reconcile a frozen script (#1431)
 
