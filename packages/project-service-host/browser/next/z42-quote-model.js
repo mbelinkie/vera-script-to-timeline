@@ -1,57 +1,8 @@
 // Project and quote identity, never source identity, determine a saved use.
-export const validId = value => typeof value === "string" && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(value);
+import { activeResearchProjects, quoteReferences, validId } from "./saved-research-uses.js";
+export { activeResearchProjects, validId } from "./saved-research-uses.js";
 const norm = value => typeof value === "string" ? value.toLowerCase() : "";
 const text = value => typeof value === "string" ? value : "";
-const rows = document => document?.activeDraft?.blocks ?? [];
-
-function quoteReferences(document) {
-  const references = [];
-  for (const row of rows(document)) {
-    if (row.type !== "narration") continue;
-    const tokens = (row.tokens ?? []).map(token => token.researchQuoteProvenance).filter(Boolean);
-    for (const p of tokens) references.push({ project: p.researchProjectId, item: p.researchQuoteId, use: p.useId, row: row.id });
-    for (const event of row.overlayEvents ?? []) {
-      const box = event.quoteBox;
-      if (!box) continue;
-      const matches = tokens.filter(p => norm(p.researchQuoteId) === norm(box.researchQuoteId) &&
-        norm(p.useId) === norm(box.researchQuoteUseId));
-      const projects = new Set(matches.map(p => norm(p.researchProjectId)).filter(Boolean));
-      // Never infer a legacy box from conflicting token identities.
-      const project = box.researchProjectId ?? (projects.size === 1 ? [...projects][0] : projects.size > 1 ? "ambiguous" : undefined);
-      references.push({ project, item: box.researchQuoteId, use: box.researchQuoteUseId, row: row.id });
-    }
-  }
-  return references;
-}
-
-// Only the active saved Script may disambiguate the authorized project list.
-// Stashed material cannot select a Library belonging to another project.
-export function activeResearchProjects(document) {
-  const ids = new Set(quoteReferences(document).map(p => p.project).filter(Boolean));
-  const add = pin => { if (pin?.researchProjectId) ids.add(pin.researchProjectId); };
-  function visual(owner) {
-    const p = owner?.payload;
-    add(owner?.researchClip ?? p?.researchClip);
-    add(p?.researchStill);
-    add(p?.researchQuotePicture);
-  }
-  for (const row of rows(document)) {
-    if (row.type === "visual_only") {
-      visual(row);
-      for (const extra of row.additionalVisuals ?? []) visual(extra);
-    } else if (row.type === "narration") {
-      for (const slot of row.primaryVisualSequence?.slots ?? []) if (slot.kind === "content") visual(slot);
-      for (const overlay of row.overlayEvents ?? []) visual(overlay);
-      for (const loose of row.unattachedVisuals ?? []) visual(loose);
-      visual(row.attachedFootage?.clip);
-    }
-  }
-  for (const span of document?.rowAudioSpans ?? []) {
-    if (rows(document).some(row => row.id === span.startRowId && row.type !== "section")) add(span.source?.researchClipAudio?.snapshot);
-  }
-  return [...ids];
-}
-
 export function selectQuoteProject(projects, document) {
   if (!Array.isArray(projects) || !projects.every(p => validId(p?.id))) return null;
   const authorized = new Set(projects.map(p => norm(p.id)));

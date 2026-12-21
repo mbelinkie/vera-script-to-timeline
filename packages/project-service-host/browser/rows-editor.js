@@ -99,7 +99,7 @@ function gapKey(gap) {
 
 // Mirrors the contract's structural row shape; verified source handles are
 // decided only by the compiler, not by the browser.
-function transitionClipRow(row) {
+export function transitionClipRow(row) {
   const mutedClip = (payload) => payload?.kind === "visual" &&
     payload.pictureKind === "clip" && payload.audioPolicy === "mute";
   if (row.type === "visual_only") return !row.additionalVisuals?.length && mutedClip(row.payload);
