@@ -52,3 +52,61 @@
 #z20-script [data-z20-unwired]:focus-visible::after {
   display: block;
 }
+
+/* #1853: the divider lives inside the incoming band, outside its two cells.
+   No resting row height or extra root child; the compact hit area straddles
+   the actual edge rather than covering the prose or whole drag target. */
+#z20-script .z20-gap {
+  position: absolute;
+  z-index: 6;
+  top: 0;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+#z20-script .z20-gap[hidden] { display: none; }
+#z20-script .z20-gap button,
+#z20-script .z20-gap-chip {
+  background: #101318;
+  color: #e7e4dd;
+  border: 1px solid #3a4048;
+  border-radius: 5px;
+  font: 600 11.5px/1.3 Inter, sans-serif;
+  padding: 3px 7px;
+  min-height: 22px;
+  box-sizing: border-box;
+  pointer-events: auto;
+}
+#z20-script .z20-gap > button {
+  opacity: 0;
+  cursor: pointer;
+}
+#z20-script .z20-gap:hover > button,
+#z20-script .z20-gap:focus-within > button { opacity: 1; }
+#z20-script .z20-gap button:hover,
+#z20-script .z20-gap button:focus-visible {
+  background: #262117;
+  color: #f4e1b9;
+}
+#z20-script .z20-gap button:focus-visible {
+  outline: 2px solid #c49b50;
+  outline-offset: 2px;
+}
+#z20-script .z20-gap-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding-block: 0;
+}
+#z20-script .z20-gap-chip button {
+  border: 0;
+  background: transparent;
+  color: #f4e1b9;
+  padding: 2px;
+  cursor: pointer;
+  text-decoration: underline;
+}
