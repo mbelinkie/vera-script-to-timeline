@@ -1420,6 +1420,13 @@ shape. #327 regenerated its fixture against that revision and passed the
 normal build, save/close/reopen and full verification on November 13. The
 eight-second timeline took 69.51 seconds and published its two-row map.
 
+**The same clip reads differently in 21.2.0 and 21.2.1.** In
+[#1553](investigations/issue-1403/inbound-readback.md), full 48-frame WAV
+clips reported source `0,47` in Studio **21.2.0 build 6** and `0,48` in
+**21.2.1 build 7**, on the same saved timeline. Once trimmed, 21.2.0 also
+reported the exclusive end (`0,36`). Compare the frames used, not the raw
+end, when a project may be reopened in another version.
+
 ### RK-47 — Take replacement kept the dissolve that delete and reappend removed
 
 **Measured on Studio 21.1.1 build 10, Local scripting.**

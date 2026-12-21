@@ -48,6 +48,11 @@ cards did not change. Restoring the files emptied the offline list.
 A second timeline covered the review follow-ups. Scaling and Dynamic Zoom
 each gave one card, and accepting them wrote a script that passes the v2
 schema. Three touching clips across V1 and V2 in a gap gave one new row.
+
+Both edited timelines gave the same cards when reopened in Studio 21.2.1
+build 7. The two versions report the source end of an uncut clip differently
+(RK-46), which the review now treats as the same frames.
+
 An added clip with unreadable timing has only a unit test: Resolve did not
 produce one. Edits by hand in the Resolve window were not tested.
 

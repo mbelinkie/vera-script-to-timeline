@@ -104,10 +104,10 @@ def _read_items(
 
 
 def _source_length(item: Mapping[str, Any]) -> int:
-    """Source frames used, for either end that Resolve 21.2 reports.
+    """Source frames used, for either end that Resolve reports.
 
-    The end is the frame after the last one used, except on a clip that reaches
-    the end of its media. There it is the last frame itself.
+    The end is the frame after the last one used, except that 21.2.0 gives the
+    last frame itself on a clip that reaches the end of its media.
     """
     length: int = item["sourceEndFrame"] - item["sourceStartFrame"]
     return length + 1 if length == item["durationFrames"] - 1 else length
@@ -126,6 +126,15 @@ def _item_change(
         for key in _FIELDS
         if key not in unknown and before[key] != after[key]
     }
+    if (
+        "sourceEndFrame" in changes
+        and "durationFrames" not in changes
+        and not any(key in unknown for key in ("durationFrames", "sourceStartFrame"))
+        and before["sourceStartFrame"] == after["sourceStartFrame"]
+        and _source_length(before) == _source_length(after)
+    ):
+        # The same frames, reported by another Resolve version.
+        del changes["sourceEndFrame"]
     if after.get("offline"):
         result["offline"] = True
     old, new = before.get("framing", {}), after.get("framing", {})

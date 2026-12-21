@@ -382,6 +382,10 @@ def test_baseline_from_before_scaling_was_recorded(
         ((0, 36), (0, 47), 48, ["trimmed"]),
         ((0, 47), (12, 47), 36, ["trimmed"]),
         ((0, 47), (0, 30), 36, ["cannot tell"]),
+        # Resolve 21.2.1 always reports the frame after the last one.
+        ((0, 47), (0, 48), 48, ["unchanged"]),
+        ((0, 48), (0, 47), 48, ["unchanged"]),
+        ((0, 47), (0, 49), 48, ["cannot tell"]),
     ],
 )
 def test_trim_at_the_end_of_the_media(
@@ -396,7 +400,7 @@ def test_trim_at_the_end_of_the_media(
         "trackKind": "audio",
         "trackIndex": 1,
         "startFrame": 0,
-        "durationFrames": 48 if before[1] == 47 else 36,
+        "durationFrames": 36 if before[1] == 36 else 48,
         "name": "a.wav",
         "mediaId": "media",
         "sourceStartFrame": before[0],
