@@ -102,6 +102,16 @@ export default {
         return video?.videoWidth > 0 && video.currentTime > 0 && Number(panel.getAttribute("data-z55-frame")) > 0;
       }, player, wait);
       assert.ok(media.some(r => exactSegment(r, 0, initial.end)));
+      // Playback crosses its segment boundaries in the same element, up to and
+      // including the last logged frame, and reads each frame's media once.
+      assert.ok(initial.end > segmentFrames, "seed clip is longer than one segment");
+      await dialog.locator("video").evaluate(video => { video.dataset.firstElement = "1"; });
+      await dialog.getByRole("status").filter({ hasText: "Playback finished." }).waitFor(wait);
+      assert.equal(await dialog.locator("video").getAttribute("data-first-element"), "1");
+      assert.equal(await dialog.getAttribute("data-z55-frame"), String(initial.end - 1));
+      const segments = media.filter(r => r.action === "segment");
+      segments.forEach((r, index) => assert.equal(r.startFrame, segments[index - 1]?.endFrame ?? 0));
+      assert.equal(segments.at(-1).endFrame, initial.end);
       await close(dialog);
       dialog = await open(page, clip.id);
       const inHandle = dialog.getByRole("slider", { name: "Trim in" });
