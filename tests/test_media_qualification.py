@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 import vera_timeline_agent.media_preparation as media
+from vera_timeline_agent import prep_media_inputs
 from vera_timeline_agent.narration.models import identity_hash
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -165,3 +166,55 @@ def test_one_edited_record_is_not_enough(qualified_tree: Path, name: str) -> Non
     result = run_check(qualified_tree)
     assert result.returncode == 1
     assert "unqualified_tools" in result.stderr
+
+
+def test_clip_from_a_retired_qualification_is_prepared_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    descriptor = {"mediaReferenceId": "m", "sourceSnapshot": {}, "sourceFrameMap": {}}
+    reused: list[str] = []
+
+    def publish(tool_hash: str) -> None:
+        inputs = {
+            **descriptor,
+            "videoStreamIndex": 0,
+            "audioStreamIndex": 1,
+            "requestedRange": {},
+            "targetRate": {},
+            "profile": {
+                "policyHash": media.POLICY_HASH,
+                "profileHash": media.PROFILE_HASH,
+                "toolHash": tool_hash,
+                "profileVersion": media.PROFILE["version"],
+            },
+        }
+        key = identity_hash(inputs).removeprefix("sha256:")
+        receipt = tmp_path / "published" / key / "receipt.json"
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text(json.dumps({"inputs": inputs}))
+
+    def reuse() -> object:
+        return prep_media_inputs._reuse_cut(
+            tmp_path / "cut.mp4", descriptor, {}, {}, tmp_path, media.MediaTools()
+        )
+
+    def fake_reuse(*args: Any) -> str:
+        reused.append(args[2]["profile"]["toolHash"])
+        return "reused"
+
+    monkeypatch.setattr(prep_media_inputs, "_reuse", fake_reuse)
+    for digit in "0123":
+        publish("sha256:" + digit * 64)
+    assert reuse() is None
+
+    # The real gate still accepts whichever build the checked-in proof measured.
+    proof = media.file_hash(REPOSITORY / EVIDENCE / "qualification.json")
+    registry = json.loads((REPOSITORY / EVIDENCE / "qualified-tools.json").read_bytes())
+    current = next(
+        entry["toolHash"]
+        for entry in registry["qualifiedTools"]
+        if entry["qualificationRecordHash"] == proof
+    )
+    publish(current)
+    assert reuse() == "reused"
+    assert reused == [current]
