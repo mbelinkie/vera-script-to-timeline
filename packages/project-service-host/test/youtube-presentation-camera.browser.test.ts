@@ -40,7 +40,7 @@ async function mount(page: Page, size: "full" | "bounded" | "short" = "full", tr
     "youtube-presentation-editor.js", "youtube-presentation-editor.css", "youtube-presentation-model.js",
     "youtube-highlight-editor-model.js", "youtube-highlight-box.js", "youtube-highlight-timing.js",
     "youtube-camera-editor-model.js", "youtube-camera-holds.js", "youtube-camera-crop.js",
-    "youtube-timeline.js", "youtube-timeline-model.js", "youtube-timeline.css",
+    "youtube-timeline.js", "youtube-timeline-model.js", "youtube-timeline.css", "youtube-trim-projection.js", "youtube-trim-impact.js",
     "youtube-viewport.js", "youtube-viewport-model.js", "youtube-viewport.css",
   ]) assets.set(base + name, await readFile(new URL("../browser/next/" + name, import.meta.url), "utf8"));
   assets.set("/packages/contracts/browser/authoring-v2-json.js",
@@ -97,6 +97,8 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 768
       await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
       expect(calls).toHaveLength(1);
       expect(await pair.getAttribute("data-type")).toBe("linear");
+      expect(await pair.getAttribute("data-trim-status")).toBe("active");
+      expect(await details.textContent()).not.toContain("Inactive");
       await details.getByRole("button", { name: "Frame A end later" }).click();
       await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
       expect(calls).toHaveLength(2);
@@ -213,7 +215,14 @@ for (const trim of [{ start: 60, end: 96 }, { start: 0, end: 60 }, { start: 60, 
       await pair.click();
       expect(await pair.getAttribute("aria-pressed")).toBe("true");
       expect(await pair.getAttribute("data-type")).toBe("ease");
+      expect(await pair.getAttribute("data-trim-status")).toBe("inactive");
+      expect(await pair.getAttribute("aria-label")).toBe("Transition A to B: Eased · Inactive");
+      expect(await pair.evaluate(n => getComputedStyle(n).borderTopStyle)).toBe("dotted");
       const details = page.getByLabel("Presentation inspector");
+      expect(await details.textContent()).toContain("Inactive");
+      expect(await details.textContent()).toContain("Both neighboring holds");
+      expect(await details.getByRole("button", { name: "Eased", exact: true }).getAttribute("aria-pressed")).toBe("true");
+      expect(calls).toHaveLength(0);
       await details.getByRole("button", { name: "Cut", exact: true }).click();
       await page.waitForFunction(() => document.querySelector(".yt-editor")?.getAttribute("aria-busy") === "false");
       expect(calls).toHaveLength(1);

@@ -243,6 +243,20 @@ describe("structured History comparison", () => {
     expectMirror(before, movedSection);
   });
 
+  it("summarizes a same-section sort by heading, but root and cross-section moves neutrally", () => {
+    const [a, b, c, d] = [row(1), row(2), row(3), row(4)] as const;
+    const s1 = { ...section(10), title: "  Opening   Scene  " };
+    const s2 = section(11);
+    const before = doc(s1, a, b, c, s2, d);
+    const sorted = apply(before, { kind: "move_rows", rowIds: [a.id], destination: gap(s1.id, c.id, null) });
+    expect(summarizeRevisionChange(before, sorted)).toBe("Sorted rows in Opening Scene");
+    const across = apply(before, { kind: "move_rows", rowIds: [a.id], destination: gap(s2.id, d.id, null) });
+    expect(summarizeRevisionChange(before, across)).toBe("Reordered rows");
+    const root = doc(a, b, c);
+    const rootSorted = apply(root, { kind: "move_rows", rowIds: [a.id], destination: gap(null, c.id, null) });
+    expect(summarizeRevisionChange(root, rootSorted)).toBe("Reordered rows");
+  });
+
   it("summarizes rows reordered within a retained named Draft section", () => {
     const [a, b, c, d, e, unrelated] = [row(1), row(2), row(3), row(4), row(5), row(6)] as const;
     const harbor = { ...section(10), title: "Harbor Arrival" };
@@ -271,6 +285,20 @@ describe("structured History comparison", () => {
     });
     expect(changes.some(change => change.entityId === unrelated.id)).toBe(false);
     expect(summarizeRevisionChange(before, after)).toBe("Sorted rows in Harbor Arrival");
+  });
+
+  it("keeps joined graphemes whole at the existing summary excerpt bound", () => {
+    const family = "👨‍👩‍👧‍👦";
+    for (const [text, excerpt] of [
+      ["Meet the family " + family + " today", "Meet the family " + family + " today"],
+      ["x".repeat(56) + family + " today", "x".repeat(56) + "…"],
+      ["x".repeat(52) + family + " today", "x".repeat(52) + family + "…"],
+      ["x".repeat(61), "x".repeat(59) + "…"],
+    ] as const) {
+      const before = doc({ ...row(1), text });
+      const after = doc({ ...row(1), text: text + " changed" });
+      expect(summarizeRevisionChange(before, after)).toBe("Edited “" + excerpt + "”");
+    }
   });
 
   it("does not misclassify a stash move as removal/addition, and distinguishes deletion", () => {

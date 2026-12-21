@@ -147,9 +147,9 @@ test("Viewer clip cutaway keeps both saved endpoints but omits only its opening 
   }
 });
 
-test("Viewer explicit sequential clips and non-clip cutaways keep both glyphs",()=>{
-  for (const [pictureKind,relation] of [["clip","sequential"],["image","cutaway"],["graphic","cutaway"]]) {
-    const {root,row,saved,prose} = fixture("","viewer",row=>cameraCutaway(row,pictureKind,relation));
+test("Explicit sequential clips and non-clip cutaways keep both glyphs in every role",()=>{
+  for (const role of ["viewer", "editor", "producer"]) for (const [pictureKind,relation] of [["clip","sequential"],["image","cutaway"],["graphic","cutaway"]]) {
+    const {root,row,saved,prose} = fixture("",role,row=>cameraCutaway(row,pictureKind,relation));
     const slot = row.primaryVisualSequence.slots[1];
     const mounted = mountAnnotations(root,saved,"1280x800");
     assert.deepEqual(root.querySelectorAll("[data-z22-cap]").map(node=>[node.dataset.z22Slot,node.dataset.z22Glyph]),
@@ -425,5 +425,33 @@ test("materializing and undoing a word never collapse an unrelated or noncollaps
       assert.equal(prose.textContent,shown);
       assert.equal(locateWord(prose,"1").node,node);
     } finally { delete dom.getSelection; }
+  }
+});
+
+test("#1857 unresolved Research cutaway keeps exact numbered caps for the entire row", () => {
+  for (const role of ["producer", "editor", "viewer"]) {
+    const {root, prose, row, saved} = fixture("", role, row => {
+      const [base, child] = row.primaryVisualSequence.slots;
+      child.payload = { ...base.payload, payloadId: "00000000-0000-4000-8000-000000009999",
+        pictureKind: "unresolved_visual", source: { kind: "unresolved_visual", description: "No verified media binding" },
+        sourceUsage: null, researchClip: { researchProjectId: "00000000-0000-4000-8000-000000009997",
+          clipId: "00000000-0000-4000-8000-000000009998" } };
+      delete child.payload.frameBinding;
+      delete child.payload.selectedSourceRange;
+    });
+    const [base, child] = row.primaryVisualSequence.slots;
+    const before = JSON.stringify(saved);
+    const mounted = mountAnnotations(root, saved, "1280x800");
+    const caps = root.querySelectorAll("[data-z22-cap]");
+    assert.deepEqual(caps.map(n => [n.dataset.z22Slot, n.dataset.z22Token, n.dataset.z22Glyph]),
+      [[base.id, row.tokens[0].id, "⟦1"], [child.id, row.tokens[1].id, "⟦2"],
+        [child.id, row.tokens[1].id, "2⟧"], [base.id, row.tokens[2].id, "1⟧"]]);
+    assert.ok(caps.filter(n => n.dataset.z22Slot === child.id).every(n => n.dataset.dfFamily.includes("clip")));
+    assert.equal(prose.textContent, row.text);
+    mounted.resize("1024x768");
+    assert.ok(caps.every(n => n.dataset.dfVariant === "1024x768"));
+    mounted.dispose();
+    assert.equal(JSON.stringify(saved), before);
+    assert.equal(prose.textContent, row.text);
   }
 });

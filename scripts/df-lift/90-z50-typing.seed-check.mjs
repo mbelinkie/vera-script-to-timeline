@@ -331,18 +331,50 @@ async function structural(next, page, copyId, row, original) {
   const joined = head.document.activeDraft.blocks.find(block => block.id === row.id).text;
   assert.equal(joined.replace(/\s+/gu, " "), (row.text.slice(0, at) + "q" + row.text.slice(at)).replace(/\s+/gu, " "));
   assert.equal((await undoState(next)).title, "Undo Join to previous row (Cmd/Ctrl+Z)");
-  const afterJoin = head.document;
+
+  // Three more genuine saved actions on the disposable copy give the menu
+  // six real snapshots, without importing earlier-session prototype labels.
+  await caretAt(next, row.id, joined.length);
+  await act(next, () => next.keyboard.press("Enter"));
+  await settledAs(next, row.id, joined + "\n");
+  await act(next, () => next.keyboard.type("x"));
+  await settledAs(next, row.id, joined + "\nx");
+  await caretAt(next, row.id, joined.length + 1);
+  await act(next, () => next.keyboard.press("Backspace"));
+  await settledAs(next, row.id, joined + "x");
+  head = await headOf(page, copyId);
+  const afterSix = head.document;
+  assert.deepEqual(await next.evaluate(() => globalThis.z50Edits().undo.map(entry => entry.label)),
+    ["Split into new row", "Edit narration", "Join to previous row", "Paragraph break", "Edit narration", "Remove paragraph break"]);
 
   // The ▾ menu lists this session's actions, newest first; a pick undoes through it.
   const caret = next.locator("#next-z11-row2 [data-undomenu]");
   assert.equal(await caret.getAttribute("data-z11-unwired"), null);
+  const priorCaret = await caret.elementHandle();
+  assert.equal(await focusedRow(next), row.id);
   await caret.click();
   assert.equal(await caret.getAttribute("aria-expanded"), "true");
+  assert.equal(await caret.evaluate(el => el.ownerDocument.activeElement === el), true);
   const menu = next.locator("#next-z11-row2 [data-undolist][role=menu]");
   assert.equal(await menu.getAttribute("aria-label"), "Recent actions, newest first");
-  assert.deepEqual(await menu.evaluate(list => [...list.children].map(item => item.textContent)),
-    ["Undo through — newest first", "1Join to previous row", "2Edit narration", "3Split into new row"]);
-  await act(next, () => menu.locator("[role=menuitem]").nth(2).click());
+  const entries = ["Undo through — newest first", "1Remove paragraph break", "2Edit narration",
+    "3Paragraph break", "4Join to previous row", "5Edit narration", "6Split into new row"];
+  assert.deepEqual(await menu.evaluate(list => [...list.children].map(item => item.textContent)), entries);
+  assert.deepEqual(await menu.locator("[role=menuitem]").evaluateAll(items => items.map(item => item.getAttribute("data-z50-steps"))),
+    ["1", "2", "3", "4", "5", "6"]);
+  assert.equal(await priorCaret.evaluate(el => el.isConnected), true);
+  await next.keyboard.press("ArrowDown");
+  assert.equal(await menu.locator("[role=menuitem]").first().evaluate(el => el.ownerDocument.activeElement === el), true);
+  await next.keyboard.press("Escape");
+  // Closing releases the dirty-narration blur refresh. Verify focus on the
+  // replacement trigger, not just the briefly focused old DOM node.
+  await next.waitForFunction(el => !el.isConnected && document.activeElement?.hasAttribute("data-undomenu"), priorCaret);
+  await priorCaret.dispose();
+  assert.equal(await menu.count(), 0);
+  assert.equal(await caret.evaluate(el => el.ownerDocument.activeElement === el), true);
+  await caret.click();
+  assert.deepEqual(await menu.evaluate(list => [...list.children].map(item => item.textContent)), entries);
+  await act(next, () => menu.locator("[role=menuitem]").nth(5).click());
   head = await headOf(page, copyId);
   assert.deepEqual(head.document, original.document);
   assert.equal(await next.locator("#next-z11-row2 [data-undolist]").count(), 0);
@@ -351,7 +383,7 @@ async function structural(next, page, copyId, row, original) {
   // Cmd/Ctrl+Shift+Z: Redo returns to before the pick in one step.
   await act(next, () => next.keyboard.press("ControlOrMeta+Shift+z"));
   head = await headOf(page, copyId);
-  assert.deepEqual(head.document, afterJoin);
+  assert.deepEqual(head.document, afterSix);
   assert.equal((await undoState(next)).title, "Undo Split into new row (Cmd/Ctrl+Z)");
 
   // A pasted blank line starts a new row; one line break stays a paragraph break.
@@ -365,7 +397,7 @@ async function structural(next, page, copyId, row, original) {
   head = await headOf(page, copyId);
   const pasted = head.document.activeDraft.blocks;
   const first = pasted.findIndex(block => block.id === row.id);
-  assert.equal(pasted.length, afterJoin.activeDraft.blocks.length + 1);
+  assert.equal(pasted.length, afterSix.activeDraft.blocks.length + 1);
   assert.equal(pasted[first].text, "Fog first.");
   assert.ok(pasted[first + 1].text.startsWith("Then light\nagain."));
   assert.equal((await undoState(next)).title, "Undo Paste as 2 rows (Cmd/Ctrl+Z)");
@@ -746,6 +778,17 @@ export default {
     await next.locator(frame + '[data-state="ready"]').waitFor({ timeout: 30_000 });
     const prose = next.locator(`[data-prose="${row.id}"]`);
     assert.match(await prose.getAttribute("aria-label"), /^Narration, editable: ./u);
+
+    // A newly opened session on the copy has no actionable earlier history.
+    assert.equal((await undoState(next)).disabled, "true");
+    const undoCaret = next.locator("#next-z11-row2 [data-undomenu]");
+    await undoCaret.click();
+    const emptyMenu = next.locator("#next-z11-row2 [data-undolist]");
+    assert.deepEqual(await emptyMenu.evaluate(list => [...list.children].map(item => item.textContent)),
+      ["Undo through — newest first"]);
+    assert.equal(await emptyMenu.locator("[role=menuitem]").count(), 0);
+    await next.keyboard.press("Escape");
+    assert.equal(await emptyMenu.count(), 0);
 
     // Focus: r36's ring and the footer's keyboard note.
     await prose.focus();

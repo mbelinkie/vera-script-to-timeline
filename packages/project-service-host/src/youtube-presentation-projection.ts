@@ -98,7 +98,8 @@ export function projectYouTubePresentation(head: PresentationHead, rowId: string
     };
     timeline = validateTimeline({
       footage, use,
-      words: timing.sourceBasis.holds.map(h => ({ id: h.ref.tokenId, text: h.text, ...span(h.loggedHold) })),
+      words: timing.sourceBasis.holds.map(h => ({ id: h.ref.tokenId, text: h.text, ...span(h.loggedHold),
+        onsetSeconds: seconds(h.playerOnset) })),
       holds: input.frames.map(f => ({ id: f.id, ...laneLabel(frames, f.id), ...f.hold })),
       highlights: input.groups.flatMap(g => {
         // Display only the support within the full cut; keep authored refs in saved state.
