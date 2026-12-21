@@ -1,7 +1,8 @@
 name: Validate
 
-# Every push to main and every manual run runs the full suite, split across
-# parallel free runners. Plain-Markdown PRs take the fast "Docs only" route.
+# Every push to main and every manual run runs the ordinary full suite, split
+# across parallel free runners. The advisory timezone matrix runs in timezones.yml.
+# Plain-Markdown PRs take the fast "Docs only" route.
 # Other PRs always run lint, types and the other TypeScript tests, and run the
 # Python, service-host and design jobs only when they change what those jobs
 # test (scripts/ci-areas.mjs; unknown or shared paths run everything).
@@ -135,23 +136,6 @@ jobs:
         run: npm run lint:python && npm run typecheck:python
       - name: Lockfiles unchanged
         run: git diff --exit-code -- package-lock.json uv.lock
-
-  timezones:
-    # Advisory check, independent of the required TypeScript and Python result.
-    # Main and manual runs only: it took a runner for 34-42 minutes per PR push.
-    name: Browser-free TypeScript tests (three time zones)
-    if: ${{ github.event_name != 'pull_request' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-      - name: Run browser-free suites in three time zones
-        env:
-          VITEST_MAX_WORKERS: 1
-        run: npm run test:timezones
 
   service-host:
     name: Service host tests (${{ matrix.shard }}/2)
@@ -310,6 +294,16 @@ jobs:
         env:
           DF_NEXT_SEED_SHARD: ${{ matrix.part }}
         run: node --test --test-concurrency=1 scripts/df-lift/next-seed.test.mjs
+      # The Harbor Lights #1857 regression captures the actual editor, not a
+      # locked design reference. Only the shard owning Z22 creates these files.
+      - name: Upload Harbor Lights range evidence
+        if: ${{ always() && matrix.part != 'app' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: harbor-lights-ranges-${{ strategy.job-index }}
+          path: out/df-lift/next-seeded/1857-*.png
+          if-no-files-found: ignore
+          retention-days: 30
 
   df-lift-drift:
     # DF-05 (#1136): every checked-in df-lift output (browser/next/*.generated.*)

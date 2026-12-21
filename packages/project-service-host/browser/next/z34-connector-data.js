@@ -1,5 +1,5 @@
 import { spokenBoundary } from "./narration-data.js";
-import { visualOrdinals } from "./z20-card-order.js";
+import { isFootage, visualOrdinals } from "./z20-card-order.js";
 
 const id = value => typeof value === "string" && value.length > 0;
 const unique = values => values.every(id) && new Set(values).size === values.length;
@@ -83,9 +83,9 @@ export function connectorRow(row, savedDocument) {
       let range = ranges.get(slot.id);
       if (!range) {
         range = { rowId: row.id, occurrenceId: slot.id, payloadId: slot.payload.payloadId,
-          kind: slot.payload.pictureKind === "clip" ? "footage" : "primary", ordinal: ordinal.get(slot.id),
+          kind: isFootage(slot.payload) ? "footage" : "primary", ordinal: ordinal.get(slot.id),
           // r36 colours a lane by visual type: a primary graphic takes the graphic (overlay) lane.
-          lane: slot.payload.pictureKind === "clip" ? "footage" : slot.payload.pictureKind === "graphic" ? "overlay" : "primary",
+          lane: isFootage(slot.payload) ? "footage" : slot.payload.pictureKind === "graphic" ? "overlay" : "primary",
           transition: topLevel.indexOf(slot) > 0,
           start, end, startTokenId: words[start].id, lastTokenId: words[end - 1].id, appearances: [] };
         ranges.set(slot.id, range);

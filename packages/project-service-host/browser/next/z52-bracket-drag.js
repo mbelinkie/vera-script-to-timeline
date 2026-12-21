@@ -8,6 +8,7 @@ import { wordElement, tokenAtPoint } from "./narration-region.js";
 // - ← and → move a focused bracket's end one word and save (r36 keyOpen/keyClose).
 // The range rules are the app's own (z52-bracket-model.js); every save is one
 // set_visual_range through the DF-50 writer, so Undo restores it.
+import { isFootage } from "./z20-card-order.js";
 import { bracketEndpoints } from "./z22-data.js";
 import { bracketTarget, moveBracket, rangeCommand, rangeLabel } from "./z52-bracket-model.js";
 import * as washStill from "./z52-wash-still.generated.js";
@@ -81,7 +82,7 @@ export function mountBracketDrag(root, saved, edits, size) {
         end: prose.querySelector(`[data-z22-cap="end"][data-z22-slot="${CSS.escape(bracket.slotId)}"]`),
       };
       if (!caps.start || !caps.end) continue;
-      const clip = slots.get(bracket.slotId)?.payload?.pictureKind === "clip";
+      const clip = isFootage(slots.get(bracket.slotId)?.payload);
       const focusLook = { start: clip ? focusClipOpen : focusOpen, end: clip ? focusClipClose : focusClose };
       let wash = null, focused = null;
       // Wrapping or unwrapping the range re-parents a focused bracket, which

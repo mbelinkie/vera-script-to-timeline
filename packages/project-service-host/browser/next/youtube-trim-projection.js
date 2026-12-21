@@ -66,6 +66,12 @@ export function normalizedSupport(start, end, use) {
     : { status: "active", visibleSeconds: b - a };
 }
 
+// A visible gap is not sufficient: both authored holds need positive support.
+export function transitionTrimStatus(from, to, use) {
+  return normalizedSupport(from.startSeconds, from.endSeconds, use).status === "inactive" ||
+    normalizedSupport(to.startSeconds, to.endSeconds, use).status === "inactive" ? "inactive" : "active";
+}
+
 export function trimItems(input, use) {
   if (!span(use)) throw new RangeError("Invalid use");
   const ordered = [...input.frames].sort((a, b) => a.hold.startSeconds - b.hold.startSeconds);
@@ -75,7 +81,7 @@ export function trimItems(input, use) {
   // Cuts and touching holds are boundaries too; never bridge a removed hold.
   const transitions = ordered.slice(1).map((f, i) => ({ kind: "transition",
     id: [ordered[i].id, f.id],
-    status: frames[i].status === "inactive" || frames[i + 1].status === "inactive" ? "inactive" : "active" }));
+    status: transitionTrimStatus(ordered[i].hold, f.hold, use) }));
   const groups = input.groups.map(g => {
     // Keep in parity with DEFAULT_FADE_SECONDS and support in #1512's evaluator.
     const end = g.offSeconds === undefined ? Infinity :
