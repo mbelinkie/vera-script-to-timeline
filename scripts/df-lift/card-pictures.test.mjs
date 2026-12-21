@@ -132,3 +132,83 @@ test("readProject hands out exactly the verified headers it read with, only when
   withPictures.pictureHeaders["X-VERA-Session"] = "x";
   assert.notEqual(seen.at(-1)["X-VERA-Session"], "x");
 });
+
+const pictureBase = "/authoring/research/00000000-0000-4000-8000-000000000001/projects/00000000-0000-4000-8000-000000000002/clips/00000000-0000-4000-8000-000000000003/picture";
+const picturePath = pictureBase + "?version=2";
+
+test("versioned picture GET uses the same verified headers and caches per exact path and method", async () => {
+  const calls = [];
+  const headers = { "X-VERA-Authoring": "1", "X-VERA-Session": "a".repeat(64), "X-VERA-CSRF": "t" };
+  const pictures = createCardPictures({ headers, request: async (path, init) => { calls.push({ path, init }); return png(); } });
+  assert.deepEqual(await Promise.all([pictures.loadClipPicture(picturePath), pictures.loadClipPicture(picturePath)]),
+    [dataUrl(), dataUrl()]);
+  assert.equal(await pictures.loadClipPicture(picturePath), dataUrl());
+  assert.equal(calls.length, 1);
+  const { path, init } = calls[0];
+  assert.equal(path, picturePath);
+  assert.equal(init.method, "GET");
+  assert.deepEqual(init.headers, headers);
+  assert.equal(Object.hasOwn(init, "body"), false);
+  assert.equal(init.credentials, "same-origin");
+  assert.equal(init.cache, "no-store");
+  assert.equal(init.redirect, "error");
+  assert.ok(init.signal instanceof AbortSignal);
+  assert.equal(await pictures.loadClipPicture(pictureBase + "?version=3"), dataUrl());
+  assert.equal(await pictures.load(pictureBase, body), dataUrl());
+  assert.deepEqual(calls.map(call => [call.path, call.init.method]),
+    [[picturePath, "GET"], [pictureBase + "?version=3", "GET"], [pictureBase, "POST"]]);
+  assert.equal(await pictures.load(picturePath, body), null, "POST still rejects query paths");
+  assert.equal(calls.length, 3);
+});
+
+test("GET refuses malformed identity, version or unrelated path before any request", async () => {
+  let calls = 0;
+  const pictures = createCardPictures({ headers: {}, request: async () => { calls++; return png(); } });
+  for (const bad of [null, 2, pictureBase, pictureBase + "?version=0", pictureBase + "?version=02",
+    pictureBase + "?version=-2", pictureBase + "?version=1.5", pictureBase + "?version=2e0",
+    pictureBase + "?version=9007199254740992", picturePath + "&version=2", picturePath + "&x=1",
+    picturePath + "#x", picturePath + "\n", picturePath + " ", "https://example.test" + picturePath,
+    "//example.test" + picturePath, "/authoring/research-media?version=2",
+    picturePath.replace("00000000-0000-4000-8000-000000000001", "../x"),
+    picturePath.replace("00000000-0000-4000-8000-000000000002", "not-a-uuid"),
+    picturePath.replace("00000000-0000-4000-8000-000000000003", "not-a-uuid")]) {
+    assert.equal(await pictures.loadClipPicture(bad), null, String(bad));
+  }
+  assert.equal(calls, 0);
+});
+
+test("GET shares image validation, denied-body cancellation and cached null results", async () => {
+  const replies = [
+    ...[403, 404, 409, 503].map(status => [new Response("denied", { status, headers: { "Content-Type": "image/png" } }), null]),
+    [png("image/svg+xml"), null], [png("text/html"), null], [png("image/jpeg"), dataUrl("image/jpeg")],
+    [png("image/webp; charset=binary"), dataUrl("image/webp")],
+    [new Response(new Blob([]), { headers: { "Content-Type": "image/png" } }), null],
+  ];
+  for (const [reply, expected] of replies) {
+    let calls = 0;
+    const pictures = createCardPictures({ headers: {}, request: async () => { calls++; return reply; } });
+    assert.equal(await pictures.loadClipPicture(picturePath), expected);
+    assert.equal(await pictures.loadClipPicture(picturePath), expected);
+    assert.equal(calls, 1);
+    assert.ok(reply.bodyUsed);
+  }
+  const pictures = createCardPictures({ headers: {}, request: async () => { throw new TypeError("redirect or network failure"); } });
+  assert.equal(await pictures.loadClipPicture(picturePath), null);
+});
+
+test("GET observes timeout and disposal, including late responses", async () => {
+  const timed = createCardPictures({ headers: {}, timeoutMs: 10,
+    request: (_, init) => new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason))) });
+  assert.equal(await timed.loadClipPicture(picturePath), null);
+  let release, signal;
+  const pictures = createCardPictures({ headers: {}, request: (_, init) => {
+    signal = init.signal;
+    return new Promise(resolve => { release = () => resolve(png()); });
+  } });
+  const pending = pictures.loadClipPicture(picturePath);
+  pictures.dispose();
+  assert.equal(signal.aborted, true);
+  release();
+  assert.equal(await pending, null);
+  assert.equal(await pictures.loadClipPicture(picturePath), null);
+});

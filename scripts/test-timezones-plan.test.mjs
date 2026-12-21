@@ -27,7 +27,7 @@ test("timezone plan covers every audited root/workspace file once, or explicitly
   assert.ok(skipped.some(s => s.file === "packages/project-service-host/test/youtube-presentation-camera.browser.test.ts" && !s.test));
   for (const file of ["scripts/design-seed-app.test.mjs", "scripts/df-lift/next-seed.test.mjs",
     "scripts/visual-fidelity.test.mjs", "scripts/visual-fidelity-next.test.mjs", "scripts/visual-fidelity-selfrender.test.mjs",
-    "scripts/df-lift/z31-footage-inventory-gate.test.mjs"]) {
+    "scripts/df-lift/z31-footage-inventory-gate.test.mjs", "scripts/df-lift/z11-hidden-count-startup.browser.test.mjs"]) {
     assert.ok(skipped.some(s => s.file === file && !s.test), file);
   }
 });

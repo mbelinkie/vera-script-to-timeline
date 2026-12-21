@@ -253,10 +253,15 @@ export function wordElement(prose,id,undo) {
 // and its start. Returns a function that puts the caret back after the swap.
 function moveCaret(prose,base,target) {
   const selection = prose.ownerDocument.getSelection?.();
-  if (!selection?.isCollapsed || !selection.anchorNode) return null;
-  const from = base(selection.anchorNode);
+  // Selection.isCollapsed forces Chromium to lay out dirty editable prose.
+  // The live DOM range carries the same collapsed caret without flushing
+  // layout for each bracket endpoint materialized during a script remount.
+  if (selection?.rangeCount !== 1) return null;
+  const range = selection.getRangeAt(0);
+  if (!range.collapsed) return null;
+  const from = base(range.startContainer);
   if (from === null) return null;
-  const offset = from + selection.anchorOffset;
+  const offset = from + range.startOffset;
   const [node,start] = target(offset) ?? [];
   if (!node) return null;
   return () => selection.collapse(node,Math.min(offset - start,node.textContent.length));

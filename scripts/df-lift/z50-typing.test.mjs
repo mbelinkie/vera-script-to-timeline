@@ -2,6 +2,43 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers";
 import { createEdits, mountUndoKeys, mountWritingInput, writingIntent, replayText, inputRange } from "../../packages/project-service-host/browser/next/z50-typing.js";
+import { mountUndoMenu, renderUndoMenu } from "../../packages/project-service-host/browser/next/z50-undo-menu.js";
+
+const menuDom = {
+  createTextNode: text => ({ text }),
+  createElementNS: (_namespace, tag) => ({
+    tag, attrs: {}, children: [],
+    setAttribute(key, value) { this.attrs[key] = value; },
+    append(...nodes) { this.children.push(...nodes); },
+  }),
+};
+const menuText = node => node.text ?? node.children.map(menuText).join("");
+
+for (const viewport of ["1280x800", "1024x768"]) {
+  test(`Undo menu shows only this session's six steps, newest first (${viewport})`, () => {
+    const labels = Object.freeze(["Select Footage", "Convert cutaway to sequential", "Add visual",
+      "Reorder visuals", "Trim Ferry wake", "Set clip sound"]);
+    const menu = renderUndoMenu(menuDom, viewport, labels);
+    assert.equal(menu.attrs.role, "menu");
+    assert.equal(menu.attrs["aria-label"], "Recent actions, newest first");
+    assert.deepEqual(menu.children.map(menuText), ["Undo through — newest first", "1Set clip sound",
+      "2Trim Ferry wake", "3Reorder visuals", "4Add visual", "5Convert cutaway to sequential", "6Select Footage"]);
+    assert.deepEqual(menu.children.slice(1).map(node => [node.attrs.role, node.attrs["data-z50-steps"]]),
+      Array.from({ length: 6 }, (_, i) => ["menuitem", String(i + 1)]));
+  });
+
+  test(`Undo menu is empty on a fresh session and caps history at twenty (${viewport})`, () => {
+    const empty = renderUndoMenu(menuDom, viewport, []);
+    assert.deepEqual(empty.children.map(menuText), ["Undo through — newest first"]);
+    assert.equal(empty.children[0].attrs["data-z50-steps"], undefined);
+    const labels = Object.freeze(Array.from({ length: 23 }, (_, i) => `Action ${i + 1}`));
+    const menu = renderUndoMenu(menuDom, viewport, labels);
+    assert.equal(menu.children.length, 21);
+    assert.deepEqual(menu.children.slice(1).map(menuText), Array.from({ length: 20 }, (_, i) => `${i + 1}Action ${23 - i}`));
+    assert.deepEqual(menu.children.slice(1).map(node => node.attrs["data-z50-steps"]),
+      Array.from({ length: 20 }, (_, i) => String(i + 1)));
+  });
+}
 
 function writingGate() {
   let resolve, reject;
@@ -504,7 +541,7 @@ function setup() {
     await restore();
   } });
   edits.attach({
-    read: () => ({ document: saved, writable: true, undo: [1], redo: [1] }),
+    read: () => ({ document: saved, writable: true, undo: [{ label: "Edit narration" }], redo: [1] }),
     edit: async (_id, _before, after) => {
       if (refuse) return { ok: false };
       saved = { text: after };
@@ -522,6 +559,83 @@ function setup() {
     blur() { document.activeElement = trigger; return edits.leave(null); },
   };
 }
+
+test("pointer-opened Undo menu takes focus from dirty prose and holds its redraw until Escape", async () => {
+  const handlers = {}, clicks = {};
+  const s = setup();
+  const document = s.document;
+  const trigger = s.trigger;
+  const focus = trigger.focus.bind(trigger);
+  let blur;
+  trigger.focus = () => {
+    const leaving = document.activeElement === s.prose;
+    focus();
+    if (leaving) blur = s.edits.leave(null);
+  };
+  trigger.closest = selector => selector === "[data-undomenu]" ? trigger : null;
+  trigger.contains = target => target === trigger;
+  trigger.setAttribute = () => {};
+  trigger.removeAttribute = () => {};
+  let menu = null;
+  trigger.parentElement = { append(node) {
+    menu = node;
+    node.remove = () => { menu = null; };
+    node.contains = () => false;
+  } };
+  Object.assign(document, menuDom, {
+    addEventListener: (name, fn) => { handlers[name] = fn; },
+    removeEventListener() {},
+    querySelector: selector => selector === "#next-z11-row2 [data-undomenu]" ? trigger : null,
+  });
+  const host = {
+    ownerDocument: document,
+    querySelector: selector => selector === "[data-undomenu]" ? trigger : menu,
+    addEventListener: (name, fn) => { clicks[name] = fn; },
+    removeEventListener() {},
+  };
+  const mounted = mountUndoMenu(host, s.edits, { matches: false });
+  await s.type();
+  // The native Undo pointerdown guard deliberately leaves prose focused.
+  clicks.click({ target: trigger, detail: 1 });
+  assert.equal(document.activeElement, trigger);
+  await blur;
+  assert.ok(menu);
+  assert.deepEqual(s.draws, []);
+  let prevented = false;
+  handlers.keydown({ target: trigger, key: "Escape", preventDefault() { prevented = true; }, stopPropagation() {} });
+  await new Promise(setImmediate);
+  assert.equal(prevented, true);
+  assert.equal(menu, null);
+  assert.deepEqual(s.draws, [{ text: "after" }]);
+  assert.equal(document.activeElement, trigger);
+
+  // Outside dismissal removes the overlay immediately, but a press must keep
+  // its mounted target until the gesture ends (including pointer cancellation).
+  document.activeElement = s.prose;
+  await s.type();
+  clicks.click({ target: trigger, detail: 1 });
+  await blur;
+  handlers.pointerdown({ target: { closest: () => null }, pointerId: 3 });
+  assert.equal(menu, null);
+  await new Promise(setImmediate);
+  assert.equal(s.draws.length, 1);
+  handlers.pointercancel({ pointerId: 3 });
+  await new Promise(setImmediate);
+  assert.equal(s.draws.length, 2);
+
+  // Selecting a real history step owns the redraw instead of racing blur.
+  document.activeElement = s.prose;
+  await s.type();
+  clicks.click({ target: trigger, detail: 1 });
+  await blur;
+  const item = { getAttribute: () => "1", closest: selector => selector === "[data-undolist] [data-z50-steps]" ? item : null };
+  clicks.click({ target: item, detail: 1 });
+  await new Promise(setImmediate);
+  assert.equal(menu, null);
+  assert.deepEqual(s.draws, [{ text: "after" }, { text: "after" }, { text: "before" }]);
+  assert.equal(document.activeElement, trigger);
+  mounted.stop();
+});
 
 test("blur settling before release keeps the mounted target until menu close, then restores focus", async () => {
   const s = setup();

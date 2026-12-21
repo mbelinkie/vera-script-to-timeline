@@ -117,8 +117,10 @@ export function wordAction(model, wordId, kind, editable) {
   const word = model.words.find(w => w.id === wordId);
   if (!word || word.startSeconds < model.use.startSeconds ||
       word.startSeconds >= model.use.endSeconds) return false;
+  // Highlight anchors use the acoustic onset, not the clipped logged hold.
+  if (kind === "highlight") return (word.onsetSeconds ?? word.startSeconds) >= model.use.startSeconds;
   // A new hold uses the entire original word, even if Out clips it.
-  return kind === "highlight" || !model.holds.some(hold => overlaps(hold, word));
+  return !model.holds.some(hold => overlaps(hold, word));
 }
 
 export function wordSeek(model, wordId) {

@@ -435,6 +435,70 @@ test("all real lifted shapes preserve text and inert focusable controls at both 
   }
 });
 
+test("quote metadata renders only real source, logger and UTC short date at both sizes", () => {
+  const cases = [
+    [{ sourceKind: "web_page", loggerName: " Dana Pell ", createdAt: "2026-11-19T23:30:00-02:00" }, "Web page · Logged by Dana Pell · 20 Nov", "available"],
+    [{ sourceKind: "offline", sourceSubtype: "book", loggerName: "Dana Pell", createdAt: "2026-11-19T12:00:00Z" }, "Book · Logged by Dana Pell · 19 Nov", "available"],
+    [{ sourceKind: "offline", sourceSubtype: "interview", loggerName: "Dana Pell", createdAt: "2026-11-19T12:00:00Z" }, "Interview · Logged by Dana Pell · 19 Nov", "missing"],
+    [{ sourceKind: "offline", sourceSubtype: "book", createdAt: "2026-11-19T12:00:00Z", loggerName: other }, "Book · Logged · 19 Nov", "available"],
+    [{ sourceKind: "offline", sourceSubtype: "interview", loggerName: "Dana Pell", createdAt: "invalid" }, "Interview · Logged by Dana Pell", "missing"],
+    [{ sourceKind: "web_page" }, "Web page", "unavailable"],
+    [{ sourceKind: "offline", sourceSubtype: "book" }, "Book", "unavailable"],
+    [{ sourceKind: "offline", sourceSubtype: "interview" }, "Interview", "missing"],
+    [{}, "Research quote", "unavailable"],
+  ];
+  for (const viewport of ["1280x800", "1024x768"]) for (const [fields, expected, picture] of cases) {
+    const [card] = projectQuoteCards([{ ...quote, itemId: second, logger: other, ...fields }], doc, p);
+    const node = renderQuoteCard(dom, viewport, card, { picture });
+    const metadata = node.querySelectorAll("[data-df-node]").find(child => child.getAttribute("data-df-node") === "0.2.0.0");
+    assert.equal(metadata.textContent, expected);
+    assert.equal(node.getAttribute("data-z42-card"), second);
+    for (const identity of [second, other, source, p]) assert.ok(!node.textContent.includes(identity));
+    assert.doesNotMatch(node.textContent, /Q-\d+/u);
+  }
+});
+
+test("structured title alone is italic; plain and invalid-span citations stay literal at both sizes", () => {
+  const citationText = "A😀 <Book>. End & more";
+  for (const viewport of ["1280x800", "1024x768"]) {
+    for (const [sourceKind, sourceSubtype, picture] of [
+      ["web_page", undefined, "available"], ["offline", "book", "available"], ["offline", "interview", "missing"],
+    ]) {
+      for (const [italicSpan, before, italic, after] of [
+        [{ start: 3, end: 9 }, "A😀 ", "<Book>", ". End & more"],
+        [undefined, citationText, "", ""],
+        [{ start: 3, end: 999 }, citationText, "", ""],
+      ]) {
+        const [card] = projectQuoteCards([{ ...quote, itemId: second, sourceKind, sourceSubtype, citationText, italicSpan }], doc, p);
+        const node = renderQuoteCard(dom, viewport, card, { picture });
+        const citation = node.querySelector("[data-q30cite]");
+        assert.equal(citation.textContent, citationText);
+        const parts = citation.children.filter(child => child.tag !== "#text");
+        assert.deepEqual(parts.map(child => child.textContent), [before, italic, after]);
+        assert.deepEqual(citation.querySelectorAll("i").map(child => child.textContent), [italic]);
+        assert.equal(node.querySelector("[data-q30excerpt]").textContent, quote.displayText);
+        assert.equal(node.querySelector("[data-q30who]").textContent, sourceSubtype === "interview" ? "Speaker, Keeper" : "Speaker · Keeper");
+      }
+    }
+  }
+});
+
+test("book and interview picture cues describe actual content without changing other card families", () => {
+  for (const viewport of ["1280x800", "1024x768"]) for (const [kind, picture, useCount, expected] of [
+    ["book", "available", 0, "Picture · book source"],
+    ["interview", "missing", 0, "No picture · placing it adds a Need to Find background"],
+    ["book", "missing", 0, "No picture available"],
+    ["book", "unavailable", 0, "Picture unavailable"],
+    ["interview", "unavailable", 0, "Picture unavailable"],
+    ["interview", "available", 0, "Picture"],
+    ["book", "available", 1, "Picture"],
+    ["interview", "missing", 1, "No picture available"],
+  ]) {
+    const node = renderQuoteCard(dom, viewport, { ...cards[0], presentationKind: kind, useCount }, { picture });
+    assert.equal(node.querySelector("[data-q30pictext]").textContent, expected, viewport + " " + kind + " " + picture + " used=" + useCount);
+  }
+});
+
 test("real family selection, metadata, Unicode italic citation and distinct media cues", () => {
   const variants = [
     ["article", "available", false, 0, "article"],
@@ -465,8 +529,10 @@ test("real family selection, metadata, Unicode italic citation and distinct medi
     assert.equal(node.querySelector("[data-q30cardpic]").style.backgroundImage,
       pictureUrl ? 'url("blob:fake-picture")' : undefined);
     assert.equal(node.querySelector("[data-q30pictext]").textContent,
-      picture === "available" ? shared ? "Picture · same article source" : "Picture" :
-        picture === "missing" ? "No picture available" : "Picture unavailable");
+      expected === "book" ? "Picture · book source" :
+        expected === "interview" ? "No picture · placing it adds a Need to Find background" :
+          picture === "available" ? shared ? "Picture · same article source" : "Picture" :
+            picture === "missing" ? "No picture available" : "Picture unavailable");
     assert.equal(node.querySelectorAll("button").length, useCount > 0 ? 2 : 1);
     if (useCount) assert.equal(node.querySelector("[data-q30used]").textContent, useCount === 1 ? "Used once" : "Used 2 times");
   }
