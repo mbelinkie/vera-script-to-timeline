@@ -103,6 +103,25 @@ const note = locator => locator.evaluate(el => {
   return after.display === "none" ? null : after.content;
 });
 
+// The manifest's own app setup must reach the design's state on the real page: the whole
+// card on screen, and no unavailable note (which would be drawn over the capture).
+async function assertCaptureState(page, region, viewport) {
+  const { runStep } = await import("../visual-fidelity-capture.mjs");
+  for (const step of region.app.setup) assert.equal(await runStep(page, step, "app", viewport), "done");
+  const state = await page.locator(region.app.selector).evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const pane = document.querySelector("#next-page-scroller").getBoundingClientRect();
+    return {
+      whole: box.top >= pane.top && box.bottom <= pane.bottom,
+      notes: [...document.querySelectorAll("#z20-script *")].filter(node => {
+        const after = getComputedStyle(node, "::after");
+        return after.content === '"Not available yet"' && after.display !== "none";
+      }).length,
+    };
+  });
+  assert.deepEqual(state, { whole: true, notes: 0 }, region.id + " capture state");
+}
+
 async function writeMeasurement(evidence, region, viewport, measurement) {
   await writeFile(path.join(evidence, region.id + "-" + viewport + ".json"), JSON.stringify(measurement, null, 2) + "\n");
   console.log(formatMeasurement(measurement));
@@ -182,6 +201,9 @@ async function viewerEvidence({ browser, viewer, origin, projectId, saved, readS
       await verify();
       assert.equal(await note(card), null);
       assert.deepEqual(await snapshot(), before, "Viewer interactions leave traffic and menus unchanged");
+      await page.reload();
+      await verify();
+      await assertCaptureState(page, region, viewport);
       const measurement = await withMeasurementState(plan, { page, viewport }, () =>
         measureReference({ browser, server, inputs, staged, page, region, viewport, fixture: plan.label }));
       await verify();
@@ -225,6 +247,8 @@ export default {
     // r36's hoverRow: focusing another card in the row shows this card's ⋯ (the capture state).
     await card.evaluate(el => el.parentElement.querySelector('[data-next-card-order="0"]').focus());
     assert.equal(await shown(menu), "1");
+    assert.equal(await note(next.locator('[data-z20-block="' + expected.row + '"] [data-next-card-order="0"]')), '"Not available yet"',
+      "the still keeps its own explanation while focused without a mouse");
     assert.equal(await note(card), null);
     // Real Tabs from the still, past any control of its own, reach this card.
     for (let step = 0; step < 6 && !await card.evaluate(el => el === document.activeElement); step++) {
@@ -297,6 +321,7 @@ export default {
     // Fresh reload and the shared Z33 plan replay the manifest focus before capture.
     await next.reload();
     await assertReceipt(next, projectId, saved);
+    await assertCaptureState(next, region, viewport);
     const measurement = await withMeasurementState(plan, { page: next, viewport }, () =>
       measureReference({ browser, server, inputs, staged, page: next, region, viewport, fixture: plan.label }));
     await assertReceipt(next, projectId, saved);

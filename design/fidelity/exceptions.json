@@ -1000,66 +1000,6 @@
       }
     },
     {
-      "id": "z33-graphic-card-subpixel-1280",
-      "region": "s03.dfz-z33-graphic.default",
-      "viewport": "1280x800",
-      "difference": "Glyph antialiasing of the 2 badge, the ⋯ dots and the LOWER THIRD template text, 521 px, with 0 structure differences.",
-      "reason": "The graphic card lands on a different sub-pixel row from the design; its fractional position depends on the rows above it, which belong to other regions. PR #1371, named exception graphic-card-subpixel.",
-      "approval": {
-        "by": "Producer",
-        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1148#issuecomment-7573107770"
-      },
-      "pixels": {
-        "rectangles": [
-          {
-            "x": 18,
-            "y": 12,
-            "width": 8,
-            "height": 12
-          },
-          {
-            "x": 267,
-            "y": 17,
-            "width": 14,
-            "height": 5
-          },
-          {
-            "x": 22,
-            "y": 60,
-            "width": 47,
-            "height": 13
-          },
-          {
-            "x": 70,
-            "y": 60,
-            "width": 41,
-            "height": 12
-          }
-        ]
-      }
-    },
-    {
-      "id": "z33-graphic-card-subpixel-1024",
-      "region": "s03.dfz-z33-graphic.default",
-      "viewport": "1024x768",
-      "difference": "Glyph antialiasing of the GRAPHIC pill text, 277 px, with 0 structure differences.",
-      "reason": "The graphic card lands on a different sub-pixel row from the design; its fractional position depends on the rows above it, which belong to other regions. PR #1371, named exception graphic-card-subpixel.",
-      "approval": {
-        "by": "Producer",
-        "link": "https://github.com/mbelinkie/vera-script-to-timeline/issues/1148#issuecomment-7573107770"
-      },
-      "pixels": {
-        "rectangles": [
-          {
-            "x": 44,
-            "y": 12,
-            "width": 53,
-            "height": 11
-          }
-        ]
-      }
-    },
-    {
       "id": "z33-row-band-hover-tint-1280",
       "region": "s03.dfz-z33-graphic.default",
       "viewport": "1280x800",

@@ -1,3 +1,4 @@
+/* global document, getComputedStyle */
 // DF-13 (#1137): the gate measures the new front end (/next/) on the seeded Harbor Lights project.
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
@@ -635,14 +636,14 @@ test("Z33 capture rejects wrong receipt and saved occurrence before and after ca
       const check = async (before = {}, after = {}) => {
         let result = { ...good, ...before }, captured = false;
         const page = { locator(selector) {
-          if (!viewer && selector === region.app.setup[0].target.selector) {
-            return { nth: index => {
-              assert.equal(index, 0);
-              return { focus: async () => {} };
-            } };
-          }
+          const steps = viewer ? [] : region.app.setup.filter(step => step.target.selector === selector);
+          const nth = index => {
+            assert.equal(index, 0);
+            return Object.fromEntries(steps.map(step => [step.action, async () => {}]));
+          };
+          if (steps.length && selector !== region.app.selector) return { nth };
           assert.equal(selector, region.app.selector);
-          return { count: async () => result.count ?? 1,
+          return { nth, count: async () => result.count ?? 1,
             getAttribute: async key => key === "data-df-lift" ? result.template ?? template : result.viewport ?? viewport,
             evaluate: async () => result };
         } };
@@ -670,4 +671,62 @@ test("Z33 capture rejects wrong receipt and saved occurrence before and after ca
       }
     }
   }
+});
+
+// DF-33 (#1148): the capture put the still's keyboard note over the graphic card, and never
+// scrolled the Viewer's card into view. Real card styles and the manifest's own setup steps.
+test("Z33 capture setup shows the row's \u22ef without another card's note, and brings the Viewer card on screen", async () => {
+  const { runStep, screenshotRegion } = await import("./visual-fidelity-capture.mjs");
+  const { regions } = await loadFidelityInputs();
+  const next = path.join(import.meta.dirname, "../packages/project-service-host/browser/next");
+  const css = (await Promise.all(["z32-cards.css", "z33-graphics.css"].map(file => readFile(path.join(next, file), "utf8")))).join("\n");
+  const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
+  try {
+    for (const state of ["default", "role-viewer"]) for (const viewport of ["1280x800", "1024x768"]) {
+      const region = regions.regions.find(r => r.id === "s03.dfz-z33-graphic." + state);
+      const rowId = /data-z20-block="([^"]+)"/u.exec(region.app.selector)[1];
+      const cardId = /data-z33-card="([^"]+)"/u.exec(region.app.selector)[1];
+      const [width, height] = viewport.split("x").map(Number);
+      const page = await browser.newPage({ viewport: { width, height } });
+      const card = "position:relative;width:200px;height:90px;margin:16px 0";
+      await page.setContent(`<style>${css}\nbody{margin:0}#z20-script{height:600px;overflow:auto}[data-vmore]{opacity:0}</style>
+        <div id="z20-script"><div style="height:3000px"></div>
+        <div data-z20-block="${rowId}" data-rowband="${rowId}" style="display:flex">
+          <div data-z20-mount="left" style="width:300px">Rain gathers along the window</div>
+          <div data-z20-mount="right">
+            <div data-z32-kind="still" data-slot="still" data-next-card-order="0" role="button" tabindex="0" style="${card}">Still</div>
+            <div data-z33-card="${cardId}" data-z33-kind="overlay" data-z33-unwired data-slot="${cardId}" data-next-card-order="1" role="button" tabindex="0" style="${card}">Graphic${
+              state === "default" ? '<button data-vmore="x" data-z33-unwired tabindex="0">more</button>' : ""}</div>
+          </div></div><div style="height:3000px"></div></div>`);
+      const notes = () => page.evaluate(() => [...document.querySelectorAll("[data-z32-kind], [data-z33-unwired]")]
+        .filter(el => getComputedStyle(el, "::after").display !== "none").map(el => el.getAttribute("data-slot") ?? "more"));
+      // The seeded state plan and the gate each replay the setup once.
+      for (let replay = 0; replay < 2; replay += 1) {
+        for (const step of region.app.setup ?? []) assert.equal(await runStep(page, step, "app", viewport), "done");
+      }
+      assert.deepEqual(await notes(), [], `${region.id} ${viewport}: no unavailable note in the capture`);
+      const shot = PNG.sync.read(await screenshotRegion(page, region.app.selector));
+      assert.deepEqual([shot.width, shot.height], await page.locator(region.app.selector).evaluate(el => [el.offsetWidth, el.offsetHeight]));
+      assert.ok(await page.locator(region.app.selector).evaluate(el => {
+        const box = el.getBoundingClientRect(), pane = document.querySelector("#z20-script").getBoundingClientRect();
+        return box.top >= pane.top && box.bottom <= pane.bottom;
+      }), `${region.id} ${viewport}: the whole card is on screen`);
+      if (state === "default") {
+        assert.equal(await page.locator("[data-vmore]").evaluate(el => getComputedStyle(el).opacity), "1", "r36 hoverRow shows the \u22ef");
+        assert.equal(await page.evaluate(() => document.activeElement.getAttribute("data-slot")), "still", "the design focuses the still");
+        // The explanation itself stays: hover and real keyboard focus still show it.
+        await page.locator("[data-z32-kind]").hover();
+        assert.deepEqual(await notes(), ["still"]);
+        await page.locator(region.app.selector).hover({ position: { x: 150, y: 80 } });
+        assert.deepEqual(await notes(), [cardId]);
+        await page.mouse.move(0, 0);
+        assert.deepEqual(await notes(), []);
+        await page.keyboard.press("Tab");
+        assert.deepEqual(await notes(), [cardId]);
+        await page.keyboard.press("Shift+Tab");
+        assert.deepEqual(await notes(), ["still"]);
+      }
+      await page.close();
+    }
+  } finally { await browser.close(); }
 });

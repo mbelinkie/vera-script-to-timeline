@@ -69,8 +69,8 @@ export const stateHook = {
       query: {},
       label: viewer ? "saved c3 graphic in real Viewer account" : "saved c3 graphic",
       // The standalone gate already replays app.setup. The seeded CLI and seed
-      // evidence use this plan instead; replay the same real focus, not a CSS
-      // override or a different row state. Repeating focus in the gate is inert.
+      // evidence use this plan instead; replay the same real pointer and focus steps,
+      // not a CSS override or a different row state. Repeating them in the gate is inert.
       ...(!viewer && region.app.setup?.length ? {
         async setup({ page, viewport }) {
           const { runStep } = await import("../visual-fidelity-capture.mjs");
