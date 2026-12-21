@@ -27,6 +27,8 @@ export type ContributionEvidence =
     fields: string[];
     /** Source and successor IDs of complete words retained by the Yjs fold. */
     rekeys?: [string, string][];
+    /** Source IDs whose retained span conflicts with another duplicate's surviving ID. */
+    ambiguousRekeys?: string[];
     before: ContributionLocation | null;
     after: ContributionLocation | null;
     beforeContentId: string | null;
