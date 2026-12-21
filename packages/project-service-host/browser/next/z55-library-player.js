@@ -188,7 +188,10 @@ export function mountLibraryPlayer(ctx) {
       read(action, fields, AbortSignal.any([signal, state.abort.signal])),
       frame => { if (!alive()) return; presented = frame; if (frame !== null) position = frame; draw(); },
       message => { if (alive()) status.textContent = message; },
-      playing => { if (alive()) { play.textContent = playing ? "◼ Pause" : "▶ Play"; play.setAttribute("aria-pressed", String(playing)); } }, fail);
+      playing => { if (alive()) { play.textContent = playing ? "◼ Pause" : "▶ Play"; play.setAttribute("aria-pressed", String(playing)); } },
+      // Playback keeps reading while a finished trim is verified. That check
+      // reads fresh authority and media itself, then loads a frame or fails.
+      () => { if (!pending) fail(); });
     function seek(frame) {
       if (!alive() || !state.model || pending || gesture) return;
       const range = expanded ? { start: 0, end: description.totalFrames } : state.model.committed();
