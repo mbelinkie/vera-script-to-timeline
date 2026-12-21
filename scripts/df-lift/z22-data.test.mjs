@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { randomUUID } from "node:crypto";
+import { connectorRow } from "../../packages/project-service-host/browser/next/z34-connector-data.js";
+import { savedCardSlots } from "../../packages/project-service-host/browser/next/z20-card-order.js";
 import { readFileSync } from "node:fs";
 import { bracketEndpoints, joinedBracketSlots, matchingCommentView, textAttachmentRange, commentRanges } from "../../packages/project-service-host/browser/next/z22-data.js";
 
@@ -71,4 +74,62 @@ test("a visual straight after another of its type joins it (r36 sameTypeJoin); c
   saved.primaryVisualSequence.slots = [root, next(root, "01", "clip", 1), next(root, "02", "still", 2)];
   assert.deepEqual(bracketEndpoints(saved).map(bracket => bracket.startTokenIndex), [0, 1, 2]);
   assert.deepEqual([...joinedBracketSlots(saved)], [saved.primaryVisualSequence.slots[1].id]);
+});
+
+test("#1857 Harbor Lights s01: still, unresolved footage cutaway, return, two further stills", () => {
+  const seed = JSON.parse(readFileSync(new URL("../../design/fidelity/seed/harbor-lights.json", import.meta.url), "utf8"));
+  const { words: text } = seed.script.rows.find(r => r.id === "s01");
+  const tokens = [...text.matchAll(/\S+/gu)].map(m => ({
+    id: randomUUID(), value: m[0], startOffset: m.index, endOffset: m.index + m[0].length,
+  }));
+  const row = { id: randomUUID(), type: "narration", state: "active", text, tokens, overlayEvents: [] };
+  const anchor = i => ({ blockId: row.id, tokenId: tokens[i].id, quotedWord: tokens[i].value, affinity: "before" });
+  const slot = (relation, start, payload) => ({ id: randomUUID(), kind: "content", relation,
+    boundaryBefore: start === 0 ? { kind: "row_start" } : { kind: "spoken_word", anchor: anchor(start) },
+    payload: { kind: "visual", payloadId: randomUUID(), ...payload }, playoutPolicy: "match_structural_interval" });
+  const still = () => ({ pictureKind: "image", source: { kind: "media_reference", mediaReferenceId: randomUUID() } });
+  const root = slot({ kind: "base" }, 0, still());
+  const child = slot({ kind: "cutaway", parentSlotId: root.id }, 25, {
+    pictureKind: "unresolved_visual", source: { kind: "unresolved_visual", description: "No verified binding" },
+    sourceUsage: null, researchClip: { researchProjectId: randomUUID(), clipId: randomUUID() },
+  });
+  const returned = { id: randomUUID(), kind: "return", parentSlotId: root.id, inpoint: anchor(50) };
+  const third = slot({ kind: "sequential" }, 108, still());
+  const fourth = slot({ kind: "sequential" }, 197, still());
+  row.primaryVisualSequence = { id: randomUUID(), slots: [root, child, returned, third, fourth] };
+  const document = { activeDraft: { blocks: [row] } };
+  const expected = [[root, 0, 108], [child, 25, 50], [third, 108, 197], [fourth, 197, tokens.length]];
+  const original = JSON.stringify(document);
+  assert.deepEqual(bracketEndpoints(row), expected.map(([s, start, end]) => ({
+    slotId: s.id, payloadId: s.payload.payloadId, startTokenIndex: start, endTokenIndexExclusive: end,
+    startTokenId: tokens[start].id, lastTokenId: tokens[end - 1].id,
+  })));
+  const lanes = connectorRow(row, document);
+  assert.deepEqual(lanes.map(r => [r.occurrenceId, r.start, r.end, r.ordinal, r.lane]),
+    expected.map(([s, start, end], i) => [s.id, start, end, i + 1, i === 1 ? "footage" : "primary"]));
+  assert.deepEqual(lanes[0].appearances.map(a => [a.start, a.end]), [[0, 25], [50, 108]]);
+  assert.deepEqual(savedCardSlots(row, document).map(c => [c.id, c.owner]),
+    [[root.id, "z32"], [child.id, "z31"], [returned.id, "z35"], [third.id, "z32"], [fourth.id, "z32"]]);
+  assert.equal(JSON.stringify(document), original);
+
+  // Allow exact unresolved anchors, not contradictory media claims or stale identities.
+  for (const patch of [
+    { frameBinding: {} }, { selectedSourceRange: {} }, { pictureKind: "clip" },
+    { source: { kind: "media_reference" } }, { researchClip: { clipId: child.payload.researchClip.clipId } },
+  ]) {
+    const broken = structuredClone(row);
+    Object.assign(broken.primaryVisualSequence.slots[1].payload, patch);
+    assert.deepEqual(bracketEndpoints(broken), []);
+  }
+  for (const breakStructure of [
+    slots => { slots[2].parentSlotId = randomUUID(); },
+    slots => { slots[2].inpoint = null; },
+    slots => { slots[1].boundaryBefore.anchor.tokenId = randomUUID(); },
+    slots => { slots[1].payload.payloadId = slots[0].payload.payloadId; },
+    slots => { slots[1].relation.parentSlotId = slots[3].id; },
+  ]) {
+    const broken = structuredClone(row);
+    breakStructure(broken.primaryVisualSequence.slots);
+    assert.deepEqual(bracketEndpoints(broken), []);
+  }
 });
