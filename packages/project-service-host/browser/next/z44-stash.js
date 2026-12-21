@@ -136,9 +136,8 @@ const paths = {
   chev: "0.1.1.1.0", noChev: "0.1.0.1.0", done: "0.1.0.1.1", more: "0.1.0.1.3",
   box: "0.1.0.1.2", footBox: "0.1.1.1.2", clipBox: "0.1.1.5.2",
   open: "0.1.0.1.2.0", openDone: "0.1.1.2.2.0", foot: "0.1.1.1.2.1",
-  // A clip without a picture: r36's "No thumbnail" shape. The saved receipt has
-  // no picture for a stashed clip, and no claim about the source's availability.
-  clip: "0.1.1.5.2.0",
+  // A clip starts with r36's "No thumbnail" shape until a verified picture arrives.
+  clip: "0.1.1.5.2.0", clipPicture: "0.1.1.4.2.0.0",
 };
 const partAt = (viewport, path) => {
   const node = z44Elements(populated.variants[viewport].tree).find(node => node.path === path);
@@ -270,7 +269,9 @@ function renderEntry(document, viewport, entry, model) {
   let content;
   if (entry.kind === "clip") {
     content = entryPart(document, viewport, paths.clipBox, entry, { shallow: true });
-    content.append(entryPart(document, viewport, paths.clip, entry, { skip: noAttribution }));
+    const clip = entryPart(document, viewport, paths.clip, entry, { skip: noAttribution });
+    clip.querySelectorAll("[aria-hidden]")[0].setAttribute("data-z44-picture-row", entry.rowId);
+    content.append(clip);
   } else {
     content = entryPart(document, viewport, entry.attachment ? paths.footBox : paths.box, entry, { shallow: true });
     // r36 draws saved rows and groups (ROW badge) with no captured sample. A row's
@@ -278,7 +279,9 @@ function renderEntry(document, viewport, entry, model) {
     content.append(entryPart(document, viewport, entry.completed ? paths.openDone : paths.open, entry));
     if (entry.attachment) {
       const foot = entryPart(document, viewport, paths.foot, entry);
-      foot.querySelectorAll("[data-footthumb]")[0].setAttribute("data-z44-nothumb", "");
+      const thumb = foot.querySelectorAll("[data-footthumb]")[0];
+      thumb.setAttribute("data-z44-nothumb", "");
+      thumb.setAttribute("data-z44-picture-row", entry.attachment.row.id);
       content.append(foot);
     }
   }
@@ -297,7 +300,28 @@ function renderEntry(document, viewport, entry, model) {
   return node;
 }
 
-export function renderZ44Shell(document, viewport, savedProject, template, writable = false) {
+// Only the authorized picture service's encoded raster images may be painted.
+// Keep the existing buttons and rows (including a live Z57 menu) intact.
+export function paintZ44Picture(document, viewport, root, rowId, picture) {
+  if (typeof picture !== "string" ||
+      !/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/u.test(picture) ||
+      picture.trim() !== picture) return;
+  let thumb = [...root.querySelectorAll("[data-z44-picture-row]")]
+    .find(node => node.getAttribute("data-z44-picture-row") === rowId);
+  if (!thumb) return;
+  if (!thumb.hasAttribute("data-footthumb") && !thumb.hasAttribute("data-z44-picture")) {
+    // The picture's captured wrapper owns the background, not its inner overlay.
+    const next = populated.instantiate(document, viewport, {}, { path: paths.clipPicture });
+    next.setAttribute("data-z44-picture-row", rowId);
+    thumb.replaceWith(next);
+    thumb = next;
+  }
+  thumb.removeAttribute("data-z44-nothumb");
+  thumb.setAttribute("data-z44-picture", "");
+  thumb.style.backgroundImage = 'url("' + picture + '")';
+}
+
+export function renderZ44Shell(document, viewport, savedProject, template, writable = false, pictures = new Map()) {
   const projection = projectZ44(savedProject.head.document);
   if (!projection) throw Error("Invalid saved Stash projection");
   const breakdown = stashBreakdown(projection);
@@ -338,5 +362,6 @@ export function renderZ44Shell(document, viewport, savedProject, template, writa
     if (section.id !== null) group.append(sectionPart(document, viewport, noItems ? paths.emptyFooter : paths.footer, section));
     tree.append(group);
   }
+  for (const [rowId, picture] of pictures) paintZ44Picture(document, viewport, root, rowId, picture);
   return z44Inert(root, writable);
 }

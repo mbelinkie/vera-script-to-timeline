@@ -24,7 +24,7 @@ export default {
       for (const restore of undo.reverse()) restore();
     });
     if (!ctx.edits?.writable || ["viewer", "researcher"].includes(ctx.savedProject.headerContext?.role)) return;
-    const placement = mountQuotePlacement({ root,
+    const placement = mountQuotePlacement({ root, scroller: ctx.document.getElementById("next-page-scroller"),
       frame: ctx.frame, edits: ctx.edits, closeOthers: () => ctx.slots.get("closeForQuotePlacement")?.() });
     ctx.slots.set("quotePlacement", placement);
     ctx.defer(() => { ctx.slots.delete("quotePlacement"); placement.dispose(); });

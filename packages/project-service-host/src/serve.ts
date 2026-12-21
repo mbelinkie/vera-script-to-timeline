@@ -8,7 +8,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-import { ProjectAuthorizationService } from "@vera/project-authorization";
+import { ProjectAuthorizationService, type SuiteIdentityPort } from "@vera/project-authorization";
 import type { SelectableQuoteTemplate } from "@vera/contracts/quote-template-profile";
 import { createResearchClient } from "@vera/contracts/research-clip-client";
 import { createProjectBuildHttpHandler, createProjectBuildPairingApiHandler,
@@ -83,7 +83,7 @@ export interface QaHostInfrastructure {
   problemReports?: ProblemReportConfig;
   /** Trusted, already-validated quote registry; absent means legacy EV24 only. */
   quoteTemplates?: ProjectQuoteTemplates;
-  /** Optional verified, project-scoped Timeline author names; absent uses neutral history labels. */
+  /** Explicit trusted fixture override; ordinary hosts use the identity/member directory. */
   historyAuthorNames?: HistoryAuthorNames;
   /** Explicit private project asset root, outside both checkout trees. */
   countdownRoot?: string;
@@ -230,10 +230,14 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
     const accountIdentity = infrastructure.accountMode?.identity;
     // Account cookies are consumed only by the browser gateway and its ticketed upgrade.
     // Raw API and WebSocket identity adapters receive bearer credentials only.
-    const identity = accountIdentity ? { authenticate: async (request: Request) =>
+    const identity: SuiteIdentityPort | undefined = accountIdentity ? { authenticate: async (request: Request) =>
       await accountIdentity.authenticate(new Request(request.url, { headers: {
         authorization: request.headers.get("authorization") ?? "",
-      } })) } : qaIdentity;
+      } })),
+      ...(accountIdentity.displayNameFor && {
+        displayNameFor: (issuer: string, subject: string) => accountIdentity.displayNameFor!(issuer, subject),
+      }),
+    } : qaIdentity;
     if (!identity) throw new QaStartupRefusal();
     const host = `127.0.0.1:${config.port}`;
     const origin = `http://${host}`;
@@ -256,7 +260,7 @@ async function startServer(config: QaConfig | SharedCatalogConfig,
       await (infrastructure.migrate ?? applyQaMigrations)(pool, config);
     }
     if (idleFailed) throw new QaStartupRefusal();
-    const auth = new ProjectAuthorizationService(pool, config.deploymentMode);
+    const auth = new ProjectAuthorizationService(pool, identity, config.deploymentMode);
     // Keep the default beside the verified private identity, not in the
     // checkout or a temporary directory. Distinct databases use distinct roots.
     let countdownRoot = infrastructure.countdownRoot;

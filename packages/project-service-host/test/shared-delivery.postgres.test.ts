@@ -85,10 +85,11 @@ postgres("restricted PostgreSQL delivery orders FIFO enqueue and removal using i
         release:() => client.release(),
       };
     }};
-    const auth = new ProjectAuthorizationService(pool,"shared-catalog");
+    const auth = new ProjectAuthorizationService(pool,undefined,"shared-catalog");
     const decision = await auth.authorizeRequest(projectId,principal,"view_document");
     const fakeService = {
       deliver:auth.withAuthorizedDelivery.bind(auth),
+      beginDrain:() => undefined,
       close:() => Promise.resolve(),
     } as unknown as ProjectCollaborationService;
     hub = new CollaborationHub(fakeService,{revalidateIntervalMs:0});

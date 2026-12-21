@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { projectZ44, stashBreakdown, clipPresentation } from "../../packages/project-service-host/browser/next/z44-stash-model.js";
+import { projectZ44, stashBreakdown, clipPresentation, stashPictureRequest } from "../../packages/project-service-host/browser/next/z44-stash-model.js";
 import { projectStash } from "../../packages/project-service-host/browser/stash-actions.js";
 
 const row = (id, fields = {}) => ({ id, text: "Saved " + id, ...fields });
@@ -83,4 +83,50 @@ test("inconsistent identity, missing parents, cycles, groups and research owners
     assert.equal(projectZ44(saved), null, String(change));
   }
   assert.equal(projectZ44(null), null);
+});
+
+test("saved clip titles win over source filenames for both attachments and standalone clips", () => {
+  const saved = doc();
+  const attachment = saved.stash[0].rows[1].attachedFootage.clip;
+  const standalone = saved.stash[0].rows[2];
+  attachment.payload = { displayName: "Ferry horn at the breakwater" };
+  standalone.payload = { displayName: "Wake detail" };
+  const before = structuredClone(saved);
+  const [parent, , footage] = projectZ44(saved).sections[1].entries;
+  assert.equal(parent.attachment.title, "Ferry horn at the breakwater");
+  assert.equal(footage.label, "Wake detail");
+  assert.equal(parent.attachment.duration, "0:03 · logged 0:01–0:04");
+  assert.deepEqual(saved, before);
+  for (const displayName of [undefined, "", "  ", 7]) {
+    assert.equal(clipPresentation({ ...standalone, payload: { displayName } }).title, "Standalone saved title");
+  }
+  assert.equal(clipPresentation({ title: "Legacy title", researchClip: { video: { title: " " } } }).title, "Legacy title");
+  assert.equal(clipPresentation({ title: " " }).title, "Saved clip");
+});
+
+test("only a saved Research pin with exact UUID identities and positive safe version yields a picture path", () => {
+  const timeline = "abcdef01-2345-6789-abcd-ef0123456789";
+  const research = "00000000-0000-4000-8000-000000000002";
+  const id = "00000000-0000-4000-8000-000000000003";
+  const saved = doc();
+  const attachment = saved.stash[0].rows[1].attachedFootage.clip;
+  const standalone = saved.stash[0].rows[2];
+  Object.assign(attachment.researchClip, { researchProjectId: research, clipId: id, clipVersion: 2 });
+  Object.assign(standalone.researchClip, { researchProjectId: research, clipId: id, clipVersion: 3 });
+  const before = structuredClone(saved);
+  const [parent, , footage] = projectZ44(saved).sections[1].entries;
+  const base = `/authoring/research/${timeline}/projects/${research}/clips/${id}/picture?version=`;
+  assert.equal(stashPictureRequest(parent.attachment.row, timeline.toUpperCase()), base + "2");
+  assert.equal(stashPictureRequest(footage.row, timeline), base + "3");
+  assert.deepEqual(saved, before);
+  for (const clipVersion of [undefined, null, "2", 0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(stashPictureRequest({ researchClip: { ...attachment.researchClip, clipVersion } }, timeline), null);
+  }
+  for (const bad of [undefined, null, 1, "", "../x", timeline + "\n", timeline + " ", "/" + timeline]) {
+    assert.equal(stashPictureRequest(attachment, bad), null);
+    for (const field of ["researchProjectId", "clipId"]) {
+      assert.equal(stashPictureRequest({ researchClip: { ...attachment.researchClip, [field]: bad } }, timeline), null);
+    }
+  }
+  assert.equal(stashPictureRequest({}, timeline), null);
 });

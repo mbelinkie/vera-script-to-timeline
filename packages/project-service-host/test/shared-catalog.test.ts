@@ -66,7 +66,7 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
   await db.waitReady;
   try {
     await db.exec(`
-      CREATE TABLE public.users(id uuid PRIMARY KEY, admission_disabled boolean NOT NULL DEFAULT false, admission_generation bigint NOT NULL DEFAULT 0);
+      CREATE TABLE public.users(id uuid PRIMARY KEY, display_name text NOT NULL DEFAULT '', admission_disabled boolean NOT NULL DEFAULT false, admission_generation bigint NOT NULL DEFAULT 0);
       CREATE TABLE public.projects(id uuid PRIMARY KEY);
       CREATE TABLE public.project_members(project_id uuid REFERENCES public.projects(id), user_id uuid REFERENCES public.users(id),
         role text NOT NULL, version integer NOT NULL, PRIMARY KEY(project_id,user_id));
@@ -120,7 +120,7 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
     await applySharedCatalogMigration(db);
     await applySharedCatalogMigration(db);
     await db.exec("SET search_path TO pg_catalog,stt_authoring,pg_temp");
-    const auth = new ProjectAuthorizationService(pool,"shared-catalog");
+    const auth = new ProjectAuthorizationService(pool,undefined,"shared-catalog");
     const docs = new ProjectDocumentService(pool,auth);
     const comments = new ProjectCommentService(pool,auth);
     const ids = { owner: randomUUID(), admin: randomUUID(), editor: randomUUID(), researcher: randomUUID(),
@@ -129,6 +129,8 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
     const otherId = randomUUID();
     for (const id of [old.principalId, collision, ...Object.values(ids)]) await db.query("INSERT INTO public.users(id) VALUES($1)",[id]);
     for (const id of [projectId, otherId, archive.projectId]) await db.query("INSERT INTO public.projects(id) VALUES($1)",[id]);
+    await db.query("UPDATE public.users SET display_name='Synthetic Viewer' WHERE id=$1",[ids.viewer]);
+    await db.query("UPDATE public.users SET display_name='private@example.invalid' WHERE id=$1",[ids.editor]);
     let generation = 10;
     for (const role of ["owner","admin","editor","researcher","viewer"] as const) {
       await db.query("INSERT INTO public.project_members VALUES($1,$2,$3,$4)",
@@ -178,7 +180,11 @@ it("edits as a catalog-only member, refuses stale leases and legacy actors, pres
     }));
     expect(await (await request("/access","researcher")).json()).toMatchObject({role:"researcher",admissionGeneration:"0"});
     expect((await request("/members/"+ids.editor,"owner","PATCH",{role:null})).status).toBe(403);
-    expect(await auth.listActiveProjectMembers(projectId,owner)).toContainEqual({actorId:ids.viewer,role:"viewer",membershipVersion:14});
+    expect(await auth.listActiveProjectMembers(projectId,owner)).toEqual(expect.arrayContaining([
+      // Names come from the catalog person; an address-shaped name is never shown.
+      {actorId:ids.viewer,role:"viewer",membershipVersion:14,displayName:"Synthetic Viewer"},
+      {actorId:ids.editor,role:"editor",membershipVersion:12},
+    ]));
     expect((await comments.getMentionTargets(projectId,researcher)).targets).toContainEqual({actorId:ids.viewer});
     const threadId = randomUUID();
     await expect(comments.applyOperation(projectId,researcher,{expectedCommentRevision:0,clientMutationId:randomUUID(),operation:{

@@ -21,7 +21,32 @@ export interface SuiteIdentityPort {
     readonly issuer: string;
     readonly subject: string;
   }>;
+  /** Optional trusted directory; call only for identities from verified actor records.
+   * Names are presentation metadata, never an authentication or authorization input. */
+  displayNameFor?(issuer: string, subject: string): string | undefined | Promise<string | undefined>;
 }
+
+/** Shared presentation boundary for trusted identity directory values. */
+export function normalizeTrustedDisplayName(value: unknown): string | undefined {
+  if (typeof value !== "string" || /[\p{Cc}\p{Cf}]/u.test(value)) return undefined;
+  const name = value.trim();
+  if (!name || name.length > 100 ||
+      /@|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/iu.test(name)) return undefined;
+  return name;
+}
+
+/** Optional lookup only; callers must first authorize and select the exact actor records. */
+export async function resolveTrustedDisplayName(
+  identity: SuiteIdentityPort | undefined, issuer: string, subject: string,
+): Promise<string | undefined> {
+  try {
+    return normalizeTrustedDisplayName(await identity?.displayNameFor?.(issuer, subject));
+  } catch {
+    // A directory failure must not disclose private identity details or prevent reads.
+    return undefined;
+  }
+}
+
 export class ProjectAuthError extends Error {
   override readonly name = "ProjectAuthError";
   constructor(
@@ -102,7 +127,7 @@ function validAdmissionGeneration(value: unknown): value is string {
 }
 
 export class ProjectAuthorizationService {
-  constructor(private readonly pool: SqlPool,
+  constructor(private readonly pool: SqlPool, private readonly identity?: SuiteIdentityPort,
     readonly authorityMode: "development-qa" | "shared-catalog" = "development-qa") {}
 
   get sharedCatalog(): boolean { return this.authorityMode === "shared-catalog"; }
@@ -436,31 +461,66 @@ export class ProjectAuthorizationService {
     });
   }
 
+  // The same project/active/identity projection serves the confidential roster
+  // and the bounded author attribution read. No identity claims leave this service.
+  private async activeMemberProjection(db: SqlClient, projectId: string,
+    actorIds?: readonly string[]): Promise<Array<{
+      actorId: string; role: ProjectRole; membershipVersion: number; displayName?: string;
+    }>> {
+    if (this.sharedCatalog) {
+      const { rows } = await db.query<{
+        actor_id: string; role: string; version: number; display_name: string | null;
+      }>(
+        "SELECT m.user_id AS actor_id,m.role,m.version,u.display_name FROM public.project_members m " +
+        "JOIN public.users u ON u.id=m.user_id WHERE m.project_id=$1 AND u.admission_disabled=false" +
+        (actorIds === undefined ? "" : " AND m.user_id = ANY($2::uuid[])") + " ORDER BY m.user_id",
+        actorIds === undefined ? [projectId] : [projectId, actorIds],
+      );
+      return rows.map(m => {
+        const role = catalogProjectRole(m.role);
+        if (!role) throw denied();
+        const displayName = normalizeTrustedDisplayName(m.display_name);
+        return { actorId: m.actor_id, role, membershipVersion: Number(m.version),
+          ...(displayName !== undefined ? { displayName } : {}) };
+      });
+    }
+    const result = await db.query<{
+      actor_id: string; role: ProjectRole; version: number; issuer: string; subject: string;
+    }>(
+      "SELECT m.actor_id,m.role,m.version,a.issuer,a.subject FROM vera_project_members m " +
+      "JOIN vera_identity_actors a ON a.id=m.actor_id " +
+      "WHERE m.project_id=$1 AND m.active=true AND a.disabled_at IS NULL" +
+      (actorIds === undefined ? "" : " AND m.actor_id = ANY($2::uuid[])") + " ORDER BY m.actor_id",
+      actorIds === undefined ? [projectId] : [projectId, actorIds],
+    );
+    return await Promise.all(result.rows.map(async (m) => {
+      const displayName = await resolveTrustedDisplayName(this.identity, m.issuer, m.subject);
+      return { actorId: m.actor_id, role: m.role, membershipVersion: Number(m.version),
+        ...(displayName !== undefined ? { displayName } : {}) };
+    }));
+  }
+
   /** Roster is confidential: authorize and read in the same transaction. */
   async listActiveProjectMembers(projectId: string, principal: PrincipalRef): Promise<Array<{
-    actorId: string; role: ProjectRole; membershipVersion: number;
+    actorId: string; role: ProjectRole; membershipVersion: number; displayName?: string;
   }>> {
-    return await this.withAuthorizedMutation(projectId, principal, "manage_members", async (db) => {
-      if (this.sharedCatalog) {
-        const { rows } = await db.query<{ actor_id: string; role: string; version: number }>(
-          "SELECT m.user_id AS actor_id,m.role,m.version FROM public.project_members m " +
-          "JOIN public.users u ON u.id=m.user_id WHERE m.project_id=$1 AND u.admission_disabled=false ORDER BY m.user_id",
-          [projectId],
-        );
-        return rows.map(m => {
-          const role = catalogProjectRole(m.role);
-          if (!role) throw denied();
-          return { actorId: m.actor_id, role, membershipVersion: Number(m.version) };
-        });
-      }
-      const result = await db.query<{ actor_id: string; role: ProjectRole; version: number }>(
-        "SELECT m.actor_id,m.role,m.version FROM vera_project_members m " +
-        "JOIN vera_identity_actors a ON a.id=m.actor_id " +
-        "WHERE m.project_id=$1 AND m.active=true AND a.disabled_at IS NULL ORDER BY m.actor_id",
-        [projectId],
-      );
-      return result.rows.map((m) => ({ actorId: m.actor_id, role: m.role, membershipVersion: Number(m.version) }));
-    });
+    return await this.withAuthorizedMutation(projectId, principal, "manage_members", async (db) =>
+      await this.activeMemberProjection(db, projectId));
+  }
+
+  /** Internal History projection ONLY. The caller must already have authorized
+   * view_history in this transaction and verified the displayed page's authors.
+   * Never expose this as a roster route or pass IDs supplied by the browser. */
+  async historyAuthorNamesInTransaction(db: SqlClient, projectId: string,
+    actorIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const ids = [...new Set(actorIds)];
+    if ((!this.sharedCatalog && !this.identity?.displayNameFor) || ids.length === 0) return new Map();
+    const members = await this.activeMemberProjection(db, projectId, ids);
+    const names = new Map<string, string>();
+    for (const member of members) {
+      if (member.displayName !== undefined) names.set(member.actorId, member.displayName);
+    }
+    return names;
   }
 
   // Trusted internal #380 new-project transaction ONLY. Never expose this

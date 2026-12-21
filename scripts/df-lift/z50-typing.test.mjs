@@ -2,6 +2,43 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers";
 import { createEdits, mountUndoKeys, mountWritingInput, writingIntent, replayText, inputRange } from "../../packages/project-service-host/browser/next/z50-typing.js";
+import { mountUndoMenu, renderUndoMenu } from "../../packages/project-service-host/browser/next/z50-undo-menu.js";
+
+const menuDom = {
+  createTextNode: text => ({ text }),
+  createElementNS: (_namespace, tag) => ({
+    tag, attrs: {}, children: [],
+    setAttribute(key, value) { this.attrs[key] = value; },
+    append(...nodes) { this.children.push(...nodes); },
+  }),
+};
+const menuText = node => node.text ?? node.children.map(menuText).join("");
+
+for (const viewport of ["1280x800", "1024x768"]) {
+  test(`Undo menu shows only this session's six steps, newest first (${viewport})`, () => {
+    const labels = Object.freeze(["Select Footage", "Convert cutaway to sequential", "Add visual",
+      "Reorder visuals", "Trim Ferry wake", "Set clip sound"]);
+    const menu = renderUndoMenu(menuDom, viewport, labels);
+    assert.equal(menu.attrs.role, "menu");
+    assert.equal(menu.attrs["aria-label"], "Recent actions, newest first");
+    assert.deepEqual(menu.children.map(menuText), ["Undo through — newest first", "1Set clip sound",
+      "2Trim Ferry wake", "3Reorder visuals", "4Add visual", "5Convert cutaway to sequential", "6Select Footage"]);
+    assert.deepEqual(menu.children.slice(1).map(node => [node.attrs.role, node.attrs["data-z50-steps"]]),
+      Array.from({ length: 6 }, (_, i) => ["menuitem", String(i + 1)]));
+  });
+
+  test(`Undo menu is empty on a fresh session and caps history at twenty (${viewport})`, () => {
+    const empty = renderUndoMenu(menuDom, viewport, []);
+    assert.deepEqual(empty.children.map(menuText), ["Undo through — newest first"]);
+    assert.equal(empty.children[0].attrs["data-z50-steps"], undefined);
+    const labels = Object.freeze(Array.from({ length: 23 }, (_, i) => `Action ${i + 1}`));
+    const menu = renderUndoMenu(menuDom, viewport, labels);
+    assert.equal(menu.children.length, 21);
+    assert.deepEqual(menu.children.slice(1).map(menuText), Array.from({ length: 20 }, (_, i) => `${i + 1}Action ${23 - i}`));
+    assert.deepEqual(menu.children.slice(1).map(node => node.attrs["data-z50-steps"]),
+      Array.from({ length: 20 }, (_, i) => String(i + 1)));
+  });
+}
 
 function writingGate() {
   let resolve, reject;
@@ -348,22 +385,141 @@ function splitRoutePage({ publishRequest = false, typeError = null, sendSplit = 
   return { page, calls, finished: async () => { await pending; assert.equal(routeError, undefined); } };
 }
 
-test("rapid-writing seed observes the actual held route and drains it before removal", async () => {
+test("independent split setup waits for the mounted document and restored editable focus", async () => {
+  const { restoredProseReady } = await import("./90-z50-typing.seed-check.mjs");
+  const expected = { rowId: "source", text: "The harbor light" };
+  const prose = { isContentEditable: true, textContent: expected.text };
+  const state = { save: "saved", document: {} };
+  let mounted = {};
+  const root = { activeElement: prose, querySelector: selector => {
+    assert.equal(selector, '[data-prose="source"]');
+    return prose;
+  } };
+  const app = { currentEdits: () => state, currentProject: () => ({ head: { document: mounted } }) };
+  const ready = () => restoredProseReady(expected, app, root);
+  // Matching writer receipt, DOM text and focus alone do not prove the
+  // remount has completed: its final restoration can still move the caret.
+  assert.equal(ready(), false);
+  mounted = state.document;
+  root.activeElement = {};
+  assert.equal(ready(), false);
+  root.activeElement = prose;
+  assert.equal(ready(), true);
+  prose.isContentEditable = false;
+  assert.equal(ready(), false);
+  prose.isContentEditable = true;
+  state.save = "saving";
+  assert.equal(ready(), false);
+});
+
+test("rapid-writing seed waits for async live caret readiness before native Tab", async () => {
   const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
   const s = splitRoutePage();
-  const caret = { rowId: "row", offset: 4 };
+  const caret = { rowId: "row", offset: 4, text: "one two three" };
   const install = s.page.route;
   s.page.route = async (...args) => { await install(...args); s.calls.push("route"); };
-  let ready = false;
-  s.page.evaluate = async (_check, target) => {
+  let observations = 0;
+  s.page.waitForFunction = async () => assert.fail("async caret predicate must be awaited, not passed to waitForFunction");
+  s.page.evaluate = async (check, target) => {
+    assert.equal(check.constructor.name, "AsyncFunction");
     assert.deepEqual(target, caret);
-    s.calls.push("caret");
-    return ready;
+    observations += 1;
+    s.calls.push(observations === 1 ? "not-ready" : "caret");
+    return observations > 1;
   };
-  s.page.waitForTimeout = async () => { ready = true; };
+  s.page.waitForTimeout = async ms => { assert.equal(ms, 50); s.calls.push("poll"); };
   assert.equal(await typeDuringHeldSplit(s.page, { caret }), true);
   await s.finished();
-  assert.deepEqual(s.calls, ["route", "caret", "caret", "Tab", "q", "continue", "unroute"]);
+  assert.deepEqual(s.calls, ["route", "not-ready", "poll", "caret", "Tab", "q", "continue", "unroute"]);
+});
+
+test("rapid-writing seed refuses Tab when async caret readiness never arrives", async () => {
+  const { typeDuringHeldSplit } = await import("./90-z50-typing.seed-check.mjs");
+  const s = splitRoutePage();
+  const caret = { rowId: "row", offset: 4, text: "one two three" };
+  s.page.waitForFunction = async () => assert.fail("must await caret readiness");
+  let observations = 0;
+  s.page.evaluate = async (_check, target) => {
+    assert.deepEqual(target, caret);
+    observations += 1;
+    return observations === 1 ? false : { mounted: false, text: "old" };
+  };
+  await assert.rejects(typeDuringHeldSplit(s.page, { caret, timeoutMs: 0 }), /Z50 split caret not ready.*mounted/u);
+  await s.finished();
+  assert.deepEqual(s.calls, ["unroute"]);
+});
+
+test("rapid-writing settle guard requires saved state, exact row count and exact split text", async () => {
+  const { rapidSplitSaved } = await import("./90-z50-typing.seed-check.mjs");
+  const expected = { index: 0, suffix: "two three", length: 2 };
+  const blocks = [{ id: "row", text: "one" }, { id: "new", text: "qtwo three" }, { id: "after", text: "four" }];
+  let state;
+  const before = globalThis.z50Edits;
+  globalThis.z50Edits = () => state;
+  try {
+    const check = (save, rows) => {
+      state = { save, document: { activeDraft: { blocks: rows } } };
+      return rapidSplitSaved(expected);
+    };
+    assert.equal(rapidSplitSaved(expected), false, "missing writer is not settled");
+    assert.equal(check("saved", blocks), true);
+    for (const save of ["saving", "failed", "conflict"]) assert.equal(check(save, blocks), false);
+    for (const text of ["wtwo three", "two three", "qqtwo three", "qtwo three "]) {
+      assert.equal(check("saved", [blocks[0], { ...blocks[1], text }, blocks[2]]), false, text);
+    }
+    assert.equal(check("saved", blocks.slice(0, 2)), false);
+    assert.equal(check("saved", [...blocks, { id: "extra", text: "" }]), false);
+    assert.equal(check("saved", [blocks[0], blocks[2], blocks[1]]), false);
+  } finally {
+    if (before === undefined) delete globalThis.z50Edits;
+    else globalThis.z50Edits = before;
+  }
+});
+
+test("rapid-writing settle polls the exact writer state without animation frames", async () => {
+  const { waitForRapidSplitSaved } = await import("./90-z50-typing.seed-check.mjs");
+  const expected = { index: 0, suffix: "two three", length: 2 };
+  const blocks = [{ id: "row", text: "one" }, { id: "new", text: "qtwo three" }, { id: "after", text: "four" }];
+  const before = globalThis.z50Edits;
+  const beforeDocument = globalThis.document;
+  const states = [
+    { save: "saving", document: { activeDraft: { blocks } } },
+    { save: "saved", document: { activeDraft: { blocks: [blocks[0], { ...blocks[1], text: "wtwo three" }, blocks[2]] } } },
+    { save: "saved", document: { activeDraft: { blocks } } },
+  ];
+  let polls = 0, observations = 0;
+  const page = {
+    waitForFunction: async () => assert.fail("writer settle must not depend on page animation frames"),
+    evaluate: async (predicate, arg) => {
+      assert.deepEqual(arg, expected);
+      globalThis.z50Edits = () => states[observations++];
+      return predicate(arg);
+    },
+    waitForTimeout: async ms => { assert.equal(ms, 50); polls += 1; },
+  };
+  try {
+    await waitForRapidSplitSaved(page, expected);
+    assert.equal(observations, 3);
+    assert.equal(polls, 2);
+    // A timeout is still a failure, not a successful diagnostic readback.
+    globalThis.document = { activeElement: null, visibilityState: "hidden" };
+    page.evaluate = async (predicate, arg) => predicate(arg);
+    for (const state of states.slice(0, 2)) {
+      globalThis.z50Edits = () => state;
+      await assert.rejects(waitForRapidSplitSaved(page, expected, { timeout: 0 }), error => {
+        assert.match(error.message, /Z50 rapid split not settled/u);
+        assert.ok(error.message.includes(`"save":"${state.save}"`));
+        assert.ok(error.message.includes(`"text":"${state.document.activeDraft.blocks[1].text}"`));
+        assert.match(error.message, /"visibility":"hidden"/u);
+        return true;
+      });
+    }
+  } finally {
+    if (before === undefined) delete globalThis.z50Edits;
+    else globalThis.z50Edits = before;
+    if (beforeDocument === undefined) delete globalThis.document;
+    else globalThis.document = beforeDocument;
+  }
 });
 
 test("rapid-writing seed releases and drains the held route even when typing fails", async () => {
@@ -412,7 +568,7 @@ function setup() {
     await restore();
   } });
   edits.attach({
-    read: () => ({ document: saved, writable: true, undo: [1], redo: [1] }),
+    read: () => ({ document: saved, writable: true, undo: [{ label: "Edit narration" }], redo: [1] }),
     edit: async (_id, _before, after) => {
       if (refuse) return { ok: false };
       saved = { text: after };
@@ -430,6 +586,83 @@ function setup() {
     blur() { document.activeElement = trigger; return edits.leave(null); },
   };
 }
+
+test("pointer-opened Undo menu takes focus from dirty prose and holds its redraw until Escape", async () => {
+  const handlers = {}, clicks = {};
+  const s = setup();
+  const document = s.document;
+  const trigger = s.trigger;
+  const focus = trigger.focus.bind(trigger);
+  let blur;
+  trigger.focus = () => {
+    const leaving = document.activeElement === s.prose;
+    focus();
+    if (leaving) blur = s.edits.leave(null);
+  };
+  trigger.closest = selector => selector === "[data-undomenu]" ? trigger : null;
+  trigger.contains = target => target === trigger;
+  trigger.setAttribute = () => {};
+  trigger.removeAttribute = () => {};
+  let menu = null;
+  trigger.parentElement = { append(node) {
+    menu = node;
+    node.remove = () => { menu = null; };
+    node.contains = () => false;
+  } };
+  Object.assign(document, menuDom, {
+    addEventListener: (name, fn) => { handlers[name] = fn; },
+    removeEventListener() {},
+    querySelector: selector => selector === "#next-z11-row2 [data-undomenu]" ? trigger : null,
+  });
+  const host = {
+    ownerDocument: document,
+    querySelector: selector => selector === "[data-undomenu]" ? trigger : menu,
+    addEventListener: (name, fn) => { clicks[name] = fn; },
+    removeEventListener() {},
+  };
+  const mounted = mountUndoMenu(host, s.edits, { matches: false });
+  await s.type();
+  // The native Undo pointerdown guard deliberately leaves prose focused.
+  clicks.click({ target: trigger, detail: 1 });
+  assert.equal(document.activeElement, trigger);
+  await blur;
+  assert.ok(menu);
+  assert.deepEqual(s.draws, []);
+  let prevented = false;
+  handlers.keydown({ target: trigger, key: "Escape", preventDefault() { prevented = true; }, stopPropagation() {} });
+  await new Promise(setImmediate);
+  assert.equal(prevented, true);
+  assert.equal(menu, null);
+  assert.deepEqual(s.draws, [{ text: "after" }]);
+  assert.equal(document.activeElement, trigger);
+
+  // Outside dismissal removes the overlay immediately, but a press must keep
+  // its mounted target until the gesture ends (including pointer cancellation).
+  document.activeElement = s.prose;
+  await s.type();
+  clicks.click({ target: trigger, detail: 1 });
+  await blur;
+  handlers.pointerdown({ target: { closest: () => null }, pointerId: 3 });
+  assert.equal(menu, null);
+  await new Promise(setImmediate);
+  assert.equal(s.draws.length, 1);
+  handlers.pointercancel({ pointerId: 3 });
+  await new Promise(setImmediate);
+  assert.equal(s.draws.length, 2);
+
+  // Selecting a real history step owns the redraw instead of racing blur.
+  document.activeElement = s.prose;
+  await s.type();
+  clicks.click({ target: trigger, detail: 1 });
+  await blur;
+  const item = { getAttribute: () => "1", closest: selector => selector === "[data-undolist] [data-z50-steps]" ? item : null };
+  clicks.click({ target: item, detail: 1 });
+  await new Promise(setImmediate);
+  assert.equal(menu, null);
+  assert.deepEqual(s.draws, [{ text: "after" }, { text: "after" }, { text: "before" }]);
+  assert.equal(document.activeElement, trigger);
+  mounted.stop();
+});
 
 test("blur settling before release keeps the mounted target until menu close, then restores focus", async () => {
   const s = setup();
@@ -594,6 +827,18 @@ test("toast Undo redraw focuses its restored control without scrolling; keyboard
   await s.edits.undo("keyboard");
   assert.equal(s.document.activeElement, s.trigger);
   assert.equal(s.trigger.focusOptions, undefined);
+});
+
+test("toolbar Undo keeps toolbar focus while keyboard Undo returns to the restored row control", async () => {
+  const s = setup();
+  const toolbar = { focus() { s.document.activeElement = this; } };
+  s.document.activeElement = toolbar;
+  const query = s.document.querySelector;
+  s.document.querySelector = selector => selector === "#next-z11-row2 [data-undo]" ? toolbar : query(selector);
+  await s.edits.undo("button");
+  assert.equal(s.document.activeElement, toolbar);
+  await s.edits.undo("keyboard");
+  assert.equal(s.document.activeElement, s.trigger);
 });
 
 test("Undo key reaches history from the controller's own hidden input but not from other fields", () => {

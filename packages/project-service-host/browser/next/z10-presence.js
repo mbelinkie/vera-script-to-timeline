@@ -120,7 +120,7 @@ export function createPresenceStatus(host) {
   return { update, clear };
 }
 
-export function mountScriptPresence(host, receipt, media) {
+export function mountScriptPresence(host, receipt, media, refreshHeaderAccess) {
   if (receipt.headerContext?.mode !== "account" || !receipt.actorId || !receipt.membershipVersion) return () => {};
   const doc = host.ownerDocument, win = doc.defaultView;
   const status = createPresenceStatus(host);
@@ -157,6 +157,8 @@ export function mountScriptPresence(host, receipt, media) {
           stop();
           return;
         }
+        await refreshHeaderAccess(fresh, current, signal);
+        if (!current()) return;
         access = fresh;
       }
       const { openLiveAuthoring } = await import("/live-authoring.js");

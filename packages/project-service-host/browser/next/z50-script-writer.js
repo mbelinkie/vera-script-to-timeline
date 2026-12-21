@@ -10,6 +10,7 @@
 
 import { planCardMove, resolveMoveCard, resolveLibraryCard, resolveWordDrop, resolveUnattachedDrop } from "./z53-card-drag-model.js";
 import { savedPlacementCommand } from "../stash-actions.js";
+import { guardedRowAction, matchesRowAction, staleRangeMessage } from "./z57-row-range.js";
 import { presentationReadBody, matchesPresentationProjection, toggleBody, setAuthoredBody } from "./youtube-presentation-model.js";
 
 import { sameAuthoringJsonV2 as same } from "../../../contracts/browser/authoring-v2-json.js";
@@ -54,6 +55,7 @@ function presentationOf(doc, card) {
 }
 import { captureQuoteTarget, resolveQuoteTarget, quoteIdentity, matchesQuoteDestination } from "./z54-quote-placement-model.js";
 import { captureSelection, selectionAction } from "./z51-selection-model.js";
+import { resolveGap, gapTransitionCommand } from "./z20-gap-model.js";
 
 const typingWindowMs = 1000;
 const saveRetryMs = 1000;
@@ -116,6 +118,48 @@ function gapBeside(blocks, rowId, after) {
   return null;
 }
 
+// The shared divider uses the exact ordered row pair as its focus identity.
+const gapFocus = (capture, action) => {
+  const pair = `[data-z20-gap-from=${JSON.stringify(capture.fromRowId)}][data-z20-gap-to=${JSON.stringify(capture.toRowId)}]`;
+  return { selector: pair + ` [data-z20-gap-action="${action}"]`,
+    fallbackSelector: pair + ' [data-z20-gap-action="add-row"]' };
+};
+
+function matchesGapReceipt(prior, next, command) {
+  if (next?.id !== prior.id || next.projectId !== prior.projectId ||
+      next.schemaVersion !== prior.schemaVersion ||
+      next.rowEditRevision !== (prior.rowEditRevision ?? 0) + 1 ||
+      !Array.isArray(next.activeDraft?.blocks) || same(prior, next)) return false;
+  if (command.kind === "create_row") {
+    const blocks = prior.activeDraft.blocks.slice();
+    const index = blocks.findIndex(row => row.id === command.destination.beforeRowId);
+    if (index < 0) return false;
+    blocks.splice(index, 0, command.row);
+    // The host may reconcile relationship metadata (e.g. needs_review)
+    // when an insertion separates a previously active transition.
+    const priorIntents = prior.rowTransitions ?? [], nextIntents = next.rowTransitions ?? [];
+    return same(next.activeDraft.blocks, blocks) &&
+      same(next.activeDraft.supportingItems, prior.activeDraft.supportingItems) &&
+      Array.isArray(nextIntents) && nextIntents.length === priorIntents.length &&
+      priorIntents.every((intent, i) => same(intent, nextIntents[i]) ||
+        intent.state === "active" && same({ ...intent, state: "needs_review" }, nextIntents[i]));
+  }
+  const expected = structuredClone(prior);
+  expected.rowEditRevision = next.rowEditRevision;
+  if (command.kind === "add_row_transition") {
+    const intent = next.rowTransitions?.find(item => item.id === command.transitionId);
+    const duration = intent?.settings?.durationFrames;
+    if (!intent || !Number.isSafeInteger(duration) || duration <= 0 || duration > 12 || duration % 2 !== 0 ||
+        !same(intent, { id: command.transitionId, fromRowId: command.fromRowId, toRowId: command.toRowId,
+          effect: "Cross Dissolve", state: "active", settings: { durationFrames: duration, alignment: "center" } })) return false;
+    (expected.rowTransitions ??= []).push(intent);
+  } else {
+    expected.rowTransitions = expected.rowTransitions.filter(item => item.id !== command.transitionId);
+    if (!expected.rowTransitions.length) delete expected.rowTransitions;
+  }
+  return same(expected, next);
+}
+
 export function createScriptWriter({ projectId, head, headers, request = fetch, onChange = () => {},
   now = () => Date.now(), newId = () => crypto.randomUUID(), libraryCatalog = () => null,
   scheduleRetry = fn => setTimeout(fn, saveRetryMs), cancelRetry = id => clearTimeout(id) }) {
@@ -124,7 +168,7 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
   let sortingOwner = null;
   const queuedEdits = new Map();
   let saving = null, dirty = false, failure = null, refusal = "", trustedPending = false;
-  let group = null, placementPending = false, quotePending = false, undoEpoch = ++historyEpoch;
+  let group = null, placementPending = false, quotePending = false, gapPending = false, undoEpoch = ++historyEpoch;
   const historyChanged = () => { undoEpoch = ++historyEpoch; };
   let retryTimer = null, retryUsed = false, disposed = false;
   const undo = [], redo = [];
@@ -699,11 +743,24 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
      * One whole-row action from a menu (DF-57's Stash): the model's own command,
      * saved as one Undo step named `label`. Undo returns focus to `focus`.
      */
-    action(command, label, focus, reverseFocus) {
+    action(command, label, focus, reverseFocus, rowIntent) {
+      // Capture the caller's command before any earlier queued operation yields.
+      // The only existing /next/ whole-row caller is single Stash; deletion and
+      // group Stash must always carry the exact captured active-Draft intent.
+      const guarded = guardedRowAction(command) || rowIntent !== undefined;
+      if (guarded) {
+        command = structuredClone(command);
+        rowIntent = structuredClone(rowIntent);
+      }
       return run(async () => {
         group = null;
         refusal = "";
         if (blocked()) return { ok: false, message: blockedMessage() };
+        if (guarded && !matchesRowAction(document, rowIntent, command)) {
+          refusal = staleRangeMessage;
+          changed();
+          return { ok: false, message: refusal };
+        }
         let next;
         try {
           next = await apply(document, command);
@@ -716,6 +773,50 @@ export function createScriptWriter({ projectId, head, headers, request = fetch, 
         changed();
         return { ok: true, undoToken: undoEpoch };
       });
+    },
+    /** #1853: one captured divider gesture, resolved inside the writer queue.
+     * The transition command uses the row revision, never the storage revision. */
+    gapAction(capture, kind, { current = () => true } = {}) {
+      const snapshot = capture && structuredClone(capture);
+      if (gapPending || !read().writable || !current() || !snapshot ||
+          !["create_row", "add_row_transition", "remove_row_transition"].includes(kind))
+        return Promise.resolve(refuse("Choose a current writable script divider."));
+      gapPending = true;
+      const result = run(async () => {
+        group = null;
+        refusal = "";
+        if (blocked() || !current()) return refuse("The script divider is no longer current.");
+        if (!await acknowledged() || !Number.isSafeInteger(revision) || revision < 0 ||
+            typeof digest !== "string" || !savedDigest.test(digest))
+          return refuse("Finish saving the script before editing this divider.");
+        const bound = resolveGap(document, snapshot);
+        if (blocked() || !current() || !bound || document.projectId !== projectId)
+          return refuse("The script divider changed. Choose it again.");
+        const prior = document, basisRevision = revision, insert = kind === "create_row", adding = kind === "add_row_transition";
+        const command = insert ? { kind, row: blankRow(newId(), newId), destination: bound.gap }
+          : gapTransitionCommand(prior, snapshot, kind, newId);
+        if (!command) return refuse("The transition is no longer available at this divider.");
+        let next;
+        try {
+          next = await apply(prior, command, insert ? {} : { expectedRowEditRevision: prior.rowEditRevision ?? 0 });
+          if (blocked() || !current() || document !== prior || !matchesGapReceipt(prior, next, command))
+            return refuse("The prepared edit did not match the current script divider.");
+        } catch (error) {
+          return refuse(error.message || "The divider edit was refused.");
+        }
+        const label = insert ? "Add row" : adding ? "Add transition" : "Remove transition";
+        const undoFocus = gapFocus(snapshot, insert ? "add-row" : adding ? "add-transition" : "remove-transition");
+        const focus = insert ? { rowId: command.row.id, offset: 0 }
+          : gapFocus(snapshot, adding ? "remove-transition" : "add-transition");
+        refusal = "";
+        commit({ document: prior, label, focus: undoFocus, reverseFocus: focus }, next);
+        // The PUT now belongs to this writer, even if its view is replaced.
+        if (!await acknowledged()) return { ok: false, committed: true, focus, message: read().message };
+        if (revision !== basisRevision + 1 || typeof digest !== "string" || !savedDigest.test(digest))
+          return { ...refuse("The divider save could not be confirmed. Reload the saved script.", true), committed: true, focus };
+        return { ok: true, document, focus, undoToken: undoEpoch };
+      });
+      return result.finally(() => { gapPending = false; changed(); });
     },
     /**
      * DF-57: return or copy saved material through the durable Extras endpoint.

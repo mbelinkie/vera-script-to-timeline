@@ -11,10 +11,13 @@ import {
 } from "../src/migration.js";
 import { canPerformProjectAction } from "../src/policy.js";
 import {
+  normalizeTrustedDisplayName,
+  resolveTrustedDisplayName,
   ProjectAuthorizationService,
   ProjectSerializationConflictError,
   type SqlClient,
   type SqlPool,
+  type SuiteIdentityPort,
 } from "../src/service.js";
 
 /* eslint-disable @typescript-eslint/require-await -- Test doubles implement async ports. */
@@ -56,6 +59,34 @@ async function harness() {
 }
 afterEach(async () => {
   for (const db of clients.splice(0)) await db.close();
+});
+
+describe("trusted identity display names", () => {
+  it("normalizes explicit human names and rejects unsafe presentation values", () => {
+    expect(normalizeTrustedDisplayName("  María O’Neill  ")).toBe("María O’Neill");
+    expect(normalizeTrustedDisplayName("a".repeat(100))).toBe("a".repeat(100));
+    for (const value of [undefined, null, 12, "", "   ", "a".repeat(101),
+      "a@example.test", "Name\u0000", "Name\u202e", "\nName",
+      "00000000-0000-4000-8000-000000000001", "Name 00000000-0000-4000-8000-000000000001"]) {
+      expect(normalizeTrustedDisplayName(value)).toBeUndefined();
+    }
+  });
+
+  it("uses only the exact verified issuer and subject, with no inferred name or failure leak", async () => {
+    const authenticate: SuiteIdentityPort["authenticate"] = async () => ({ issuer: "issuer-a", subject: "same" });
+    const lookup = vi.fn((issuer: string, subject: string) =>
+      issuer === "issuer-a" && subject === "same" ? "  Alex Example " : undefined);
+    const identity: SuiteIdentityPort = { authenticate, displayNameFor: lookup };
+    await expect(resolveTrustedDisplayName(identity, "issuer-a", "same")).resolves.toBe("Alex Example");
+    expect(lookup).toHaveBeenCalledWith("issuer-a", "same");
+    await expect(resolveTrustedDisplayName(identity, "issuer-b", "same")).resolves.toBeUndefined();
+    await expect(resolveTrustedDisplayName(identity, "issuer-a", "other")).resolves.toBeUndefined();
+    await expect(resolveTrustedDisplayName({ authenticate }, "issuer-a", "same")).resolves.toBeUndefined();
+    await expect(resolveTrustedDisplayName({ authenticate, displayNameFor: () => "a@example.test" },
+      "issuer-a", "same")).resolves.toBeUndefined();
+    await expect(resolveTrustedDisplayName({ authenticate, displayNameFor: async () => { throw new Error("private"); } },
+      "issuer-a", "same")).resolves.toBeUndefined();
+  });
 });
 
 describe("closed project permissions", () => {
@@ -444,6 +475,48 @@ describe("notification and session revocation", () => {
 
 
 describe("account membership roster", () => {
+  it("projects trusted names only for the requested active authors in the authorized project", async () => {
+    const { db, auth, admin, editor, viewer } = await harness();
+    const foreign = await auth.resolveActor({ issuer: "https://other.example.test", subject: "person-admin" });
+    const lookup = vi.fn((issuer: string, subject: string) => {
+      if (issuer === "https://other.example.test") return "Foreign Name";
+      return ({ "person-admin": "Owner Name", "person-editor": "Editor Name",
+        "person-viewer": "Viewer Name" } as Record<string, string>)[subject];
+    });
+    const named = new ProjectAuthorizationService({ connect: async () => db }, {
+      authenticate: async () => ({ issuer: "https://suite.example.test", subject: "person-admin" }),
+      displayNameFor: lookup,
+    });
+    await auth.changeMembership(PROJECT, admin, editor.principalId, "editor");
+    await auth.changeMembership(PROJECT, admin, viewer.principalId, "viewer");
+    await db.query("BEGIN");
+    await auth.provisionFirstProducerInProjectTransaction(db, OTHER_PROJECT, foreign);
+    await db.query("COMMIT");
+    const names = () => named.withAuthorizedMutation(PROJECT, viewer, "view_history",
+      (tx) => named.historyAuthorNamesInTransaction(tx, PROJECT, [
+        admin.principalId, editor.principalId, editor.principalId, foreign.principalId, randomUUID(),
+      ]));
+    expect(await names()).toEqual(new Map([[admin.principalId, "Owner Name"], [editor.principalId, "Editor Name"]]));
+    expect(lookup.mock.calls).toHaveLength(2);
+    expect(lookup).not.toHaveBeenCalledWith("https://other.example.test", "person-admin");
+    expect(lookup).not.toHaveBeenCalledWith("https://suite.example.test", "person-viewer");
+    expect(await named.listActiveProjectMembers(PROJECT, admin)).toContainEqual({
+      actorId: editor.principalId, role: "editor", membershipVersion: 1, displayName: "Editor Name",
+    });
+    for (const reader of [editor, viewer, foreign]) {
+      await expect(named.listActiveProjectMembers(PROJECT, reader)).rejects.toMatchObject({ status: 403 });
+    }
+    await auth.changeMembership(PROJECT, admin, editor.principalId, null);
+    expect(await names()).toEqual(new Map([[admin.principalId, "Owner Name"]]));
+    await auth.changeMembership(PROJECT, admin, editor.principalId, "editor");
+    await db.query("UPDATE vera_identity_actors SET disabled_at=now() WHERE id=$1", [editor.principalId]);
+    expect(await names()).toEqual(new Map([[admin.principalId, "Owner Name"]]));
+    await auth.changeMembership(PROJECT, admin, viewer.principalId, null);
+    const calls = lookup.mock.calls.length;
+    await expect(names()).rejects.toMatchObject({ status: 403 });
+    expect(lookup).toHaveBeenCalledTimes(calls);
+  });
+
   it("requires current Producer authority, omits claims, and excludes removed members", async () => {
     const { auth, admin, editor, viewer } = await harness();
     await auth.changeMembership(PROJECT, admin, editor.principalId, "editor");

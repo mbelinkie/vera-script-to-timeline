@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { headerModel, headerLabels } from "../../packages/project-service-host/browser/next/z10-header-model.js";
-import { renderHeader, mountHeader, headerState, headerTemplate, headerStyleStates, headerRowTips, releaseHeader, headerSaveStatus } from "../../packages/project-service-host/browser/next/z10-header.js";
+import { renderHeader, mountHeader, headerState, headerTemplate, headerStyleStates, headerRowTips, refreshHeader, releaseHeader, headerSaveStatus } from "../../packages/project-service-host/browser/next/z10-header.js";
 
 const title = "Saved title <not markup>";
 const receipt = (headerContext) => ({ project: { title }, headerContext });
@@ -205,6 +205,25 @@ test("Z10 mount switches only its own row on viewport change and releases the li
   cleanup();
   assert.deepEqual(host.children, []);
   assert.equal(listener, undefined);
+});
+
+test("Z10 viewport redraw reads the current shared role receipt", () => {
+  const host = { ownerDocument: fakeDocument, replaceChildren(...children) { this.children = children; },
+    querySelector(selector) { return this.children[0].querySelector(selector); } };
+  let listener;
+  const media = { matches: false, addEventListener(_name, fn) { listener = fn; }, removeEventListener() {} };
+  const saved = receipt({ mode: "account", role: "editor" });
+  const cleanup = mountHeader(host, saved, media);
+  try {
+    assert.equal(find(host.children[0], "data-chip").getAttribute("aria-label"), "Your role: Editor");
+    saved.headerContext.role = "viewer";
+    refreshHeader(host);
+    assert.equal(find(host.children[0], "data-chip").getAttribute("aria-label"), "Your role: Viewer, read only");
+    media.matches = true; listener();
+    assert.equal(find(host.children[0], "data-chip").getAttribute("aria-label"), "Your role: Viewer, read only");
+    assert.equal(host.children[0].attrs["data-df-lift"], "z10-header-authoring-viewer");
+    assert.equal(textOf(find(host.children[0], "data-sync")), "");
+  } finally { cleanup(); }
 });
 
 const failedCapture = {
