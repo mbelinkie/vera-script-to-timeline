@@ -37,8 +37,11 @@ test("every workspace with a test script is covered by exactly one CI job group"
 
 test("the required result job needs every test job", () => {
   assert.match(job("result"), /name: TypeScript and Python/);
-  assert.match(workflow, /needs: \[classify, docs-only, checks, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift, seed\]/);
+  assert.match(workflow, /needs: \[classify, docs-only, checks, media-qualification, service-host, python, fidelity, fidelity-r30-r36, c0, df-draft-guard, df-lift-drift, seed\]/);
   assert.match(job("result"), /full\) \[ "\$CHECKS" = success \] &&/);
+  assert.match(job("result"), /\[ "\$MEDIA_QUALIFICATION" = success \] &&/);
+  assert.match(job("media-qualification"), /run: uv run --frozen python scripts\/check_media_qualification\.py\n/);
+  assert.match(job("media-qualification"), /if: \$\{\{ needs\.classify\.outputs\.route == 'full' \}\}/);
   for (const [flag, result] of [["SERVICE_HOST", "SERVICE_HOST"], ["PYTHON", "PYTHON"], ["DESIGN", "FIDELITY"],
     ["LIFT", "LIFT"], ["DESIGN", "SEED"]]) {
     assert.match(job("result"), new RegExp(`expect "\\$RUN_${flag}" "\\$${result}"`), `${result} is checked against ${flag}`);
