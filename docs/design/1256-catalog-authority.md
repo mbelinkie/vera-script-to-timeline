@@ -1,7 +1,8 @@
 # #1256 — shared catalog authority (Tier H design for review)
 
-Status: **proposal; independent design PASS required before product code**. No
-production migration, grants, restore, identity mapping, or deployment authorized.
+Status: **design passed its fix check on 2026-12-18; built, awaiting independent
+review of the code**. See [As built](#7-as-built). No production migration,
+grants, restore, identity mapping, or deployment authorized.
 Baseline 2026-12-18: Timeline `cb6901561e906d771c8300df41fe8a5437ccd315`,
 Research `df8e5e6a79ab3ad6c65ac3374c634a16f290f783`. Rebase both and check
 migration numbering/overlap before implementation. Research migration 0085
@@ -707,3 +708,42 @@ closure replay and old-agent denial, malicious/truncated journal and incomplete
 fence negatives. Full gates on both exact final SHAs and final independent Tier H
 review plus fix check, protected coordinated PRs. No full aggregate or browser
 comparison in this intermediate phase. No completion claim until evidence.
+
+## 7. As built
+
+Claude took the build over from Zodex on 2026-12-21. Running it under the real
+restricted logins, instead of a superuser, changed these details. None relaxes an
+identity, removal or migration rule.
+
+- **Write sessions are not row-locked in shared mode.** `FOR SHARE` needs UPDATE,
+  which the Authoring login must not have, so every save failed. The catalog lock
+  already orders a save against a removal; a session is immutable and only its own
+  connection deletes it.
+- **Authoring's grants are one exact table** (`SHARED_RUNTIME_GRANTS` in
+  `project-service-host/src/migrate.ts`). The offline migration resets to it and
+  startup refuses any difference, in either direction.
+- **`vera_authority_state_owner` also gets `SELECT (id)` on `users` and
+  `projects`.** The delete allocator checks that the pair still exists before it
+  writes a tombstone.
+- **Old records move by copying.** `relocateAuthoringArchive` reads the old
+  database, refuses one with live edits still waiting to be saved, and compares
+  every row afterwards.
+- **An update migrates a restored copy**, not the running database. Undoing a
+  failed update is reopening the original, so no accepted save can be lost.
+- **People may join between a backup and a restore.** Joining is not journaled, so
+  the comparison with the backup recognises it by its number, which the clock can
+  only have issued later. Every other difference still refuses.
+- **A backup stays usable after an update or restore moved to a new database.** The
+  running database is then compared from its own recorded opening.
+- **A restore also cancels unanswered invitations and switches off "open to join".**
+  Withdrawing either leaves no journal record, so keeping them could let a removed
+  person back in.
+- **Replacement owner:** the operator names one per project. Without a name, or
+  with a name for a project that did not lose its owner, the copy stays closed.
+- **Permanent closure** is replayed only through a supplied closing step (#286).
+  Without one, a restore across a closure refuses.
+
+Host wiring (launchd entries for Authoring and the broker, the host configuration
+and the scheduled commands) belongs to #287: Authoring cannot start in shared mode
+without the front door. Restoring when the original database is lost entirely is
+refused today, because the design's cross-check needs it.
