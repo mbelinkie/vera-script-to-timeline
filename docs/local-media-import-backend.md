@@ -164,7 +164,7 @@ service endpoints are outside #381.
 
 When the project-owned copy is missing, the writer picks the file again. There
 is no picker screen, HTTP route or host wiring yet; a caller does two steps with
-one new UUID:
+one new UUID per pick (reused only to retry that same pick):
 
 1. `relink_local_file(approval, relink_id=UUID, ...)` grants the picked file
    under the import's own IDs, kind, clip use, SHA-256 and size. It restores the
@@ -178,11 +178,11 @@ name and location are not trusted or recorded (Producer decision, 2026-12-02).
 Different content gets `content_mismatch`, before even a lock file is created.
 
 **Proof.** Before publishing, the worker writes a private
-`relinks/<importId>.<relinkId>.<hash>.json` naming the exact file (device, inode,
-size, mtime). `createLocalRelinkVerifier` requires that record, so an older valid
+`relinks/<importId>.<relinkId>.<hash>.json` naming the exact file (inode, size,
+mtime). `createLocalRelinkVerifier` requires that record, so an older valid
 copy cannot stand in for a refused pick, and `--verify-existing` accepts exactly
 that file after reopening. Receipts are never rewritten. New receipts also hold
-`projectRootIdentity` (the project folder, not the original). A project that is
+`projectRootInode` (the project folder, not the original). A project that is
 neither that folder nor already holding the import's asset folder is refused
 with `wrong_project`.
 

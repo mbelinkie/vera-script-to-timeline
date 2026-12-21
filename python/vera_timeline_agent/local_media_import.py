@@ -19,7 +19,7 @@ import sys
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol, cast
@@ -29,6 +29,7 @@ from .local_media_import_model import (
     DecodedMediaFacts,
     ImportModelError,
     LocalImportApproval,
+    LocalRelinkApproval,
     MediaKind,
     PortableImportResult,
 )
@@ -524,8 +525,11 @@ def _decoded(
 
 
 def _published_identity(fd: int) -> list[int]:
-    """Survives the publishing rename (which changes only ctime)."""
-    return list(_identity(fd)[:4])
+    """Inode, size and mtime; the SHA-256 is always checked as well.
+
+    Publishing changes ctime, and remounting a drive can change its device.
+    """
+    return list(_identity(fd)[1:4])
 
 
 def _relink_suffix(identity: list[int]) -> str:
@@ -872,7 +876,7 @@ def _run(
                     "fingerprint": approval.request_fingerprint(),
                     "result": result.to_portable_dict(),
                     "destinationIdentity": list(_identity(recorded_fd)),
-                    "projectRootIdentity": list(_identity(project)[:2]),
+                    "projectRootInode": _identity(project)[1],
                 },
             )
             return ImportExecution(
@@ -990,7 +994,7 @@ def _relink_basis(
         # The destination must be the project this was imported into: either the
         # recorded root, or (receipts older than that record, or a project
         # folder that was itself moved) one still holding this import's folder.
-        if receipt.get("projectRootIdentity") != list(_identity(project)[:2]):
+        if receipt.get("projectRootInode") != _identity(project)[1]:
             try:
                 _asset_directory(project, approval, stack, create=False)
             except FileNotFoundError as error:
@@ -1007,8 +1011,14 @@ def _relink_basis(
         return _RelinkBasis(receipt, name, cast(CompletedMode, mode))
 
 
+def _named(approval: LocalRelinkApproval, name: str) -> LocalImportApproval:
+    """The same grant under the receipt's filename, not the picked one."""
+    values = {f.name: getattr(approval, f.name) for f in fields(approval)}
+    return LocalImportApproval(**{**values, "source_segments": (name,)})
+
+
 def relink_local_file(
-    approval: LocalImportApproval | None,
+    approval: LocalRelinkApproval | None,
     *,
     relink_id: str,
     state_root: Path,
@@ -1023,11 +1033,12 @@ def relink_local_file(
     use, SHA-256 and size. Only content identifies it: its name and location
     are neither trusted nor recorded, and the copy returns to the receipt's own
     locator. ``relink_id`` is the client mutation ID of the document edit, so
-    that edit can prove this pick succeeded. A present copy is never
+    that edit can prove this pick succeeded: use a new one for every pick, and
+    reuse it only to retry that same pick. A present copy is never
     overwritten; nothing is moved or deleted; receipts stay unchanged.
     """
     if (
-        not isinstance(approval, LocalImportApproval)
+        not isinstance(approval, LocalRelinkApproval)
         or not callable(authorize)
         or not callable(getattr(decoder, "decode", None))
     ):
@@ -1117,11 +1128,12 @@ def relink_local_file(
                 if _published_identity(published) != _published_identity(stage):
                     raise ImportModelError("needs_inspection")
             result = PortableImportResult.from_verified(
-                approval, basis.completed_mode, decoded, datetime.now(UTC)
+                _named(approval, basis.target_name),
+                basis.completed_mode,
+                decoded,
+                datetime.now(UTC),
             )
-            return ImportExecution(
-                "relinked", replace(result, display_name=basis.target_name)
-            )
+            return ImportExecution("relinked", result)
     except ImportModelError:
         raise
     except (OSError, TypeError, ValueError) as error:

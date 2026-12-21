@@ -343,7 +343,8 @@ export interface LocalFileRelinkVerifier {
   /**
    * The receipt's SHA-256 and size, and those of the project copy now at the
    * receipt's locator, but only if the worker restored or reused that copy for
-   * exactly this `relinkId`. Null otherwise, including after a refused pick.
+   * exactly this `relinkId`. Null otherwise. Every pick needs a new ID; reuse one
+   * only to retry the same pick.
    */
   confirm(projectId: string, mediaReferenceId: string, relinkId: string):
     Promise<{ expected: LocalFileFingerprintV2; measured: LocalFileFingerprintV2 } | null>;

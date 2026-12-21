@@ -241,7 +241,7 @@ class LocalImportApproval:
         ):
             raise ImportModelError("invalid_locator")
         for segment in self.source_segments:
-            _safe_component(segment)
+            self._check_source_segment(segment)
         _hash(self.expected_content_hash)
         _safe_int(self.expected_size_bytes, positive=True)
         _safe_int(self.max_size_bytes, positive=True)
@@ -254,6 +254,9 @@ class LocalImportApproval:
             raise ImportModelError("unsupported_media")
         if (self.kind == "clip") != isinstance(self.clip_use, ClipUse):
             raise ImportModelError("invalid_bounds")
+
+    def _check_source_segment(self, segment: object) -> None:
+        _safe_component(segment)
 
     @property
     def display_name(self) -> str:
@@ -295,6 +298,20 @@ class LocalImportApproval:
         }
         encoded = json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()
         return "sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+class LocalRelinkApproval(LocalImportApproval):
+    """Grant for a #945 pick. Its name never reaches the project, so it need
+    only be a single path component, not a portable import filename."""
+
+    def _check_source_segment(self, segment: object) -> None:
+        if (
+            not isinstance(segment, str)
+            or segment in ("", ".", "..")
+            or "/" in segment
+            or "\0" in segment
+        ):
+            raise ImportModelError("invalid_locator")
 
 
 @dataclass(frozen=True)

@@ -32,7 +32,7 @@ const WORKER = `
 import hashlib, os, sys
 from pathlib import Path
 from vera_timeline_agent.local_media_import import import_local_media, relink_local_file
-from vera_timeline_agent.local_media_import_model import DecodedMediaFacts, ImportModelError, LocalImportApproval
+from vera_timeline_agent.local_media_import_model import DecodedMediaFacts, ImportModelError, LocalImportApproval, LocalRelinkApproval
 
 class Decoder:
     def decode(self, fd, kind):
@@ -43,7 +43,7 @@ class Decoder:
 root, project_id, import_id, asset_id, ref_id, picked, relink_id = sys.argv[1:8]
 root = Path(root)
 data = (root / "payload.bin").read_bytes()
-approval = LocalImportApproval(
+approval = (LocalRelinkApproval if relink_id else LocalImportApproval)(
     project_id=project_id, import_id=import_id, asset_id=asset_id, media_reference_id=ref_id,
     source_root_id="trusted_operator", source_root=root / "picked", project_root=root / "project",
     source_segments=(picked,), expected_content_hash="sha256:" + hashlib.sha256(data).hexdigest(),

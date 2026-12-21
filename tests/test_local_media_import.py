@@ -28,6 +28,7 @@ from vera_timeline_agent.local_media_import_model import (
     DecodedMediaFacts,
     ImportModelError,
     LocalImportApproval,
+    LocalRelinkApproval,
     MediaKind,
 )
 
@@ -672,7 +673,7 @@ Fixture = tuple[LocalImportApproval, Path, Path, Path]
 RELINK = _uuid(945)
 
 
-def _relink(approval: LocalImportApproval, state: Path, relink_id: str = RELINK) -> str:
+def _relink(approval: LocalRelinkApproval, state: Path, relink_id: str = RELINK) -> str:
     return relink_local_file(
         approval,
         relink_id=relink_id,
@@ -700,17 +701,18 @@ def _lose_project_copy(approval: LocalImportApproval, project: Path) -> Path:
 
 def _found_again(
     approval: LocalImportApproval, tmp: Path, name: str, data: bytes
-) -> LocalImportApproval:
+) -> LocalRelinkApproval:
     """Operator grant for the file the writer picked in a different folder."""
     root = tmp / "MOVED_ORIGINAL_CANARY"
     (root / "elsewhere").mkdir(parents=True, exist_ok=True)
     (root / "elsewhere" / name).write_bytes(data)
-    return dataclasses.replace(
-        approval,
+    values = {f.name: getattr(approval, f.name) for f in dataclasses.fields(approval)}
+    values.update(
         source_root_id="writer_picked",
         source_root=root,
         source_segments=("elsewhere", name),
     )
+    return LocalRelinkApproval(**values)
 
 
 def _tree(path: Path) -> dict[str, bytes | None]:
@@ -891,12 +893,13 @@ def test_clip_relink_keeps_receipt_trim(tmp_path: Path) -> None:
 
 
 def test_relink_requires_trusted_approval(fixture: Fixture) -> None:
-    approval, state, _source, _project = fixture
+    approval, state, source, _project = fixture
+    found = _found_again(approval, source.parents[2], "still.png", DATA)
     # A truthy non-True answer is not permission either.
     for authorize in (lambda _: False, cast(Any, lambda _: 1)):
         with pytest.raises(ImportModelError) as refused:
             relink_local_file(
-                approval,
+                found,
                 relink_id=RELINK,
                 state_root=state,
                 authorize=authorize,
@@ -904,7 +907,7 @@ def test_relink_requires_trusted_approval(fixture: Fixture) -> None:
             )
         assert refused.value.code == "permission_denied"
     with pytest.raises(ImportModelError) as unknown:
-        _relink(approval, state)  # nothing was ever imported
+        _relink(found, state)  # nothing was ever imported
     assert unknown.value.code == "incomplete_attempt"
 
 
@@ -1049,7 +1052,7 @@ def test_receipt_from_before_the_project_record_still_relinks(
     path = state / "receipts" / f"{approval.import_id}.json"
     receipt = json.loads(path.read_text())
     info = project.stat()
-    assert receipt.pop("projectRootIdentity") == [info.st_dev, info.st_ino]
+    assert receipt.pop("projectRootInode") == info.st_ino
     path.write_text(json.dumps(receipt))
     _lose_project_copy(approval, project)
     found = _found_again(approval, source.parents[2], "still.png", DATA)
@@ -1096,3 +1099,38 @@ def test_picked_file_changed_during_decode_is_not_published(
     )
     assert not _dest(approval, project).exists()
     assert not (state / "relinks").exists()
+
+
+@pytest.mark.parametrize("name", ["cafe\u0301.png", "a\u200db.png", "still.jpeg"])
+def test_the_picked_name_never_decides(fixture: Fixture, name: str) -> None:
+    """A decomposed accent or joined emoji is no reason to refuse the original."""
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    found = _found_again(approval, source.parents[2], name, DATA)
+    assert _relink(found, state) == "relinked"
+    assert _reverify(approval, state) == approval.project_relative_locator
+    for escape in ("..", "a/b", "", "a\0b"):
+        with pytest.raises(ImportModelError):
+            dataclasses.replace(found, source_segments=(escape,))
+
+
+def test_remounted_drive_keeps_the_link(
+    fixture: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ejecting and remounting a drive can change its device number."""
+    approval, state, source, project = fixture
+    _run(approval, state)
+    _lose_project_copy(approval, project)
+    found = _found_again(approval, source.parents[2], "still.png", DATA)
+    assert _relink(found, state) == "relinked"
+    identity = engine._identity
+
+    def remounted(fd: int) -> tuple[int, int, int, int, int]:
+        dev, *rest = identity(fd)
+        return cast(tuple[int, int, int, int, int], (dev + 1, *rest))
+
+    monkeypatch.setattr(engine, "_identity", remounted)
+    assert _reverify(approval, state) == approval.project_relative_locator
+    (project / "Media").rename(project.parent / "Media-aside")
+    assert _relink(found, state) == "relinked"

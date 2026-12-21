@@ -74,9 +74,9 @@ async function findReceipt(stateRoot: string, projectId: string, mediaReferenceI
   return null;
 }
 
-/** The worker's `dev,ino,size,mtime_ns` as exact decimal text; BigInt, never a lossy number. */
-function identityText(info: { dev: bigint; ino: bigint; size: bigint; mtimeNs: bigint }): string {
-  return [info.dev, info.ino, info.size, info.mtimeNs].map(String).join(",");
+/** The worker's `ino,size,mtime_ns` as exact decimal text; BigInt, never a lossy number. */
+function identityText(info: { ino: bigint; size: bigint; mtimeNs: bigint }): string {
+  return [info.ino, info.size, info.mtimeNs].map(String).join(",");
 }
 
 /** Walk below the project root one segment at a time, refusing any link on the way. */
