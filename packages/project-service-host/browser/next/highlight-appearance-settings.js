@@ -173,16 +173,19 @@ function createAppearanceView(document, controller, countdown, background) {
     panel.setAttribute("role", "dialog");
     panel.tabIndex = -1;
     panel.setAttribute("aria-labelledby", "highlight-appearance-title");
+    // The frame keeps its background and corners; everything in it scrolls together.
+    const body = create("div"); body.className = "highlight-appearance-body";
+    panel.append(body);
     const title = create("h2", countdown || background ? "Project settings" : "Highlight appearance"); title.id = "highlight-appearance-title";
-    panel.append(title);
-    if (countdown || background) panel.append(create("h3", "Highlight appearance"));
-    panel.append(create("p", "Shared by YouTube highlights and article Spotlight."));
+    body.append(title);
+    if (countdown || background) body.append(create("h3", "Highlight appearance"));
+    body.append(create("p", "Shared by YouTube highlights and article Spotlight."));
     inputs = {};
     for (const [key, labelText] of [["dimPercent", "Dim (%)"], ["featherPageUnits", "Feather (page units)"]]) {
       const label = create("label", labelText);
       const input = create("input"); input.type = "number"; input.min = "0"; input.max = String(appearanceLimits[key]); input.step = "1";
       input.addEventListener("input", () => controller.edit(key, input.valueAsNumber));
-      label.append(input); panel.append(label); inputs[key] = input;
+      label.append(input); body.append(label); inputs[key] = input;
     }
     currentText = create("p");
     status = create("p"); status.setAttribute("role", "status"); status.setAttribute("aria-live", "polite");
@@ -194,9 +197,9 @@ function createAppearanceView(document, controller, countdown, background) {
     keep = button("Keep my draft", () => controller.resolveConflict(true));
     useCurrent = button("Use current values", () => controller.resolveConflict(false));
     actions.append(save, reset, retry, retrySave, keep, useCurrent, button("Close", close));
-    panel.append(currentText, status, actions);
-    if (countdown) releaseCountdown = mountCountdownRow(panel, countdown);
-    if (background) releaseBackground = mountImageBackgroundCard(panel, background);
+    body.append(currentText, status, actions);
+    if (countdown) releaseCountdown = mountCountdownRow(body, countdown);
+    if (background) releaseBackground = mountImageBackgroundCard(body, background);
   }
   function draw(s) {
     gear.setAttribute("aria-expanded", String(s.open));

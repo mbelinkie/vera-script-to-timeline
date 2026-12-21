@@ -244,7 +244,7 @@ export function mountImageBackgroundCard(parent, controller) {
   const radios = {};
   const color = make("input"); color.type = "color"; color.dataset.psBgcolor = "1"; color.dataset.psEdit = "1";
   color.setAttribute("aria-label", "Solid background color");
-  const hex = make("span", "image-background-hex");
+  const hex = make("span"), hexBox = make("span", "image-background-hex"); hexBox.append(hex);
   for (const [mode, label] of Object.entries(optionLabels)) {
     const input = make("input"); input.type = "radio"; input.name = "ps-bg"; input.value = mode; input.dataset.psEdit = "1";
     radios[mode] = input;
@@ -256,7 +256,7 @@ export function mountImageBackgroundCard(parent, controller) {
     });
     if (mode === "solid") {
       const solid = make("span", "image-background-solid");
-      solid.append(item, color, hex); group.append(solid);
+      solid.append(item, color, hexBox); group.append(solid);
     } else group.append(item);
   }
   color.addEventListener("change", () => {
@@ -265,20 +265,24 @@ export function mountImageBackgroundCard(parent, controller) {
   });
   const status = make("span", "image-background-status"); status.setAttribute("role", "status");
   const check = make("span", "image-background-check", "✓"); check.setAttribute("aria-hidden", "true");
-  const statusText = doc.createTextNode(""); status.append(statusText);
+  const statusText = make("span"); status.append(statusText);
   const failure = make("div"); failure.dataset.psFailed = "bg"; failure.setAttribute("role", "alert");
-  const failureText = make("span");
+  const failureText = make("span"), failureLine = make("span"); failureLine.append(failureText);
   const recover = make("div", "image-background-actions");
   const retry = btn("Try again", () => void controller.retry(), "data-ps-retry");
   const reread = btn("Read current settings", () => void controller.reload(), "data-bg-read");
-  failure.append(failureText, recover);
+  failure.append(failureLine, recover);
   const conflict = make("div"); conflict.dataset.psConflict = "bg"; conflict.setAttribute("role", "alert");
-  const conflictText = make("span");
+  const conflictText = make("span"), conflictLine = make("span"); conflictLine.append(conflictText);
+  const conflictTitle = make("span", "image-background-conflict-title");
+  conflictTitle.append(make("span", "", "This changed while you had settings open"));
   const actions = make("div", "image-background-actions");
   const reapply = btn("", () => void controller.resolveConflict(true), "data-ps-reapply");
   const keep = btn("", () => void controller.resolveConflict(false), "data-ps-keep");
+  const reapplyText = make("span"), keepText = make("span");
+  reapply.append(reapplyText); keep.append(keepText);
   actions.append(reapply, keep);
-  conflict.append(make("span", "image-background-conflict-title", "This changed while you had settings open"), conflictText, actions);
+  conflict.append(conflictTitle, conflictLine, actions);
   row.append(title, make("span", "image-background-about", "What fills the empty space when an image is shown whole."), group);
   section.append(make("h3", "", "Images"), row); parent.append(section);
   const show = (node, on, into) => { if (!on) node.remove(); else if (node.parentNode !== into) into.append(node); };
@@ -301,16 +305,16 @@ export function mountImageBackgroundCard(parent, controller) {
     reset.disabled = !enabled;
     const saved = s.phase === "ready" && !!s.message;
     if (saved) { status.prepend(check); status.dataset.psSaved = "bg"; } else { check.remove(); delete status.dataset.psSaved; }
-    statusText.data = saved || s.phase === "saving" ? s.message : s.phase === "loading" ? "Loading settings…" : "";
-    show(status, !!statusText.data, row);
+    statusText.textContent = saved || s.phase === "saving" ? s.message : s.phase === "loading" ? "Loading settings…" : "";
+    show(status, !!statusText.textContent, row);
     show(retry, s.writable && ["uncertain", "failed"].includes(s.phase), recover);
     show(reread, s.phase !== "failed", recover);
     failureText.textContent = s.message;
     show(failure, ["unavailable", "uncertain", "failed"].includes(s.phase), row);
     if (s.phase === "conflict") {
       conflictText.textContent = s.message;
-      reapply.textContent = "Apply " + backgroundLabel(s.intended) + " again";
-      keep.textContent = "Keep " + backgroundLabel(s.current.value);
+      reapplyText.textContent = "Apply " + backgroundLabel(s.intended) + " again";
+      keepText.textContent = "Keep " + backgroundLabel(s.current.value);
     }
     show(conflict, s.phase === "conflict", row);
     if (focused && !["loading", "saving"].includes(s.phase)) {

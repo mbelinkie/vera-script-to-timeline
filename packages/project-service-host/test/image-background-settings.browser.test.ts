@@ -95,7 +95,7 @@ it("real project gear saves and reads back only the background key, recovers con
         expect(await swatch.inputValue()).toBe("#123abc");
 
         // An Enter event in the new input must not submit an unsaved appearance draft.
-        const appearance = page.locator("#highlight-appearance-dialog > label input").first();
+        const appearance = page.locator(".highlight-appearance-body > label input").first();
         const dim = size.width === 1280 ? 62 : 63;
         await appearance.fill(String(dim));
         const before = await read();

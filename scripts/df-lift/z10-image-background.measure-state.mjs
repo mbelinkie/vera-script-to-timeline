@@ -34,7 +34,10 @@ async function answerSettings(page, { stored, answer }) {
     const request = route.request();
     if (request.method() === "GET") {
       if (!base) {
-        base = await (await route.fetch()).json();
+        // A replayed request drops the browser's own fetch-site header, which the host requires.
+        const response = await route.fetch({ headers: { ...await request.allHeaders(), "sec-fetch-site": "same-origin" } });
+        if (!response.ok()) return route.fulfill({ response });
+        base = await response.json();
         revision = base.settingsRevision + 1;
       }
       return route.fulfill({ json: receipt() });
