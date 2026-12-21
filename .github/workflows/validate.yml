@@ -243,9 +243,10 @@ jobs:
     # DF-03 and the /next/ seeded acceptance (#1220), split out of the first
     # fidelity shard so it no longer sets the PR's wall time (GitHub Pro,
     # 2026-12-15). Part "app" is the design-seed inventory plus DF-80's
-    # long-script budgets; parts 1-4 each run a quarter of the /next/ seed
-    # checks (DF_NEXT_SEED_SHARD, round-robin by check). Locally,
-    # `npm run fidelity:seed` still runs everything in one go.
+    # long-script budgets; the numbered parts split the /next/ seed checks
+    # (DF_NEXT_SEED_SHARD) evenly by the seconds recorded in
+    # scripts/df-lift/seed-durations.json. Locally, `npm run fidelity:seed`
+    # still runs everything in one go.
     name: Design seed (${{ matrix.part }})
     needs: classify
     if: ${{ needs.classify.outputs.route == 'full' && needs.classify.outputs.design == 'true' }}
@@ -254,7 +255,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [app, 1/4, 2/4, 3/4, 4/4]
+        part: [app, 1/7, 2/7, 3/7, 4/7, 5/7, 6/7, 7/7]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

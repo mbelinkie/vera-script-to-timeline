@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { URL, fileURLToPath } from "node:url";
 
@@ -33,6 +33,18 @@ test("every workspace with a test script is covered by exactly one CI job group"
   assert.match(sharded, /shard: \[1, 2\]/);
   assert.match(sharded, new RegExp(`npm run test -w ${HOST} -- --shard=\\$\\{\\{ matrix\\.shard \\}\\}/2`));
   assert.doesNotMatch(others, /project-service-host/);
+});
+
+test("the service-host shards together run every test file exactly once", async () => {
+  const { BalancedSequencer } = await import("../packages/project-service-host/vitest.config.ts");
+  const host = fileURLToPath(new URL("../packages/project-service-host", import.meta.url));
+  const files = readdirSync(`${host}/test`, { recursive: true }).filter((name) => name.endsWith(".test.ts"))
+    .map((name) => ({ moduleId: `${host}/test/${name}` }));
+  assert.ok(files.length > 50);
+  const shards = await Promise.all([1, 2].map((index) =>
+    new BalancedSequencer({ config: { root: host, shard: { index, count: 2 } } }).shard(files)));
+  assert.ok(shards.every((shard) => shard.length));
+  assert.deepEqual(shards.flat().map((file) => file.moduleId).sort(), files.map((file) => file.moduleId).sort());
 });
 
 test("the required result job needs every test job", () => {
