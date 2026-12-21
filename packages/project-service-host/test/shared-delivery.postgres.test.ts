@@ -6,9 +6,9 @@ import { CollaborationConnection, CollaborationHub, encodeMessage, type LiveStat
   type ProjectCollaborationService, type Message } from "@vera/project-collaboration";
 import pg from "pg";
 import { expect, it, vi } from "vitest";
+import { hasPostgres, startDisposablePostgres } from "./disposable-postgres.js";
 
-const url = process.env.VERA1256_SYNTHETIC_PG_URL;
-const postgres = url ? it : it.skip;
+const postgres = hasPostgres ? it : it.skip;
 
 function barrier() {
   let release!: () => void;
@@ -17,14 +17,10 @@ function barrier() {
 }
 
 postgres("restricted PostgreSQL delivery orders FIFO enqueue and removal using independent sessions", async () => {
-  const target = new URL(url!);
-  // This test creates tables and a throwaway login. Never point it at a
-  // project database; the managed focused script supplies a unique empty DB.
-  if (target.hostname !== "127.0.0.1" || !/^\/vera1256_test_[a-z0-9_]+$/u.test(target.pathname)) {
-    throw new Error("synthetic PostgreSQL database required");
-  }
+  const server = await startDisposablePostgres();
+  const url = server.url("operator","postgres"), target = new URL(url);
   const role = "vera1256_test_" + randomUUID().replaceAll("-", "");
-  const admin = new pg.Client({connectionString:url!});
+  const admin = new pg.Client({connectionString:url});
   await admin.connect();
   const projectId = randomUUID(), actorId = randomUUID();
   const principal = {principalKind:"user" as const,principalId:actorId};
@@ -65,7 +61,7 @@ postgres("restricted PostgreSQL delivery orders FIFO enqueue and removal using i
     await admin.query("INSERT INTO stt_authoring.vera_identity_actors VALUES($1,'vera-catalog',$1::uuid::text,NULL)",[actorId]);
     target.username = role;
     backend = new pg.Pool({connectionString:target.toString(),max:2});
-    writer = new pg.Client({connectionString:url!});
+    writer = new pg.Client({connectionString:url});
     await writer.connect();
     const writerPid = Number((await writer.query<{id:number}>("SELECT pg_backend_pid() AS id")).rows[0]?.id);
     const pool:SqlPool = {connect:async () => {
@@ -158,5 +154,6 @@ postgres("restricted PostgreSQL delivery orders FIFO enqueue and removal using i
     await admin.query("DROP OWNED BY "+role).catch(() => undefined);
     await admin.query("DROP ROLE IF EXISTS "+role).catch(() => undefined);
     await admin.end();
+    server.stop();
   }
-},30_000);
+},60_000);

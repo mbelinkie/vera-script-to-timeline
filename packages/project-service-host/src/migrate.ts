@@ -189,6 +189,52 @@ export async function applyQaMigrations(
 export const SHARED_ALLOWED_TABLES: ReadonlySet<string> = new Set([
   ...ALLOWED_TABLES, "vera_archived_actors", "vera_archived_projects",
 ]);
+const READ = ["SELECT"] as const;
+const APPEND = ["SELECT", "INSERT"] as const;
+const HEAD = ["SELECT", "INSERT", "UPDATE"] as const;
+type RuntimeGrant = readonly ("SELECT" | "INSERT" | "UPDATE" | "DELETE")[];
+
+/** Everything the restricted Authoring login may do, table by table. A table
+ * missing here gets nothing, and startup refuses any difference. */
+export const SHARED_RUNTIME_GRANTS: Readonly<Record<string, RuntimeGrant>> = {
+  vera_schema_migrations: READ,
+  vera_archived_actors: READ,
+  vera_archived_projects: READ,
+  vera_project_members: READ,
+  vera_project_membership_audit: READ,
+  vera_identity_actors: APPEND,
+  vera_project_write_sessions: ["SELECT", "INSERT", "DELETE"],
+  stt_projects: HEAD,
+  stt_document_heads: HEAD,
+  stt_document_revisions: APPEND,
+  stt_project_settings: HEAD,
+  stt_settings_revisions: APPEND,
+  stt_project_title_mutations: APPEND,
+  stt_comment_heads: HEAD,
+  stt_comment_events: APPEND,
+  stt_document_checkpoints: APPEND,
+  stt_checkpoint_approvals: APPEND,
+  stt_document_restores: APPEND,
+  stt_idea_heads: HEAD,
+  stt_idea_revisions: APPEND,
+  stt_ideas_mutation_receipts: APPEND,
+  stt_subtitle_copy_heads: HEAD,
+  stt_subtitle_copy_revisions: APPEND,
+  stt_build_pairing_offers: HEAD,
+  stt_project_build_agents: HEAD,
+  stt_build_submissions: APPEND,
+  stt_build_source_pins: APPEND,
+  stt_build_dispatches: HEAD,
+  stt_build_events: APPEND,
+  stt_build_evidence: APPEND,
+  stt_build_preflight_refusals: APPEND,
+  stt_project_latest_music_warnings: HEAD,
+  stt_build_bar_results: APPEND,
+  stt_live_heads: HEAD,
+  stt_live_updates: APPEND,
+  stt_live_clients: APPEND,
+  stt_live_materializations: APPEND,
+};
 export const SHARED_EXPECTED_MIGRATIONS = [
   ...EXPECTED_MIGRATIONS,
   { name: SHARED_CATALOG_MIGRATION_NAME, version: 2, checksum: SHARED_CATALOG_MIGRATION_DIGEST },
@@ -274,14 +320,11 @@ export async function assertSharedDatabaseTarget(db: SqlClient, config: SharedCa
     "has_table_privilege(c.oid,'TRUNCATE,TRIGGER') OR has_any_column_privilege(c.oid,'REFERENCES') AS extra " +
     "FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='stt_authoring' AND c.relkind='r'",
   );
-  const readOnly = new Set(["vera_archived_actors","vera_archived_projects","vera_project_members",
-    "vera_project_membership_audit","vera_schema_migrations"]);
-  if (localGrants.length !== SHARED_ALLOWED_TABLES.size || localGrants.some(g =>
-    !g.readable || g.extra || (readOnly.has(g.table_name) && (g.insertable || g.updatable || g.deletable)) ||
-    (g.table_name === "vera_identity_actors" && (!g.insertable || g.updatable || g.deletable)) ||
-    (g.table_name === "vera_project_write_sessions" && (!g.insertable || g.updatable || !g.deletable)))) {
-    throw new SharedDatabaseRefusal();
-  }
+  if (localGrants.length !== SHARED_ALLOWED_TABLES.size || localGrants.some(g => {
+    const allowed: RuntimeGrant = SHARED_RUNTIME_GRANTS[g.table_name] ?? [];
+    return g.extra || g.readable !== allowed.includes("SELECT") || g.insertable !== allowed.includes("INSERT") ||
+      g.updatable !== allowed.includes("UPDATE") || g.deletable !== allowed.includes("DELETE");
+  })) throw new SharedDatabaseRefusal();
   const { rows: lockFunctions } = await db.query<{ name: string; safe: boolean }>(
     "SELECT p.proname AS name,(pg_get_userbyid(p.proowner)='vera_catalog_lock_owner' AND p.prosecdef " +
     "AND p.provolatile='v' AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp'] " +
@@ -328,5 +371,26 @@ export async function applySharedAuthoringMigrations(db: SqlClient): Promise<rea
   await applyProjectBuildsMigration(db);
   await applyProjectCollaborationMigration(db);
   await applySharedCatalogMigration(db);
+  await applySharedRuntimeGrants(db);
   return await verifySharedReceipts(db);
+}
+
+/** Reset the Authoring login to exactly the table above. Runs as the schema
+ * owner in the offline migration, so a restore or update cannot leave a grant behind. */
+async function applySharedRuntimeGrants(db: SqlClient): Promise<void> {
+  await db.query("BEGIN");
+  try {
+    await db.query("REVOKE ALL ON SCHEMA stt_authoring FROM PUBLIC");
+    await db.query("REVOKE ALL ON ALL TABLES IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
+    await db.query("REVOKE ALL ON ALL SEQUENCES IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
+    await db.query("REVOKE ALL ON ALL FUNCTIONS IN SCHEMA stt_authoring FROM PUBLIC,vera_authoring_runtime");
+    await db.query("GRANT USAGE ON SCHEMA stt_authoring TO vera_authoring_runtime");
+    for (const [table, grants] of Object.entries(SHARED_RUNTIME_GRANTS)) {
+      await db.query("GRANT " + grants.join(",") + " ON stt_authoring." + table + " TO vera_authoring_runtime");
+    }
+    await db.query("COMMIT");
+  } catch (error) {
+    await db.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  }
 }

@@ -355,7 +355,10 @@ export class ProjectAuthorizationService {
         (this.sharedCatalog ? "SELECT membership_version,revoked_at,catalog_generation,admission_generation::text " :
           "SELECT membership_version,revoked_at ") + "FROM vera_project_write_sessions " +
         "WHERE id=$1 AND project_id=$2 AND actor_id=$3" +
-        (lock ? " FOR SHARE" : ""),
+        // The shared login has no UPDATE on leases, so it cannot row-lock one.
+        // Its removal authority is the catalog lock taken above; a lease is
+        // immutable and is only ever deleted by the connection that owns it.
+        (lock && !this.sharedCatalog ? " FOR SHARE" : ""),
         [sessionId, projectId, actorId],
       );
       const s = session.rows[0];

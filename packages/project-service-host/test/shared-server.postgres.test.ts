@@ -1,0 +1,335 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { ProjectAuthorizationService } from "@vera/project-authorization";
+import { AGENT_PROTOCOL_VERSION } from "@vera/project-builds";
+import { BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX, CollaborationClient, decodeMessage,
+  type Message } from "@vera/project-collaboration";
+import type { ScriptDocumentV2 } from "@vera/contracts/v2";
+import { ProjectDocumentService } from "@vera/project-documents";
+import pg from "pg";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import WebSocket from "ws";
+import { checkedDocument } from "../../project-documents/src/model.js";
+import { extrasDocumentFor, initialProject } from "../../project-documents/test/helpers.js";
+import { applyQaMigrations, assertSharedDatabaseTarget } from "../src/migrate.js";
+import { createQaPgPool, createSharedCatalogPgPool, type QaPgPool } from "../src/pg-pool.js";
+import type { QaConfig, SharedCatalogConfig } from "../src/qa-config.js";
+import { digestAuthoringRecords, relocateAuthoringArchive } from "../src/relocate-archive.js";
+import { startSharedCatalogServer, type QaRunningServer } from "../src/serve.js";
+import { SharedAdmissionGate } from "../src/shared-admission-fence.js";
+import { hasPostgres, startDisposablePostgres, type DisposablePostgres } from "./disposable-postgres.js";
+import { unusedLoopbackPort } from "./loopback-port.js";
+import { migrateShared, ownAuthoringSchema, provisionCatalog, seedPerson } from "./shared-postgres-fixture.js";
+
+vi.setConfig({ testTimeout: 60_000, hookTimeout: 120_000 });
+const CATALOG = "vera_catalog_synthetic", LEGACY = "vera_stt_qa_legacy";
+const people = ["owner", "administrator", "editor", "second", "researcher", "viewer", "outsider"] as const;
+type Person = (typeof people)[number];
+
+describe.skipIf(!hasPostgres)("the shared Authoring server under its restricted PostgreSQL login", () => {
+  let postgres: DisposablePostgres, admin: pg.Client, runtime: QaPgPool, server: QaRunningServer, root: string, origin: string;
+  let config: SharedCatalogConfig;
+  let archive: Record<string, string>, legacyProject: string, legacyActor: string;
+  const ids = {} as Record<Person, string>;
+  const sessions = new Map<string, { sessionId: string; authorization: string; csrfToken: string }>();
+  const bearers = new Map<string, string>();
+  const projectId = randomUUID(), otherId = randomUUID();
+  let generation = 100;
+
+  const member = async (project: string, who: Person, role: string) => {
+    await admin.query("INSERT INTO public.project_members VALUES($1,$2,$3,$4)", [project, ids[who], role, generation++]);
+  };
+  const remove = async (who: Person) => {
+    await admin.query("DELETE FROM public.project_members WHERE project_id=$1 AND user_id=$2", [projectId, ids[who]]);
+  };
+  const call = (who: Person, path: string, method = "GET", body?: unknown, extra: Record<string, string> = {}) =>
+    fetch(origin + "/authoring" + path, { method, headers: { cookie: "s=" + who, origin, "sec-fetch-site": "same-origin",
+      "x-vera-authoring": "1", "x-vera-csrf": sessions.get("s=" + who)!.csrfToken, "content-type": "application/json", ...extra },
+      ...(body !== undefined && { body: JSON.stringify(body) }) });
+  const lease = async (who: Person, project = projectId) => {
+    const response = await call(who, `/projects/${project}/write-session`, "POST", {});
+    return { status: response.status, id: (await response.json() as { writeSessionId?: string }).writeSessionId ?? "" };
+  };
+  const live = async (who: Person) => {
+    const access = await (await call(who, `/projects/${projectId}/access`)).json() as Record<string, unknown>;
+    const issued = await call(who, `/projects/${projectId}/collaboration-ticket`, "POST", {
+      actorId: access.actorId, membershipVersion: access.membershipVersion, admissionGeneration: access.admissionGeneration });
+    expect(issued.status).toBe(200);
+    const { ticket } = await issued.json() as { ticket: string };
+    const connect = () => new WebSocket(origin.replace("http", "ws") + `/authoring/projects/${projectId}/collaboration`,
+      [BROWSER_COLLABORATION_PROTOCOL, BROWSER_TICKET_PREFIX + ticket], { headers: { cookie: "s=" + who, origin } });
+    return { ticket, connect };
+  };
+  const join_ = async (who: Person) => {
+    const { connect } = await live(who);
+    const socket = connect();
+    const client = new CollaborationClient();
+    const frames: Message[] = [];
+    let code: number | undefined;
+    socket.binaryType = "nodebuffer";
+    socket.on("message", (data: Buffer) => {
+      const bytes = new Uint8Array(data);
+      const message = bytes[0] === 7 ? null : decodeMessage(bytes);
+      if (message) { frames.push(message); client.receive(bytes); }
+    });
+    const closed = new Promise<number>(resolve => socket.on("close", c => { code = c; client.detached(); resolve(c); }));
+    await new Promise<void>((resolve, reject) => { socket.on("open", resolve); socket.on("error", reject); });
+    client.attach({ send: bytes => { if (socket.readyState === WebSocket.OPEN) socket.send(bytes); }, close: () => { socket.close(); } });
+    await client.whenSynced();
+    return { client, socket, frames, closed, code: () => code };
+  };
+  const type = (client: CollaborationClient, text: string) => {
+    client.change(value => {
+      const row = (value as unknown as { document: ScriptDocumentV2 }).document.activeDraft.blocks.find(b => b.type === "narration")!;
+      row.text += text;
+    });
+  };
+
+  beforeAll(async () => {
+    postgres = await startDisposablePostgres();
+    root = await mkdtemp("/tmp/vera1256-host-");
+    const bootstrap = new pg.Client({ connectionString: postgres.url("operator", "postgres") });
+    await bootstrap.connect();
+    await bootstrap.query(`CREATE DATABASE ${CATALOG}`);
+    // The development database has its own ordinary owner, as today.
+    await bootstrap.query("CREATE ROLE legacy_app LOGIN");
+    await bootstrap.query(`CREATE DATABASE ${LEGACY} OWNER legacy_app`);
+    await bootstrap.end();
+    const legacyConfig = { deploymentMode: "development-qa", databaseUrl: postgres.url("legacy_app", LEGACY),
+      databaseName: LEGACY, databaseUser: "legacy_app" } as QaConfig;
+    const legacyPool = createQaPgPool(legacyConfig);
+    await applyQaMigrations(legacyPool, legacyConfig);
+    const auth = new ProjectAuthorizationService(legacyPool), documents = new ProjectDocumentService(legacyPool, auth);
+    const old = await auth.resolveActor({ issuer: "urn:legacy", subject: "old-person" });
+    const project = initialProject();
+    await documents.createProject(old, project);
+    const session = await auth.openWriteSession(project.projectId, old);
+    await documents.putDocument(project.projectId, old, { document: { ...project.document, title: "Old second version" },
+      expectedRevision: 0, clientMutationId: randomUUID(), writeSessionId: session });
+    legacyProject = project.projectId; legacyActor = old.principalId;
+    await legacyPool.close();
+
+    admin = new pg.Client({ connectionString: postgres.url("operator", CATALOG) });
+    await admin.connect();
+    const identity = await provisionCatalog(admin, CATALOG);
+    const move = { sourceUrl: postgres.url("operator", LEGACY), targetUrl: postgres.url("operator", CATALOG), stagingDatabase: "archive_staging" };
+    archive = await relocateAuthoringArchive(move);
+    await expect(relocateAuthoringArchive(move)).rejects.toThrow();
+    await ownAuthoringSchema(admin);
+    await migrateShared(postgres, CATALOG);
+    await migrateShared(postgres, CATALOG);
+
+    for (const who of people) {
+      ids[who] = await seedPerson(admin, who);
+      const authorization = "Bearer " + randomBytes(16).toString("hex");
+      bearers.set(authorization, ids[who]);
+      sessions.set("s=" + who, { sessionId: randomUUID(), authorization, csrfToken: randomBytes(32).toString("hex") });
+    }
+    // A catalog person whose id happens to equal an old actor's.
+    await admin.query("INSERT INTO public.users(id,handle) VALUES($1,'collision')", [legacyActor]);
+    for (const id of [projectId, otherId, legacyProject]) await admin.query("INSERT INTO public.projects VALUES($1,'Synthetic')", [id]);
+    await member(projectId, "owner", "owner");
+    for (const who of ["administrator", "editor", "researcher", "viewer"] as const) await member(projectId, who, who);
+    await member(projectId, "second", "editor");
+    await member(otherId, "outsider", "owner");
+    await member(legacyProject, "editor", "editor");
+    await admin.query("INSERT INTO public.project_members VALUES($1,$2,'editor',$3)", [projectId, legacyActor, generation++]);
+
+    config = { deploymentMode: "shared-catalog", bindHost: "127.0.0.1", port: await unusedLoopbackPort(), sourceSha: "a".repeat(40),
+      databaseUrl: postgres.url("vera_authoring_runtime", CATALOG), databaseUser: "vera_authoring_runtime", ...identity };
+    runtime = createSharedCatalogPgPool(config);
+    // F3's first open of a script, through the same restricted login.
+    const db = await runtime.connect();
+    try {
+      for (const [id, who] of [[projectId, "owner"], [otherId, "outsider"]] as const) {
+        const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+        await shared.resolveActor({ issuer: "vera-catalog", subject: ids[who] });
+        const checked = checkedDocument(extrasDocumentFor(id).document, id), create = randomUUID();
+        await db.query("INSERT INTO stt_projects(id,title,created_by,client_create_request_id,create_request_digest) VALUES($1,'Synthetic',$2,$3,$4)",
+          [id, ids[who], create, checked.digest]);
+        await db.query("INSERT INTO stt_document_heads(project_id,document_id,revision,document_json,content_digest,updated_by) VALUES($1,$2,0,$3,$4,$5)",
+          [id, checked.document.id, checked.documentJson, checked.digest, ids[who]]);
+        await db.query("INSERT INTO stt_document_revisions(project_id,revision,document_id,actor_id,client_mutation_id,request_digest,content_digest,document_json) VALUES($1,0,$2,$3,$4,$5,$5,$6)",
+          [id, checked.document.id, ids[who], create, checked.digest, checked.documentJson]);
+      }
+    } finally { db.release?.(); }
+
+    const admission = join(root, "admission"), countdownRoot = join(root, "countdowns");
+    await mkdir(admission, { mode: 0o700 }); await mkdir(countdownRoot, { mode: 0o700 });
+    const gate = new SharedAdmissionGate(admission);
+    const admissionIdentity = { deployment: randomUUID(), database: identity, epoch: 1 };
+    await gate.openVerified(await gate.initializeClosed(admissionIdentity, randomUUID()), () => Promise.resolve("b".repeat(64)));
+    origin = `http://127.0.0.1:${config.port}`;
+    server = await startSharedCatalogServer(config, {
+      countdownRoot, admission: { root: admission, identity: admissionIdentity }, collaborationMaterializeDelayMs: 50,
+      verifiedIdentity: { verifyCatalogPerson: request => {
+        const personId = bearers.get(request.headers.get("authorization") ?? "");
+        return personId ? Promise.resolve({ personId }) : Promise.reject(new Error("unverified"));
+      } },
+      sessions: { session: request => Promise.resolve(sessions.get(request.headers.get("cookie") ?? "") ?? null),
+        signIn: () => Promise.reject(new Error("front door only")), signOut: () => Promise.reject(new Error("front door only")) },
+    });
+  });
+  afterAll(async () => {
+    await server?.stop(); await runtime?.close(); await admin?.end(); postgres?.stop();
+    if (root) await rm(root, { recursive: true, force: true });
+  });
+
+  it("gives each catalog role exactly its Authoring permissions through the real server", async () => {
+    for (const [who, role] of [["owner", "producer"], ["administrator", "producer"], ["editor", "editor"],
+      ["researcher", "researcher"], ["viewer", "viewer"]] as const) {
+      expect(await (await call(who, `/projects/${projectId}/access`)).json(), who).toMatchObject({ role, actorId: ids[who] });
+      const edits = role === "producer" || role === "editor";
+      expect((await lease(who)).status, who + " edit").toBe(edits ? 200 : 403);
+      expect((await call(who, `/projects/${projectId}/members`)).status, who + " roster").toBe(role === "producer" ? 200 : 403);
+      expect((await call(who, `/projects/${projectId}/comments`)).status, who + " comments").toBe(200);
+    }
+    expect((await call("outsider", `/projects/${projectId}/access`)).status).toBe(403);
+    expect((await lease("editor", otherId)).status).toBe(403);
+    expect((await call("editor", `/projects/${otherId}/document`)).status).toBe(403);
+    // The catalog is the only writer: Authoring's own grant command refuses.
+    expect((await call("owner", `/projects/${projectId}/members/${ids.viewer}`, "PATCH", { role: "editor" })).status).toBe(403);
+    expect((await admin.query("SELECT 1 FROM stt_authoring.vera_project_members WHERE project_id=ANY($1)", [[projectId, otherId]])).rows).toEqual([]);
+  });
+
+  it("stops a removed member's save and live updates at the removal commit, for good", async () => {
+    const editor = await join_("editor"), second = await join_("second"), viewer = await join_("viewer");
+    type(editor.client, " Editor was here.");
+    await vi.waitFor(() => { expect(JSON.stringify(second.client.read())).toContain("Editor was here."); }, 5000);
+    const held = await lease("editor"), unused = await live("editor");
+    expect(held.status).toBe(200);
+    await vi.waitFor(async () => {
+      expect(JSON.stringify(await (await call("editor", `/projects/${projectId}/document`)).json())).toContain("Editor was here.");
+    }, 5000);
+    // Removal and another person's change in the same instant.
+    const before = editor.frames.length;
+    await remove("editor");
+    type(second.client, " After the removal.");
+    await vi.waitFor(() => { expect(JSON.stringify(viewer.client.read())).toContain("After the removal."); }, 5000);
+    expect(await editor.closed).toBe(4403);
+    expect(editor.frames.slice(before)).toEqual([]);
+    expect(JSON.stringify(editor.client.read())).not.toContain("After the removal.");
+    const save = { document: extrasDocumentFor(projectId).document, expectedRevision: 1, clientMutationId: randomUUID(), liveHead: {} };
+    expect((await call("editor", `/projects/${projectId}/document`, "PUT", save, { "x-vera-write-session": held.id })).status).toBe(403);
+
+    // Being invited again starts afresh; nothing old wakes up.
+    await member(projectId, "editor", "editor");
+    expect((await call("editor", `/projects/${projectId}/document`, "PUT", save, { "x-vera-write-session": held.id })).status).toBe(409);
+    const revived = unused.connect();
+    expect(await new Promise(resolve => { revived.on("unexpected-response", (_q, r) => { resolve(r.statusCode); }); revived.on("open", () => { resolve("open"); }); })).toBe(409);
+    const again = await join_("editor");
+    expect(JSON.stringify(again.client.read())).toContain("After the removal.");
+    for (const c of [second, viewer, again]) c.socket.close();
+  });
+
+  it("lets a save finish or a removal win, never both", async () => {
+    const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    const principal = { principalKind: "user" as const, principalId: ids.second };
+    const session = await shared.openWriteSession(projectId, principal);
+    // The save holds the member; the catalog's removal waits for it.
+    let removed = false, removal: Promise<void> | undefined;
+    await shared.withAuthorizedMutation(projectId, principal, "edit_document", async () => {
+      removal = remove("second").then(() => { removed = true; });
+      const watcher = new pg.Client({ connectionString: postgres.url("operator", CATALOG) });
+      await watcher.connect();
+      try {
+        await vi.waitFor(async () => {
+          expect((await watcher.query("SELECT 1 FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE 'DELETE FROM public.project_members%'")).rows).toHaveLength(1);
+        }, 5000);
+      } finally { await watcher.end(); }
+      expect(removed).toBe(false);
+    }, session);
+    await removal;
+    const never = vi.fn(() => Promise.resolve());
+    await expect(shared.withAuthorizedMutation(projectId, principal, "edit_document", never, session)).rejects.toMatchObject({ status: 403 });
+    expect(never).not.toHaveBeenCalled();
+    await member(projectId, "second", "editor");
+    await expect(shared.withAuthorizedMutation(projectId, principal, "edit_document", never, session)).rejects.toMatchObject({ status: 409 });
+    expect(never).not.toHaveBeenCalled();
+  });
+
+  it("kills a removed Producer's pairing offer and build agent, even after they return", async () => {
+    const consume = async (offerToken: string) => await fetch(origin + "/v1/agent-pairing/consume", { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId, offerToken,
+        protocolVersion: AGENT_PROTOCOL_VERSION, capabilities: ["free_package_v1"] }) });
+    const offer = async () => {
+      const response = await call("administrator", `/projects/${projectId}/agent-pairing-offers`, "POST",
+        { agentLabel: "Synthetic Mac", protocolVersion: AGENT_PROTOCOL_VERSION });
+      expect(response.status).toBe(201);
+      return (await response.json() as { offerToken: string }).offerToken;
+    };
+    const unused = await offer();
+    const paired = await consume(await offer());
+    expect(paired.status).toBe(201);
+    const { agentToken } = await paired.json() as { agentToken: string };
+    const beat = async () => (await fetch(`${origin}/v1/agent/projects/${projectId}/heartbeat`, { method: "POST",
+      headers: { authorization: "Bearer " + agentToken, "x-agent-credential-version": "1" } })).status;
+    expect(await beat()).toBe(200);
+    await remove("administrator");
+    expect(await beat()).toBe(401);
+    await member(projectId, "administrator", "administrator");
+    expect(await beat()).toBe(401);
+    expect((await consume(unused)).status).toBe(401);
+    expect((await consume(await offer())).status).toBe(201);
+  });
+
+  it("offers only current, enabled members as mentions", async () => {
+    const targets = async () => (await (await call("researcher", `/projects/${projectId}/comments/mention-targets`)).json() as
+      { targets: { actorId: string }[] }).targets.map(t => t.actorId);
+    expect(await targets()).toContain(ids.viewer);
+    expect(await targets()).not.toContain(ids.outsider);
+    await admin.query("UPDATE public.users SET admission_disabled=true,admission_generation=admission_generation+1 WHERE id=$1", [ids.viewer]);
+    expect(await targets()).not.toContain(ids.viewer);
+    expect((await call("viewer", `/projects/${projectId}/access`)).status).toBe(403);
+  });
+
+  it("never signs in an old actor and leaves the archive byte-identical", async () => {
+    const shared = new ProjectAuthorizationService(runtime, undefined, "shared-catalog");
+    await expect(shared.resolveActor({ issuer: "urn:legacy", subject: "old-person" })).rejects.toMatchObject({ status: 401 });
+    // Even a catalog person with the same id, who is a member, is refused.
+    await expect(shared.resolveActor({ issuer: "vera-catalog", subject: legacyActor })).rejects.toMatchObject({ status: 403 });
+    await expect(shared.authorizeRequest(projectId, { principalKind: "user", principalId: legacyActor }, "view_document")).rejects.toMatchObject({ status: 403 });
+    expect((await fetch(`${origin}/v1/projects/${projectId}/document`, { headers: { authorization: "Bearer old-person" } })).status).toBe(404);
+    expect((await call("editor", `/projects/${legacyProject}/document`)).status).toBe(403);
+    // Compare the original columns of every archived row with the old database.
+    const legacy = new pg.Client({ connectionString: postgres.url("operator", LEGACY) });
+    await legacy.connect();
+    try {
+      expect(await digestAuthoringRecords(legacy, "public")).toEqual(archive);
+      const { rows: tables } = await legacy.query<{ name: string; columns: string }>(
+        "SELECT c.relname AS name,string_agg(quote_ident(a.attname),',' ORDER BY a.attnum) AS columns FROM pg_class c JOIN pg_attribute a ON a.attrelid=c.oid " +
+        "AND a.attnum>0 AND NOT a.attisdropped WHERE c.relnamespace='public'::regnamespace AND c.relkind='r' GROUP BY 1");
+      let archived = 0;
+      for (const { name, columns } of tables) {
+        const { rows: old } = await legacy.query<{ row: string }>(`SELECT ROW(${columns})::text AS row FROM public.${name}`);
+        const { rows: now } = await admin.query<{ row: string }>(`SELECT ROW(${columns})::text AS row FROM stt_authoring.${name}`);
+        const kept = new Set(now.map(r => r.row));
+        expect(old.filter(r => !kept.has(r.row)), name).toEqual([]);
+        archived += old.length;
+      }
+      expect(archived).toBeGreaterThan(20);
+    } finally { await legacy.end(); }
+    await expect(admin.query("UPDATE stt_authoring.stt_document_heads SET revision=9 WHERE project_id=$1", [legacyProject])).rejects.toThrow();
+  });
+
+  it("refuses to start when any privilege differs from the reviewed list", async () => {
+    const check = async () => {
+      const db = await runtime.connect();
+      try { await assertSharedDatabaseTarget(db, config); } finally { db.release?.(); }
+    };
+    await check();
+    for (const [grant, undo] of [
+      ["GRANT UPDATE ON stt_authoring.stt_document_revisions TO vera_authoring_runtime", "REVOKE UPDATE ON stt_authoring.stt_document_revisions FROM vera_authoring_runtime"],
+      ["REVOKE INSERT ON stt_authoring.stt_live_updates FROM vera_authoring_runtime", "GRANT INSERT ON stt_authoring.stt_live_updates TO vera_authoring_runtime"],
+      ["GRANT SELECT ON public.verified_member_emails TO vera_authoring_runtime", "REVOKE SELECT ON public.verified_member_emails FROM vera_authoring_runtime"],
+      ["GRANT DELETE ON public.project_members TO vera_authoring_runtime", "REVOKE DELETE ON public.project_members FROM vera_authoring_runtime"],
+      ["CREATE TABLE stt_authoring.unknown_table()", "DROP TABLE stt_authoring.unknown_table"],
+    ] as const) {
+      await admin.query(grant);
+      await expect(check(), grant).rejects.toThrow();
+      await admin.query(undo);
+    }
+    await check();
+  });
+});
